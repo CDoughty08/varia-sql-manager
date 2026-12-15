@@ -1,5 +1,6 @@
 import type { editor } from 'monaco-editor'
 import type { SqlFormatDialect, SqlFormatProfile } from '../../../shared/formatting'
+import { revealBy } from '../kit/document-frame'
 import { formatScopeLabel, type ActiveTabProfileResolution } from '../services/sql-formatting'
 
 export type PickerDefaultScope = 'connection' | 'dialect' | 'global'
@@ -47,6 +48,8 @@ export class FormatProfileWidget implements editor.IContentWidget {
   private targetScope: PickerDefaultScope
   private readonly availableScopes: PickerDefaultScope[]
   private readonly position: { readonly lineNumber: number; readonly column: number }
+  private visible = false
+  private listViewport?: { width: number; height: number }
   private disposed = false
   private blurSub?: { dispose(): void }
   private modelSub?: { dispose(): void }
@@ -94,7 +97,9 @@ export class FormatProfileWidget implements editor.IContentWidget {
 
     const doc = codeEditor.getContainerDomNode()?.ownerDocument ?? document
     this.domNode = doc.createElement('div')
-    this.domNode.className = 'format-profile-widget'
+    // Monaco sets display:block on its host. Keep the flex column and its shrinking list inside it.
+    const panel = doc.createElement('div')
+    panel.className = 'format-profile-widget'
     this.domNode.setAttribute('role', 'dialog')
     this.domNode.setAttribute('aria-label', 'Format SQL with Profile')
     this.domNode.setAttribute('data-format-profile-widget', 'true')
@@ -118,6 +123,7 @@ export class FormatProfileWidget implements editor.IContentWidget {
       options.resolution.folderResolution?.folderName
     )}`
 
+    scopeNote.title = scopeNote.textContent
     titleWrap.append(title, scopeNote)
     header.append(titleWrap)
 
@@ -141,7 +147,7 @@ export class FormatProfileWidget implements editor.IContentWidget {
         event.preventDefault()
         event.stopPropagation()
         this.setScope(scope)
-        this.listNode.focus()
+        this.listNode.focus({ preventScroll: true })
       }
       this.scopeButtons[scope] = btn
       scopeRow.append(btn)
@@ -175,12 +181,15 @@ export class FormatProfileWidget implements editor.IContentWidget {
     }
     footer.append(hint, studioBtn)
 
-    this.domNode.append(header, scopeRow, this.listNode, footer)
+    panel.append(header, scopeRow, this.listNode, footer)
+    this.domNode.append(panel)
 
     this.domNode.onkeydown = event => this.handleKeyDown(event)
     this.renderList()
     this.syncScopeButtons()
 
+    // The caret can be several screens away after scrolling without moving the cursor.
+    this.codeEditor.revealPositionInCenterIfOutsideViewport?.(this.position, 1 /* Immediate */)
     this.codeEditor.addContentWidget(this)
     this.blurSub = this.codeEditor.onDidChangeCursorPosition?.(() => {
       // Keep open while keyboard-navigating inside widget; only close if editor cursor moves externally.
@@ -199,7 +208,7 @@ export class FormatProfileWidget implements editor.IContentWidget {
       })
     })
     this.editorKeySub = this.codeEditor.onKeyDown?.(monacoEvent => {
-      if (this.disposed) return
+      if (this.disposed || !this.visible) return
       const browserEvent = monacoEvent.browserEvent
       const key = browserEvent?.key
       const isStudioShortcut = (key === 's' || key === 'S') && !browserEvent.ctrlKey && !browserEvent.metaKey && !browserEvent.altKey
@@ -215,15 +224,36 @@ export class FormatProfileWidget implements editor.IContentWidget {
       if (target && !this.domNode.contains(target)) this.dispose()
     }
     doc.addEventListener('pointerdown', this.outsidePointerHandler, true)
+  }
 
-    // Focus listbox and clamp viewport bounds after layout so arrow keys / Enter / Shift+Enter / Escape work immediately.
-    const focusAndClamp = () => {
-      if (this.disposed) return
-      this.clampToViewport()
-      this.listNode.focus()
+  // Monaco can attach the widget hidden. Reveal once it has a visible position and measured rows.
+  afterRender(position: editor.ContentWidgetPositionPreference | null): void {
+    if (this.disposed) return
+    if (position === null) {
+      if (!this.visible) return
+      this.visible = false
+      this.listViewport = undefined
+      // Never remove a widget while Monaco is iterating its render list.
+      queueMicrotask(() => {
+        if (this.visible || this.disposed) return
+        const restore = this.domNode.contains(this.domNode.ownerDocument.activeElement)
+        this.dispose()
+        if (restore) this.codeEditor.focus()
+      })
+      return
     }
-    queueMicrotask(focusAndClamp)
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusAndClamp)
+    // Monaco can reposition a visible widget after a resize or scroll. Only take focus on first show.
+    this.clampToViewport()
+    if (!this.visible) {
+      this.visible = true
+      this.listNode.focus({ preventScroll: true })
+    }
+    // Preserve manual scrolling on ordinary editor repaints. Recheck the selected row when the list resizes.
+    const { clientWidth: width, clientHeight: height } = this.listNode
+    if (this.listViewport?.width !== width || this.listViewport.height !== height) {
+      this.listViewport = { width, height }
+      this.revealSelection()
+    }
   }
 
   private clampToViewport(): void {
@@ -289,6 +319,7 @@ export class FormatProfileWidget implements editor.IContentWidget {
 
       const name = doc.createElement('span')
       name.className = 'format-profile-widget-item-name'
+      name.title = item.name
       name.textContent = item.name
       top.append(name)
 
@@ -313,11 +344,11 @@ export class FormatProfileWidget implements editor.IContentWidget {
         row.append(desc)
       }
 
-      row.onmouseenter = () => {
-        if (this.selectedIndex !== index) {
-          this.selectedIndex = index
-          this.syncSelection()
-        }
+      row.onmousemove = event => {
+        // Opening the picker or scrolling with the keyboard can move a new row under a stationary pointer.
+        if ((!event.movementX && !event.movementY) || this.selectedIndex === index) return
+        this.selectedIndex = index
+        this.syncSelection(false)
       }
       row.onclick = event => {
         event.preventDefault()
@@ -341,20 +372,28 @@ export class FormatProfileWidget implements editor.IContentWidget {
     }
   }
 
-  private syncSelection(): void {
+  private revealSelection(): void {
+    const option = this.listNode.children[this.selectedIndex]
+    if (!option) return
+    const box = option.getBoundingClientRect()
+    const top = this.listNode.getBoundingClientRect().top + this.listNode.clientTop
+    this.listNode.scrollTop += revealBy(box.top, box.bottom, top, top + this.listNode.clientHeight)
+  }
+
+  private syncSelection(reveal = true): void {
     const children = this.listNode.children
     for (let i = 0; i < children.length; i++) {
       const child = children[i] as HTMLElement
       const selected = i === this.selectedIndex
       child.classList.toggle('is-selected', selected)
       child.setAttribute('aria-selected', String(selected))
-      if (selected) child.scrollIntoView?.({ block: 'nearest' })
     }
     this.syncActiveDescendant()
+    if (reveal) this.revealSelection()
   }
 
   private handleKeyDown(event: KeyboardEvent): void {
-    if (this.disposed) return
+    if (this.disposed || !this.visible) return
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       event.stopPropagation()

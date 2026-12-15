@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
-  activeDocument, documentTabId, dockQueryPopoutBack, gridCell, moveQueryToWindow, outputPane, resultGrid, backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsSection, explorerTree, dockPopoutBack, popoutTab, queryServer,
+  activeDocument, documentTabId, dockQueryPopoutBack, gridCell, moveQueryToWindow, outputPane, resultGrid, backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, formattingRule, formattingInfo, formattingControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsSection, explorerTree, dockPopoutBack, popoutTab, queryServer,
   shortcutsInspector, shortcutsRow, shortcutsSearch, shortcutsSheet, shortcutsTable, submitConnect, tabStudio, tabStudioGroups, tabStudioTabEnvironment, tabStudioTabIcon, tabStyleCard, tabStyleCards, toasts, toolbarButton, warningBanner as warningBannerOf, expectEditorShown, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
@@ -571,7 +571,7 @@ try {
   await expect(previewOutput).toContainText('SELECT')
   await studioPreview.getByRole('combobox', { name: 'Preview SQL source', exact: true }).selectOption('currentEditor')
   await expect(previewOutput).toContainText('SELECT id FROM dbo.Orders WHERE status = 1;')
-  const studioApply = studioPreview.getByRole('button', { name: 'Apply', exact: true })
+  const studioApply = studioPreview.getByRole('button', { name: 'Apply to query', exact: true })
   await expect(studioApply).toBeEnabled()
   await studioApply.click()
   await expect.poll(editorText).toBe('SELECT id FROM dbo.Orders WHERE status = 1;')
@@ -585,7 +585,24 @@ try {
   await dialog().getByRole('combobox', { name: 'WHERE anchor', exact: true }).selectOption('1=1')
   await expect(previewOutput).toContainText('WHERE 1 = 1 AND status = 1;')
   await expect(studioApply).toBeEnabled()
-  await studioApply.click()
+  await expect(dialog().getByRole('button', { name: 'Apply', exact: true })).toBeEnabled()
+  const reportButton = studioPreview.getByRole('button', { name: /^Formatting Report/ })
+  const reportDialog = dialog().getByRole('dialog', { name: 'Formatting Report', exact: true })
+  await reportButton.press('Enter')
+  await expect(reportDialog).toBeFocused()
+  await options.keyboard.press('Enter')
+  await expect(reportDialog).toBeFocused()
+  await expect(dialog().getByRole('button', { name: 'Apply', exact: true })).toBeEnabled()
+  await options.keyboard.press('Escape')
+  await expect(reportButton).toBeFocused()
+  await reportButton.click()
+  await reportButton.focus()
+  await expect(reportDialog).toBeVisible()
+  await options.keyboard.press('Tab')
+  await expect(reportDialog).toHaveCount(0)
+  await options.keyboard.press('Tab')
+  await expect(studioApply).toBeFocused()
+  await options.keyboard.press('Enter')
   const rewriteDialog = options.getByRole('dialog', { name: /^Apply \d+ Rewrite changes?\?$/ })
   await expect(rewriteDialog).toBeVisible()
   await expect(rewriteDialog.getByRole('button', { name: 'Apply Rewrite changes', exact: true })).toBeFocused()
@@ -594,8 +611,132 @@ try {
   await expect(dialog()).toBeVisible()
   expect(await editorText()).toBe('SELECT id FROM dbo.Orders WHERE status = 1;')
   await confirmRewrite.uncheck()
+
+  const bar = dialog().getByRole('region', { name: 'Formatting profile bar' })
+  const height = async control => control.evaluate(el => el.getBoundingClientRect().height)
+  const denseHeight = await height(bar.getByRole('button', { name: 'Duplicate', exact: true }))
+  for (const name of ['New', 'Rename', 'Delete', 'Import…', 'Export…', 'Detect Style', 'Clear T-SQL default']) {
+    expect(await height(bar.getByRole('button', { name, exact: true }))).toBe(denseHeight)
+  }
+  expect(await height(bar.getByRole('combobox', { name: 'T-SQL default formatting profile' }))).toBe(denseHeight)
+  const trustButton = bar.getByRole('button', { name: 'Manage trusted SQL formatting folders' })
+  await trustButton.press('Enter')
+  const trustDialog = dialog().getByRole('dialog', { name: 'SQL Folder Trust' })
+  await expect.poll(() => trustDialog.evaluate(el => el.contains(el.ownerDocument.activeElement))).toBe(true)
+  await options.keyboard.press('Enter')
+  await expect(trustDialog).toBeVisible()
+  await options.keyboard.press('Escape')
+  await expect(trustButton).toBeFocused()
+  const newProfile = bar.getByRole('button', { name: 'New', exact: true })
+  await newProfile.press('Enter')
+  const creation = dialog().getByRole('dialog', { name: 'Create formatting profile' })
+  await expect(creation.getByRole('textbox')).toBeFocused()
+  await creation.getByRole('button', { name: 'Cancel' }).press('Enter')
+  await expect(newProfile).toBeFocused()
+  const rename = bar.getByRole('button', { name: 'Rename', exact: true })
+  await rename.click()
+  const profileName = dialog().getByRole('textbox', { name: 'Rename profile' })
+  await expect(profileName).toBeFocused()
+  await profileName.press(mac ? 'Meta+a' : 'Control+a')
+  await options.keyboard.insertText('New profile name')
+  await expect(profileName).toHaveValue('New profile name')
+  await options.keyboard.press('Escape')
+  await expect(rename).toBeFocused()
+  await rename.press('Enter')
+  await expect(profileName).toBeFocused()
+  await options.keyboard.press('Tab')
+  await options.keyboard.press('Tab')
+  await options.keyboard.press('Enter')
+  await expect(rename).toBeFocused()
+  const removeProfile = bar.getByRole('button', { name: 'Delete', exact: true })
+  await removeProfile.click()
+  const deletion = dialog().getByRole('dialog', { name: 'Confirm delete formatting profile' })
+  await expect(deletion.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await options.keyboard.press('Escape')
+  await expect(removeProfile).toBeFocused()
+  await removeProfile.press('Enter')
+  await expect(deletion.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await options.keyboard.press('Enter')
+  await expect(removeProfile).toBeFocused()
+  const ruleSearch = dialog().getByRole('searchbox', { name: 'Search formatting rules' })
+  const ruleList = dialog().getByRole('region', { name: 'Formatting rules list' })
+  const checkRule = async rule => {
+    const info = await formattingInfo(rule).boundingBox(), controls = await formattingControls(rule).boundingBox()
+    expect(info.y + info.height <= controls.y || info.x + info.width <= controls.x).toBe(true)
+    expect(await ruleList.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  }
+  await ruleSearch.fill('Keyword case')
+  const keywordRule = formattingRule(dialog(), 'Keyword case')
+  await keywordRule.getByRole('button', { name: 'T|BQ', exact: true }).click()
+  await expect(keywordRule.getByRole('combobox')).toHaveCount(2)
+  await checkRule(keywordRule)
+  await expect(keywordRule.getByRole('button', { name: 'Reset Keyword case to base' })).toBeVisible()
+  await ruleSearch.fill('Per-context comma')
+  const commaRule = formattingRule(dialog(), 'Per-context comma overrides')
+  await expect(commaRule.getByRole('combobox')).toHaveCount(10)
+  await checkRule(commaRule)
+  expect(await commaRule.getByRole('combobox').evaluateAll(fields => fields.every(el =>
+    el.labels[0].firstElementChild.getBoundingClientRect().right <= el.getBoundingClientRect().left))).toBe(true)
+
+  // The rail consumes part of the content area. Verify both layouts with real native sizes.
+  const sizeWindow = async (target, width, height) => {
+    const handle = await application.browserWindow(target)
+    try {
+      await handle.evaluate((win, [w, h]) => win.setContentSize(w, h), [width, height])
+      await expect.poll(() => target.evaluate(() => [innerWidth, innerHeight])).toEqual([width, height])
+    } finally { await handle.dispose() }
+  }
+  for (const width of [800, 960]) {
+    await sizeWindow(options, width, 600)
+    await checkRule(commaRule)
+    const list = await ruleList.boundingBox(), preview = await studioPreview.boundingBox()
+    expect(preview.y >= list.y + list.height).toBe(width === 800)
+    for (const name of ['Diff', 'Formatted']) {
+      await studioPreview.getByRole('button', { name, exact: true }).click()
+      await previewOutput.scrollIntoViewIfNeeded()
+      expect(await previewOutput.evaluate(el => el.clientHeight)).toBeGreaterThanOrEqual(96)
+      await expect(previewOutput).toContainText('SELECT')
+    }
+  }
+
+  await dialog().getByRole('button', { name: 'Set as T-SQL default', exact: true }).click()
+  await expect(bar.getByText(/Active .T-SQL./)).toContainText('Custom')
+  // Promotion removes its focused button. The modal guard recovers focus on the next frame.
+  await expect.poll(() => dialog().evaluate(el => el.contains(el.ownerDocument.activeElement))).toBe(true)
   await pressToClose(options, 'Escape')
   await closed()
+  const checkProfilePicker = async target => {
+    await editorTextbox(target).filter({ visible: true }).focus()
+    await target.keyboard.press(mac ? 'Meta+k' : 'Control+k')
+    await target.keyboard.press('f')
+    const profiles = target.getByRole('listbox', { name: 'SQL formatting profiles' })
+    await expect(profiles).toBeFocused()
+    await expect(profiles.getByRole('option', { selected: true })).toContainText('Active')
+    const selected = profiles.getByRole('option', { selected: true })
+    const studio = target.getByRole('dialog', { name: 'Format SQL with Profile' }).getByRole('button', { name: 'Studio…' })
+    await expect(studio).toBeInViewport({ ratio: 1 })
+    const visibleSelection = () => profiles.evaluate(list => {
+      const row = list.ownerDocument.getElementById(list.getAttribute('aria-activedescendant'))
+      if (!row || row.getAttribute('aria-selected') !== 'true') return false
+      const box = row.getBoundingClientRect(), top = list.getBoundingClientRect().top + list.clientTop
+      return box.top >= top - 1 && box.bottom <= top + list.clientHeight + 1
+    })
+    await expect.poll(visibleSelection).toBe(true)
+    await expect(selected).toBeInViewport({ ratio: 1 })
+    for (const key of ['Home', 'End', 'ArrowDown']) {
+      await target.keyboard.press(key)
+      await expect.poll(visibleSelection).toBe(true)
+      await expect(selected).toBeInViewport({ ratio: 1 })
+    }
+    await target.keyboard.press('Escape')
+    await expect(profiles).toHaveCount(0)
+  }
+  await checkProfilePicker(page)
+  const pickerWindow = await moveQueryToWindow(application, activeDocument(page))
+  pickerWindow.on('pageerror', error => failures.push(error.message))
+  await sizeWindow(pickerWindow, 420, 280)
+  await checkProfilePicker(pickerWindow)
+  await dockQueryPopoutBack(pickerWindow)
   console.log('Options checks: Formatter Studio live preview reacts to Casing changes, Apply updates the open query tab, and the Rewrite confirmation dialog stays in the Options window and closes on Escape.')
 
   // 5. A restart keeps the values; Alt+Z toggles word wrap and saves it.
