@@ -2637,8 +2637,9 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     expect(resCollapsed.canRefresh).toBe(false)
   })
 
-  it('PR1001 R3 SF3 & SF4: handles leading indentation at caret and accurate BigQuery PIVOT / unsupported syntax toast', async () => {
-    // SF3: caret in leading indentation of line 2 (col 1 and col 3) applies Format Statement & Normalize AS cleanly
+  it('PR1001 R3 SF3 (renderer pass-through) & SF4: forwards leading-indentation caret coordinates and shows accurate BigQuery PIVOT / unsupported syntax toast', async () => {
+    // Renderer pass-through check: leading-indentation caret coordinates are forwarded unchanged to resolveStatement
+    // (the actual leading-indentation statement-resolution guard lives in C# StatementScopeChecks).
     const indentedSql = 'SELECT a b FROM t x;\n    SELECT c d FROM u y;'
     const seenResolveCalls: { line: number; column: number; mode?: string }[] = []
     const indentSetup = setupService({
@@ -2910,5 +2911,267 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     expect(emitOverflowRes.budgetExceeded).toBe(true)
     expect(emitOverflowRes.columnCount).toBe(10_001)
     expect(emitOverflowRes.message).toContain('more than 10,000 columns')
+  })
+
+  it('PR1001 R4 SF2: T-SQL PIVOT on right operand of a JOIN preserves left sources while CROSS JOIN and post-ON PIVOT fail closed', async () => {
+    const { lookup } = makeTableLookup({
+      'AppData.dbo.cs': makeAnswer(['AppData', 'dbo', 'cs'], [sqlCol('id'), sqlCol('name')]),
+      'AppData.dbo.orders': makeAnswer(['AppData', 'dbo', 'orders'], [sqlCol('id'), sqlCol('cid'), sqlCol('region'), sqlCol('amount')])
+    })
+    const opts = { dialect: 'sqlserver' as const, defaults: { database: 'AppData', defaultSchema: 'dbo' }, lookup, indexState: 'ready' as const }
+
+    // VALUES + derived-table PIVOT on right operand of JOIN before ON -> b.* expands
+    const sqlValuesJoin = "SELECT b.* FROM (VALUES(1)) b(x) JOIN (SELECT 1 AS id,'E' AS region,5 AS amount) o PIVOT (SUM(amount) FOR region IN ([E])) p ON p.id = b.x"
+    const resValuesJoin = await expandStarAtOffset(sqlValuesJoin, sqlValuesJoin.indexOf('*'), opts)
+    expect(resValuesJoin.status).toBe('ok')
+    expect(resValuesJoin.replacement).toBe('b.x')
+
+    // Named tables: dbo.cs c JOIN dbo.orders o PIVOT (...) p ON p.id = c.id -> c.* expands
+    const sqlTableJoin = 'SELECT c.* FROM dbo.cs c JOIN dbo.orders o PIVOT (SUM(amount) FOR region IN ([E])) p ON p.id = c.id'
+    const resTableJoin = await expandStarAtOffset(sqlTableJoin, sqlTableJoin.indexOf('*'), opts)
+    expect(resTableJoin.status).toBe('ok')
+    expect(resTableJoin.replacement).toBe('c.id, c.name')
+
+    // LEFT JOIN ... AS p variant -> c.* expands
+    const sqlLeftJoin = 'SELECT c.* FROM dbo.cs c LEFT JOIN dbo.orders o PIVOT (SUM(amount) FOR region IN ([E])) AS p ON p.id = c.id'
+    const resLeftJoin = await expandStarAtOffset(sqlLeftJoin, sqlLeftJoin.indexOf('*'), opts)
+    expect(resLeftJoin.status).toBe('ok')
+    expect(resLeftJoin.replacement).toBe('c.id, c.name')
+
+    // Unqualified `*` and pivoted right operand `p.*` still fail closed
+    const resAll = await expandStarAtOffset(sqlTableJoin.replace('c.*', '*'), sqlTableJoin.indexOf('c.*'), opts)
+    expect(resAll.status).toBe('unresolvedSource')
+    expect(resAll.canRefresh).toBe(false)
+
+    // CROSS JOIN ... PIVOT binds to the joined result -> b.* fails closed
+    const sqlCrossJoin = "SELECT b.* FROM (VALUES(1)) b(x) CROSS JOIN (SELECT 1 AS id,'E' AS region,5 AS amount) o PIVOT (SUM(amount) FOR region IN ([E])) p"
+    const resCrossJoin = await expandStarAtOffset(sqlCrossJoin, sqlCrossJoin.indexOf('*'), opts)
+    expect(resCrossJoin.status).toBe('unresolvedSource')
+    expect(resCrossJoin.canRefresh).toBe(false)
+
+    // PIVOT written AFTER ON collapses both sides of the JOIN -> c.* fails closed
+    const sqlPostOn = 'SELECT c.* FROM dbo.cs c JOIN dbo.orders o ON o.cid = c.id PIVOT (SUM(amount) FOR region IN ([E])) p'
+    const resPostOn = await expandStarAtOffset(sqlPostOn, sqlPostOn.indexOf('*'), opts)
+    expect(resPostOn.status).toBe('unresolvedSource')
+    expect(resPostOn.canRefresh).toBe(false)
+  })
+
+  it('PR1001 R4 SF3: batches language.lookup 16 paths at a time and reports lookup/traversal caps as non-refreshable', async () => {
+    // 1. 17 dbo tables resolve cleanly across 2 lookup batches (16 + 1) with NO Refresh action
+    const tables17: Record<string, LanguageLookupAnswer> = {}
+    for (let i = 0; i < 17; i++) {
+      tables17[`AppData.dbo.t${i}`] = makeAnswer(['AppData', 'dbo', `t${i}`], [sqlCol(`c${i}`)])
+    }
+    const { lookup: lookup17, requests: calls17 } = makeTableLookup(tables17)
+    const sql17 = `SELECT * FROM ${Array.from({ length: 17 }, (_, i) => `dbo.t${i}`).join(', ')}`
+    const res17 = await expandStarAtOffset(sql17, sql17.indexOf('*'), {
+      dialect: 'sqlserver',
+      defaults: { database: 'AppData', defaultSchema: 'dbo' },
+      lookup: lookup17,
+      indexState: 'ready'
+    })
+    expect(res17.status).toBe('ok')
+    expect(res17.columnCount).toBe(17)
+    expect(calls17.length).toBe(2)
+    expect(calls17[0].length).toBe(16)
+    expect(calls17[1].length).toBe(1)
+
+    // Through SqlQuickFixService: direct quickfix edit, NO advisory / NO Refresh action
+    const { token } = makeToken()
+    const svc17 = setupService({ text: sql17, tables: tables17 })
+    const acts17 = await svc17.service.provideCodeActions(
+      svc17.model as never,
+      { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 },
+      { trigger: 2 } as never,
+      token as never
+    )
+    expect(acts17.actions).toHaveLength(1)
+    expect(acts17.actions[0].edit).toBeDefined()
+    expect(acts17.actions[0].command).toBeUndefined()
+    svc17.service.dispose()
+
+    // 2. 9 unqualified tables with non-dbo defaultSchema='sales' produce 18 candidate paths -> batched cleanly (16 + 2)
+    const salesTables: Record<string, LanguageLookupAnswer> = {}
+    for (let i = 0; i < 9; i++) {
+      salesTables[`AppData.sales.t${i}`] = makeAnswer(['AppData', 'sales', `t${i}`], [sqlCol(`s${i}`)])
+    }
+    const { lookup: lookupSales, requests: callsSales } = makeTableLookup(salesTables)
+    const sqlSales = `SELECT * FROM ${Array.from({ length: 9 }, (_, i) => `t${i}`).join(', ')}`
+    const resSales = await expandStarAtOffset(sqlSales, sqlSales.indexOf('*'), {
+      dialect: 'sqlserver',
+      defaults: { database: 'AppData', defaultSchema: 'sales' },
+      lookup: lookupSales,
+      indexState: 'ready'
+    })
+    expect(resSales.status).toBe('ok')
+    expect(resSales.columnCount).toBe(9)
+    expect(callsSales.length).toBe(2)
+    expect(callsSales[0].length).toBe(16)
+    expect(callsSales[1].length).toBe(2)
+
+    const svcSales = setupService({ text: sqlSales, tables: salesTables, defaultSchema: 'sales' })
+    const actsSales = await svcSales.service.provideCodeActions(
+      svcSales.model as never,
+      { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 },
+      { trigger: 2 } as never,
+      token as never
+    )
+    expect(actsSales.actions).toHaveLength(1)
+    expect(actsSales.actions[0].edit).toBeDefined()
+    expect(actsSales.actions[0].command).toBeUndefined()
+    svcSales.service.dispose()
+
+    // 3. Over the 64-path lookup cap (65 dbo tables): non-refreshable capExceeded naming the 64-path limit, NO Refresh button
+    const tables65: Record<string, LanguageLookupAnswer> = {}
+    for (let i = 0; i < 65; i++) {
+      tables65[`AppData.dbo.t${i}`] = makeAnswer(['AppData', 'dbo', `t${i}`], [sqlCol(`c${i}`)])
+    }
+    const { lookup: lookup65, requests: calls65 } = makeTableLookup(tables65)
+    const sql65 = `SELECT * FROM ${Array.from({ length: 65 }, (_, i) => `dbo.t${i}`).join(', ')}`
+    const res65 = await expandStarAtOffset(sql65, sql65.indexOf('*'), {
+      dialect: 'sqlserver',
+      defaults: { database: 'AppData', defaultSchema: 'dbo' },
+      lookup: lookup65,
+      indexState: 'ready'
+    })
+    expect(res65.status).toBe('capExceeded')
+    expect(res65.canRefresh).toBe(false)
+    expect(res65.budgetExceeded).toBe(true)
+    expect(res65.message).toContain('64-path lookup limit')
+    expect(calls65.length).toBe(0)
+
+    const svc65 = setupService({ text: sql65, tables: tables65 })
+    const acts65 = await svc65.service.provideCodeActions(
+      svc65.model as never,
+      { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 },
+      { trigger: 2 } as never,
+      token as never
+    )
+    expect(acts65.actions).toHaveLength(1)
+    expect(acts65.actions[0].command?.id).toBe(quickFixExpandStarAdvisoryCommand)
+    const advArgs65 = acts65.actions[0].command!.arguments![0] as { message: string; canRefresh: boolean }
+    expect(advArgs65.canRefresh).toBe(false)
+    svc65.service.runExpandStarAdvisory(advArgs65)
+    expect(svc65.notifications.at(-1)?.actions).toBeUndefined()
+    svc65.service.dispose()
+
+    // 4. MAX_COLLECT_OBJECT_STEPS (4,096) traversal cap returns non-refreshable capExceeded naming the 4,096 limit
+    const manyRefs = Array.from({ length: 4_100 }, (_, i) => `dbo.t0 a${i}`).join(', ')
+    const sqlSteps = `WITH k AS (SELECT * FROM ${manyRefs}) SELECT * FROM k`
+    const resSteps = await expandStarAtOffset(sqlSteps, sqlSteps.lastIndexOf('*'), {
+      dialect: 'sqlserver',
+      defaults: { database: 'AppData', defaultSchema: 'dbo' },
+      lookup: lookup17,
+      indexState: 'ready'
+    })
+    expect(resSteps.status).toBe('capExceeded')
+    expect(resSteps.canRefresh).toBe(false)
+    expect(resSteps.budgetExceeded).toBe(true)
+    expect(resSteps.message).toContain('4,096-source traversal limit')
+
+    // 5. BigQuery struct-wildcard probe batches past 16 tables and detects STRUCT on the 17th table
+    const bqTables17: Record<string, LanguageLookupAnswer> = {}
+    for (let i = 0; i < 16; i++) {
+      bqTables17[`proj.ds.t${i}`] = makeAnswer(['proj', 'ds', `t${i}`], [bqCol('id')])
+    }
+    bqTables17['proj.ds.t16'] = makeAnswer(['proj', 'ds', 't16'], [bqCol('id'), bqCol('payload', 'STRUCT<a INT64>'), bqCol('payload.a', 'INT64')])
+    const { lookup: bqLookup17 } = makeTableLookup(bqTables17)
+    const sqlBqStruct17 = `SELECT payload.* FROM ${Array.from({ length: 17 }, (_, i) => `ds.t${i}`).join(', ')}`
+    const resBqStruct17 = await expandStarAtOffset(sqlBqStruct17, sqlBqStruct17.indexOf('*'), {
+      dialect: 'bigquery',
+      defaults: { project: 'proj', dataset: 'ds' },
+      lookup: bqLookup17,
+      indexState: 'ready'
+    })
+    expect(resBqStruct17.status).toBe('structWildcard')
+    expect(resBqStruct17.canRefresh).toBe(false)
+  })
+
+  it('PR1001 R4 SF4: 3,000-column table through 6-9 chained CTEs returns real 3,000-column confirm action, and work limit never reports workColumns as columnCount', async () => {
+    const cols3000 = Array.from({ length: 3_000 }, (_, i) => sqlCol(`c${i}`))
+    const tables3000 = { 'AppData.dbo.wide3k': makeAnswer(['AppData', 'dbo', 'wide3k'], cols3000) }
+    const { lookup: lookup3000 } = makeTableLookup(tables3000)
+    const buildChain = (levels: number) => {
+      const defs = ['k1 AS (SELECT * FROM dbo.wide3k)']
+      for (let i = 2; i <= levels; i++) defs.push(`k${i} AS (SELECT * FROM k${i - 1})`)
+      return `WITH ${defs.join(', ')}\nSELECT * FROM k${levels}`
+    }
+
+    const { token } = makeToken()
+    for (const levels of [6, 9]) {
+      const sql = buildChain(levels)
+      const res = await expandStarAtOffset(sql, sql.lastIndexOf('*'), {
+        dialect: 'sqlserver',
+        defaults: { database: 'AppData', defaultSchema: 'dbo' },
+        lookup: lookup3000,
+        indexState: 'ready'
+      })
+      expect(res.status).toBe('capExceeded')
+      expect(res.budgetExceeded).toBeFalsy()
+      expect(res.columnCount).toBe(3_000)
+      expect(res.replacement).toBeDefined()
+
+      // Through SqlQuickFixService: offers confirm action with real "Expand all 3000 columns" toast action
+      const svc = setupService({ text: sql, tables: tables3000 })
+      const lastLine = svc.model.getLineCount()
+      const acts = await svc.service.provideCodeActions(
+        svc.model as never,
+        { startLineNumber: lastLine, startColumn: 8, endLineNumber: lastLine, endColumn: 9 },
+        { trigger: 2 } as never,
+        token as never
+      )
+      expect(acts.actions).toHaveLength(1)
+      expect(acts.actions[0].title).toBe('Expand SELECT * (3000 columns — confirm)')
+      expect(acts.actions[0].command?.id).toBe(quickFixExpandStarConfirmCommand)
+      await svc.service.runExpandStarConfirm(acts.actions[0].command!.arguments![0] as never)
+      expect(svc.notifications.at(-1)?.actions?.[0]?.label).toBe('Expand all 3000 columns')
+      svc.service.dispose()
+    }
+
+    // Genuine work-limit trip: two 16-level non-pass-through CTE chains over 6,000-column tables stay well under
+    // 10,000 columns per block while pushing cumulative work past the work ceiling -> reports work limit in its own
+    // words and NEVER reports `workColumns` as `columnCount`.
+    const bqCols6000 = Array.from({ length: 6_000 }, (_, i) => bqCol(`c${i}`))
+    const { lookup: bqWorkLookup } = makeTableLookup({
+      'proj.ds.wideA': makeAnswer(['proj', 'ds', 'wideA'], bqCols6000),
+      'proj.ds.wideB': makeAnswer(['proj', 'ds', 'wideB'], bqCols6000)
+    })
+    const workDefs: string[] = []
+    for (let i = 1; i <= 16; i++) {
+      const prevA = i === 1 ? 'ds.wideA' : `a${i - 1}`
+      workDefs.push(`a${i} AS (SELECT * EXCEPT (nonexistent) FROM ${prevA})`)
+    }
+    for (let i = 1; i <= 16; i++) {
+      const prevB = i === 1 ? 'ds.wideB' : `b${i - 1}`
+      workDefs.push(`b${i} AS (SELECT * EXCEPT (nonexistent) FROM ${prevB})`)
+    }
+    const workSql = `WITH ${workDefs.join(', ')}\nSELECT * FROM a16 JOIN b16 USING (c0)`
+    const workRes = await expandStarAtOffset(workSql, workSql.lastIndexOf('*'), {
+      dialect: 'bigquery',
+      defaults: { project: 'proj', dataset: 'ds' },
+      lookup: bqWorkLookup,
+      indexState: 'ready'
+    })
+    expect(workRes.status).toBe('capExceeded')
+    expect(workRes.budgetExceeded).toBe(true)
+    expect(workRes.canRefresh).toBe(false)
+    expect(workRes.columnCount).toBe(0)
+    expect(workRes.replacement).toBeUndefined()
+    expect(workRes.message).toContain('CTE expansion work limit')
+    expect(workRes.message).not.toContain('10,000 columns')
+
+    // PR1001 R4 Cert L2: SELECT * EXCEPT (dup) over a CTE exposing many duplicate excluded columns does NOT
+    // spuriously trip the 10,000-column budget when the non-excluded column count is small.
+    const dupCols = Array.from({ length: 2_500 }, () => '1 AS dup').join(', ')
+    const dupJoins = Array.from({ length: 10 }, (_, i) => `c a${i}`).join(', ')
+    const dupExceptSql = `WITH c AS (SELECT ${dupCols}, 2 AS keep_a, 3 AS keep_b)\nSELECT * EXCEPT (dup) FROM ${dupJoins}`
+    const dupExceptRes = await expandStarAtOffset(dupExceptSql, dupExceptSql.lastIndexOf('*'), {
+      dialect: 'bigquery',
+      defaults: { project: 'proj', dataset: 'ds' },
+      indexState: 'ready'
+    })
+    expect(dupExceptRes.status).toBe('ok')
+    expect(dupExceptRes.columnCount).toBe(20)
+    expect(dupExceptRes.replacement).toBe(Array.from({ length: 10 }, (_, i) => `a${i}.keep_a, a${i}.keep_b`).join(', '))
   })
 })

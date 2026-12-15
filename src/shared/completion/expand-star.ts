@@ -14,6 +14,7 @@ export const DEFAULT_EXPAND_STAR_CAP = 200
 
 const MAX_CTE_DEPTH = 16
 const MAX_COLLECT_OBJECT_STEPS = 4_096
+const MAX_LOOKUP_PATHS = 64
 const MAX_PARSE_DEPTH = 64
 const MAX_EXPAND_STAR_BUDGET_COLUMNS = 10_000
 const PIVOT_UNINDEXABLE_REASON = 'PIVOT/UNPIVOT output columns depend on pivot expressions and cannot be expanded from the base table.'
@@ -1031,15 +1032,18 @@ function parseFromClause(
   if (depth > MAX_PARSE_DEPTH) return { sources, usingJoins }
   let i = fromStart
   let commaItemStart = 0
+  let joinOperandStart = 0
+  let inQualifiedJoinOperand = false
 
   const collapsePivotedSources = (alias?: string, fallbackRef?: string) => {
-    sources.splice(commaItemStart, sources.length - commaItemStart, {
+    const collapseFrom = inQualifiedJoinOperand ? joinOperandStart : commaItemStart
+    sources.splice(collapseFrom, sources.length - collapseFrom, {
       kind: 'other',
       alias,
       refName: alias ?? fallbackRef,
       unindexableReason: PIVOT_UNINDEXABLE_REASON
     })
-    const dropFrom = initialSourceCount + commaItemStart
+    const dropFrom = initialSourceCount + collapseFrom
     for (let u = usingJoins.length - 1; u >= 0; u--) {
       if (usingJoins[u].sourceIndices.some(idx => idx >= dropFrom)) {
         usingJoins.splice(u, 1)
@@ -1075,14 +1079,49 @@ function parseFromClause(
 
   while (i < fromEnd) {
     // Skip commas and join keywords between table sources.
-    if (isPunct(tokens[i], ',')) { commaItemStart = sources.length; i++; continue }
-    if (JOIN_START_WORDS.has(tokens[i].upper)) { i++; continue }
+    if (isPunct(tokens[i], ',')) {
+      commaItemStart = sources.length
+      joinOperandStart = sources.length
+      inQualifiedJoinOperand = false
+      i++
+      continue
+    }
+    if (JOIN_START_WORDS.has(tokens[i].upper)) {
+      let sawCrossOrNaturalOrApply = false
+      let sawJoin = false
+      while (i < fromEnd) {
+        const upper = tokens[i].upper
+        if (JOIN_START_WORDS.has(upper)) {
+          if (upper === 'CROSS' || upper === 'NATURAL' || upper === 'APPLY') sawCrossOrNaturalOrApply = true
+          if (upper === 'JOIN' || upper === 'STRAIGHT_JOIN') sawJoin = true
+          i++
+          continue
+        }
+        if (dialect === 'sqlserver' && isWord(tokens[i], 'LOOP', 'HASH', 'MERGE', 'REMOTE') && i + 1 < fromEnd && isWord(tokens[i + 1], 'JOIN')) {
+          i++
+          continue
+        }
+        break
+      }
+      if (sawJoin && !sawCrossOrNaturalOrApply) {
+        joinOperandStart = sources.length
+        inQualifiedJoinOperand = true
+      } else {
+        joinOperandStart = commaItemStart
+        inQualifiedJoinOperand = false
+      }
+      continue
+    }
     if (isWord(tokens[i], 'ON')) {
+      inQualifiedJoinOperand = false
+      joinOperandStart = commaItemStart
       i++
       skipJoinCondition()
       continue
     }
     if (isWord(tokens[i], 'USING')) {
+      inQualifiedJoinOperand = false
+      joinOperandStart = commaItemStart
       i++
       if (i < fromEnd && isPunct(tokens[i], '(')) {
         const close = match[i]
@@ -1831,7 +1870,7 @@ function collectNeededObjectSources(
   cteScope: CteScope,
   out: Extract<StarFromSource, { kind: 'object' }>[],
   maxSteps = MAX_COLLECT_OBJECT_STEPS
-): void {
+): boolean {
   const visitedCtes = new Set<ParsedCte>()
   const seenObjects = new Set<string>()
   let steps = 0
@@ -1840,9 +1879,10 @@ function collectNeededObjectSources(
   ]
   for (let head = 0; head < queue.length; head++) {
     const { sources: curSources, cteScope: curScope, depth } = queue[head]
-    if (depth > MAX_CTE_DEPTH || steps >= maxSteps) break
+    if (depth > MAX_CTE_DEPTH) break
+    if (steps >= maxSteps) return true
     for (const source of curSources) {
-      if (++steps > maxSteps) return
+      if (++steps > maxSteps) return true
       if (source.kind === 'object') {
         const objKey = objectSourceDedupKey(source)
         if (!seenObjects.has(objKey)) {
@@ -1870,6 +1910,34 @@ function collectNeededObjectSources(
       }
     }
   }
+  return false
+}
+
+async function batchedLookupPaths(
+  uniquePaths: ReadonlyMap<string, readonly string[]>,
+  dialect: ExpandStarDialect,
+  lookup: IndexLookup,
+  includeDetails: boolean
+): Promise<Map<string, LanguageLookupAnswer> | undefined> {
+  const answersByKey = new Map<string, LanguageLookupAnswer>()
+  const allKeys = [...uniquePaths.keys()]
+  const batchSize = Math.max(1, languageLookupLimits.requests)
+  for (let offset = 0; offset < allKeys.length; offset += batchSize) {
+    const batchKeys = allKeys.slice(offset, offset + batchSize)
+    const requests: LanguageLookupPath[] = batchKeys.map(key => {
+      const path = uniquePaths.get(key)!
+      return includeDetails && dialect === 'sqlserver'
+        ? { path: [...path], limit: languageLookupLimits.items, details: true }
+        : { path: [...path], limit: languageLookupLimits.items }
+    })
+    const answers = await lookup(requests).catch(() => undefined)
+    if (!answers) return undefined
+    batchKeys.forEach((key, index) => {
+      const answer = answers[index]
+      if (answer) answersByKey.set(key, answer)
+    })
+  }
+  return answersByKey
 }
 
 function columnDetailMarkers(detail: string | undefined): readonly string[] {
@@ -1915,7 +1983,8 @@ interface ExpansionBudget {
   readonly separatorLength: number
   workColumns: number
   exceeded: boolean
-  exceededReason?: 'columns' | 'chars'
+  exceededReason?: 'columns' | 'chars' | 'work'
+  exceededColumns?: number
 }
 
 interface ResolvedSourceColumns {
@@ -1991,17 +2060,49 @@ function resolveBlockColumns(
     }
   }
   if (budget.exceeded) return { unresolvedReason: 'budgetExceeded' }
+
+  // Pure single-source pass-through (`SELECT * FROM src` / `SELECT t.* FROM src t` with no EXCEPT/USING):
+  // share the child column array directly without re-charging pass-through levels against `workColumns`.
+  if (
+    block.selectItems.length === 1
+    && block.selectItems[0].kind === 'star'
+    && block.selectItems[0].exceptColumns.length === 0
+    && !(!block.selectItems[0].qualifier && block.usingJoins?.length)
+  ) {
+    const item = block.selectItems[0]
+    const matching = item.qualifier
+      ? block.sources.filter(src => matchesQualifier(src, item.qualifier!))
+      : block.sources
+    if (matching.length === 1) {
+      const resolved = resolveSourceColumns(matching[0], block.cteScope, dialect, defaults, answersByKey, seenCtes, depth, budget, cteMemo)
+      if (!resolved.columns) return resolved
+      if (resolved.columns.length > budget.maxColumns) {
+        budget.exceeded = true
+        budget.exceededReason = 'columns'
+        budget.exceededColumns = resolved.columns.length
+        return { unresolvedReason: 'budgetExceeded' }
+      }
+      return { columns: resolved.columns, subtreeHeight: resolved.subtreeHeight ?? 0 }
+    }
+  }
+
   const out: string[] = []
   let maxChildHeight = 0
   let estimatedChars = 0
   const pushCol = (col: string): boolean => {
-    budget.workColumns++
-    estimatedChars += col.length + (out.length > 0 ? budget.separatorLength : 0)
-    if (out.length + 1 > budget.maxColumns || budget.workColumns > budget.maxWorkColumns) {
+    if (out.length + 1 > budget.maxColumns) {
       budget.exceeded = true
       budget.exceededReason = 'columns'
+      budget.exceededColumns = out.length + 1
       return false
     }
+    budget.workColumns++
+    if (budget.workColumns > budget.maxWorkColumns) {
+      budget.exceeded = true
+      budget.exceededReason = 'work'
+      return false
+    }
+    estimatedChars += col.length + (out.length > 0 ? budget.separatorLength : 0)
     if (estimatedChars > budget.maxChars) {
       budget.exceeded = true
       budget.exceededReason = 'chars'
@@ -2032,11 +2133,15 @@ function resolveBlockColumns(
       maxChildHeight = Math.max(maxChildHeight, resolved.subtreeHeight ?? 0)
       resolvedList.push(resolved.columns)
       blockColsSoFar += resolved.columns.length
-      if ((blockColsSoFar > budget.maxColumns && exceptSet.size === 0 && !useUsingPlan)
-        || blockColsSoFar > budget.maxWorkColumns
-        || budget.workColumns > budget.maxWorkColumns) {
+      if (blockColsSoFar > budget.maxColumns && exceptSet.size === 0 && !useUsingPlan) {
         budget.exceeded = true
         budget.exceededReason = 'columns'
+        budget.exceededColumns = blockColsSoFar
+        return { unresolvedReason: 'budgetExceeded' }
+      }
+      if (budget.workColumns > budget.maxWorkColumns) {
+        budget.exceeded = true
+        budget.exceededReason = 'work'
         return { unresolvedReason: 'budgetExceeded' }
       }
     }
@@ -2102,7 +2207,7 @@ function resolveSourceColumns(
   const activeBudget: ExpansionBudget = budget ?? {
     maxColumns: MAX_EXPAND_STAR_BUDGET_COLUMNS,
     maxChars: languageLimits.documentCharacters,
-    maxWorkColumns: MAX_EXPAND_STAR_BUDGET_COLUMNS * 2,
+    maxWorkColumns: MAX_EXPAND_STAR_BUDGET_COLUMNS * (MAX_CTE_DEPTH + 1),
     separatorLength: 2,
     workColumns: 0,
     exceeded: false
@@ -2114,10 +2219,16 @@ function resolveSourceColumns(
     if (!cte) return { unresolvedReason: 'absent' }
     if (seenCtes.has(cte)) return { unresolvedReason: 'unindexed', cycleHit: true }
     if (cte.explicitColumns?.length) {
-      activeBudget.workColumns += cte.explicitColumns.length
-      if (cte.explicitColumns.length > activeBudget.maxColumns || activeBudget.workColumns > activeBudget.maxWorkColumns) {
+      if (cte.explicitColumns.length > activeBudget.maxColumns) {
         activeBudget.exceeded = true
         activeBudget.exceededReason = 'columns'
+        activeBudget.exceededColumns = cte.explicitColumns.length
+        return { unresolvedReason: 'budgetExceeded' }
+      }
+      activeBudget.workColumns += cte.explicitColumns.length
+      if (activeBudget.workColumns > activeBudget.maxWorkColumns) {
+        activeBudget.exceeded = true
+        activeBudget.exceededReason = 'work'
         return { unresolvedReason: 'budgetExceeded' }
       }
       return { columns: cte.explicitColumns }
@@ -2138,13 +2249,11 @@ function resolveSourceColumns(
           detailMessage: `CTE/subquery nesting exceeds the ${MAX_CTE_DEPTH}-level expansion limit.`
         }
       }
-      if (cached.columns) {
-        activeBudget.workColumns += cached.columns.length
-        if (cached.columns.length > activeBudget.maxColumns || activeBudget.workColumns > activeBudget.maxWorkColumns) {
-          activeBudget.exceeded = true
-          activeBudget.exceededReason = 'columns'
-          return { unresolvedReason: 'budgetExceeded' }
-        }
+      if (cached.columns && cached.columns.length > activeBudget.maxColumns) {
+        activeBudget.exceeded = true
+        activeBudget.exceededReason = 'columns'
+        activeBudget.exceededColumns = cached.columns.length
+        return { unresolvedReason: 'budgetExceeded' }
       }
       return cached
     }
@@ -2162,10 +2271,16 @@ function resolveSourceColumns(
   }
   if (source.kind === 'derived') {
     if (source.explicitColumns?.length) {
-      activeBudget.workColumns += source.explicitColumns.length
-      if (source.explicitColumns.length > activeBudget.maxColumns || activeBudget.workColumns > activeBudget.maxWorkColumns) {
+      if (source.explicitColumns.length > activeBudget.maxColumns) {
         activeBudget.exceeded = true
         activeBudget.exceededReason = 'columns'
+        activeBudget.exceededColumns = source.explicitColumns.length
+        return { unresolvedReason: 'budgetExceeded' }
+      }
+      activeBudget.workColumns += source.explicitColumns.length
+      if (activeBudget.workColumns > activeBudget.maxWorkColumns) {
+        activeBudget.exceeded = true
+        activeBudget.exceededReason = 'work'
         return { unresolvedReason: 'budgetExceeded' }
       }
       return { columns: source.explicitColumns }
@@ -2223,10 +2338,16 @@ function resolveSourceColumns(
       }
     }
     if (!extracted.columns.length) return { unresolvedReason: 'loading' }
+    if (extracted.columns.length > activeBudget.maxColumns) {
+      activeBudget.exceeded = true
+      activeBudget.exceededReason = 'columns'
+      activeBudget.exceededColumns = extracted.columns.length
+      return { unresolvedReason: 'budgetExceeded' }
+    }
     activeBudget.workColumns += extracted.columns.length
     if (activeBudget.workColumns > activeBudget.maxWorkColumns) {
       activeBudget.exceeded = true
-      activeBudget.exceededReason = 'columns'
+      activeBudget.exceededReason = 'work'
       return { unresolvedReason: 'budgetExceeded' }
     }
     return { columns: extracted.columns }
@@ -2242,25 +2363,32 @@ function resolveSourceColumns(
     }
   }
   if (!extracted.columns.length) return { unresolvedReason: 'noColumns' }
+  if (extracted.columns.length > activeBudget.maxColumns) {
+    activeBudget.exceeded = true
+    activeBudget.exceededReason = 'columns'
+    activeBudget.exceededColumns = extracted.columns.length
+    return { unresolvedReason: 'budgetExceeded' }
+  }
   activeBudget.workColumns += extracted.columns.length
   if (activeBudget.workColumns > activeBudget.maxWorkColumns) {
     activeBudget.exceeded = true
-    activeBudget.exceededReason = 'columns'
+    activeBudget.exceededReason = 'work'
     return { unresolvedReason: 'budgetExceeded' }
   }
   return { columns: extracted.columns }
 }
 
 /** Checks whether a BigQuery `qualifier.*` refers to a `STRUCT` / `RECORD` field on one of `sources` rather than a table. */
-async function isBigQueryStructWildcard(
+async function probeBigQueryStructWildcard(
   qualifier: readonly string[],
+  targetLabel: string,
   sources: readonly StarFromSource[],
   cteScope: CteScope,
   options: ExpandStarOptions
-): Promise<boolean> {
-  if (options.dialect !== 'bigquery' || !qualifier.length || !sources.length) return false
+): Promise<{ readonly kind: 'struct' } | { readonly kind: 'notFound' } | { readonly kind: 'capExceeded'; readonly message: string }> {
+  if (options.dialect !== 'bigquery' || !qualifier.length || !sources.length) return { kind: 'notFound' }
   if (!options.lookup || options.indexState === 'disconnected' || options.indexState === 'none' || options.indexState === 'stale') {
-    return false
+    return { kind: 'notFound' }
   }
 
   // Match either `tableAlias.structCol.*` or bare `structCol.*` / `structCol.nested.*`.
@@ -2274,8 +2402,14 @@ async function isBigQueryStructWildcard(
   candidates.push({ sources, fieldPath: qualifier.join('.').toLowerCase() })
 
   const neededObjects: Extract<StarFromSource, { kind: 'object' }>[] = []
-  collectNeededObjectSources(sources, cteScope, neededObjects)
-  if (!neededObjects.length) return false
+  const stepCapExceeded = collectNeededObjectSources(sources, cteScope, neededObjects)
+  if (stepCapExceeded) {
+    return {
+      kind: 'capExceeded',
+      message: `Expanding ${targetLabel} exceeds the ${MAX_COLLECT_OBJECT_STEPS.toLocaleString()}-source traversal limit. Expand manually or narrow the FROM clause.`
+    }
+  }
+  if (!neededObjects.length) return { kind: 'notFound' }
 
   const uniquePaths = new Map<string, readonly string[]>()
   for (const obj of neededObjects) {
@@ -2284,17 +2418,15 @@ async function isBigQueryStructWildcard(
       if (!uniquePaths.has(key)) uniquePaths.set(key, path)
     }
   }
-  const requestKeys = [...uniquePaths.keys()].slice(0, languageLookupLimits.requests)
-  if (!requestKeys.length) return false
-  const requests: LanguageLookupPath[] = requestKeys.map(key => ({ path: [...uniquePaths.get(key)!], limit: languageLookupLimits.items }))
-  const answers = await options.lookup(requests).catch(() => undefined)
-  if (!answers) return false
-
-  const answersByKey = new Map<string, LanguageLookupAnswer>()
-  requestKeys.forEach((key, index) => {
-    const answer = answers[index]
-    if (answer) answersByKey.set(key, answer)
-  })
+  if (uniquePaths.size > MAX_LOOKUP_PATHS) {
+    return {
+      kind: 'capExceeded',
+      message: `Expanding ${targetLabel} requires ${uniquePaths.size} catalog lookups, exceeding the ${MAX_LOOKUP_PATHS}-path lookup limit. Expand manually or narrow the FROM clause.`
+    }
+  }
+  if (!uniquePaths.size) return { kind: 'notFound' }
+  const answersByKey = await batchedLookupPaths(uniquePaths, options.dialect, options.lookup, false)
+  if (!answersByKey) return { kind: 'notFound' }
 
   for (const candidate of candidates) {
     const prefix = `${candidate.fieldPath}.`
@@ -2307,13 +2439,13 @@ async function isBigQueryStructWildcard(
         for (const item of answer.items) {
           if (item.kind !== 'bqColumn' && item.kind !== 'column') continue
           const low = item.name.toLowerCase()
-          if (low.startsWith(prefix)) return true
-          if (low === candidate.fieldPath && /\b(?:struct|record)\b/i.test(item.type ?? '')) return true
+          if (low.startsWith(prefix)) return { kind: 'struct' }
+          if (low === candidate.fieldPath && /\b(?:struct|record)\b/i.test(item.type ?? '')) return { kind: 'struct' }
         }
       }
     }
   }
-  return false
+  return { kind: 'notFound' }
 }
 
 function formatSourcePrefix(
@@ -2363,14 +2495,28 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
 
   if (!targetSources.length) {
     const label = target.qualifier?.join('.') ?? '*'
-    if (target.qualifier && await isBigQueryStructWildcard(target.qualifier, target.sources, target.block.cteScope, options)) {
-      return {
-        status: 'structWildcard',
-        target,
-        columnCount: 0,
-        maxColumns,
-        canRefresh: false,
-        message: `'${label}.*' expands a STRUCT field rather than a table.`
+    if (target.qualifier) {
+      const probe = await probeBigQueryStructWildcard(target.qualifier, target.label, target.sources, target.block.cteScope, options)
+      if (probe.kind === 'struct') {
+        return {
+          status: 'structWildcard',
+          target,
+          columnCount: 0,
+          maxColumns,
+          canRefresh: false,
+          message: `'${label}.*' expands a STRUCT field rather than a table.`
+        }
+      }
+      if (probe.kind === 'capExceeded') {
+        return {
+          status: 'capExceeded',
+          target,
+          columnCount: 0,
+          maxColumns,
+          canRefresh: false,
+          budgetExceeded: true,
+          message: probe.message
+        }
       }
     }
     return {
@@ -2386,20 +2532,21 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
 
   // Collect every catalog object required across target sources (and any CTEs / subqueries they read via `*`).
   const neededObjects: Extract<StarFromSource, { kind: 'object' }>[] = []
-  collectNeededObjectSources(targetSources, target.block.cteScope, neededObjects)
-
-  const answersByKey = new Map<string, LanguageLookupAnswer>()
-  if (neededObjects.length > 0) {
-    if (options.indexState === 'stale') {
-      return {
-        status: 'indexStale',
-        target,
-        columnCount: 0,
-        maxColumns,
-        canRefresh: true,
-        message: 'Catalog index is stale. Refresh the local cache before expanding SELECT *.'
-      }
+  const stepCapExceeded = collectNeededObjectSources(targetSources, target.block.cteScope, neededObjects)
+  if (stepCapExceeded) {
+    return {
+      status: 'capExceeded',
+      target,
+      columnCount: 0,
+      maxColumns,
+      canRefresh: false,
+      budgetExceeded: true,
+      message: `Expanding ${target.label} exceeds the ${MAX_COLLECT_OBJECT_STEPS.toLocaleString()}-source traversal limit. Expand manually or narrow the FROM clause.`
     }
+  }
+
+  let answersByKey = new Map<string, LanguageLookupAnswer>()
+  if (neededObjects.length > 0) {
     if (options.indexState === 'disconnected' || !options.lookup) {
       return {
         status: 'disconnected',
@@ -2408,6 +2555,38 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
         maxColumns,
         canRefresh: false,
         message: 'Connect to a server with an indexed catalog to expand SELECT *.'
+      }
+    }
+
+    // Deduplicate lookup paths before checking index state so over-cap queries never offer a useless Refresh.
+    const uniquePaths = new Map<string, readonly string[]>()
+    for (const obj of neededObjects) {
+      for (const path of objectLookupPaths(obj, options.dialect, options.defaults)) {
+        const key = pathKey(path)
+        if (!uniquePaths.has(key)) uniquePaths.set(key, path)
+      }
+    }
+
+    if (uniquePaths.size > MAX_LOOKUP_PATHS) {
+      return {
+        status: 'capExceeded',
+        target,
+        columnCount: 0,
+        maxColumns,
+        canRefresh: false,
+        budgetExceeded: true,
+        message: `Expanding ${target.label} requires ${uniquePaths.size} catalog lookups, exceeding the ${MAX_LOOKUP_PATHS}-path lookup limit. Expand manually or narrow the FROM clause.`
+      }
+    }
+
+    if (options.indexState === 'stale') {
+      return {
+        status: 'indexStale',
+        target,
+        columnCount: 0,
+        maxColumns,
+        canRefresh: true,
+        message: 'Catalog index is stale. Refresh the local cache before expanding SELECT *.'
       }
     }
     if (options.indexState === 'none') {
@@ -2421,26 +2600,9 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
       }
     }
 
-    // Deduplicate lookup paths and batch into one `language.lookup` call (respecting `languageLookupLimits.requests`).
-    const uniquePaths = new Map<string, readonly string[]>()
-    for (const obj of neededObjects) {
-      for (const path of objectLookupPaths(obj, options.dialect, options.defaults)) {
-        const key = pathKey(path)
-        if (!uniquePaths.has(key)) uniquePaths.set(key, path)
-      }
-    }
-
-    const requestKeys = [...uniquePaths.keys()].slice(0, languageLookupLimits.requests)
-    const requests: LanguageLookupPath[] = requestKeys.map(key => {
-      const path = uniquePaths.get(key)!
-      return options.dialect === 'sqlserver'
-        ? { path: [...path], limit: languageLookupLimits.items, details: true }
-        : { path: [...path], limit: languageLookupLimits.items }
-    })
-
-    if (requests.length > 0) {
-      const answers = await options.lookup(requests).catch(() => undefined)
-      if (!answers) {
+    if (uniquePaths.size > 0) {
+      const batched = await batchedLookupPaths(uniquePaths, options.dialect, options.lookup, true)
+      if (!batched) {
         return {
           status: 'indexUnavailable',
           target,
@@ -2450,10 +2612,7 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
           message: 'Search Objects index is currently unavailable. Refresh the local cache and try again.'
         }
       }
-      requestKeys.forEach((key, index) => {
-        const answer = answers[index]
-        if (answer) answersByKey.set(key, answer)
-      })
+      answersByKey = batched
     }
   }
 
@@ -2491,22 +2650,24 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
   const budget: ExpansionBudget = {
     maxColumns: maxColumnsBudget,
     maxChars: maxCharsBudget,
-    maxWorkColumns: maxColumnsBudget * 2,
+    maxWorkColumns: maxColumnsBudget * (MAX_CTE_DEPTH + 1),
     separatorLength: separator.length,
     workColumns: 0,
     exceeded: false
   }
 
-  const budgetExceededResult = (reason: 'columns' | 'chars', observedCols: number): ExpandStarResult => ({
+  const budgetExceededResult = (reason: 'columns' | 'chars' | 'work', observedCols: number): ExpandStarResult => ({
     status: 'capExceeded',
     target,
-    columnCount: observedCols,
+    columnCount: reason === 'work' ? 0 : observedCols,
     maxColumns,
     canRefresh: false,
     budgetExceeded: true,
     message: reason === 'chars'
       ? `Expanding ${target.label} would push the script past the ${languageLimits.documentCharacters.toLocaleString()}-character editor limit. Expand manually or narrow the FROM clause.`
-      : `Expanding ${target.label} exceeds the safe expansion limit (more than ${maxColumnsBudget.toLocaleString()} columns). Expand manually or narrow the FROM clause.`
+      : reason === 'work'
+        ? `Expanding ${target.label} exceeds the CTE expansion work limit. Expand manually or simplify the query.`
+        : `Expanding ${target.label} exceeds the safe expansion limit (more than ${maxColumnsBudget.toLocaleString()} columns). Expand manually or narrow the FROM clause.`
   })
 
   const cteMemo = new Map<ParsedCte, ResolvedSourceColumns>()
@@ -2517,12 +2678,17 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
   let anyTruncated = false
   let anyRefreshable = false
   let resolvedColumnsSoFar = 0
+  let nonExcludedColumnsSoFar = 0
 
   for (const src of targetSources) {
     const resolved = resolveSourceColumns(src, target.block.cteScope, options.dialect, options.defaults, answersByKey, new Set<ParsedCte>(), 0, budget, cteMemo)
     if (resolved.unresolvedReason === 'budgetExceeded' || budget.exceeded) {
       const reason = budget.exceededReason ?? 'columns'
-      const observed = reason === 'chars' ? resolvedColumnsSoFar : Math.max(resolvedColumnsSoFar, budget.workColumns)
+      const observed = reason === 'chars'
+        ? resolvedColumnsSoFar
+        : reason === 'work'
+          ? 0
+          : Math.max(resolvedColumnsSoFar, budget.exceededColumns ?? 0)
       return budgetExceededResult(reason, observed)
     }
     if (!resolved.columns) {
@@ -2534,10 +2700,23 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
       continue
     }
     resolvedColumnsSoFar += resolved.columns.length
-    if ((resolvedColumnsSoFar > maxColumnsBudget && exceptSet.size === 0 && !target.block.usingJoins?.length)
-      || resolvedColumnsSoFar > budget.maxWorkColumns
-      || budget.workColumns > budget.maxWorkColumns) {
-      return budgetExceededResult('columns', resolvedColumnsSoFar)
+    if (exceptSet.size === 0 && !target.block.usingJoins?.length) {
+      if (resolvedColumnsSoFar > maxColumnsBudget) {
+        return budgetExceededResult('columns', resolvedColumnsSoFar)
+      }
+    } else if (exceptSet.size > 0 && !target.block.usingJoins?.length) {
+      for (const col of resolved.columns) {
+        if (!exceptSet.has(col.toLowerCase())) {
+          if (++nonExcludedColumnsSoFar > maxColumnsBudget) {
+            return budgetExceededResult('columns', nonExcludedColumnsSoFar)
+          }
+        } else if (++budget.workColumns > budget.maxWorkColumns) {
+          return budgetExceededResult('work', 0)
+        }
+      }
+    }
+    if (budget.workColumns > budget.maxWorkColumns) {
+      return budgetExceededResult('work', 0)
     }
     resolvedPerSource.push({ src, columns: resolved.columns })
   }
