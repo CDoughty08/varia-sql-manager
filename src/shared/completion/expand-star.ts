@@ -672,13 +672,35 @@ function skipTemporalExpr(tokens: readonly NormToken[], at: number, end: number,
 }
 
 /** Skips `FOR SYSTEM_TIME ...` (both SQL Server & BigQuery), T-SQL table hints, `TABLESAMPLE ...`, and flags `PIVOT`/`UNPIVOT`. */
-/** Returns true only when `tokens[at]` is a relational `PIVOT`/`UNPIVOT` operator (not a column/alias like `a.pivot`). */
+const PIVOT_PREV_DISALLOWED_WORDS = new Set([
+  'ON', 'AND', 'OR', 'NOT', 'WHEN', 'THEN', 'ELSE', 'CASE', 'IN', 'IS', 'LIKE', 'BETWEEN',
+  'EXISTS', 'HAVING', 'WHERE', 'SELECT', 'SET', 'VALUES', 'RETURN', 'AS', 'BY',
+  'FROM', 'JOIN', 'USING', 'CROSS', 'INNER', 'LEFT', 'RIGHT', 'FULL', 'OUTER', 'APPLY', 'NATURAL'
+])
+
+/** Returns true only when `tokens[at]` is a relational `PIVOT`/`UNPIVOT` operator (not a column, alias, or function call). */
 function isPivotOperatorAt(tokens: readonly NormToken[], at: number, end: number): boolean {
-  if (at >= end || !isWord(tokens[at], 'PIVOT', 'UNPIVOT')) return false
-  if (at > 0 && isPunct(tokens[at - 1], '.')) return false
+  if (at <= 0 || at >= end || !isWord(tokens[at], 'PIVOT', 'UNPIVOT')) return false
+  const prev = tokens[at - 1]
+  if (prev.kind === 'punctuation' && prev.text !== ')') return false
+  if (prev.kind === 'word' && PIVOT_PREV_DISALLOWED_WORDS.has(prev.upper)) return false
   if (at + 1 >= end) return false
   if (isPunct(tokens[at + 1], '(')) return true
-  return tokens[at].upper === 'UNPIVOT' && isWord(tokens[at + 1], 'INCLUDE', 'EXCLUDE')
+  return tokens[at].upper === 'UNPIVOT'
+    && at + 3 < end
+    && isWord(tokens[at + 1], 'INCLUDE', 'EXCLUDE')
+    && isWord(tokens[at + 2], 'NULLS')
+    && isPunct(tokens[at + 3], '(')
+}
+
+/** Token-aware check for whether a BigQuery SQL slice contains a relational `PIVOT`/`UNPIVOT` table operator. */
+export function hasBigQueryPivotOperator(sql: string): boolean {
+  if (!/pivot/i.test(sql)) return false
+  const tokens = tokenizeForDialect(sql, 'bigquery')
+  for (let i = 1; i < tokens.length; i++) {
+    if (isPivotOperatorAt(tokens, i, tokens.length)) return true
+  }
+  return false
 }
 
 function skipTableSuffixes(
@@ -1795,52 +1817,57 @@ function matchesQualifier(source: StarFromSource, qualifier: readonly string[]):
   return false
 }
 
-interface CollectWalkState {
-  readonly visitedCtes: Set<ParsedCte>
-  readonly seenObjects: Set<string>
-  steps: number
-  readonly maxSteps: number
-}
-
 function objectSourceDedupKey(source: Extract<StarFromSource, { kind: 'object' }>): string {
   return `${(source.databaseOverride ?? '').toLowerCase()}\0${pathKey(source.parts)}`
 }
 
+/**
+ * Collects catalog object sources needed to resolve `sources` in level-order (BFS) so every
+ * reachable CTE is visited at most once at its exact shallowest depth (preventing DFS depth poisoning
+ * while staying strictly O(V + E) and bounded by `MAX_CTE_DEPTH` and `MAX_COLLECT_OBJECT_STEPS`).
+ */
 function collectNeededObjectSources(
   sources: readonly StarFromSource[],
   cteScope: CteScope,
   out: Extract<StarFromSource, { kind: 'object' }>[],
-  state: CollectWalkState = {
-    visitedCtes: new Set<ParsedCte>(),
-    seenObjects: new Set<string>(),
-    steps: 0,
-    maxSteps: MAX_COLLECT_OBJECT_STEPS
-  },
-  depth = 0
+  maxSteps = MAX_COLLECT_OBJECT_STEPS
 ): void {
-  if (depth > MAX_CTE_DEPTH || state.steps >= state.maxSteps) return
-  for (const source of sources) {
-    if (++state.steps > state.maxSteps) return
-    if (source.kind === 'object') {
-      const objKey = objectSourceDedupKey(source)
-      if (!state.seenObjects.has(objKey)) {
-        state.seenObjects.add(objKey)
-        out.push(source)
+  const visitedCtes = new Set<ParsedCte>()
+  const seenObjects = new Set<string>()
+  let steps = 0
+  const queue: Array<{ readonly sources: readonly StarFromSource[]; readonly cteScope: CteScope; readonly depth: number }> = [
+    { sources, cteScope, depth: 0 }
+  ]
+  for (let head = 0; head < queue.length; head++) {
+    const { sources: curSources, cteScope: curScope, depth } = queue[head]
+    if (depth > MAX_CTE_DEPTH || steps >= maxSteps) break
+    for (const source of curSources) {
+      if (++steps > maxSteps) return
+      if (source.kind === 'object') {
+        const objKey = objectSourceDedupKey(source)
+        if (!seenObjects.has(objKey)) {
+          seenObjects.add(objKey)
+          out.push(source)
+        }
+      } else if (source.kind === 'cte') {
+        if (depth >= MAX_CTE_DEPTH) continue
+        const key = source.cteName.toLowerCase()
+        const cte = lookupCte(curScope, key)
+        if (!cte || cte.explicitColumns?.length || !cte.bodyBlock) continue
+        if (visitedCtes.has(cte)) continue
+        visitedCtes.add(cte)
+        const hasStar = cte.bodyBlock.selectItems.some(item => item.kind === 'star')
+        if (hasStar) {
+          queue.push({ sources: cte.bodyBlock.sources, cteScope: cte.bodyBlock.cteScope, depth: depth + 1 })
+        }
+      } else if (source.kind === 'derived') {
+        if (depth >= MAX_CTE_DEPTH) continue
+        if (source.explicitColumns?.length || !source.selectBlock) continue
+        const hasStar = source.selectBlock.selectItems.some(item => item.kind === 'star')
+        if (hasStar) {
+          queue.push({ sources: source.selectBlock.sources, cteScope: source.selectBlock.cteScope, depth: depth + 1 })
+        }
       }
-    } else if (source.kind === 'cte') {
-      if (depth >= MAX_CTE_DEPTH) continue
-      const key = source.cteName.toLowerCase()
-      const cte = lookupCte(cteScope, key)
-      if (!cte || cte.explicitColumns?.length || !cte.bodyBlock) continue
-      if (state.visitedCtes.has(cte)) continue
-      state.visitedCtes.add(cte)
-      const hasStar = cte.bodyBlock.selectItems.some(item => item.kind === 'star')
-      if (hasStar) collectNeededObjectSources(cte.bodyBlock.sources, cte.bodyBlock.cteScope, out, state, depth + 1)
-    } else if (source.kind === 'derived') {
-      if (depth >= MAX_CTE_DEPTH) continue
-      if (source.explicitColumns?.length || !source.selectBlock) continue
-      const hasStar = source.selectBlock.selectItems.some(item => item.kind === 'star')
-      if (hasStar) collectNeededObjectSources(source.selectBlock.sources, source.selectBlock.cteScope, out, state, depth + 1)
     }
   }
 }
@@ -1897,6 +1924,7 @@ interface ResolvedSourceColumns {
   readonly detailMessage?: string
   readonly depthExceeded?: boolean
   readonly cycleHit?: boolean
+  readonly subtreeHeight?: number
 }
 
 function findUsingCollisionSource(
@@ -1964,6 +1992,7 @@ function resolveBlockColumns(
   }
   if (budget.exceeded) return { unresolvedReason: 'budgetExceeded' }
   const out: string[] = []
+  let maxChildHeight = 0
   let estimatedChars = 0
   const pushCol = (col: string): boolean => {
     budget.workColumns++
@@ -2000,6 +2029,7 @@ function resolveBlockColumns(
       // Depth is charged once per CTE/derived entry inside `resolveSourceColumns`, not doubled here.
       const resolved = resolveSourceColumns(src, block.cteScope, dialect, defaults, answersByKey, seenCtes, depth, budget, cteMemo)
       if (!resolved.columns) return resolved
+      maxChildHeight = Math.max(maxChildHeight, resolved.subtreeHeight ?? 0)
       resolvedList.push(resolved.columns)
       blockColsSoFar += resolved.columns.length
       if ((blockColsSoFar > budget.maxColumns && exceptSet.size === 0 && !useUsingPlan)
@@ -2048,7 +2078,7 @@ function resolveBlockColumns(
       }
     }
   }
-  return out.length ? { columns: out } : { unresolvedReason: 'noColumns' }
+  return out.length ? { columns: out, subtreeHeight: maxChildHeight } : { unresolvedReason: 'noColumns' }
 }
 
 function resolveSourceColumns(
@@ -2101,6 +2131,13 @@ function resolveSourceColumns(
     }
     const cached = cteMemo?.get(cte)
     if (cached) {
+      if (cached.subtreeHeight !== undefined && depth + cached.subtreeHeight > MAX_CTE_DEPTH) {
+        return {
+          unresolvedReason: 'unindexed',
+          depthExceeded: true,
+          detailMessage: `CTE/subquery nesting exceeds the ${MAX_CTE_DEPTH}-level expansion limit.`
+        }
+      }
       if (cached.columns) {
         activeBudget.workColumns += cached.columns.length
         if (cached.columns.length > activeBudget.maxColumns || activeBudget.workColumns > activeBudget.maxWorkColumns) {
@@ -2114,7 +2151,10 @@ function resolveSourceColumns(
     if (!cte.bodyBlock) return { unresolvedReason: 'unindexed' }
     const nextSeen = new Set(seenCtes)
     nextSeen.add(cte)
-    const resolved = resolveBlockColumns(cte.bodyBlock, dialect, defaults, answersByKey, nextSeen, depth + 1, activeBudget, cteMemo)
+    const rawResolved = resolveBlockColumns(cte.bodyBlock, dialect, defaults, answersByKey, nextSeen, depth + 1, activeBudget, cteMemo)
+    const resolved: ResolvedSourceColumns = rawResolved.columns
+      ? { ...rawResolved, subtreeHeight: (rawResolved.subtreeHeight ?? 0) + 1 }
+      : rawResolved
     if (cteMemo && resolved.unresolvedReason !== 'budgetExceeded' && !resolved.depthExceeded && !resolved.cycleHit) {
       cteMemo.set(cte, resolved)
     }
@@ -2138,7 +2178,10 @@ function resolveSourceColumns(
       }
     }
     if (!source.selectBlock) return { unresolvedReason: 'unindexed' }
-    return resolveBlockColumns(source.selectBlock, dialect, defaults, answersByKey, seenCtes, depth + 1, activeBudget, cteMemo)
+    const rawResolved = resolveBlockColumns(source.selectBlock, dialect, defaults, answersByKey, seenCtes, depth + 1, activeBudget, cteMemo)
+    return rawResolved.columns
+      ? { ...rawResolved, subtreeHeight: (rawResolved.subtreeHeight ?? 0) + 1 }
+      : rawResolved
   }
   if (source.kind === 'other') return { unresolvedReason: 'unindexed', detailMessage: source.unindexableReason }
 
@@ -2578,7 +2621,7 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
       }
       // GoogleSQL JOIN ... USING emits coalesced join keys ONCE, unqualified, and first.
       const emitStatus = emitColumn(canonical, undefined)
-      if (emitStatus !== 'ok') return budgetExceededResult(emitStatus, entries.length)
+      if (emitStatus !== 'ok') return budgetExceededResult(emitStatus, emitStatus === 'columns' ? entries.length + 1 : entries.length)
     }
   }
 
@@ -2589,7 +2632,7 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
     for (const colName of columns) {
       if (skipSet?.has(colName.toLowerCase())) continue
       const emitStatus = emitColumn(colName, prefix)
-      if (emitStatus !== 'ok') return budgetExceededResult(emitStatus, entries.length)
+      if (emitStatus !== 'ok') return budgetExceededResult(emitStatus, emitStatus === 'columns' ? entries.length + 1 : entries.length)
     }
   }
 

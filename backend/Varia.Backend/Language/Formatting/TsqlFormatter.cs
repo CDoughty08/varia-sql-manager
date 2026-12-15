@@ -2909,6 +2909,11 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         var matchingStarterEnd = segEnd;
         var foundMatchingStarterEnd = false;
 
+        // Depth-0 top-level starter window for keepTopLevelBlocks (works even when caret is inside (...), CASE, or BEGIN...END)
+        var topStarterStart = segStart;
+        var topStarterEnd = segEnd;
+        var foundTopStarterEnd = false;
+
         SqlFormatToken? prevSig = null;
 
         for (var i = segTokStart; i < fullTokens.Count; i++)
@@ -2923,6 +2928,12 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 targetParenDepth = parenDepth;
                 targetBeginDepth = beginDepth;
                 targetCaseDepth = caseDepth;
+
+                // Always capture depth-0 top-level starter boundaries (1 statement earlier) for keepTopLevelBlocks,
+                // regardless of whether relAbsStart sits inside (...), CASE, or BEGIN...END.
+                var topPrev2 = lastStarter2ByBegin.GetValueOrDefault(0, segStart);
+                var topPrev1 = lastStarter1ByBegin.GetValueOrDefault(0, segStart);
+                topStarterStart = Math.Max(segStart, topPrev2 >= segStart ? topPrev2 : topPrev1);
 
                 if (targetParenDepth == 0 && targetCaseDepth == 0)
                 {
@@ -3016,10 +3027,18 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                                 lastStarter1ByBegin[beginDepth] = t.Start;
                             }
                         }
-                        else if (sawRelStart && !foundMatchingStarterEnd && beginDepth == targetBeginDepth && t.Start >= relAbsEnd)
+                        else if (sawRelStart && t.Start >= relAbsEnd)
                         {
-                            matchingStarterEnd = t.Start;
-                            foundMatchingStarterEnd = true;
+                            if (!foundMatchingStarterEnd && beginDepth == targetBeginDepth)
+                            {
+                                matchingStarterEnd = t.Start;
+                                foundMatchingStarterEnd = true;
+                            }
+                            if (!foundTopStarterEnd && beginDepth == 0)
+                            {
+                                topStarterEnd = t.Start;
+                                foundTopStarterEnd = true;
+                            }
                         }
                         lastStmtStarterWordByBegin[beginDepth] = t.Text;
                     }
@@ -3096,7 +3115,14 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 }
             }
 
-            if (foundTopEnd && (foundMatchingSemiEnd || targetBeginDepth == 0) && (foundMatchingStarterEnd || (topWindowEnd - topWindowStart) <= 8_192))
+            if (keepTopLevelBlocks)
+            {
+                if (foundTopEnd && (topWindowEnd - topWindowStart) <= 8_192)
+                    break;
+                if (foundTopStarterEnd)
+                    break;
+            }
+            else if (foundTopEnd && (foundMatchingSemiEnd || targetBeginDepth == 0) && (foundMatchingStarterEnd || (topWindowEnd - topWindowStart) <= 8_192))
             {
                 if (targetBeginDepth == 0 && foundTopEnd && (topWindowEnd - topWindowStart) <= 8_192)
                     break;
@@ -3121,8 +3147,18 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
             return false;
         }
 
-        // 2. Inside BEGIN...END or in a no-semicolon batch: pick the tightest safe matching-depth window.
-        if (sawRelStart && targetParenDepth == 0 && targetCaseDepth == 0 && !selectionDropsBelowTargetBegin && (!keepTopLevelBlocks || targetBeginDepth == 0))
+        // 2. Inside BEGIN...END or in a no-semicolon batch: pick the tightest safe window.
+        if (keepTopLevelBlocks)
+        {
+            if (sawRelStart && topStarterStart <= relAbsStart && topStarterEnd >= relAbsEnd
+                && (topStarterEnd - topStarterStart) < topLen)
+            {
+                windowStart = topStarterStart;
+                windowEnd = topStarterEnd;
+                return true;
+            }
+        }
+        else if (sawRelStart && targetParenDepth == 0 && targetCaseDepth == 0 && !selectionDropsBelowTargetBegin)
         {
             var semiLen = matchingSemiEnd - matchingSemiStart;
             var starterLen = matchingStarterEnd - matchingStarterStart;

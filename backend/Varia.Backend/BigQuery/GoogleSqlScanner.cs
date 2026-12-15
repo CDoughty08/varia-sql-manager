@@ -3518,20 +3518,25 @@ internal static class GoogleSqlScanner
 
         if (formatMode)
         {
-            var lineStart = lineStarts[caretLine - 1];
-            var onlyWsBeforeCaret = true;
-            for (var k = lineStart; k < caretOffset && k < sql.Length; k++)
+            var caretOutsideInitial = caretOffset < sliceStartOffsets[primaryIndex]
+                || caretOffset > scan.Statements[primaryIndex].EndOffset;
+            if (caretOutsideInitial)
             {
-                if (!char.IsWhiteSpace(sql[k])) { onlyWsBeforeCaret = false; break; }
-            }
-            if (onlyWsBeforeCaret)
-            {
-                for (var i = 0; i < stmtCount; i++)
+                var lineStart = lineStarts[caretLine - 1];
+                var onlyWsBeforeCaret = true;
+                for (var k = lineStart; k < caretOffset && k < sql.Length; k++)
                 {
-                    if (sliceStartLines[i] == caretLine && sliceStartOffsets[i] >= caretOffset)
+                    if (!char.IsWhiteSpace(sql[k])) { onlyWsBeforeCaret = false; break; }
+                }
+                if (onlyWsBeforeCaret)
+                {
+                    for (var i = 0; i < stmtCount; i++)
                     {
-                        primaryIndex = i;
-                        break;
+                        if (sliceStartLines[i] == caretLine && sliceStartOffsets[i] >= caretOffset)
+                        {
+                            primaryIndex = i;
+                            break;
+                        }
                     }
                 }
             }

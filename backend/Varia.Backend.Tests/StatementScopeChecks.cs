@@ -1111,6 +1111,75 @@ static class StatementScopeChecks
             check(neighborFmt.Found && neighborFmt.PrimaryRange is { StartLine: 2, StartColumn: 1, EndLine: 2, EndColumn: 28 },
                 $"PR1001 R3 SF5b ({label}): semicolon-less neighbor does not merge into line 2 in oversized batch (found={neighborFmt.Found}, range={neighborFmt.PrimaryRange})");
         }
+
+        // PR #1001 R3 Cert High #1: leading-whitespace override must NOT hijack a multi-line statement sharing its closing line with a 2nd statement
+        const string sharedLineFrom = "SELECT 1\nFROM dbo.T; SELECT 2;";
+        const string sharedLineIndent = "SELECT\n    1; SELECT 2;";
+
+        // Normal T-SQL, Oversized T-SQL, and BigQuery
+        var sharedFromTsql = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(sharedLineFrom, Line: 2, Column: 1, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(sharedFromTsql.Found && sharedFromTsql.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 2, EndColumn: 12 },
+            $"PR1001 R3 H1 tsql normal: SELECT 1\\nFROM dbo.T; SELECT 2; at (2,1) keeps stmt 0 (range={sharedFromTsql.PrimaryRange})");
+
+        var sharedFromTsqlBig = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(sharedLineFrom + "\n" + filler10k, Line: 2, Column: 1, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(sharedFromTsqlBig.Found && sharedFromTsqlBig.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 2, EndColumn: 12 },
+            $"PR1001 R3 H1 tsql oversized: SELECT 1\\nFROM dbo.T; SELECT 2; at (2,1) keeps stmt 0 (range={sharedFromTsqlBig.PrimaryRange})");
+
+        var sharedFromBq = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(sharedLineFrom, Line: 2, Column: 1, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
+        check(sharedFromBq.Found && sharedFromBq.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 2, EndColumn: 12 },
+            $"PR1001 R3 H1 bq: SELECT 1\\nFROM dbo.T; SELECT 2; at (2,1) keeps stmt 0 (range={sharedFromBq.PrimaryRange})");
+
+        foreach (var col in new[] { 1, 3 })
+        {
+            var siTsql = await StatementScopeResolver.ResolveAsync(
+                new ResolveStatementArgs(sharedLineIndent, Line: 2, Column: col, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+            check(siTsql.Found && siTsql.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 2, EndColumn: 7 },
+                $"PR1001 R3 H1 tsql normal: SELECT\\n    1; SELECT 2; at (2,{col}) keeps stmt 0 (range={siTsql.PrimaryRange})");
+
+            var siTsqlBig = await StatementScopeResolver.ResolveAsync(
+                new ResolveStatementArgs(sharedLineIndent + "\n" + filler10k, Line: 2, Column: col, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+            check(siTsqlBig.Found && siTsqlBig.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 2, EndColumn: 7 },
+                $"PR1001 R3 H1 tsql oversized: SELECT\\n    1; SELECT 2; at (2,{col}) keeps stmt 0 (range={siTsqlBig.PrimaryRange})");
+
+            var siBq = await StatementScopeResolver.ResolveAsync(
+                new ResolveStatementArgs(sharedLineIndent, Line: 2, Column: col, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
+            check(siBq.Found && siBq.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 2, EndColumn: 7 },
+                $"PR1001 R3 H1 bq: SELECT\\n    1; SELECT 2; at (2,{col}) keeps stmt 0 (range={siBq.PrimaryRange})");
+        }
+
+        // PR #1001 R3 Cert Medium #3: oversized no-semicolon T-SQL with caret inside WITH CTE, parenthesized WHERE/CASE, and IF ... BEGIN ... END
+        var noSemiTail = string.Concat(Enumerable.Repeat("SELECT Total t FROM dbo.Orders o WHERE OrderId > 1\n", 5_883));
+        var noSemiWithCte = "WITH cte AS (\n    SELECT Total t FROM dbo.Orders o\n)\nSELECT * FROM cte\n" + noSemiTail;
+        var cteRes = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(noSemiWithCte, Line: 2, Column: 12, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(cteRes.Found && cteRes.PrimaryRange is { StartLine: 1, StartColumn: 1, EndLine: 4, EndColumn: 18 },
+            $"PR1001 R3 M3a: >262K no-semi T-SQL resolves caret inside WITH CTE body (found={cteRes.Found}, range={cteRes.PrimaryRange})");
+
+        var noSemiParenWhere = "SELECT 1 FROM dbo.A\nSELECT Total t\nFROM dbo.Orders o\nWHERE (OrderId > 1 AND CASE WHEN Total > 0 THEN 1 ELSE 0 END = 1)\n" + noSemiTail;
+        var parenRes = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(noSemiParenWhere, Line: 4, Column: 36, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(parenRes.Found && parenRes.PrimaryRange is { StartLine: 2, StartColumn: 1, EndLine: 4, EndColumn: 66 },
+            $"PR1001 R3 M3b: >262K no-semi T-SQL resolves caret inside parenthesized WHERE + CASE (found={parenRes.Found}, range={parenRes.PrimaryRange})");
+
+        var noSemiIfBegin = "SELECT 1 FROM dbo.A\nIF @x = 1\nBEGIN\n    SELECT Total t FROM dbo.Orders o\nEND\n" + noSemiTail;
+        var ifBeginRes = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(noSemiIfBegin, Line: 4, Column: 12, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        check(ifBeginRes.Found && ifBeginRes.PrimaryRange is { StartLine: 2, StartColumn: 1, EndLine: 5, EndColumn: 4 },
+            $"PR1001 R3 M3c: >262K no-semi T-SQL resolves caret inside IF ... BEGIN ... END block (found={ifBeginRes.Found}, range={ifBeginRes.PrimaryRange})");
+
+        // PR #1001 R3 Cert Low #8: caret inside leading inline block comment on line 2 returns Found=false in oversized T-SQL (matching normal T-SQL & BigQuery)
+        const string inlineBlockComment = "SELECT 1;\n    /* comment */ SELECT 2;";
+        var inlineNormal = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(inlineBlockComment, Line: 2, Column: 8, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        var inlineOversized = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(inlineBlockComment + "\n" + filler10k, Line: 2, Column: 8, Dialect: Providers.SqlServer, Mode: "format"), CancellationToken.None);
+        var inlineBq = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(inlineBlockComment, Line: 2, Column: 8, Dialect: Providers.BigQuery, Mode: "format"), CancellationToken.None);
+        check(!inlineNormal.Found && !inlineOversized.Found && !inlineBq.Found,
+            $"PR1001 R3 L8: caret inside leading /* comment */ returns Found=false across normal/oversized T-SQL and BigQuery (n={inlineNormal.Found}, o={inlineOversized.Found}, bq={inlineBq.Found})");
     }
 
     private static async Task RpcDispatchAndValidationAsync(Action<bool, string> check)

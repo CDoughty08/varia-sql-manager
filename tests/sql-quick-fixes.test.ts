@@ -4,6 +4,7 @@ import {
   expandStarAtOffset,
   findStarAtRange,
   findStarsInQuery,
+  hasBigQueryPivotOperator,
   quoteSqlIdentifier,
   type ExpandStarOptions
 } from '../src/shared/completion/expand-star'
@@ -2827,5 +2828,87 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     expect(charLimitRes.columnCount).not.toBe(201)
     expect(charLimitRes.message).toContain('250,000-character editor limit')
     expect(charLimitRes.message).not.toContain('10,000 columns')
+  })
+
+  it('PR1001 R3 Cert M2/L4/L5/L6/L7: BFS prevents depth poisoning, token-aware PIVOT checks, order-independent CTE depth memo, and exact emitColumn overflow count', async () => {
+    const { lookup } = makeTableLookup({
+      'AppData.dbo.t': makeAnswer(['AppData', 'dbo', 't'], [sqlCol('Id'), sqlCol('Name')])
+    })
+    const tsqlOpts = { dialect: 'sqlserver' as const, defaults: { database: 'AppData', defaultSchema: 'dbo' }, lookup, indexState: 'ready' as const }
+
+    // M2: BFS collects `mid -> leaf -> dbo.t` at shallowest depth (depth 1) even when `holder -> c14..c1 -> mid` appears first
+    const m2Defs = [
+      'leaf AS (SELECT * FROM dbo.t)',
+      'mid AS (SELECT * FROM leaf)',
+      'c1 AS (SELECT * FROM mid)'
+    ]
+    for (let i = 2; i <= 14; i++) m2Defs.push(`c${i} AS (SELECT * FROM c${i - 1})`)
+    m2Defs.push('holder AS (SELECT k.* FROM c14, (SELECT 1 AS x) k)')
+    const m2Sql = `WITH ${m2Defs.join(', ')} SELECT * FROM holder, mid`
+    const m2Res = await expandStarAtOffset(m2Sql, m2Sql.lastIndexOf('*'), tsqlOpts)
+    expect(m2Res.status).toBe('ok')
+    expect(m2Res.replacement).toBe('holder.x, mid.Id, mid.Name')
+
+    // L4: `ON pivot(a.x) = b.x` and `UNPIVOT INCLUDE x` are not mistaken for relational PIVOT/UNPIVOT operators
+    const { lookup: bqLookup } = makeTableLookup({
+      'proj.ds.a': makeAnswer(['proj', 'ds', 'a'], [bqCol('id'), bqCol('x')]),
+      'proj.ds.b': makeAnswer(['proj', 'ds', 'b'], [bqCol('id'), bqCol('x')])
+    })
+    const bqOpts = { dialect: 'bigquery' as const, defaults: { project: 'proj', dataset: 'ds' }, lookup: bqLookup, indexState: 'ready' as const }
+    const fnCallSql = 'SELECT * FROM ds.a JOIN ds.b ON pivot(a.x) = b.x'
+    const fnCallRes = await expandStarAtOffset(fnCallSql, fnCallSql.indexOf('*'), bqOpts)
+    expect(fnCallRes.status).toBe('ok')
+    expect(fnCallRes.replacement).toBe('a.id, a.x, b.id, b.x')
+
+    // L5: token-aware BigQuery PIVOT check ignores strings, comments, and qualified function calls, while matching commented PIVOT/UNPIVOT
+    expect(hasBigQueryPivotOperator("SELECT 'PIVOT (a)'")).toBe(false)
+    expect(hasBigQueryPivotOperator('SELECT /* PIVOT (a) */ 1')).toBe(false)
+    expect(hasBigQueryPivotOperator('SELECT a.pivot(1) FROM ds.a')).toBe(false)
+    expect(hasBigQueryPivotOperator('SELECT * FROM ds.a JOIN ds.b ON pivot(a.x) = b.x')).toBe(false)
+    expect(hasBigQueryPivotOperator("SELECT * FROM ds.t PIVOT /* comment */ (SUM(a) FOR b IN ('x')) p")).toBe(true)
+    expect(hasBigQueryPivotOperator('SELECT * FROM ds.t UNPIVOT INCLUDE /* c */ NULLS (v FOR k IN (a, b))')).toBe(true)
+
+    // L6: cteMemo tracks subtreeHeight so `SELECT * FROM a9, k8` and `SELECT * FROM k8, a9` behave identically at MAX_CTE_DEPTH=16
+    const buildJoinedChain = (aDepth: number, kDepth: number, order: 'aFirst' | 'kFirst') => {
+      const defs = ['a1 AS (SELECT * FROM dbo.t)']
+      for (let i = 2; i <= aDepth; i++) defs.push(`a${i} AS (SELECT * FROM a${i - 1})`)
+      defs.push(`k1 AS (SELECT * FROM a${aDepth})`)
+      for (let i = 2; i <= kDepth; i++) defs.push(`k${i} AS (SELECT * FROM k${i - 1})`)
+      const from = order === 'aFirst' ? `a${aDepth}, k${kDepth}` : `k${kDepth}, a${aDepth}`
+      return `WITH ${defs.join(', ')} SELECT * FROM ${from}`
+    }
+    // 16 levels total (a8 + k8) succeeds in BOTH orders
+    const okAF = buildJoinedChain(8, 8, 'aFirst')
+    const okKF = buildJoinedChain(8, 8, 'kFirst')
+    expect((await expandStarAtOffset(okAF, okAF.lastIndexOf('*'), tsqlOpts)).status).toBe('ok')
+    expect((await expandStarAtOffset(okKF, okKF.lastIndexOf('*'), tsqlOpts)).status).toBe('ok')
+    // 17 levels total (a9 + k8) fails with 16-level limit in BOTH orders (no memo bypass!)
+    const failAF = buildJoinedChain(9, 8, 'aFirst')
+    const failKF = buildJoinedChain(9, 8, 'kFirst')
+    const resFailAF = await expandStarAtOffset(failAF, failAF.lastIndexOf('*'), tsqlOpts)
+    const resFailKF = await expandStarAtOffset(failKF, failKF.lastIndexOf('*'), tsqlOpts)
+    expect(resFailAF.status).toBe('unresolvedSource')
+    expect(resFailAF.message).toContain('16-level')
+    expect(resFailKF.status).toBe('unresolvedSource')
+    expect(resFailKF.message).toContain('16-level')
+
+    // L7: emitColumn hitting 10,000-column budget reports columnCount = 10,001 (never 10,000)
+    const cols1000 = Array.from({ length: 1_000 }, (_, i) => bqCol(`c${i}`))
+    const { lookup: bigLookup } = makeTableLookup({
+      'proj.ds.wide': makeAnswer(['proj', 'ds', 'wide'], cols1000)
+    })
+    // 11 copies joined with `EXCEPT (x)` bypasses the pre-emit source count check so `emitColumn` trips at 10,001
+    const joins11 = Array.from({ length: 11 }, (_, i) => `ds.wide w${i}`).join(', ')
+    const emitOverflowSql = `SELECT * EXCEPT (nonexistent) FROM ${joins11}`
+    const emitOverflowRes = await expandStarAtOffset(emitOverflowSql, emitOverflowSql.indexOf('*'), {
+      dialect: 'bigquery',
+      defaults: { project: 'proj', dataset: 'ds' },
+      lookup: bigLookup,
+      indexState: 'ready'
+    })
+    expect(emitOverflowRes.status).toBe('capExceeded')
+    expect(emitOverflowRes.budgetExceeded).toBe(true)
+    expect(emitOverflowRes.columnCount).toBe(10_001)
+    expect(emitOverflowRes.message).toContain('more than 10,000 columns')
   })
 })

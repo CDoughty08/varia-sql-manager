@@ -4,6 +4,7 @@ import {
   DEFAULT_EXPAND_STAR_CAP,
   expandStarTarget,
   findStarsInQuery,
+  hasBigQueryPivotOperator,
   matchStarAtRange,
   type ExpandStarDefaults,
   type ExpandStarDialect,
@@ -228,8 +229,6 @@ function advisoryTitle(target: StarTarget, status: ExpandStarStatus): string {
   }
 }
 
-const BIGQUERY_UNSUPPORTED_PIVOT_RE = /\b(?:UN)?PIVOT\b\s*(?:\(|(?:INCLUDE|EXCLUDE)\s+NULLS\b)/i
-
 function sliceTextRange(sql: string, range: FormatSqlRange): string {
   const start = lineColToOffset(sql, range.startLine, range.startColumn)
   const end = lineColToOffset(sql, range.endLine, range.endColumn)
@@ -247,7 +246,7 @@ function formatSkipMessage(
   const parseErr = report.skippedSpans.find(s => s.kind === 'parseError')
   if (parseErr) {
     if (dialect === 'bigquery') {
-      if (targetSql && BIGQUERY_UNSUPPORTED_PIVOT_RE.test(targetSql)) {
+      if (targetSql && hasBigQueryPivotOperator(targetSql)) {
         return "Varia can't rewrite this statement (unsupported syntax such as PIVOT)."
       }
       const reason = parseErr.reason?.trim().replace(/\.$/, '')

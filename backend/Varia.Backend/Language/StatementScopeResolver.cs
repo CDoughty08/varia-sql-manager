@@ -205,7 +205,11 @@ internal static class StatementScopeResolver
         }
 
         var primaryIndex = FindCaretTsqlStatementIndex(spans, relLine, docColumn, batch.StartLine);
-        if (formatMode && IsOnlyWhitespaceBeforeColumn(batchSql, relLine, docColumn))
+        var onlyWsBeforeCaret = formatMode && IsOnlyWhitespaceBeforeColumn(batchSql, relLine, docColumn);
+        var initialSpan = spans[primaryIndex];
+        var caretOutsideInitial = ComparePos(docLine, docColumn, initialSpan.StartLine, initialSpan.StartColumn) < 0
+            || ComparePos(docLine, docColumn, initialSpan.EndLine, initialSpan.EndColumn) > 0;
+        if (formatMode && caretOutsideInitial && onlyWsBeforeCaret)
         {
             for (var i = 0; i < spans.Count; i++)
             {
@@ -249,7 +253,8 @@ internal static class StatementScopeResolver
 
         if (formatMode)
         {
-            if (docLine < primarySpan.StartLine || docLine > primarySpan.EndLine)
+            if (docLine < primarySpan.StartLine || docLine > primarySpan.EndLine
+                || (docLine == primarySpan.StartLine && docColumn < primarySpan.StartColumn && !onlyWsBeforeCaret))
                 return Empty(Providers.SqlServer, "No statement at the caret", ["No statement at the caret."]);
             var fmtRange = new StatementRange(primarySpan.StartLine, primarySpan.StartColumn, primarySpan.EndLine, primarySpan.EndColumn, StatementKindLabel(primaryStmt));
             return new ResolveStatementResult(
@@ -765,8 +770,7 @@ internal static class StatementScopeResolver
         int relAbsEnd;
         var anchor = coveringCaret
             ?? (onlyWsBeforeCaret ? firstAtOrAfterCaretOnLine : null)
-            ?? lastBeforeCaretOnLine
-            ?? firstAtOrAfterCaretOnLine;
+            ?? lastBeforeCaretOnLine;
         if (anchor is { } a)
         {
             relAbsStart = a.Start;
@@ -853,7 +857,10 @@ internal static class StatementScopeResolver
             }
 
             var primaryIndex = FindCaretTsqlStatementIndex(spans, clampedRelLine, docColumn, batch.StartLine);
-            if (onlyWsBeforeCaret)
+            var initialSpan = spans[primaryIndex];
+            var caretOutsideInitial = ComparePos(docLine, docColumn, initialSpan.StartLine, initialSpan.StartColumn) < 0
+                || ComparePos(docLine, docColumn, initialSpan.EndLine, initialSpan.EndColumn) > 0;
+            if (caretOutsideInitial && onlyWsBeforeCaret)
             {
                 for (var i = 0; i < spans.Count; i++)
                 {
@@ -891,7 +898,8 @@ internal static class StatementScopeResolver
                     return Empty(Providers.SqlServer, "No statement at the caret", ["Syntax error near caret prevents locating the statement."]);
             }
 
-            if (docLine < primarySpan.StartLine || docLine > primarySpan.EndLine)
+            if (docLine < primarySpan.StartLine || docLine > primarySpan.EndLine
+                || (docLine == primarySpan.StartLine && docColumn < primarySpan.StartColumn && !onlyWsBeforeCaret))
                 return Empty(Providers.SqlServer, "No statement at the caret", ["No statement at the caret."]);
 
             var fmtRange = new StatementRange(primarySpan.StartLine, primarySpan.StartColumn, primarySpan.EndLine, primarySpan.EndColumn, StatementKindLabel(primaryStmt));
