@@ -5,7 +5,7 @@ namespace Varia.Backend.Language;
 
 internal sealed partial class TsqlQueryHints
 {
-    private enum CollationLabel { Default, Implicit, Explicit }
+    private enum CollationLabel { Default, Implicit, Explicit, Unknown }
 
     private readonly record struct Value(QueryHintType? Type, bool? Nullable = null, string? Evidence = null,
         CollationLabel Label = CollationLabel.Default, bool? NullExtended = null, bool BareNull = false);
@@ -51,13 +51,13 @@ internal sealed partial class TsqlQueryHints
         return new(null, Evidence: "unknown");
     }
 
-    private Value IndexedValue(TsqlQueryHintCatalog.Column? column, bool function = false)
+    private Value IndexedValue(TsqlQueryHintCatalog.Column? column, bool function = false, bool destination = false)
     {
         if (column is null || column.Reason is not null || column.Detail is not { } detail)
             return Unresolved(column?.Reason ?? (column?.Found == true ? "incompleteMetadata" : "unresolved"));
         var type = Indexed(detail);
         var nullable = function ? null : Metadata(detail).Nullable;
-        if (type is null && (types || conversions) || nullable is null && nullability && !function)
+        if (type is null && (types || conversions || destination) || nullable is null && nullability && !function && !destination)
             facts.Incomplete("incompleteMetadata");
         return new(type, nullable, "index", function ? CollationLabel.Default : CollationLabel.Implicit);
     }
@@ -85,14 +85,15 @@ internal sealed partial class TsqlQueryHints
         }
         else
         {
-            var probe = input.Table is null ? null : catalog?.Request(database, input.Table, parts);
+            var probe = input.Table is null ? null : catalog?.Request(database, input.Table, parts[^1].Value,
+                parts.Count == 2 ? parts[0].Value : null);
             read = () => IndexedValue(probe);
         }
         if (!input.Extend) return read;
         return () =>
         {
             var value = read();
-            return value.Type is null && value.Nullable is null ? value :
+            return value.Nullable == true || value.Type is null && value.Nullable is null ? value :
                 value with { Nullable = true, NullExtended = value.Nullable == false };
         };
     }
@@ -159,6 +160,10 @@ internal sealed partial class TsqlQueryHints
                         Predicate(clause.WhenExpression, inputs, scope, "predicate", depth + 1);
                 return Choices(searched.WhenClauses.Select(c => c.ThenExpression), otherwise: searched.ElseExpression);
             case SimpleCaseExpression simple:
+                // A shared input compared to several WHEN values can have different conversions
+                // at the same site. Keep a single unambiguous comparison.
+                if (conversions && simple.WhenClauses is [var whenClause])
+                    Compare(simple.InputExpression, whenClause.WhenExpression, inputs, scope, "predicate", depth + 1);
                 return Choices(simple.WhenClauses.Select(c => c.ThenExpression), otherwise: simple.ElseExpression);
             case FunctionCall { CallTarget: MultiPartIdentifierCallTarget targetName, OverClause: null } function:
                 var result = catalog?.Function(database, targetName.MultiPartIdentifier, function.FunctionName.Value);
@@ -173,15 +178,18 @@ internal sealed partial class TsqlQueryHints
         {
             var targetType = Explicit(declaration, cast: true);
             if (targetType is null) return () => default;
-            var read = explicitCasts || Text(targetType) ? Child(input) : null;
+            var read = conversions || Text(targetType) ? Child(input) : null;
             return () =>
             {
                 var source = read?.Invoke() ?? default;
                 var inherits = Text(targetType) && source.Type is { } original && Text(original);
                 var type = inherits ? targetType with { Collation = source.Type!.Collation } : targetType;
                 if (explicitCasts) Conversion(scope, input, source.Type, type, "expression", explicitCast: true);
-                return new(type, cast is not null ? CastNullable(cast, type) : null, "syntax",
-                    inherits ? source.Label : CollationLabel.Default);
+                // A text source passes its collation through CAST. If that source is unresolved,
+                // the declared width is still known but the collation precedence is not.
+                var label = inherits ? source.Label : Text(targetType) && source.Type is null && !source.BareNull
+                    ? CollationLabel.Unknown : CollationLabel.Default;
+                return new(type, cast is not null ? CastNullable(cast, type) : null, "syntax", label);
             };
         }
 
@@ -257,6 +265,7 @@ internal sealed partial class TsqlQueryHints
     {
         // Explicit COLLATE > column > coercible default. A missing implicit collation does not
         // prove that two indexed columns can be combined, even if their declared widths match.
+        if (first.Label == CollationLabel.Unknown || second.Label == CollationLabel.Unknown) return default;
         var label = first.Label >= second.Label ? first : second;
         var collation = label.Type!.Collation;
         if (first.Label == second.Label && label.Label != CollationLabel.Default &&
@@ -273,7 +282,15 @@ internal sealed partial class TsqlQueryHints
         var window = call.OverClause is not null;
         var args = call.Parameters;
         if (name is "COUNT" or "COUNT_BIG" && args.Count == 1)
-            return () => new(new(name == "COUNT_BIG" ? "bigint" : "int"));
+        {
+            var input = conversions && args[0] is not ColumnReferenceExpression { ColumnType: ColumnType.Wildcard }
+                ? Compile(args[0], inputs, scope, depth + 1) : null;
+            return () =>
+            {
+                input?.Invoke();
+                return new(new(name == "COUNT_BIG" ? "bigint" : "int"));
+            };
+        }
         if (call.OverClause?.OrderByClause is not null &&
             (args.Count == 0 && name is "ROW_NUMBER" or "RANK" or "DENSE_RANK" || args.Count == 1 && name == "NTILE"))
             return () => new(new("bigint"), false);

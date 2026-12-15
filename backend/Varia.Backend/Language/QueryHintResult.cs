@@ -10,6 +10,11 @@ internal sealed record QueryHintCapacity(object Size, string Unit);
 internal sealed record QueryHintType(string Base, QueryHintCapacity? Capacity = null, byte? Precision = null, byte? Scale = null, string? Collation = null);
 internal sealed record QueryHintConversion(QueryHintType From, QueryHintType To, string Context, bool Column, bool Explicit,
     bool? CertainLoss = null);
+internal sealed record QueryHintArgument(string Routine, string Parameter, bool Literal, bool SameName,
+    string? Type = null, string? Mode = null);
+internal sealed record QueryHintKeyPair(string Child, string Parent, bool Matched);
+internal sealed record QueryHintKey(string Child, string Parent, string? Name, string Enforcement,
+    QueryHintKeyPair[] Pairs, bool? Unique = null);
 internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, int? Parent = null, bool? ReturnsRows = null,
     int? Scope = null, int? Source = null, int? Ordinal = null, QueryHintFacet<string>? Name = null,
     QueryHintFacet<QueryHintType>? Type = null, QueryHintFacet<bool?>? Nullable = null,
@@ -17,12 +22,16 @@ internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, in
     string[]? Destination = null, string? SetOperator = null, int? ValuesRow = null,
     string[]? Origin = null, string? Qualifier = null, int? Relation = null, string? DeclarationKind = null,
     string? Declaration = null, QueryHintSpan? Identifier = null, int? DefinitionId = null, string? Usage = null,
-    bool? SourceFree = null, string? Computation = null, bool? NullExtended = null,
+    bool? SourceFree = null, string[]? Path = null, bool? Local = null, int[]? Sources = null,
+    int[]? Replacements = null, string? WildcardMatch = null,
+    bool? Implicit = null, QueryHintArgument? Argument = null, QueryHintKey? Key = null,
+    string? Computation = null, bool? NullExtended = null,
     QueryHintFacet<QueryHintType>? SetType = null, QueryHintConversion? Conversion = null);
+internal sealed record QueryHintProjection(string[] Path, string[] Columns, string?[]? Types = null);
 internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
 internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
     bool IsIncomplete, IReadOnlyList<string> Reasons, IReadOnlyList<string>? ColdDatabases = null, bool? ColdTruncated = null,
-    int? ColdCount = null, long? AttachSequence = null) : IBoundedResponse
+    int? ColdCount = null, long? AttachSequence = null, IReadOnlyList<QueryHintProjection>? Projections = null) : IBoundedResponse
 {
     int IBoundedResponse.MaxFrameBytes => 1024 * 1024;
     object IBoundedResponse.Truncated() => Budget(Version, Provider, AttachSequence);
@@ -37,13 +46,16 @@ internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyLi
 internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
 {
     internal const int MaxItems = 2_000, MaxEdges = 4_000, MaxMetadataBytes = 256 * 1024;
+    internal const int MaxStarSources = 64;
     private const int MaxCold = TsqlDiagnosticService.MaxColdDatabases;
     private readonly Dictionary<int, QueryHintItem> items = [];
     private readonly List<QueryHintEdge> edges = [];
     private readonly HashSet<string> reasons = new(StringComparer.Ordinal);
     private readonly HashSet<string> cold = new(StringComparer.Ordinal);
-    private int metadata;
+    private readonly Dictionary<(string, string, string), QueryHintProjection> projections = [];
+    private int metadata, starReferences, projectedColumns;
     private bool exhausted;
+    internal bool Exhausted => exhausted;
 
     internal void Incomplete(string reason)
     {
@@ -74,7 +86,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                 item.Span.Start < parent.Span.Start || item.Span.End > parent.Span.End)) throw Invalid();
         if (item.Kind == "scope")
         {
-            if (item.Destination is { } path && (path.Length is < 1 or > 4 || item.Parent is not null || item.ReturnsRows is true) ||
+            if (item.Destination is { } destination && (destination.Length is < 1 or > 4 || item.Parent is not null || item.ReturnsRows is true) ||
                 item.SetOperator is not null && (item.SetOperator is not ("union" or "intersect" or "except") ||
                     item.Parent is null || item.ValuesRow is not null) ||
                 item.ValuesRow is { } row && (row is < 1 or > MaxItems || item.Parent is null ||
@@ -82,7 +94,8 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             if (item.ReturnsRows is false || item.Parent is not null && item.ReturnsRows is true ||
                 item.Scope is not null || item.Name is not null || item.Type is not null || item.Nullable is not null) throw Invalid();
         }
-        else if (item.Kind is not ("output" or "expression" or "target" or "source" or "star" or "ordinal" or "conversion") ||
+        else if (item.Kind is not ("output" or "expression" or "target" or "source" or "star" or "ordinal" or "conversion" or
+            "argument" or "relationship" or "partialKey") ||
             item.Parent is not null || item.ReturnsRows is not null || item.Scope is null ||
             item.SetOperator is not null || item.Destination is not null || item.ValuesRow is not null ||
             item.Kind is "source" or "star" or "ordinal" && (item.Type is not null || item.Nullable is not null) ||
@@ -104,10 +117,19 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                     .SequenceEqual(number.ToString(System.Globalization.CultureInfo.InvariantCulture))) throw Invalid();
         }
         else if (item.Output is not null || item.Clause is not null) throw Invalid();
-        if (item.Kind != "star" && item.Source is not null ||
+        if (item.Kind != "star" && (item.Source is not null || item.Sources is not null) ||
+            item.Sources is { } ids && (item.Source is not null || ids.Length is < 2 or > MaxStarSources || ids.Distinct().Count() != ids.Length) ||
+            item.Kind != "source" && (item.Path is not null || item.Local is not null) || item.Local is false ||
+            item.Path is { } path && (item.Local is not null || item.DefinitionId is not null || path.Length != 3 ||
+                sequence is null || request.Context.ProviderId != Providers.SqlServer) ||
             item.Kind is not ("output" or "target") && item.Ordinal is not null ||
             item.Kind == "target" && item.Ordinal is null || item.Ordinal is <= 0 or > TsqlLanguageService.MaxTextCharacters) throw Invalid();
         var bytes = item.Name?.Value is { } name ? LabelBytes(name) : 0;
+        bytes += ReviewBytes(item);
+        if (item.WildcardMatch is { } match && (item.Kind != "scope" || item.Parent is null ||
+            match is not ("position" or "name") || match == "name" && request.Context.ProviderId != Providers.BigQuery)) throw Invalid();
+        if (item.Replacements is { } replacements && (item.Kind != "star" || request.Context.ProviderId != Providers.BigQuery ||
+            replacements.Length is < 1 or > MaxItems || replacements.Distinct().Count() != replacements.Length)) throw Invalid();
         if (item.SourceFree is not null && (item.SourceFree != true || item.Kind is not ("expression" or "output") ||
             item.Origin is not null || item.Relation is not null)) throw Invalid();
         if (item.Origin is not null || item.Qualifier is not null || item.Relation is not null)
@@ -131,6 +153,10 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             foreach (var part in item.Destination) bytes += LabelBytes(part);
         if (item.Type?.Value is { } type) bytes += TypeBytes(type);
         bytes += InferenceBytes(item);
+        if (item.Path is not null) bytes += item.Path.Sum(LabelBytes);
+        starReferences += item.Sources?.Length ?? (item.Source is null ? 0 : 1);
+        starReferences += item.Replacements?.Length ?? 0;
+        if (starReferences > MaxEdges - edges.Count) { exhausted = true; return false; }
         if (!Fits(bytes)) return false;
         if (item.Kind == "star") Incomplete("unknownWidth");
         items.Add(item.Id, item);
@@ -169,7 +195,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
 
     internal bool Add(QueryHintEdge edge)
     {
-        if (exhausted || edges.Count >= MaxEdges) { exhausted = true; return false; }
+        if (exhausted || edges.Count >= MaxEdges - starReferences) { exhausted = true; return false; }
         if (edge.From == edge.To || !items.ContainsKey(edge.From) || !items.ContainsKey(edge.To) ||
             edge.Kind is not ("contributes" or "branch" or "branchByName" or "assigns") ||
             edge.Kind == "branchByName" && request.Context.ProviderId != Providers.BigQuery || !Evidence(edge.Evidence)) throw Invalid();
@@ -177,20 +203,88 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         return true;
     }
 
+    // One complete visible list per exact path. Nested calls never duplicate or split a projection.
+    internal bool Project(QueryHintProjection projection)
+    {
+        var (path, columns, types) = projection;
+        if (sequence is null || request.Context.ProviderId != Providers.SqlServer || !request.WantsStars || path.Length != 3 ||
+            columns.Length == 0 || types is not null && (types.Length != columns.Length || !request.Families.Contains("starPreview")))
+            throw Invalid();
+        var key = (path[0], path[1], path[2]);
+        if (exhausted || columns.Length > MaxItems - projectedColumns) { exhausted = true; return false; }
+        if (projections.ContainsKey(key) || columns.Distinct(StringComparer.Ordinal).Count() != columns.Length) throw Invalid();
+        projectedColumns += columns.Length;
+        var bytes = path.Sum(LabelBytes) + columns.Sum(LabelBytes);
+        if (types is not null)
+            foreach (var type in types)
+                if (type is not null) bytes += LabelBytes(type);
+        if (!Fits(bytes)) return false;
+        projections.Add(key, projection);
+        return true;
+    }
+
     internal QueryHintResult Build()
     {
         if (exhausted) return QueryHintResult.Budget(request.Version, request.Context.ProviderId, sequence);
+        var unreferenced = projections.Count > 0 ? projections.Keys.ToHashSet() : null;
         foreach (var item in items.Values)
         {
-            if (item.Source is { } id && (!items.TryGetValue(id, out var source) || source.Kind != "source" || source.Scope != item.Scope))
-                throw Invalid();
             if (item.Relation is { } relation && (!items.TryGetValue(relation, out var input) || input.Kind != "source" || input.Scope != item.Scope))
                 throw Invalid();
             if (item.DefinitionId is { } definition && (!items.TryGetValue(definition, out var scope) ||
                 scope.Kind != "scope" || scope.DeclarationKind is null)) throw Invalid();
+            if (item.Path is { } path && !projections.ContainsKey((path[0], path[1], path[2]))) throw Invalid();
+            if (item.Source is { } id) CheckSource(item, id);
+            if (item.Sources is not null)
+                foreach (var key in item.Sources) CheckSource(item, key);
+            if (item.Replacements is not null)
+                foreach (var key in item.Replacements)
+                    if (!items.TryGetValue(key, out var expression) || expression.Kind != "expression" ||
+                        expression.Scope != item.Scope || expression.Name?.Value is null ||
+                        expression.Span.Start < item.Span.Start || expression.Span.End > item.Span.End) throw Invalid();
         }
+        if (unreferenced is { Count: > 0 }) throw Invalid();
         return new(request.Version, request.Context.ProviderId, [.. items.Values], edges, reasons.Count != 0, [.. reasons],
-            cold.Count == 0 ? null : [.. cold.Take(MaxCold)], cold.Count > MaxCold ? true : null, cold.Count > 0 ? cold.Count : null, sequence);
+            cold.Count == 0 ? null : [.. cold.Take(MaxCold)], cold.Count > MaxCold ? true : null, cold.Count > 0 ? cold.Count : null, sequence,
+            projections.Count > 0 ? [.. projections.Values] : null);
+
+        void CheckSource(QueryHintItem item, int key)
+        {
+            if (!items.TryGetValue(key, out var source) || source.Kind != "source" || source.Scope != item.Scope) throw Invalid();
+            if (source.Path is { } path) unreferenced?.Remove((path[0], path[1], path[2]));
+        }
+    }
+
+    private int ReviewBytes(QueryHintItem item)
+    {
+        if (item.Implicit is not null && (item.Implicit != true || item.Kind != "target" ||
+            items[item.Scope!.Value].Destination is null || item.Name is not { Evidence: "syntax" or "index", Value: not null } ||
+            request.Context.ProviderId == Providers.BigQuery && item.Name.Evidence != "syntax" ||
+            !request.Families.Any(f => f is "insertTarget" or "trace" or "implicitConversion" or "narrowing"))) throw Invalid();
+        if ((item.Kind == "argument") != (item.Argument is not null) ||
+            (item.Kind is "relationship" or "partialKey") != (item.Key is not null)) throw Invalid();
+        if (item.Argument is null && item.Key is null) return 0;
+        if (item.Name is not null || item.Type is not null || item.Nullable is not null ||
+            !request.Families.Contains(item.Kind)) throw Invalid();
+        if (item.Argument is { } argument)
+        {
+            if (argument.Routine is not ("procedure" or "udf" or "builtIn") ||
+                argument.Mode is not (null or "IN" or "OUT" or "INOUT") ||
+                argument.Mode is "OUT" or "INOUT" && (argument.Routine != "procedure" ||
+                    request.Context.ProviderId == Providers.BigQuery && argument.Literal) ||
+                argument.Routine != "builtIn" && sequence is null) throw Invalid();
+            return LabelBytes(argument.Parameter) + (argument.Type is null ? 0 : LabelBytes(argument.Type));
+        }
+        var key = item.Key!;
+        var partial = item.Kind == "partialKey";
+        if (sequence is null || key.Pairs.Length is < 1 or > 32 || key.Child == key.Parent ||
+            key.Enforcement is not ("enforced" or "declared" or "unenforced") ||
+            (key.Enforcement == "unenforced") != (request.Context.ProviderId == Providers.BigQuery) ||
+            key.Unique is false || key.Unique is true && (partial || key.Enforcement != "enforced") ||
+            !key.Pairs.Any(p => p.Matched) || key.Pairs.Any(p => !p.Matched) != partial) throw Invalid();
+        var bytes = LabelBytes(key.Child) + LabelBytes(key.Parent) + (key.Name is null ? 0 : LabelBytes(key.Name));
+        foreach (var pair in key.Pairs) bytes += LabelBytes(pair.Child) + LabelBytes(pair.Parent);
+        return bytes;
     }
 
     private bool Fits(int bytes)

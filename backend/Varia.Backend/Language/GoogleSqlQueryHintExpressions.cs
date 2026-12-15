@@ -24,7 +24,8 @@ internal sealed partial class GoogleSqlQueryHints
                 Operand: GoogleSqlLiteralExpression { Token.Kind: GoogleSqlTokenKind.NumberLiteral } number } unary:
                 return Number(unary.Operator.Text + number.Token.Text);
             case GoogleSqlUnaryExpression unary:
-                var operand = Read(unary.Operand);
+                var operand = unary.Operator.IsKeyword("NOT")
+                    ? Infer(unary.Operand, sources, scope, depth + 1, context) : Read(unary.Operand);
                 return unary.Operator.IsKeyword("NOT") && operand.Type == "BOOL" ||
                     unary.Operator.Kind is GoogleSqlTokenKind.Minus or GoogleSqlTokenKind.Plus && Numeric(operand.Type)
                     ? new(operand.Type, operand.Nullable) : Unsupported;

@@ -49,7 +49,12 @@ internal sealed partial class GoogleSqlQueryHints
         if (owner.Type is null) return owner with { Nullable = null, UntypedNull = false };
         if (owner.Fields is null || !owner.Fields.TryGetValue(Key(name), out var child)) return Unresolved;
         child = Child(owner, child);
-        return child with { Nullable = MayBeNull(owner.Nullable, child.Nullable), Extended = owner.Extended && child.Nullable == false };
+        return child with
+        {
+            Nullable = MayBeNull(owner.Nullable, child.Nullable),
+            Extended = owner.Extended && child.Nullable == false,
+            InferredNullable = child.InferredNullable || owner.InferredNullable && child.Nullable != true
+        };
     }
 
     private Value Reference(IReadOnlyList<string> path, List<Relation> sources)
@@ -111,14 +116,21 @@ internal sealed partial class GoogleSqlQueryHints
             if (slot < 0) return Ambiguous;
             var known = values.GetValueOrDefault(slot, Unresolved);
             return From(source, known with { Nullable = local.Written ? null : known.Nullable, TypeOnly = local.Written || known.TypeOnly,
-                Evidence = "inferred", Computation = null, LiteralKind = null, UntypedNull = false });
+                Extended = !local.Written && known.Extended, Evidence = "inferred",
+                Computation = null, LiteralKind = null, UntypedNull = false });
         }
         if (source.Element is { } element) return From(source, Member(element, column));
         return source.Table is { } table ? From(source, catalog.Column(table.Name, column)) : Unresolved;
     }
 
     private static Value From(Relation source, Value value) =>
-        source.Extended && value.Type is not null ? value with { Nullable = true, Extended = value.Nullable == false } : value;
+        // A join can prove nullability even when the index only proves a type. Only a
+        // previously required field qualifies for the stronger source-not-null label.
+        source.Extended && value.Type is not null ? value with
+        {
+            Nullable = true, Extended = value.Nullable == false,
+            InferredNullable = value.InferredNullable || value.Nullable != true
+        } : value;
 
     private Value Target(GoogleSqlNameNode name, string[] path, string column)
     {

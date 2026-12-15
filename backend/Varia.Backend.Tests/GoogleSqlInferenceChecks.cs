@@ -67,6 +67,26 @@ internal static partial class GoogleSqlQueryHintChecks
             Bind("CREATE TEMP TABLE x (t STRING(10)); INSERT x(t) VALUES ('a')", ["insertTarget"]).Items
                 .Single(i => i.Kind == "target").Type?.Value?.Capacity is { Size: 10, Unit: "characters" },
             "insertTarget can bind declared and inferred temporary table shapes in isolation");
+        const string joinedWrite = "CREATE TEMP TABLE t AS SELECT r.i AS v FROM (SELECT 1 AS x) l " +
+            "LEFT JOIN (SELECT 2 AS i) r ON FALSE; INSERT t(v) VALUES (1); SELECT v FROM t";
+        foreach (var families in new string[][] { ["nullability"], Both, ["nullability", "insertTarget", "trace"] })
+            check(Bind(joinedWrite, families).Items.Where(i => i is { Kind: "output", Name.Value: "v" }).ToArray() is
+                [{ Nullable: { Value: true, Evidence: "inferred" }, NullExtended: true }, { Nullable: null, NullExtended: null }],
+                "a write retires outer-join null extension with the creating projection's nullability");
+        foreach (var source in new[] { "UNNEST([1]) i", "(SELECT [1] AS vals) d CROSS JOIN d.vals i",
+            "(SELECT [1] AS vals) d CROSS JOIN UNNEST(d.vals) i" })
+            foreach (var family in new[] { "insertTarget", "trace" })
+            {
+                var mapped = Bind("INSERT dst(v) SELECT i FROM " + source, [family]);
+                check(mapped.Edges.Where(e => e.Kind == "assigns").ToArray() is [{ From: var output, To: var destination }] &&
+                    mapped.Items[output] is { Name.Value: "i", Type: null, Nullable: null, Origin: null } &&
+                    mapped.Items[destination] is { Kind: "target", Name.Value: "v" } && mapped.Items.All(i => i.Type is null),
+                    $"GoogleSQL {family} preserves explicit writes across {source} without publishing inferred fields or a guessed origin");
+            }
+        const string arrays = "WITH c AS (SELECT [1] AS vals UNION ALL SELECT [CAST(NULL AS INT64)] AS vals) " +
+            "SELECT i FROM c d CROSS JOIN d.vals i";
+        check(Bind(arrays).Items.Last(i => i.Kind == "output") is { Type.Value.Base: "INT64", Nullable.Value: true },
+            "the element of a local array set includes nullability from both arms after implicit UNNEST");
         const string afterWrite = "CREATE TEMP TABLE t AS SELECT [STRUCT(1 AS id)] AS items; " +
             "INSERT t(items) VALUES ([STRUCT(CAST(NULL AS INT64) AS id)]); " +
             "SELECT i.id, t.items[OFFSET(0)].id FROM t CROSS JOIN UNNEST(t.items) i";
@@ -139,6 +159,10 @@ internal static partial class GoogleSqlQueryHintChecks
 
     private static void IndexedInference(Action<bool, string> check, Func<string, string[], QueryHintResult> bind)
     {
+        var legacy = bind("SELECT r.Id FROM (SELECT 1 AS x) l LEFT JOIN Sales.Orders r ON FALSE", Both);
+        check(legacy.Items.Last(i => i.Kind == "output") is { Type: { Value.Base: "INT64", Evidence: "index" },
+            Nullable: { Value: true, Evidence: "inferred" }, NullExtended: null },
+            "a join over a flattened column proves nullability separately from its indexed type, never a required source");
         var fields = bind("SELECT c.id, c.title, address.zip, c.address.zip, c.items, c.ids, c.total FROM Sales.Catalog c", Both);
         check(!fields.IsIncomplete && fields.Items is [_, { Type.Value.Base: "INT64", Nullable: { Value: false, Evidence: "index" } },
             { Type.Value.Base: "STRING", Type.Value.Capacity: null, Nullable.Value: true },
@@ -163,6 +187,9 @@ internal static partial class GoogleSqlQueryHintChecks
             "computed reads of indexed values stay under local inference controls");
         check(bind("SELECT Sales.asFloat(c.id) FROM Sales.Catalog c", ["outputType"]).Items is
             [_, { Type: { Value.Base: "FLOAT64", Evidence: "index" } }], "one verified scalar routine signature supplies its return type");
+        check(bind("SELECT Sales.asFloat(c.id) FROM Sales.Catalog c", ["argument", "outputType"]).Items is
+            [_, { Type.Value.Base: "FLOAT64" }, { Argument: { Parameter: "x", Type: "INT64" } }],
+            "type and argument review share a verified routine signature with ordered output slots");
         const string insert = "INSERT Sales.Catalog (title, code, total) VALUES ('four', b'a', 1)";
         var targets = bind(insert, ["insertTarget"]);
         check(targets.Items.Where(i => i.Kind == "target").ToArray() is
@@ -180,6 +207,12 @@ internal static partial class GoogleSqlQueryHintChecks
             "writes retain width units, exact ASCII overflow and parameterized numeric targets");
         const string compare = "SELECT a.id FROM Sales.Catalog a JOIN Sales.Catalog b ON a.id=b.total WHERE a.id < NUMERIC '2'";
         var comparisons = bind(compare, ["implicitConversion"]);
+        const string negated = "SELECT a.id FROM Sales.Catalog a JOIN Sales.Catalog b ON NOT (a.id=b.total) " +
+            "WHERE NOT (a.id < NUMERIC '2')";
+        var negative = bind(negated, ["implicitConversion"]).Items.Where(i => i.Conversion is not null).ToArray();
+        check(negative is [{ Conversion: { Context: "join", Column: true } }, { Conversion: { Context: "predicate", Column: true } }] &&
+            negative.All(i => negated[i.Span.Start..i.Span.End] == "a.id"),
+            "logical NOT retains the clause of each comparison and its exact column span");
         check(bind("DECLARE id STRING; SELECT id + CAST(1 AS FLOAT64) FROM Sales.Catalog", ["implicitConversion"])
             .Items.Any(i => i.Conversion is { Column: true, From.Base: "INT64", To.Base: "FLOAT64" }),
             "a confirmed table column takes precedence over a same-named local in column-side coercions");

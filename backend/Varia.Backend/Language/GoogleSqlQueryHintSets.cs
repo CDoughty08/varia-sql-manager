@@ -15,7 +15,7 @@ internal sealed partial class GoogleSqlQueryHints
         {
             if (query is GoogleSqlWithQueryExpression with)
             {
-                if (!BindSources && !sets && !inserts || with.WithClause.RecursiveKeyword is not null)
+                if (with.WithClause.RecursiveKeyword is not null)
                     return Reject("unsupported");
                 // Each WITH has a distinct namespace. Bind a definition before making its name
                 // visible, so a nested definition can still read an enclosing object of that name.
@@ -50,7 +50,7 @@ internal sealed partial class GoogleSqlQueryHints
     {
         var branches = new List<Branch>();
         if (!Branches(query, branches)) return Reject("unsupported");
-        if (insert is not null && !inserts && !Follow && !Conversions && branches.Count == 1) return true;
+        if (insert is not null && !Projects && !Conversions && !inserts && !Follow && !stars && branches.Count == 1) return true;
         var root = parent;
         if (insert is not null && parent is null)
         {
@@ -68,21 +68,39 @@ internal sealed partial class GoogleSqlQueryHints
         var width = branches[0].Query.Items.Count;
         var known = branches.All(b => !b.Query.Items.Any(Star));
         var named = branches.Any(b => b.Operator?.ColumnMatchKeywords.Count > 0);
-        var stable = known && (insert is null || insert.Columns.Count == width);
+        var destination = insert is null ? 0 : Width(insert);
+        var stable = known && (destination == 0 || destination == width);
         List<(int From, int To)>[]? links = null;
         if (known && named)
         {
             links = NamedRoutes(branches, out var preservesFirst);
             if (links is null) facts.Incomplete("unsupported");
             stable &= preservesFirst;
-            if (!stable && insert is not null) facts.Incomplete("unsupported");
+            if (!stable && destination > 0) facts.Incomplete("unsupported");
         }
         else if (known && (!stable || branches.Any(b => b.Query.Items.Count != width)))
         {
             stable = false;
             facts.Incomplete("unsupported");
         }
-        if (definition is not null) definition.Unknown = !stable;
+        if (definition is not null)
+        {
+            definition.Unknown = !stable;
+            if (request.WantsStars && stable && branches.Count == 1) definition.StarColumns = Shape(query);
+        }
+        // Let the renderer stitch only full shapes in the original first-arm order.
+        // A nested definition can share a parent with unrelated branches, so it is
+        // not a self-contained route. Never treat a named subset as positional.
+        string? wildcardMatch = null;
+        if (!known && definition is null && (sets || inserts || Follow) && (branches.Count > 1 || destination > 0))
+        {
+            if (!named) wildcardMatch = "position";
+            else if (branches.Skip(1).All(b => b.Operator is
+                { MatchMode: null, MatchColumns: null, ColumnMatchKeywords: [var firstKeyword, _] } &&
+                (firstKeyword.IsKeyword("BY") || firstKeyword.IsKeyword("STRICT")))) wildcardMatch = "name";
+        }
+        // A later correlated UNNEST needs the shape of a local array even without type labels.
+        var inferShape = definition is not null && (inserts || Follow || ordinals);
         var starts = new int[branches.Count];
         for (var index = 0; index < branches.Count; index++)
         {
@@ -90,12 +108,15 @@ internal sealed partial class GoogleSqlQueryHints
             var (select, op) = branches[index];
             var declares = index == 0 ? definition : null;
             var site = declares is not null || root is null ? span : Span(select);
-            if (!Project(select, site, root, op?.OperatorKeyword.Text.ToLowerInvariant(), declares, out starts[index])) return false;
+            if (!Project(select, site, root, op?.OperatorKeyword.Text.ToLowerInvariant(), declares,
+                out starts[index], wildcardMatch, inferShape)) return false;
         }
         // A later unsupported FROM expression must not leave an apparently valid route prefix.
         var first = starts[0];
-        if (stable && insert is not null && (inserts || trace || Conversions) && !Pair("assigns", first - 1, root!.Value, width)) return false;
-        for (var index = 1; index < branches.Count; index++)
+        if (stable && destination > 0 && (inserts || trace || Conversions) && !Pair("assigns", first - 1, root!.Value, width)) return false;
+        // Common type and conversion facts require corresponding branch links on the wire.
+        var routes = sets || types || Follow || Conversions || inserts && destination > 0;
+        for (var index = 1; routes && index < branches.Count; index++)
         {
             token.ThrowIfCancellationRequested();
             var start = starts[index];
@@ -109,8 +130,8 @@ internal sealed partial class GoogleSqlQueryHints
             }
             else if (stable && !named && !Pair("branch", start - 1, first - 1, width)) return false;
         }
-        if (Evaluate && stable)
-            Results(starts, width, links, insert is null ? null : root, branches.Any(b => b.Operator?.MatchMode?.Count > 0));
+        if (stable && (Evaluate || inferShape))
+            Results(starts, width, links, destination > 0 ? root : null, branches.Any(b => b.Operator?.MatchMode?.Count > 0));
         return true;
     }
 
@@ -172,8 +193,7 @@ internal sealed partial class GoogleSqlQueryHints
         foreach (var column in query.Items)
         {
             token.ThrowIfCancellationRequested();
-            if (column is not GoogleSqlExpressionSelectItem item ||
-                (item.Alias is { } alias ? Identifier(alias.Alias) : OperandName(item.Expression)) is not { } name ||
+            if (column is not GoogleSqlExpressionSelectItem item || OutputName(item) is not { } name ||
                 !names.TryAdd(Key(name), names.Count)) return null;
         }
         return names;
@@ -190,7 +210,7 @@ internal sealed partial class GoogleSqlQueryHints
             var (node, operation) = entry;
             switch (node)
             {
-                case GoogleSqlSelectExpression select when Flat(select) || BindSources && SimpleProjection(select):
+                case GoogleSqlSelectExpression select when SimpleProjection(select):
                     branches.Add(new(select, operation));
                     break;
                 case GoogleSqlParenthesizedQueryExpression parens:

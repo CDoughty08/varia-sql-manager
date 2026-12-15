@@ -32,10 +32,12 @@ internal static partial class TsqlQueryHintChecks
         await Goldens(service, check);
         await Local(service, check);
         await Ordinals(service, check);
+        await Stars(service, check);
         await Mappings(service, check);
         await Scopes(service, check);
         await Indexed(service, check);
         await Inference(service, check);
+        await Relationships(service, check);
     }
 
     private static async Task Goldens(SqlService service, Action<bool, string> check)
@@ -162,6 +164,150 @@ internal static partial class TsqlQueryHintChecks
             "ordinal sites count against the same item budget as projections");
     }
 
+    private static async Task Stars(SqlService service, Action<bool, string> check)
+    {
+        const string local = "WITH [part] (x, y) AS (SELECT 1, 2) SELECT p.*, * FROM [part] p";
+        foreach (var family in new[] { "starCount", "starPreview", "starAction" })
+        {
+            var shape = await Bind(service, local, families: [family]);
+            check(shape is { Projections: null, Reasons: ["unknownWidth"], Items: [_, { Kind: "star", Source: 3 },
+                { Kind: "star", Source: 3 }, { Kind: "source", Local: true, Path: null, Name.Value: "p" }] } &&
+                local[shape.Items[1].Span.Start..shape.Items[1].Span.End] == "p.*",
+                family + " identifies a local T-SQL CTE once, leaving the expansion and width to Quick Fix");
+        }
+        const string mixedSql = "WITH c AS (SELECT 1 AS x) SELECT p.x AS before_star, p.*, p.x AS after_star FROM c p ORDER BY 1, 3";
+        var mixed = await Bind(service, mixedSql, families: ["starPreview", "lineage", "trace", "ordinal", "outputType"]);
+        var star = mixed.Items.Single(i => i.Kind == "star");
+        var fields = mixed.Items.Where(i => i.Scope == star.Scope && i.Kind == "output").ToArray();
+        check(star.Source is { } source && mixed.Items[source] is { Local: true, Name.Value: "p" } &&
+            mixedSql[star.Span.Start..star.Span.End] == "p.*" &&
+            fields is [{ Ordinal: 1, Origin: ["c", "x"] }, { Ordinal: null, Origin: ["c", "x"] }] &&
+            fields.All(field => field.Relation is { } id && mixed.Items[id].DefinitionId is not null &&
+                mixed.Edges.Any(edge => edge.To == field.Id && mixed.Items[edge.From].Kind == "output")) &&
+            mixed.Edges.All(edge => edge.To != star.Id && edge.From != star.Id) &&
+            mixed.Items.Single(i => i.Kind == "ordinal").Output == fields[0].Id,
+            "local star IDs remain independent of explicit lineage and the proven ordinal prefix");
+        var inherited = await Bind(service, mixedSql, families: ["starCount", "outputType"]);
+        check(Outputs(inherited) is [{ Type.Value.Base: "int" }, { Type.Value.Base: "int" }, { Kind: "star", Source: not null },
+            { Type.Value.Base: "int", Ordinal: null }], "an independent wildcard request preserves inherited column types");
+        var derived = await Bind(service, "SELECT d.*, 1 FROM (SELECT 1 x, 2 y) d", families: ["starAction", "outputType"]);
+        check(derived.Items.Where(i => i.Scope == 0).ToArray() is [{ Source: not null }, { Type.Value.Base: "int", Ordinal: null }, { Local: true }] &&
+            derived.Items.Count(i => i.Scope != 0 && i.Type?.Value?.Base == "int") == 2,
+            "a derived wildcard preserves both inner types and the independent later type with no ordinal claim after the gap");
+        var nested = await Bind(service, "WITH c AS (SELECT CAST(1 AS tinyint) AS x) SELECT * FROM c",
+            families: ["starCount", "outputType"]);
+        check(Outputs(nested) is [{ Type.Value.Base: "tinyint" }, { Kind: "star", Source: not null }],
+            "enabling wildcard counts leaves CTE type hints available when the outer projection contains only a star");
+        foreach (var (family, sql) in new[]
+        {
+            ("insertTarget", "INSERT dst(a, b) SELECT * FROM (SELECT 1 x) a JOIN (SELECT 2 y) b ON 1=1"),
+            ("setMapping", "SELECT * FROM (SELECT 1 x) a CROSS JOIN (SELECT 2 y) b UNION ALL SELECT 3, 4"),
+            ("trace", "INSERT dst(a, b) SELECT * FROM ((SELECT 1 x) a CROSS JOIN (SELECT 2 y) b)")
+        })
+        {
+            var joined = await Bind(service, sql, families: [family]);
+            check(joined.Items.Any(i => i.WildcardMatch == "position") &&
+                joined.Items.SingleOrDefault(i => i.Kind == "star") is { Sources: [var left, var right] } &&
+                joined.Items[left] is { Local: true, Name.Value: "a" } &&
+                joined.Items[right] is { Local: true, Name.Value: "b" } &&
+                joined.Edges.All(e => e.Kind == "contributes"),
+                family + " alone identifies both local inputs but defers pairing until the complete wildcard resolves");
+        }
+        foreach (var sql in new[]
+        {
+            "SELECT COUNT(*), 2 * 3", "SELECT 1 WHERE EXISTS (SELECT * FROM t)", "SELECT * FROM dbo.T",
+            "SELECT * FROM (SELECT *) x", "SELECT * FROM (SELECT 1, 2) x", "SELECT * FROM (SELECT 1 AS n, 2 AS n) x",
+            "WITH x AS (SELECT 1 AS a) SELECT * FROM X", "SELECT x.* FROM (SELECT 1 AS code) X",
+            "WITH x AS (SELECT * FROM dbo.T) SELECT * FROM x", "SELECT * FROM (SELECT 1 x) a CROSS JOIN (SELECT 2 y) A"
+        })
+            check((await Bind(service, sql, families: ["starAction"])).Items.All(i => i.Source is null && i.Sources is null),
+                "no expansion identity without a proven, unambiguous projection: " + sql);
+
+        var id = service.Register("Server=unused", ServerProfile.Fallback("16.0") with { Contained = false, DefaultSchema = "app" }, "One");
+        var index = service.Search.Held(id);
+        var one = StarCatalog("One", ("T", "id", 3), ("t", "other", 1), ("Dot.Name", "cost", 1));
+        var two = StarCatalog("Two", ("T", "external", 201), ("U", "boundary", 200));
+        index.Put(one);
+        index.Put(two);
+        var before = (one.Recency.NamesStamp, one.Recency.ChildrenStamp);
+        const string text = "SELECT x.*, y.*, *, x.* FROM T AS x JOIN app.t AS y ON 1 = 1";
+        var split = await Bind(service, text, id, ["starPreview"]);
+        check(split is { Projections: [{ Path: ["One", "app", "T"], Columns: ["id1", "id2", "id3"], Types: ["int", "int", "int"] },
+                { Path: ["One", "app", "t"], Columns: ["other1"], Types: ["int"] }] } &&
+            Outputs(split) is [{ Source: 5 }, { Source: 6 }, { Sources: [5, 6] }, { Source: 5 }] &&
+            split.Items[5] is { Name.Value: "x", Path: ["One", "app", "T"] } &&
+            text[split.Items[6].Span.Start..split.Items[6].Span.End] == "app.t",
+            "case-sensitive SQL sources stay distinct, visible columns follow ordinal order, repeated inputs share one list");
+        check(!one.HasLookup && !one.Leased(IndexLedgerTier.Names) && !one.Leased(IndexLedgerTier.Children) &&
+            before == (one.Recency.NamesStamp, one.Recency.ChildrenStamp),
+            "star resolution neither promotes the database nor builds arrays or retains a lease");
+        one.Lookup(service.Search.Budget);
+        var repeated = await Bind(service, "SELECT * FROM app.[Dot.Name]; SELECT * FROM One.app.[Dot.Name]", id, ["starCount"]);
+        check(repeated.Projections is [{ Path: ["One", "app", "Dot.Name"], Columns: ["cost1"], Types: null }] &&
+            repeated.Items.Count(i => i.Kind == "source") == 2,
+            "one exact segment path is shared across scopes without leaking a source id or adding preview types");
+        check(await Bind(service, "SELECT * FROM T", id, ["outputType"]) is { Projections: null, Items: [_, { Source: null }] },
+            "existing analysis never projects columns when all star hints are off");
+        var cross = await Bind(service, "USE Two;\r\nGO\r\nSELECT * FROM app.T; SELECT * FROM T;", id, ["starAction"]);
+        check(cross.Projections is [{ Path: ["Two", "app", "T"], Columns.Length: 201, Types: null }] &&
+            Outputs(cross) is [{ Source: not null }, { Source: null }],
+            "USE persists across GO, does not borrow the home schema and preserves all 201 columns for confirmation");
+        check(await Bind(service, "SELECT * FROM Two.app.U", id, ["starPreview"]) is
+            { Projections: [{ Columns.Length: 200, Types.Length: 200 }] },
+            "the normal 200-column Quick Fix boundary is a complete projection");
+        var broken = Catalog("Broken", "app", "T");
+        index.Put(broken);
+        index.Put(StarCatalog("Sparse", ("T", "x", 1)));
+        index.Put(StarCatalog("Legacy", ("T", "x", 2)));
+        index.Put(StarCatalog("Unknown", ("T", "x", 2)));
+        index.Put(StarCatalog("TooWide", ("T", "x", QueryHintBuilder.MaxItems + 1)));
+        check(await Bind(service, "SELECT * FROM TooWide.app.T", id, ["starCount"]) is
+            { Projections: null, Items.Count: 0, Reasons: ["budget"] }, "an over-limit catalog never yields a partial width");
+        foreach (var sql in new[] { "SELECT * FROM Broken.app.T", "SELECT * FROM Sparse.app.T",
+            "SELECT * FROM Legacy.app.T", "SELECT * FROM Unknown.app.T",
+            "SELECT t.* FROM T AS x", "SELECT * FROM T x JOIN app.Missing y ON 1=1", "SELECT * FROM #T" })
+            check((await Bind(service, sql, id, ["starPreview"])) is { Projections: null } incomplete &&
+                Outputs(incomplete).All(i => i.Source is null && i.Sources is null),
+                "unverified visibility, alias or missing contributor suppresses the entire wildcard: " + sql);
+        check(index.Evict(two, IndexLedgerTier.Names).Evicted &&
+            await Bind(service, "SELECT * FROM Two.app.T", id, ["starAction"]) is
+            { Projections: null, ColdDatabases: ["Two"], Items: [_, { Kind: "star", Source: null }] },
+            "a cold database is reported without a load or a projected prefix");
+        service.Search.MarkSqlStale(id, "One");
+        check(await Bind(service, "SELECT * FROM T", id, ["starAction"]) is { Projections: null, Items: [_, { Source: null }] },
+            "a stale database cannot supply expansion data");
+    }
+
+    private static DatabaseIndex StarCatalog(string database, params (string Name, string Prefix, int Count)[] definitions)
+    {
+        var b = new ObjectTable.Builder();
+        b.Details.IncludeSqlMetadata = true;
+        b.Text("app");
+        var type = b.Details.AddType(b.Text("int"), -1, 56, 56, false, false);
+        var tables = definitions.Select(definition =>
+        {
+            b.Text(definition.Name);
+            return b.Add("table", "Tables", null, "app", definition.Name, null, false);
+        }).ToArray();
+        for (int i = 0; i < definitions.Length; i++)
+        {
+            var (_, prefix, count) = definitions[i];
+            for (var offset = count; offset >= 0; offset--)
+            {
+                var name = prefix + offset;
+                b.Text(name);
+                var at = b.Add("column", "Columns", null, null, name, null, false);
+                b.Attach(at, tables[i], false);
+                var flags = offset == 0 ? TypedFlags.Hidden : database == "Sparse" ? TypedFlags.ColumnSet : TypedFlags.None;
+                var proof = SqlColumnFlags.HiddenKnown | SqlColumnFlags.ColumnSetKnown;
+                if (offset == 1 && database == "Legacy") proof &= ~SqlColumnFlags.HiddenKnown;
+                if (offset == 1 && database == "Unknown") proof &= ~SqlColumnFlags.ColumnSetKnown;
+                b.Details.SetTyped(at, type, 4, 10, 0, (short)(offset + 1), flags, proof);
+            }
+        }
+        return new(database, b.Build(), 0, 0, 0) { CaseSensitive = true };
+    }
+
     private static async Task Mappings(SqlService service, Action<bool, string> check)
     {
         var columns = Enumerable.Range(1, 80).Select(i => "c" + i).ToArray();
@@ -235,6 +381,16 @@ internal static partial class TsqlQueryHintChecks
             traced.Edges.Where(e => e.From == source.Id).Select(e => e.To).ToArray()
                 .SequenceEqual([parts[0].Id, parts[1].Id, 5]) && traced.Edges.Count(e => e.Kind == "assigns") == 2,
             "trace-only follows direct and nested operand ranges to their output and INSERT target, excluding the type name");
+        var absolute = await Bind(service, "SELECT s.a + ABS(s.b) FROM dbo.S AS s", families: ["trace"]);
+        check(absolute.Items.Count(i => i.Origin is not null) == 2, "T-SQL traces both operands through ABS");
+        foreach (var rhs in new[] { "SUM(s.b) OVER ()", "unknown_alias.b" })
+        {
+            var partial = await Bind(service, $"INSERT dbo.T (x, y) SELECT s.a + {rhs}, s.id FROM dbo.S AS s", families: ["trace"]);
+            check(partial.IsIncomplete && partial.Items.All(i => i.Kind != "expression") &&
+                partial.Edges.Count(e => e.Kind == "assigns") == 2 &&
+                partial.Edges.Where(e => e.Kind == "contributes").ToArray() is [{ From: 6, To: 5 }],
+                "T-SQL withholds an incomplete operand list but keeps unrelated trace and target links for " + rhs);
+        }
         var local = await Bind(service, "SELECT old.id, t.code FROM old t ORDER BY 2", families: ["ordinal", "trace"]);
         check(local.Items.Any(i => i is { Kind: "ordinal", Output: 2 }) &&
             local.Edges is [{ Kind: "contributes", To: 2 }], "a hidden source name cannot claim an alias's contribution");
@@ -338,6 +494,18 @@ internal static partial class TsqlQueryHintChecks
         check(free.IsIncomplete && free.Items.Count(i => i.SourceFree == true) == 4 &&
             free.Items.Count(i => i.Kind == "expression") == 3 && free.Items.Where(i => i.SourceFree == true).All(i => i.Origin is null),
             "source-free literals and local leaves never survive an unknown assignment or a failed sibling");
+        foreach (var assignment in new[] { "SELECT @n=t.n FROM dbo.T t", "SELECT @N=t.n FROM dbo.T t", "SET @N=(SELECT n FROM dbo.T)" })
+        {
+            var script = "DECLARE @n int=0; " + assignment + "; SELECT a.x+@n AS total, a.y FROM dbo.A a";
+            var start = script.LastIndexOf("SELECT", StringComparison.Ordinal);
+            foreach (var focus in new QueryHintSpan?[] { null, new(start, start + 6) })
+            {
+                var assigned = await Bind(service, script, families: ["lineage"], focus: focus);
+                check(assigned.IsIncomplete && assigned.Items.All(i => i.Kind != "expression" && i.SourceFree is null) &&
+                    assigned.Edges is [{ Kind: "contributes" } e] && assigned.Items[e.To].Name?.Value == "y",
+                    "a possible variable write invalidates source-free proof even outside focus: " + assignment);
+            }
+        }
         var changed = await Bind(service, "SELECT a INTO #t FROM dbo.Original; SELECT a FROM #t; " +
             "INSERT #t(a) SELECT b FROM dbo.Added; SELECT a FROM #t;", families: ["trace"]);
         var values = Outputs(changed);
@@ -357,8 +525,9 @@ internal static partial class TsqlQueryHintChecks
             "a nearer relation in a scalar subquery prevents accidental capture of the outer alias");
         var write = await Bind(service, "DECLARE @v TABLE (x int); INSERT @v VALUES (2); INSERT dbo.T(x) SELECT x FROM @v;",
             families: ["trace"]);
-        check(write.Items.Count(i => i.Usage == "write") == 1 && write.Edges.Count(e => e.Kind == "assigns") == 1,
-            "a write without explicit targets has no assignment edge but a later read still maps");
+        check(write.Items.Count(i => i.Usage == "write") == 1 && write.Edges.Count(e => e.Kind == "assigns") == 2 &&
+            write.Items.Any(i => i is { Kind: "target", Implicit: true, Name.Value: "x" }),
+            "a declared plain target and a later explicit write each contribute their own assignment edge");
         var nested = await Bind(service, "WITH c AS (SELECT 1 AS a) INSERT dbo.T(b) SELECT d.x FROM (SELECT a AS x FROM c) d;",
             families: ["trace"]);
         check(nested.Edges.Count(e => e.Kind == "assigns") == 1 && nested.Edges.Count(e => e.Kind == "contributes") == 2,
@@ -524,7 +693,10 @@ internal static partial class TsqlQueryHintChecks
         details.SetTyped(Column("Uncertain"), number, 4, 10, 0, 5, TypedFlags.None);
         Column("Missing");
         b.Text("TotalPrice");
-        var function = b.Add("function", "Functions", null, schema, "TotalPrice", null, false);
+        var function = b.Add("function", "Functions", "scalar", schema, "TotalPrice", null, false);
+        b.Text("AggregateOnly");
+        var aggregate = b.Add("function", "Functions", "aggregate", schema, "AggregateOnly", null, false);
+        details.SetTyped(aggregate, money, 9, 18, 2, 0, TypedFlags.None);
         details.SetTyped(function, money, 9, 18, 2, 0, TypedFlags.None);
         return new(database, b.Build(), 0, 0, 0) { CaseSensitive = caseSensitive };
     }

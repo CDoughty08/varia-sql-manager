@@ -365,6 +365,8 @@ describe('menu state', () => {
     const roles = ['window.close', 'edit.cut', 'edit.copy', 'edit.paste', 'edit.delete', 'edit.selectAll', 'view.zoomIn', 'view.zoomOut', 'view.resetZoom', 'view.toggleFullScreen', 'developer.toggleDevTools']
     // Context-menu commands and the keyboard-only ones are not in the native menu bar either.
     const unplaced = ['query.newSpHelp', 'query.newSpWho', 'query.newSpLock', 'file.closeOthers', 'file.closeToRight', 'file.copyPath', 'file.revealInFolder', 'document.pin', 'document.moveLeft', 'document.moveRight', 'document.rename', 'editor.moveToNextGroup', 'editor.moveToPreviousGroup', 'workbench.showContextMenu', 'explorer.refresh', 'preferences.createTheme', 'preferences.openThemesFolder',
+      // Only a visible, single-use hint action can invoke this internal command.
+      'editor.activateQueryHint',
       // Query Hints is an editor context submenu.
       'editor.inspectQueryHints', 'editor.showQueryHints',
       'editor.traceQueryColumn', 'editor.inspectQueryTrace', 'editor.nextQueryTrace', 'editor.previousQueryTrace', 'editor.returnQueryTrace', 'editor.clearQueryTrace',

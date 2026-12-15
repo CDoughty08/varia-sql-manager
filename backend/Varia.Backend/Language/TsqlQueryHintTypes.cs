@@ -65,6 +65,10 @@ internal static partial class TsqlQueryHintTypes
     {
         IntegerLiteral i when Integer(i, out _) => new("int"),
         NumericLiteral value => Exact(value.Value),
+        // ScriptDom unquotes text but keeps line continuations that SQL Server removes.
+        // Never claim a physical width or definite loss from the raw token in this case.
+        StringLiteral or BinaryLiteral when literal.Value.Contains("\\\n", StringComparison.Ordinal) ||
+            literal.Value.Contains("\\\r", StringComparison.Ordinal) => null,
         BinaryLiteral data when data.Value.StartsWith("0x", StringComparison.OrdinalIgnoreCase) =>
             Capacity("varbinary", (data.Value.Length - 1) / 2),
         StringLiteral { IsNational: true } s => Capacity("nvarchar", s.Value.Length),

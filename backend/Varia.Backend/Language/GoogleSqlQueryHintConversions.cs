@@ -7,9 +7,9 @@ internal sealed partial class GoogleSqlQueryHints
     private readonly bool implicitConversions = request.Families.Contains("implicitConversion");
     private readonly bool narrowing = request.Families.Contains("narrowing");
     private bool Conversions => implicitConversions || narrowing;
-    private bool inferringTemp;
-    private bool Evaluate => types || nullability || sets || inferringTemp || Conversions;
-    private bool BindSources => Evaluate || inserts || Follow;
+    private bool Projects => types || nullability || ordinals;
+    private bool Evaluate => types || nullability || sets || Conversions;
+    private bool BindSources => Evaluate || ordinals || inserts || Follow || stars;
 
     // Projection ids are consecutive within a branch. Wait until widths, routes and all branch types
     // are known before publishing common types and conversions on their exact operand spans.
@@ -18,26 +18,37 @@ internal sealed partial class GoogleSqlQueryHints
     private readonly List<QueryHintItem> changes = [];
     private readonly Dictionary<int, Value> values = [];
 
+    private int starReferences;
+    private bool OverBudget => slots.Count + changes.Count > QueryHintBuilder.MaxItems ||
+        links.Count > QueryHintBuilder.MaxEdges - starReferences;
+
     private bool Add(QueryHintItem item)
     {
         slots.Add(item);
-        return slots.Count <= QueryHintBuilder.MaxItems;
+        starReferences += (item.Sources?.Length ?? (item.Source is null ? 0 : 1)) + (item.Replacements?.Length ?? 0);
+        return !OverBudget;
     }
 
     private bool Add(QueryHintEdge edge)
     {
         links.Add(edge);
-        return links.Count <= QueryHintBuilder.MaxEdges;
+        return !OverBudget;
     }
 
     private void Publish()
     {
+        // Never expose a prefix with dangling forward references or partial traces.
+        if (OverBudget) { facts.Incomplete("budget"); return; }
         foreach (var item in slots)
         {
             token.ThrowIfCancellationRequested();
             if (!facts.Add(item)) return;
         }
-        foreach (var edge in links) if (!facts.Add(edge)) return;
+        foreach (var edge in links)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!facts.Add(edge)) return;
+        }
         foreach (var item in changes)
         {
             token.ThrowIfCancellationRequested();
@@ -86,7 +97,7 @@ internal sealed partial class GoogleSqlQueryHints
             var right = values[rightId];
             if (Common([left, right]) is not { } type)
             {
-                facts.Incomplete("unsupported");
+                if (Evaluate) facts.Incomplete("unsupported");
                 continue;
             }
             var a = ElementOf(left);
@@ -127,7 +138,7 @@ internal sealed partial class GoogleSqlQueryHints
     private void Convert(int scope, QueryHintSpan site, bool column, Value source, QueryHintType target,
         string context, bool explicitCast)
     {
-        if (!Conversions || explicitCast && !narrowing || changes.Count > QueryHintBuilder.MaxItems ||
+        if (!Conversions || explicitCast && !narrowing || OverBudget ||
             source.Type is not { } from || source.Fields is not null || source.Element is not null ||
             new QueryHintType(from) == target) return;
         // A direct literal is the only expression whose length can be proven without evaluating SQL.

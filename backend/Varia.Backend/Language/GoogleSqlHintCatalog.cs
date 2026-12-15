@@ -35,10 +35,11 @@ internal sealed record GoogleSqlHintContext(string? Project, string? Dataset, st
 
 /// <summary>A request-scoped single-table reader. The caller holds the snapshot lease scope. Never hydrate
 /// metadata or construct index lookup arrays on a background hint request.</summary>
-internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSqlHintContext> readContext,
+internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSqlHintContext> readContext,
     Func<DatabaseIndex, bool> current, QueryHintBuilder facts, CancellationToken token)
 {
     private readonly Dictionary<GoogleSqlNameNode, Source> sources = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<BigQueryMetadata, BigQuerySchema> schemas = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<BigQueryMetadata, Source> decoded = new(ReferenceEqualityComparer.Instance);
     private int remainingFields = 8192;
     private readonly HashSet<DatabaseIndex> reads = new(ReferenceEqualityComparer.Instance);
@@ -115,10 +116,7 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
         {
             if (routine && objects.Subtype(owner) != "scalar") return new(null, null, Unsupported);
             if (decoded.TryGetValue(metadata, out var saved)) return saved;
-            // Each Children payload expands to at most 2 MiB. Decode a bounded number once per analysis.
-            if (decoded.Count >= 8) return new(null, null, Budget);
-            token.ThrowIfCancellationRequested();
-            var schema = metadata.Read();
+            if (Schema(metadata) is not { } schema) return new(null, null, Budget);
             var source = routine ? new Source(schema, null, Missing) : Structured(schema);
             decoded.Add(metadata, source);
             return source;
@@ -140,6 +138,16 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
             if (!columns.TryAdd(key, value)) columns[key] = Ambiguous;
         }
         return new(null, columns, Missing);
+    }
+
+    // Inference and key/argument review share the same eight-payload limit. Each hot
+    // Children entry expands to at most 2 MiB and is decoded once per request.
+    private BigQuerySchema? Schema(BigQueryMetadata value)
+    {
+        if (schemas.TryGetValue(value, out var cached)) return cached;
+        if (schemas.Count >= 8) { facts.Incomplete("budget"); return null; }
+        token.ThrowIfCancellationRequested();
+        return schemas[value] = value.Read();
     }
 
     private Source Structured(BigQuerySchema schema)
@@ -168,7 +176,7 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
                 }
                 else if (field.Type is { } raw && (raw == "FLOAT" ? "FLOAT64" : Scalar(raw)) is { } type)
                 {
-                    var declared = Parameters(type, field.MaxLength, field.Precision, field.Scale);
+                    var declared = GoogleSqlQueryHints.Parameters(type, field.MaxLength, field.Precision, field.Scale);
                     value = new(type, nullable, "index", Target: declared);
                 }
                 if (field.Mode == "REPEATED" && value.Type is not null)
@@ -204,7 +212,9 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
                     var pieces = part.Text[1..^1].Split('.');
                     return pieces.Length <= 3 ? pieces : [string.Join('.', pieces[..^2]), pieces[^2], pieces[^1]];
                 }
-                if (Identifier(part) is not { } value) return null;
+                var label = Identifier(part) ?? (part.Kind == GoogleSqlTokenKind.Word && part.Role == GoogleSqlTokenRole.FunctionName
+                    ? part.Text : null);
+                if (label is not { } value) return null;
                 path[at] = value;
             }
             else

@@ -18,6 +18,7 @@ internal sealed partial class GoogleSqlQueryHints
         internal readonly Dictionary<string, int> Columns = new(StringComparer.Ordinal);
         internal int Scope;
         internal bool Unknown, Written;
+        internal HashSet<string>? StarColumns;
 
         internal void Add(string? name, int output)
         {
@@ -61,7 +62,7 @@ internal sealed partial class GoogleSqlQueryHints
                     var rightJoin = join.JoinModifiers.Any(t => t.IsKeyword("RIGHT") || t.IsKeyword("FULL"));
                     for (var i = first; i < sources.Count; i++) sources[i].Extended |= i < right ? rightJoin : leftJoin;
                     return true;
-                case GoogleSqlUnnestTableExpression unnest when Evaluate:
+                case GoogleSqlUnnestTableExpression unnest:
                     var elementAlias = unnest.Alias is { } named ? Identifier(named.Alias) : null;
                     var offset = unnest.WithOffset is not { } position ? null :
                         position.Alias is { } explicitName ? Identifier(explicitName.Alias) : "offset";
@@ -89,7 +90,7 @@ internal sealed partial class GoogleSqlQueryHints
                     // A path rooted in a preceding alias can denote an implicit correlated UNNEST.
                     if (path.Length > 1 && names.Contains(Key(path[0])))
                     {
-                        if (!Evaluate || ElementOf(Reference(path, sources)) is not { } element) return Reject("ambiguous");
+                        if (ElementOf(Reference(path, sources)) is not { } element) return Reject("ambiguous");
                         sources.Add(new([], alias ?? path[^1], Span(table.Name), null, null) { Element = element });
                         break;
                     }
@@ -191,10 +192,7 @@ internal sealed partial class GoogleSqlQueryHints
         var temp = new Definition("temp", path[^1], new(id.Start, id.End));
         if (create.AsQuery is { } body)
         {
-            // A later insertTarget-only request can still depend on a CTAS expression's type.
-            inferringTemp = inserts;
-            try { if (!MapSelect(body.Query, Span(create), definition: temp)) return false; }
-            finally { inferringTemp = false; }
+            if (!MapSelect(body.Query, Span(create), definition: temp)) return false;
         }
         else
         {
@@ -207,10 +205,16 @@ internal sealed partial class GoogleSqlQueryHints
                 if (element is not GoogleSqlColumnDefinition { Type: not null } column ||
                     Identifier(column.Name) is not { } name) return Reject("unsupported");
                 if (!temp.Columns.TryAdd(Key(name), next)) return Reject("ambiguous");
-                if (Evaluate || inserts) values[next] = Declared(column.Type, parameters: true);
+                if (Evaluate || inserts || Follow || ordinals) values[next] = Declared(column.Type, parameters: true);
                 if (!Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
                     Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax"), Form: "column"))) return false;
             }
+            if ((inserts || trace || Conversions) && create.Columns.Elements is [.., GoogleSqlColumnDefinition { TrailingComma: null }] &&
+                create.Columns.Elements.All(item => item is GoogleSqlColumnDefinition
+                    { Type: GoogleSqlSimpleTypeNode { Parameters: null, Collate: null } simple, ConstraintsAndOptions.Count: 0 } column &&
+                    BqNames.IsColumn(Identifier(column.Name)) && Scalar(simple.TypeName.Text) is not null))
+                declaredTargets[temp.Scope] = [.. create.Columns.Elements.Cast<GoogleSqlColumnDefinition>()
+                    .Select(column => Identifier(column.Name)!)];
         }
         temporary[key] = temp;
         return true;
