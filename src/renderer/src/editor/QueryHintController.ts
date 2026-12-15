@@ -451,10 +451,12 @@ export class QueryHintController implements Disposable {
     const tools = this.deps.execution
     if (tools && facts?.executions && facts.items.length <= limit && runs?.executionContext(id) &&
       this.deps.queries.canExecute(id) && selections.length === 1 && selections[0].start === selections[0].end) {
+      const active = facts.executions.find(({ span }) => span.start <= caret && caret < span.end)
+        ?? facts.executions.find(({ span }) => caret === span.end)
       for (const anchor of facts.executions) {
-        const { start, end } = anchor.span
+        const { start } = anchor.span
         if (values['textEditor.queryHints.run.readsOnly'] && !anchor.verifiedRead ||
-          !showsHint(values, 'run', view, { smart: true, current: start <= caret && (caret < end || caret === end && end === text.length),
+          !showsHint(values, 'run', view, { smart: true, current: active === anchor,
             hasSelection: false, selected: false })) continue
         const { lineNumber: line, column } = model.getPositionAt(start)
         const mode = values['textEditor.queryHints.run.label']

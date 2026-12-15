@@ -87,7 +87,7 @@ import { decodeControl, encodeControl } from '../../src/shared/ipc/wire/msgpack.
 import { decodePage, encodePage } from '../../src/shared/ipc/wire/pages.ts'
 import { copyText, exportText, isHidden, validTurn } from '../../src/shared/results/text-writer.ts'
 import { parseDirective, shapes } from './backend/shapes.mjs'
-import { hintJob, hintJobDetails, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
+import { hintJob, hintJobDetails, hintRead, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
 import { backendMethods } from '../../src/shared/ipc/methods.ts'
 import { nameKey } from '../../src/shared/ordinal-casing.ts'
 import { gunzipSync } from 'node:zlib'
@@ -2978,6 +2978,10 @@ async function workbench(id, method, params, credit) {
   switch (method) {
     case 'system.health': return respond(id, { protocolVersion: 2, runtime: 'fake', platform: process.platform, smoVersion: 'fake', sqlClientVersion: 'fake', sqliteVersion: '3.0.0' })
     case 'bigquery.dryRun': {
+      if (params.hintEvidence === 'execute' && params.sql === hintRead.bigquery && workbenchConnections.get(params.connectionId)?.bigQuery) {
+        return respond(id, { bytesProcessed: 5 * 2 ** 30, statementType: 'SELECT', bytesPresent: true,
+          inSession: false, contextEpoch: 'b'.repeat(params.sessionId ? 64 : 32) })
+      }
       if (!params.hintEvidence || params.sql.replaceAll('\r\n', '\n') !== hintSamples.bigquery) {
         return respond(id, { faked: true, bytesProcessed: 0 })
       }

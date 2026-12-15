@@ -225,6 +225,7 @@ internal sealed partial class SqlService
         RunStatement? observedStatement = null;
         QueryRunColumn[]? observedColumns = null;
         var verifiedJob = false;
+        var requestedSession = false;
         bool KnownDefaults() => !session.DefaultsStale && !session.DefaultProjectSet && session.DefaultDataset is null
             && session.TempTables.Count == 0 && session.UnnamedTempTables == 0 && session.Tail is null;
         using var cancelled = context?.Token.Register(() => { if (context.Reason == CancelReason.Deadline) TryCancel(cancellation); else running.Cancel(); });
@@ -608,6 +609,7 @@ internal sealed partial class SqlService
                 try
                 {
                     var inserted = await bigQuery.InsertJobAsync(connection, job, dataset, token);
+                    requestedSession = job.Configuration.Query.CreateSession == true;
                     if (sessionJob && BigQueryJobException.Of(inserted) is { } gone && BigQueryService.SessionGone(gone, session.Id)) throw gone;
                     Volatile.Write(ref created, true);
                     session.AddInserted(jobId);
@@ -946,7 +948,14 @@ internal sealed partial class SqlService
             {
                 if (observedStatement is not null && complete && status == "completed" && failure is null && !token.IsCancellationRequested
                     && !running.Superseded && !session.ActiveCancelled && KnownDefaults())
+                {
+                    // Only a verified first job created by this tab proves initially unset session variables.
+                    // Adopted sessions, scripts and queries mentioning defaults must still read those values.
+                    if (requestedSession && observedSession is null && session.Id is not null && verifiedJob
+                        && !session.HasKnownDefaults && !defaultsUse.Mentions)
+                        session.SetDefaults(null, null, false);
                     session.ObservedEpoch = observedEpoch;
+                }
                 else observedStatement = null;
                 session.StopActive = null;
                 session.DetachActive = null;

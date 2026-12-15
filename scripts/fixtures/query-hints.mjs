@@ -1,8 +1,9 @@
 import { expect } from './smoke.mjs'
-import { hintInsert, hintJob, hintSamples } from '../../tests/fixtures/backend/query-hints.mjs'
+import { hintInsert, hintJob, hintRead, hintSamples, hintWrite } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
-  hideOutput, outputPane, queryHintActions, queryHintJobDetails, resultGrid, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow,
+  gridCell, hideOutput, outputPane, queryHintActions, queryHintJobDetails, resultGrid, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow,
+  queryRunCost, queryRunReview,
   quickInput, quickInputActive, quickInputBox, quickInputRows
 } from './ui.mjs'
 
@@ -256,9 +257,9 @@ async function configure(page, application, failures) {
   await editorTextbox(page).focus()
 }
 
-async function checkRunReview(page, mod, application, languageCalls, provider) {
+async function checkRunReview(page, mod, application, languageCalls, provider, connectionId) {
   const before = await activity(languageCalls)
-  const script = 'DELETE FROM Orders;\nSELECT 42'
+  const script = hintWrite + '\nSELECT 42'
   await settings(page, { enabled: true, 'run.mode': 'always', 'run.label': 'kind', 'run.readsOnly': true })
   await pasteScript(page, mod, application, script)
   await page.keyboard.press('Escape')
@@ -268,12 +269,12 @@ async function checkRunReview(page, mod, application, languageCalls, provider) {
   await settings(page, { 'run.readsOnly': false })
   await expect(actions).toHaveText(['Run DELETE', 'Run SELECT'])
   await captureEditor(page, provider + '-run-statement')
-  for (const [mode, kind, statement, line] of [['detailed', 'SELECT', 'SELECT 42', 2], ['compact', 'DELETE', 'DELETE FROM Orders;', 1]]) {
+  for (const [mode, kind, statement, line] of [['detailed', 'SELECT', 'SELECT 42', 2], ['compact', 'DELETE', hintWrite, 1]]) {
     await settings(page, { 'run.review': mode })
     await actions.filter({ hasText: 'Run ' + kind }).click()
-    const dialog = page.getByRole('dialog', { name: 'Review ' + kind })
+    const { dialog, sql } = queryRunReview(page, kind)
     await expect(dialog).toBeVisible()
-    await expect(dialog.getByLabel('SQL to execute')).toHaveText(statement)
+    await expect(sql).toHaveText(statement)
     expect((await languageCalls('language.resolveStatement')).at(-1).params).toMatchObject({ line, column: 1, mode: 'execute' })
     await dialog.screenshot({ path: imagePath(provider + '-review-' + mode) })
     await page.keyboard.press('Escape')
@@ -283,14 +284,75 @@ async function checkRunReview(page, mod, application, languageCalls, provider) {
   await page.keyboard.press(`${mod}+A`)
   await expect(actions).toHaveCount(0)
   expect(await activity(languageCalls)).toEqual(before)
+  await checkApprovedRun(page, mod, application, languageCalls, provider, connectionId)
   await settings(page, { 'run.readsOnly': null, 'run.review': null, 'run.label': null, 'run.mode': null })
   await pasteScript(page, mod, application, hintSamples[provider])
   await page.keyboard.press('Escape')
 }
 
-async function checkRunHints(page, mod, application, languageCalls, provider) {
-  await checkRunReview(page, mod, application, languageCalls, provider)
+async function checkApprovedRun(page, mod, application, languageCalls, provider, connectionId) {
+  const big = provider === 'bigquery', sql = hintRead[provider]
+  const [runs, multi, hydrations, estimates] = await activity(languageCalls)
+  const lineMap = [{ effectiveStartLine: 1, sourceStartLine: 2, lineCount: 1 }]
+  await settings(page, { 'run.review': 'detailed', 'run.readsOnly': !big })
+  await pasteScript(page, mod, application, hintWrite + '\n' + sql)
+  await page.keyboard.press('Escape')
+  // Leave the caret on the write. Dispatch must use the clicked read on line two.
+  await page.keyboard.press(mod + '+Home')
+  const action = queryHintActions(page).filter({ hasText: 'Run SELECT' })
+  const review = queryRunReview(page, 'SELECT')
+  const { text, version } = await snapshot(page)
+  await action.click()
+  await expect(review.sql).toHaveText(sql)
+  await expect(review.dialog).toContainText('Line 2, column 1')
+  expect((await languageCalls('language.classifySafety')).at(-1).params).toMatchObject({ sql, dialect: provider, connectionId, startLine: 2 })
+  expect(await languageCalls('query.execute')).toHaveLength(runs)
+  await review.approve.click()
+  await expect(review.dialog).toBeHidden()
+  let estimate
+  if (big) {
+    const cost = queryRunCost(page)
+    await expect(cost.dialog).toContainText('5.00 GiB')
+    await expect(cost.dialog).toContainText('1.00 GiB threshold')
+    const requests = (await languageCalls('bigquery.dryRun')).slice(estimates)
+    expect(requests).toHaveLength(1)
+    estimate = requests[0].params
+    expect(estimate).toMatchObject({ sql, connectionId, hintEvidence: 'execute', lineMap })
+    expect(await languageCalls('query.execute')).toHaveLength(runs)
+    await cost.dialog.screenshot({ path: imagePath('bigquery-run-cost') })
+    await cost.approve.click()
+    await expect(cost.dialog).toBeHidden()
+  }
+  await expect(gridCell(resultGrid(page), 0, 0)).toHaveText(big ? '17' : '42')
+  await expect(action).toBeVisible()
+  expect(await activity(languageCalls)).toEqual([runs + 1, multi, hydrations, estimates + Number(big)])
+  const sent = (await languageCalls('query.execute')).at(-1).params
+  expect(sent).toMatchObject({ connectionId, sql, startLine: 2, lineMap,
+    runHints: { guarded: true, session: 'initial', schema: false } })
+  if (big) {
+    expect(sent.sessionId).toBe(estimate.sessionId)
+    expect(sent.runHints.estimateEpoch).toBe('b'.repeat(64))
+  } else expect(sent.database).toBe('AppData')
+  expect(await snapshot(page)).toMatchObject({ text, version })
+  await page.screenshot({ path: imagePath(provider + '-run-approved') })
+  await hideOutput(page).click()
+  await expect(outputPane(page)).toBeHidden()
+}
+
+async function checkRunHints(page, mod, application, languageCalls, provider, connectionId) {
   const big = provider === 'bigquery', original = hintSamples[provider]
+  if (big) {
+    // Isolate the execution estimate from automatic diagnostics. Leave the ordinary F5 checks on their own settings.
+    const temporary = { 'textEditor.googleSql.dryRunDiagnostics': false, 'queryExecution.bigQuery.costThreshold': 1 }
+    const saved = (await page.evaluate(() => window.varia.getSettings())).value.values
+    const restore = Object.fromEntries(Object.keys(temporary).map(key => [key, saved[key]]))
+    try {
+      expect(await page.evaluate(patch => window.varia.updateSettings(patch), temporary)).toMatchObject({ ok: true })
+      await checkRunReview(page, mod, application, languageCalls, provider, connectionId)
+    } finally {
+      expect(await page.evaluate(patch => window.varia.updateSettings(patch), restore)).toMatchObject({ ok: true, value: { values: restore } })
+    }
+  } else await checkRunReview(page, mod, application, languageCalls, provider, connectionId)
   const actions = queryHintActions(page)
   const shows = text => actions.filter({ hasText: text })
   const runs = async () => (await languageCalls('query.execute')).length
@@ -319,7 +381,7 @@ async function checkRunHints(page, mod, application, languageCalls, provider) {
   await expect(shows('1 row returned')).toBeVisible()
   await expect(shows('View results')).toBeVisible()
   if (big) await expect(shows('View job')).toBeVisible()
-  expect((await languageCalls('query.execute')).at(-1).params.runHints).toMatchObject({ schema: true })
+  expect((await languageCalls('query.execute')).at(-1).params.runHints).toMatchObject({ session: 'reuse', schema: true })
   await hide()
   await captureEditor(page, provider + '-last-run')
   await palette(page, 'Inspect Query Hints')
@@ -505,7 +567,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await expect(labels(page)).toHaveCount(0)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.sqlserver)
   expect(await activity(languageCalls)).toEqual(before)
-  await checkRunHints(page, mod, application, languageCalls, 'sqlserver')
+  await checkRunHints(page, mod, application, languageCalls, 'sqlserver', connectionId)
   console.log('Query hints: SQL Server types, keyboard inspection, visibility, presets, conflicts, hold and overflow passed.')
 }
 
@@ -566,6 +628,6 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   expect(await page.evaluate(() => window.varia.updateSettings({
     'textEditor.googleSql.dryRunDiagnostics': null, 'queryExecution.bigQuery.showCost': null
   }))).toMatchObject({ ok: true })
-  await checkRunHints(page, mod, application, languageCalls, 'bigquery')
+  await checkRunHints(page, mod, application, languageCalls, 'bigquery', connectionId)
   console.log('Query hints: the saved BigQuery override and GoogleSQL ordinals work in a second session.')
 }

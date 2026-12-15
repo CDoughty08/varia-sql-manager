@@ -1566,7 +1566,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const queryId = crypto.randomUUID(), before = withoutEstimate(this.getSnapshot()[tabId]), previous = before?.session, previousBigQuery = before?.bigQuerySession
     // The hint observer takes only an immutable origin and revision. It cannot alter the query or either prompt.
     const observer = !attach && !preview && !rerunOf && !queryParameters?.length ? this.runEvidence : undefined
-    observer?.capture(tabId, queryId, sql, startLine, startColumn, lineMap)
+    observer?.capture(tabId, queryId, sql, startLine, startColumn, lineMap, lens?.request)
     const provenance: QueryProvenance = Object.freeze({ queryId, connectionId: connection.id, generation: connection.generation, database: document.database, ...connection.targetId ? { targetId: connection.targetId } : {} })
     // A BigQuery query has no SQL Server options (plans, client statistics) and takes the tab's dataset, not a database.
     // Fresh each run: the query runs outside any session and opens none, Preview Rows included (a re-attach takes no session
@@ -1638,7 +1638,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         if (this.gated.get(tabId)?.queryId === queryId) this.gated.delete(tabId)
         return
       }
-      if (!run || lens && !approved?.current()) { this.stopGated(tabId, queryId); return }
+      if (!run || lens && (!lens.current() || !approved?.current())) { this.stopGated(tabId, queryId); return }
       this.gated.delete(tabId)
     }
     // The estimate the job prompt names: the dry run of the text sent (the gate's), never the whole document's or an
@@ -1655,6 +1655,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const planContext = this.retainedPlans && !attach ? this.planContext(tabId, queryId, sql, startLine, this.now(), undefined, sqlScope) : undefined
     if (sqlServerOnly.includeClientStatistics) this.statistics.begin(tabId, queryId, connection.id, document.database, !!(document.includeActualPlan || document.includeLivePlan), connection.server, !!document.includeLivePlan)
     let summary: QueryResult | undefined, error: string | undefined, code: ErrorCode | undefined
+    let submitted = false
     let runProof: QueryResult['runProof']
     // M7: Measure execution start strictly AFTER safetyGate and costGate complete (excluding user prompt dwell time).
     const execStartedAt = this.now()
@@ -1682,6 +1683,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         throw new Error('The statement context changed. Review the query and try again.')
       const runHints = lens ? { ...lens.request, schema: observation?.schema ?? false, guarded: true as const,
         ...approved && { estimateEpoch: approved.epoch } } : observation
+      submitted = true
       const response = attach ? await this.attachRequest(tabId, queryId, connection.id, jobKey!, attach, options, origin === 'recover')
         : await this.api.execute({ connectionId: connection.id, sessionId: tabId, ...target, sql, startLine, ...bigQuery && startColumn > 1 ? { startColumn } : {}, queryId, ...jobKey ? { jobKey } : {},
         ...options, ...sqlServerOnly.includeActualPlan ? { includeActualPlan: true } : {},
@@ -1708,7 +1710,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (this.disposed) return
     let singleHistoryRecorded = false
     const recordSingleHistory = (): void => {
-      if (singleHistoryRecorded || !this.onQueryRecorded || attach || preview || !sql.trim() || summary?.status === 'superseded') return
+      if (singleHistoryRecorded || !this.onQueryRecorded || lens && !submitted || attach || preview || !sql.trim() || summary?.status === 'superseded') return
       singleHistoryRecorded = true
       const rawStatus = summary?.status
       const status = rawStatus === 'detached'

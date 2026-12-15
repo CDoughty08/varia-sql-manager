@@ -635,6 +635,14 @@ export const editorTextbox = scope => editorSurface(scope).locator('[role="textb
 export const editorViewLines = scope => editorSurface(scope).locator('.view-lines')
 export const queryHintLabels = scope => editorViewLines(scope).locator('.query-hint-inline')
 export const queryHintActions = scope => editorSurface(scope).locator('.query-hint-action')
+export function queryRunReview(page, kind) {
+  const dialog = page.getByRole('dialog', { name: 'Review ' + kind, exact: true })
+  return { dialog, sql: dialog.getByLabel('SQL to execute'), approve: dialog.getByRole('button', { name: 'Run statement', exact: true }) }
+}
+export function queryRunCost(page) {
+  const dialog = page.getByRole('alertdialog', { name: 'Run this query?', exact: true })
+  return { dialog, approve: dialog.getByRole('button', { name: 'Run', exact: true }) }
+}
 export const queryHintJobDetails = page => page.getByRole('region', { name: 'Job details', exact: true })
 export const queryHintOverflow = scope => editorSurface(scope).locator('.query-hint-overflow')
 export const queryHintMenuItem = (page, name) => openMenus(page).getByRole('menuitem', { name, exact: true })
