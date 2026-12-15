@@ -80,7 +80,7 @@ internal sealed record LookupAnswer<T>(LookupDatabase Database, T Value);
 
 /// <summary>A SQL Server object's in-memory summary for the editor's lazy details drawer: columns, parameters, keys, indexes, and foreign keys.</summary>
 internal sealed record LookupObjectSummary(LookupDatabase Database, LookupObject Object, IReadOnlyList<LookupColumn> Columns, IReadOnlyList<LookupColumn> Parameters,
-    IReadOnlyList<LookupIndex> Indexes, IReadOnlyList<LookupForeignKey> ForeignKeys, IReadOnlyList<LookupForeignKey> ReferencedBy, bool Ambiguous = false);
+    IReadOnlyList<LookupIndex> Indexes, IReadOnlyList<LookupForeignKey> ForeignKeys, IReadOnlyList<LookupForeignKey> ReferencedBy, bool Ambiguous, bool SingleMatch);
 
 /// <summary>
 /// One table's lookup arrays, 4 bytes per entry and per foreign key: its entries without a parent sorted by name (case ignored),
@@ -656,7 +656,7 @@ internal sealed class IndexLookup
                 }
             }
         }
-        return new(answer.Database, chosen, Columns(chosen), Parameters(chosen), Indexes(chosen), ForeignKeys(chosen), ReferencedBy(chosen), ambiguous);
+        return new(answer.Database, chosen, Columns(chosen), Parameters(chosen), Indexes(chosen), ForeignKeys(chosen), ReferencedBy(chosen), ambiguous, answer.Value.Count == 1);
     }
 
     private static LookupObject PickSummaryObject(IReadOnlyList<LookupObject> matches, string? requestedSchema)

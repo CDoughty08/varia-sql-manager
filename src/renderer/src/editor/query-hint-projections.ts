@@ -178,10 +178,5 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     add('nullability', span, detailed('nullability') ? `${label} · ${source[nullable.evidence]}` : label,
       `${words} · ${source[nullable.evidence]}`, item.scope)
   }
-  if (labels.length > limit) {
-    labels.sort((a, b) => b.priority - a.priority)
-    labels.length = limit
-    labels.sort((a, b) => a.anchor - b.anchor)
-  }
   return labels
 }

@@ -66,6 +66,8 @@ internal sealed partial class GoogleSqlQueryHints
                         if (ctes.TryGetValue(Key(path[0]), out definition) && Key(definition.Name!) != Key(path[0]))
                             return Reject("ambiguous");
                     }
+                    // A single quoted name can also spell a dotted table path. A local match
+                    // rules out proving the permanent object, even for a wildcard-only request.
                     else if (Single(table.Name) is { } quoted && ctes.ContainsKey(Key(quoted)))
                         return Reject("ambiguous");
                     if (definition is null && TempPath(path))
