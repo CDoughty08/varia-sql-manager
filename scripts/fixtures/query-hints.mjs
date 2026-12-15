@@ -332,6 +332,16 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await page.keyboard.press('Escape')
   await expect(editorTextbox(page)).toBeFocused()
   await expect(queryHintOverflow(page)).toBeVisible()
+  if (process.platform !== 'darwin') {
+    await page.keyboard.press('Shift+F10')
+    await queryHintMenuItem(page, 'Query Hints').click()
+    await expect(queryHintOverflow(page)).toBeVisible()
+    await queryHintMenuItem(page, 'Inspect Query Hints').click()
+    await expect(quickInputRows(page)).toHaveCount(4)
+    await page.keyboard.press('Escape')
+    await expect(editorTextbox(page)).toBeFocused()
+    await expect(queryHintOverflow(page)).toBeVisible()
+  }
   await palette(page, 'Show Query Hints Now')
   await expect(labels(page)).toHaveCount(0)
   await palette(page, 'Show Query Hints Now')

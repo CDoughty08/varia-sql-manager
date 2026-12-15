@@ -99,6 +99,7 @@ export class QueryHintController implements Disposable {
   private readonly suspended = new WeakMap<Model, number>()
   private readonly stops: (() => void)[]
   private focused?: Slot
+  private menuOwner?: Slot
   private disposed = false
 
   constructor(private readonly deps: Dependencies) {
@@ -161,6 +162,23 @@ export class QueryHintController implements Disposable {
   }
 
   indexChanged(event: IndexChangedEvent) { this.service.indexChanged(event) }
+
+  /** Custom menus borrow focus until MenuService restores it or activates the chosen command. */
+  trackMenus(menus: Pick<Workbench['menus'], 'controller' | 'surfaceDocument'>): Disposable {
+    let root: string | undefined
+    const stop = menus.controller.subscribe(() => {
+      const { source, levels } = menus.controller.view
+      const menu = source === 'context' ? levels[0] : undefined
+      if (root === menu?.id) return
+      root = menu?.id
+      if (this.menuOwner) this.focusLost(this.menuOwner)
+      this.menuOwner = undefined
+      const slot = this.focused, id = slot?.binding?.id
+      if (!menu || !slot?.reveal || !id || slot.page !== menus.surfaceDocument()) return
+      if (menu.items.some(item => item.kind === 'command' && item.args?.target?.kind === 'editor' && item.args.target.tabId === id)) this.menuOwner = slot
+    })
+    return { dispose: () => { stop(); this.menuOwner = undefined } }
+  }
 
   bindEditor(instance: Editor): Disposable & { setVisible(visible: boolean): void } {
     this.slots.get(instance)?.dispose()
@@ -279,6 +297,7 @@ export class QueryHintController implements Disposable {
   }
 
   private unbind(slot: Slot) {
+    if (this.menuOwner === slot) this.menuOwner = undefined
     this.release(slot)
     slot.binding = slot.demand = undefined
     slot.reveal = false
@@ -500,8 +519,9 @@ export class QueryHintController implements Disposable {
       if (!slot.binding || slot.editor.hasTextFocus()) return
       const picker = this.deps.quickInput.getSnapshot()
       const purpose = this.deps.quickInput.purpose
-      if (picker.visible && (picker.session === slot.picker || this.focused === slot &&
-        (purpose === 'queryHints' || purpose === 'commands') && this.deps.documents.getSnapshot().activeId === slot.binding.id)) return
+      const active = this.focused === slot && this.deps.documents.getSnapshot().activeId === slot.binding.id
+      if (active && this.menuOwner === slot && slot.reveal) return
+      if (picker.visible && (picker.session === slot.picker || active && (purpose === 'queryHints' || purpose === 'commands'))) return
       this.clearReveal(slot)
     })
   }
