@@ -2,7 +2,6 @@ import type { editor, IRange, Selection } from 'monaco-editor/editor/editor.api.
 import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
 import type { HintView } from '../../../shared/query-hints/visibility'
 import type { SettingsValues } from '../../../shared/settings/catalog'
-import { monacoEscapeContextKeys, peekCardContextKey } from '../languages/EditorPeekService'
 import type { QuickInputService } from '../quickinput/QuickInputService'
 import { columnTrace, type ColumnTrace } from './query-hint-trace'
 
@@ -16,15 +15,6 @@ interface Active extends ColumnTrace {
   navigation: boolean
   detailed: boolean
   ranges: IRange[]
-}
-
-// Monaco exposes this scoped service on CodeEditorWidget, outside the standalone API's declared surface.
-// Missing context is not enough evidence to override a widget's Escape.
-export function traceEscapeFree(editor: Editor): boolean {
-  const keys = (editor as unknown as { contextKeyService?: { getContextKeyValue(key: string): unknown } }).contextKeyService
-  const selections = editor.getSelections()
-  return !!keys && selections?.length === 1 && selections[0].isEmpty() && !keys.getContextKeyValue(peekCardContextKey)
-    && !monacoEscapeContextKeys.some(key => keys.getContextKeyValue(key))
 }
 
 /** One trace and its keyboard navigation belong to exactly one editor, even for a shared model. */

@@ -75,7 +75,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     break;
                 case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression select } query when Flat(select):
                     declarations = false;
-                    if ((types || nullability || ordinals || Follow) && !Project(select, Span(query), null, null, null, out _)) return;
+                    if (select.GroupByClause is not null && !ordinals && !Follow) facts.Incomplete("unsupported");
+                    else if ((types || nullability || ordinals || Follow) && !Project(select, Span(query), null, null, null, out _)) return;
                     break;
                 case GoogleSqlQueryStatement query when sets || Follow:
                     declarations = false;
@@ -134,7 +135,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
 
     private bool SimpleProjection(GoogleSqlSelectExpression select) =>
         select is { AsModifier: null, HavingClause: null, QualifyClause: null, WindowClause: null } &&
-        (select.GroupByClause is null || (ordinals || Follow) && SimpleGrouping(select.GroupByClause));
+        (select.GroupByClause is null || SimpleGrouping(select.GroupByClause));
 
     private bool Flat(GoogleSqlSelectExpression select) => SimpleProjection(select) &&
         select.FromClause?.Source is null or GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null };
@@ -550,6 +551,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
     // Do not interpret escapes as literal names, permit control characters or fold unrelated Unicode names.
     internal static string? Identifier(GoogleSqlToken token)
     {
+        // The parser also represents a niladic CURRENT_* call as an identifier expression.
+        if (token.Role == GoogleSqlTokenRole.FunctionName) return null;
         var name = token.Kind switch
         {
             GoogleSqlTokenKind.Word => token.Text,

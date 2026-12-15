@@ -18,6 +18,11 @@ is **hot**; one only on disk is **cold**.
 | Definitions | Module, view and routine text, computed column and constraint expressions, and a per-block ownership map: for each definition, the entries that use it, and for an owner that is a detail child, that child's name, kind and parent entry | Kept while there is room; otherwise cold on disk and searched there |
 | Listing | SQL Server's catalog listing (`Extra`, `SqlListing`, up to 32 MiB per database) | Cold once written. Only a selective re-read uses it, after a fingerprint mismatch |
 
+- **SQL Server column and key metadata** lives in Children range 2. The optional `SqlMetadataFlag` in the
+  unit flags extends both saved layouts after the key-column arrays. Each typed entry adds a collation text id,
+  column status and generation code. Each key or index adds a status byte. The loader checks and charges these arrays
+  before exposing the [editor metadata](object-search.md#editor-metadata). A cache without this extension yields
+  unknown values. A change to the SQL batch version forces a whole database read and changes the shared resource key.
 - **The three tiers below Names are siblings.** Each depends only on Names, never on another, so each can be hot or
   cold, loaded or evicted while the others stay as they are. A cold definitions scan builds a computed column's hit
   from the ownership map and the hot names, without reading Children.

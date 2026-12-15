@@ -1974,7 +1974,7 @@ function extractColumnsFromAnswer(
   return { columns: cols, hasColumnSet: false }
 }
 
-type UnresolvedReason = 'loading' | 'absent' | 'noColumns' | 'unindexed' | 'truncated' | 'ambiguous' | 'columnSet' | 'budgetExceeded'
+type UnresolvedReason = 'loading' | 'absent' | 'noColumns' | 'unindexed' | 'truncated' | 'ambiguous' | 'columnSet' | 'visibility' | 'budgetExceeded'
 
 interface ExpansionBudget {
   readonly maxColumns: number
@@ -2326,6 +2326,14 @@ function resolveSourceColumns(
 
   const isAnswerTruncated = answer.truncated === true
     && (dialect === 'bigquery' || answer.items.length === 0 || answer.items[answer.items.length - 1]?.kind === 'column')
+
+  if (dialect === 'sqlserver' && answer.object?.detailed && answer.object.starVisibilityKnown !== true
+    && !answer.object.columnsCut && !isAnswerTruncated) {
+    return {
+      unresolvedReason: 'visibility',
+      detailMessage: `Cannot verify hidden or column-set status for '${sourceDisplayName(source)}'. Expand manually to preserve SELECT * results.`
+    }
+  }
 
   if (answer.state === 'loading' || answer.state === 'building') {
     if (!answer.object || answer.object.detailed === false) return { unresolvedReason: 'loading' }
