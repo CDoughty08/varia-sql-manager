@@ -557,6 +557,7 @@ try {
   expect(suspendBox.y - (labelBox.y + labelBox.height)).toBeGreaterThanOrEqual(8)
   expect(cancelBox.x - (suspendBox.x + suspendBox.width)).toBeGreaterThanOrEqual(8)
   expect(cancelBox.y).toBe(suspendBox.y)
+  expect(cancelBox.width).toBeGreaterThanOrEqual(78)
   await snapshotLabel.fill('Patch window')
   await suspendJobs.click()
   await expect(suspendDialog).toHaveCount(0)

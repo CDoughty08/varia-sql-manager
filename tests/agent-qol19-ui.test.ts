@@ -269,6 +269,42 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
     expect(enabledRestoreBtn.disabled).toBe(false)
   })
 
+  it.each(['run', 'invalidate', 'cancel'])('returns focus to the Fleet grid on Production confirmation dismissal (%s)', async action => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    const { api, connections, fleetJobActivity, live } = fixture
+    api.push(readyBackend())
+    connections.add({ ...connectionInfo('prod'), server: 'prod01.corp', environment: 'Production', engineEdition: 3 }, connectionOptions)
+    const documentId = fleetJobActivity.open()
+    const handle = live.handles[0]!
+    handle.set({ status: 'live' })
+    handle.tables.set(`${agentJobsProbe}:0`, makeJobsTable([
+      ['Nightly load', 'Yes', 'Idle', '', 'Succeeded', '', '', '', 'ETL', 'Yes', 'Yes', 'sa', '11111111-1111-1111-1111-111111111111', '2025-01-01', '']
+    ]) as never)
+    handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: agentJobsProbe, costMs: 1, effectiveIntervalMs: 15_000 }] })
+    await vi.waitFor(() => expect(fleetJobActivity.getSnapshot().rows).toHaveLength(1))
+    const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId }))
+    await act(async () => { fleetJobActivity.setSelection(fleetJobActivity.getSnapshot().rows) })
+    const disable = [...host.querySelectorAll('button')].find(item => item.textContent.trim() === 'Disable')!
+    await act(async () => { disable.click() })
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const details = dialog.querySelector<HTMLElement>('[role="region"][aria-label="Target servers"]')!
+    expect(details.tabIndex).toBe(0)
+    expect(details.querySelector('li')?.textContent).toContain('prod01.corp')
+    expect(document.activeElement?.textContent).toBe('Cancel')
+    if (action === 'invalidate') await act(async () => { connections.relabel('prod', 'Test') })
+    api.executeObjectAction.mockResolvedValue({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+    const focus = vi.spyOn(fleetJobActivity, 'focus')
+    await act(async () => {
+      if (action === 'cancel') dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      else dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()
+      await settled()
+    })
+    expect(dialog.isConnected).toBe(false)
+    expect(focus).toHaveBeenCalledWith(documentId)
+    expect(api.executeObjectAction).toHaveBeenCalledTimes(action === 'run' ? 1 : 0)
+  })
+
   it('FleetJobActivity renders explicit >10,000 rows truncation chip + popover AND global Suspended (N) chip for orphaned snapshots', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())

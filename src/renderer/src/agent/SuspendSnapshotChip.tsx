@@ -471,7 +471,7 @@ export function SuspendJobsDialog({ open, serverLabel, isProduction, selected, o
     }
   }
 
-  return <SubDialog title="Suspend Jobs for Maintenance" className="agent-confirm" destructive={isProduction}
+  return <SubDialog title="Suspend Jobs for Maintenance" className="agent-confirm" scrollLabel="Job suspension details" destructive={isProduction}
     okLabel={busy ? 'Suspending…' : `Suspend ${formatCount(plan.originallyEnabled.length)} ${plural(plan.originallyEnabled.length, 'job')}`}
     okDisabled={!canConfirm} onOk={() => void submit()} onCancel={onCancel} cancelDisabled={busy}
     dismissOnBackdrop manageReturnFocus={false}>

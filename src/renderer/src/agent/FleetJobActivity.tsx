@@ -374,7 +374,7 @@ function ProductionBulkModal({ verb, plan, onCancel, onConfirm }: {
   readonly onConfirm: () => void
 }) {
   const verbTitle = agentBulkTitles[verb].dialog
-  return <SubDialog title={`Confirm ${verbTitle} on Production`} className="agent-confirm" destructive
+  return <SubDialog title={`Confirm ${verbTitle} on Production`} className="agent-confirm" scrollLabel="Target servers" destructive
     okLabel={`Run ${verbTitle}`} onOk={onConfirm} onCancel={onCancel} dismissOnBackdrop manageReturnFocus={false}>
     <p className="agent-suspend-prod-warn" role="note">
       <Icon name="warning" /><span><strong>Production targets included:</strong> {verbTitle} will run across {formatCount(plan.totalJobs)} {plural(plan.totalJobs, 'job')} on {formatCount(plan.groups.length)} {plural(plan.groups.length, 'server')} ({formatCount(plan.productionServers.length)} Production).</span>
@@ -463,6 +463,11 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
       return
     }
     void service.runBulk(verb, rowsSnapshot)
+  }
+
+  const closeProductionBulk = () => {
+    setPendingProdBulk(undefined)
+    service.focus(documentId)
   }
 
   const openSelectedHistory = () => {
@@ -815,12 +820,8 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
       {pendingProdBulk && <ProductionBulkModal
         verb={pendingProdBulk.verb}
         plan={pendingProdBulk.plan}
-        onCancel={() => { pendingProdBulk.cancel(); setPendingProdBulk(undefined); service.focus(documentId) }}
-        onConfirm={() => {
-          const confirmed = pendingProdBulk
-          setPendingProdBulk(undefined)
-          void confirmed.confirm()
-        }}
+        onCancel={() => { pendingProdBulk.cancel(); closeProductionBulk() }}
+        onConfirm={() => { closeProductionBulk(); void pendingProdBulk.confirm() }}
       />}
 
       {pendingSuspend && <SuspendJobsDialog

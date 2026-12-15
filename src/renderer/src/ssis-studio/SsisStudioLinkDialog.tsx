@@ -153,7 +153,7 @@ export default function SsisStudioLinkDialog() {
         </>}
       </div>
       <DialogFooter trailing={
-        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
+        <button type="button" disabled={busy} onClick={close}>
           {reason === 'studio-disabled' ? 'Close' : 'Cancel'}
         </button>
       } />

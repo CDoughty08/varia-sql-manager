@@ -338,7 +338,7 @@ function PromoteProductionModal({ state, service }: { readonly state: JobDocumen
   const isUpdate = state.promote.mode === 'update' || !!state.model?.job
   const removedSteps = isUpdate && state.model ? removedDestinationSteps(state.model, state.draft) : []
   const proxyChanges = (preflight?.findings ?? []).filter(finding => finding.id.startsWith('proxy:changed:'))
-  return <SubDialog title={isUpdate ? 'Update Job on Production' : 'Create Job on Production'} className="agent-confirm" destructive
+  return <SubDialog title={isUpdate ? 'Update Job on Production' : 'Create Job on Production'} className="agent-confirm" scrollLabel="Production job changes" destructive
     okLabel={isUpdate ? 'Update on Production' : 'Create on Production'} onOk={() => void service.confirmProductionSave(state.id)}
     onCancel={() => service.cancelProductionSave(state.id)} dismissOnBackdrop>
     <p className="agent-suspend-prod-warn" role="note">

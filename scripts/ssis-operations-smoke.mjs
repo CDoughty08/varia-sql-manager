@@ -267,15 +267,17 @@ try {
   await execution.getByRole('button', { name: 'Open in SSIS Studio', exact: true }).first().click()
   const linkDialog = page.getByRole('dialog', { name: 'Open Package in SSIS Studio' })
   await expect(linkDialog).toBeVisible()
-  const [linkBox, linkTitleBox, badgeBox, closeBox] = await Promise.all([
+  const [linkBox, linkTitleBox, badgeBox, closeBox, linkCancelBox] = await Promise.all([
     linkDialog.boundingBox(), linkDialog.getByRole('heading').boundingBox(),
     linkDialog.getByText('Execution #103', { exact: true }).boundingBox(),
-    linkDialog.getByRole('button', { name: 'Close Open in SSIS Studio' }).boundingBox()
+    linkDialog.getByRole('button', { name: 'Close Open in SSIS Studio' }).boundingBox(),
+    linkDialog.getByRole('button', { name: 'Cancel', exact: true }).boundingBox()
   ])
   const titleCenter = linkTitleBox.y + linkTitleBox.height / 2
   expect(linkTitleBox.x - linkBox.x).toBeGreaterThanOrEqual(8)
   for (const box of [badgeBox, closeBox]) expect(Math.abs(box.y + box.height / 2 - titleCenter)).toBeLessThanOrEqual(1)
   expect(closeBox.x).toBeGreaterThan(badgeBox.x + badgeBox.width)
+  expect(linkCancelBox.width).toBeGreaterThanOrEqual(78)
   await page.keyboard.press('Escape')
   await expect(linkDialog).toHaveCount(0)
   const execReadsAfterOpen = (await calls('ssis.execution')).length

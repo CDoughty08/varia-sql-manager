@@ -697,7 +697,7 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     expect(tabs[1]!.tabIndex).toBe(0)
     expect(tabs[0]!.tabIndex).toBe(-1)
 
-    // M7: Production modal traps Tab / Shift+Tab between Cancel and Create on Production
+    // The scrollable changes, including long lists of removed steps and proxies, are inside the focus trap.
     const promoteId = fixture.jobDocuments.promoteJob('c-dev', 'Nightly ETL', 'c-prod')
     await settled()
     await mount(fixture as unknown as Workbench, createElement(JobDocument, { documentId: promoteId }))
@@ -709,12 +709,14 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
     const buttons = [...dialog.querySelectorAll<HTMLButtonElement>('button')]
     expect(buttons.map(b => b.textContent)).toEqual(['Create on Production', 'Cancel'])
     expect(document.activeElement).toBe(buttons[1])
-    // happy-dom has no layout, so expose both buttons to the shared focus trap.
-    for (const button of buttons) button.getClientRects = () => [{}] as unknown as DOMRectList
+    const details = dialog.querySelector<HTMLElement>('[role="region"][aria-label="Production job changes"]')!
+    expect(details.tabIndex).toBe(0)
+    // happy-dom has no layout, so expose the region and buttons to the shared focus trap.
+    for (const item of [details, ...buttons]) item.getClientRects = () => [{}] as unknown as DOMRectList
     await act(async () => {
       dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
     })
-    expect(document.activeElement).toBe(buttons[0])
+    expect(document.activeElement).toBe(details)
     await act(async () => {
       dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }))
     })

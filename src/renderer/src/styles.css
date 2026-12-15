@@ -3370,6 +3370,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .sub-dialog-backdrop { z-index: 20001; }
 .connection-modal.sub-dialog { width: min(420px, calc(100vw - 48px)); }
 .sub-dialog-body { display: flex; flex-direction: column; gap: 6px; padding: 10px 16px; }
+.sub-dialog-body[tabindex="0"] { overflow-y: auto; overflow-wrap: anywhere; }
+.sub-dialog-body[tabindex="0"] > * { flex: none; }
+.sub-dialog-body[tabindex="0"]:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 /* The server file picker (Locate Backup File): a wide sub-dialog whose tree takes the height the fields leave. */
 .connection-modal.sub-dialog.server-file-picker { width: min(700px, calc(100vw - 48px)); height: min(560px, calc(100vh - 48px)); }
 .server-file-picker .sub-dialog-body { flex: 1; min-height: 0; }
@@ -6572,8 +6575,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-suspend-diff-counts dt { color: var(--varia-descriptionForeground); }
 .agent-suspend-diff-counts dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
 .connection-modal.sub-dialog.agent-confirm { width: min(460px, calc(100vw - 48px)); }
-.agent-confirm .sub-dialog-body { gap: var(--varia-space-2); overflow-y: auto; overflow-wrap: anywhere; }
-.agent-confirm .sub-dialog-body > * { flex: none; }
+.agent-confirm .sub-dialog-body { gap: var(--varia-space-2); }
 .agent-confirm .agent-suspend-diff-counts { grid-template-columns: 1fr; }
 .agent-suspend-modal-desc { margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); color: var(--varia-descriptionForeground); }
 .agent-suspend-label-field { display: flex; flex-direction: column; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
@@ -6588,7 +6590,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .fleet-outcome-select { height: 24px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); }
 .fleet-config-row { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
 .fleet-config-row > select { padding: 2px var(--varia-space-1); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
-.fleet-confirm-servers { margin: 0; padding: var(--varia-space-1) var(--varia-space-2); list-style: none; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); max-height: 160px; overflow: auto; display: flex; flex-direction: column; gap: 4px; font-size: var(--varia-size-xs); }
+.fleet-confirm-servers { margin: 0; padding: var(--varia-space-1) var(--varia-space-2); list-style: none; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); display: flex; flex-direction: column; gap: 4px; font-size: var(--varia-size-xs); }
 .fleet-confirm-servers > li { display: flex; align-items: center; gap: var(--varia-space-1); }
 .fleet-confirm-count { margin-left: auto; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .fleet-snapshots-popover { width: 380px; }

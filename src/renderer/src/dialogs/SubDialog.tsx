@@ -13,6 +13,8 @@ export interface SubDialogProps {
   readonly cancelDisabled?: boolean
   /** Allow dismissing the dialog by clicking the backdrop. */
   readonly dismissOnBackdrop?: boolean
+  /** Give long, scrollable details a named keyboard stop inside the focus trap. */
+  readonly scrollLabel?: string
   onOk(): void
   onCancel(): void
   /** The id of the element that takes focus as it opens; otherwise its first field. */
@@ -41,7 +43,7 @@ export interface SubDialogProps {
  * OK and Cancel. Tab stays inside it, and Escape and Enter are handled here, so only this dialog closes; focus returns
  * to where it was.
  */
-export default function SubDialog({ title, okLabel = 'OK', cancelLabel = 'Cancel', okDisabled, cancelDisabled, dismissOnBackdrop, onOk, onCancel, initialFocus, className, status, destructive, alternative, alert, describedBy, manageReturnFocus = true, onBeforeInitialFocus, children }: SubDialogProps) {
+export default function SubDialog({ title, okLabel = 'OK', cancelLabel = 'Cancel', okDisabled, cancelDisabled, dismissOnBackdrop, scrollLabel, onOk, onCancel, initialFocus, className, status, destructive, alternative, alert, describedBy, manageReturnFocus = true, onBeforeInitialFocus, children }: SubDialogProps) {
   const { ownerDocument } = useDialogWindow()
   const titleId = useId()
   const form = useRef<HTMLFormElement>(null)
@@ -85,13 +87,13 @@ export default function SubDialog({ title, okLabel = 'OK', cancelLabel = 'Cancel
   }}><form ref={form} className={className ? `connection-modal sub-dialog ${className}` : 'connection-modal sub-dialog'} role={alert ? 'alertdialog' : 'dialog'} aria-modal="true" aria-labelledby={titleId} aria-describedby={describedBy} noValidate tabIndex={-1}
     onSubmit={event => { event.preventDefault(); event.stopPropagation(); if (!okDisabled) onOk() }} onKeyDown={keyDown}>
     <div className="connection-heading"><h2 id={titleId}>{title}</h2></div>
-    <div className="sub-dialog-body">{children}</div>
+    <div className="sub-dialog-body" role={scrollLabel ? 'region' : undefined} aria-label={scrollLabel} tabIndex={scrollLabel ? 0 : undefined}>{children}</div>
     <DialogFooter
       status={<span className="sub-dialog-status">{status}</span>}
       trailing={<>
-        <button className={destructive ? 'ui-button danger' : 'ui-button primary'} type="submit" disabled={okDisabled}>{okLabel}</button>
-        {alternative && <button className="ui-button" data-control-variant="secondary" type="button" onClick={alternative.run}>{alternative.label}</button>}
-        <button className="ui-button" data-control-variant="secondary" type="button" ref={cancel} disabled={cancelDisabled} onClick={onCancel}>{cancelLabel}</button>
+        <button className={destructive ? 'danger' : 'primary'} type="submit" disabled={okDisabled}>{okLabel}</button>
+        {alternative && <button type="button" onClick={alternative.run}>{alternative.label}</button>}
+        <button type="button" ref={cancel} disabled={cancelDisabled} onClick={onCancel}>{cancelLabel}</button>
       </>}
     />
   </form></div>, ownerDocument.body)
