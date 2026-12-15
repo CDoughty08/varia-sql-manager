@@ -110,6 +110,43 @@ function header(kind: number, length: number, id = 1, arg = 0, flags = 0, magic 
 const requestFrame = (id: number, value: unknown) => encodeFrame(FrameKind.REQUEST, id, 0, encodeControl(value))
 
 describe('real .NET sidecar over protocol v2', () => {
+  it('validates GoogleSQL nested types, coercion spans and independent mapping types from the real binder', async () => {
+    type Request = BackendMethods['language.queryHints']['params']
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    let version = 0
+    const run = async (text: string, families: Request['families']) => {
+      const request: Request = {
+        documentId, requestId: crypto.randomUUID(), version: ++version, context: { providerId: 'bigquery' }, text, families
+      }
+      expect(validateRequest('language.queryHints', request)).toEqual(request)
+      const response = await call(connection, 'language.queryHints', request)
+      expect(validateResult('language.queryHints', response, request)).toEqual(response)
+      return response.items
+    }
+    try {
+      const math = 'SELECT /* 😀 */ 1 + CAST(2 AS FLOAT64)'
+      const arithmetic = await run(math, ['implicitConversion'])
+      expect(arithmetic[1]).not.toHaveProperty('type')
+      expect(arithmetic[2]).toMatchObject({ kind: 'conversion', span: { start: math.indexOf('1'), end: math.indexOf('1') + 1 },
+        conversion: { from: { base: 'INT64' }, to: { base: 'FLOAT64' }, context: 'expression', explicit: false } })
+      const fields = await run('SELECT item.x, idx, [item] FROM UNNEST([STRUCT(7 AS x)]) AS item WITH OFFSET AS idx', ['outputType', 'nullability'])
+      expect(fields.slice(1)).toMatchObject([
+        { name: { value: 'x' }, type: { value: { base: 'INT64' } }, nullable: { value: false } },
+        { name: { value: 'idx' }, type: { value: { base: 'INT64' } } },
+        { type: { value: { base: 'ARRAY<STRUCT<INT64>>' } } }
+      ])
+      const named = await run("SELECT 1 id, 'x' label UNION ALL BY NAME SELECT 'y' label, 2.0 id", ['setMapping'])
+      expect(named[2]).toMatchObject({ type: { value: { base: 'INT64' } }, setType: { value: { base: 'FLOAT64' } } })
+      const target = await run("CREATE TEMP TABLE t(code STRING(3)); INSERT t(code) VALUES ('four')", ['insertTarget'])
+      expect(target.find(item => item.kind === 'target')).toMatchObject({ type: { value: {
+        base: 'STRING', capacity: { size: 3, unit: 'characters' }
+      } } })
+      const unknown = await run('SELECT amount FROM UNNEST(@rows) AS rowData', ['outputType'])
+      expect(unknown[1]).not.toHaveProperty('type')
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
   it.each(['sqlserver', 'bigquery'] as const)('checks %s scope, source and identifier metadata through the wire', async providerId => {
     const connection = sharedBackend(), documentId = crypto.randomUUID()
     let version = 0

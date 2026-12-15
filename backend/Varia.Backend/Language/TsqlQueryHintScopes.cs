@@ -9,6 +9,7 @@ internal sealed partial class TsqlQueryHints
     {
         internal string Qualifier => Alias ?? Path[^1];
         internal int? Source;
+        internal bool Extend;
     }
 
     // Reserve all CTE names before reading the first definition. A forward, recursive, duplicate or
@@ -16,7 +17,6 @@ internal sealed partial class TsqlQueryHints
     private readonly Dictionary<string, Definition?> ctes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Definition?> temps = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Definition?> tableVariables = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<int, int> inheritedTypes = [];
     private readonly HashSet<int> incompleteOutputs = [];
     private readonly HashSet<int> written = [];
     private readonly HashSet<string> sourceFreeLocals = new(StringComparer.Ordinal);
@@ -62,9 +62,10 @@ internal sealed partial class TsqlQueryHints
             token.ThrowIfCancellationRequested();
             if (OverBudget) return;
             if (field.ColumnIdentifier is not { } column || !Safe(column.Value)) { facts.Incomplete("unsupported"); return; }
-            var type = types && field.DataType is not null ? TsqlQueryHintTypes.Explicit(field.DataType, cast: false) : null;
+            var type = field.DataType is not null ? TsqlQueryHintTypes.Explicit(field.DataType, cast: false) : null;
+            var declared = field.Constraints.OfType<NullableConstraintDefinition>().FirstOrDefault()?.Nullable;
             slots.Add((new(slots.Count, "output", Span(column), Scope: scope, Ordinal: slots.Count - first + 1,
-                Name: new(column.Value, "syntax"), Type: type is null ? null : new(type, "syntax")), null));
+                Name: new(column.Value, "syntax")), () => new(type, declared, Evidence: "syntax", Label: CollationLabel.Implicit)));
         }
         definitions[key] = Define(scope, first, fields.Count, null);
     }
@@ -149,17 +150,27 @@ internal sealed partial class TsqlQueryHints
         if (depth >= 16) return null;
         var inputs = new List<Input>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var pending = new Stack<TableReference>(query.FromClause.TableReferences.Reverse());
-        while (pending.TryPop(out var reference))
+        var predicates = new List<BooleanExpression>();
+        var pending = new Stack<(TableReference, bool)>(query.FromClause.TableReferences.Reverse().Select(t => (t, false)));
+        while (pending.TryPop(out var next))
         {
+            var (reference, extend) = next;
             token.ThrowIfCancellationRequested();
             if (OverBudget || inputs.Count >= 32) return null;
             Input? item;
             switch (reference)
             {
-                case QualifiedJoin join when trace || lineage:
-                    pending.Push(join.SecondTableReference);
-                    pending.Push(join.FirstTableReference);
+                case QualifiedJoin join:
+                    pending.Push((join.SecondTableReference, extend || join.QualifiedJoinType is QualifiedJoinType.LeftOuter or QualifiedJoinType.FullOuter));
+                    pending.Push((join.FirstTableReference, extend || join.QualifiedJoinType is QualifiedJoinType.RightOuter or QualifiedJoinType.FullOuter));
+                    if (conversions) predicates.Add(join.SearchCondition);
+                    continue;
+                case UnqualifiedJoin join:
+                    pending.Push((join.SecondTableReference, extend || join.UnqualifiedJoinType == UnqualifiedJoinType.OuterApply));
+                    pending.Push((join.FirstTableReference, extend));
+                    continue;
+                case JoinParenthesisTableReference wrapper:
+                    pending.Push((wrapper.Join, extend));
                     continue;
                 case NamedTableReference table:
                     var path = table.SchemaObject.Identifiers.Select(part => part?.Value ?? "").ToArray();
@@ -183,8 +194,10 @@ internal sealed partial class TsqlQueryHints
                 default: return null;
             }
             if (item is null || !Safe(item.Qualifier) || !names.Add(Key(item.Qualifier))) return null;
+            item.Extend = extend;
             inputs.Add(item);
         }
+        foreach (var condition in predicates) Predicate(condition, inputs, scope, "join");
         return inputs;
 
         static Input? LocalInput(Definition? definition, string name, TSqlFragment span, Identifier? alias) =>
@@ -210,7 +223,7 @@ internal sealed partial class TsqlQueryHints
         return parts.Count == 2 ? inputs.FirstOrDefault(input => input.Qualifier == parts[0].Value) : null;
     }
 
-    private bool BindField(ColumnReferenceExpression column, int operand, List<Input> inputs, bool direct)
+    private bool BindField(ColumnReferenceExpression column, int operand, List<Input> inputs)
     {
         var parts = column.MultiPartIdentifier?.Identifiers;
         if (parts is not { Count: 1 or 2 } || !Safe(parts[^1].Value) || Resolve(inputs, parts) is not { } input)
@@ -227,7 +240,6 @@ internal sealed partial class TsqlQueryHints
                 facts.Incomplete("unresolved");
                 return false;
             }
-            if (types && direct) inheritedTypes[operand] = id;
             // Later INSERTs preserve the declared type but invalidate SELECT INTO's initial row provenance.
             if (!written.Contains(local.Id) || slots[id].Item.Form is null)
             {

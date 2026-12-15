@@ -23,6 +23,7 @@ internal sealed class TsqlQueryHintCatalog(IndexLookup lookup, string? home, str
     {
         internal readonly Dictionary<string, Column> Columns = new(comparer);
         internal int? Parent;
+        internal Column? Return;
         internal bool Ambiguous;
     }
 
@@ -50,11 +51,28 @@ internal sealed class TsqlQueryHintCatalog(IndexLookup lookup, string? home, str
         // An alias hides the original name. Compare aliases exactly across databases whose collations may differ.
         var comparer = current == name ? db.Comparer : StringComparer.Ordinal;
         if (parts.Count == 2 && !comparer.Equals(parts[0].Value, source.Alias?.Value ?? table)) return null;
-        if (!db.Tables.TryGetValue(table, out var schemas)) db.Tables.Add(table, schemas = new(db.Comparer));
-        if (!schemas.TryGetValue(schema, out var relation)) schemas.Add(schema, relation = new(db.Comparer));
+        var relation = Relation(db, table, schema);
         var field = parts[^1].Value;
         if (!relation.Columns.TryGetValue(field, out var column)) relation.Columns.Add(field, column = new());
         return column;
+    }
+
+    internal Column? Function(string? current, MultiPartIdentifier path, string function)
+    {
+        var name = path.Identifiers.Count == 2 ? path.Identifiers[0]?.Value : current;
+        if (path.Identifiers.Count is < 1 or > 2 || path.Identifiers[^1]?.Value is not { } schema || name is null ||
+            !IdentifierOk(name) || !IdentifierOk(schema) || !IdentifierOk(function) || contained && (current != home || name != home))
+            return null;
+        if (!databases.TryGetValue(name, out var db)) databases.Add(name, db = Open(name));
+        if (db is null) return new() { Reason = "incompleteMetadata" };
+        return Relation(db, function, schema).Return ??= new();
+    }
+
+    private static Source Relation(Database db, string table, string schema)
+    {
+        if (!db.Tables.TryGetValue(table, out var schemas)) db.Tables.Add(table, schemas = new(db.Comparer));
+        if (!schemas.TryGetValue(schema, out var relation)) schemas.Add(schema, relation = new(db.Comparer));
+        return relation;
     }
 
     private static bool IdentifierOk(string value) => QueryHintRequest.SafeLabel(value, 128);
@@ -94,7 +112,7 @@ internal sealed class TsqlQueryHintCatalog(IndexLookup lookup, string? home, str
                 if (!Visit()) return false;
                 if (table.Parent(at) >= 0 || !db.Tables.TryGetValue(table.Name(at), out var schemas) ||
                     table.Schema(at) is not { } schema || !schemas.TryGetValue(schema, out var source) ||
-                    table.Kind(at) is not ("table" or "view")) continue;
+                    table.Kind(at) is not ("table" or "view" or "function")) continue;
                 if (source.Parent is not null) source.Ambiguous = true;
                 else
                 {
@@ -104,7 +122,15 @@ internal sealed class TsqlQueryHintCatalog(IndexLookup lookup, string? home, str
             }
 
             if (parents.Count == 0) continue;
-            IEnumerable<int> children = lookupKeys is { HasChildren: true }
+            foreach (var (index, source) in parents)
+            {
+                if (source.Return is not { } result || table.Kind(index) != "function") continue;
+                if (source.Ambiguous) result.Reason = "ambiguous";
+                result.Found = true;
+                result.Detail = table.Typed(index);
+            }
+            IEnumerable<int> children = parents.Values.All(source => source.Columns.Count == 0) ? []
+                : lookupKeys is { HasChildren: true }
                 ? parents.Keys.SelectMany(lookupKeys.Children)
                 : Enumerable.Range(table.NamesCount, table.Count - table.NamesCount);
             foreach (var at in children)
@@ -112,13 +138,17 @@ internal sealed class TsqlQueryHintCatalog(IndexLookup lookup, string? home, str
                 if (!Visit()) return false;
                 if (!parents.TryGetValue(table.Parent(at), out var source) || table.Kind(at) != "column" ||
                     !source.Columns.TryGetValue(table.Name(at), out var column)) continue;
+                if (table.Kind(source.Parent!.Value) == "function") continue;
                 if (column.Found || source.Ambiguous) column.Reason = "ambiguous";
                 column.Found = true;
                 column.Detail = table.Typed(at);
             }
             if (stale(db.Info.Held))
                 foreach (var source in parents.Values)
+                {
+                    if (source.Return is { } result) result.Reason = "incompleteMetadata";
                     foreach (var column in source.Columns.Values) column.Reason = "incompleteMetadata";
+                }
         }
         return true;
 

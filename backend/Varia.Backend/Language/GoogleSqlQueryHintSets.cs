@@ -15,7 +15,7 @@ internal sealed partial class GoogleSqlQueryHints
         {
             if (query is GoogleSqlWithQueryExpression with)
             {
-                if (!Follow && !sets && !inserts || with.WithClause.RecursiveKeyword is not null)
+                if (!BindSources && !sets && !inserts || with.WithClause.RecursiveKeyword is not null)
                     return Reject("unsupported");
                 // Each WITH has a distinct namespace. Bind a definition before making its name
                 // visible, so a nested definition can still read an enclosing object of that name.
@@ -24,7 +24,7 @@ internal sealed partial class GoogleSqlQueryHints
                 {
                     if (!Targets(insert)) return false;
                 }
-                else if (!facts.Add(new QueryHintItem(next++, "scope", span, Parent: parent,
+                else if (!Add(new QueryHintItem(next++, "scope", span, Parent: parent,
                     ReturnsRows: parent is null && definition is null ? true : null))) return false;
                 parent = owner;
                 ctes = new(enclosing, StringComparer.Ordinal);
@@ -50,7 +50,7 @@ internal sealed partial class GoogleSqlQueryHints
     {
         var branches = new List<Branch>();
         if (!Branches(query, branches)) return Reject("unsupported");
-        if (insert is not null && !inserts && !Follow && branches.Count == 1) return true;
+        if (insert is not null && !inserts && !Follow && !Conversions && branches.Count == 1) return true;
         var root = parent;
         if (insert is not null && parent is null)
         {
@@ -60,7 +60,7 @@ internal sealed partial class GoogleSqlQueryHints
         else if (branches.Count > 1 && parent is null)
         {
             root = next;
-            if (!facts.Add(new QueryHintItem(next++, "scope", span, ReturnsRows: definition is null ? true : null))) return false;
+            if (!Add(new QueryHintItem(next++, "scope", span, ReturnsRows: definition is null ? true : null))) return false;
         }
 
         // Never pair a prefix of a mismatched positional set. Named sets can have unmatched
@@ -94,7 +94,7 @@ internal sealed partial class GoogleSqlQueryHints
         }
         // A later unsupported FROM expression must not leave an apparently valid route prefix.
         var first = starts[0];
-        if (stable && insert is not null && (inserts || trace) && !Pair("assigns", first - 1, root!.Value, width)) return false;
+        if (stable && insert is not null && (inserts || trace || Conversions) && !Pair("assigns", first - 1, root!.Value, width)) return false;
         for (var index = 1; index < branches.Count; index++)
         {
             token.ThrowIfCancellationRequested();
@@ -104,11 +104,13 @@ internal sealed partial class GoogleSqlQueryHints
                 foreach (var (from, to) in links[index])
                 {
                     token.ThrowIfCancellationRequested();
-                    if (!facts.Add(new QueryHintEdge("branchByName", start + from, first + to, "syntax"))) return false;
+                    if (!Add(new QueryHintEdge("branchByName", start + from, first + to, "syntax"))) return false;
                 }
             }
             else if (stable && !named && !Pair("branch", start - 1, first - 1, width)) return false;
         }
+        if (Evaluate && stable)
+            Results(starts, width, links, insert is null ? null : root, branches.Any(b => b.Operator?.MatchMode?.Count > 0));
         return true;
     }
 
@@ -188,7 +190,7 @@ internal sealed partial class GoogleSqlQueryHints
             var (node, operation) = entry;
             switch (node)
             {
-                case GoogleSqlSelectExpression select when Flat(select) || Follow && SimpleProjection(select):
+                case GoogleSqlSelectExpression select when Flat(select) || BindSources && SimpleProjection(select):
                     branches.Add(new(select, operation));
                     break;
                 case GoogleSqlParenthesizedQueryExpression parens:

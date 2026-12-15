@@ -25,10 +25,10 @@ internal sealed partial class TsqlQueryHints
         }
         if (insert.InsertSource is SelectInsertSource select)
         {
-            if (inserts || sets || trace || lineage) MapSelect(select.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
+            if (inserts || sets || trace || lineage || conversions) MapSelect(select.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
             return;
         }
-        if (!inserts && !trace && !lineage) return;
+        if (!inserts && !trace && !lineage && !conversions) return;
         if (statement.WithCtesAndXmlNamespaces is not null) { facts.Incomplete("unsupported"); return; }
         if (insert.InsertSource is not ValuesInsertSource { IsDefaultValues: false, RowValues.Count: > 0 } values)
         {
@@ -40,6 +40,7 @@ internal sealed partial class TsqlQueryHints
         var width = insert.Columns.Count;
         var matches = values.RowValues.All(row => row.ColumnValues.Count == width);
         if (!matches) facts.Incomplete("unsupported");
+        var starts = new List<int>();
         for (var i = 0; i < values.RowValues.Count && !OverBudget; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -52,10 +53,12 @@ internal sealed partial class TsqlQueryHints
                 Output(row.ColumnValues[j], scope, j + 1);
             }
             if (matches) Pair("assigns", scope + 1, root + 1, width);
+            starts.Add(scope + 1);
             if (trace)
                 for (var j = 0; j < row.ColumnValues.Count && !OverBudget; j++)
                     Trace(row.ColumnValues[j], scope, scope + 1 + j);
         }
+        if (matches && conversions) afterValues.Add(() => Results(starts, width, root + 1, rows: true));
     }
 
     private bool Targets(InsertSpecification insert, QueryHintSpan span)
@@ -97,7 +100,7 @@ internal sealed partial class TsqlQueryHints
             token.ThrowIfCancellationRequested();
             var label = column.MultiPartIdentifier.Identifiers[0].Value;
             slots.Add((new(slots.Count, "target", Span(column), Scope: root, Ordinal: slots.Count - root,
-                Name: new(label, "syntax")), null));
+                Name: new(label, "syntax")), inserts || conversions ? Target(insert, column) : null));
         }
         WriteUse(insert, root);
         return true;
@@ -112,14 +115,14 @@ internal sealed partial class TsqlQueryHints
             facts.Incomplete("unsupported");
             return;
         }
-        if (insert is not null && !inserts && !trace && !lineage && branches.Count == 1) return;
+        if (insert is not null && !inserts && !trace && !lineage && !conversions && branches.Count == 1) return;
         var root = slots.Count;
         if (insert is null) slots.Add((new(root, "scope", span, ReturnsRows: true), null));
         else if (!Targets(insert, span)) return;
         if (!With(clause, root)) return;
 
-        // Prove the entire route before publishing even a matching prefix. Each nested output keeps
-        // its own input facets. A set result or write conversion would require separate evidence.
+        // Prove the entire route before publishing even a matching prefix. The combined type and
+        // write conversions stay separate from the original branch expressions.
         var width = insert?.Columns.Count ?? branches[0].Query.SelectElements.Count;
         var known = !branches.Any(b => b.Query.SelectElements.Any(element => element is SelectStarExpression));
         var matches = known && branches.All(b => b.Query.SelectElements.Count == width);
@@ -137,7 +140,8 @@ internal sealed partial class TsqlQueryHints
             starts.Add(first);
         }
         if (!matches) return;
-        if (insert is not null && (inserts || trace)) Pair("assigns", starts[0], root + 1, width);
+        if (insert is not null && (inserts || trace || conversions)) Pair("assigns", starts[0], root + 1, width);
+        if (types || sets || conversions) afterValues.Add(() => Results(starts, width, insert is null ? null : root + 1));
         foreach (var other in starts.Skip(1)) Pair("branch", other, starts[0], width);
     }
 
@@ -273,7 +277,7 @@ internal sealed partial class TsqlQueryHints
                     SourceFree: SourceFree(current) ? true : null), null));
                 edges.Add(new("contributes", operand, output, "syntax"));
             }
-            if (current is ColumnReferenceExpression column && !BindField(column, operand, inputs ?? [], operand == output))
+            if (current is ColumnReferenceExpression column && !BindField(column, operand, inputs ?? []))
                 return false;
         }
         return true;

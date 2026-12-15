@@ -14,7 +14,7 @@ is **hot**; one only on disk is **cold**.
 | Tier | Holds | In memory |
 | --- | --- | --- |
 | Names | Every entry except the detail children: tables, views, routines, types, and the keys, constraints and DML triggers that `CHILDREN_LEFT_OUT` keeps; their names and schemas; BigQuery's lean object facts | For every unit of a connected source, up to the names cap |
-| Children | The detail children (`IndexFileUnit.DetailChild`: columns, indexes, statistics, parameters, BigQuery columns), the same set `CHILDREN_LEFT_OUT` leaves out; all of `ObjectDetails`, including the details of names-tier entries (keys' columns, functions' returns); BigQuery's table and column descriptions; the children's lookup arrays | Loaded per unit when used; least recently used dropped |
+| Children | The detail children (`IndexFileUnit.DetailChild`: columns, indexes, statistics, parameters, BigQuery columns), the same set `CHILDREN_LEFT_OUT` leaves out; all of `ObjectDetails`, including the details of names-tier entries (keys' columns, functions' returns); BigQuery's table and column descriptions and structured metadata; the children's lookup arrays | Loaded per unit when used; least recently used dropped |
 | Definitions | Module, view and routine text, computed column and constraint expressions, and a per-block ownership map: for each definition, the entries that use it, and for an owner that is a detail child, that child's name, kind and parent entry | Kept while there is room; otherwise cold on disk and searched there |
 | Listing | SQL Server's catalog listing (`Extra`, `SqlListing`, up to 32 MiB per database) | Cold once written. Only a selective re-read uses it, after a fingerprint mismatch |
 
@@ -26,13 +26,22 @@ is **hot**; one only on disk is **cold**.
     the fingerprint digest in the stub.
   - BigQuery keeps in Names what listings, object lists and the freshness checks read: created, listed, the flags
     (detailed, stale, whole, unconfirmed, put back, columns cut, text left out), shards, rows, bytes, partitioning, clustering, a routine's
-    signature, and a details digest. Only table descriptions (up to 1,024 characters) are in Children: object lists
+    signature, and a details digest. Table descriptions (up to 1,024 characters) live in Children. Object lists
     return them only when the request asks for details (`EditorLookup.cs`, for a jump and for a two-part list), and a
     request with details loads Children first. A three-part lookup returns the table's description whatever `details`
     says, so it loads Children too, as it does for the columns.
+  - **Structured BigQuery metadata** lives in Children. The existing `tables.get` response supplies raw field modes,
+    ordered parent links, type parameters, generated-column markers and declared primary and foreign key pairs.
+    A missing generated-column marker leaves write eligibility unknown.
+    BigQuery does not enforce these keys. The existing `routines.get` response supplies arguments, modes and nested
+    scalar or table return types. A missing facet stays unknown. A field list supports counts and rewrites only
+    when its source is complete. Missing, skipped, duplicate and clipped paths invalidate that proof.
+    Bulk rows supply no proof of REST facets. Old snapshots omit the optional section entirely.
+    A hint may inspect only an exact, current, confirmed object under an active hot lease. It cannot ask for
+    hydration, change project subscriptions, touch recency or start a bulk job.
   - **The details digest** is 8 bytes per object over what `SameDetails` compares: clone or not, columns (with their
     clipped descriptions, which `BigQueryColumn`'s equality includes), partitioning, clustering, signature, columns
-    cut and definition. An object only listed, never detailed, has digest 0, and a detail whose hash is 0 is remapped to 1, so no detail produces it; `Detailed` stays the
+    cut, definition, partition filter requirement and structured metadata when present. An object only listed, never detailed, has digest 0, and a detail whose hash is 0 is remapped to 1, so no detail produces it; `Detailed` stays the
     source of truth, and 0 only keeps a digest comparison from matching an undetailed object. One pure
     static helper computes it, under the definitions setting the read used (as `SameDetails` compares the definition
     only when definitions are on), called by
@@ -734,7 +743,15 @@ is stored as blocks, one row each, so any section, range or block is read on its
   `type`). Types repeat, so the string table holds each once. This is all a child-name scan reads, and it has its own
   table (`unit_child_names`).
 - **Children range 2:** blocks with `ObjectDetails` (SQL Server's type names and keys), table descriptions and column
-  descriptions, often more than half the section. Part loads read both ranges.
+  descriptions, often more than half the section. Part loads read both ranges. BigQuery unit flag 2048 adds
+  a versioned section after descriptions in both saved formats. Version 1 stores an ordered list of owner entry IDs
+  and length-prefixed, framed metadata values. Each value is bounded to 2 MiB before and after compression.
+  The streaming encoder stops at the limit and records truncation. A names-only legacy load validates each
+  owner and length, then skips the payload. A load retaining Children validates the frame and schema as well.
+  The section's charge travels with description bytes, including the
+  array and sparse map overhead, and counts against the same detail floors, pending queues and replacement
+  credit. Names-only reads need no extra slots. Evicting Children releases these records even for a routine-only
+  dataset.
 - **Definitions:** blocks of up to 1 MiB, each with its own ownership map, so a scan can skip a block by itself. Each
   block stores each text's `PackedText` frame as it is (form 3), the per-definition frames memory keeps and the pool
   shares by content, and a scan unpacks frame by frame as memory's scan does. Across a block, module texts compress much

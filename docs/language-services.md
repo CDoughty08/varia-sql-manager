@@ -39,6 +39,63 @@ to move to the expression.
 | Nullability | Show nullable expressions or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
 | Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
 
+### SQL Server expression types
+
+Try `DECLARE @price decimal(12,2), @rate decimal(10,4)` followed by `SELECT @price * @rate AS total`.
+The inferred result is `decimal(23,6)`. A `SUM(@price)` in that query's place yields `decimal(38,2)`.
+These are SQL Server's [precision and scale rules](https://learn.microsoft.com/en-us/sql/t-sql/data-types/precision-scale-and-length-transact-sql).
+A type describes the result shape. A calculation can still overflow or fail.
+
+Under **Output type**, choose **Computed expressions**, **Aggregates** and **Window functions** separately.
+For example, you can keep `SUM(price)` and `ROW_NUMBER() OVER (ORDER BY price)` visible while hiding the
+type of `price * rate`. The editor also handles supported casts, concatenation, `CASE`, `ISNULL` and
+`COALESCE`. A schema-qualified scalar function needs an indexed return type. String widths use
+bytes for `varchar` and UTF-16 code units for `nvarchar`. The editor may omit a type when lengths use
+different units, collations conflict, or a parameterization choice could affect precision.
+
+In a `LEFT JOIN` or `OUTER APPLY`, a column on the right can be null even when declared `NOT NULL`.
+A `RIGHT JOIN` can extend the left side with nulls and a `FULL JOIN` can extend both. The editor marks
+a change only when it knows the source was non-nullable. Turn on **Include source nullability** to see
+`[nullable · source not null]` in the default style. Qualify columns in joins to make their source clear.
+
+### GoogleSQL expression types
+
+Try this query with **Output type** set to **Always** and local inference on.
+
+```sql
+SELECT
+    [item] AS entries,
+    item.x AS qty,
+    item.x / 2 AS half,
+    SUM(item.x) OVER () AS total
+FROM UNNEST([STRUCT(7 AS x)]) AS item
+```
+
+The field `item.x` has type `INT64`. Division by 2 produces `FLOAT64`, while this windowed sum returns
+`INT64`. Use **Nested type depth** to choose how much of the array type to read. For `entries`, depth
+0 shows `ARRAY`, 1 shows `ARRAY<STRUCT>` and 2 shows `ARRAY<STRUCT<INT64>>`. The label lists field types in
+order, omits field names and can collapse a large or incomplete structure to its outer kind.
+
+The editor can follow indexed nested fields, repeated columns, `UNNEST` elements and offsets. A missing
+or ambiguous field path can leave a label blank. A `LEFT JOIN UNNEST` can add nulls even to required
+fields. `SAFE_CAST` can also produce a null. The editor needs a verified signature to show the return
+type of a dataset-qualified scalar function.
+
+### Compare input and destination types
+
+For `INSERT INTO Contacts (PostalCode) SELECT zip FROM Customers`, **Show target type** can add the
+declared type of `PostalCode` to the destination label. The editor needs an explicit target list and a
+known type from a local declaration or the available index. In GoogleSQL, a `STRING(12)` target allows
+12 characters and `BYTES(12)` allows 12 bytes. A read of either column shows the base type. The same
+rule drops precision and scale when you read a `NUMERIC` or `BIGNUMERIC` column.
+
+For positional `UNION`, `INTERSECT` and `EXCEPT`, choose **Show types** in the set mapping settings to see
+the combined result. For example, `SELECT 1 AS id UNION ALL SELECT CAST(2 AS bigint)` combines an
+`int` and a `bigint` into a `bigint`. Both mapping options work with **Output type** turned off. Unknown
+wildcard widths or different column counts can prevent matching. A verified position can still have
+an unknown result type. In GoogleSQL, the editor can also show the common type of two branches
+aligned by name. For instance, `SELECT 1 AS id UNION ALL BY NAME SELECT 2.5 AS id` produces `FLOAT64`.
+
 ### Find the source of an output
 
 Turn on **Column source** for aliases or all supported outputs. If a common table expression (CTE) named

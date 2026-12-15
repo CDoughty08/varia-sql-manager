@@ -126,7 +126,7 @@ internal sealed partial class ObjectSearchService
     /// <summary>Estimates memory weight for a pending <see cref="BigQueryDetail"/> (used for the 16 MiB / 2 MiB bounds).</summary>
     internal static long EstimatePendingDetailBytes(string name, BigQueryDetail detail)
     {
-        long bytes = 192 + IndexMemory.StringBytes(name.Length);
+        long bytes = 192 + IndexMemory.StringBytes(name.Length) + (detail.Metadata?.Bytes ?? 0);
         if (detail.Signature is { Length: > 0 } sig) bytes += IndexMemory.StringBytes(sig.Length);
         if (detail.Definition is { Length: > 0 } def) bytes += IndexMemory.StringBytes(def.Length);
         if (detail.Description is { Length: > 0 } desc) bytes += IndexMemory.StringBytes(desc.Length);

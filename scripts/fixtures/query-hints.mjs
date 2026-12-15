@@ -1,5 +1,5 @@
 import { expect } from './smoke.mjs'
-import { hintSamples, importSample, namedSample, scopeSample } from '../../tests/fixtures/backend/query-hints.mjs'
+import { hintSamples, importSample, namedSample, nestedSample, scopeSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
   queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
@@ -465,12 +465,33 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.bigquery)
   await pasteScript(page, mod, application, namedSample)
   await page.keyboard.press('Escape')
-  await settings(page, { enabled: true, 'setMapping.mode': 'always', 'setMapping.positions': false })
+  await settings(page, { enabled: true, 'setMapping.mode': 'always', 'setMapping.positions': false, 'setMapping.typeDetail': false })
   await expect(labels(page)).toHaveText(['[→ #2 amount]', '[→ #1 id]'])
   await captureEditor(page, 'set-by-name')
+  await settings(page, { 'setMapping.typeDetail': true })
+  await expect(labels(page)).toHaveText(['[→ #2 amount · result INT64]', '[→ #1 id · result INT64]'])
+  await captureEditor(page, 'bigquery-set-result-types')
   await settings(page, { 'setMapping.byName': false })
   await expect(labels(page)).toHaveCount(0)
-  await settings(page, { enabled: false, 'setMapping.mode': null, 'setMapping.positions': null, 'setMapping.byName': null })
+  await settings(page, { enabled: false, 'setMapping.mode': null, 'setMapping.positions': null, 'setMapping.byName': null, 'setMapping.typeDetail': null })
+  await pasteScript(page, mod, application, nestedSample)
+  await page.keyboard.press('Escape')
+  await settings(page, { enabled: true, 'outputType.depth': 2, 'outputType.computed': true, 'outputType.windows': true })
+  const nested = ['[INT64]', '[FLOAT64]', '[INT64]']
+  await expect(labels(page)).toHaveText(['[ARRAY<STRUCT<INT64>>]', ...nested])
+  await captureEditor(page, 'bigquery-nested')
+  await settings(page, { 'outputType.depth': 1 })
+  await expect(labels(page)).toHaveText(['[ARRAY<STRUCT>]', ...nested])
+  await settings(page, { 'outputType.depth': 0 })
+  await expect(labels(page)).toHaveText(['[ARRAY]', ...nested])
+  await captureEditor(page, 'bigquery-outer-type')
+  await settings(page, { 'outputType.computed': false })
+  await expect(labels(page)).toHaveText(['[INT64]', '[INT64]'])
+  await settings(page, { 'outputType.windows': false })
+  await expect(labels(page)).toHaveText(['[INT64]'])
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(nestedSample)
+  await settings(page, { enabled: false, 'outputType.depth': null, 'outputType.computed': null, 'outputType.windows': null })
+  await expect(labels(page)).toHaveCount(0)
   await pasteScript(page, mod, application, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect(await activity(languageCalls)).toEqual(before)

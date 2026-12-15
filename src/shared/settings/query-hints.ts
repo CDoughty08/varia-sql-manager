@@ -87,6 +87,7 @@ const help: Record<string, string> = {
   'outputType.numericFacets': 'Show numeric precision and scale when known.',
   'outputType.length': 'Include known lengths, such as varchar(64).',
   'outputType.casing': 'Use the dialect’s type names or force uppercase or lowercase.',
+  'outputType.depth': 'Choose how many levels of GoogleSQL ARRAY and STRUCT types to show. Zero shows only the outer type.',
   'nullability.states': 'Choose Both states to include known non-nullable results.',
   'nullability.style': 'Use words or a compact symbol to indicate nullability.',
   'ordinal.orderBy': 'Identify the projected column referenced by a position in ORDER BY.',
@@ -197,11 +198,6 @@ export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTar
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.appearance.hideEditing',
-  'textEditor.queryHints.trace.priority',
-  'textEditor.queryHints.insertTarget.targetType',
-  'textEditor.queryHints.setMapping.typeDetail',
-  'textEditor.queryHints.outputType.computed', 'textEditor.queryHints.outputType.aggregates',
-  'textEditor.queryHints.outputType.windows',
-  'textEditor.queryHints.outputType.depth', 'textEditor.queryHints.nullability.origin'
+  'textEditor.queryHints.trace.priority'
 ])
 export type ActiveHintKey = typeof activeHintSettings.definitions[number]['key']

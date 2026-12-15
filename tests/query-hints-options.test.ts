@@ -25,10 +25,19 @@ const size = 'textEditor.sql.tabSize'
 it('registers the working projection controls and no future settings', () => {
   expectTypeOf<Extract<SettingKey, `textEditor.queryHints.${string}`>>().toEqualTypeOf<ActiveHintKey>()
   expectTypeOf<SettingsValues[typeof output]>().toEqualTypeOf<'inherit' | 'off' | 'smart' | 'onDemand' | 'statement' | 'always'>()
-  expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.outputType.depth' | 'textEditor.queryHints.run.mode'>>().toBeNever()
+  expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.run.mode'>>().toBeNever()
   expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage'])
   expect(settingKeys.filter(key => key.startsWith('textEditor.queryHints.'))).toEqual(activeHintSettings.definitions.map(def => def.key))
-  for (const key of ['outputType.computed', 'outputType.depth', 'outputType.aggregates', 'outputType.windows', 'nullability.origin', 'appearance.statementDensity', 'run.mode']) {
+  for (const key of ['outputType.computed', 'outputType.aggregates', 'outputType.windows', 'nullability.origin',
+    'setMapping.typeDetail', 'insertTarget.targetType']) {
+    expect(settingsPatchSchema.safeParse({ ['textEditor.queryHints.' + key]: true }).success).toBe(true)
+  }
+  const depth = 'textEditor.queryHints.outputType.depth'
+  expectTypeOf<SettingsValues[typeof depth]>().toEqualTypeOf<number>()
+  for (const value of [-1, 0, 1, 8, 9, 1.5]) {
+    expect(settingsPatchSchema.safeParse({ [depth]: value }).success).toBe(Number.isInteger(value) && value >= 0 && value <= 8)
+  }
+  for (const key of ['appearance.statementDensity', 'run.mode']) {
     expect(settingsPatchSchema.safeParse({ ['textEditor.queryHints.' + key]: true }).success).toBe(false)
     expect(Object.hasOwn(defaultSettings, 'textEditor.queryHints.' + key)).toBe(false)
   }

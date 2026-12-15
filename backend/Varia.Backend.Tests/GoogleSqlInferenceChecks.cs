@@ -1,0 +1,162 @@
+using Google.Apis.Bigquery.v2.Data;
+using Google.Apis.Json;
+using Varia.Backend.Language;
+using Varia.Backend.Search;
+
+namespace Varia.Backend.Tests;
+
+internal static partial class GoogleSqlQueryHintChecks
+{
+    private static void Inference(Action<bool, string> check)
+    {
+        var numbers = Bind("SELECT 1 + 2, 1 / 2, 3 * NUMERIC '1.1', NUMERIC '2' - BIGNUMERIC '3', 1 + 1.2, 'ab' || 'c'");
+        check(!numbers.IsIncomplete && numbers.Items.Skip(1).Select(i => i.Type?.Value?.Base)
+            .SequenceEqual(["INT64", "FLOAT64", "NUMERIC", "BIGNUMERIC", "FLOAT64", "STRING"]),
+            "GoogleSQL arithmetic follows numeric signatures, including INT64 division and concatenation");
+        check(Bind("SELECT IF(TRUE, 1, NUMERIC '2'), COALESCE(NULL, 2), IFNULL(SAFE_CAST('x' AS INT64), 0), " +
+            "CASE WHEN TRUE THEN 1 END, CASE WHEN FALSE THEN NULL ELSE NULL END").Items is
+            [_, { Type.Value.Base: "NUMERIC", Nullable.Value: false }, { Type.Value.Base: "INT64", Nullable.Value: false },
+                { Type.Value.Base: "INT64", Nullable.Value: false }, { Type.Value.Base: "INT64", Nullable.Value: true },
+                { Type.Value.Base: "INT64", Nullable.Value: true }], "conditional supertypes distinguish an absent ELSE and NULL-only sets");
+        check(Bind("SELECT COUNT(*), SUM(x), AVG(x), MIN(x), ARRAY_AGG(x) FROM UNNEST([1,2]) AS x").Items is
+            [_, { Type.Value.Base: "INT64", Computation: "aggregate", Nullable.Value: false },
+                { Type.Value.Base: "INT64", Nullable.Value: true }, { Type.Value.Base: "FLOAT64" },
+                { Type.Value.Base: "INT64" }, { Type.Value.Base: "ARRAY<INT64>" }],
+            "GoogleSQL built-in aggregate results use the bound UNNEST element type");
+        check(Bind("SELECT ROW_NUMBER() OVER (), AVG(n) OVER (ORDER BY n) FROM UNNEST([NUMERIC '1']) n").Items is
+            [_, { Type.Value.Base: "INT64", Computation: "window" }, { Type.Value.Base: "NUMERIC", Computation: "window" }],
+            "analytic calls preserve the result type and identify window computations");
+        check(Bind("SELECT STRUCT(7 AS x), STRUCT(7 AS x).x, [1, 2], [1, 2][SAFE_OFFSET(3)], CAST([1] AS ARRAY<INT64>)").Items is
+            [_, { Type.Value.Base: "STRUCT<INT64>" }, { Type.Value.Base: "INT64", Nullable.Value: false },
+                { Type.Value.Base: "ARRAY<INT64>" }, { Type.Value.Base: "INT64", Nullable.Value: true },
+                { Type.Value.Base: "ARRAY<INT64>" }], "array, struct and safe element access retain separate shape and nullability");
+        check(Bind("SELECT [STRUCT(7 AS id, [STRUCT('x' AS code)] AS tags)], STRUCT(1 AS id, @p AS untyped)").Items is
+            [_, { Type.Value.Base: "ARRAY<STRUCT<INT64, ARRAY<STRUCT<STRING>>>>" }, { Type.Value.Base: "STRUCT" }] &&
+            Bind("SELECT STRUCT(" + string.Join(',', Enumerable.Range(1, 64).Select(i => $"1 AS col{i}")) + ")").Items is
+            [_, { Type.Value.Base: "STRUCT" }], "nested labels omit field names and fall back as a unit for unknown or wide shapes");
+        check(Bind("SELECT item.x, idx FROM UNNEST([STRUCT(7 AS x)]) AS item WITH OFFSET AS idx").Items is
+            [_, { Type.Value.Base: "INT64", Nullable.Value: false }, { Type.Value.Base: "INT64", Nullable.Value: false }],
+            "UNNEST exposes struct fields and an independent INT64 offset");
+        check(Bind("SELECT entry.code FROM UNNEST([STRUCT(1 AS code), STRUCT(2 AS code)]) entry").Items is
+            [_, { Type.Value.Base: "INT64", Nullable.Value: false }] &&
+            Bind("SELECT STRUCT<code INT64>(1).code").Items is [_, { Type.Value.Base: "INT64", Nullable.Value: false }],
+            "typed and inferred struct constructors expose only fields from a confirmed layout");
+        check(Bind("DECLARE x ARRAY<STRING(20)>; SELECT y FROM UNNEST(x) y;", ["outputType"]).Items is
+            [_, { Type.Value.Base: "STRING", Type.Value.Capacity: null }], "array declarations preserve element type but drop capacities on read");
+        check(Bind("DECLARE n NUMERIC(8,2); DECLARE b BYTES(4); SELECT n, b, n + 1, n + 1.25", ["outputType"]).Items is
+            [_, { Type.Value.Base: "NUMERIC", Type.Value.Precision: null }, { Type.Value.Base: "BYTES", Type.Value.Capacity: null },
+                { Type.Value.Base: "NUMERIC" }, { Type.Value.Base: "NUMERIC" }], "declaration facets and floating-literal coercion");
+        check(Bind("SELECT CAST(1 AS NUMERIC) + x, CAST(1 AS NUMERIC) + STRUCT(1.25 AS y).y, " +
+            "CAST(1 AS NUMERIC) + [1.25][OFFSET(0)] FROM UNNEST([1.25]) x",
+            ["outputType"]).Items is [_, { Type.Value.Base: "FLOAT64" }, { Type.Value.Base: "FLOAT64" }, { Type.Value.Base: "FLOAT64" }],
+            "materialized float fields and array elements do not retain literal-only coercions");
+        check(Bind("WITH c AS (SELECT 1 x UNION ALL SELECT NUMERIC '2' x) SELECT c.x FROM c").Items.Last() is
+            { Type.Value.Base: "NUMERIC", Nullable.Value: false }, "a local read observes the common set type, never just the first branch");
+        const string byName = "SELECT 1 id, 'x' label UNION ALL BY NAME SELECT 'y' label, 2.0 id";
+        check(Bind(byName, ["setMapping"]).Items is
+            [_, _, { Type.Value.Base: "INT64", SetType.Value.Base: "FLOAT64" }, { Type.Value.Base: "STRING" },
+                _, { Type.Value.Base: "STRING" }, { Type.Value.Base: "FLOAT64" }],
+            "setMapping alone includes the local and result types for independently configured type detail");
+        check(Bind("CREATE TEMP TABLE x AS SELECT CAST(1 AS NUMERIC) amount; INSERT x (amount) VALUES (2)", ["insertTarget"])
+            .Items.Single(i => i.Kind == "target").Type?.Value?.Base == "NUMERIC" &&
+            Bind("CREATE TEMP TABLE x (t STRING(10)); INSERT x(t) VALUES ('a')", ["insertTarget"]).Items
+                .Single(i => i.Kind == "target").Type?.Value?.Capacity is { Size: 10, Unit: "characters" },
+            "insertTarget can bind declared and inferred temporary table shapes in isolation");
+        var named = Bind(byName, ["outputType", "implicitConversion"]);
+        check(named.Items.Where(i => i.SetType is not null).Select(i => i.SetType?.Value?.Base).SequenceEqual(["FLOAT64", "STRING"]) &&
+            named.Items.Where(i => i.Kind == "conversion").ToArray() is [{ Conversion: { Context: "set", From.Base: "INT64", To.Base: "FLOAT64" },
+                Span: { Start: 7, End: 8 } }], "name-based set conversions attach to their original output and first result slot");
+        const string arithmetic = "SELECT /* 😀 */ 1 + CAST(2 AS FLOAT64)";
+        var implicitOnly = Bind(arithmetic, ["implicitConversion"]);
+        check(implicitOnly.Items is [_, { Type: null, Nullable: null }, { Conversion: { Explicit: false, Context: "expression",
+            From.Base: "INT64", To.Base: "FLOAT64" }, Span: { } site }] && arithmetic[site.Start..site.End] == "1" &&
+            Bind(arithmetic, ["narrowing"]).Items.Any(i => i.Conversion is { Explicit: true, To.Base: "FLOAT64" }),
+            "coercion-only requests omit output labels and distinguish explicit operands at exact UTF-16 offsets");
+        foreach (var unsupported in new[] { "SELECT @unknown + 1", "SELECT IF(TRUE, '1', 2)", "SELECT [1, TRUE]",
+            "SELECT x FROM UNNEST(@items) x", "SELECT a.x FROM UNNEST([STRUCT(1 AS y)]) a",
+            "SELECT 1 UNION ALL SELECT TRUE", "SELECT 1 UNION ALL SELECT *, 2 FROM f", "SELECT [1,2].value",
+            "DECLARE a NUMERIC(40, 2); SELECT a", "DECLARE b STRING(0); SELECT b" })
+        {
+            var result = Bind(unsupported, ["outputType", "implicitConversion"]);
+            check(result.IsIncomplete && result.Items.All(i => i.SetType is null && i.Conversion is null) &&
+                (unsupported.Contains("UNION", StringComparison.Ordinal) || result.Items.All(i => i.Type is null)),
+                "GoogleSQL avoids unknown operands, mismatches and invalid parameters for " + unsupported);
+        }
+    }
+
+    private static BigQueryDetail IndexedShape() => BigQueryEntries.FromTable(NewtonsoftJsonSerializer.Instance.Deserialize<Table>("""
+        { "type": "TABLE", "schema": { "fields": [
+          {"name":"id","type":"INTEGER","mode":"REQUIRED"},
+          {"name":"title","type":"STRING","mode":"NULLABLE","maxLength":"3"},
+          {"name":"code","type":"BYTES","mode":"REQUIRED","maxLength":"8"},
+          {"name":"total","type":"NUMERIC","mode":"REQUIRED","precision":"8","scale":"2"},
+          {"name":"address","type":"RECORD","mode":"NULLABLE","fields":[{"name":"zip","type":"STRING","mode":"REQUIRED"}]},
+          {"name":"items","type":"RECORD","mode":"REPEATED","fields":[
+            {"name":"price","type":"NUMERIC","mode":"REQUIRED","precision":"11","scale":"2"},
+            {"name":"sku","type":"STRING","mode":"NULLABLE"}]},
+          {"name":"ids","type":"INTEGER","mode":"REPEATED"},
+          {"name":"other","type":"STRING"}
+        ]}}
+        """));
+
+    private static BigQueryDetail IncompleteShape() => BigQueryEntries.FromTable(NewtonsoftJsonSerializer.Instance.Deserialize<Table>("""
+        {"schema":{"fields":[{"name":"id","type":"INT64","mode":"REQUIRED"},{"name":"Id","type":"STRING","mode":"NULLABLE"}]}}
+        """));
+
+    private static BigQueryDetail FunctionShape() => BigQueryEntries.FromRoutine(NewtonsoftJsonSerializer.Instance.Deserialize<Routine>("""
+        {"routineType":"SCALAR_FUNCTION","arguments":[{"name":"x","dataType":{"typeKind":"INT64"}}],"returnType":{"typeKind":"FLOAT64"}}
+        """));
+
+    private static void IndexedInference(Action<bool, string> check, Func<string, string[], QueryHintResult> bind)
+    {
+        var fields = bind("SELECT c.id, c.title, address.zip, c.address.zip, c.items, c.ids, c.total FROM Sales.Catalog c", Both);
+        check(!fields.IsIncomplete && fields.Items is [_, { Type.Value.Base: "INT64", Nullable: { Value: false, Evidence: "index" } },
+            { Type.Value.Base: "STRING", Type.Value.Capacity: null, Nullable.Value: true },
+            { Type.Value.Base: "STRING", Nullable.Value: true }, { Name.Value: "zip", Nullable.Value: true },
+            { Type.Value.Base: "ARRAY<STRUCT<NUMERIC, STRING>>" }, { Type.Value.Base: "ARRAY<INT64>" },
+            { Type.Value.Base: "NUMERIC", Type.Value.Precision: null }], "REST mode, parameters and parent indexes drive GoogleSQL labels");
+        foreach (var array in new[] { "UNNEST(c.items)", "c.items" })
+            check(bind($"SELECT i.price, i.sku FROM Sales.Catalog c CROSS JOIN {array} i", Both).Items is
+                [_, { Type.Value.Base: "NUMERIC", Nullable.Value: false }, { Type.Value.Base: "STRING", Nullable.Value: true }],
+                "correlated arrays preserve raw field boundaries through " + array);
+        check(bind("SELECT i.price, c.id FROM Sales.Catalog c LEFT JOIN UNNEST(c.items) i ON TRUE", Both).Items is
+            [_, { NullExtended: true, Type.Value.Base: "NUMERIC", Nullable: { Value: true, Evidence: "inferred" } },
+                { NullExtended: null, Nullable.Value: false }], "outer UNNEST extends only the nullable child");
+        check(bind("SELECT i.sku FROM Sales.Catalog c LEFT JOIN UNNEST(c.items) i ON TRUE", Both).Items is
+            [_, { NullExtended: null, Nullable.Value: true }], "already nullable fields do not imply a required source");
+        check(bind("SELECT c.items[SAFE_OFFSET(2)].price FROM Sales.Catalog c", Both).Items is
+            [_, { Type.Value.Base: "NUMERIC", Nullable.Value: true }], "safe indexing propagates through a required nested field");
+        check(bind("SELECT Sales.asFloat(c.id) FROM Sales.Catalog c", ["outputType"]).Items is
+            [_, { Type: { Value.Base: "FLOAT64", Evidence: "index" } }], "one verified scalar routine signature supplies its return type");
+        const string insert = "INSERT Sales.Catalog (title, code, total) VALUES ('four', b'a', 1)";
+        var targets = bind(insert, ["insertTarget"]);
+        check(targets.Items.Where(i => i.Kind == "target").ToArray() is
+            [{ Type.Value.Capacity: { Size: 3, Unit: "characters" } }, { Type.Value.Capacity: { Size: 8, Unit: "bytes" } },
+                { Type.Value: { Base: "NUMERIC", Precision: 8, Scale: 2 } }] &&
+            targets.Items.Where(i => i.Kind == "output").All(i => i.Type is null),
+            "insertTarget alone exposes declared capacities without enabling any output hints");
+        var write = bind(insert, ["outputType", "narrowing"]);
+        check(write.Items.Where(i => i.Kind == "target").ToArray() is
+            [{ Type.Value.Capacity: { Size: 3, Unit: "characters" } }, { Type.Value.Capacity: { Size: 8, Unit: "bytes" } },
+                { Type.Value: { Base: "NUMERIC", Precision: 8, Scale: 2 } }] &&
+            write.Items.Where(i => i.Kind == "conversion").ToArray() is
+                [{ Conversion: { Context: "write", CertainLoss: true, To.Base: "STRING" } },
+                    { Conversion.To.Base: "BYTES" }, { Conversion: { From.Base: "INT64", To.Precision: 8 } }],
+            "writes retain width units, exact ASCII overflow and parameterized numeric targets");
+        const string compare = "SELECT a.id FROM Sales.Catalog a JOIN Sales.Catalog b ON a.id=b.total WHERE a.id < NUMERIC '2'";
+        var comparisons = bind(compare, ["implicitConversion"]);
+        check(bind("DECLARE id STRING; SELECT id + CAST(1 AS FLOAT64) FROM Sales.Catalog", ["implicitConversion"])
+            .Items.Any(i => i.Conversion is { Column: true, From.Base: "INT64", To.Base: "FLOAT64" }),
+            "a confirmed table column takes precedence over a same-named local in column-side coercions");
+        check(comparisons.Items.Where(i => i.Conversion is not null).ToArray() is
+            [{ Conversion: { Context: "join", Column: true, From.Base: "INT64", To.Base: "NUMERIC" } },
+                { Conversion: { Context: "predicate", Column: true, To.Base: "NUMERIC" } }] &&
+            comparisons.Items.Where(i => i.Conversion is not null).All(i => compare[i.Span.Start..i.Span.End] == "a.id"),
+            "join and predicate coercions use the exact column operand, independent of output types");
+        foreach (var query in new[] { "SELECT c.items.price FROM Sales.Catalog c", "SELECT other FROM Sales.Catalog",
+            "SELECT id FROM Sales.Incomplete", "SELECT Sales.asFloat('1')", "SELECT i.price FROM Sales.Listed c, UNNEST(c.items) i",
+            "SELECT id FROM Sales.Catalog a JOIN Sales.Catalog b ON a.id=b.id" })
+            check(bind(query, Both) is { IsIncomplete: true } unknown && unknown.Items.All(i => i.Type is null && i.Nullable is null),
+                "missing mode, array boundary, bad UDF argument or ambiguous path suppresses " + query);
+    }
+}

@@ -9,6 +9,9 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     QueryHintBuilder facts, CancellationToken token)
 {
     private readonly bool types = request.Families.Contains("outputType");
+    private readonly bool conversions = request.Families.Any(f => f is "implicitConversion" or "narrowing");
+    private readonly bool explicitCasts = request.Families.Contains("narrowing");
+    private bool EvaluateTypes => types || nullability || conversions;
     private readonly bool nullability = request.Families.Contains("nullability");
     private readonly bool ordinals = request.Families.Contains("ordinal");
     private readonly bool inserts = request.Families.Contains("insertTarget");
@@ -16,7 +19,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     private readonly bool trace = request.Families.Contains("trace");
     private readonly bool lineage = request.Families.Contains("lineage");
     private readonly List<QueryHintEdge> edges = [];
-    private readonly List<(QueryHintItem Item, TsqlQueryHintCatalog.Column? Column)> slots = [];
+    private readonly List<(QueryHintItem Item, Func<Value>? Evaluate)> slots = [];
     private readonly Dictionary<string, QueryHintType?> variables = new(StringComparer.Ordinal);
     private string? database = target;
     private bool? quotedIdentifiers;
@@ -26,9 +29,9 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
 
     internal void Bind()
     {
-        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage")))
+        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage" or "implicitConversion" or "narrowing")))
             facts.Incomplete("unsupported");
-        if (!types && !nullability && !ordinals && !inserts && !sets && !trace && !lineage) return;
+        if (!EvaluateTypes && !ordinals && !inserts && !sets && !trace && !lineage) return;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var tokens = parser.GetTokenStream(new StringReader(request.Text), out var lexErrors);
         token.ThrowIfCancellationRequested();
@@ -45,18 +48,11 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             facts.Incomplete("budget");
             return;
         }
-        for (var i = 0; i < slots.Count; i++)
+        Evaluate();
+        if (OverBudget) { facts.Incomplete("budget"); return; }
+        foreach (var (item, _) in slots)
         {
             token.ThrowIfCancellationRequested();
-            var (item, column) = slots[i];
-            if (column is not null) item = Indexed(item, column);
-            // Definitions always precede uses. Propagate only a proven direct type, never a nullable flag.
-            if (inheritedTypes.TryGetValue(i, out var source))
-            {
-                if (slots[source].Item.Type?.Value is { } type) item = item with { Type = new(type, "inferred") };
-                else facts.Incomplete("unresolved");
-            }
-            slots[i] = (item, null);
             if (!facts.Add(item)) return;
         }
         foreach (var edge in edges)
@@ -164,22 +160,19 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         }
         if (select.QueryExpression is QuerySpecification query && SimpleProjection(query))
         {
-            if (!types && !nullability && !ordinals && !trace && !lineage) return;
-            if (!Flat(query) && !trace && !lineage && query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])
-            {
-                facts.Incomplete("unsupported");
-                return;
-            }
+            if (!EvaluateTypes && !ordinals && !trace && !lineage) return;
             var scope = slots.Count;
             slots.Add((new(scope, "scope", Span(select), ReturnsRows: true), null));
             if (With(select.WithCtesAndXmlNamespaces, scope)) Project(query, scope, 0);
         }
-        else if (sets || trace || lineage) MapSelect(select.QueryExpression, Span(select), clause: select.WithCtesAndXmlNamespaces);
+        else if (sets || trace || lineage || EvaluateTypes) MapSelect(select.QueryExpression, Span(select), clause: select.WithCtesAndXmlNamespaces);
         else facts.Incomplete("unsupported");
     }
 
     private static bool SimpleProjection(QuerySpecification query) =>
-        query.ForClause is null && query.GroupByClause is null && query.HavingClause is null &&
+        query.ForClause is null &&
+        (query.GroupByClause is not { } group || group.GroupByOption is not (GroupByOption.Rollup or GroupByOption.Cube) &&
+            group.GroupingSpecifications.All(g => g is ExpressionGroupingSpecification)) &&
         query.SelectElements.All(element => element is SelectScalarExpression or SelectStarExpression);
 
     private static bool Flat(QuerySpecification query) => SimpleProjection(query) &&
@@ -189,7 +182,11 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     {
         var inputs = Sources(query, scope, depth);
         if (inputs is null) { facts.Incomplete("unresolved"); return -1; }
-        var source = inputs.Count == 1 ? inputs[0].Table : null;
+        if (conversions)
+        {
+            Predicate(query.WhereClause?.SearchCondition, inputs, scope, "predicate");
+            Predicate(query.HavingClause?.SearchCondition, inputs, scope, "predicate");
+        }
         var first = slots.Count;
         int? ordinal = 1;
         foreach (var element in query.SelectElements)
@@ -203,7 +200,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                 continue;
             }
             var scalar = (SelectScalarExpression)element;
-            Output(scalar.Expression, scope, ordinal++, source, scalar, inputs);
+            Output(scalar.Expression, scope, ordinal++, scalar, inputs);
         }
         if (ordinals && query.OrderByClause is { } orderBy)
             OrderBy(orderBy, scope, first, query.SelectElements.Count);
@@ -211,7 +208,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         return first;
     }
 
-    private void Output(ScalarExpression expression, int scope, int? ordinal, NamedTableReference? source = null,
+    private void Output(ScalarExpression expression, int scope, int? ordinal,
         SelectScalarExpression? scalar = null, List<Input>? inputs = null)
     {
         var parts = expression is ColumnReferenceExpression { ColumnType: ColumnType.Regular } columnRef
@@ -227,7 +224,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         {
             Literal => "literal",
             ColumnReferenceExpression { ColumnType: ColumnType.Regular } => "column",
-            CastCall => "cast",
+            CastCall or ConvertCall or TryCastCall or TryConvertCall => "cast",
             VariableReference => "local",
             _ => "expression"
         };
@@ -246,21 +243,13 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         var item = new QueryHintItem(slots.Count, "output", expressionSpan, Scope: scope, Ordinal: ordinal,
             Name: name is null ? null : new(name, "syntax"), Form: form, AliasEnd: aliasEnd, AliasStart: aliasStart,
             SourceFree: (trace || lineage) && SourceFree(expression) ? true : null);
-        if (!types && !nullability) slots.Add((item, null));
-        else if (parts is { Count: 1 or 2 })
-        {
-            if (inputs is not null && Resolve(inputs, parts)?.Local is not null)
-            {
-                slots.Add((item, null));
-                if (!trace && !lineage) BindField((ColumnReferenceExpression)expression, item.Id, inputs, true);
-                if (nullability) facts.Incomplete("unsupported");
-                return;
-            }
-            var column = source is null ? null : catalog?.Request(database, source, parts);
-            if (column is null) facts.Incomplete("unresolved");
-            slots.Add((item, column));
-        }
-        else slots.Add((Local(item, expression), null));
+        if (EvaluateTypes && expression is FunctionCall { CallTarget: null } call)
+            item = item with { Computation = Computation(call) };
+        // Set mapping may need an input's type while output labels are off. Include preceding
+        // definitions but do not probe unrelated top-level SELECT lists or INSERT VALUES rows.
+        var owner = slots[scope].Item;
+        var infer = EvaluateTypes || sets && (owner.DeclarationKind is not null || owner.Parent is not null && owner.ValuesRow is null);
+        slots.Add((item, infer ? Compile(expression, inputs ?? [], scope) : null));
     }
 
     private void OrderBy(OrderByClause orderBy, int scope, int first, int count)
@@ -280,55 +269,6 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             if (output.Kind != "output" || output.Scope != scope || output.Ordinal != position) continue;
             slots.Add((new(slots.Count, "ordinal", span, Scope: scope, Output: output.Id, Clause: "orderBy"), null));
         }
-    }
 
-    private QueryHintItem Local(QueryHintItem item, ScalarExpression expression)
-    {
-        QueryHintType? type = null;
-        bool? nullable = null;
-        var evidence = "syntax";
-        switch (expression)
-        {
-            case Literal literal:
-                evidence = "inferred";
-                type = TsqlQueryHintTypes.LiteralType(literal);
-                nullable = literal is NullLiteral ? true : type is not null ? false : null;
-                break;
-            case CastCall cast:
-                type = TsqlQueryHintTypes.Explicit(cast.DataType, cast: true);
-                if (type is not null) nullable = TsqlQueryHintTypes.CastNullable(cast, type);
-                break;
-            case VariableReference variable:
-                if (!variables.TryGetValue(variable.Name, out type))
-                {
-                    facts.Incomplete("unresolved");
-                    return item;
-                }
-                break;
-        }
-        if (types && type is null || nullability && nullable is null) facts.Incomplete("unsupported");
-        return item with
-        {
-            Type = types && type is not null ? new(type, evidence) : null,
-            Nullable = nullability && nullable is not null ? new(nullable, "inferred") : null
-        };
-    }
-
-    private QueryHintItem Indexed(QueryHintItem item, TsqlQueryHintCatalog.Column column)
-    {
-        if (column.Reason is not null || column.Detail is not { } detail)
-        {
-            facts.Incomplete(column.Reason ?? (column.Found ? "incompleteMetadata" : "unresolved"));
-            return item;
-        }
-        var type = types ? TsqlQueryHintTypes.Indexed(detail) : null;
-        // A missing is_nullable field and a known false share the same legacy representation.
-        bool? nullable = nullability && (detail.Flags & Search.TypedFlags.Nullable) != 0 ? true : null;
-        if (types && type is null || nullability && nullable is null) facts.Incomplete("incompleteMetadata");
-        return item with
-        {
-            Type = type is not null ? new(type, "index") : null,
-            Nullable = nullable is not null ? new(nullable, "index") : null
-        };
     }
 }

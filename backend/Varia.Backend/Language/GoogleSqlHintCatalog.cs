@@ -38,7 +38,9 @@ internal sealed record GoogleSqlHintContext(string? Project, string? Dataset, st
 internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSqlHintContext> readContext,
     Func<DatabaseIndex, bool> current, QueryHintBuilder facts, CancellationToken token)
 {
-    private readonly Dictionary<GoogleSqlTableReference, Source> sources = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<GoogleSqlNameNode, Source> sources = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<BigQueryMetadata, Source> decoded = new(ReferenceEqualityComparer.Instance);
+    private int remainingFields = 8192;
     private readonly HashSet<DatabaseIndex> reads = new(ReferenceEqualityComparer.Instance);
     private GoogleSqlHintContext? context;
     private int visits = 250_000;
@@ -47,7 +49,7 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
     private static readonly Value Ambiguous = new(null, null, Reason: "ambiguous");
     private static readonly Value Budget = new(null, null, Reason: "budget");
 
-    private sealed record Source(string? Alias, Dictionary<string, Value>? Columns, Value Fallback);
+    private sealed record Source(BigQuerySchema? Routine, Dictionary<string, Value>? Columns, Value Fallback, bool Complete = false);
 
     internal void CheckContext()
     {
@@ -56,29 +58,34 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
             throw new RequestException("STALE", "The query analysis context changed.");
     }
 
-    internal Value Column(GoogleSqlTableReference table, string? qualifier, string column)
+    internal Value Column(GoogleSqlNameNode table, string column)
     {
         if (!BqNames.IsColumn(column)) return Unsupported;
-        if (!sources.TryGetValue(table, out var source))
-        {
-            if (sources.Count >= MaxSources) return Budget;
-            sources.Add(table, source = Read(table));
-        }
-        if (source.Columns is null) return source.Fallback;
-        var key = Key(column);
-        if (qualifier is not null && Key(qualifier) != source.Alias) return Unresolved;
-        if (qualifier is null && key == source.Alias) return Ambiguous;
-        return source.Columns.GetValueOrDefault(key, source.Fallback);
+        var source = SourceOf(table, routine: false);
+        return source.Columns?.GetValueOrDefault(Key(column), source.Fallback) ?? source.Fallback;
     }
 
-    private Source Read(GoogleSqlTableReference table)
+    internal bool Excludes(GoogleSqlNameNode table, string name) =>
+        SourceOf(table, routine: false) is { Complete: true, Columns: { } columns } && !columns.ContainsKey(Key(name));
+
+    internal BigQuerySchema? Routine(GoogleSqlNameNode name) =>
+        Path(name) is { Length: >= 2 } ? SourceOf(name, routine: true).Routine : null;
+
+    private Source SourceOf(GoogleSqlNameNode name, bool routine)
+    {
+        if (sources.TryGetValue(name, out var source)) return source;
+        if (sources.Count >= MaxSources) return new(null, null, Budget);
+        sources.Add(name, source = Read(name, routine));
+        return source;
+    }
+
+    private Source Read(GoogleSqlNameNode table, bool routine)
     {
         if (lookup is null) return new(null, null, Unresolved);
-        if (Path(table.Name) is not { } parts) return new(null, null, Unsupported);
+        if (Path(table) is not { } parts) return new(null, null, Unsupported);
         context ??= readContext();
         if (context.Resolve(parts) is not { } path) return new(null, null, Unresolved);
-        var alias = table.Alias is { } explicitAlias ? Identifier(explicitAlias.Alias) : path.Table;
-        if (alias is null) return new(null, null, Unsupported);
+
         if (lookup.ExactHintDataset(path.Project, path.Dataset) is not { } read || !current(read)) return new(null, null, Missing);
         reads.Add(read);
         var (objects, details, namesHot, childrenHot) = lookup.LeaseDatasetForFormatCatalog(read);
@@ -96,7 +103,7 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
         for (var at = 0; at < objects.Count; at++)
         {
             if ((at & 255) == 0) token.ThrowIfCancellationRequested();
-            if (objects.Kind(at) != "bqTable" || objects.Name(at) != path.Table) continue;
+            if (objects.Kind(at) != (routine ? "bqRoutine" : "bqTable") || objects.Name(at) != path.Table) continue;
             if (owner >= 0) return new(null, null, Ambiguous);
             owner = at;
         }
@@ -104,6 +111,21 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
             { Detailed: true, Whole: true, ColumnsCut: false, Stale: false, Unconfirmed: false, PutBack: false })
             return new(null, null, Missing);
 
+        if (details.Metadata.TryGetValue(owner, out var metadata))
+        {
+            if (routine && objects.Subtype(owner) != "scalar") return new(null, null, Unsupported);
+            if (decoded.TryGetValue(metadata, out var saved)) return saved;
+            // Each Children payload expands to at most 2 MiB. Decode a bounded number once per analysis.
+            if (decoded.Count >= 8) return new(null, null, Budget);
+            token.ThrowIfCancellationRequested();
+            var schema = metadata.Read();
+            var source = routine ? new Source(schema, null, Missing) : Structured(schema);
+            decoded.Add(metadata, source);
+            return source;
+        }
+        if (routine) return new(null, null, Missing);
+
+        // Legacy snapshots prove individual display types only, never structure or raw modes.
         Dictionary<string, Value> columns = new(StringComparer.Ordinal);
         for (var at = 0; at < objects.Count; at++)
         {
@@ -117,7 +139,44 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
             var value = type is null ? Missing : new Value(type, null, "index", "incompleteMetadata");
             if (!columns.TryAdd(key, value)) columns[key] = Ambiguous;
         }
-        return new(Key(alias), columns, Missing);
+        return new(null, columns, Missing);
+    }
+
+    private Source Structured(BigQuerySchema schema)
+    {
+        if (!schema.PathsComplete || schema.Fields is not { } fields)
+            return new(null, null, schema.Gaps.HasFlag(BigQueryPathGaps.Ambiguous) ? Ambiguous : Missing);
+        if (fields.Length > remainingFields) return new(null, null, Budget);
+        remainingFields -= fields.Length;
+        var columns = new Dictionary<string, Value>(StringComparer.Ordinal);
+        var records = new Dictionary<string, Value>?[fields.Length];
+        for (var i = 0; i < fields.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var field = fields[i];
+            var parent = field.Parent == -1 ? columns : field.Parent >= 0 && field.Parent < i ? records[field.Parent] : null;
+            if (parent is null) continue;
+            if (!BqNames.IsColumn(field.Name)) return new(null, null, Missing);
+            var value = Missing;
+            if (field.Mode is "REQUIRED" or "NULLABLE" or "REPEATED")
+            {
+                var nullable = field.Mode == "NULLABLE";
+                if (field.Type is "RECORD" or "STRUCT")
+                {
+                    var children = records[i] = new(StringComparer.Ordinal);
+                    value = new("STRUCT", nullable, "index", Fields: children);
+                }
+                else if (field.Type is { } raw && (raw == "FLOAT" ? "FLOAT64" : Scalar(raw)) is { } type)
+                {
+                    var declared = Parameters(type, field.MaxLength, field.Precision, field.Scale);
+                    value = new(type, nullable, "index", Target: declared);
+                }
+                if (field.Mode == "REPEATED" && value.Type is not null)
+                    value = ArrayOf(value, false, "index");
+            }
+            if (!parent.TryAdd(Key(field.Name), value)) return new(null, null, Ambiguous);
+        }
+        return new(null, columns, Missing, Complete: true);
     }
 
     private static string? ColumnType(string text)

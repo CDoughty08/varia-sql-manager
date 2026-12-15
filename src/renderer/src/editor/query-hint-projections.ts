@@ -36,9 +36,25 @@ function short(value: string, max: number) {
   return value.slice(0, /[\uD800-\uDBFF]/.test(value[count - 1]) ? count - 1 : count) + '…'
 }
 
-function formatType(type: QueryHintDataType, prefs: HintOverrides) {
+// The adapter sends only container kinds and canonical scalar types. Hide complete
+// levels together, retaining delimiters for the visible levels.
+function nestedType(base: string, limit: number) {
+  if (!base.startsWith('ARRAY<') && !base.startsWith('STRUCT<')) return base
+  const outer = base.slice(0, base.indexOf('<'))
+  if (limit === 0 || base.length > 192) return outer
+  let depth = 0, result = ''
+  for (const char of base) {
+    if (char === '<' && ++depth > 8) return outer
+    if (depth <= limit) result += char
+    if (char === '>' && --depth < 0) return outer
+  }
+  return depth === 0 ? result : outer
+}
+
+function formatType(type: QueryHintDataType, prefs: HintOverrides, provider: QueryHintGraph['provider']) {
   const casing = prefs['textEditor.queryHints.outputType.casing']
-  const base = casing === 'upper' ? type.base.toUpperCase() : casing === 'lower' ? type.base.toLowerCase() : type.base
+  const name = provider === 'bigquery' ? nestedType(type.base, prefs['textEditor.queryHints.outputType.depth'] ?? 2) : type.base
+  const base = casing === 'upper' ? name.toUpperCase() : casing === 'lower' ? name.toLowerCase() : name
   const full = prefs['textEditor.queryHints.appearance.inlineDensity'] === 'full'
   const facets: (number | string)[] = []
   if (type.capacity && prefs['textEditor.queryHints.outputType.length']) {
@@ -56,7 +72,10 @@ function eligibleOutput(item: Output, settings: HintOverrides) {
     case 'literal': return settings['textEditor.queryHints.outputType.literals']
     case 'cast': return settings['textEditor.queryHints.outputType.casts']
     case 'local': return true
-    case 'expression': return settings['textEditor.queryHints.outputType.computed']
+    case 'expression':
+      if (item.computation === 'aggregate') return settings['textEditor.queryHints.outputType.aggregates']
+      if (item.computation === 'window') return settings['textEditor.queryHints.outputType.windows']
+      return settings['textEditor.queryHints.outputType.computed']
     default: return false
   }
 }
@@ -141,7 +160,11 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     }
     for (const mapping of mappings(item)) {
       if (!mapping || !accept(mapping.id, item, mapping.smart, span)) continue
-      add(mapping.id, span, short(mapping.label, compact ? 64 : 384), mapping.evidence, item.scope)
+      const facet = mapping.type
+      const typeLabel = facet && 'value' in facet && (facet.evidence !== 'inferred' || settings['textEditor.queryHints.localInference'])
+        ? formatType(facet.value, settings, graph.provider) : undefined
+      const type = typeLabel ? (mapping.id === 'setMapping' ? ' · result ' : ' · ') + typeLabel : ''
+      add(mapping.id, span, short(mapping.label + type, compact ? 64 : 384), mapping.evidence + type, item.scope)
     }
     const smart = item.form !== 'column' || item.aliasEnd !== undefined || item.aliasStart !== undefined ||
       caret >= span.start && caret <= span.end
@@ -151,7 +174,7 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     const showScope = owner?.kind !== 'scope' || owner.declarationKind !== 'cte' || settings['textEditor.queryHints.outputType.ctes']
     if (showScope && type && 'value' in type && (local || type.evidence !== 'inferred') && eligibleOutput(item, settings)
       && accept('outputType', item, smart, span)) {
-      const label = formatType(type.value, settings)
+      const label = formatType(type.value, settings, graph.provider)
       add('outputType', span, detailed('outputType') ? `Type ${label}` : label, source[type.evidence], item.scope)
     }
     const nullable = item.nullable
@@ -161,9 +184,10 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     if (!accept('nullability', item, nullable.evidence !== 'index' || smart, span)) continue
     const words = nullable.value ? 'nullable' : 'not null'
     const symbol = nullable.value ? '?' : '!'
-    const label = settings['textEditor.queryHints.nullability.style'] === 'symbol' ? symbol : words
+    const origin = item.nullExtended && settings['textEditor.queryHints.nullability.origin'] ? ' · source not null' : ''
+    const label = (settings['textEditor.queryHints.nullability.style'] === 'symbol' ? symbol : words) + origin
     add('nullability', span, detailed('nullability') ? `${label} · ${source[nullable.evidence]}` : label,
-      `${words} · ${source[nullable.evidence]}`, item.scope)
+      `${words}${origin} · ${source[nullable.evidence]}`, item.scope)
   }
   if (labels.length > limit) {
     labels.sort((a, b) => b.priority - a.priority)

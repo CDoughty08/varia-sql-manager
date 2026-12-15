@@ -5,7 +5,7 @@ using Varia.Backend.Search;
 
 namespace Varia.Backend.Tests;
 
-internal static class GoogleSqlQueryHintChecks
+internal static partial class GoogleSqlQueryHintChecks
 {
     private const string Project = "varia-emulator";
     private const string Dataset = "Sales";
@@ -30,6 +30,7 @@ internal static class GoogleSqlQueryHintChecks
     {
         Fixtures(check);
         Expressions(check);
+        Inference(check);
         ProjectionSites(check);
         Mappings(check);
         NameBasedSets(check);
@@ -93,13 +94,11 @@ internal static class GoogleSqlQueryHintChecks
             "duplicate and later declarations cannot rewrite earlier references");
         check(Bind("SELECT s.*, 7 FROM Sales.Orders AS s;") is { Items: [_, { Kind: "star", Span.Start: 7, Span.End: 10 },
             { Type.Value.Base: "INT64", Ordinal: null }], Reasons: ["unknownWidth"] }, "qualified star leaves an ordinal gap");
-        foreach (var query in new[] { "SELECT @p", "SELECT 18446744073709551616", "SELECT foo(7)", "SELECT [1,2]",
-            "SELECT STRUCT(7 AS x)", "SELECT 1 + 2", "SELECT CAST([1] AS ARRAY<INT64>)" })
+        foreach (var query in new[] { "SELECT @p", "SELECT ?", "SELECT 18446744073709551616", "SELECT foo(7)", "SELECT [1,'a']",
+            "SELECT STRUCT(7 AS x, 'a' AS X)", "SELECT 1 + TRUE", "SELECT CAST([1] AS ARRAY<STRING>)" })
             check(Bind(query) is { IsIncomplete: true } partial && partial.Items.All(i => i.Type is null && i.Nullable is null),
                 "GoogleSQL avoids guessing unsupported expression types for " + query);
-        foreach (var query in new[] { "SELECT 1 UNION ALL BY NAME SELECT 2", "SELECT 1 FROM (SELECT 2) AS t",
-            "SELECT 1 FROM UNNEST([1]) AS x", "SELECT 1 FROM a LEFT JOIN b ON a.id=b.id", "SELECT 1 GROUP BY 1",
-            "WITH c AS (SELECT 1) SELECT 1 FROM c", "SET @@dataset_id='other'; SELECT 1", "SELECT AS STRUCT 1 AS x",
+        foreach (var query in new[] { "SET @@dataset_id='other'; SELECT 1", "SELECT AS STRUCT 1 AS x",
             "SELECT CAST(7 AS", "SELECT 'open" })
             check(Bind(query) is { IsIncomplete: true, Items.Count: 0 }, "GoogleSQL suppresses unproven scope " + query);
     }
@@ -128,8 +127,8 @@ internal static class GoogleSqlQueryHintChecks
                 grouped.IndexOf("1 DESC", StringComparison.Ordinal), grouped.LastIndexOf('2') }),
             "GoogleSQL links bare GROUP BY and ORDER BY positions in source order with digits-only spans");
         check(Bind("SELECT 1 AS n GROUP BY 1", ["ordinal", "outputType", "nullability"]) is
-            { IsIncomplete: true, Items: [_, { Form: "literal", Type: null, Nullable: null }, { Clause: "groupBy", Output: 1 }] },
-            "grouped slots support ordinal references without assuming grouped result facets");
+            { IsIncomplete: false, Items: [_, { Form: "literal", Type.Value.Base: "INT64", Nullable.Value: false }, { Clause: "groupBy", Output: 1 }] },
+            "grouped literals retain their type independently of ordinal references");
         check(Bind("SELECT 10 AS n ORDER BY 1").Items is [_, { Form: "literal", Type.Value.Base: "INT64" }] &&
             Bind("SELECT s.Id FROM Sales.Orders s ORDER BY 1", ["ordinal"]).Items is
                 [_, { Form: "column", AliasEnd: null, Type: null }, { Clause: "orderBy", Output: 1 }],
@@ -207,7 +206,7 @@ internal static class GoogleSqlQueryHintChecks
             values[scopes[0].Span.Start..scopes[0].Span.End] == "('🧭', CAST(NULL AS INT64))" &&
             values[scopes[1].Span.Start..scopes[1].Span.End] == "('x', 8 + 9)" &&
             rows.Items.Where(i => i.Kind == "output").ToArray() is [{ Ordinal: 1, Type.Value.Base: "STRING" },
-                { Ordinal: 2, Nullable.Value: true }, { Ordinal: 1 }, { Ordinal: 2, Type: null }] &&
+                { Ordinal: 2, Nullable.Value: true }, { Ordinal: 1 }, { Ordinal: 2, Type.Value.Base: "INT64", Nullable.Value: false }] &&
             rows.Edges.Where(e => e.Kind == "assigns").Select(e => e.To).ToArray() is [1, 2, 1, 2] &&
             rows.Items.Where(i => i.Kind == "expression").Select(i => values[i.Span.Start..i.Span.End]).ToArray() is ["NULL", "8", "9"],
             "GoogleSQL VALUES preserves independent row ordinals, UTF-16 spans and the operands of each calculation");
@@ -438,7 +437,9 @@ internal static class GoogleSqlQueryHintChecks
         BigQueryEntry Entry(string name, BigQueryDetail? value) => new("bqTable", "bqTables", null, name, 1, null, Detail: value);
         var read = new BigQueryReader(search.Limits, search.Pool, null).Read(Project, Dataset, [
             Entry("Orders", detail), Entry("Listed", null), Entry("Bulk", detail with { Bulk = true }),
-            Entry("Prior", detail with { Carried = true, Stale = true }), Entry("Cut", detail with { ColumnsCut = true })
+            Entry("Prior", detail with { Carried = true, Stale = true }), Entry("Cut", detail with { ColumnsCut = true }),
+            Entry("Catalog", IndexedShape()), Entry("Incomplete", IncompleteShape()),
+            new("bqRoutine", "bqRoutines", "scalar", "asFloat", 1, null, Detail: FunctionShape())
         ], children: true, definitions: true)!;
         index.Put(read);
         read.MarkStored(1);
@@ -449,6 +450,7 @@ internal static class GoogleSqlQueryHintChecks
         bool Current(DatabaseIndex held) => search.BigQueryHintsCurrent(connection.Id, held);
         QueryHintResult Local(string sql, string? dataset = Dataset, string[]? families = null) =>
             Bind(sql, families ?? ["outputType"], lookup, connection.Id, _ => session, dataset, Current);
+        IndexedInference(check, (sql, families) => Local(sql, families: families));
         bool Known(string sql) => Local(sql) is { IsIncomplete: false, Items: [_, { Type.Value.Base: "INT64", Type.Evidence: "index" }] };
         bool Unknown(string sql) => Local(sql) is { IsIncomplete: true } result && result.Items.All(i => i.Type is null && i.Nullable is null);
         foreach (var path in new[] { "Orders", "Sales.Orders", "`varia-emulator.Sales.Orders`", "`varia-emulator`.Sales.Orders",
@@ -463,7 +465,7 @@ internal static class GoogleSqlQueryHintChecks
             "CREATE TEMP TABLE Orders AS SELECT 'a' AS Id; SELECT Id FROM Orders" })
         {
             var result = Local(shadow, families: ["lineage", "outputType"]);
-            check(result.Items.Last(i => i.Kind == "output") is { Type: null, Origin: ["Orders", "Id"] } &&
+            check(result.Items.Last(i => i.Kind == "output") is { Type.Value.Base: "STRING", Origin: ["Orders", "Id"] } &&
                 result.Items.All(i => i.Type?.Evidence != "index"), "a local definition cannot inherit a permanent table's type");
         }
         check(Local("SELECT Id FROM Orders", null).Items.All(i => i.Type is null) &&
@@ -472,8 +474,8 @@ internal static class GoogleSqlQueryHintChecks
         check(Known("DECLARE id STRING; SELECT id FROM Sales.Orders") &&
             Unknown("DECLARE id STRING; SELECT id FROM Sales.Listed"), "a missing column does not prove a variable binding");
         check(Unknown("SELECT Id FROM Orders; SET @@dataset_project_id = 'other-project';") &&
-            Unknown("CREATE TEMP TABLE Orders AS SELECT 's' AS Id; SELECT Id FROM Orders"),
-            "job-wide project changes and temporary DDL suppress persistent bindings across the script");
+            Unknown("CREATE TEMP TABLE Orders (Id UNKNOWN_TYPE); SELECT Id FROM Orders"),
+            "job-wide project changes and unresolved temporary columns suppress permanent bindings");
         foreach (var source in new[] { "sales.Orders", "Sales.orders", "_SESSION.Orders", "Sales.Listed",
             "Sales.Bulk", "Sales.Prior", "Sales.Cut", "`varia-emulator.Sales.Orders*`" })
             check(Unknown("SELECT Id FROM " + source), "GoogleSQL refuses uncertain metadata at " + source);

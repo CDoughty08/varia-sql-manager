@@ -41,6 +41,36 @@ function importReply(result, text, families) {
 export const scopeSample = 'WITH sales AS (\n    SELECT o.Total AS amount\n    FROM dbo.Orders AS o\n)\nSELECT sales.amount AS Revenue\nFROM sales'
 export const namedSample = 'SELECT 1 AS id, 2 AS amount\nUNION ALL BY NAME\nSELECT 3 AS amount, 4 AS id'
 
+export const nestedSample = 'SELECT\n' +
+  '    [item] AS entries,\n' +
+  '    item.x AS qty,\n' +
+  '    item.x / 2 AS half,\n' +
+  '    SUM(item.x) OVER () AS total\n' +
+  'FROM UNNEST([STRUCT(7 AS x)]) AS item'
+
+function nestedReply(result, text, families) {
+  const { items } = result
+  items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true })
+  for (const [part, alias, base] of [
+    ['[item]', 'entries', 'ARRAY<STRUCT<INT64>>'],
+    ['item.x', 'qty', 'INT64'],
+    ['item.x / 2', 'half', 'FLOAT64'],
+    ['SUM(item.x) OVER ()', 'total', 'INT64']
+  ]) {
+    const start = text.indexOf(part)
+    const item = {
+      id: items.length, ordinal: items.length, kind: 'output', scope: 0, form: alias === 'qty' ? 'column' : 'expression',
+      span: { start, end: start + part.length }, aliasEnd: text.indexOf('AS ' + alias, start) + 3 + alias.length,
+      name: { value: alias, evidence: 'syntax' }
+    }
+    if (alias === 'total') item.computation = 'window'
+    if (families.includes('outputType')) item.type = { value: { base }, evidence: 'inferred' }
+    if (families.includes('nullability')) item.nullable = { value: alias === 'total', evidence: 'inferred' }
+    items.push(item)
+  }
+  return result
+}
+
 function scopeReply(result, text, named) {
   const name = value => ({ value, evidence: 'syntax' })
   const span = (part, last = false) => {
@@ -86,7 +116,16 @@ export function queryHintReply({ context, version, text, families }) {
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
   if (text.replaceAll('\r\n', '\n') === importSample) return importReply(result, text, families)
   if (text.replaceAll('\r\n', '\n') === scopeSample) return scopeReply(result, text, false)
-  if (provider === 'bigquery' && text.replaceAll('\r\n', '\n') === namedSample) return scopeReply(result, text, true)
+  if (provider === 'bigquery' && text.replaceAll('\r\n', '\n') === namedSample) {
+    scopeReply(result, text, true)
+    if (families.includes('setMapping')) {
+      const setType = { value: { base: 'INT64' }, evidence: 'inferred' }
+      items[2].setType = setType
+      items[3].setType = setType
+    }
+    return result
+  }
+  if (provider === 'bigquery' && text.replaceAll('\r\n', '\n') === nestedSample) return nestedReply(result, text, families)
   if (!context.connectionId || text.replaceAll('\r\n', '\n') !== hintSamples[provider]) return result
   items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true })
   const column = (ordinal, name, type, nullable) => {
