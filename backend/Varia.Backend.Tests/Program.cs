@@ -986,6 +986,7 @@ if (liveGroup is null)
     (string Name, Func<Task> Run)[] offlineSuites = [
         ("SqlLanguage", () => SqlLanguageChecks.RunAsync(Check)),
         ("QueryHints", () => QueryHintChecks.RunAsync(Check)),
+        ("TsqlQueryHints", () => TsqlQueryHintChecks.RunAsync(Check)),
         ("SqlDefinition", () => SqlDefinitionChecks.RunAsync(Check)),
         ("SqlLanguageDiagnostics", () => SqlLanguageDiagnosticChecks.RunAsync(Check)),
         ("SqlCompletion", () => SqlCompletionChecks.RunAsync(Check)),

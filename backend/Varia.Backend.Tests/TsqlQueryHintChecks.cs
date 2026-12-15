@@ -1,0 +1,275 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Varia.Backend.Explorer;
+using Varia.Backend.Language;
+using Varia.Backend.Search;
+
+namespace Varia.Backend.Tests;
+
+internal static class TsqlQueryHintChecks
+{
+    private static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
+
+    private static async Task<QueryHintResult> Bind(SqlService service, string text, string? connection = null,
+        string[]? families = null, QueryHintSpan? focus = null, string? database = null)
+    {
+        var request = new QueryHintRequest(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), 5, text,
+            new(Providers.SqlServer, connection, database), families ?? ["outputType", "nullability", "ordinal"], focus);
+        var result = (QueryHintResult)await service.DispatchAsync("language.queryHints", JsonSerializer.SerializeToElement(request, Wire), Wire);
+        await service.DispatchAsync("language.close", JsonSerializer.SerializeToElement(new { request.DocumentId }, Wire), Wire);
+        return result;
+    }
+
+    private static QueryHintItem[] Outputs(QueryHintResult result) => [.. result.Items.Where(i => i.Kind is "output" or "star")];
+
+    public static async Task RunAsync(Action<bool, string> check)
+    {
+        using var service = new SqlService(CheckStores.Unprobed());
+        await Goldens(service, check);
+        await Local(service, check);
+        await Ordinals(service, check);
+        await Indexed(service, check);
+    }
+
+    private static async Task Goldens(SqlService service, Action<bool, string> check)
+    {
+        var file = Path.Combine(AppContext.BaseDirectory, "Fixtures", "query-hints", "projections.json");
+        using var fixtures = JsonDocument.Parse(await File.ReadAllTextAsync(file));
+        var count = 0;
+        foreach (var fixture in fixtures.RootElement.EnumerateArray())
+        {
+            if (fixture.GetProperty("provider").GetString() != Providers.SqlServer) continue;
+            count++;
+            var id = fixture.GetProperty("id").GetString();
+            var text = fixture.GetProperty("text").GetString()!;
+            var result = await Bind(service, text);
+            var outputs = Outputs(result);
+            var expected = fixture.GetProperty("outputs").EnumerateArray().ToArray();
+            check(result is { Provider: "sqlserver", Version: 5, AttachSequence: null } &&
+                result.Items[0] is { Kind: "scope", ReturnsRows: true } && outputs.Length == expected.Length,
+                $"{id} returns exactly the ordered projection");
+            for (var i = 0; i < expected.Length; i++)
+            {
+                var output = outputs[i];
+                var spec = expected[i];
+                var expression = spec.GetProperty("expression").GetString();
+                check(text[output.Span.Start..output.Span.End] == expression && output.Scope == result.Items[0].Id &&
+                    output.Kind == (expression == "*" ? "star" : "output") &&
+                    output.Ordinal == spec.GetProperty("ordinal").Deserialize<int?>() &&
+                    output.Name?.Value == spec.GetProperty("name").GetString() &&
+                    output.Type?.Value?.Base == spec.GetProperty("type").GetString() &&
+                    output.Nullable?.Value == spec.GetProperty("nullable").Deserialize<bool?>() &&
+                    (spec.TryGetProperty("capacity", out var capacity)
+                        ? JsonElement.DeepEquals(capacity, JsonSerializer.SerializeToElement(output.Type?.Value?.Capacity, Wire))
+                        : output.Type?.Value?.Capacity is null), $"{id} slot {i + 1} matches the shared golden");
+            }
+        }
+        check(count >= 4, "SQL projection fixtures were loaded");
+    }
+
+    private static async Task Local(SqlService service, Action<bool, string> check)
+    {
+        var literal = await Bind(service, "SELECT 1");
+        var wire = JsonSerializer.SerializeToElement(literal, Wire);
+        check(JsonElement.DeepEquals(wire, JsonSerializer.Deserialize<JsonElement>("""
+            {"version":5,"provider":"sqlserver","items":[
+              {"id":0,"kind":"scope","span":{"start":0,"end":8},"returnsRows":true},
+              {"id":1,"kind":"output","span":{"start":7,"end":8},"scope":0,"ordinal":1,"form":"literal",
+               "type":{"value":{"base":"int"},"evidence":"inferred"},"nullable":{"value":false,"evidence":"inferred"}}],
+             "edges":[],"isIncomplete":false,"reasons":[]}
+            """)), "offline result omits absent members, carries independent evidence and zero-based UTF-16 spans");
+
+        var script = "DECLARE @x nvarchar(12), @n decimal(19,4), @y char; SET @y = 'a';\r\n" +
+            "SELECT @x AS [x], @n, @y;\r\nGO\r\nSELECT @x;";
+        var result = await Bind(service, script);
+        check(Outputs(result) is [
+            { Type: { Evidence: "syntax", Value: { Base: "nvarchar", Capacity: { Size: 12, Unit: "utf16" } } }, Nullable: null },
+            { Type.Value: { Base: "decimal", Precision: 19, Scale: 4 } }, { Type.Value.Capacity.Size: 1 },
+            { Ordinal: 1, Type: null, Nullable: null } ] && result.Reasons.Contains("unresolved"),
+            "earlier scalar declarations retain facets, never prove nullability and expire at GO");
+        var select = script.IndexOf("SELECT", StringComparison.Ordinal);
+        check(Outputs(await Bind(service, script, families: ["outputType"], focus: new(select, select + 6))) is
+            [{ Type.Value.Base: "nvarchar" }, _, _], "focus filters projections without dropping their preamble");
+
+        const string text = "SELECT N'🧭', 'it''s', CAST(NULL AS varchar), CAST(NULL AS nvarchar(max)), CAST(NULL AS datetime2(3));";
+        check(Outputs(await Bind(service, text)) is [
+            { Type.Value.Capacity: { Size: 2, Unit: "utf16" } }, { Type.Value.Capacity: { Size: 4, Unit: "bytes" } },
+            { Type.Value.Capacity.Size: 30 }, { Type.Value.Capacity: { Size: "max", Unit: "utf16" } },
+            { Type.Value: { Base: "datetime2", Scale: 3 }, Nullable.Value: true }],
+            "literal widths count UTF-16 or ASCII bytes and casts preserve default length, MAX and fractional scale");
+        check(Outputs(await Bind(service, "SELECT 7", families: ["nullability"])) is [{ Type: null, Nullable.Value: false }] &&
+            Outputs(await Bind(service, "SELECT 7", families: ["outputType"])) is [{ Type.Value.Base: "int", Nullable: null }] &&
+            Outputs(await Bind(service, "SELECT 7", families: ["ordinal"])) is [{ Ordinal: 1, Type: null, Nullable: null }] &&
+            await Bind(service, "SELECT 7", families: ["trace"]) is { Reasons: ["unsupported"], Items.Count: 0 },
+            "select local families independently and avoid unrequested analysis");
+        check(await Bind(service, "SELECT 7", families: ["outputType", "trace"]) is
+            { IsIncomplete: true, Reasons: ["unsupported"], Items: [_, { Type.Value.Base: "int", Nullable: null }] },
+            "an unsupported family does not erase known output types or claim a complete analysis");
+        var unknown = await Bind(service, "SELECT NULL, 2147483648, 'é', CAST(NULL AS varchar(9000)), 1+1, 2 AS [a" + '\u202e' + "b]");
+        check(Outputs(unknown) is [{ Type: null, Nullable.Value: true }, { Type: null }, { Type: null }, { Type: null }, { Type: null }, { Name: null }],
+            "do not guess bare NULL type, overflow, code page, impossible capacity, computed result or unsafe label");
+        check(await Bind(service, "SELECT 1,") is { Items.Count: 0, Reasons: ["unsupported"] } &&
+            await Bind(service, "SELECT 1; SELECT x FROM") is { Items.Count: 0, Reasons: ["unsupported"] } &&
+            await Bind(service, "SELECT " + string.Join(',', Enumerable.Repeat("1", QueryHintBuilder.MaxItems))) is
+            { Items.Count: 0, Reasons: ["budget"] }, "syntax and graph limits fail closed without partial slots");
+        var partial = await Bind(service, "SELECT 1 AS first_value, ABS(-2), *, 3 AS last_value FROM dbo.T");
+        check(Outputs(partial) is [{ Ordinal: 1, Type.Value.Base: "int" }, { Ordinal: 2, Type: null }, { Kind: "star" },
+            { Ordinal: null, Type.Value.Base: "int" }] && partial.Reasons.Contains("unsupported") && partial.Reasons.Contains("unknownWidth"),
+            "partial semantic coverage preserves known slots without counting a star as a column");
+    }
+
+    private static async Task Ordinals(SqlService service, Action<bool, string> check)
+    {
+        const string text = "DECLARE @x int;\r\nSELECT /* 🧭 */ 1 AS [nice name], CAST(NULL AS varchar(4)) amount, " +
+            "[prefix] = @x, t.Id, 2 + 3 FROM dbo.Things AS t ORDER BY 2 DESC, 1 ASC;";
+        var result = await Bind(service, text, families: ["ordinal"]);
+        var outputs = Outputs(result);
+        check(!result.IsIncomplete && outputs is [
+            { Form: "literal", Type: null, Nullable: null }, { Form: "cast" },
+            { Form: "local", Name.Value: "prefix", AliasEnd: null },
+            { Form: "column", Name.Value: "Id", AliasEnd: null }, { Form: "expression", AliasEnd: null }] &&
+            outputs[0].AliasEnd == text.IndexOf("[nice name]", StringComparison.Ordinal) + "[nice name]".Length &&
+            outputs[1].AliasEnd == text.IndexOf("amount", StringComparison.Ordinal) + "amount".Length &&
+            text[outputs[0].Span.Start..outputs[0].Span.End] == "1",
+            "projection forms and trailing alias anchors preserve expression spans and skip prefix aliases");
+        var sites = result.Items.Where(item => item.Kind == "ordinal").ToArray();
+        var second = text.IndexOf("2 DESC", StringComparison.Ordinal);
+        var first = text.IndexOf("1 ASC", StringComparison.Ordinal);
+        check(sites is [
+            { Clause: "orderBy", Scope: 0, Output: 2 }, { Clause: "orderBy", Scope: 0, Output: 1 }] &&
+            sites[0].Span == new QueryHintSpan(second, second + 1) && sites[1].Span == new QueryHintSpan(first, first + 1),
+            "ORDER BY maps only the digits to prior output ids in sort order using UTF-16 offsets");
+
+        var gap = await Bind(service, "SELECT 1; SELECT 1 AS x, *, 2 AS x FROM dbo.T ORDER BY 1, 2, 3");
+        check(gap.Reasons.Contains("unknownWidth") &&
+            gap.Items.Where(item => item.Kind == "ordinal").ToArray() is [{ Scope: 2, Output: 3 }],
+            "positions restart in each scope and never cross a star, even with duplicate names");
+        var invalid = await Bind(service, "SELECT 1 AS x ORDER BY x, 0, 01, -1, (1), 1 + 0, 1.0, 2, 2147483648");
+        check(invalid.Items is [{ Kind: "scope" }, { Kind: "output" }] &&
+            await Bind(service, "SELECT 1 AS x ORDER BY 1", families: ["outputType"]) is
+                { Items: [_, { Kind: "output", Form: "literal", Type.Value.Base: "int" }] },
+            "skip noncanonical, computed and out-of-range positions and omit sites when disabled");
+        var wide = "SELECT " + string.Join(',', Enumerable.Repeat("1", QueryHintBuilder.MaxItems - 1)) + " ORDER BY 1";
+        check(await Bind(service, wide, families: ["ordinal"]) is { Items.Count: 0, Reasons: ["budget"] },
+            "ordinal sites count against the same item budget as projections");
+    }
+
+    private static async Task Indexed(SqlService service, Action<bool, string> check)
+    {
+        var profile = ServerProfile.Fallback("16.0") with { Contained = false, DefaultSchema = "app" };
+        var id = service.Register("Server=unused", profile, "One");
+        var index = service.Search.Held(id);
+        var one = Catalog("One", "app", "Thing", extra: 4000);
+        var two = Catalog("Two", "app", "Thing", caseSensitive: true);
+        index.Put(one);
+        index.Put(two);
+        check(one.Lookup(new IndexBudget(0)) is null, "deny lookup array admission for the scan-path check");
+        var before = (one.Recency.NamesStamp, one.Recency.ChildrenStamp);
+        var many = "SELECT " + string.Join(',', Enumerable.Repeat("t.Code", 150)) + " FROM thing AS t";
+        var repeated = await Bind(service, many, id);
+        check(before == (one.Recency.NamesStamp, one.Recency.ChildrenStamp), "passive hints never promote either hot tier");
+        check(!repeated.IsIncomplete && !one.HasLookup && !one.Leased(IndexLedgerTier.Names) &&
+            Outputs(repeated).Length == 150 && Outputs(repeated).All(i => i is
+            { Type: { Evidence: "index", Value: { Base: "nvarchar", Capacity: { Size: 32, Unit: "utf16" } } },
+                Nullable: { Value: true, Evidence: "index" } }),
+            "denied arrays, thousands of tables and repeated requests share one bounded probe without retaining leases");
+        two.Lookup(service.Search.Budget);
+        var cross = await Bind(service, "SELECT Id FROM Thing; USE Two;\nGO\nSELECT Id FROM Thing; " +
+            "SELECT t.Id FROM app.Thing AS t; SELECT id FROM app.Thing; SELECT Code FROM One.app.Thing;", id);
+        check(two.HasLookup && Outputs(cross) is [{ Type.Value.Base: "int", Nullable.Value: false }, { Type: null },
+            { Type.Value.Base: "int", Nullable.Value: false }, { Type: null }, { Type.Value.Base: "nvarchar" }],
+            "USE persists across GO, only home gets the default schema and exact cross-database reads use the target collation");
+        check(Outputs(await Bind(service, "SELECT Id FROM app.Thing; SELECT Id FROM app.thing", id, database: "Two")) is
+            [{ Type.Value.Base: "int" }, { Type: null }], "case variants reuse one name bucket without false ambiguity");
+        var ambiguous = Catalog("Folded", "app", "Thing", duplicate: true);
+        index.Put(ambiguous);
+        check(await Bind(service, "SELECT Id FROM Folded.app.Thing", id) is
+            { Items: [_, { Type: null, Nullable: null }], Reasons: ["ambiguous"] },
+            "a case-folded duplicate cannot supply index facts by order");
+        check(Outputs(await Bind(service, "SELECT Id FROM app.thing", id, database: "Two")) is [{ Type: null }] &&
+            Outputs(await Bind(service, "SELECT Thing.Id, t.Missing, t.Odd, t.Price FROM Thing AS t", id)) is
+            [{ Type: null }, { Type: null, Nullable: null }, { Type: null }, { Type.Value: { Precision: 18, Scale: 2 } }],
+            "respect case, alias shadowing, absent typed details and invalid Unicode widths");
+        foreach (var text in new[]
+        {
+            "SELECT t.Id FROM Thing t LEFT JOIN Thing u ON t.Id=u.Id",
+            "SELECT t.Id FROM Thing t OUTER APPLY (SELECT 1 AS a) u",
+            "SELECT t.Id FROM (SELECT Id FROM Thing) t",
+            "SELECT Id FROM Thing GROUP BY Id", "SELECT Id FROM Thing UNION SELECT Id FROM Thing",
+            "SELECT Id INTO #T FROM Thing; SELECT Id FROM #T", "SELECT Id FROM Thing FOR JSON AUTO",
+            "WITH Thing AS (SELECT 1 AS Id) SELECT Id FROM Thing",
+            "SET LANGUAGE British; SELECT Id FROM Thing", "SET QUOTED_IDENTIFIER OFF; SELECT \"Id\" FROM Thing",
+            "SELECT \"Id\" FROM Thing", "IF 1=1 USE Two; SELECT Id FROM Thing"
+        })
+            check(await Bind(service, text, id) is { Items.Count: 0, Reasons: ["unsupported"] }, "withhold unsafe shape: " + text);
+
+        check(Outputs(await Bind(service, "SET QUOTED_IDENTIFIER ON; SELECT \"Id\" FROM Thing", id)) is [{ Type.Value.Base: "int" }],
+            "explicit quoted identifier mode allows a quoted indexed column");
+        var contained = service.Register("Server=unused", profile with { Contained = true }, "One");
+        service.Search.Held(contained).Put(Catalog("Two", "app", "Thing"));
+        check(Outputs(await Bind(service, "SELECT Id FROM Two.app.Thing; USE Two; SELECT Id FROM app.Thing", contained)) is
+            [{ Type: null }, { Type: null }], "a contained connection cannot bind foreign objects through USE or qualification");
+        var omitted = Catalog("Omitted", "app", "Thing");
+        omitted.ChildrenLeftOut = true;
+        index.Put(omitted);
+        check(await Bind(service, "SELECT Id FROM Omitted.app.Thing", id) is
+            { Items: [_, { Type: null }], Reasons: ["incompleteMetadata"], ColdDatabases: null },
+            "permanently omitted children are not cold or loadable");
+        check(index.Evict(two, IndexLedgerTier.Names).Evicted &&
+            await Bind(service, "SELECT Id, Code FROM Two.app.Thing", id) is
+            { Items: [_, { Type: null }, { Type: null }], Reasons: ["incompleteMetadata"], ColdDatabases: ["Two"], ColdCount: 1 } &&
+            !two.Leased(IndexLedgerTier.Names), "a cold read reports one exact database without loading or pinning a tier");
+        var names = Enumerable.Range(0, 35).Select(i => "Extra" + i).ToArray();
+        foreach (var name in names) index.Put(new(name, one.Table, 0, 0, 0));
+        var large = string.Join(";", names.Select(name => $"SELECT Id FROM {name}.app.Thing"));
+        check(await Bind(service, large, id) is { Items.Count: 0, Reasons: ["budget"] },
+            "one visit limit covers every database and drops partial evidence on exhaustion");
+        service.Search.MarkSqlStale(id, "One");
+        check(await Bind(service, "SELECT Id FROM Thing", id) is { IsIncomplete: true, Items: [_, { Type: null, Nullable: null }] },
+            "stale catalog facts cannot be emitted while refresh is pending");
+        index.Put(Catalog("master", "app", "Thing"));
+        service.DatabaseChanged(id, "One", null);
+        check(Outputs(await Bind(service, "SELECT Id FROM Thing; SELECT Id FROM app.Thing", id)) is
+            [{ Type: null }, { Type.Value.Base: "int" }], "a dropped home database cannot lend its default schema to master");
+    }
+
+    private static DatabaseIndex Catalog(string database, string schema, string name, bool caseSensitive = false, int extra = 0, bool duplicate = false)
+    {
+        var b = new ObjectTable.Builder();
+        b.Text(schema);
+        b.Text(name);
+        for (var i = 0; i < extra; i++)
+        {
+            var other = "Other" + i;
+            b.Text(other);
+            b.Add("table", "Tables", null, schema, other, null, false);
+        }
+        var parent = b.Add("table", "Tables", null, schema, name, null, false);
+        if (duplicate)
+        {
+            b.Text(name.ToLowerInvariant());
+            b.Add("view", "Views", null, schema, name.ToLowerInvariant(), null, false);
+        }
+        var details = b.Details;
+        var number = details.AddType(b.Text("int"), -1, 56, 56, false, false);
+        var text = details.AddType(b.Text("nvarchar"), -1, 231, 231, false, false);
+        var money = details.AddType(b.Text("decimal"), -1, 106, 106, false, false);
+        int Column(string label)
+        {
+            b.Text(label);
+            var at = b.Add("column", "Columns", null, null, label, null, false);
+            b.Attach(at, parent, false);
+            return at;
+        }
+        details.SetTyped(Column("Id"), number, 4, 10, 0, 1, TypedFlags.None);
+        details.SetTyped(Column("Code"), text, 64, 0, 0, 2, TypedFlags.Nullable);
+        details.SetTyped(Column("Odd"), text, 3, 0, 0, 3, TypedFlags.Nullable);
+        details.SetTyped(Column("Price"), money, 9, 18, 2, 4, TypedFlags.None);
+        Column("Missing");
+        return new(database, b.Build(), 0, 0, 0) { CaseSensitive = caseSensitive };
+    }
+}

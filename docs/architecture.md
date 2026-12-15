@@ -259,6 +259,10 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     limits concurrent requests to two across windows. The backend separately holds two reservations at most
     until the actual workers finish, even when cancellation releases a caller first. Validate responses against
     the originating text and binding. A missing dialect binder yields incomplete analysis with no fabricated facts.
+  - `TsqlQueryHints` uses guarded ScriptDom parsing to keep source spans and ordered projection slots. Resolve
+    literals, explicit casts and batch-local declarations without a connection. Bind direct columns only against
+    verified hot metadata. `TsqlQueryHintCatalog` groups lookups by database and bounds fallback work if the index
+    cannot admit a lookup array. An unknown-width wildcard stops ordinal assignment for later columns.
   - Diagnostics carry their model version and a dedicated marker owner; edits, context changes and backend loss clear
     obsolete markers at once. Diagnostics never block waiting for an index build (running syntax-only immediately while
     building, and re-running automatically when `indexStateStore` signals completion/refresh), and never wait in the
