@@ -1,0 +1,1682 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  allProfilesWithBuiltIns,
+  buildDetectedFromSourceProfile,
+  BUILT_IN_FORMAT_PROFILES,
+  CURRENT_FORMAT_SCHEMA_VERSION,
+  defaultScopedDefaults,
+  detectStyleFromSql,
+  diffProfileAgainstBase,
+  evaluateRuleEnablement,
+  FORMAT_RULE_UI_BY_KEY,
+  FORMAT_RULES,
+  FORMAT_SECTION_META,
+  formatSections,
+  isBuiltInProfileId,
+  isDialectSplit,
+  isRuleModifiedFromBase,
+  isSafeRecordKey,
+  resetRuleAgainstBase,
+  resolveProfile,
+  resolveScopedProfile,
+  stripNoOpOverrides,
+  STYLE_CLASS_BADGES,
+  styleClasses,
+  toggleRuleDialectSplit,
+  type DialectValue,
+  type FolderFormatResolution,
+  type FormatRuleMetadata,
+  type SplitValueCache,
+  type SqlFormatDialect,
+  type SqlFormatProfile,
+  type SqlFormatProfilesState,
+  type SqlFormatRuleKey,
+  type SqlTrustedFolderEntry,
+  type StyleClass
+} from '../../../shared/formatting'
+import { sqlFormatBehaviorFromSettings } from '../../../shared/settings/sql-formatting'
+import type { ThemeState } from '../../../shared/theme/types'
+import { isElement } from '../core/focus'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
+import Icon from '../Icon'
+import StateChipPopover from '../kit/StateChipPopover'
+import Switch from '../kit/Switch'
+import {
+  applyTextOp,
+  computeMinimalTextEdits,
+  mapSelectionsThroughTextEdits,
+  minimalEditsToTextEdits
+} from '../editor/text-ops'
+import { googleSqlLanguageId } from '../languages/googlesql'
+import { isLiveConnection } from '../services/connection-availability'
+import { describeSkippedFallbackSpans, isReadOnlyEditor, type RewriteConfirmationRequest } from '../services/sql-formatting'
+import { trapFocus } from '../trap-focus'
+import type { OptionsDraft } from './options-form'
+import SqlFormattingPreview, { type LastRunFormattingReport, type PreviewDetectSource } from './SqlFormattingPreview'
+
+export interface SqlFormattingStudioProps {
+  readonly draft: OptionsDraft
+  readonly theme?: ThemeState['active']
+}
+
+type StudioTier = 'essentials' | 'all'
+type DialectFilter = 'all' | SqlFormatDialect
+type ClassFilter = 'all' | StyleClass
+
+function slugifyProfileId(name: string, existingIds: ReadonlySet<string>): string {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'custom-profile'
+  let candidate = base
+  let suffix = 2
+  while (existingIds.has(candidate) || isBuiltInProfileId(candidate)) {
+    candidate = `${base.slice(0, 56)}-${suffix++}`
+  }
+  return candidate
+}
+
+const commaContextKeys = ['select', 'inList', 'ddl', 'fnArgs', 'values', 'set', 'procParams', 'struct', 'options', 'except'] as const
+const commaOverrideChoices = [
+  { value: 'inherit', label: 'Inherit' },
+  { value: 'preserve', label: 'Preserve' },
+  { value: 'trailing', label: 'Trailing' },
+  { value: 'leading', label: 'Leading' }
+] as const
+
+interface StudioRuleRowProps {
+  readonly meta: FormatRuleMetadata
+  readonly profileId: string
+  readonly profileExtends: string | undefined
+  readonly isBuiltIn: boolean
+  readonly rawValue: unknown
+  readonly split: boolean
+  readonly enabled: boolean
+  readonly disabledReason: string | undefined
+  readonly scopePill: string | undefined
+  readonly tsqlEnabled: boolean
+  readonly bqEnabled: boolean
+  readonly modified: boolean
+  readonly onRuleChange: (key: SqlFormatRuleKey, next: unknown) => void
+  readonly onToggleSplit: (key: SqlFormatRuleKey) => void
+  readonly onResetRule: (key: SqlFormatRuleKey) => void
+  readonly onHoverEnter: (key: SqlFormatRuleKey) => void
+  readonly onHoverLeave: (key: SqlFormatRuleKey) => void
+}
+
+const StudioRuleRow = memo(function StudioRuleRow({
+  meta,
+  profileId,
+  profileExtends,
+  isBuiltIn,
+  rawValue,
+  split,
+  enabled,
+  disabledReason,
+  scopePill,
+  tsqlEnabled,
+  bqEnabled,
+  modified,
+  onRuleChange,
+  onToggleSplit,
+  onResetRule,
+  onHoverEnter,
+  onHoverLeave
+}: StudioRuleRowProps) {
+  const [intDrafts, setIntDrafts] = useState<Record<string, string>>({})
+  const [kwDraft, setKwDraft] = useState<string | null>(null)
+
+  useEffect(() => {
+    setIntDrafts({})
+    setKwDraft(null)
+  }, [profileId])
+
+  const ui = FORMAT_RULE_UI_BY_KEY[meta.key]
+  const classBadge = STYLE_CLASS_BADGES[meta.changeClass]
+  const dialectBadge = meta.dialects.length === 1 ? (meta.dialects[0] === 'tsql' ? 'T-SQL' : 'BQ') : undefined
+
+  const renderScalarControl = (
+    value: unknown,
+    disabled: boolean,
+    onChange: (next: unknown) => void,
+    ariaLabel: string,
+    draftSide = 'shared'
+  ) => {
+    if (ui.control === 'boolean') {
+      return (
+        <Switch
+          id={`sql-fmt-${meta.key}-${draftSide}`}
+          aria-label={ariaLabel}
+          checked={value === true}
+          disabled={disabled}
+          onChange={checked => onChange(checked)}
+        />
+      )
+    }
+    if (ui.control === 'integer') {
+      const displayVal = intDrafts[draftSide] ?? String(Number(value))
+      const commitDraft = (raw: string) => {
+        const parsed = Number(raw.trim())
+        if (raw.trim() !== '' && Number.isFinite(parsed)) {
+          let clamped = Math.round(parsed)
+          if (ui.min !== undefined && clamped < ui.min) clamped = ui.min
+          if (ui.max !== undefined && clamped > ui.max) clamped = ui.max
+          if (clamped !== Number(value)) onChange(clamped)
+        }
+        setIntDrafts(prev => {
+          if (!(draftSide in prev)) return prev
+          const next = { ...prev }
+          delete next[draftSide]
+          return next
+        })
+      }
+      return (
+        <div className="sql-fmt-int-wrap">
+          <input
+            type="number"
+            className="ui-field sql-fmt-int-input"
+            aria-label={ariaLabel}
+            min={ui.min}
+            max={ui.max}
+            step={1}
+            disabled={disabled}
+            value={displayVal}
+            onChange={event => {
+              const raw = event.target.value
+              setIntDrafts(prev => ({ ...prev, [draftSide]: raw }))
+              if (raw.trim() !== '') {
+                const n = Number(raw)
+                if (Number.isSafeInteger(n) && (ui.min === undefined || n >= ui.min) && (ui.max === undefined || n <= ui.max)) {
+                  onChange(n)
+                }
+              }
+            }}
+            onBlur={event => commitDraft(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                event.stopPropagation()
+                commitDraft((event.target as HTMLInputElement).value)
+              }
+            }}
+          />
+          {ui.unit && <span className="sql-fmt-unit">{ui.unit}</span>}
+        </div>
+      )
+    }
+    if (ui.control === 'enum' && ui.choices) {
+      return (
+        <select
+          className="ui-field sql-fmt-enum-select"
+          aria-label={ariaLabel}
+          disabled={disabled}
+          value={String(value)}
+          onChange={event => onChange(event.target.value)}
+        >
+          {ui.choices.map(choice => (
+            <option key={choice.value} value={choice.value}>{choice.label}</option>
+          ))}
+        </select>
+      )
+    }
+    if (ui.control === 'identCaseTargets') {
+      const targets = (value ?? { tables: true, columns: true, schemas: true }) as { tables: boolean; columns: boolean; schemas: boolean }
+      return (
+        <div className="sql-fmt-subchecks" role="group" aria-label={ariaLabel}>
+          {(['tables', 'columns', 'schemas'] as const).map(targetKey => (
+            <label key={targetKey} className="sql-fmt-subcheck">
+              <input
+                type="checkbox"
+                disabled={disabled}
+                checked={targets[targetKey]}
+                onChange={event => onChange({ ...targets, [targetKey]: event.target.checked })}
+              />
+              <span>{targetKey}</span>
+            </label>
+          ))}
+        </div>
+      )
+    }
+    if (ui.control === 'commaContexts') {
+      const contexts = (value ?? {}) as Record<string, string>
+      return (
+        <div className="sql-fmt-comma-grid" role="group" aria-label={ariaLabel}>
+          {commaContextKeys.map(ctxKey => (
+            <label key={ctxKey} className="sql-fmt-comma-cell">
+              <span>{ctxKey}</span>
+              <select
+                className="ui-field sql-fmt-tiny-select"
+                disabled={disabled}
+                value={contexts[ctxKey] ?? 'inherit'}
+                onChange={event => onChange({ ...contexts, [ctxKey]: event.target.value })}
+              >
+                {commaOverrideChoices.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+              </select>
+            </label>
+          ))}
+        </div>
+      )
+    }
+    if (ui.control === 'kwCaseOverrides') {
+      const record = (value ?? {}) as Record<string, string>
+      const serialized = Object.entries(record).map(([k, v]) => `${k}=${v}`).join(', ')
+      const displayVal = kwDraft ?? serialized
+      const commitKw = (raw: string) => {
+        if (kwDraft === null) return
+        const parsed: Record<string, 'preserve' | 'upper' | 'lower' | 'capitalize'> = {}
+        let count = 0
+        for (const part of raw.split(',')) {
+          if (count >= 64) break
+          const [rawK, rawV] = part.split('=').map(s => s.trim())
+          if (!rawK || rawK.length > 32 || !/^[A-Za-z_]+$/.test(rawK)) continue
+          const lowerK = rawK.toLowerCase()
+          if (!isSafeRecordKey(lowerK)) continue
+          if (rawV === 'preserve' || rawV === 'upper' || rawV === 'lower' || rawV === 'capitalize') {
+            if (!(lowerK in parsed)) count++
+            parsed[lowerK] = rawV
+          }
+        }
+        setKwDraft(null)
+        const prevKeys = Object.keys(record)
+        const nextKeys = Object.keys(parsed)
+        const unchanged = prevKeys.length === nextKeys.length && nextKeys.every(k => record[k] === parsed[k])
+        if (!unchanged) onChange(parsed)
+      }
+      return (
+        <input
+          type="text"
+          className="ui-field sql-fmt-kw-input"
+          aria-label={ariaLabel}
+          disabled={disabled}
+          value={displayVal}
+          placeholder="e.g. as=lower, in=upper"
+          onChange={event => setKwDraft(event.target.value)}
+          onBlur={event => commitKw(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              event.stopPropagation()
+              commitKw((event.target as HTMLInputElement).value)
+            }
+          }}
+        />
+      )
+    }
+    return null
+  }
+
+  return (
+    <div
+      className="sql-fmt-rule-row"
+      data-rule={meta.key}
+      data-disabled={!enabled || undefined}
+      data-modified={modified || undefined}
+      onPointerEnter={() => onHoverEnter(meta.key)}
+      onPointerLeave={() => onHoverLeave(meta.key)}
+      onFocus={() => onHoverEnter(meta.key)}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          onHoverLeave(meta.key)
+        }
+      }}
+    >
+      <div className="sql-fmt-rule-info">
+        <div className="sql-fmt-rule-title-row">
+          {modified && <span className="options-row-dot" aria-hidden="true" title="Overrides extends base" />}
+          {ui.control === 'boolean' && !split ? (
+            <label htmlFor={`sql-fmt-${meta.key}-shared`} className="sql-fmt-rule-label">{ui.label}</label>
+          ) : (
+            <span className="sql-fmt-rule-label">{ui.label}</span>
+          )}
+          <span className="sql-fmt-badge" data-class={meta.changeClass}>[{classBadge.short}]</span>
+          {meta.requiresMetadata && <span className="sql-fmt-badge" data-tone="meta">meta</span>}
+          {dialectBadge && <span className="sql-fmt-badge" data-tone="dialect">{dialectBadge}</span>}
+          {scopePill && <span className="sql-fmt-badge" data-tone="scope">{scopePill}</span>}
+        </div>
+        {!enabled && disabledReason && (
+          <span className="sql-fmt-disabled-note">{disabledReason}</span>
+        )}
+      </div>
+
+      <div className="sql-fmt-rule-controls">
+        {split ? (
+          <div className="sql-fmt-split-inputs">
+            <div className="sql-fmt-split-cell">
+              <span className="sql-fmt-split-tag">T</span>
+              {renderScalarControl(
+                (rawValue as { tsql: unknown; bq: unknown }).tsql,
+                !enabled || !tsqlEnabled,
+                next => onRuleChange(meta.key, { tsql: next, bq: (rawValue as { tsql: unknown; bq: unknown }).bq }),
+                `${ui.label} (T-SQL)`,
+                'tsql'
+              )}
+            </div>
+            <div className="sql-fmt-split-cell">
+              <span className="sql-fmt-split-tag">BQ</span>
+              {renderScalarControl(
+                (rawValue as { tsql: unknown; bq: unknown }).bq,
+                !enabled || !bqEnabled,
+                next => onRuleChange(meta.key, { tsql: (rawValue as { tsql: unknown; bq: unknown }).tsql, bq: next }),
+                `${ui.label} (BigQuery)`,
+                'bq'
+              )}
+            </div>
+          </div>
+        ) : (
+          renderScalarControl(
+            rawValue,
+            !enabled,
+            next => onRuleChange(meta.key, next),
+            ui.label,
+            'shared'
+          )
+        )}
+
+        {meta.splitSupported ? (
+          <button
+            type="button"
+            className="chip sql-fmt-split-btn"
+            aria-pressed={split}
+            title={split ? 'Collapse T-SQL / BigQuery split (caches BQ value)' : 'Split value between T-SQL and BigQuery'}
+            onClick={() => onToggleSplit(meta.key)}
+          >
+            T|BQ
+          </button>
+        ) : (
+          <span className="sql-fmt-split-slot" aria-hidden="true" />
+        )}
+
+        {modified && !isBuiltIn ? (
+          <button
+            type="button"
+            className="ui-button icon-button sql-fmt-reset-btn"
+            aria-label={`Reset ${ui.label} to base`}
+            title={`Reset ${ui.label} to ${profileExtends ?? 'Calm Pro'} base`}
+            onClick={() => {
+              setIntDrafts({})
+              setKwDraft(null)
+              onResetRule(meta.key)
+            }}
+          >
+            <Icon name="discard" />
+          </button>
+        ) : (
+          <span className="sql-fmt-reset-slot" aria-hidden="true" />
+        )}
+      </div>
+    </div>
+  )
+})
+
+export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudioProps) {
+  const workbench = useOptionalWorkbench()
+  // Subscribe to DocumentService snapshot so switching tabs while Options is open updates activeDoc, dialect, folder config, and Apply target (SF9).
+  const subscribeDocuments = useCallback(
+    (onStoreChange: () => void) => workbench?.documents?.subscribe?.(onStoreChange) ?? (() => {}),
+    [workbench?.documents]
+  )
+  const getDocumentsSnapshot = useCallback(
+    () => workbench?.documents?.getSnapshot?.() ?? null,
+    [workbench?.documents]
+  )
+  const documentsSnap = useSyncExternalStore(subscribeDocuments, getDocumentsSnapshot, () => null)
+
+  // Subscribe to SqlFormattingService snapshot to surface the last editor format run's skipped spans / report (SF2).
+  const subscribeFormatting = useCallback(
+    (onStoreChange: () => void) => workbench?.sqlFormatting?.subscribe?.(onStoreChange) ?? (() => {}),
+    [workbench?.sqlFormatting]
+  )
+  const getFormattingSnapshot = useCallback(
+    () => workbench?.sqlFormatting?.getSnapshot?.() ?? null,
+    [workbench?.sqlFormatting]
+  )
+  const formattingSnap = useSyncExternalStore(subscribeFormatting, getFormattingSnapshot, () => null)
+
+  // Subscribe to ConnectionService so lost/reconnected state updates preview connection forwarding live.
+  const subscribeConnections = useCallback(
+    (onStoreChange: () => void) => workbench?.connections?.subscribe?.(onStoreChange) ?? (() => {}),
+    [workbench?.connections]
+  )
+  const getConnectionsSnapshot = useCallback(
+    () => workbench?.connections?.getSnapshot?.() ?? null,
+    [workbench?.connections]
+  )
+  useSyncExternalStore(subscribeConnections, getConnectionsSnapshot, () => null)
+
+  const activeDoc = useMemo(() => {
+    if (documentsSnap) {
+      return documentsSnap.documents.find(d => d.id === documentsSnap.activeId) ?? workbench?.documents?.active
+    }
+    return workbench?.documents?.active
+  }, [documentsSnap, workbench?.documents])
+
+  const activeModel = useMemo(() => {
+    try {
+      if (!activeDoc || !workbench?.documents) return undefined
+      return workbench.documents.activeModel?.(activeDoc.id) ?? workbench.documents.getModel(activeDoc.id)
+    } catch {
+      return undefined
+    }
+  }, [activeDoc, workbench?.documents])
+
+  const activeSqlDoc = useMemo(() => {
+    if (!activeDoc || activeDoc.kind || (activeDoc.multiMode === 'cross' && activeDoc.crossView === 'file')) return undefined
+    if (activeModel) {
+      const lang = activeModel.getLanguageId()
+      if (lang !== 'sql' && lang !== googleSqlLanguageId) return undefined
+    }
+    return activeDoc
+  }, [activeDoc, activeModel])
+
+  const activeConnection = activeDoc?.connectionId ? workbench?.connections?.get(activeDoc.connectionId) : undefined
+  const activeConnectionLive = isLiveConnection(activeConnection)
+  const activeConnectionKey = activeConnection
+    ? (activeConnection.providerId === 'bigquery' ? `bq:${activeConnection.server}` : `sql:${activeConnection.server}`)
+    : null
+  const activeConnectionLabel = activeConnection ? activeConnection.server : null
+  const activeEditorDialect: SqlFormatDialect = useMemo(() => {
+    try {
+      if (activeSqlDoc && activeModel?.getLanguageId() === googleSqlLanguageId) return 'bigquery'
+    } catch { /* ignore */ }
+    return activeConnection?.providerId === 'bigquery' ? 'bigquery' : 'tsql'
+  }, [activeSqlDoc, activeModel, activeConnection?.providerId])
+
+  const activeModelVersion = activeModel && !activeModel.isDisposed?.() && typeof activeModel.getAlternativeVersionId === 'function'
+    ? activeModel.getAlternativeVersionId()
+    : undefined
+
+  const lastRunReport = useMemo<LastRunFormattingReport | null>(() => {
+    if (!activeSqlDoc) return null
+    const scoped = formattingSnap?.lastReportsByDocId?.[activeSqlDoc.id]
+    const report = scoped?.report
+      ?? (formattingSnap?.lastReport && formattingSnap.lastReportMeta?.docId === activeSqlDoc.id ? formattingSnap.lastReport : undefined)
+    const meta = scoped?.meta
+      ?? (formattingSnap?.lastReportMeta?.docId === activeSqlDoc.id ? formattingSnap.lastReportMeta : undefined)
+    if (!report || !meta) return null
+    if (meta.docVersion !== undefined && activeModelVersion !== undefined && meta.docVersion !== activeModelVersion) return null
+    return {
+      report,
+      profileName: meta.profileName,
+      dialect: meta.dialect,
+      sourceLabel: meta.sourceLabel,
+      docId: meta.docId,
+      docVersion: meta.docVersion
+    }
+  }, [activeSqlDoc, activeModelVersion, formattingSnap?.lastReport, formattingSnap?.lastReportMeta, formattingSnap?.lastReportsByDocId])
+
+  const lastRunFallbackNotice = useMemo(() => {
+    const spans = lastRunReport?.report.skippedSpans.filter(s => s.kind !== 'fmtOff' && s.kind !== 'fmtSkip') ?? []
+    if (spans.length === 0) return ''
+    return `Last editor format (${lastRunReport!.profileName}): ${describeSkippedFallbackSpans(spans)}.`
+  }, [lastRunReport])
+
+  const [profilesState, setProfilesState] = useState<SqlFormatProfilesState>({
+    builtInProfiles: BUILT_IN_FORMAT_PROFILES,
+    customProfiles: [],
+    defaults: defaultScopedDefaults
+  })
+  const [trustedFolders, setTrustedFolders] = useState<readonly SqlTrustedFolderEntry[]>([])
+  const [folderResolution, setFolderResolution] = useState<FolderFormatResolution | null>(null)
+  const [selectedProfileId, setSelectedProfileId] = useState<string>('varia-calm')
+  const [tier, setTier] = useState<StudioTier>('essentials')
+  const [dialectFilter, setDialectFilter] = useState<DialectFilter>('all')
+  const [classFilter, setClassFilter] = useState<ClassFilter>('all')
+  const [modifiedOnly, setModifiedOnly] = useState(false)
+  const [ruleSearch, setRuleSearch] = useState('')
+  const [previewDialect, setPreviewDialect] = useState<SqlFormatDialect>(() => activeEditorDialect)
+  const [pendingRewriteConfirm, setPendingRewriteConfirm] = useState<{
+    readonly request: RewriteConfirmationRequest
+    readonly resolve: (confirmed: boolean) => void
+  } | null>(null)
+  const pendingRewriteRef = useRef<typeof pendingRewriteConfirm>(null)
+  pendingRewriteRef.current = pendingRewriteConfirm
+  const studioRootRef = useRef<HTMLDivElement | null>(null)
+  const rewriteApplyBtnRef = useRef<HTMLButtonElement | null>(null)
+  const rewriteReturnFocusRef = useRef<HTMLElement | null>(null)
+
+  const closeRewriteConfirm = useCallback((confirmed: boolean) => {
+    const cur = pendingRewriteRef.current
+    if (!cur) return
+    pendingRewriteRef.current = null
+    setPendingRewriteConfirm(null)
+    cur.resolve(confirmed)
+    const toRestore = rewriteReturnFocusRef.current
+    rewriteReturnFocusRef.current = null
+    if (toRestore && toRestore.isConnected) {
+      try { toRestore.focus() } catch { /* ignore */ }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!pendingRewriteConfirm) return
+    rewriteApplyBtnRef.current?.focus()
+  }, [pendingRewriteConfirm])
+
+  useEffect(() => () => {
+    const cur = pendingRewriteRef.current
+    pendingRewriteRef.current = null
+    cur?.resolve(false)
+  }, [])
+  const [hoveredRule, setHoveredRule] = useState<SqlFormatRuleKey | null>(null)
+  const [statusMessage, setStatusMessage] = useState('')
+  const [detectEvidence, setDetectEvidence] = useState<string>('')
+  const [trustPopoverOpen, setTrustPopoverOpen] = useState(false)
+  const [renaming, setRenaming] = useState(false)
+  const [renameText, setRenameText] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [newProfileName, setNewProfileName] = useState('')
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [autoClonedProfile, setAutoClonedProfile] = useState<{ readonly id: string; readonly name: string } | null>(null)
+  const detectSourceRef = useRef<(() => PreviewDetectSource) | null>(null)
+  const splitCacheRef = useRef<SplitValueCache>(new Map())
+  const hasInitializedSelectionRef = useRef(false)
+  const mountedRef = useRef(true)
+
+  const reportError = useCallback((message: string) => {
+    setStatusMessage(message)
+    workbench?.notifications?.notify({ severity: 'error', message })
+  }, [workbench])
+
+  useEffect(() => {
+    setConfirmingDelete(false)
+  }, [selectedProfileId])
+
+  const loadAll = useCallback(async () => {
+    const api = window.varia?.formattingProfiles
+    if (!api) return
+    try {
+      const [stateRes, trustRes, folderRes] = await Promise.all([
+        api.listState(),
+        api.listTrustedFolders ? api.listTrustedFolders() : Promise.resolve({ ok: true as const, value: [] as readonly SqlTrustedFolderEntry[] }),
+        api.resolveFolderConfig ? api.resolveFolderConfig(activeDoc?.file?.id) : Promise.resolve({ ok: true as const, value: null })
+      ])
+      if (!mountedRef.current) return
+      if (stateRes.ok) {
+        setProfilesState(stateRes.value)
+        const all = allProfilesWithBuiltIns(stateRes.value.customProfiles)
+        const activeResolved = resolveScopedProfile({
+          dialect: activeEditorDialect,
+          folderProfileId: folderRes.ok && folderRes.value?.trusted ? folderRes.value.profileId : null,
+          connectionKey: activeConnectionKey,
+          defaults: stateRes.value.defaults,
+          profiles: stateRes.value.customProfiles
+        })
+        if (!hasInitializedSelectionRef.current) {
+          hasInitializedSelectionRef.current = true
+          setSelectedProfileId(all.some(p => p.id === activeResolved.profileId) ? activeResolved.profileId : 'varia-calm')
+        } else {
+          setSelectedProfileId(prev => (all.some(p => p.id === prev) ? prev : activeResolved.profileId))
+        }
+      } else {
+        reportError(stateRes.error || 'Failed to load SQL formatting profiles.')
+      }
+      if (trustRes.ok) setTrustedFolders(trustRes.value)
+      else reportError(trustRes.error || 'Failed to load trusted SQL formatting folders.')
+      if (folderRes.ok) setFolderResolution(folderRes.value)
+      else reportError(folderRes.error || 'Failed to inspect folder .varia-format.json configuration.')
+    } catch (error) {
+      if (mountedRef.current) {
+        reportError(error instanceof Error ? error.message : 'Failed to load SQL formatting settings.')
+      }
+    }
+  }, [activeDoc?.file?.id, activeEditorDialect, activeConnectionKey, reportError])
+
+  useEffect(() => {
+    mountedRef.current = true
+    void loadAll()
+    return () => { mountedRef.current = false }
+  }, [loadAll])
+
+  const allProfiles = useMemo(
+    () => allProfilesWithBuiltIns(profilesState.customProfiles),
+    [profilesState.customProfiles]
+  )
+
+  const selectedProfile = useMemo(
+    () => allProfiles.find(p => p.id === selectedProfileId) ?? allProfiles[0],
+    [allProfiles, selectedProfileId]
+  )
+
+  const isBuiltIn = isBuiltInProfileId(selectedProfile.id)
+
+  const resolvedProfile = useMemo(() => {
+    try {
+      return resolveProfile(selectedProfile.id, allProfiles)
+    } catch {
+      return resolveProfile('varia-calm', allProfiles)
+    }
+  }, [selectedProfile.id, allProfiles])
+
+  const overrideDiff = useMemo(
+    () => diffProfileAgainstBase(selectedProfile, allProfiles),
+    [selectedProfile, allProfiles]
+  )
+
+  const scopedResolution = useMemo(() => {
+    if (folderResolution?.found && folderResolution.trusted && folderResolution.inlineConfig) {
+      return {
+        name: folderResolution.inlineConfig.name,
+        source: 'folder' as const
+      }
+    }
+    const scoped = resolveScopedProfile({
+      dialect: previewDialect,
+      folderProfileId: folderResolution?.found && folderResolution.trusted ? folderResolution.profileId : null,
+      connectionKey: activeConnectionKey,
+      defaults: profilesState.defaults,
+      profiles: profilesState.customProfiles
+    })
+    return {
+      name: scoped.resolved.name,
+      source: scoped.source
+    }
+  }, [previewDialect, folderResolution, activeConnectionKey, profilesState])
+
+  const behavior = useMemo(() => sqlFormatBehaviorFromSettings(draft), [draft])
+  const editorRulerColumn = useMemo(() => {
+    const raw = Number(draft['textEditor.monaco.rulerColumn'])
+    return Number.isFinite(raw) && raw >= 40 && raw <= 240 ? Math.trunc(raw) : undefined
+  }, [draft])
+
+  const persistProfile = useCallback(async (profile: SqlFormatProfile, message?: string) => {
+    let clean: SqlFormatProfile
+    try {
+      clean = stripNoOpOverrides(profile, allProfiles)
+    } catch (error) {
+      reportError(error instanceof Error ? error.message : 'Failed to validate formatting profile.')
+      return false
+    }
+    const api = window.varia?.formattingProfiles
+    if (!api) {
+      setProfilesState(prev => ({
+        ...prev,
+        customProfiles: prev.customProfiles.some(p => p.id === clean.id)
+          ? prev.customProfiles.map(p => p.id === clean.id ? clean : p)
+          : [...prev.customProfiles, clean]
+      }))
+      setSelectedProfileId(clean.id)
+      if (message) setStatusMessage(message)
+      return true
+    }
+    const res = await api.saveProfile(clean)
+    if (!mountedRef.current) return false
+    if (res.ok) {
+      setProfilesState(res.value)
+      setSelectedProfileId(clean.id)
+      setStatusMessage(message ?? `Saved profile "${clean.name}".`)
+      void workbench?.sqlFormatting?.refresh()
+      return true
+    }
+    reportError(res.error)
+    return false
+  }, [allProfiles, workbench, reportError])
+
+  /** Clones a built-in profile automatically when edited, or edits the selected custom profile directly. */
+  const mutateProfile = useCallback((mutator: (current: SqlFormatProfile) => SqlFormatProfile) => {
+    if (isBuiltIn) {
+      const existingIds = new Set(allProfiles.map(p => p.id))
+      const cloneId = slugifyProfileId(`${selectedProfile.name} Custom`, existingIds)
+      // Migrate per-profile T|BQ split cache entries to the cloned profile ID so collapsing/re-expanding keeps BQ values (M5.2).
+      const oldPrefix = `${selectedProfile.id}:`
+      for (const [cacheKey, cachedVal] of [...splitCacheRef.current.entries()]) {
+        if (cacheKey.startsWith(oldPrefix)) {
+          splitCacheRef.current.set(`${cloneId}:${cacheKey.slice(oldPrefix.length)}`, cachedVal)
+        }
+      }
+      const cloned: SqlFormatProfile = {
+        id: cloneId,
+        name: `${selectedProfile.name} (Custom)`,
+        description: `Custom profile extending ${selectedProfile.name}.`,
+        baseVersion: CURRENT_FORMAT_SCHEMA_VERSION,
+        extends: selectedProfile.id,
+        overrides: {}
+      }
+      const next = mutator(cloned)
+      void persistProfile(next, `Created custom profile "${next.name}" extending ${selectedProfile.name}.`).then(saved => {
+        if (saved && mountedRef.current) setAutoClonedProfile({ id: next.id, name: next.name })
+      })
+      return
+    }
+    const next = mutator(selectedProfile)
+    void persistProfile(next)
+  }, [isBuiltIn, allProfiles, selectedProfile, persistProfile])
+
+  const handleToggleClass = (cls: StyleClass) => {
+    const currentVal = resolvedProfile.enabledClasses[cls]
+    mutateProfile(profile => ({
+      ...profile,
+      enabledClasses: { ...profile.enabledClasses, [cls]: !currentVal }
+    }))
+  }
+
+  const handleRuleChange = useCallback((ruleKey: SqlFormatRuleKey, nextValue: unknown) => {
+    mutateProfile(profile => ({
+      ...profile,
+      overrides: { ...profile.overrides, [ruleKey]: nextValue }
+    }))
+  }, [mutateProfile])
+
+  const handleToggleSplit = useCallback((ruleKey: SqlFormatRuleKey) => {
+    const currentValue = resolvedProfile.options[ruleKey] as DialectValue<unknown>
+    const nextValue = toggleRuleDialectSplit(selectedProfile.id, ruleKey, currentValue, splitCacheRef.current)
+    handleRuleChange(ruleKey, nextValue)
+  }, [resolvedProfile.options, selectedProfile.id, handleRuleChange])
+
+  const handleResetRule = useCallback((ruleKey: SqlFormatRuleKey) => {
+    if (isBuiltIn) return
+    const next = resetRuleAgainstBase(selectedProfile, ruleKey, allProfiles)
+    void persistProfile(next, `Reset ${FORMAT_RULE_UI_BY_KEY[ruleKey].label} to base.`)
+  }, [isBuiltIn, selectedProfile, allProfiles, persistProfile])
+
+  // Keep stable callback references for memoized rule rows so unrelated Studio state updates never re-render rows (SF7).
+  const ruleActionsRef = useRef({ handleRuleChange, handleToggleSplit, handleResetRule })
+  ruleActionsRef.current = { handleRuleChange, handleToggleSplit, handleResetRule }
+  const stableOnRuleChange = useCallback((key: SqlFormatRuleKey, next: unknown) => {
+    ruleActionsRef.current.handleRuleChange(key, next)
+  }, [])
+  const stableOnToggleSplit = useCallback((key: SqlFormatRuleKey) => {
+    ruleActionsRef.current.handleToggleSplit(key)
+  }, [])
+  const stableOnResetRule = useCallback((key: SqlFormatRuleKey) => {
+    ruleActionsRef.current.handleResetRule(key)
+  }, [])
+  const stableOnHoverEnter = useCallback((key: SqlFormatRuleKey) => {
+    setHoveredRule(key)
+  }, [])
+  const stableOnHoverLeave = useCallback((key: SqlFormatRuleKey) => {
+    setHoveredRule(current => current === key ? null : current)
+  }, [])
+
+  const handleCreateProfile = async () => {
+    const name = newProfileName.trim()
+    if (!name) return
+    const existingIds = new Set(allProfiles.map(p => p.id))
+    const profile: SqlFormatProfile = {
+      id: slugifyProfileId(name, existingIds),
+      name,
+      description: `Custom profile extending ${selectedProfile.name}.`,
+      baseVersion: CURRENT_FORMAT_SCHEMA_VERSION,
+      extends: selectedProfile.id,
+      overrides: {}
+    }
+    setCreating(false)
+    setNewProfileName('')
+    await persistProfile(profile, `Created profile "${profile.name}".`)
+  }
+
+  const handleDuplicateProfile = async () => {
+    const existingIds = new Set(allProfiles.map(p => p.id))
+    const copyName = `${selectedProfile.name} Copy`
+    const profile: SqlFormatProfile = {
+      id: slugifyProfileId(copyName, existingIds),
+      name: copyName,
+      description: selectedProfile.description,
+      baseVersion: selectedProfile.baseVersion,
+      ...selectedProfile.extends ? { extends: selectedProfile.extends } : {},
+      ...selectedProfile.enabledClasses ? { enabledClasses: { ...selectedProfile.enabledClasses } } : {},
+      overrides: structuredClone(selectedProfile.overrides)
+    }
+    await persistProfile(profile, `Duplicated "${selectedProfile.name}" as "${profile.name}".`)
+  }
+
+  const handleRenameProfile = async () => {
+    const name = renameText.trim()
+    if (!name || isBuiltIn) return
+    setRenaming(false)
+    await persistProfile({ ...selectedProfile, name }, `Renamed profile to "${name}".`)
+  }
+
+  const handleDeleteProfile = async () => {
+    if (isBuiltIn) return
+    const api = window.varia?.formattingProfiles
+    if (!api) return
+    setConfirmingDelete(false)
+    const deletedName = selectedProfile.name
+    const deletedId = selectedProfile.id
+    const res = await api.deleteProfile({ profileId: deletedId })
+    if (!mountedRef.current) return
+    if (res.ok) {
+      setProfilesState(res.value)
+      setSelectedProfileId('varia-calm')
+      if (autoClonedProfile?.id === deletedId) setAutoClonedProfile(null)
+      setStatusMessage(`Deleted profile "${deletedName}".`)
+      void workbench?.sqlFormatting?.refresh()
+    } else {
+      reportError(res.error)
+    }
+  }
+
+  const handleExtendsChange = (baseId: string) => {
+    if (isBuiltIn) return
+    const nextExtends = baseId === '' ? undefined : baseId
+    void persistProfile({ ...selectedProfile, extends: nextExtends }, `Updated base profile to ${baseId || 'Calm Pro defaults'}.`)
+  }
+
+  const handleImportProfile = async () => {
+    const api = window.varia?.formattingProfiles
+    if (!api?.importProfile) return
+    const res = await api.importProfile()
+    if (!mountedRef.current) return
+    if (!res.ok) { reportError(res.error); return }
+    if (!res.value) return
+    const imported = res.value
+    const existingIds = new Set(allProfiles.map(p => p.id))
+    const safeId = isBuiltInProfileId(imported.id) || existingIds.has(imported.id)
+      ? slugifyProfileId(imported.name, existingIds)
+      : imported.id
+    let safeExtends = imported.extends
+    let notice = `Imported profile "${imported.name}".`
+    if (safeExtends && !existingIds.has(safeExtends)) {
+      notice = `Imported profile "${imported.name}" (missing base "${safeExtends}" replaced with Calm Pro).`
+      safeExtends = 'varia-calm'
+    }
+    await persistProfile({ ...imported, id: safeId, extends: safeExtends, builtIn: undefined }, notice)
+  }
+
+  const handleExportProfile = async () => {
+    const api = window.varia?.formattingProfiles
+    if (!api?.exportProfile) return
+    const res = await api.exportProfile(selectedProfile)
+    if (!mountedRef.current) return
+    if (res.ok && res.value) setStatusMessage(`Exported "${selectedProfile.name}".`)
+    else if (!res.ok) reportError(res.error)
+  }
+
+  const handleDetectStyle = async () => {
+    const source = detectSourceRef.current?.()
+    const sqlToScan = source?.sql ?? ''
+    if (!sqlToScan.trim()) {
+      setStatusMessage('No SQL available to detect style from.')
+      return
+    }
+    const scanDialect = source?.dialect ?? previewDialect
+    const detected = detectStyleFromSql(sqlToScan, scanDialect)
+    const profile = buildDetectedFromSourceProfile(detected, allProfiles)
+    setDetectEvidence(detected.summary)
+    await persistProfile(profile, detected.summary)
+  }
+
+  const handleSetScope = async (
+    scope: 'global' | 'dialect' | 'connection',
+    profileId: string | null,
+    dialect?: SqlFormatDialect
+  ) => {
+    const api = window.varia?.formattingProfiles
+    if (!api) return
+    const req = scope === 'global'
+      ? { scope: 'global' as const, profileId }
+      : scope === 'dialect'
+        ? { scope: 'dialect' as const, dialect: dialect!, profileId }
+        : { scope: 'connection' as const, connectionKey: activeConnectionKey!, profileId }
+    const res = await api.setScopedDefault(req)
+    if (!mountedRef.current) return
+    if (res.ok) {
+      setProfilesState(res.value)
+      if (autoClonedProfile && profileId === autoClonedProfile.id) setAutoClonedProfile(null)
+      setStatusMessage(profileId === null ? `Cleared ${scope} default (now inherits).` : `Updated ${scope} default.`)
+      void workbench?.sqlFormatting?.refresh()
+    } else {
+      reportError(res.error)
+    }
+  }
+
+  const handleTrustActiveFolder = async () => {
+    const api = window.varia?.formattingProfiles
+    const expectedConfigDir = folderResolution?.configDir
+    if (!api?.trustFolder || !activeDoc?.file?.id || !expectedConfigDir) return
+    const res = await api.trustFolder(activeDoc.file.id, expectedConfigDir)
+    if (!mountedRef.current) return
+    if (!res.ok) {
+      reportError(res.error)
+      return
+    }
+    setFolderResolution(res.value)
+    if (res.value?.trusted === true) {
+      const listRes = await api.listTrustedFolders()
+      if (mountedRef.current) {
+        if (listRes.ok) setTrustedFolders(listRes.value)
+        else reportError(listRes.error || 'Failed to refresh trusted folders.')
+      }
+      if (res.value.ignoredReason) {
+        reportError(res.value.error ?? `Trusted folder, but .varia-format.json was ignored (${res.value.ignoredReason}).`)
+      } else {
+        setStatusMessage(`Trusted folder "${res.value.configDir ?? expectedConfigDir}" for .varia-format.json.`)
+      }
+      void workbench?.sqlFormatting?.refresh()
+    } else {
+      reportError(res.value?.error ?? 'Folder could not be trusted.')
+    }
+  }
+
+  const handleRevokeFolder = async (canonicalRoot: string) => {
+    const api = window.varia?.formattingProfiles
+    if (!api?.revokeFolderTrust) return
+    const res = await api.revokeFolderTrust(canonicalRoot)
+    if (!mountedRef.current) return
+    if (res.ok) {
+      setTrustedFolders(prev => prev.filter(entry => entry.canonicalRoot !== canonicalRoot))
+      if (activeDoc?.file?.id && api.resolveFolderConfig) {
+        const refreshed = await api.resolveFolderConfig(activeDoc.file.id)
+        if (mountedRef.current) {
+          if (refreshed.ok) setFolderResolution(refreshed.value)
+          else reportError(refreshed.error || 'Failed to refresh folder trust state.')
+        }
+      }
+      setStatusMessage('Revoked SQL folder trust.')
+      void workbench?.sqlFormatting?.refresh()
+    } else {
+      reportError(res.error || 'Failed to revoke SQL folder trust.')
+    }
+  }
+
+  const handleApplyToEditor = useCallback(async (formattedSql: string) => {
+    if (!activeSqlDoc || !workbench?.documents) return
+    const targetModel = workbench.documents.activeModel?.(activeSqlDoc.id) ?? workbench.documents.getModel(activeSqlDoc.id)
+    const editor = workbench.documents.editorOf?.(activeSqlDoc.id) ?? workbench.documents.boundEditor
+    if (!editor || !targetModel || targetModel.isDisposed() || editor.getModel() !== targetModel) {
+      reportError('Active editor is no longer available for apply.')
+      return
+    }
+    if (isReadOnlyEditor(editor, workbench.monaco?.editor?.EditorOption?.readOnly)) {
+      reportError('Cannot apply formatting to a read-only editor.')
+      return
+    }
+    // Pass draft Engine Behavior (with lintOnlyMode: false), draft ruler width, and a Studio-local Rewrite confirmation
+    // modal so Apply matches the preview and keeps confirmation inside the Options window (SF1, SF2).
+    const applyOpts = {
+      overrideProfileId: selectedProfile.id,
+      overrideBehavior: { ...behavior, lintOnlyMode: false },
+      overrideEditorRulerColumn: editorRulerColumn ?? null,
+      skipLintOnly: true,
+      confirmRewrite: (request: RewriteConfirmationRequest) => new Promise<boolean>(resolve => {
+        if (!mountedRef.current) { resolve(false); return }
+        pendingRewriteRef.current?.resolve(false)
+        const ownerDoc = studioRootRef.current?.ownerDocument ?? document
+        const active = ownerDoc.activeElement
+        rewriteReturnFocusRef.current = isElement(active) ? active : null
+        const next = { request, resolve }
+        pendingRewriteRef.current = next
+        setPendingRewriteConfirm(next)
+      })
+    }
+    if (workbench.sqlFormatting) {
+      if (typeof workbench.sqlFormatting.formatDocumentDetailed === 'function') {
+        const outcome = await workbench.sqlFormatting.formatDocumentDetailed(editor, activeSqlDoc, applyOpts)
+        if (mountedRef.current) setStatusMessage(outcome.message)
+        return
+      }
+      const applied = await workbench.sqlFormatting.formatDocument(editor, activeSqlDoc, applyOpts)
+      if (mountedRef.current) {
+        setStatusMessage(applied
+          ? `Applied "${selectedProfile.name}" to the active editor.`
+          : `Active editor left unchanged (${selectedProfile.name}).`)
+      }
+      return
+    }
+    // Fallback for minimal test harnesses without SqlFormattingService: minimal per-hunk edits.
+    const currentText = targetModel.getValue()
+    const currentEol = typeof targetModel.getEOL === 'function' ? targetModel.getEOL() : '\n'
+    const normalized = formattedSql.replace(/\r\n|\r|\n/g, currentEol || '\n')
+    const edits = computeMinimalTextEdits(currentText, normalized)
+    if (edits.length === 0) {
+      setStatusMessage('Active editor already matches formatted output.')
+      return
+    }
+    const monacoEdits = minimalEditsToTextEdits(currentText, edits)
+    const selections = mapSelectionsThroughTextEdits(currentText, normalized, edits, editor.getSelections(), false)
+    applyTextOp(editor, 'varia.formatStudioApply', {
+      edits: monacoEdits,
+      selections
+    })
+    setStatusMessage('Applied formatted SQL to the active editor.')
+  }, [activeSqlDoc, selectedProfile.id, selectedProfile.name, behavior, editorRulerColumn, workbench, reportError])
+
+  // Filter rules based on Tier (Essentials 12 vs Show All), Dialect, Class, Modified, Search.
+  const filteredRules = useMemo(() => {
+    const needle = ruleSearch.trim().toLowerCase()
+    return FORMAT_RULES.filter(meta => {
+      if (tier === 'essentials' && !needle && !modifiedOnly && !meta.essential) return false
+      if (dialectFilter !== 'all' && !meta.dialects.includes(dialectFilter)) return false
+      if (classFilter !== 'all' && meta.changeClass !== classFilter) return false
+      if (modifiedOnly && !isRuleModifiedFromBase(selectedProfile, meta.key, resolvedProfile.options[meta.key], allProfiles)) return false
+      if (needle) {
+        const ui = FORMAT_RULE_UI_BY_KEY[meta.key]
+        const section = FORMAT_SECTION_META[meta.section].label
+        const haystack = `${meta.key} ${ui.label} ${ui.description} ${section} ${meta.changeClass}`.toLowerCase()
+        if (!haystack.includes(needle)) return false
+      }
+      return true
+    })
+  }, [tier, dialectFilter, classFilter, modifiedOnly, ruleSearch, selectedProfile, resolvedProfile.options, allProfiles])
+
+  const groupedRules = useMemo(() => {
+    const map = new Map<string, FormatRuleMetadata[]>()
+    for (const meta of filteredRules) {
+      const list = map.get(meta.section)
+      if (list) list.push(meta)
+      else map.set(meta.section, [meta])
+    }
+    return formatSections
+      .filter(sec => map.has(sec))
+      .map(sec => ({ section: sec, ...FORMAT_SECTION_META[sec], rules: map.get(sec)! }))
+  }, [filteredRules])
+
+  return (
+    <div className="sql-fmt-studio" ref={studioRootRef} data-sql-fmt-studio>
+      {/* ── Profile Bar ── */}
+      <section className="sql-fmt-profile-bar" aria-label="Formatting profile bar">
+        <div className="sql-fmt-profile-row">
+          <div className="sql-fmt-profile-picker">
+            <label htmlFor="sql-fmt-profile-select" className="sql-fmt-field-label">Profile</label>
+            <select
+              id="sql-fmt-profile-select"
+              className="ui-field sql-fmt-profile-select"
+              value={selectedProfile.id}
+              onChange={event => { setSelectedProfileId(event.target.value); setRenaming(false); setCreating(false) }}
+            >
+              <optgroup label="Built-in Profiles">
+                {BUILT_IN_FORMAT_PROFILES.map(p => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </optgroup>
+              {profilesState.customProfiles.length > 0 && (
+                <optgroup label="Custom Profiles">
+                  {profilesState.customProfiles.map(p => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+            <span className="sql-fmt-meta-pill" title={`Schema baseVersion v${selectedProfile.baseVersion}`}>
+              v{selectedProfile.baseVersion}
+            </span>
+            {isBuiltIn && (
+              <span className="sql-fmt-meta-pill" title="Editing any rule creates a custom profile extending this built-in">
+                Built-in
+              </span>
+            )}
+            <span className="sql-fmt-meta-pill" title={`Inheritance chain: ${resolvedProfile.inheritanceChain.join(' → ')}`}>
+              {overrideDiff.totalOverrides} override{overrideDiff.totalOverrides === 1 ? '' : 's'}
+            </span>
+            <span className="sql-fmt-meta-pill" title="Profile edits and scoped defaults save immediately. Engine Behavior settings below apply on OK.">
+              Saved immediately
+            </span>
+          </div>
+
+          <div className="sql-fmt-profile-actions">
+            <StateChipPopover
+              open={creating}
+              onOpenChange={next => { setCreating(next); if (next) setRenaming(false) }}
+              tone="info"
+              placement="below"
+              align="start"
+              dismissOnModal={false}
+              autoFocusPopover
+              triggerClassName="ui-button"
+              triggerDataAttributes={{ 'data-control-variant': 'secondary', 'data-control-size': 'dense' }}
+              triggerContent={<><Icon name="add" /><span>New</span></>}
+              popoverClassName="sql-fmt-name-popover"
+              popoverAriaLabel="Create formatting profile"
+            >
+              <div className="sql-fmt-inline-form">
+                <input
+                  type="text"
+                  className="ui-field sql-fmt-inline-input"
+                  maxLength={64}
+                  value={newProfileName}
+                  placeholder="New profile name…"
+                  aria-label="New profile name"
+                  onChange={event => setNewProfileName(event.target.value)}
+                  onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void handleCreateProfile() } }}
+                />
+                <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleCreateProfile()}>
+                  Create
+                </button>
+                <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => setCreating(false)}>
+                  Cancel
+                </button>
+              </div>
+            </StateChipPopover>
+            <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => void handleDuplicateProfile()}>
+              <Icon name="copy" /><span>Duplicate</span>
+            </button>
+            <StateChipPopover
+              open={renaming}
+              onOpenChange={next => {
+                if (next) { setRenameText(selectedProfile.name); setCreating(false) }
+                setRenaming(next)
+              }}
+              tone="info"
+              placement="below"
+              align="start"
+              dismissOnModal={false}
+              autoFocusPopover
+              triggerDisabled={isBuiltIn}
+              triggerClassName="ui-button"
+              triggerDataAttributes={{ 'data-control-variant': 'secondary', 'data-control-size': 'dense' }}
+              triggerContent={<><Icon name="edit" /><span>Rename</span></>}
+              popoverClassName="sql-fmt-name-popover"
+              popoverAriaLabel="Rename formatting profile"
+            >
+              <div className="sql-fmt-inline-form">
+                <input
+                  type="text"
+                  className="ui-field sql-fmt-inline-input"
+                  maxLength={64}
+                  value={renameText}
+                  placeholder="Rename profile…"
+                  aria-label="Rename profile"
+                  onChange={event => setRenameText(event.target.value)}
+                  onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void handleRenameProfile() } }}
+                />
+                <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleRenameProfile()}>
+                  Save Name
+                </button>
+                <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => setRenaming(false)}>
+                  Cancel
+                </button>
+              </div>
+            </StateChipPopover>
+            <StateChipPopover
+              open={confirmingDelete}
+              onOpenChange={next => {
+                if (next) { setCreating(false); setRenaming(false) }
+                setConfirmingDelete(next)
+              }}
+              tone="warning"
+              placement="below"
+              align="start"
+              dismissOnModal={false}
+              autoFocusPopover
+              triggerDisabled={isBuiltIn}
+              triggerClassName="ui-button"
+              triggerDataAttributes={{ 'data-control-variant': 'secondary', 'data-control-size': 'dense' }}
+              triggerContent={<><Icon name="trash" /><span>Delete</span></>}
+              popoverClassName="sql-fmt-name-popover"
+              popoverAriaLabel="Confirm delete formatting profile"
+            >
+              <div className="sql-fmt-inline-form">
+                <span className="sql-fmt-confirm-text">Delete &ldquo;{selectedProfile.name}&rdquo;?</span>
+                <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleDeleteProfile()}>
+                  Confirm Delete
+                </button>
+                <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => setConfirmingDelete(false)}>
+                  Cancel
+                </button>
+              </div>
+            </StateChipPopover>
+            <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => void handleImportProfile()}>
+              Import…
+            </button>
+            <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => void handleExportProfile()}>
+              Export…
+            </button>
+            <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" title="Scan SQL tokens to detect indentation, casing, and layout (never infers Rewrite rules)" onClick={() => void handleDetectStyle()}>
+              <Icon name="zap" /><span>Detect Style</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="sql-fmt-profile-row sql-fmt-profile-subrow">
+          <div className="sql-fmt-extends-group">
+            <label htmlFor="sql-fmt-extends-select" className="sql-fmt-field-label">Extends</label>
+            <select
+              id="sql-fmt-extends-select"
+              className="ui-field sql-fmt-compact-select"
+              disabled={isBuiltIn}
+              value={selectedProfile.extends ?? ''}
+              onChange={event => handleExtendsChange(event.target.value)}
+            >
+              <option value="">Calm Pro Defaults (Root)</option>
+              {allProfiles.filter(p => p.id !== selectedProfile.id).map(p => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+            <span className="sql-fmt-chain-text">
+              Chain: {resolvedProfile.inheritanceChain.join(' > ')}
+            </span>
+          </div>
+
+          <div className="sql-fmt-trust-group">
+            <StateChipPopover
+              open={trustPopoverOpen}
+              onOpenChange={setTrustPopoverOpen}
+              tone={folderResolution?.found && (!folderResolution.trusted || Boolean(folderResolution.ignoredReason)) ? 'warning' : 'info'}
+              placement="below"
+              align="end"
+              dismissOnModal={false}
+              triggerClassName="chip sql-fmt-trust-chip"
+              triggerAriaLabel="Manage trusted SQL formatting folders"
+              triggerContent={
+                <>
+                  <Icon name={folderResolution?.found && (!folderResolution.trusted || Boolean(folderResolution.ignoredReason)) ? 'lock' : 'workspace-trusted'} />
+                  <span>Folder Trust ({trustedFolders.length})</span>
+                </>
+              }
+              popoverClassName="sql-fmt-trust-popover"
+              popoverAriaLabel="SQL Folder Trust"
+            >
+              <div className="sql-fmt-report-head">
+                <strong>.varia-format.json Folder Trust</strong>
+              </div>
+              <p className="sql-fmt-trust-note">
+                Folders default to untrusted. Untrusted folders ignore <code>.varia-format.json</code> only — your own profiles and Rewrite rules are never restricted.
+              </p>
+              {folderResolution?.found && folderResolution.ignoredReason === 'untrusted' && folderResolution.configDir && (
+                <div className="sql-fmt-trust-pending">
+                  <div className="sql-fmt-trust-detail">
+                    <span>Untrusted folder config (<code>untrusted</code>)</span>
+                    <span className="sql-fmt-trust-path" title={folderResolution.configDir}>Folder: {folderResolution.configDir}</span>
+                    {folderResolution.configPath && (
+                      <span className="sql-fmt-trust-path" title={folderResolution.configPath}>File: {folderResolution.configPath}</span>
+                    )}
+                    {folderResolution.isAncestorDir && (
+                      <span className="sql-fmt-trust-ancestor">Located in a parent folder above this script&apos;s directory.</span>
+                    )}
+                  </div>
+                  <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleTrustActiveFolder()}>
+                    Trust Folder
+                  </button>
+                </div>
+              )}
+              {folderResolution?.found && folderResolution.ignoredReason && folderResolution.ignoredReason !== 'untrusted' && (
+                <div className="sql-fmt-trust-issue" data-ignored-reason={folderResolution.ignoredReason}>
+                  <strong>
+                    {folderResolution.trusted
+                      ? `Trusted folder config ignored (${folderResolution.ignoredReason}) — falling back to scoped defaults`
+                      : `Folder config ignored (${folderResolution.ignoredReason})`}
+                  </strong>
+                  {folderResolution.configDir && (
+                    <span className="sql-fmt-trust-path" title={folderResolution.configDir}>Folder: {folderResolution.configDir}</span>
+                  )}
+                  {folderResolution.configPath && (
+                    <span className="sql-fmt-trust-path" title={folderResolution.configPath}>File: {folderResolution.configPath}</span>
+                  )}
+                  {folderResolution.isAncestorDir && (
+                    <span className="sql-fmt-trust-ancestor">Located in a parent folder above this script&apos;s directory.</span>
+                  )}
+                  {folderResolution.error && <p className="sql-fmt-report-abort">{folderResolution.error}</p>}
+                </div>
+              )}
+              {folderResolution && !folderResolution.found && (folderResolution.ignoredReason === 'unsafePath' || folderResolution.ignoredReason === 'smokeRefused') && (
+                <p className="sql-fmt-trust-note" data-location-status={folderResolution.ignoredReason}>
+                  {folderResolution.ignoredReason === 'smokeRefused'
+                    ? 'Folder configuration lookup is disabled in smoke-test mode.'
+                    : (folderResolution.error ?? 'Folder configuration lookup is skipped for temporary, sticky, or network locations.')}
+                </p>
+              )}
+              {trustedFolders.length === 0 ? (
+                <p className="sql-fmt-report-empty">No folders are currently trusted.</p>
+              ) : (
+                <ul className="sql-fmt-trust-list">
+                  {trustedFolders.map(entry => (
+                    <li key={entry.canonicalRoot}>
+                      <span className="sql-fmt-trust-path" title={entry.canonicalRoot}>{entry.canonicalRoot}</span>
+                      <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => void handleRevokeFolder(entry.canonicalRoot)}>
+                        Revoke
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </StateChipPopover>
+          </div>
+        </div>
+
+        {/* ── Scoped Defaults Strip ── */}
+        <div className="sql-fmt-scopes-strip" aria-label="Scoped formatting defaults">
+          <div className="sql-fmt-scope-item">
+            <span className="sql-fmt-scope-label">Global</span>
+            <select
+              className="ui-field sql-fmt-tiny-select"
+              aria-label="Global default formatting profile"
+              value={profilesState.defaults.global ?? ''}
+              onChange={event => void handleSetScope('global', event.target.value || null)}
+            >
+              <option value="">Built-in fallback</option>
+              {allProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            <button type="button" className="ui-button icon-button sql-fmt-scope-clear" title="Clear / Inherit global default" aria-label="Clear global default" disabled={profilesState.defaults.global === null} onClick={() => void handleSetScope('global', null)}>
+              <Icon name="close" />
+            </button>
+          </div>
+
+          <div className="sql-fmt-scope-item">
+            <span className="sql-fmt-scope-label">T-SQL</span>
+            <select
+              className="ui-field sql-fmt-tiny-select"
+              aria-label="T-SQL default formatting profile"
+              value={profilesState.defaults.dialect.tsql ?? ''}
+              onChange={event => void handleSetScope('dialect', event.target.value || null, 'tsql')}
+            >
+              <option value="">Inherit ({profilesState.defaults.global ?? 'varia-calm'})</option>
+              {allProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            <button type="button" className="ui-button icon-button sql-fmt-scope-clear" title="Clear / Inherit T-SQL default" aria-label="Clear T-SQL default" disabled={profilesState.defaults.dialect.tsql === null} onClick={() => void handleSetScope('dialect', null, 'tsql')}>
+              <Icon name="close" />
+            </button>
+          </div>
+
+          <div className="sql-fmt-scope-item">
+            <span className="sql-fmt-scope-label">BigQuery</span>
+            <select
+              className="ui-field sql-fmt-tiny-select"
+              aria-label="BigQuery default formatting profile"
+              value={profilesState.defaults.dialect.bigquery ?? ''}
+              onChange={event => void handleSetScope('dialect', event.target.value || null, 'bigquery')}
+            >
+              <option value="">Inherit ({profilesState.defaults.global ?? 'varia-calm'})</option>
+              {allProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            <button type="button" className="ui-button icon-button sql-fmt-scope-clear" title="Clear / Inherit BigQuery default" aria-label="Clear BigQuery default" disabled={profilesState.defaults.dialect.bigquery === null} onClick={() => void handleSetScope('dialect', null, 'bigquery')}>
+              <Icon name="close" />
+            </button>
+          </div>
+
+          {activeConnectionKey && (
+            <div className="sql-fmt-scope-item">
+              <span className="sql-fmt-scope-label" title={activeConnectionLabel ?? ''}>Connection</span>
+              <select
+                className="ui-field sql-fmt-tiny-select"
+                aria-label="Connection default formatting profile"
+                value={profilesState.defaults.connections[activeConnectionKey] ?? ''}
+                onChange={event => void handleSetScope('connection', event.target.value || null)}
+              >
+                <option value="">Inherit</option>
+                {allProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+              <button type="button" className="ui-button icon-button sql-fmt-scope-clear" title="Clear / Inherit connection default" aria-label="Clear connection default" disabled={!profilesState.defaults.connections[activeConnectionKey]} onClick={() => void handleSetScope('connection', null)}>
+                <Icon name="close" />
+              </button>
+            </div>
+          )}
+
+          <span className="sql-fmt-scope-active" title="Resolution order: Folder → Connection → Dialect → Global">
+            Active ({previewDialect === 'bigquery' ? 'BQ' : 'T-SQL'}): <strong>{scopedResolution.name}</strong> ({scopedResolution.source})
+          </span>
+        </div>
+      </section>
+
+      {/* ── Filter & Style Class Toolbar ── */}
+      <div className="sql-fmt-toolbar" role="toolbar" aria-label="Formatting rules filter toolbar">
+        <div className="chip-group dense" role="group" aria-label="Rule tier">
+          <button type="button" className="chip" aria-pressed={tier === 'essentials'} onClick={() => setTier('essentials')}>Essentials (12)</button>
+          <button type="button" className="chip" aria-pressed={tier === 'all'} onClick={() => setTier('all')}>Show All ({FORMAT_RULES.length})</button>
+        </div>
+
+        <div className="sql-fmt-class-toggles" role="group" aria-label="Per-class master toggles">
+          {styleClasses.map(cls => {
+            const on = resolvedProfile.enabledClasses[cls]
+            const badge = STYLE_CLASS_BADGES[cls]
+            return (
+              <button
+                key={cls}
+                type="button"
+                className="chip sql-fmt-class-chip"
+                aria-pressed={on}
+                title={`Toggle all ${badge.label} [${badge.short}] rules`}
+                onClick={() => handleToggleClass(cls)}
+              >
+                <span className="sql-fmt-class-tag">[{badge.short}]</span>
+                <span>{badge.label}</span>
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="sql-fmt-filter-right">
+          <select
+            className="ui-field sql-fmt-tiny-select"
+            aria-label="Filter rules by dialect"
+            value={dialectFilter}
+            onChange={event => {
+              const next = event.target.value as DialectFilter
+              setDialectFilter(next)
+              if (next === 'tsql' || next === 'bigquery') setPreviewDialect(next)
+            }}
+          >
+            <option value="all">Dialect: All</option>
+            <option value="tsql">Dialect: T-SQL</option>
+            <option value="bigquery">Dialect: BigQuery</option>
+          </select>
+
+          <select
+            className="ui-field sql-fmt-tiny-select"
+            aria-label="Filter rules by style class"
+            value={classFilter}
+            onChange={event => setClassFilter(event.target.value as ClassFilter)}
+          >
+            <option value="all">Class: All</option>
+            <option value="layout">Layout [L]</option>
+            <option value="casing">Casing [C]</option>
+            <option value="normalize">Normalize [N]</option>
+            <option value="rewrite">Rewrite [R]</option>
+          </select>
+
+          <button
+            type="button"
+            className="chip"
+            aria-pressed={modifiedOnly}
+            title="Show only rules overriding this profile's extends base"
+            onClick={() => setModifiedOnly(v => !v)}
+          >
+            Mod ({overrideDiff.overriddenOptionKeys.length})
+          </button>
+
+          <input
+            type="search"
+            className="ui-field sql-fmt-search"
+            aria-label="Search formatting rules"
+            placeholder="Filter rules…"
+            value={ruleSearch}
+            onChange={event => setRuleSearch(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                event.stopPropagation()
+              }
+            }}
+          />
+        </div>
+      </div>
+
+      {/* Fixed-height feedback line (zero shift) */}
+      <div className="sql-fmt-feedback-strip" role="status">
+        <span className="sql-fmt-feedback-text">
+          {statusMessage || detectEvidence || lastRunFallbackNotice || selectedProfile.description || 'Hover or focus a rule to inspect affected preview lines and a Before / After snippet.'}
+        </span>
+        {autoClonedProfile && autoClonedProfile.id === selectedProfile.id && (
+          <button
+            type="button"
+            className="ui-button sql-fmt-promote-btn"
+            data-control-variant="secondary"
+            data-control-size="dense"
+            onClick={() => void handleSetScope('dialect', autoClonedProfile.id, previewDialect)}
+          >
+            Set as {previewDialect === 'bigquery' ? 'BigQuery' : 'T-SQL'} default
+          </button>
+        )}
+      </div>
+
+      {/* ── Main Two-Column Studio Workspace ── */}
+      <div className="sql-fmt-workspace">
+        <div className="sql-fmt-rules-pane" role="region" aria-label="Formatting rules list">
+          {groupedRules.length === 0 ? (
+            <p className="sql-fmt-empty">No formatting rules match the current filters.</p>
+          ) : (
+            groupedRules.map(group => (
+              <section key={group.section} className="sql-fmt-section">
+                <header className="sql-fmt-section-head">
+                  <h5>{group.label}</h5>
+                  <span>{group.rules.length}</span>
+                </header>
+                <div className="sql-fmt-rule-list">
+                  {group.rules.map(meta => {
+                    const rawValue = resolvedProfile.options[meta.key]
+                    const split = meta.splitSupported && isDialectSplit(rawValue as DialectValue<unknown>)
+                    const enablement = evaluateRuleEnablement(meta, resolvedProfile.options, resolvedProfile.enabledClasses, dialectFilter)
+                    const modified = isRuleModifiedFromBase(selectedProfile, meta.key, rawValue, allProfiles)
+
+                    return (
+                      <StudioRuleRow
+                        key={meta.key}
+                        meta={meta}
+                        profileId={selectedProfile.id}
+                        profileExtends={selectedProfile.extends}
+                        isBuiltIn={isBuiltIn}
+                        rawValue={rawValue}
+                        split={split}
+                        enabled={enablement.enabled}
+                        disabledReason={enablement.disabledReason}
+                        scopePill={enablement.scopePill}
+                        tsqlEnabled={enablement.enabledDialects.includes('tsql')}
+                        bqEnabled={enablement.enabledDialects.includes('bigquery')}
+                        modified={modified}
+                        onRuleChange={stableOnRuleChange}
+                        onToggleSplit={stableOnToggleSplit}
+                        onResetRule={stableOnResetRule}
+                        onHoverEnter={stableOnHoverEnter}
+                        onHoverLeave={stableOnHoverLeave}
+                      />
+                    )
+                  })}
+                </div>
+              </section>
+            ))
+          )}
+        </div>
+
+        <SqlFormattingPreview
+          dialect={previewDialect}
+          activeEditorDialect={activeSqlDoc ? activeEditorDialect : undefined}
+          onDialectChange={setPreviewDialect}
+          options={resolvedProfile.options}
+          enabledClasses={resolvedProfile.enabledClasses}
+          behavior={behavior}
+          baseVersion={selectedProfile.baseVersion}
+          profileName={selectedProfile.name}
+          hoveredRule={hoveredRule}
+          activeEditorModel={activeSqlDoc ? activeModel : undefined}
+          activeEditorDocId={activeSqlDoc?.id}
+          activeEditorConnectionId={activeSqlDoc && activeConnectionLive ? activeSqlDoc.connectionId : undefined}
+          activeEditorDatabase={activeSqlDoc && activeConnectionLive ? activeSqlDoc.database : undefined}
+          editorRulerColumn={editorRulerColumn}
+          theme={theme}
+          lastRunReport={lastRunReport}
+          detectSourceRef={detectSourceRef}
+          onApplyToEditor={activeSqlDoc ? handleApplyToEditor : undefined}
+        />
+      </div>
+
+      {pendingRewriteConfirm && (
+        <div
+          className="sql-fmt-confirm-backdrop"
+          data-studio-rewrite-confirm="true"
+          onPointerDown={event => {
+            if (event.target === event.currentTarget) {
+              event.preventDefault()
+              event.stopPropagation()
+              rewriteApplyBtnRef.current?.focus()
+            }
+          }}
+          onMouseDown={event => {
+            if (event.target === event.currentTarget) {
+              event.preventDefault()
+              event.stopPropagation()
+              rewriteApplyBtnRef.current?.focus()
+            }
+          }}
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
+              event.nativeEvent.stopPropagation()
+              event.nativeEvent.stopImmediatePropagation?.()
+              closeRewriteConfirm(false)
+            }
+          }}
+        >
+          <div
+            className="sql-fmt-confirm-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sql-fmt-rewrite-confirm-title"
+            tabIndex={-1}
+            onKeyDown={event => {
+              if (event.key === 'Tab') {
+                trapFocus(event)
+                event.stopPropagation()
+                return
+              }
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                event.stopPropagation()
+                event.nativeEvent.stopPropagation()
+                event.nativeEvent.stopImmediatePropagation?.()
+                closeRewriteConfirm(false)
+                return
+              }
+              if (event.key === 'Enter') {
+                event.stopPropagation()
+                if (!(isElement(event.target) && event.target.tagName === 'BUTTON')) event.preventDefault()
+              }
+            }}
+          >
+            <h4 id="sql-fmt-rewrite-confirm-title" className="sql-fmt-confirm-title">
+              Apply {pendingRewriteConfirm.request.rewriteCount} Rewrite change{pendingRewriteConfirm.request.rewriteCount === 1 ? '' : 's'}?
+            </h4>
+            <p className="sql-fmt-confirm-desc">
+              Profile &ldquo;{pendingRewriteConfirm.request.profileName}&rdquo; includes Rewrite rules — inspect the preview below before applying.
+            </p>
+            <ul className="sql-fmt-confirm-hunks" aria-label="Rewrite diff preview">
+              {pendingRewriteConfirm.request.selectedHunks.slice(0, 6).map((entry, idx) => {
+                const lineNo = entry.newLine ?? entry.oldLine ?? 0
+                const sign = entry.kind === 'added' ? '+' : '-'
+                const ruleSummary = entry.attributedRules
+                  .slice(0, 2)
+                  .map(k => FORMAT_RULE_UI_BY_KEY[k]?.label ?? k)
+                  .join(', ')
+                const trimmed = entry.text.trim()
+                const snippet = trimmed.length > 72 ? `${trimmed.slice(0, 71)}…` : trimmed
+                return (
+                  <li key={`${entry.kind}-${lineNo}-${idx}`} className={`sql-fmt-confirm-hunk is-${entry.kind}`}>
+                    <code>L{lineNo} {sign} {snippet || '(blank)'}</code>
+                    {ruleSummary && <span className="sql-fmt-confirm-rule">{ruleSummary}</span>}
+                  </li>
+                )
+              })}
+              {(pendingRewriteConfirm.request.selectedHunks.length > 6 || pendingRewriteConfirm.request.otherFormattingChanges > 0) && (
+                <li className="sql-fmt-confirm-summary">
+                  …and {[
+                    pendingRewriteConfirm.request.selectedHunks.length > 6
+                      ? `${pendingRewriteConfirm.request.selectedHunks.length - 6} more ${pendingRewriteConfirm.request.hasAttributedRewrite ? 'rewrite' : 'changed'} line${pendingRewriteConfirm.request.selectedHunks.length - 6 === 1 ? '' : 's'}`
+                      : '',
+                    pendingRewriteConfirm.request.otherFormattingChanges > 0
+                      ? `${pendingRewriteConfirm.request.otherFormattingChanges} other formatting change${pendingRewriteConfirm.request.otherFormattingChanges === 1 ? '' : 's'}`
+                      : ''
+                  ].filter(Boolean).join(' and ')}
+                </li>
+              )}
+            </ul>
+            <div className="sql-fmt-confirm-actions">
+              <button
+                type="button"
+                className="ui-button"
+                data-control-variant="secondary"
+                onClick={() => closeRewriteConfirm(false)}
+              >
+                Cancel
+              </button>
+              <button
+                ref={rewriteApplyBtnRef}
+                type="button"
+                className="ui-button"
+                data-control-variant="primary"
+                onClick={() => closeRewriteConfirm(true)}
+              >
+                Apply Rewrite changes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

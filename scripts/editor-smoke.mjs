@@ -92,6 +92,21 @@ try {
   await expect.poll(editorText).toBe('select 1')
   console.log('Editor checks: Ctrl+Shift+U and Ctrl+Shift+L change the selection\'s case.')
 
+  // 2b. SQL Formatter: Alt+Shift+F formats lowercase SQL via language.formatSql, and Ctrl+K F opens the caret-anchored
+  // Format SQL with Profile picker dialog/listbox and Escape returns focus to the editor.
+  await setText('select 1 from dbo.Orders where id = 1')
+  await page.keyboard.press('Alt+Shift+F')
+  await expect.poll(editorText).toBe('SELECT 1 FROM dbo.Orders WHERE id = 1')
+  await page.keyboard.press('Control+K')
+  await page.keyboard.press('f')
+  const formatPicker = page.getByRole('dialog', { name: 'Format SQL with Profile', exact: true })
+  await expect(formatPicker).toBeVisible()
+  await expect(formatPicker.getByRole('listbox', { name: 'SQL formatting profiles', exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(formatPicker).toHaveCount(0)
+  await expect(textbox()).toBeFocused()
+  console.log('Editor checks: Alt+Shift+F formats SQL and Ctrl+K F opens the caret-anchored Format SQL with Profile picker.')
+
   // 3. Edit › Advanced › Increase Line Indent inserts a tab under Keep tabs (SSMS's default): an x typed at column 1
   // leaves the tab filling to column 5. Decrease Line Indent removes it.
   await setText('select 1')

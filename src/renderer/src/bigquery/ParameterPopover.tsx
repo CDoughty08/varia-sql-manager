@@ -262,6 +262,7 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
       ?? node.querySelector<HTMLElement>('.bigquery-params-row[data-invalid] .bigquery-params-input:not(:disabled)')
       ?? node.querySelector<HTMLElement>('.bigquery-params-row[data-unset] .bigquery-params-input:not(:disabled)')
       ?? node.querySelector<HTMLElement>('.bigquery-params-input:not(:disabled)')
+      ?? node.querySelector<HTMLElement>('select:not(:disabled)')
     if (target) {
       focusedOpenReq.current = seq
       target.focus({ preventScroll: true })
@@ -411,14 +412,20 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
       )}
 
       {state.count > state.rows.length && (
-        <div className="bigquery-params-session-note">
-          {state.rowOffset > 0
-            ? `Showing parameters ${state.rowOffset + 1}–${state.rowOffset + state.rows.length} of ${state.count}.`
-            : `Showing first ${state.rows.length} of ${state.count} parameters.`}
+        <div className="bigquery-params-title-row" role="group" aria-label="Parameter pages">
+          <button type="button" className="ui-button" data-control-variant="secondary"
+            disabled={state.rowOffset === 0} onClick={() => bigQueryParameters.movePage(tabId, -1)}>Previous</button>
+          <span className="bigquery-params-session-note" role="status">
+            {state.rowOffset > 0
+              ? `Showing parameters ${state.rowOffset + 1}–${state.rowOffset + state.rows.length} of ${state.count}.`
+              : `Showing first ${state.rows.length} of ${state.count} parameters.`}
+          </span>
+          <button type="button" className="ui-button" data-control-variant="secondary"
+            disabled={state.rowOffset + state.rows.length >= state.count} onClick={() => bigQueryParameters.movePage(tabId, 1)}>Next</button>
         </div>
       )}
 
-      <div className="bigquery-params-list" ref={listRef} onFocus={revealParameter}>
+      <div key={state.rowOffset} className="bigquery-params-list" ref={listRef} onFocus={revealParameter}>
         {state.rows.map(row => (
           <ParameterRow
             key={row.key}

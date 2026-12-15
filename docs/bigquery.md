@@ -750,7 +750,8 @@ Messages).
   Mixing `@param` and `?` in the same query is blocked before any dry run or job is sent. Live
   background extraction pauses above 250,000 characters, while opening the popover or a blocked Execute extracts on
   demand. The popover shows up to 128 parameters at a time. If a selection needs a later parameter, the popover
-  shows the range containing it. The 128-parameter limit applies to the query you run. Bound values
+  shows the range containing it. Choose **Previous** or **Next** to review and edit other ranges. The
+  128-parameter limit applies to the query you run. Bound values
   stay strictly in memory for the current session—they survive reconnects to the same project, clear when switching to a
   different project or closing the tab, and are never written to Hot Exit, AutoRecover, Query History (failed
   parameterized runs also omit raw BigQuery error text from Query History), or disk. Both free dry-run estimates and

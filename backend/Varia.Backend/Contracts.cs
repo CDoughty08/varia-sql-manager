@@ -983,7 +983,8 @@ internal sealed record FormatSqlArgs(
     string? ProfileName = null,
     int? EditorIndentSize = null,
     bool? EditorInsertSpaces = null,
-    int? EditorRulerColumn = null);
+    int? EditorRulerColumn = null,
+    string? RequestId = null);
 internal sealed record FormatSqlInactiveRule(string Rule, string Reason);
 internal sealed record FormatSqlConflict(string Rule, string Message);
 internal sealed record FormatSqlSkippedSpan(string Kind, int StartLine, int EndLine, string Reason);

@@ -132,6 +132,7 @@ function makeFakeEditor(container: HTMLElement, id: number) {
     onDidChangeModel: vi.fn((fn: () => void) => { modelListeners.add(fn); return { dispose: () => { modelListeners.delete(fn) } } }),
     onDidChangeModelContent: vi.fn(() => ({ dispose: () => {} })),
     onDidChangeModelOptions: vi.fn(() => ({ dispose: () => {} })),
+    onDidPaste: vi.fn(() => ({ dispose: vi.fn() })),
     onDidFocusEditorWidget: vi.fn((fn: () => void) => { focusListeners.add(fn); return { dispose: () => { focusListeners.delete(fn) } } }),
     onDidBlurEditorWidget: vi.fn(() => ({ dispose: () => {} })),
     onDidChangeCursorPosition: vi.fn(() => ({ dispose: () => {} })),

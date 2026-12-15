@@ -133,12 +133,14 @@ only when a summary line stops being true.
   Vite's loopback port so renderer storage and pending upgrades keep one origin. Startup stops on a port
   conflict, unexpected origin or failed isolation. The renderer server serves source and dependency directories
   only. Smoke runs supply their own profiles.
-- **Preferences files** (`settings.json`, `appearance.json`, `mssql-connections.json`, `workspace-layouts-v4.json`, `inspector-vitals.json`, `agent-suspend-snapshots.json`, `sql-formatting-profiles.json`, `ssis-execute-presets.json`, `mssql-saved-passwords.json` (0600), `search-index-key.json` (0600), `shortcuts.json`, `window-state.json`) are written atomically (`src/main/json-file.ts`); unreadable files are
+- **Preferences files** (`settings.json`, `appearance.json`, `mssql-connections.json`, `workspace-layouts-v4.json`, `inspector-vitals.json`, `agent-suspend-snapshots.json`, `sql-formatting-profiles.json`, `sql-format-trust.json`, `ssis-execute-presets.json`, `mssql-saved-passwords.json` (0600), `search-index-key.json` (0600), `shortcuts.json`, `window-state.json`) are written atomically (`src/main/json-file.ts`); unreadable files are
   quarantined, never overwritten. `src/main/shortcut-store.ts` re-reads before every write, refuses a stale save with
   `STALE` by revision, salvages damaged entries and keeps unknown records verbatim. `src/main/sql-formatting-profiles.ts`
   serializes all reads/writes, enforces strict Zod bounds (`512 KiB`, `64` custom profiles, `256` scoped connection defaults),
-  honors `profilePathsRefused`, and exposes four main-only channels (`formatting:listState`, `formatting:saveProfile`,
-  `formatting:deleteProfile`, `formatting:setScopedDefault`).
+  honors `profilePathsRefused`, and pairs with `src/main/sql-format-trust.ts` + `src/main/varia-format-config.ts` to expose
+  ten main-only channels (`formatting:listState`, `formatting:saveProfile`, `formatting:deleteProfile`,
+  `formatting:setScopedDefault`, `formatting:resolveFolderConfig`, `formatting:trustFolder`,
+  `formatting:listTrustedFolders`, `formatting:revokeFolderTrust`, `formatting:exportProfile`, `formatting:importProfile`).
 
 ## Connections
 
@@ -1057,6 +1059,14 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     honoring `VARIA_TEST_SAFE_STORAGE` and `smokeProfile` lock) with an authenticated SHA-256 `sealCheck` (`timingSafeEqual`)
     inside the ciphertext; decrypted `Project.params` / connection secrets never reach the renderer (write-only
     `ssisStudio.setSecret` and `SensitiveMethods` / `sensitiveResponse` wire-frame zeroing).
+  - **SQL Folder Trust (`sql-format-trust.json`).** Kept explicitly separate from `SsisWorkspaceTrustStore`:
+    `SqlFormatTrustStore` (`src/main/sql-format-trust.ts`) and `varia-format-config.ts` default every folder to untrusted
+    (ignoring `.varia-format.json` only, never restricting user profiles or Rewrite rules). Main resolves script paths
+    strictly via `SqlFileStore.sessionFile(fileId)?.path`, runs `validateRawPathSyntax` + `verifyNoUnsafeSymlinksBeforeRealpath`
+    before `nativeRealpath`, refuses UNC/device/ADS and `/tmp`/`os.tmpdir()`, binds `formatting:trustFolder` to the
+    displayed canonical `expectedConfigDir` (re-discovering and refusing if the nearest config changed or `ignoredReason !== 'untrusted'`),
+    reads via `readRegularFile(..., 65_536, { followLinks: false, expect })`, forbids URL/path `extends` and all `[B]` Engine
+    Behavior keys, and honors `profilePathsRefused(smokeProfile)`.
   - **Three co-located apphosts (`Varia.Backend`, `Varia.Ssis.ScriptLangHost`, `Varia.Ssis.Runner`).** `Varia.Backend`
     (ReadyToRun) holds SQL/Entra/BigQuery secrets and runs pure `Varia.Ssis.Core` XML/expression/portability/plugin-store/packaging/deploy
     logic (dedicated `SsisDeployService` with Error `27123` preflight and constant-SQL lint, never overloading renderer

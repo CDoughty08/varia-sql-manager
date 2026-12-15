@@ -151,7 +151,7 @@ try {
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe('dark')
   for (const name of ['Text Editor', 'Transact-SQL', 'Query Execution', 'Query Results', 'SQL Server Object Explorer']) await node(name).click()
   expect(await treeNames()).toEqual([
-    'Environment', '  General', '  AutoRecover', '  Documents', '  Fonts and Colors', '  Shortcuts', '  Product Updates', '  Live Data', '  Object Explorer', '  Network', '  Connections', '  Query History', 'Text Editor', '  General', '  Editor Tab and Status Bar', '  Transact-SQL', '    General', '    IntelliSense', '    Tabs', '  GoogleSQL', '  Monaco Advanced', 'Query Execution', '  General', '  SQL Server', '  BigQuery', '  Safety & Guardrails',
+    'Environment', '  General', '  AutoRecover', '  Documents', '  Fonts and Colors', '  Shortcuts', '  Product Updates', '  Live Data', '  Object Explorer', '  Network', '  Connections', '  Query History', 'Text Editor', '  General', '  Editor Tab and Status Bar', '  Transact-SQL', '    General', '    IntelliSense', '    Tabs', '  GoogleSQL', '  Monaco Advanced', '  SQL Formatting', 'Query Execution', '  General', '  SQL Server', '  BigQuery', '  Safety & Guardrails',
     'Query Results', '  SQL Server', '    Results to Grid', '  BigQuery', 'SQL Server Object Explorer', '  Commands', '  Scripting', 'Activity Monitor',
     'SQL Server Integration Services'
   ])
@@ -550,6 +550,53 @@ try {
   await pressToClose(options, 'Escape')
   await closed()
   console.log('Options checks: Results to Grid shows its four sections with one aligned control column; the window is modeless, resizable and reopens at its last size.')
+
+  // 4c. Text Editor › SQL Formatting (Formatter Studio): live preview reacts to a Casing rule toggle, Apply formats the
+  // open query tab, and with Confirm before applying Rewrite rules enabled the Rewrite dialog appears in the Options
+  // window and closes on Escape without closing Options or modifying the editor.
+  await textbox().filter({ visible: true }).focus()
+  await page.keyboard.press(mac ? 'Meta+a' : 'Control+a')
+  await page.keyboard.insertText('select id from dbo.Orders where status = 1;')
+  await expect.poll(editorText).toBe('select id from dbo.Orders where status = 1;')
+  await openOptions()
+  await showPage('Text Editor', 'SQL Formatting')
+  const studioPreview = dialog().getByRole('region', { name: 'SQL formatting live preview', exact: true })
+  const previewOutput = dialog().getByRole('region', { name: 'SQL formatting live preview output', exact: true })
+  await expect(previewOutput).toContainText('SELECT')
+  const kwCase = dialog().getByRole('combobox', { name: 'Keyword case', exact: true })
+  await kwCase.selectOption('lower')
+  await expect(previewOutput).toContainText('select')
+  await expect(previewOutput).not.toContainText('SELECT')
+  await kwCase.selectOption('upper')
+  await expect(previewOutput).toContainText('SELECT')
+  await studioPreview.getByRole('combobox', { name: 'Preview SQL source', exact: true }).selectOption('currentEditor')
+  await expect(previewOutput).toContainText('SELECT id FROM dbo.Orders WHERE status = 1;')
+  const studioApply = studioPreview.getByRole('button', { name: 'Apply', exact: true })
+  await expect(studioApply).toBeEnabled()
+  await studioApply.click()
+  await expect.poll(editorText).toBe('SELECT id FROM dbo.Orders WHERE status = 1;')
+  const confirmRewrite = field('Confirm before applying Rewrite rules')
+  await confirmRewrite.check()
+  await expect(confirmRewrite).toBeChecked()
+  const rewriteToggle = dialog().getByRole('group', { name: 'Per-class master toggles', exact: true }).getByRole('button', { name: /Rewrite/ })
+  if (await rewriteToggle.getAttribute('aria-pressed') !== 'true') await rewriteToggle.click()
+  await dialog().getByRole('button', { name: /^Show All \(/ }).click()
+  await dialog().getByRole('searchbox', { name: 'Search formatting rules', exact: true }).fill('WHERE anchor')
+  await dialog().getByRole('combobox', { name: 'WHERE anchor', exact: true }).selectOption('1=1')
+  await expect(previewOutput).toContainText('WHERE 1 = 1 AND status = 1;')
+  await expect(studioApply).toBeEnabled()
+  await studioApply.click()
+  const rewriteDialog = options.getByRole('dialog', { name: /^Apply \d+ Rewrite changes?\?$/ })
+  await expect(rewriteDialog).toBeVisible()
+  await expect(rewriteDialog.getByRole('button', { name: 'Apply Rewrite changes', exact: true })).toBeFocused()
+  await options.keyboard.press('Escape')
+  await expect(rewriteDialog).toHaveCount(0)
+  await expect(dialog()).toBeVisible()
+  expect(await editorText()).toBe('SELECT id FROM dbo.Orders WHERE status = 1;')
+  await confirmRewrite.uncheck()
+  await pressToClose(options, 'Escape')
+  await closed()
+  console.log('Options checks: Formatter Studio live preview reacts to Casing changes, Apply updates the open query tab, and the Rewrite confirmation dialog stays in the Options window and closes on Escape.')
 
   // 5. A restart keeps the values; Alt+Z toggles word wrap and saves it.
   await close()

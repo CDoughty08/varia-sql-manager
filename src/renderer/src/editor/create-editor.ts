@@ -57,7 +57,7 @@ const compactEditorOptions = (options: MonacoEditorOptions): MonacoEditorOptions
  * Creates a query editor in `container`. Each editor group has one, which shows the group's active text document; Peek has
  * one per card or tab, read-only (`use`).
  */
-export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorOptions' | 'panes'> & Partial<Pick<Workbench, 'gestures' | 'commands' | 'editorPeek' | 'statementPreview' | 'bookmarks'>>, container: HTMLElement, use: QueryEditorUse = {}): QueryEditorInstance {
+export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorOptions' | 'panes'> & Partial<Pick<Workbench, 'gestures' | 'commands' | 'editorPeek' | 'statementPreview' | 'sqlFormatting' | 'documents' | 'bookmarks'>>, container: HTMLElement, use: QueryEditorUse = {}): QueryEditorInstance {
   const readOnly = use.readOnly
   const transform = use.compact ? compactEditorOptions : undefined
   const initialOptions = workbench.editorOptions.monacoOptions()
@@ -125,8 +125,16 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
   const card = workbench.editorPeek && !use.contextKey ? bindPeekCardKey(instance, workbench.editorPeek) : undefined
   const bookmarks = !readOnly && !use.compact ? workbench.bookmarks?.bindEditor(instance) : undefined
   const preview = workbench.statementPreview && !readOnly && !use.contextKey ? workbench.statementPreview.bindEditor(instance) : undefined
+  const pasteFormat = workbench.sqlFormatting && !readOnly && !use.contextKey
+    ? workbench.sqlFormatting.bindEditor(instance, currentModel =>
+      workbench.documents?.getSnapshot().documents.find(doc =>
+        workbench.documents?.ownsModel
+          ? workbench.documents.ownsModel(doc.id, currentModel)
+          : workbench.documents?.getModel(doc.id) === currentModel
+      ))
+    : undefined
   return { instance, contains: target => container.contains(target) || overflow.contains(target), setVisible: value => { visible = value; syncVisibility() },
-    dispose: () => { visibility?.(); bookmarks?.dispose(); preview?.dispose(); card?.dispose(); definition.dispose(); drop?.dispose(); options.dispose(); model.dispose(); classes.disconnect(); instance.dispose(); overflow.remove() } }
+    dispose: () => { visibility?.(); pasteFormat?.dispose(); bookmarks?.dispose(); preview?.dispose(); card?.dispose(); definition.dispose(); drop?.dispose(); options.dispose(); model.dispose(); classes.disconnect(); instance.dispose(); overflow.remove() } }
 }
 
 /** Monaco's Ctrl+hover definition link (`GotoDefinitionAtPositionEditorContribution.ID`). */

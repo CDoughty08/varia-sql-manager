@@ -31,6 +31,8 @@ editor.context, for the query editor
   Toggle &Brackets  Ctrl+[  ++++
   &Move Commas to Front  ++++
   Mo&ve Commas to End  ++++
+  Format Document  Shift+Alt+F  +++-
+  Format &With Profile…  Ctrl+K F  +++-
   ---
   Comm&and Palette…  Ctrl+Shift+P  ++++
 documentTab.context, for a saved query's tab

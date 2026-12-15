@@ -1,3 +1,4 @@
+import { lstat } from 'node:fs/promises'
 import {
   allProfilesWithBuiltIns,
   BUILT_IN_FORMAT_PROFILES,
@@ -10,12 +11,16 @@ import {
   sqlFormatProfileSchema,
   sqlFormatProfileStoreFileSchema,
   validateProfileInheritance,
+  VARIA_FORMAT_CONFIG_MAX_BYTES,
+  VARIA_FORMAT_CONFIG_MAX_JSON_DEPTH,
+  VARIA_FORMAT_PROFILE_MAX_JSON_KEYS,
   type SqlFormatProfile,
   type SqlFormatProfileStoreFile,
   type SqlFormatProfilesState,
   type SqlFormatScopedDefaults
 } from '../shared/formatting'
-import { quarantine, readJsonFile, writeJsonAtomic } from './json-file'
+import { quarantine, readJsonFile, readRegularFile, writeJsonAtomic } from './json-file'
+import { checkJsonComplexity } from './varia-format-config'
 import { profilePathsRefused } from './sandbox-guard'
 
 export interface SqlFormattingProfileStoreOptions {
@@ -281,5 +286,33 @@ export class SqlFormattingProfileStore {
       await this.persist(nextFile)
       return this.toPublicState(nextFile, warning)
     })
+  }
+
+  /** Exports a validated formatting profile atomically to a user-selected file path. */
+  async exportProfileToFile(filePath: string, rawProfile: unknown): Promise<boolean> {
+    if (this.refused) throw new Error('Profile export is disabled in smoke profile mode.')
+    const profile = sqlFormatProfileSchema.parse(rawProfile)
+    await writeJsonAtomic(filePath, profile, VARIA_FORMAT_CONFIG_MAX_BYTES, 'Formatting profile exceeds 64 KiB export limit.')
+    return true
+  }
+
+  /** Imports and strictly validates a bounded regular formatting profile JSON file (rejecting symlinks & TOCTOU swaps). */
+  async importProfileFromFile(filePath: string): Promise<SqlFormatProfile> {
+    if (this.refused) throw new Error('Profile import is disabled in smoke profile mode.')
+    const st = await lstat(filePath, { bigint: true })
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error('Selected path must be a regular file (symlinks are rejected).')
+    }
+    const bytes = await readRegularFile(filePath, VARIA_FORMAT_CONFIG_MAX_BYTES, {
+      followLinks: false,
+      expect: { dev: st.dev, ino: st.ino }
+    })
+    if (!bytes) throw new Error('Selected file changed or is not a regular file.')
+    if (bytes.length > VARIA_FORMAT_CONFIG_MAX_BYTES) throw new Error('Formatting profile exceeds 64 KiB limit.')
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    const parsed = JSON.parse(text)
+    const complexity = checkJsonComplexity(parsed, VARIA_FORMAT_CONFIG_MAX_JSON_DEPTH, VARIA_FORMAT_PROFILE_MAX_JSON_KEYS)
+    if (!complexity.ok) throw new Error(complexity.reason)
+    return sqlFormatProfileSchema.parse(parsed)
   }
 }

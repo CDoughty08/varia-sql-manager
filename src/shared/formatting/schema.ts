@@ -807,6 +807,26 @@ export const formatSqlRangeSchema = z.object({
 )
 export type FormatSqlRange = z.infer<typeof formatSqlRangeSchema>
 
+/**
+ * Sanitizes an optional database (SQL Server) or default dataset (BigQuery) name before forwarding it in
+ * `language.formatSql`. Rejects blank, oversize, control/format/surrogate values, and for BigQuery requires
+ * a valid dataset identifier (`^\w{1,1024}$`) so UI placeholders like `<no default dataset>` never trigger
+ * `INVALID_PARAMS`.
+ */
+export function sanitizeFormatDatabase(
+  database: string | undefined | null,
+  dialect: 'sqlserver' | 'tsql' | 'bigquery'
+): string | undefined {
+  if (typeof database !== 'string') return undefined
+  const trimmed = database.trim()
+  if (trimmed.length === 0 || trimmed.length > 1024) return undefined
+  if (/[\p{Cc}\p{Cf}\p{Cs}]/u.test(trimmed)) return undefined
+  if (dialect === 'bigquery') {
+    return /^\w{1,1024}$/.test(trimmed) ? trimmed : undefined
+  }
+  return trimmed
+}
+
 export const formatSqlRequestSchema = z.object({
   sql: z.string().max(1_000_000, 'SQL script is too large to format (maximum 1,000,000 characters).'),
   dialect: z.enum(['sqlserver', 'bigquery']).optional(),
@@ -823,7 +843,8 @@ export const formatSqlRequestSchema = z.object({
   profileName: z.string().max(64).optional(),
   editorIndentSize: z.number().int().min(1).max(8).optional(),
   editorInsertSpaces: z.boolean().optional(),
-  editorRulerColumn: z.number().int().min(40).max(240).optional()
+  editorRulerColumn: z.number().int().min(40).max(240).optional(),
+  requestId: z.uuid().optional()
 }).strict()
 
 export type FormatSqlParams = z.infer<typeof formatSqlRequestSchema>

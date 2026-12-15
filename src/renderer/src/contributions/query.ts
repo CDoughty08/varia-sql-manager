@@ -32,10 +32,48 @@ export function databaseItems(databases: readonly DatabaseInfo[], datasets = fal
 }
 export const noDefaultDataset = '<no default dataset>'
 
+/**
+ * Scans forward from `(startLine, startColumn)` (1-based) past any leading semicolons and whitespace
+ * (e.g. a `;` inserted before `;WITH` during formatting) so re-resolution lands on the first code token
+ * of the formatted statement rather than on a leading `;` that could resolve to a preceding statement (C-R3-1).
+ */
+export function advancePastLeadingSemicolonsAndWhitespace(
+  sql: string,
+  startLine: number,
+  startColumn: number
+): { readonly line: number; readonly column: number } {
+  const lines = sql.split(/\r\n|\r|\n/)
+  let lineIdx = Math.max(0, startLine - 1)
+  let colIdx = Math.max(0, startColumn - 1)
+  while (lineIdx < lines.length) {
+    const lineText = lines[lineIdx]
+    while (colIdx < lineText.length) {
+      const ch = lineText[colIdx]
+      if (ch === ';' || ch === ' ' || ch === '\t' || ch === '\f' || ch === '\v') {
+        colIdx++
+        continue
+      }
+      return { line: lineIdx + 1, column: colIdx + 1 }
+    }
+    lineIdx++
+    colIdx = 0
+  }
+  return { line: startLine, column: startColumn }
+}
+
+/** Verifies that a re-resolved statement start never moved earlier than the original statement start (C-R3-1). */
+export function isMonotonicStatementStart(
+  next: { readonly startLine: number; readonly startColumn: number },
+  prev: { readonly startLine: number; readonly startColumn: number }
+): boolean {
+  return next.startLine > prev.startLine
+    || (next.startLine === prev.startLine && next.startColumn >= prev.startColumn)
+}
+
 export function queryContribution(
-  { commands, queries, documents, connections, targets, quickInput, events, backend, databaseList, settings, costOptOut, costPrompts, multiExecutePrompts, safetyPrompts, notifications, bigQueryCost, bigQueryParameters, bigQuerySpend, statementPreview }:
+  { commands, queries, documents, connections, targets, quickInput, events, backend, databaseList, settings, costOptOut, costPrompts, multiExecutePrompts, safetyPrompts, notifications, bigQueryCost, bigQueryParameters, bigQuerySpend, statementPreview, sqlFormatting }:
     Pick<Workbench, 'commands' | 'queries' | 'documents' | 'connections' | 'targets' | 'quickInput' | 'events' | 'backend'>
-    & Partial<Pick<Workbench, 'databaseList' | 'settings' | 'costOptOut' | 'costPrompts' | 'multiExecutePrompts' | 'safetyPrompts' | 'notifications' | 'statementPreview' | 'bigQueryParameters' | 'bigQuerySpend'>>
+    & Partial<Pick<Workbench, 'databaseList' | 'settings' | 'costOptOut' | 'costPrompts' | 'multiExecutePrompts' | 'safetyPrompts' | 'notifications' | 'statementPreview' | 'sqlFormatting' | 'bigQueryParameters' | 'bigQuerySpend'>>
     & { readonly bigQueryCost?: Pick<Workbench['bigQueryCost'], 'getSnapshot'> & Partial<Pick<Workbench['bigQueryCost'], 'incompleteWarnings' | 'optOutForTab' | 'tabPrompt' | 'toggleTabPrompt'>> },
   api: Pick<VariaApi, 'databases'> & Partial<Pick<VariaApi, 'bigQueryDryRun' | 'classifySafety' | 'resolveStatement'>>
 ): Disposable {
@@ -62,10 +100,23 @@ export function queryContribution(
     const tab = targetTab(tabId)
     return !!tab && !tab.multiMode && !!tab.connectionId && connections.isLive(tab.connectionId) && queries.canExecute(tab.id)
   }
+  const queryTargetState = (args?: CommandArgs) => {
+    if (!args?.tabId) return {}
+    const tab = documents.get(args.tabId)
+    const isQuery = !!tab && isQueryDocument(tab)
+    return {
+      activeDocumentIsQuery: isQuery,
+      activeDocumentConnected: !!tab?.connectionId && connections.isLive(tab.connectionId),
+      activeDocumentIsMultiServer: !!tab?.multiMode,
+      activeDocumentProvider: documentProvider(tab),
+      queryRunning: tab ? queries.isRunning(tab.id) : false
+    }
+  }
   const registrations = [
     // SSMS's F5 on a disconnected single-server query opens Connect, then runs the query on the server chosen.
     // Multi-server and Cross-Engine tabs route exclusively through executeMultiTab (never single-server connectsFirst).
     commands.register('query.execute', {
+      targetState: queryTargetState,
       when: args => canExecuteMulti(args?.tabId) || executesAttached(args?.tabId) || connectsFirst(args?.tabId),
       run: args => {
         const tab = targetTab(args?.tabId)
@@ -97,11 +148,61 @@ export function queryContribution(
             queries.endMultiGate(tab.id, true, signal)
           }).then(() => undefined)
         }
-        if (executesAttached(tab.id)) return queries.execute(tab.id)
+        if (executesAttached(tab.id)) {
+          if (sqlFormatting && settings?.getSnapshot().values['textEditor.sqlFormatting.formatOnExecute']) {
+            const model = documents.getModel(tab.id)
+            const editor = documents.editorOf?.(tab.id)
+            const hasSelection = !!editor && editor.getModel() === model && !(editor.getSelection()?.isEmpty() ?? true)
+            if (!hasSelection) {
+              const version = queries.executionVersion(tab.id)
+              const modelVersionBefore = model?.getAlternativeVersionId()
+              const targetSnap = {
+                connectionId: tab.connectionId,
+                database: tab.database,
+                targetId: tab.targetId
+              }
+              return sqlFormatting.maybeFormatOnExecute(tab, model, editor).then(fmtStatus => {
+                if (documents.get(tab.id) && queries.executionVersion(tab.id) !== version) return
+                const latestTab = documents.get(tab.id)
+                const currentModel = documents.getModel(tab.id)
+                const currentEditor = documents.editorOf?.(tab.id) ?? editor
+                const selectionCreatedDuringFormat = !!currentEditor && currentEditor.getModel() === currentModel
+                  && !(currentEditor.getSelection()?.isEmpty() ?? true)
+                const bufferEditedDuringFormat = fmtStatus === 'stale'
+                  || !currentModel
+                  || currentModel !== model
+                  || currentModel.isDisposed()
+                  || (fmtStatus !== 'applied' && modelVersionBefore !== undefined && currentModel.getAlternativeVersionId() !== modelVersionBefore)
+                if (
+                  !latestTab
+                  || !executesAttached(tab.id)
+                  || latestTab.connectionId !== targetSnap.connectionId
+                  || latestTab.database !== targetSnap.database
+                  || latestTab.targetId !== targetSnap.targetId
+                  || bufferEditedDuringFormat
+                  || selectionCreatedDuringFormat
+                ) {
+                  if (latestTab) {
+                    notifications?.notify({
+                      severity: 'info',
+                      message: bufferEditedDuringFormat || selectionCreatedDuringFormat
+                        ? 'Query execution was cancelled because the query or selection changed while formatting. Review the query and run it again.'
+                        : 'Query execution was cancelled because the connection or database changed while formatting. Review the query and run it again.'
+                    })
+                  }
+                  return
+                }
+                return queries.execute(tab.id)
+              })
+            }
+          }
+          return queries.execute(tab.id)
+        }
         if (connectsFirst(tab.id)) events.emit({ type: 'query.connectRequested', tabId: tab.id })
       }
     }),
     commands.register('query.executeStatementAtCaret', {
+      targetState: queryTargetState,
       when: args => {
         const tab = targetTab(args?.tabId)
         return !!tab && !tab.multiMode && (executesAttached(tab.id) || connectsFirst(tab.id))
@@ -128,6 +229,7 @@ export function queryContribution(
           return
         }
         if (choice.kind === 'selection') {
+          // Never format before executing an explicit user selection (C-R2-1).
           return queries.execute(tab.id)
         }
         if (choice.kind === 'error') {
@@ -142,13 +244,102 @@ export function queryContribution(
           if (choice.hasText) notifications?.notify({ severity: 'info', message: 'No executable statement at the caret.' })
           return
         }
-        const { resolved } = choice
+        let resolved = choice.resolved
         if (resolved.fallbackToBatch) {
           notifications?.notify({
             severity: 'warning',
             message: resolved.notes.join(' ') || 'Could not isolate the current statement. Select text or press F5 to run the full batch.'
           })
           return
+        }
+        // Format ONLY the resolved statement's range so lines above startLine never shift into a preceding statement (C-R2-1, C-R3-1, H-R3-1).
+        if (sqlFormatting && settings?.getSnapshot().values['textEditor.sqlFormatting.formatOnExecute'] && resolved.primaryRange) {
+          const model = documents.getModel(tab.id)
+          const editor = documents.editorOf?.(tab.id)
+          const r = resolved.primaryRange
+          const staleMessage = 'Execute Current Statement was cancelled because the query, target or statement settings changed. Review the query and run it again.'
+          const targetSnap = {
+            connectionId: tab.connectionId,
+            database: tab.database,
+            targetId: tab.targetId,
+            activeId: documents.getSnapshot().activeId
+          }
+          const targetUnchanged = (latest: typeof tab | undefined): latest is NonNullable<typeof tab> =>
+            !!latest
+            && executesAttached(tab.id)
+            && latest.connectionId === targetSnap.connectionId
+            && latest.database === targetSnap.database
+            && latest.targetId === targetSnap.targetId
+            && documents.getSnapshot().activeId === targetSnap.activeId
+
+          const fmtStatus = await sqlFormatting.maybeFormatOnExecute(tab, model, editor, {
+            startLineNumber: r.startLine,
+            startColumn: r.startColumn,
+            endLineNumber: r.endLine,
+            endColumn: r.endColumn
+          })
+          if ((documents.get(tab.id) && queries.executionVersion(tab.id) !== version) || choice.status() === 'superseded') return
+          const latestTab = documents.get(tab.id)
+          if (!targetUnchanged(latestTab) || fmtStatus === 'stale') {
+            notifications?.notify({ severity: 'info', message: staleMessage })
+            return
+          }
+          if (fmtStatus !== 'applied') {
+            if (choice.status() !== 'current') {
+              notifications?.notify({ severity: 'info', message: staleMessage })
+              return
+            }
+          } else {
+            if (!model || model.isDisposed()) {
+              notifications?.notify({ severity: 'info', message: staleMessage })
+              return
+            }
+            const postFormatVersion = model.getVersionId?.() ?? model.getAlternativeVersionId()
+            const probe = advancePastLeadingSemicolonsAndWhitespace(model.getValue(), r.startLine, r.startColumn)
+            let nextResolved: typeof resolved | undefined
+            if (api.resolveStatement) {
+              const refreshed = await api.resolveStatement({
+                sql: model.getValue(),
+                line: probe.line,
+                column: probe.column,
+                dialect: documentProvider(latestTab) === 'bigquery' ? 'bigquery' : 'sqlserver',
+                includeBatchSetPreamble: settings.getSnapshot().values['queryExecution.statementAtCaret.includeBatchSetPreamble'] ?? true
+              })
+              if ((documents.get(tab.id) && queries.executionVersion(tab.id) !== version) || choice.status() === 'superseded') return
+              const postTab = documents.get(tab.id)
+              if (!targetUnchanged(postTab) || model.isDisposed() || (model.getVersionId?.() ?? model.getAlternativeVersionId()) !== postFormatVersion) {
+                notifications?.notify({ severity: 'info', message: staleMessage })
+                return
+              }
+              if (refreshed.ok && refreshed.value.primaryRange && !refreshed.value.fallbackToBatch) {
+                nextResolved = refreshed.value
+              }
+            } else {
+              if (editor && editor.getModel() === model) {
+                editor.setPosition?.({ lineNumber: probe.line, column: probe.column })
+              }
+              const retry = await statementPreview.resolveForExecution(tab.id)
+              if (retry.kind === 'cancelled' || (documents.get(tab.id) && queries.executionVersion(tab.id) !== version)) return
+              const retryStatus = retry.kind === 'statement' || retry.kind === 'selection' ? retry.status() : undefined
+              if (retryStatus === 'superseded') return
+              const postTab = documents.get(tab.id)
+              if (retry.kind === 'stale' || retryStatus === 'stale' || !targetUnchanged(postTab) || model.isDisposed() || (model.getVersionId?.() ?? model.getAlternativeVersionId()) !== postFormatVersion) {
+                notifications?.notify({ severity: 'info', message: staleMessage })
+                return
+              }
+              if (retry.kind === 'statement' && retry.resolved.primaryRange && !retry.resolved.fallbackToBatch) {
+                nextResolved = retry.resolved
+              }
+            }
+            if (!nextResolved?.primaryRange || !isMonotonicStatementStart(nextResolved.primaryRange, r)) {
+              notifications?.notify({
+                severity: 'warning',
+                message: 'Execute Current Statement was cancelled after formatting because the statement boundary could not be verified safely. Review the query and run it again.'
+              })
+              return
+            }
+            resolved = nextResolved
+          }
         }
         statementPreview.flashExecuted(tab.id, resolved)
         const startLine = resolved.primaryRange?.startLine ?? 1

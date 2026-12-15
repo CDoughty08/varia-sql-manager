@@ -44,6 +44,13 @@ export const settingPages = [
       { label: 'Editing, Auto-Closing & Find', description: 'Auto-closing delimiters, line clipboard, IntelliSense triggers, and Find behavior.' }
     ]
   },
+  {
+    id: 'textEditor.sqlFormatting', providers: bothProviders, title: 'SQL Formatting', parent: 'textEditor', layout: 'form',
+    description: 'Configure all-dialect SQL formatting profiles, dialect-split rules, live preview, folder trust, and engine behavior for SQL Server and BigQuery.',
+    sections: [
+      { label: 'Engine behavior', description: 'Safety verification, lint mode, rewrite confirmation, and automatic formatting triggers kept outside profiles.' }
+    ]
+  },
   { id: 'queryExecution', title: 'Query Execution' },
   { id: 'queryExecution.general', providers: bothProviders, title: 'General', parent: 'queryExecution', layout: 'form', description: 'Statement-at-caret execution options shared by SQL Server and BigQuery.' },
   { id: 'queryExecution.sqlServer', title: 'SQL Server', parent: 'queryExecution' },

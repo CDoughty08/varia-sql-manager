@@ -645,6 +645,19 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     return true
   }
 
+  /** Revisit bindings on another page, including those already valid and no longer blocking Execute. */
+  movePage(tabId: string, direction: -1 | 1): void {
+    const entry = this.entries.get(tabId)
+    const state = this.stateFor(tabId)
+    if (!entry || !state) return
+    const next = state.rowOffset + direction * bigQueryParameterLimits.maxCount
+    if (next < 0 || next >= state.count) return
+    entry.rowOffset = next
+    entry.openRequestKey = undefined
+    entry.openRequestSeq++
+    this.publishEntry(entry)
+  }
+
   /** Marks `openRequestSeq` through `seq` as handled by a mounted `ParameterPopover` so remounts do not re-open it. */
   acknowledgeOpenRequest(tabId: string, seq: number): void {
     const entry = this.entries.get(tabId)

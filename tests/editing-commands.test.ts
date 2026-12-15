@@ -55,7 +55,7 @@ describe('editing commands', () => {
   it('register the catalogue bridge chords with Monaco', () => {
     const { monaco } = setup()
     expect(monaco.editor.registerCommand.mock.calls.map(call => call[0])).toEqual(['varia.editor.splitDown', 'varia.editor.focusNextGroup', 'varia.editor.focusPreviousGroup', 'varia.edit.toggleBookmark', 'varia.edit.previousBookmark', 'varia.edit.nextBookmark', 'varia.edit.clearBookmarks',
-      'varia.edit.insertSnippet', 'varia.edit.surroundWith', 'varia.edit.find', 'varia.edit.replace', 'varia.edit.findNext', 'varia.edit.findPrevious'])
+      'varia.edit.insertSnippet', 'varia.edit.surroundWith', 'varia.edit.formatSelection', 'varia.edit.formatWithProfile', 'varia.edit.find', 'varia.edit.replace', 'varia.edit.findNext', 'varia.edit.findPrevious'])
     const added = monaco.editor.addKeybindingRules.mock.calls.flatMap(call => call[0])
     expect(added.filter(rule => !rule.command.startsWith('-')).every(rule => rule.when === 'editorTextFocus && !variaPeekEditor')).toBe(true)
     expect(added.filter(rule => rule.command.startsWith('-')).map(rule => rule.command)).toEqual(['-editor.action.trimTrailingWhitespace', '-editor.toggleFold'])
