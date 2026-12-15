@@ -68,6 +68,46 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget) {
     replace: () => { entry = { ...entry, handle: { ...handle } as unknown as ResultSetEntry['handle'] }; publish() } }
 }
 
+describe('guarded statement dispatch', () => {
+  function positioned(big = false) {
+    const f = fixture(select, big)
+    const proof = f.service.executionContext(f.id)!
+    let current = true
+    const lens = { kind: 'select' as const, current: () => current && proof.current(), request: proof.request }
+    const run = () => f.queries.execute(f.id, undefined, undefined, { sql: select, startLine: 1, startColumn: 1, lens })
+    return { ...f, run, invalidate: () => { current = false } }
+  }
+
+  it('requires a safety gate and abandons an approval that outlives the clicked scope', async () => {
+    const f = positioned()
+    await f.run()
+    expect(f.api.execute).not.toHaveBeenCalled()
+    f.queries.setSafetyGate(async () => { f.invalidate(); return { allowed: true } })
+    await f.run()
+    expect(f.api.execute).not.toHaveBeenCalled()
+    expect(f.results.begin).not.toHaveBeenCalled()
+    expect(f.queries.getSnapshot()[f.id]?.running).toBeUndefined()
+  })
+
+  it.each(['missing', 'stale', 'denied', 'valid'])('requires exact BigQuery approval even with an affirmative ordinary gate (%s)', async state => {
+    const f = positioned(true)
+    const normal = vi.fn(async () => true)
+    f.queries.setCostGate(normal)
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    f.queries.bigQueryParametersForSql = () => ({ ok: true, signature: '' })
+    const epoch = 'a'.repeat(32)
+    if (state !== 'missing') f.queries.statementEstimate = async () => state === 'denied' ? undefined
+      : { epoch, current: () => state !== 'stale' }
+    await f.run()
+    expect(normal).not.toHaveBeenCalled()
+    expect(f.api.execute).toHaveBeenCalledTimes(state === 'valid' ? 1 : 0)
+    if (state === 'valid') expect(f.api.execute.mock.calls[0][0]).toMatchObject({
+      sql: select, noSession: true, runHints: { session: 'fresh', guarded: true, estimateEpoch: epoch }
+    })
+    expect(f.queries.getSnapshot()[f.id]?.running).toBeUndefined()
+  })
+})
+
 describe('exact run evidence', () => {
   it('records a bounded typed observation, independently retires the grid and proves session continuity', async () => {
     const f = fixture()

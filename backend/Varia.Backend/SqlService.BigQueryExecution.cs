@@ -216,7 +216,11 @@ internal sealed partial class SqlService
             throw new RequestException("NOT_CONNECTED", "The connection was closed.");
         }
         // Outside the tab's session (above), a run never shares another tab's queue.
+        var guarded = args.RunHints?.Guarded == true;
+        var estimateEpoch = guarded ? bigQuery.HintEpoch(connection, outside ? null : args.SessionId) : null;
+        var priorSession = guarded && !outside ? bigQuery.FindSession(args.SessionId) : null;
         var session = outside ? new BigQueryTabSession(args.SessionId, connection) : bigQuery.Session(args.SessionId, connection);
+        var executionEpoch = guarded ? session.StableHintEpoch() : null;
         string? observedEpoch = null, observedSession = null;
         RunStatement? observedStatement = null;
         QueryRunColumn[]? observedColumns = null;
@@ -401,6 +405,14 @@ internal sealed partial class SqlService
             if (attach is null && args.RunHints is not null && !defaultsUse.Mentions && KnownDefaults()
                 && dataset == args.Dataset && (dataset is not null || args.NoDefaultDataset))
                 observedEpoch = QueryRunEvidence.Begin(args, observedSession is not null, session.ObservedEpoch);
+            if (guarded && (observedEpoch is null || executionEpoch is null || estimateEpoch is null ||
+                args.RunHints?.EstimateEpoch != estimateEpoch || bigQuery.Find(args.ConnectionId) != connection ||
+                !estimateEpoch.StartsWith(connection.Binding.Epoch, StringComparison.Ordinal) ||
+                session.StableHintEpoch(ownsQueue: true) != executionEpoch ||
+                !outside && (bigQuery.FindSession(args.SessionId) != session ||
+                    (priorSession is not null ? priorSession != session || estimateEpoch != connection.Binding.Epoch + executionEpoch :
+                        observedSession is not null))))
+                throw new RequestException("INVALID_PARAMS", "The estimated statement context changed. Review the query and try again.");
             session.ObservedEpoch = null;
             session.ActiveCancelled = false;
             session.StopActive = running.Cancel;
@@ -618,7 +630,7 @@ internal sealed partial class SqlService
                 }
                 // The session expired (24 hours idle or 7 days): the refused job ran nothing, so the query runs once more in a
                 // new session, and Messages says what was lost.
-                catch (Exception error) when (attempt == 1 && sessionJob && !created && BigQueryService.SessionGone(error, session.Id) && !token.IsCancellationRequested)
+                catch (Exception error) when (!guarded && attempt == 1 && sessionJob && !created && BigQueryService.SessionGone(error, session.Id) && !token.IsCancellationRequested)
                 {
                     retrying = true;
                     observedEpoch = null;

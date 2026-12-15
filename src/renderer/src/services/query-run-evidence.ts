@@ -160,6 +160,35 @@ export class QueryRunEvidenceService implements Disposable {
     if (origin.value) this.emit(id)
   }
 
+  /** Session eligibility is independent of whether the last-run labels are displayed. */
+  executionContext(id: string) {
+    const { documents, connections, queries, settings } = this.deps
+    const doc = documents.get(id), state = queries.getSnapshot()[id]
+    if (!doc?.connectionId || !isQueryDocument(doc) || doc.multiMode || !connections.isLive(doc.connectionId) ||
+      !knownSession(state) || state?.jobs?.length || state?.running) return
+    const provider = doc.provider ?? 'sqlserver'
+    const connection = connections.get(doc.connectionId)
+    if (!connection || (connection.providerId ?? 'sqlserver') !== provider ||
+      (provider === 'sqlserver' ? !doc.database : doc.database && !/^\w{1,1024}$/.test(doc.database))) return
+    const session = activeSession(state, provider)
+    const fresh = provider === 'bigquery' && runsFresh(doc, settings.get('queryExecution.bigQuery.queryMode'))
+    const epoch = session && this.epochs.get(session)
+    if (session && (!epoch || fresh)) return
+    const request: QueryRunHints = epoch ? { session: 'reuse', schema: false, contextEpoch: epoch }
+      : { session: fresh ? 'fresh' : 'initial', schema: false }
+    const revision = connections.bindingRevision(connection)
+    const current = () => {
+      const now = queries.getSnapshot()[id], selected = documents.get(id)
+      return !!selected && !selected.multiMode && selected.database === doc.database &&
+        selected.connectionId === connection.id && selected.targetId === doc.targetId &&
+        connections.isLive(connection.id) && connections.get(connection.id)?.generation === connection.generation &&
+        connections.bindingRevision(connection) === revision && knownSession(now) && !now?.jobs?.length &&
+        activeSession(now, provider) === session && (!session || this.epochs.get(session) === epoch) &&
+        (provider !== 'bigquery' || runsFresh(selected, settings.get('queryExecution.bigQuery.queryMode')) === fresh)
+    }
+    return { current, request }
+  }
+
   capture(tabId: string, queryId: string, sql: string, line: number, column: number, map?: readonly LineMapSegment[]) {
     this.invalidate(tabId)
     const { documents, connections, queries, settings } = this.deps

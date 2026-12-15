@@ -256,7 +256,40 @@ async function configure(page, application, failures) {
   await editorTextbox(page).focus()
 }
 
+async function checkRunReview(page, mod, application, languageCalls, provider) {
+  const before = await activity(languageCalls)
+  const script = 'DELETE FROM Orders;\nSELECT 42'
+  await settings(page, { enabled: true, 'run.mode': 'always', 'run.label': 'kind', 'run.readsOnly': true })
+  await pasteScript(page, mod, application, script)
+  await page.keyboard.press('Escape')
+  await page.keyboard.press(`${mod}+Home`)
+  const actions = queryHintActions(page)
+  await expect(actions).toHaveText(['Run SELECT'])
+  await settings(page, { 'run.readsOnly': false })
+  await expect(actions).toHaveText(['Run DELETE', 'Run SELECT'])
+  await captureEditor(page, provider + '-run-statement')
+  for (const [mode, kind, statement, line] of [['detailed', 'SELECT', 'SELECT 42', 2], ['compact', 'DELETE', 'DELETE FROM Orders;', 1]]) {
+    await settings(page, { 'run.review': mode })
+    await actions.filter({ hasText: 'Run ' + kind }).click()
+    const dialog = page.getByRole('dialog', { name: 'Review ' + kind })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByLabel('SQL to execute')).toHaveText(statement)
+    expect((await languageCalls('language.resolveStatement')).at(-1).params).toMatchObject({ line, column: 1, mode: 'execute' })
+    await dialog.screenshot({ path: imagePath(provider + '-review-' + mode) })
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+  }
+  await editorTextbox(page).focus()
+  await page.keyboard.press(`${mod}+A`)
+  await expect(actions).toHaveCount(0)
+  expect(await activity(languageCalls)).toEqual(before)
+  await settings(page, { 'run.readsOnly': null, 'run.review': null, 'run.label': null, 'run.mode': null })
+  await pasteScript(page, mod, application, hintSamples[provider])
+  await page.keyboard.press('Escape')
+}
+
 async function checkRunHints(page, mod, application, languageCalls, provider) {
+  await checkRunReview(page, mod, application, languageCalls, provider)
   const big = provider === 'bigquery', original = hintSamples[provider]
   const actions = queryHintActions(page)
   const shows = text => actions.filter({ hasText: text })
@@ -494,7 +527,45 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await expect(labels(page)).toHaveCount(0)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.bigquery)
   expect(await activity(languageCalls)).toEqual(before)
+  // A normal edit starts one existing diagnostic. Presentation and inspection cannot add more.
+  const actions = queryHintActions(page)
+  const dryRuns = async () => (await languageCalls('bigquery.dryRun')).length
+  const requests = await dryRuns()
+  await settings(page, { enabled: true, 'scanBytes.mode': 'always', 'scanCost.mode': 'always', 'estimateDetails.mode': 'always',
+    'outputType.detail': 'detailed' })
+  expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.dryRunDiagnostics': true }))).toMatchObject({ ok: true })
+  await expect(actions).toHaveCount(0)
+  await editorTextbox(page).focus()
+  await page.keyboard.press(`${mod}+End`)
+  await page.keyboard.type(' ')
+  await page.keyboard.press('Backspace')
+  await expect(actions).toHaveText(['Estimated 5.00 GiB', 'Estimated $0.03', 'View estimate'])
+  await captureEditor(page, 'estimate')
+  await actions.filter({ hasText: 'View estimate' }).click()
+  await expect(option(page, 'US on-demand pricing')).toBeVisible()
+  await page.screenshot({ path: imagePath('estimate-details') })
+  await page.keyboard.press('Escape')
+  await settings(page, { 'scanBytes.mode': 'off', 'estimateDetails.mode': 'off' })
+  await expect(actions).toHaveText('Estimated $0.03')
+  await captureEditor(page, 'estimate-price')
+  expect(await page.evaluate(() => window.varia.updateSettings({ 'queryExecution.bigQuery.showCost': 'bytes' }))).toMatchObject({ ok: true })
+  await expect(actions).toHaveCount(0)
+  await settings(page, { 'scanBytes.mode': 'always', 'scanBytes.unit': 'mib' })
+  await expect(actions).toHaveText('Estimated 5,120 MiB')
+  await captureEditor(page, 'estimate-bytes')
+  await settings(page, { 'scanBytes.mode': 'off', 'estimateDetails.mode': 'always' })
+  await expect(actions).toHaveText('View estimate')
+  await actions.click()
+  await expect(quickInputRows(page)).toHaveCount(2)
+  await expect(quickInput(page)).not.toContainText(/\$|GiB|MiB|on-demand pricing/)
+  await page.keyboard.press('Escape')
+  expect(await dryRuns()).toBe(requests + 1)
+  await settings(page, { enabled: false, 'scanBytes.mode': null, 'scanCost.mode': null, 'estimateDetails.mode': null,
+    'scanBytes.unit': null, 'outputType.detail': null })
+  await expect(actions).toHaveCount(0)
+  expect(await page.evaluate(() => window.varia.updateSettings({
+    'textEditor.googleSql.dryRunDiagnostics': null, 'queryExecution.bigQuery.showCost': null
+  }))).toMatchObject({ ok: true })
   await checkRunHints(page, mod, application, languageCalls, 'bigquery')
-  expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.dryRunDiagnostics': null }))).toMatchObject({ ok: true })
   console.log('Query hints: the saved BigQuery override and GoogleSQL ordinals work in a second session.')
 }

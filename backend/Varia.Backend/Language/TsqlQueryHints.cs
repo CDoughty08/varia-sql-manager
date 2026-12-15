@@ -18,8 +18,9 @@ internal sealed class TsqlQueryHints(QueryHintRequest request, string? target, T
 
     internal void Bind()
     {
-        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal"))) facts.Incomplete("unsupported");
-        if (!types && !nullability && !ordinals) return;
+        var run = request.Families.Contains("run");
+        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "run"))) facts.Incomplete("unsupported");
+        if (!types && !nullability && !ordinals && !run) return;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var tokens = parser.GetTokenStream(new StringReader(request.Text), out var lexErrors);
         token.ThrowIfCancellationRequested();
@@ -30,6 +31,8 @@ internal sealed class TsqlQueryHints(QueryHintRequest request, string? target, T
             facts.Incomplete("unsupported");
             return;
         }
+        if (run) QueryRunAnchors.Plan(facts, script, token);
+        if (!types && !nullability && !ordinals) return;
         Plan(script);
         if (slots.Count > QueryHintBuilder.MaxItems || catalog?.Resolve() == false)
         {

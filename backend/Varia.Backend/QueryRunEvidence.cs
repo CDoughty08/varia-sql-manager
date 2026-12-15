@@ -6,7 +6,8 @@ using Varia.Backend.BigQuery;
 namespace Varia.Backend;
 
 // Epochs are opaque, session-local capabilities for continuity only. Neither a server session id nor SQL goes on this wire.
-internal sealed record QueryRunHints(string Session, bool Schema, string? ContextEpoch = null);
+internal sealed record QueryRunHints(string Session, bool Schema, string? ContextEpoch = null,
+    bool? Guarded = null, string? EstimateEpoch = null);
 internal sealed record QueryRunColumn(int Ordinal, string? Name, string? Type, bool? Nullable);
 internal sealed record QueryRunProof(string QueryId, string Session, string ContextEpoch, string Kind, int Start, int End,
     uint? ResultId = null, QueryRunColumn[]? Schema = null, bool? JobVerified = null);

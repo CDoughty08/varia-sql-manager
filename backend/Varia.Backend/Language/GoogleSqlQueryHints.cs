@@ -26,8 +26,9 @@ internal sealed class GoogleSqlQueryHints(QueryHintRequest request, GoogleSqlHin
     private void Analyze()
     {
         token.ThrowIfCancellationRequested();
-        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal"))) facts.Incomplete("unsupported");
-        if (!types && !nullability && !ordinals) return;
+        var run = request.Families.Contains("run");
+        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "run"))) facts.Incomplete("unsupported");
+        if (!types && !nullability && !ordinals && !run) return;
         var (script, stats) = GoogleSqlParser.ParseWithStats(request.Text, new(MaxNestingDepth: 64));
         token.ThrowIfCancellationRequested();
         if (stats.BudgetExhausted || script.HasErrors || script.HasUnparsedStatements)
@@ -40,6 +41,8 @@ internal sealed class GoogleSqlQueryHints(QueryHintRequest request, GoogleSqlHin
 
         // SET can change the job's default dataset for the entire script, including preceding statements.
         // Keep dynamic SQL, temp DDL and procedural blocks out of this simple lexical environment as well.
+        if (run) QueryRunAnchors.Plan(facts, script.Statements, token);
+        if (!types && !nullability && !ordinals) return;
         if (script.Statements.Any(s => s is not (GoogleSqlEmptyStatement or GoogleSqlDeclareStatement or GoogleSqlQueryStatement)))
         {
             facts.Incomplete("unsupported");

@@ -2977,6 +2977,18 @@ async function workbench(id, method, params, credit) {
   }
   switch (method) {
     case 'system.health': return respond(id, { protocolVersion: 2, runtime: 'fake', platform: process.platform, smoVersion: 'fake', sqlClientVersion: 'fake', sqliteVersion: '3.0.0' })
+    case 'bigquery.dryRun': {
+      if (!params.hintEvidence || params.sql.replaceAll('\r\n', '\n') !== hintSamples.bigquery) {
+        return respond(id, { faked: true, bytesProcessed: 0 })
+      }
+      return respond(id, {
+        bytesProcessed: 5 * 2 ** 30, statementType: 'SELECT', bytesPresent: true, inSession: false,
+        contextEpoch: 'a'.repeat(params.sessionId ? 64 : 32),
+        ...params.hintEvidence === 'schema' ? { schemaComplete: true, schema: [
+          { name: 'id', type: 'INT64', mode: 'REQUIRED' }, { name: 'customer', type: 'STRING', mode: 'NULLABLE' }
+        ] } : {}
+      })
+    }
     case 'bigquery.account': return respond(id, { kind: 'emulator', account: 'Anonymous (emulator)' })
     case 'language.lookup': {
       const conn = workbenchConnections.get(params.connectionId)

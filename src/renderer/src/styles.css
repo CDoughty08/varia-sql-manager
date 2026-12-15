@@ -491,6 +491,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .monaco-editor .varia-bookmark { color: var(--varia-editorBookmark-foreground); }
 /* Keep labels in the text flow and hint controls in the editor overlay, beneath sticky scroll and Find. */
 .monaco-editor .query-hint-inline, .monaco-editor .query-hint-gap { display: none; }
+.connection-modal.query-run-review { width: min(44rem, 94vw); max-height: 90vh; }
+.query-run-review strong { overflow-wrap: anywhere; }
+.query-run-review pre { overflow: auto; white-space: pre; unicode-bidi: isolate; max-height: 25vh; padding: var(--varia-space-2); color: var(--varia-foreground); background: var(--varia-editor-background); font-family: var(--varia-font-mono); }
+.query-run-review pre.expanded { max-height: 48vh; }
 .monaco-editor .query-hint-inline { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); font-weight: 400; font-style: normal; letter-spacing: normal; color: var(--varia-foreground); unicode-bidi: isolate; cursor: default; user-select: none; }
 .monaco-editor .query-hint-actions { inset: 0; pointer-events: none; user-select: none; }
 .query-hint-row { position: absolute; display: flex; align-items: center; gap: var(--varia-space-1); }

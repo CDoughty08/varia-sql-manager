@@ -6,19 +6,19 @@ namespace Varia.Backend.Language;
 
 /// <summary>Only a path whose effective defaults and temporary shadowing are known may reach a persistent
 /// index entry. A fully qualified path needs neither. Recheck the session before returning dependent facts.</summary>
-internal sealed record GoogleSqlHintContext(string? Project, string? Dataset, string? SessionId)
+internal sealed record GoogleSqlHintContext(string? Project, string? Dataset, string? SessionEpoch)
 {
     internal static GoogleSqlHintContext Capture(LanguageContext context, string? project, BigQueryTabSession? session)
     {
         if (session is null) return new(project, context.Dataset, null);
+        var epoch = session.StableHintEpoch();
         var id = session.Id;
-        if (session.Connection.Id != context.ConnectionId || session.Active || session.Tail is not null ||
-            session.DefaultsStale || id is not null && !session.HasKnownDefaults ||
-            session.DefaultProjectSet && session.DefaultProject != project || id != session.Id)
-            return new(null, null, id);
+        if (session.Connection.Id != context.ConnectionId || epoch is null ||
+            session.DefaultProjectSet && session.DefaultProject != project || epoch != session.StableHintEpoch())
+            return new(null, null, epoch);
         // The temp list can omit tables from jobs before adoption, incomplete child listings or a capped list.
         // Until the session can prove its history complete, only a tab without a session can use one-part names.
-        return new(project, id is null ? context.Dataset : null, id);
+        return new(project, id is null ? context.Dataset : null, epoch);
     }
 
     internal (string Project, string Dataset, string Table)? Resolve(string[] path)

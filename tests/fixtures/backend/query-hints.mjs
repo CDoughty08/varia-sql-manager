@@ -37,6 +37,13 @@ export function queryHintReply({ context, version, text, families }) {
   const provider = context.providerId
   const items = []
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
+  if (context.connectionId && families.includes('run') && text.replaceAll('\r\n', '\n') === 'DELETE FROM Orders;\nSELECT 42') {
+    result.executions = [
+      { span: { start: 0, end: text.indexOf(';') + 1 }, kind: 'delete', verifiedRead: false },
+      { span: { start: text.indexOf('SELECT'), end: text.length }, kind: 'select', verifiedRead: true }
+    ]
+    return result
+  }
   if (!context.connectionId || text.replaceAll('\r\n', '\n') !== hintSamples[provider]) return result
   items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true })
   const column = (ordinal, name, type, nullable) => {

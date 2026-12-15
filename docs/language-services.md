@@ -39,6 +39,40 @@ to move to the expression or an action to open its grid or job details.
 | Nullability | Show nullable expressions or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
 | Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
 
+### Read a BigQuery estimate
+
+With dry-run diagnostics enabled, pause after editing a single GoogleSQL query. **Estimated bytes scanned**,
+**Estimated scan cost** and **Estimate details** reuse a matching dry run. Turning on a hint or opening
+**View estimate** never requests another dry run. A price uses the existing US on-demand rate and can differ
+from actual charges. **Query Execution › BigQuery › Cost › Bytes only** hides prices, including in details.
+
+Choose units for the scan size. For each hint, decide whether to require an estimate above the warning
+threshold or include incomplete estimates. Lower bounds are labelled. A missing or simulated estimate never
+appears as a numeric zero. These choices leave execution prompts and billing limits unchanged.
+
+**Use BigQuery dry-run schemas** can supplement type and nullability hints when the returned schema matches
+every output. It takes effect on a subsequent ordinary dry run. An edit, target change, session change or
+unverifiable statement removes stale evidence. Scripts, remote result estimates and ambiguous output lists
+cannot establish a schema for an individual SELECT.
+
+### Review a statement before running it
+
+On a connected tab, clear any selections and choose **Show Query Hints Now**. Next to a statement
+such as `SELECT 42`, choose **Run this statement**. Review the destination, starting position and
+complete SQL. Choose **Cancel** or press Escape to leave the query alone. Choosing **Run statement**
+continues through the usual read-only and safety checks. BigQuery also requires a fresh dry run.
+Cancel and start again if you change the query, target or settings.
+
+In **Options › Text Editor › Query Hints › Statements**, **Run statement** starts on demand.
+Change the label to **Run** or include the statement kind. Compact and expanded previews both
+show all the SQL. **Only verified reads** limits the action to simple expressions without table or
+function dependencies. Turning it off also allows supported top-level reads and writes. Always
+review what a `WITH` clause feeds. The action shows the statement that consumes it.
+
+Run stays hidden when the session or statement scope is uncertain. A script with multiple SQL Server
+batches, a selection, an earlier context change or a required declaration can prevent an exact match.
+If format on execute changes the text, choose the action again to review the new version.
+
 ### Revisit a completed statement
 
 In **Options › Text Editor › Query Hints › Statements**, enable the hints you want before running SQL.
