@@ -66,9 +66,9 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     (focus.End <= statement.Span.Start || focus.Start >= statement.Span.End):
                     declarations = false;
                     break;
-                case GoogleSqlQueryStatement local when stars && LocalSources(local.Query, out var body, out var inputs):
+                case GoogleSqlQueryStatement statementWithStars when stars && StarSources(statementWithStars.Query, out var body, out var inputs):
                     declarations = false;
-                    if (!Project(body, Span(local), inputs: inputs)) return;
+                    if (!Project(body, Span(statementWithStars), inputs: inputs)) return;
                     break;
                 case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression select } query when Flat(select):
                     declarations = false;
@@ -186,8 +186,11 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             ReturnsRows: parent is null ? true : null, SetOperator: operation?.OperatorKeyword.Text.ToLowerInvariant()))) return false;
         // A simple grouping clause still has addressable output positions. Do not infer grouped type
         // or nullability from the input row. Keep only the proven prefix for GROUP BY and ORDER BY.
-        var infer = (types || nullability) && select.GroupByClause is null && inputs is null;
+        var direct = inputs is null or [{ Projection: not null }];
+        var infer = (types || nullability) && select.GroupByClause is null && direct;
         List<int>? outputs = ordinals ? [] : null;
+        // A star can insert a source ID between two expressions. Record actual output IDs for trace.
+        List<(GoogleSqlExpressionNode Expression, int Id)>? traced = trace && direct ? [] : null;
         int? ordinal = 1;
         var source = select.FromClause?.Source as GoogleSqlTableReference;
         foreach (var item in select.Items)
@@ -214,9 +217,10 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
 
             var output = (GoogleSqlExpressionSelectItem)item;
             if (ordinal.HasValue) outputs?.Add(next);
-            if (!Output(output.Expression, scope, ordinal++, infer, source, output.Alias?.Alias, inputs is not null)) return false;
+            traced?.Add((output.Expression, next));
+            if (!Output(output.Expression, scope, ordinal++, infer, source, output.Alias?.Alias, !direct)) return false;
         }
-        if (trace && inputs is null && !TraceProjection(select, scope, source)) return false;
+        if (traced is not null && !TraceProjection(traced, scope, source, inputs?[0].Id)) return false;
         if (outputs is not { } prefix) return true;
         if (select.GroupByClause is { } group)
             foreach (var item in group.Items)
@@ -459,9 +463,9 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         return true;
     }
 
-    private bool TraceProjection(GoogleSqlSelectExpression select, int scope, GoogleSqlTableReference? source)
+    private bool TraceProjection(List<(GoogleSqlExpressionNode Expression, int Id)> outputs, int scope,
+        GoogleSqlTableReference? source, int? sourceId)
     {
-        int? sourceId = null;
         string? qualifier = null;
         if (source is not null)
         {
@@ -469,17 +473,19 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                 (source.Alias is { } alias ? Identifier(alias.Alias) : path[^1]) is { } name)
             {
                 qualifier = Key(name);
-                sourceId = next;
-                if (!facts.Add(new QueryHintItem(next++, "source", Span(source.Name), Scope: scope,
-                    Name: new(path[^1], "syntax")))) return false;
+                if (sourceId is null)
+                {
+                    sourceId = next;
+                    if (!facts.Add(new QueryHintItem(next++, "source", Span(source.Name), Scope: scope,
+                        Name: new(path[^1], "syntax")))) return false;
+                }
             }
             else facts.Incomplete("unsupported");
         }
-        for (var i = 0; i < select.Items.Count; i++)
+        foreach (var (expression, id) in outputs)
         {
             token.ThrowIfCancellationRequested();
-            if (select.Items[i] is GoogleSqlExpressionSelectItem item && !Star(item) &&
-                !Trace(item.Expression, scope, scope + i + 1, sourceId, qualifier)) return false;
+            if (!Trace(expression, scope, id, sourceId, qualifier)) return false;
         }
         return true;
     }

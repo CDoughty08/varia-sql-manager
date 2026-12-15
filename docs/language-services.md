@@ -46,7 +46,9 @@ independently. Each has separate switches for qualified and unqualified stars. *
 list you can filter without editing the query. Choose the maximum preview length and whether to show available types
 and warn about repeated names. The total always describes the entire expansion.
 
-Only a complete list from the local editor and available index can produce a hint. A missing hint leaves the
+Only a complete list from the local editor and available index can produce a hint. In BigQuery the count
+includes each top-level field once, including a repeated field. A partial schema, a sample shard or a list
+of nested paths alone cannot establish that order. A missing hint leaves the
 existing Quick Fix available under its usual conditions. **Expand \*** invokes the same edit with the same
 formatting and confirmation limit. Cancel leaves the text untouched. Undo restores the original star.
 

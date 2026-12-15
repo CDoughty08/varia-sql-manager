@@ -1,4 +1,5 @@
 using System.Text.Json;
+using TableField = Google.Apis.Bigquery.v2.Data.TableFieldSchema;
 using Varia.Backend.BigQuery;
 using Varia.Backend.Language;
 using Varia.Backend.Search;
@@ -32,6 +33,7 @@ internal static class GoogleSqlQueryHintChecks
         Expressions(check);
         ProjectionSites(check);
         Stars(check);
+        PersistentStars(check, connection);
         Mappings(check);
         Limits(check);
         Metadata(check, connection);
@@ -390,6 +392,127 @@ internal static class GoogleSqlQueryHintChecks
         catch (OperationCanceledException) { check(true, "GoogleSQL analysis observes cancellation before parsing"); }
     }
 
+    private static void PersistentStars(Action<bool, string> check, BigQueryConnection connection)
+    {
+        using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost()) { EvictionEnabled = true };
+        search.TrackBigQuery(connection.Id);
+        var index = search.IndexForChecks(connection.Id);
+        static BigQueryDetail Schema(params TableField[] fields) =>
+            BigQueryEntries.FromTable(new Google.Apis.Bigquery.v2.Data.Table { Type = "TABLE", Schema = new() { Fields = fields } });
+        static TableField Field(string name) => new() { Name = name, Type = "INTEGER", Mode = "REQUIRED" };
+        static BigQueryEntry Entry(string name, BigQueryDetail detail) => new("bqTable", "bqTables", null, name, 1, null, Detail: detail);
+        var complete = Schema(Field("Id"), new() { Name = "items", Type = "RECORD", Mode = "REPEATED", Fields = [Field("amount")] },
+            new() { Name = "tags", Type = "STRING", Mode = "REPEATED" }, new() { Name = "note", Type = "STRING" });
+        var other = Schema(Field("Id"), Field("number"));
+        var read = new BigQueryReader(search.Limits, search.Pool, null).Read(Project, Dataset, [
+            Entry("Orders", complete), Entry("orders", other), Entry("Legacy", complete with { Metadata = null }),
+            Entry("Unconfirmed", complete with { Unconfirmed = true }), Entry("PutBack", complete with { PutBack = true }),
+            Entry("Prior", complete with { Carried = true, Stale = true }), Entry("Cut", complete with { ColumnsCut = true }),
+            Entry("Bulk", complete with { Metadata = BigQueryMetadata.Bulk, Bulk = true }),
+            Entry("ListedView", complete) with { Kind = "bqView", Folder = "bqViews" },
+            Entry("Events20251002", complete) with { Shards = new("Events", 2, "20251001", "20251002") },
+            Entry("MissingPaths", Schema(Field("x"), Field("with.dot"))), Entry("Duplicates", Schema(Field("x"), Field("X"))),
+            Entry("MissingFields", Schema(Field("x"), new() { Name = "s", Type = "RECORD" })),
+            Entry("Pseudo", Schema(Field("x"), Field("_PartitionTime"))),
+            Entry("Wide", Schema([.. Enumerable.Range(0, QueryHintBuilder.MaxItems + 1).Select(i => Field("c" + i))]))
+        ], children: true, definitions: true)!;
+        index.Put(read);
+        read.MarkStored(1);
+        var lookup = new BigQueryLookup(Project, [], [read], null, [], false, true, search.Budget,
+            arraysBuilt: () => throw new Exception("star requests must not build lookup arrays"),
+            onUsed: _ => throw new Exception("star requests must not touch recency"), ledger: search.Ledger);
+        bool Current(DatabaseIndex held) => search.BigQueryHintsCurrent(connection.Id, held);
+        BigQueryTabSession? session = null;
+        QueryHintResult Stars(string sql, params string[] families) =>
+            Bind(sql, families.Length == 0 ? ["starCount"] : families, lookup, connection.Id, _ => session, current: Current);
+
+        foreach (var family in new[] { "starCount", "starPreview", "starAction" })
+        {
+            const string sql = "SELECT t.* FROM Sales.Orders AS t";
+            var result = Stars(sql, family);
+            check(result is { Reasons: ["unknownWidth"], Items: [_, { Name.Value: "t", Local: null, Path: [Project, Dataset, "Orders"] },
+                    { Kind: "star", Source: 1 }], Projections: [{ Path: [Project, Dataset, "Orders"], Columns: ["Id", "items", "tags", "note"] } shape] }
+                && sql[result.Items[1].Span.Start..result.Items[1].Span.End] == "Sales.Orders"
+                && sql[result.Items[2].Span.Start..result.Items[2].Span.End] == "t.*"
+                && (family == "starPreview" ? shape.Types is ["INT64", "ARRAY<STRUCT>", "ARRAY<STRING>", null] : shape.Types is null),
+                family + " projects only exact root fields in REST order and leaves the missing mode unknown");
+        }
+        var joined = Stars("SELECT *, r.* FROM Sales.Orders l JOIN Sales.orders r USING (Id)");
+        check(joined is { Items: [_, { Name.Value: "l" }, { Name.Value: "r" }, { Sources: [1, 2] }, { Source: 2 }],
+                Projections: [{ Path: [Project, Dataset, "Orders"] }, { Path: [Project, Dataset, "orders"], Columns: ["Id", "number"] }] },
+            "case-sensitive BigQuery table names retain separate projections in join order");
+        check(Stars("SELECT l.*, r.* FROM Orders l JOIN `varia-emulator.Sales.Orders` r USING (Id); SELECT * FROM Sales.Orders")
+                is { Projections.Count: 1, Items: [_, { Id: 1 }, { Source: 1 }, { Id: 3 }, { Source: 3 }, _, { Id: 6 }, { Source: 6 }] },
+            "resolved paths deduplicate across aliases, spellings and statements without reusing syntax IDs");
+        check(Stars("WITH Orders AS (SELECT 1 AS Id) SELECT * FROM Orders l JOIN Sales.orders r USING (Id)")
+                is { Items: [_, { Local: true, Path: null }, { Path: [Project, Dataset, "orders"] }, { Sources: [1, 2] }], Projections.Count: 1 },
+            "a local CTE shadows the configured dataset while an independent explicit object stays available");
+        check(Stars("SELECT t.* EXCEPT (note) REPLACE (4 AS Id) FROM Sales.Orders t") is
+                { Items: [_, { Name.Value: "t" }, { Source: 1 }], Projections: [{ Columns: ["Id", "items", "tags", "note"] }] },
+            "the helper receives the original shape before exclusions and replacements");
+        var adjacent = Stars("SELECT t.Id, t.*, t.Id AS tail FROM Sales.Orders t ORDER BY 1", "starAction", "trace", "outputType", "ordinal");
+        check(adjacent is { Items: [_, { Type.Value.Base: "INT64", Ordinal: 1 }, { Id: 2, Kind: "source" }, { Source: 2 },
+                { Type.Value.Base: "INT64", Ordinal: null }, { Kind: "ordinal", Output: 1 }],
+                Edges: [{ From: 2, To: 1 }, { From: 2, To: 4 }] },
+            "a source inserted before the star cannot displace unrelated output types, ordinal targets or trace IDs");
+        check(Stars("SELECT * FROM Sales.Orders", "outputType") is { Projections: null, Items: [_, { Source: null }] },
+            "complete metadata is never sent with wildcard families disabled");
+        foreach (var table in new[] { "Legacy", "Unconfirmed", "PutBack", "Prior", "Cut", "Bulk", "ListedView", "Events20251002",
+            "MissingPaths", "Duplicates", "MissingFields", "Pseudo", "ORDERS" })
+            check(Stars("SELECT * FROM Sales." + table) is { Projections: null, Items: [_, { Source: null }] },
+                "a partial, indirect or incorrectly cased schema never proves a wildcard on " + table);
+        foreach (var sql in new[]
+        {
+            "WITH Orders AS (SELECT 1 AS x) SELECT * FROM orders", "SELECT * FROM Sales.orders Sales, Sales.Orders t",
+            "WITH `Sales.Orders` AS (SELECT 1 AS x) SELECT * FROM `Sales.orders`",
+            "SELECT * FROM _SESSION.Orders", "SELECT * FROM sales.Orders", "SELECT * FROM `varia-emulator.Sales.Orders*`",
+            "SELECT items.* FROM Sales.Orders items", "SELECT * EXCEPT (missing) FROM Sales.Orders",
+            "SELECT * FROM Sales.Orders; SET @@dataset_id = 'other'", "CREATE TEMP TABLE Orders AS SELECT 1 AS x; SELECT * FROM Orders"
+        })
+            check(Stars(sql) is { Projections: null } rejected && rejected.Items.All(i => i.Source is null && i.Sources is null),
+                "no catalog fallback for an ambiguous source or unsupported syntax in " + sql);
+        var wide = Stars("SELECT * FROM Sales.Wide");
+        check(wide.Reasons.Contains("budget") && wide.Projections is null, "a wide table cannot publish a partial shape");
+
+        session = new BigQueryTabSession(Document, connection) { Id = "adopted" };
+        check(Stars("SELECT * FROM Orders").Projections is null && Stars("SELECT * FROM Sales.Orders").Projections is null &&
+            Stars("SELECT * FROM `varia-emulator.Sales.Orders`").Projections is { Count: 1 },
+            "unknown session defaults require a fully qualified table");
+        session.SetDefaults(Project, Dataset, true);
+        check(Stars("SELECT * FROM Orders").Projections is null && Stars("SELECT * FROM Sales.Orders").Projections is { Count: 1 },
+            "known defaults do not prove a complete temporary table history");
+        session = null;
+        var captured = false;
+        try
+        {
+            Bind("SELECT * FROM Sales.Orders", ["starAction"], lookup, connection.Id, _ =>
+            {
+                if (captured) session = new BigQueryTabSession(Document, connection) { Id = "new-session" };
+                captured = true;
+                return session;
+            }, current: Current);
+            check(false, "a session change while reading a wildcard published a stale result");
+        }
+        catch (RequestException error) { check(error.Code == "STALE", "session identity is rechecked before publishing star projections"); }
+        session = null;
+        var retired = false;
+        try
+        {
+            Bind("SELECT * FROM Sales.Orders", ["starAction"], lookup, connection.Id, current: held =>
+            {
+                if (retired) return false;
+                var valid = Current(held);
+                retired = true;
+                return valid;
+            });
+            check(false, "a retired dataset published a stale result");
+        }
+        catch (RequestException error) { check(error.Code == "STALE", "a dataset invalidated during a star lookup retires its proof"); }
+        index.Evict(read, IndexLedgerTier.Children);
+        check(Stars("SELECT * FROM Sales.Orders") is { Projections: null, ColdDatabases: ["varia-emulator.Sales"] } && read.Table.ChildrenCold,
+            "a cold wildcard cannot cause a load or borrow an earlier request's cached proof");
+    }
+
     private static void Metadata(Action<bool, string> check, BigQueryConnection connection)
     {
         using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost()) { EvictionEnabled = true };
@@ -422,7 +545,7 @@ internal static class GoogleSqlQueryHintChecks
             check(Known($"SELECT S.iD FROM {path} AS s"), "exact GoogleSQL table and case-insensitive alias/column for " + path);
         check(Local("SELECT * FROM Orders", families: ["starCount", "starPreview", "starAction"]) is
             { Projections: null, Items: [_, { Kind: "star", Source: null, Sources: null }] },
-            "even a hot detailed GoogleSQL object cannot certify a complete persistent field list");
+            "a hot legacy GoogleSQL object without structured metadata cannot certify a complete field list");
         check(Local("SELECT Id, Label, price FROM Orders", families: Both) is
             { IsIncomplete: true, Items: [_, { Type.Value.Base: "INT64", Nullable: null },
                 { Type.Value.Base: "STRING", Type.Value.Capacity: null, Nullable: null },

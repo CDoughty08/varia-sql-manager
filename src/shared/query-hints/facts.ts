@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isBigQueryName } from '../bigquery/names'
 import { languageLimits } from '../language-service'
 import { providerIds, type ProviderId } from '../providers'
 
@@ -151,11 +152,19 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
   let projected = 0
   const paths = new Set<string>()
   const referenced = new Set<string>()
-  if (value.projections && (value.provider !== 'sqlserver' || passive && !passive.connected)) return false
+  if (value.projections && passive && !passive.connected) return false
   for (const projection of value.projections ?? []) {
     const key = JSON.stringify(projection.path)
     projected += projection.columns.length
     if (paths.has(key) || projected > queryHintLimits.items) return false
+    if (value.provider === 'bigquery') {
+      const [project, dataset, table] = projection.path
+      if (!isBigQueryName('project', project) || !isBigQueryName('dataset', dataset) || !isBigQueryName('table', table) ||
+        /^(?:_SESSION|INFORMATION_SCHEMA)$/i.test(dataset) ||
+        projection.columns.some(name => !isBigQueryName('column', name) ||
+          /^_(?:PARTITIONTIME|PARTITIONDATE|TABLE_SUFFIX|FILE_NAME|CHANGE_TYPE|CHANGE_TIMESTAMP|CHANGE_SEQUENCE_NUMBER|ROW_TIMESTAMP)$/i.test(name)) ||
+        new Set(projection.columns.map(name => name.toLowerCase())).size !== projection.columns.length) return false
+    }
     paths.add(key)
     for (const part of projection.path) metadataBytes += encoder.encode(part).length
     for (const name of projection.columns) metadataBytes += encoder.encode(name).length

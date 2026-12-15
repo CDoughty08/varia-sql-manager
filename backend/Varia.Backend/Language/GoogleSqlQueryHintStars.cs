@@ -4,26 +4,29 @@ namespace Varia.Backend.Language;
 
 internal sealed partial class GoogleSqlQueryHints
 {
-    private sealed class StarInput(QueryHintSpan span, string? name, HashSet<string> columns)
+    private readonly HashSet<QueryHintProjection> projected = new(ReferenceEqualityComparer.Instance);
+
+    private sealed class StarInput(QueryHintSpan span, string? name, HashSet<string> columns, QueryHintProjection? projection = null)
     {
         internal readonly QueryHintSpan Span = span;
         internal readonly string? Name = name;
         internal readonly HashSet<string> Columns = columns;
+        internal readonly QueryHintProjection? Projection = projection;
         internal int? Id;
     }
 
-    // The persistent BigQuery index cannot yet certify a complete projection. A query-local
-    // SELECT with distinct, explicit output names can. Never fall back to the catalog for a CTE.
-    private bool LocalSources(GoogleSqlQueryExpression query, out GoogleSqlSelectExpression select, out List<StarInput> inputs)
+    // Resolve local declarations first. A catalog hit cannot disambiguate a local name or
+    // an implicit UNNEST rooted at an earlier range variable.
+    private bool StarSources(GoogleSqlQueryExpression query, out GoogleSqlSelectExpression select, out List<StarInput> inputs)
     {
         select = null!;
         inputs = [];
         var ctes = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (query is GoogleSqlWithQueryExpression withQuery)
         {
             if (withQuery.WithClause.RecursiveKeyword is not null ||
                 withQuery.WithClause.Ctes.Count > QueryHintBuilder.MaxStarSources) return false;
-            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var cte in withQuery.WithClause.Ctes)
             {
                 token.ThrowIfCancellationRequested();
@@ -60,6 +63,15 @@ internal sealed partial class GoogleSqlQueryHints
                     var exposed = table.Alias is null ? name : Identifier(table.Alias.Alias);
                     if (exposed is null || !aliases.Add(exposed)) return false;
                     list.Add(new(Span(table.Name), exposed, columns));
+                    return true;
+                case GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null } persistent:
+                    if (Single(persistent.Name) is { } possibleCte && names.Contains(possibleCte) ||
+                        TablePath(persistent.Name) is not { } path ||
+                        (path.Length == 1 ? names : aliases).Contains(path[0])) return false;
+                    var range = persistent.Alias is null ? path[^1] : Identifier(persistent.Alias.Alias);
+                    if (range is null || !aliases.Add(range) ||
+                        catalog.Wildcard(persistent, request.Families.Contains("starPreview")) is not { } shape) return false;
+                    list.Add(new(Span(persistent.Name), range, shape.Names, shape.Projection));
                     return true;
                 case GoogleSqlSubqueryTableExpression derived when Shape(derived.Query) is { } fields:
                     var alias = derived.Alias is null ? null : Identifier(derived.Alias.Alias);
@@ -108,9 +120,12 @@ internal sealed partial class GoogleSqlQueryHints
                     var input = inputs[i];
                     if (input.Id is null)
                     {
+                        var projection = input.Projection;
+                        if (projection is not null && projected.Add(projection) && !facts.Project(projection)) return false;
                         input.Id = next++;
                         if (!facts.Add(new QueryHintItem(input.Id.Value, "source", input.Span, Scope: scope,
-                            Name: input.Name is null ? null : new(input.Name, "syntax"), Local: true))) return false;
+                            Name: input.Name is null ? null : new(input.Name, "syntax"), Path: projection?.Path,
+                            Local: projection is null ? true : null))) return false;
                     }
                     ids[i] = input.Id.Value;
                 }
