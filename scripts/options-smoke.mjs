@@ -657,6 +657,8 @@ try {
   } finally { await studioWindow.dispose() }
   await dialog().getByRole('button', { name: 'Set as T-SQL default', exact: true }).click()
   await expect(bar.getByText(/Active .T-SQL./)).toContainText('Custom')
+  // Promotion removes its focused button. The modal guard recovers focus on the next frame.
+  await expect.poll(() => dialog().evaluate(el => el.contains(el.ownerDocument.activeElement))).toBe(true)
   await pressToClose(options, 'Escape')
   await closed()
   await textbox().filter({ visible: true }).focus()
