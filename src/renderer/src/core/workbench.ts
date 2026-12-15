@@ -1086,7 +1086,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     notify: toast => { notifications.notify(toast) },
     refreshIntelliSense: documentId => commands.execute('edit.refreshIntelliSense', { tabId: documentId }, 'api'),
     refreshShortcut: () => keybindings.lookup('edit.refreshIntelliSense')?.text,
-    rulerColumn: () => editorOptions.getSnapshot().rulerColumn
+    rulerColumn: () => editorOptions.getSnapshot().rulerColumn,
+    sqlFormatting
   })
   const bigQueryCostHygiene = new BigQueryCostHygieneService({
     api,

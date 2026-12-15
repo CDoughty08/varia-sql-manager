@@ -1543,6 +1543,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
           activeEditorModel={activeSqlDoc ? activeModel : undefined}
           activeEditorDocId={activeSqlDoc?.id}
           activeEditorConnectionId={activeSqlDoc?.connectionId}
+          activeEditorDatabase={activeSqlDoc?.database}
           editorRulerColumn={editorRulerColumn}
           theme={theme}
           lastRunReport={lastRunReport}

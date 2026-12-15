@@ -14,7 +14,7 @@ import {
 } from '../../../shared/completion/expand-star'
 import { LookupCache, type LookupAskOptions } from '../../../shared/completion/lookup-cache'
 import type { IndexLookup } from '../../../shared/completion/model'
-import type { FormatSqlRange, SqlFormatStyleOverrides } from '../../../shared/formatting'
+import { sanitizeFormatDatabase, type FormatSqlRange, type SqlFormatStyleOverrides } from '../../../shared/formatting'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import { languageLimits } from '../../../shared/language-service'
 import type { LanguageLookupPath } from '../../../shared/language-lookup'
@@ -28,6 +28,7 @@ import type { IndexStateStore } from '../languages/IndexCompletionService'
 import type { ConnectionService } from '../services/connections'
 import { isLiveConnection } from '../services/connection-availability'
 import type { DocumentService } from '../services/documents'
+import type { SqlFormattingService } from '../services/sql-formatting'
 
 /** Scoped Monaco command IDs registered by `SqlQuickFixService`. */
 export const quickFixExpandStarConfirmCommand = 'varia.sqlQuickFix.expandStarConfirm'
@@ -62,6 +63,7 @@ export interface SqlQuickFixDeps {
   readonly confirmOverCap?: (info: { readonly label: string; readonly columnCount: number; readonly maxColumns: number }) => Promise<boolean>
   readonly rulerColumn?: () => number
   readonly maxExpandColumns?: number
+  readonly sqlFormatting?: Pick<SqlFormattingService, 'formatRangeDetailed'>
 }
 
 interface ModelTargetContext {
@@ -1124,9 +1126,9 @@ export class SqlQuickFixService implements Disposable {
     return applySingleUndoEdit(this.deps.monaco, model, args.version, edit)
   }
 
-  /** Runs `Format Statement at Caret` via `language.resolveStatement` + range `language.formatSql` (preserving base indent). */
-  async runFormatStatement(args: FormatStatementArgs): Promise<ApplyEditOutcome | 'unchanged' | 'error'> {
-    if (this.disposed || !this.deps.api.resolveStatement || !this.deps.api.formatSql) return 'error'
+  /** Runs `Format Statement at Caret` via `language.resolveStatement` + `SqlFormattingService` (or direct range `language.formatSql` fallback). */
+  async runFormatStatement(args: FormatStatementArgs): Promise<ApplyEditOutcome | 'unchanged' | 'cancelled' | 'error'> {
+    if (this.disposed || !this.deps.api.resolveStatement || (!this.deps.sqlFormatting && !this.deps.api.formatSql)) return 'error'
     const model = this.findModel(args.uri)
     if (!model || model.isDisposed()) return 'disposed'
     if (isModelReadOnly(this.deps.monaco, model)) return 'readonly'
@@ -1155,22 +1157,51 @@ export class SqlQuickFixService implements Disposable {
       this.notifyWarning(resolved && !resolved.ok ? resolved.error : 'Could not resolve the statement at caret.')
       return 'error'
     }
-    if (!resolved.value.found || !resolved.value.primaryRange) {
-      this.notifyInfo(resolved.value.notes.join(' ') || 'No statement at the caret.')
+    if (!resolved.value.found || !resolved.value.primaryRange || resolved.value.fallbackToBatch) {
+      this.notifyInfo(resolved.value.notes.join(' ').trim() || 'No statement at the caret.')
       return 'unchanged'
     }
 
+    const r = resolved.value.primaryRange
+    const activeDatabase = targetCtx.defaults.database ?? targetCtx.defaults.dataset
+
+    if (this.deps.sqlFormatting) {
+      const editor = this.findEditorForModel(model)
+      const doc = targetCtx.documentId ? this.deps.documents.get(targetCtx.documentId) : undefined
+      const outcome = await this.deps.sqlFormatting.formatRangeDetailed(
+        editor,
+        model,
+        doc,
+        { startLineNumber: r.startLine, startColumn: r.startColumn, endLineNumber: r.endLine, endColumn: r.endColumn },
+        {
+          sourceLabel: 'varia.sqlQuickFix.formatStatement',
+          overrideConnectionId: targetCtx.connectionId ?? null,
+          overrideDatabase: activeDatabase ?? null
+        }
+      )
+      if (outcome.status === 'applied') return 'applied'
+      if (outcome.status === 'unchanged' || outcome.status === 'lint') return 'unchanged'
+      if (outcome.status === 'cancelled') return 'cancelled'
+      if (outcome.status === 'stale') {
+        if (this.disposed || model.isDisposed()) return 'disposed'
+        this.notifyInfo('Skipped Format Statement at Caret because the query changed.')
+        return 'stale'
+      }
+      return 'error'
+    }
+
     const range: FormatSqlRange = {
-      startLine: resolved.value.primaryRange.startLine,
-      startColumn: resolved.value.primaryRange.startColumn,
-      endLine: resolved.value.primaryRange.endLine,
-      endColumn: resolved.value.primaryRange.endColumn
+      startLine: r.startLine,
+      startColumn: r.startColumn,
+      endLine: r.endLine,
+      endColumn: r.endColumn
     }
     const editorOpts = this.editorIndentOptions(model)
-    const formatted = await this.deps.api.formatSql({
+    const formatted = await this.deps.api.formatSql!({
       sql,
       dialect: targetCtx.dialect,
       ...targetCtx.connectionId ? { connectionId: targetCtx.connectionId } : {},
+      ...activeDatabase ? { database: activeDatabase } : {},
       range,
       ...editorOpts
     }).catch(() => undefined)
@@ -1349,13 +1380,14 @@ export class SqlQuickFixService implements Disposable {
       && (!rawDatabase || !live.database || rawDatabase.toLowerCase() === live.database.toLowerCase())
       ? live.defaultSchema
       : undefined
+    const sanitizedDatabase = sanitizeFormatDatabase(rawDatabase, dialect)
     const defaults: ExpandStarDefaults = dialect === 'bigquery'
       ? {
         ...live?.server ? { project: live.server } : {},
-        ...rawDatabase && /^\w{1,1024}$/.test(rawDatabase) ? { dataset: rawDatabase } : {}
+        ...sanitizedDatabase ? { dataset: sanitizedDatabase } : {}
       }
       : {
-        ...rawDatabase ? { database: rawDatabase } : {},
+        ...sanitizedDatabase ? { database: sanitizedDatabase } : {},
         ...trustedDefaultSchema ? { defaultSchema: trustedDefaultSchema } : {}
       }
 
@@ -1461,6 +1493,15 @@ export class SqlQuickFixService implements Disposable {
       })
       this.modelDisposables.set(uri, sub)
     }
+  }
+
+  private findEditorForModel(model: Monaco.editor.ITextModel): Monaco.editor.IStandaloneCodeEditor | undefined {
+    const editors = this.deps.monaco.editor.getEditors?.()
+    if (!editors) return undefined
+    for (const ed of editors) {
+      if (ed.getModel?.() === model) return ed as Monaco.editor.IStandaloneCodeEditor
+    }
+    return undefined
   }
 
   private findModel(uri: string): Monaco.editor.ITextModel | undefined {

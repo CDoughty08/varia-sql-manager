@@ -7,6 +7,7 @@ import {
   formattingReportBadgeCount,
   previewLinesMatchingRule,
   resolveDialectValue,
+  sanitizeFormatDatabase,
   TSQL_PREVIEW_SAMPLE,
   type AttributedDiffLine,
   type EnabledStyleClasses,
@@ -59,6 +60,8 @@ export interface SqlFormattingPreviewProps {
   readonly activeEditorDocId?: string
   /** Active editor connection ID (forwarded in `formatSql` when previewing Current Editor SQL). */
   readonly activeEditorConnectionId?: string
+  /** Active editor database/dataset (sanitized and forwarded in `formatSql` when previewing Current Editor SQL). */
+  readonly activeEditorDatabase?: string
   readonly editorRulerColumn?: number
   readonly theme?: ThemeState['active']
   readonly lastRunReport?: LastRunFormattingReport | null
@@ -260,6 +263,7 @@ export default function SqlFormattingPreview({
   activeEditorModel,
   activeEditorDocId,
   activeEditorConnectionId,
+  activeEditorDatabase,
   editorRulerColumn,
   theme,
   lastRunReport,
@@ -395,10 +399,15 @@ export default function SqlFormattingPreview({
     ? Math.trunc(editorRulerColumn)
     : undefined
 
-  // Forward editor indent/tabs and connectionId when previewing Current Editor SQL so preview matches Apply (SF3).
+  // Forward editor indent/tabs, connectionId, and sanitized database when previewing Current Editor SQL so preview matches Apply (SF3).
   const editorInputs = useMemo(() => {
     if (sourceMode !== 'currentEditor') {
-      return { connectionId: undefined as string | undefined, editorIndentSize: undefined as number | undefined, editorInsertSpaces: undefined as boolean | undefined }
+      return {
+        connectionId: undefined as string | undefined,
+        database: undefined as string | undefined,
+        editorIndentSize: undefined as number | undefined,
+        editorInsertSpaces: undefined as boolean | undefined
+      }
     }
     let editorIndentSize: number | undefined
     let editorInsertSpaces: boolean | undefined
@@ -413,12 +422,14 @@ export default function SqlFormattingPreview({
         }
       } catch { /* ignore */ }
     }
+    const formatDialect = effectiveDialect === 'bigquery' ? 'bigquery' : 'sqlserver'
     return {
       connectionId: activeEditorConnectionId || undefined,
+      database: sanitizeFormatDatabase(activeEditorDatabase, formatDialect),
       editorIndentSize,
       editorInsertSpaces
     }
-  }, [sourceMode, activeEditorModel, activeEditorConnectionId])
+  }, [sourceMode, activeEditorModel, activeEditorConnectionId, activeEditorDatabase, effectiveDialect])
 
   const previewBehavior = useMemo(() => ({ ...behavior, lintOnlyMode: false }), [behavior])
 
@@ -435,6 +446,7 @@ export default function SqlFormattingPreview({
       profileName,
       validEditorRuler ?? null,
       editorInputs.connectionId ?? null,
+      editorInputs.database ?? null,
       editorInputs.editorIndentSize ?? null,
       editorInputs.editorInsertSpaces ?? null,
       retryNonce
@@ -450,6 +462,7 @@ export default function SqlFormattingPreview({
       profileName,
       validEditorRuler,
       editorInputs.connectionId,
+      editorInputs.database,
       editorInputs.editorIndentSize,
       editorInputs.editorInsertSpaces,
       retryNonce
@@ -510,6 +523,7 @@ export default function SqlFormattingPreview({
         sql: snap.sourceSql,
         dialect: snap.effectiveDialect === 'bigquery' ? 'bigquery' : 'sqlserver',
         ...snap.editorInputs.connectionId ? { connectionId: snap.editorInputs.connectionId } : {},
+        ...snap.editorInputs.database ? { database: snap.editorInputs.database } : {},
         enabledClasses: snap.enabledClasses,
         options: snap.options,
         behavior: snap.previewBehavior,

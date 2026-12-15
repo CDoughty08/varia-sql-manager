@@ -2971,28 +2971,72 @@ async function workbench(id, method, params, credit) {
     case 'language.formatSql': {
       const sql = String(params?.sql ?? '')
       const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
-      const kwCase = params?.options?.kwCase
-      const resolvedKwCase = typeof kwCase === 'object' && kwCase !== null
-        ? (dialect === 'bigquery' ? kwCase.bq : kwCase.tsql)
-        : (kwCase ?? 'upper')
-      const casingEnabled = params?.enabledClasses?.casing !== false
-      const rewriteEnabled = params?.enabledClasses?.rewrite === true
-      const whereAnchor = params?.options?.whereAnchor
-      const resolvedWhereAnchor = typeof whereAnchor === 'object' && whereAnchor !== null
-        ? (dialect === 'bigquery' ? whereAnchor.bq : whereAnchor.tsql)
-        : (whereAnchor ?? 'preserve')
-      let formattedSql = sql
-      if (casingEnabled && resolvedKwCase === 'upper') {
-        formattedSql = sql.replace(/\b(select|from|where|and|or|as|inner|left|right|join|on|group|order|by|having|limit|union|all|top|distinct|insert|into|values|update|set|delete)\b/gi, m => m.toUpperCase())
-      } else if (casingEnabled && resolvedKwCase === 'lower') {
-        formattedSql = sql.replace(/\b(select|from|where|and|or|as|inner|left|right|join|on|group|order|by|having|limit|union|all|top|distinct|insert|into|values|update|set|delete)\b/gi, m => m.toLowerCase())
+      const opts = params?.options ?? {}
+      const classes = params?.enabledClasses ?? { layout: true, casing: true, normalize: true, rewrite: true }
+      const range = params?.range
+      const toOffset = (text, line, col) => {
+        const ls = text.split('\n')
+        let off = 0
+        for (let i = 0; i < line - 1 && i < ls.length; i++) off += ls[i].length + 1
+        return Math.min(text.length, off + Math.max(0, col - 1))
       }
-      const casingChanged = formattedSql !== sql
-      let rewriteChanges = 0
-      if (rewriteEnabled && resolvedWhereAnchor === '1=1' && /\bWHERE\b/i.test(formattedSql) && !/\bWHERE\s+1\s*=\s*1\b/i.test(formattedSql)) {
-        formattedSql = formattedSql.replace(/\b(WHERE)\s+/i, '$1 1 = 1 AND ')
-        rewriteChanges = 1
+      const startOff = range ? toOffset(sql, range.startLine, range.startColumn) : 0
+      const endOff = range ? toOffset(sql, range.endLine, range.endColumn) : sql.length
+      const slice = sql.slice(startOff, endOff)
+      let nextSlice = slice
+      const counts = { layout: 0, casing: 0, normalize: 0, rewrite: 0 }
+      const resolveSplit = (value, fallback) => typeof value === 'object' && value !== null
+        ? (dialect === 'bigquery' ? value.bq : value.tsql)
+        : (value ?? fallback)
+      const resolvedKwCase = resolveSplit(opts.kwCase, 'upper')
+      const resolvedWhereAnchor = resolveSplit(opts.whereAnchor, 'preserve')
+      const resolvedTableAliasAs = resolveSplit(opts.tableAliasAs, 'preserve')
+      const resolvedQualifyColumns = resolveSplit(opts.qualifyColumns, 'preserve')
+      if (classes.normalize && !classes.layout && resolvedTableAliasAs === 'always') {
+        nextSlice = nextSlice.replace(/\b(FROM\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*)(\s+)(?!AS\b|WHERE\b|JOIN\b|LEFT\b|RIGHT\b|INNER\b|FULL\b|CROSS\b|GROUP\b|ORDER\b|HAVING\b|LIMIT\b)([A-Za-z_][A-Za-z0-9_]*)\b/gi,
+          (_, head, ws, alias) => { counts.normalize++; return `${head}${ws}AS ${alias}` })
+      } else if (classes.rewrite && !classes.layout && resolvedQualifyColumns === 'qualify') {
+        const aliasMatch = /\bFROM\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*\s+(?:AS\s+)?([A-Za-z_][A-Za-z0-9_]*)\b/i.exec(nextSlice)
+        if (aliasMatch) {
+          const alias = aliasMatch[1]
+          nextSlice = nextSlice.replace(/^(\s*SELECT\s+)([\s\S]+?)(\s+FROM\b)/i, (_, lead, cols, tail) => {
+            const rewritten = cols.split(',').map(part => {
+              const trimmed = part.trim()
+              if (!trimmed || trimmed.includes('.') || trimmed === '*') return part
+              counts.rewrite++
+              return part.replace(trimmed, `${alias}.${trimmed}`)
+            }).join(',')
+            return `${lead}${rewritten}${tail}`
+          })
+        }
+      } else {
+        if (classes.casing !== false && (resolvedKwCase === 'upper' || resolvedKwCase === 'lower')) {
+          const cased = nextSlice.replace(
+            /\b(select|from|where|and|or|as|inner|left|right|join|on|group|order|by|having|limit|union|all|top|distinct|insert|into|values|update|set|delete)\b/gi,
+            m => resolvedKwCase === 'upper' ? m.toUpperCase() : m.toLowerCase()
+          )
+          if (cased !== nextSlice) {
+            nextSlice = cased
+            counts.casing = 1
+          }
+        }
+        if (range && classes.layout !== false) {
+          const laidOut = nextSlice
+            .replace(/[ \t]*\b(from)\b/gi, '\n$1')
+            .replace(/[ \t]*\b(where)\b/gi, '\n$1')
+            .replace(/[ \t]{2,}/g, ' ')
+            .replace(/\n /g, '\n')
+          if (laidOut !== nextSlice) {
+            nextSlice = laidOut
+            counts.layout = 1
+          }
+        }
+        if (classes.rewrite === true && resolvedWhereAnchor === '1=1' && /\bWHERE\b/i.test(nextSlice) && !/\bWHERE\s+1\s*=\s*1\b/i.test(nextSlice)) {
+          nextSlice = nextSlice.replace(/\b(WHERE)\s+/i, '$1 1 = 1 AND ')
+          counts.rewrite = 1
+        }
       }
+      const formattedSql = sql.slice(0, startOff) + nextSlice + sql.slice(endOff)
       const changed = formattedSql !== sql
       const lintOnly = Boolean(params?.behavior?.lintOnlyMode)
       return respond(id, {
@@ -3009,7 +3053,7 @@ async function workbench(id, method, params, credit) {
           lintOnly,
           aborted: false,
           linesOverWidth: 0,
-          changedTokensByClass: { layout: 0, casing: casingChanged ? 1 : 0, normalize: 0, rewrite: rewriteChanges },
+          changedTokensByClass: counts,
           inactiveRules: [],
           conflicts: [],
           skippedSpans: [],
@@ -3041,78 +3085,6 @@ async function workbench(id, method, params, credit) {
         notes: [],
         isSingleQuery: true,
         fallbackToBatch: false
-      })
-    }
-    case 'language.formatSql': {
-      const sql = String(params?.sql ?? '')
-      const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
-      const opts = params?.options ?? {}
-      const classes = params?.enabledClasses ?? { layout: true, casing: true, normalize: true, rewrite: true }
-      const range = params?.range
-      const toOffset = (text, line, col) => {
-        const ls = text.split('\n')
-        let off = 0
-        for (let i = 0; i < line - 1 && i < ls.length; i++) off += ls[i].length + 1
-        return Math.min(text.length, off + Math.max(0, col - 1))
-      }
-      const startOff = range ? toOffset(sql, range.startLine, range.startColumn) : 0
-      const endOff = range ? toOffset(sql, range.endLine, range.endColumn) : sql.length
-      const slice = sql.slice(startOff, endOff)
-      let nextSlice = slice
-      const counts = { layout: 0, casing: 0, normalize: 0, rewrite: 0 }
-      if (classes.normalize && !classes.layout && opts.tableAliasAs === 'always') {
-        nextSlice = nextSlice.replace(/\b(FROM\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*)(\s+)(?!AS\b|WHERE\b|JOIN\b|LEFT\b|RIGHT\b|INNER\b|FULL\b|CROSS\b|GROUP\b|ORDER\b|HAVING\b|LIMIT\b)([A-Za-z_][A-Za-z0-9_]*)\b/gi,
-          (_, head, ws, alias) => { counts.normalize++; return `${head}${ws}AS ${alias}` })
-      } else if (classes.rewrite && !classes.layout && opts.qualifyColumns === 'qualify') {
-        const aliasMatch = /\bFROM\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*\s+(?:AS\s+)?([A-Za-z_][A-Za-z0-9_]*)\b/i.exec(nextSlice)
-        if (aliasMatch) {
-          const alias = aliasMatch[1]
-          nextSlice = nextSlice.replace(/^(\s*SELECT\s+)([\s\S]+?)(\s+FROM\b)/i, (_, lead, cols, tail) => {
-            const rewritten = cols.split(',').map(part => {
-              const trimmed = part.trim()
-              if (!trimmed || trimmed.includes('.') || trimmed === '*') return part
-              counts.rewrite++
-              return part.replace(trimmed, `${alias}.${trimmed}`)
-            }).join(',')
-            return `${lead}${rewritten}${tail}`
-          })
-        }
-      } else if (classes.layout !== false) {
-        const formatted = nextSlice
-          .replace(/\bselect\b/gi, 'SELECT')
-          .replace(/[ \t]*\bfrom\b/gi, '\nFROM')
-          .replace(/[ \t]*\bwhere\b/gi, '\nWHERE')
-          .replace(/[ \t]{2,}/g, ' ')
-          .replace(/\n /g, '\n')
-        if (formatted !== nextSlice) {
-          nextSlice = formatted
-          counts.layout = 1
-        }
-      }
-      const formattedSql = sql.slice(0, startOff) + nextSlice + sql.slice(endOff)
-      const changed = formattedSql !== sql
-      return respond(id, {
-        dialect,
-        formattedSql,
-        changed,
-        wouldChange: changed,
-        aborted: false,
-        report: {
-          verified: true,
-          idempotent: true,
-          changed,
-          wouldChange: changed,
-          lintOnly: false,
-          aborted: false,
-          linesOverWidth: 0,
-          changedTokensByClass: counts,
-          inactiveRules: [],
-          conflicts: [],
-          skippedSpans: [],
-          ambiguousColumns: [],
-          directivesSeen: [],
-          sentinelsMasked: 0
-        }
       })
     }
     case 'language.classifySafety': {

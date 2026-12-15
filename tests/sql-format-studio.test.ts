@@ -1937,6 +1937,7 @@ describe('PR #1000 review regressions (Must Fix 1–5, Should Fix 1–13, Nits 1
       ok: true as const,
       value: {
         dialect: 'sqlserver' as const,
+        found: true,
         effectiveSql: 'select 2;',
         summary: 'L2',
         fallbackToBatch: false,
@@ -3892,6 +3893,181 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
     } finally {
       await act(async () => { root.unmount() })
       emptyModel.dispose()
+      host.remove()
+      ;(window as unknown as { varia: unknown }).varia = prevVaria
+    }
+  })
+
+  it('Merge audit H2 & M1: formatStatementAtCaret passes mode:format + connectionId + refuses fallbackToBatch/!found with notes, and runFormat + Studio preview forward sanitized database', async () => {
+    const resolveCalls: Record<string, unknown>[] = []
+    const formatCalls: Record<string, unknown>[] = []
+    const notifications = { notify: vi.fn() }
+    const connId = '11111111-1111-4111-8111-111111111111'
+
+    let resolveNext: {
+      found: boolean
+      primaryRange?: { startLine: number; startColumn: number; endLine: number; endColumn: number; kind: string }
+      fallbackToBatch?: boolean
+      notes: string[]
+    } = {
+      found: true,
+      primaryRange: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 20, kind: 'SELECT' },
+      fallbackToBatch: true,
+      notes: ['Syntax error prevented statement isolation.']
+    }
+
+    const svc = new SqlFormattingService(
+      {
+        resolveStatement: vi.fn(async (req: Record<string, unknown>) => {
+          resolveCalls.push(req)
+          return {
+            ok: true as const,
+            value: {
+              dialect: (req.dialect as 'sqlserver' | 'bigquery') ?? 'sqlserver',
+              found: resolveNext.found,
+              ...resolveNext.primaryRange ? { primaryRange: resolveNext.primaryRange } : {},
+              preambleRanges: [],
+              effectiveSql: String(req.sql ?? ''),
+              lineMap: [],
+              summary: '',
+              notes: resolveNext.notes,
+              fallbackToBatch: resolveNext.fallbackToBatch
+            }
+          }
+        }) as never,
+        formatSql: vi.fn(async (req: Record<string, unknown>) => {
+          formatCalls.push(req)
+          return { ok: true as const, value: makeFormatResult(String(req.sql ?? '').toUpperCase()) }
+        }) as never
+      },
+      makeSettings(),
+      notifications as never,
+      undefined,
+      id => id === connId ? ({ id, server: 'srv', database: 'AppData', serverVersion: '16', generation: 1, providerId: 'sqlserver' } as never) : undefined
+    )
+
+    const m = createFakeModel('select 1 from dbo.T')
+    const ed = createFakeCodeEditor(m.model)
+    const sqlDoc: QueryDocument = { id: 'doc-sql', name: 'Q1.sql', dirty: false, savedVersionId: null, connectionId: connId, database: 'SalesDb' }
+
+    // 1. Refuses fallbackToBatch: true, forwards mode: 'format' and connectionId, and surfaces notes
+    expect(await svc.formatStatementAtCaret(ed.editor, sqlDoc)).toBe(false)
+    expect(resolveCalls).toHaveLength(1)
+    expect(resolveCalls[0]).toMatchObject({ mode: 'format', connectionId: connId, dialect: 'sqlserver', includeBatchSetPreamble: false })
+    expect(formatCalls).toHaveLength(0)
+    expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
+      severity: 'warning',
+      message: 'Syntax error prevented statement isolation.'
+    }))
+
+    // 2. Refuses found: false even if a primaryRange were present, surfacing notes
+    notifications.notify.mockClear()
+    resolveNext = {
+      found: false,
+      primaryRange: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 20, kind: 'SELECT' },
+      fallbackToBatch: false,
+      notes: ['No executable statement on comment line.']
+    }
+    expect(await svc.formatStatementAtCaret(ed.editor, sqlDoc)).toBe(false)
+    expect(formatCalls).toHaveLength(0)
+    expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
+      severity: 'warning',
+      message: 'No executable statement on comment line.'
+    }))
+
+    // 3. Succeeds when found && !fallbackToBatch and forwards sanitized database in language.formatSql
+    resolveNext = {
+      found: true,
+      primaryRange: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 20, kind: 'SELECT' },
+      fallbackToBatch: false,
+      notes: []
+    }
+    expect(await svc.formatStatementAtCaret(ed.editor, sqlDoc)).toBe(true)
+    expect(formatCalls).toHaveLength(1)
+    expect(formatCalls[0]).toMatchObject({ connectionId: connId, database: 'SalesDb' })
+
+    // 4. Omits invalid BigQuery placeholder `<no default dataset>` while forwarding valid dataset names
+    formatCalls.length = 0
+    const bqModel = createFakeModel('select 1 from orders', googleSqlLanguageId)
+    const bqEd = createFakeCodeEditor(bqModel.model)
+    await svc.formatDocument(bqEd.editor, { id: 'bq-1', name: 'BQ.sql', dirty: false, savedVersionId: null, connectionId: connId, database: '<no default dataset>' })
+    expect(formatCalls).toHaveLength(1)
+    expect(formatCalls[0].database).toBeUndefined()
+
+    formatCalls.length = 0
+    const bqModel2 = createFakeModel('select 1 from orders', googleSqlLanguageId)
+    const bqEd2 = createFakeCodeEditor(bqModel2.model)
+    await svc.formatDocument(bqEd2.editor, { id: 'bq-2', name: 'BQ2.sql', dirty: false, savedVersionId: null, connectionId: connId, database: 'analytics_ds' })
+    expect(formatCalls).toHaveLength(1)
+    expect(formatCalls[0].database).toBe('analytics_ds')
+    svc.dispose()
+
+    // 5. SqlFormattingPreview forwards sanitized activeEditorDatabase in Current Editor SQL mode (and omits invalid placeholder)
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const previewCalls: Record<string, unknown>[] = []
+    const previewModel = monacoApi.editor.createModel('select id from orders', googleSqlLanguageId)
+    const prevVaria = window.varia
+    ;(window as unknown as { varia: unknown }).varia = {
+      formatSql: vi.fn(async (req: Record<string, unknown>) => {
+        previewCalls.push(req)
+        return { ok: true as const, value: makeFormatResult(String(req.sql ?? '').toUpperCase()) }
+      }),
+      writeClipboardText: vi.fn(async () => ({ ok: true as const, value: undefined }))
+    }
+
+    try {
+      await act(async () => {
+        root.render(createElement(SqlFormattingPreview, {
+          dialect: 'bigquery',
+          activeEditorDialect: 'bigquery',
+          onDialectChange: vi.fn(),
+          options: defaultSqlFormatStyleOptions,
+          enabledClasses: defaultEnabledStyleClasses,
+          behavior: sqlFormatBehaviorFromSettings(defaultSettings),
+          baseVersion: 1,
+          profileName: 'Calm Pro',
+          hoveredRule: null,
+          activeEditorModel: previewModel,
+          activeEditorConnectionId: connId,
+          activeEditorDatabase: 'analytics_ds',
+          onApplyToEditor: vi.fn()
+        }))
+      })
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      await act(async () => {
+        sourceSelect.value = 'currentEditor'
+        sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await vi.waitFor(() => {
+        expect(previewCalls.some(c => c.sql === 'select id from orders' && c.database === 'analytics_ds')).toBe(true)
+      })
+
+      previewCalls.length = 0
+      await act(async () => {
+        root.render(createElement(SqlFormattingPreview, {
+          dialect: 'bigquery',
+          activeEditorDialect: 'bigquery',
+          onDialectChange: vi.fn(),
+          options: defaultSqlFormatStyleOptions,
+          enabledClasses: defaultEnabledStyleClasses,
+          behavior: sqlFormatBehaviorFromSettings(defaultSettings),
+          baseVersion: 1,
+          profileName: 'Calm Pro',
+          hoveredRule: null,
+          activeEditorModel: previewModel,
+          activeEditorConnectionId: connId,
+          activeEditorDatabase: '<no default dataset>',
+          onApplyToEditor: vi.fn()
+        }))
+      })
+      await vi.waitFor(() => {
+        expect(previewCalls.some(c => c.sql === 'select id from orders' && c.database === undefined)).toBe(true)
+      })
+    } finally {
+      await act(async () => { root.unmount() })
+      previewModel.dispose()
       host.remove()
       ;(window as unknown as { varia: unknown }).varia = prevVaria
     }

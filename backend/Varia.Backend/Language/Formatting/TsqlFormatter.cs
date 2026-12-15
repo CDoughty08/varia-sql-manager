@@ -3760,7 +3760,7 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
                 continue;
             }
 
-            if (parenDepth == 0 && caseDepth == 0 && IsExpressionBoundaryAllowed(prevSig))
+            if (parenDepth == 0 && caseDepth == 0 && IsExpressionBoundaryAllowed(prevSig) && !IsAfterAtTimeZone(fullTokens, i, prevSig))
             {
                 if (t.Text.Equals("ELSE", StringComparison.OrdinalIgnoreCase))
                 {

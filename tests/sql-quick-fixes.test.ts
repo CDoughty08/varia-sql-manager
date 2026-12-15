@@ -26,6 +26,8 @@ import {
 import { registerSqlModel, unregisterSqlModel } from '../src/renderer/src/explorer/peek-editor'
 import { listenIndexChanged } from '../src/renderer/src/search/index-changed'
 import { googleSqlLanguageId } from '../src/renderer/src/languages/googlesql'
+import { SqlFormattingService } from '../src/renderer/src/services/sql-formatting'
+import { defaultSettings } from '../src/shared/settings/catalog'
 
 function makeAnswer(
   path: readonly string[],
@@ -125,6 +127,8 @@ function createFakeModel(initialText: string, languageId: 'sql' | 'googlesql' = 
     getLineCount: () => getLines().length,
     getLineContent: (lineNumber: number) => getLines()[lineNumber - 1] ?? '',
     getVersionId: () => version,
+    getAlternativeVersionId: () => version,
+    getEOL: () => '\n',
     isDisposed: () => disposed,
     getOffsetAt: offsetAt,
     getPositionAt: positionAt,
@@ -942,6 +946,7 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     confirmOverCap?: (info: { label: string; columnCount: number; maxColumns: number }) => Promise<boolean>
     maxExpandColumns?: number
     refreshShortcut?: () => string | undefined
+    sqlFormatting?: Pick<SqlFormattingService, 'formatRangeDetailed'>
   } = {}) {
     const model = createFakeModel(overrides.text ?? 'SELECT * FROM dbo.Orders', overrides.languageId ?? 'sql')
     const providers = new Map<string, { provideCodeActions: Function }>()
@@ -960,7 +965,9 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       getOption: (opt: number) => opt === 94 ? Boolean(overrides.readOnly) : false,
       getRawOptions: () => ({ readOnly: Boolean(overrides.readOnly) }),
       executeEdits: editorExecuteEdits,
-      pushUndoStop: editorPushUndoStop
+      pushUndoStop: editorPushUndoStop,
+      getSelections: () => [{ selectionStartLineNumber: 1, selectionStartColumn: 1, positionLineNumber: 1, positionColumn: 1 }],
+      setSelections: vi.fn()
     }
     const monaco = {
       languages: {
@@ -1088,7 +1095,8 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       refreshIntelliSense: refreshSpy,
       refreshShortcut: overrides.refreshShortcut,
       confirmOverCap: overrides.confirmOverCap,
-      maxExpandColumns: overrides.maxExpandColumns
+      maxExpandColumns: overrides.maxExpandColumns,
+      sqlFormatting: overrides.sqlFormatting
     })
 
     return {
@@ -3173,5 +3181,113 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     expect(dupExceptRes.status).toBe('ok')
     expect(dupExceptRes.columnCount).toBe(20)
     expect(dupExceptRes.replacement).toBe(Array.from({ length: 10 }, (_, i) => `a${i}.keep_a, a${i}.keep_b`).join(', '))
+  })
+
+  it('Merge audit H1: Format Statement at Caret delegates through SqlFormattingService (respecting profile, lintOnlyMode, database) and forwards database in fallback mode', async () => {
+    const captured: FormatSqlParams[] = []
+    const formatSql = vi.fn(async (params: FormatSqlParams) => {
+      captured.push(params)
+      const lintOnly = Boolean(params.behavior?.lintOnlyMode)
+      const formatted = 'SELECT a\nFROM dbo.Orders'
+      return {
+        ok: true as const,
+        value: {
+          dialect: params.dialect ?? 'sqlserver',
+          formattedSql: lintOnly ? params.sql : formatted,
+          changed: !lintOnly && formatted !== params.sql,
+          wouldChange: formatted !== params.sql,
+          aborted: false,
+          report: {
+            verified: true,
+            idempotent: true,
+            changed: !lintOnly && formatted !== params.sql,
+            wouldChange: formatted !== params.sql,
+            lintOnly,
+            aborted: false,
+            linesOverWidth: 0,
+            changedTokensByClass: { layout: 1, casing: 1, normalize: 0, rewrite: 0 },
+            inactiveRules: [],
+            conflicts: [],
+            skippedSpans: [],
+            ambiguousColumns: [],
+            directivesSeen: [],
+            sentinelsMasked: 0
+          }
+        }
+      }
+    })
+
+    let settingsValues: Record<string, unknown> = { ...defaultSettings }
+    const fmtNotifications: { severity: string; message: string }[] = []
+    const sqlFormatting = new SqlFormattingService(
+      { formatSql },
+      { getSnapshot: () => ({ values: settingsValues }), subscribe: () => () => {} } as never,
+      { notify: (toast: { severity: string; message: string }) => { fmtNotifications.push(toast) } } as never,
+      undefined,
+      undefined,
+      94
+    )
+
+    // 1. Delegated normal mode applies scoped profile, forwards sanitized database, updates lastReportsByDocId, and avoids double-toasts
+    const wired = setupService({
+      text: 'select a from dbo.Orders',
+      database: 'SalesDb',
+      sqlFormatting
+    })
+    const res1 = await wired.service.runFormatStatement({ uri: wired.model.uri.toString(), version: 1, line: 1, column: 3 })
+    expect(res1).toBe('applied')
+    expect(wired.model.getValue()).toBe('SELECT a\nFROM dbo.Orders')
+    expect(captured).toHaveLength(1)
+    expect(captured[0].database).toBe('SalesDb')
+    expect(captured[0].profileName).toBe('Varia Calm Pro')
+    expect(captured[0].range).toEqual({ startLine: 1, startColumn: 1, endLine: 1, endColumn: 25 })
+    expect(sqlFormatting.getSnapshot().lastReportsByDocId?.['doc-1']).toBeDefined()
+    expect(wired.notifications).toHaveLength(0)
+    expect(fmtNotifications).toHaveLength(0)
+    wired.service.dispose()
+
+    // 2. Delegated lintOnlyMode respects lintOnlyMode: leaves text unchanged, emits exactly one lint notification (from SqlFormattingService, no duplicate from SqlQuickFixService)
+    captured.length = 0
+    settingsValues = { ...defaultSettings, 'textEditor.sqlFormatting.lintOnlyMode': true }
+    const wiredLint = setupService({
+      text: 'select a from dbo.Orders',
+      database: 'SalesDb',
+      sqlFormatting
+    })
+    const res2 = await wiredLint.service.runFormatStatement({ uri: wiredLint.model.uri.toString(), version: 1, line: 1, column: 3 })
+    expect(res2).toBe('unchanged')
+    expect(wiredLint.model.getValue()).toBe('select a from dbo.Orders')
+    expect(captured[0].behavior?.lintOnlyMode).toBe(true)
+    expect(fmtNotifications).toHaveLength(1)
+    expect(fmtNotifications[0].message).toContain('Format lint')
+    expect(wiredLint.notifications).toHaveLength(0)
+    wiredLint.service.dispose()
+    sqlFormatting.dispose()
+
+    // 3. Fallback direct api.formatSql path (without sqlFormatting) also forwards sanitized database (and omits invalid BigQuery placeholder)
+    captured.length = 0
+    const fallbackBq = setupService({
+      text: 'select a from orders',
+      languageId: 'googlesql',
+      providerId: 'bigquery',
+      database: 'sales_ds',
+      formatSql
+    })
+    const res3 = await fallbackBq.service.runFormatStatement({ uri: fallbackBq.model.uri.toString(), version: 1, line: 1, column: 3 })
+    expect(res3).toBe('applied')
+    expect(captured[0].database).toBe('sales_ds')
+    fallbackBq.service.dispose()
+
+    captured.length = 0
+    const fallbackInvalidBq = setupService({
+      text: 'select a from orders',
+      languageId: 'googlesql',
+      providerId: 'bigquery',
+      database: '<no default dataset>',
+      formatSql
+    })
+    await fallbackInvalidBq.service.runFormatStatement({ uri: fallbackInvalidBq.model.uri.toString(), version: 1, line: 1, column: 3 })
+    expect(captured[0].database).toBeUndefined()
+    fallbackInvalidBq.service.dispose()
   })
 })

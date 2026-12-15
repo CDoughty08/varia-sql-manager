@@ -8,6 +8,7 @@ import {
   FORMAT_RULES_BY_KEY,
   resolveProfile,
   resolveScopedProfile,
+  sanitizeFormatDatabase,
   type AttributedDiffLine,
   type FolderFormatResolution,
   type FormatScopeSource,
@@ -398,6 +399,8 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       readonly overrideProfileId?: string
       readonly overrideBehavior?: Partial<SqlFormatBehavior>
       readonly overrideEditorRulerColumn?: number | null
+      readonly overrideConnectionId?: string | null
+      readonly overrideDatabase?: string | null
       readonly confirmRewrite?: (request: RewriteConfirmationRequest) => Promise<boolean>
       readonly sourceLabel: string
       readonly silentNoChange?: boolean
@@ -458,10 +461,19 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     const editorRulerColumn = Number.isFinite(rawRuler) && rawRuler >= 40 && rawRuler <= 240 ? Math.trunc(rawRuler) : undefined
 
     const sql = model.getValue()
+    const effectiveDialect = resolution.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
+    const effectiveConnectionId = opts.overrideConnectionId !== undefined
+      ? (opts.overrideConnectionId || undefined)
+      : doc?.connectionId
+    const effectiveDatabase = sanitizeFormatDatabase(
+      opts.overrideDatabase !== undefined ? opts.overrideDatabase : doc?.database,
+      effectiveDialect
+    )
     const res = await this.api.formatSql({
       sql,
-      dialect: resolution.dialect === 'bigquery' ? 'bigquery' : 'sqlserver',
-      ...doc?.connectionId ? { connectionId: doc.connectionId } : {},
+      dialect: effectiveDialect,
+      ...effectiveConnectionId ? { connectionId: effectiveConnectionId } : {},
+      ...effectiveDatabase ? { database: effectiveDatabase } : {},
       ...opts.range ? {
         range: {
           startLine: opts.range.startLineNumber,
@@ -808,6 +820,32 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     return outcome.status === 'applied'
   }
 
+  async formatRangeDetailed(
+    target: editor.IStandaloneCodeEditor | undefined,
+    model: editor.ITextModel,
+    doc: QueryDocument | undefined,
+    range: IRange,
+    opts?: FormatDocumentOptions & {
+      readonly sourceLabel?: string
+      readonly silentNoChange?: boolean
+      readonly overrideConnectionId?: string | null
+      readonly overrideDatabase?: string | null
+    }
+  ): Promise<FormatDocumentOutcome> {
+    return this.runFormat(target, model, doc, {
+      range,
+      overrideProfileId: opts?.overrideProfileId,
+      overrideBehavior: opts?.overrideBehavior,
+      overrideEditorRulerColumn: opts?.overrideEditorRulerColumn,
+      overrideConnectionId: opts?.overrideConnectionId,
+      overrideDatabase: opts?.overrideDatabase,
+      confirmRewrite: opts?.confirmRewrite,
+      skipLintOnly: opts?.skipLintOnly,
+      silentNoChange: opts?.silentNoChange,
+      sourceLabel: opts?.sourceLabel ?? 'varia.formatSelection'
+    })
+  }
+
   async formatSelection(target: editor.IStandaloneCodeEditor, doc: QueryDocument | undefined, overrideProfileId?: string): Promise<boolean> {
     const model = target.getModel()
     if (!model) return false
@@ -838,13 +876,18 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       line: pos.lineNumber,
       column: pos.column,
       dialect: dialect === 'bigquery' ? 'bigquery' : 'sqlserver',
-      includeBatchSetPreamble: false
+      ...doc?.connectionId ? { connectionId: doc.connectionId } : {},
+      includeBatchSetPreamble: false,
+      mode: 'format'
     })
     if (this.disposed || model.isDisposed() || target.getModel() !== model || model.getAlternativeVersionId() !== versionBefore) {
       return false
     }
-    if (!resolvedStmt.ok || !resolvedStmt.value.primaryRange) {
-      this.notifications?.notify({ severity: 'warning', message: resolvedStmt.ok ? 'No statement found at caret.' : resolvedStmt.error })
+    if (!resolvedStmt.ok || !resolvedStmt.value.found || !resolvedStmt.value.primaryRange || resolvedStmt.value.fallbackToBatch) {
+      const message = !resolvedStmt.ok
+        ? resolvedStmt.error
+        : (resolvedStmt.value.notes.join(' ').trim() || 'No statement found at caret.')
+      this.notifications?.notify({ severity: 'warning', message })
       return false
     }
     const r = resolvedStmt.value.primaryRange

@@ -1273,6 +1273,16 @@ static class StatementScopeChecks
         check(expWiden.Found && gotWiden.Found && expWiden.PrimaryRange == gotWiden.PrimaryRange && swWiden.ElapsedMilliseconds < 2_000,
             $"PR1001 R4 Cert M1: oversized no-semi CREATE LOGIN WITH PASSWORD recovered via widen retry in {swWiden.ElapsedMilliseconds} ms (< 2000 ms, exp={expWiden.PrimaryRange}, got={gotWiden.PrimaryRange})");
 
+        // Merge audit Low: TryWidenStatementWindowEnd must not cut prematurely at a starter keyword after `AT TIME ZONE`.
+        const string atTzHead = "SELECT GETDATE() AT TIME ZONE throw AS dt";
+        var atTzSql = atTzHead + "\nSELECT 2";
+        var atTzTokens = SqlFormatLexer.Tokenize(atTzSql, SqlFormatDialect.Tsql, CancellationToken.None);
+        var atTzZoneEnd = atTzHead.IndexOf("ZONE", StringComparison.Ordinal) + "ZONE".Length;
+        var atTzWidened = TsqlFormatter.TryWidenStatementWindowEnd(
+            atTzTokens, atTzSql.Length, winStart: 0, currentWinEnd: atTzZoneEnd, maxWindowChars: ResultNames.MaxParseChars, out var atTzEnd);
+        check(atTzWidened && atTzEnd >= atTzHead.Length,
+            $"Merge audit Low: TryWidenStatementWindowEnd skips AT TIME ZONE <starter> (widened={atTzWidened}, end={atTzEnd}, headLen={atTzHead.Length})");
+
         // PR #1001 R4 SF1: oversized fallback refuses module bodies (PROCEDURE/TRIGGER/VIEW) cut before batch end
         // instead of returning a truncated fragment, and uses 'statement exceeds' wording.
         var bigProcSemi = "CREATE PROCEDURE p AS\nSELECT a b FROM t x\nSELECT 2 two\n" + filler10k;
