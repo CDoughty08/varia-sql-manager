@@ -99,7 +99,8 @@ export function runLabels(run: QueryRunEvidence, context: RunPresentation): Quer
   if (visible('rowCount') && (!run.truncated || settings['textEditor.queryHints.rowCount.truncated'])) {
     if (run.kind === 'dml' && settings['textEditor.queryHints.rowCount.affected'] && valid(run.affectedRows)) {
       add('rowCount', (detailed('rowCount') ? 'Reported ' : '') + rows(run.affectedRows) + ' affected',
-        'The provider count can include changes made by triggers.')
+        run.provider === 'bigquery' ? 'BigQuery reported this many rows affected by the statement.'
+          : 'The SQL Server count can include changes made by triggers.')
     } else if (run.kind === 'select' && settings['textEditor.queryHints.rowCount.returned']) {
       const details: string[] = []
       if (valid(run.returnedRows)) {

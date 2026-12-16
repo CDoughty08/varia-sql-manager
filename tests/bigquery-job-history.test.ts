@@ -486,6 +486,11 @@ describe('Job History documents', () => {
     expect(documents.active?.id).toBe(id)
     expect(execute).not.toHaveBeenCalled()
     expect(restore).not.toHaveBeenCalled()
+
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, statement: 'SELECT' }) })
+    expect(await service.openOwnJob(own, () => true)).toBe(true)
+    expect(service.get(id)?.details?.value?.job.jobId).toBe(own.jobId)
+    expect(service.get(id)?.notice).toBeUndefined()
   })
 
   it('verifies the first job lookup against the executed statement before enabling Re-run', async () => {
