@@ -996,7 +996,7 @@ export async function analyzeBigQueryCostHygieneResult(
   // 2. `SELECT *` on wide tables (reusing QOL-08's `findStarsInQuery`, skipping struct wildcards).
   for (const star of stars) {
     if (isStructWildcardStar(star, metaByKey, defaults)) continue
-    const targetSources = selectedStarSources(star)
+    const targetSources = selectedStarSources(star, 'bigquery')
     if (!targetSources) continue
     for (const src of targetSources) {
       if (src.kind !== 'object') continue

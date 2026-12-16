@@ -339,9 +339,11 @@ when the bookmark takes the lightbulb’s place in the margin.
   automatic polling / non-preferred inside `EXISTS (SELECT * ...)`), then expands columns in
   ordinal order directly from the cached `language.lookup` Search Objects index (zero extra database round-trips) plus
   script-local `WITH` CTEs and derived tables. Multi-table joins prefix columns with aliases or disambiguated table
-  names; BigQuery `JOIN ... USING (...)` emits coalesced join keys once, unqualified and first (failing closed if a
-  later `ON`-joined table exposes a colliding column name); BigQuery `* EXCEPT (...)`
-  exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place; SQL Server `HIDDEN` temporal columns,
+  names. In a BigQuery join, use `alias.*` to distinguish a table from a nested field path. The Quick Fix accepts a
+  multi-part BigQuery table path only for a single input with no conflicting field or range variable.
+  BigQuery `JOIN ... USING (...)` emits each shared key once, unqualified and first. Expansion needs an unambiguous
+  key on each side and stops if a later `ON` join introduces a conflicting column. BigQuery `* EXCEPT (...)`
+  exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place. SQL Server `HIDDEN` temporal columns,
   nested BigQuery `STRUCT` fields, and pseudo-columns are excluded. SQL Server expansion requires known hidden and
   column-set status for every indexed column. Sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
   after `JOIN ... ON` or `CROSS JOIN`), ambiguous multi-schema 1-part names, CTE/derived-table nesting deeper than 16

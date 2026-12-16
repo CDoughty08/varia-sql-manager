@@ -81,6 +81,8 @@ export type StarFromSource = { readonly span?: TextSpan } & (
 export interface StarUsingJoin {
   readonly columns: readonly string[]
   readonly sourceIndices: readonly number[]
+  /** A parenthesized ON join can contribute several right-hand sources. */
+  readonly rightStart?: number
 }
 
 /** O(1) parent-chained lexical CTE scope avoiding quadratic Map copying across large WITH chains. */
@@ -455,6 +457,8 @@ function isSelectListEnd(tokens: readonly NormToken[], idx: number, end: number,
   if (caseDepth > 0) return false
   const tok = tokens[idx]
   if (tok.kind !== 'word') return false
+  if (dialect === 'sqlserver' && tok.upper === 'FOR' && idx >= 2 &&
+    isWord(tokens[idx - 1], 'VALUE') && isWord(tokens[idx - 2], 'NEXT')) return false
   if (SELECT_LIST_END.has(tok.upper) && clauseWord(tokens, idx, end, dialect)) return true
   if (dialect === 'sqlserver' && (isTsqlStmtBoundary(tokens, idx, end) || tok.upper === 'SELECT')) return true
   return false
@@ -1016,7 +1020,9 @@ function parseSelectItem(
 ): ParsedSelectItem {
   if (depth > MAX_PARSE_DEPTH) return { kind: 'column' }
   // Always scan nested parenthesized subqueries inside expressions (e.g. `SELECT a, (SELECT * FROM items)`).
+  let interval = false
   for (let k = start; k < end; k++) {
+    if (dialect === 'bigquery' && isWord(tokens[k], 'INTERVAL')) interval = true
     if (isPunct(tokens[k], '(')) {
       const close = match[k]
       if (close > k && close < end) {
@@ -1114,7 +1120,13 @@ function parseSelectItem(
     const prev = tokens[end - 2]
     const prevEndsValue = prev.kind === 'word' || prev.kind === 'quoted' || prev.kind === 'string' || prev.kind === 'number' ||
       prev.kind === 'variable' || isPunct(prev, ')') || dialect === 'bigquery' && isPunct(prev, ']')
-    if (prevEndsValue && !(dialect === 'sqlserver' && isWord(prev, 'COLLATE')) &&
+    // Date parts are ordinary identifiers outside INTERVAL. A final DAY in
+    // INTERVAL 1 DAY or YEAR TO MONTH is part of the expression, never its alias.
+    if (interval && isWord(last, 'YEAR', 'QUARTER', 'MONTH', 'WEEK', 'DAY', 'HOUR', 'MINUTE', 'SECOND', 'MILLISECOND', 'MICROSECOND'))
+      return { kind: 'column' }
+    if (prevEndsValue && !(dialect === 'sqlserver' && (isWord(prev, 'COLLATE', 'FOR') ||
+      isWord(prev, 'ZONE') && end - start >= 4 && isWord(tokens[end - 3], 'TIME') && isWord(tokens[end - 4], 'AT'))) &&
+      !isWord(prev, 'OVER') &&
       !isWord(prev, 'CASE', 'WHEN', 'THEN', 'ELSE', 'AND', 'OR', 'NOT', 'IN', 'IS', 'LIKE', 'BETWEEN', 'AS')) {
       const tok = tokens[end - 1]
       return { kind: 'column', name: tok.parts[tok.parts.length - 1] ?? tok.text }
@@ -1156,6 +1168,7 @@ function parseFromClause(
   let commaItemStart = 0
   let joinOperandStart = 0
   let inQualifiedJoinOperand = false
+  let delayedJoin = false
 
   const collapsePivotedSources = (alias?: string, fallbackRef?: string) => {
     const collapseFrom = inQualifiedJoinOperand ? joinOperandStart : commaItemStart
@@ -1192,6 +1205,7 @@ function parseFromClause(
       if (caseDepth > 0 && isWord(tokens[i], 'END')) { caseDepth--; i++; continue }
       if (caseDepth === 0 && (
         isPunct(tokens[i], ',')
+        || dialect === 'bigquery' && isWord(tokens[i], 'USING')
         || joinWord(tokens, i, dialect) || joinHint(tokens, i, fromEnd, dialect)
         || isPivotOperatorAt(tokens, i, fromEnd)
         || isFromClauseEnd(tokens, i, fromEnd, dialect, 0)
@@ -1226,6 +1240,8 @@ function parseFromClause(
         }
         break
       }
+      // With consecutive JOINs the next USING can bind a right subtree instead of the left prefix.
+      if (inQualifiedJoinOperand) delayedJoin = true
       if (sawJoin && !sawCrossOrNaturalOrApply) {
         joinOperandStart = sources.length
         inQualifiedJoinOperand = true
@@ -1243,6 +1259,9 @@ function parseFromClause(
       continue
     }
     if (dialect === 'bigquery' && isWord(tokens[i], 'USING')) {
+      const rightStart = initialSourceCount + joinOperandStart
+      const totalSources = initialSourceCount + sources.length
+      let valid = inQualifiedJoinOperand && !delayedJoin && rightStart > 0 && rightStart < totalSources
       inQualifiedJoinOperand = false
       joinOperandStart = commaItemStart
       i++
@@ -1251,20 +1270,22 @@ function parseFromClause(
         if (close > i && close < fromEnd) {
           const cols: string[] = []
           for (let k = i + 1; k < close; k++) {
-            if (isIdent(tokens[k])) cols.push(tokens[k].parts[tokens[k].parts.length - 1] ?? tokens[k].text)
+            if ((k - i) % 2 === 0) {
+              if (!isPunct(tokens[k], ',')) valid = false
+            } else if (isAliasToken(tokens[k], dialect)) cols.push(tokens[k].parts[0])
+            else valid = false
           }
-          const totalSources = initialSourceCount + sources.length
-          if (cols.length > 0 && totalSources >= 2) {
-            chargeJoin(ctes, totalSources * cols.length)
-            usingJoins.push({
-              columns: cols,
-              sourceIndices: Array.from({ length: totalSources }, (_, idx) => idx)
-            })
-          }
+          valid &&= cols.length > 0 && (close - i) % 2 === 0
+          chargeJoin(ctes, totalSources * cols.length)
+          usingJoins.push({
+            columns: cols, rightStart,
+            sourceIndices: valid ? Array.from({ length: totalSources }, (_, idx) => idx) : []
+          })
           i = close + 1
           continue
         }
       }
+      usingJoins.push({ columns: [], sourceIndices: [] })
       skipJoinCondition()
       continue
     }
@@ -1362,7 +1383,8 @@ function parseFromClause(
         for (const source of nested.sources) sources.push(source)
         for (const uj of nested.usingJoins) {
           chargeJoin(ctes, uj.sourceIndices.length)
-          usingJoins.push({ columns: uj.columns, sourceIndices: uj.sourceIndices.map(idx => idx + baseIdx) })
+          usingJoins.push({ ...uj, sourceIndices: uj.sourceIndices.map(idx => idx + baseIdx),
+            rightStart: uj.rightStart === undefined ? undefined : uj.rightStart + baseIdx })
         }
         const suf = skipTableSuffixes(tokens, close + 1, fromEnd, match, dialect)
         i = suf.next
@@ -2026,7 +2048,11 @@ export function matchesStarPath(path: readonly string[], answer: LanguageLookupA
   return path.every((part, i) => part === answer.path[i] || dialect === 'sqlserver' && i === 1 && part === '*')
 }
 
-function matchesQualifier(source: StarFromSource, qualifier: readonly string[]): boolean {
+function matchesQualifier(source: StarFromSource, qualifier: readonly string[], dialect: ExpandStarDialect, sourceCount: number): boolean {
+  // Preserve the Quick Fix for explicit table paths, but never steal a field path
+  // rooted at a range variable or at a possible column of another input.
+  if (dialect === 'bigquery' && qualifier.length > 1 &&
+    (sourceCount !== 1 || source.refName?.toLowerCase() === qualifier[0].toLowerCase())) return false
   const qLower = qualifier.map(part => part.toLowerCase())
   if (qLower.length === 1) {
     if (source.alias) return source.alias.toLowerCase() === qLower[0]
@@ -2041,6 +2067,12 @@ function matchesQualifier(source: StarFromSource, qualifier: readonly string[]):
     })
   }
   return false
+}
+
+function fieldPathCollision(dialect: ExpandStarDialect, qualifier: readonly string[] | undefined, columns: readonly string[]): boolean {
+  if (dialect !== 'bigquery' || !qualifier || qualifier.length < 2) return false
+  const root = qualifier[0].toLowerCase()
+  return columns.some(name => name.toLowerCase() === root)
 }
 
 function objectSourceDedupKey(source: Extract<StarFromSource, { kind: 'object' }>): string {
@@ -2196,56 +2228,55 @@ interface ResolvedSourceColumns {
   readonly subtreeHeight?: number
 }
 
-function findUsingCollisionSource(
-  orderedUsingCols: readonly string[],
-  skippedBySource: ReadonlyMap<number, ReadonlySet<string>>,
-  columnsPerSource: readonly (readonly string[])[]
-): { readonly column: string; readonly sourceIndex: number } | undefined {
-  for (const usingCol of orderedUsingCols) {
-    const low = usingCol.toLowerCase()
-    for (let srcIdx = 0; srcIdx < columnsPerSource.length; srcIdx++) {
-      if (skippedBySource.get(srcIdx)?.has(low)) continue
-      if (columnsPerSource[srcIdx].some(c => c.toLowerCase() === low)) {
-        return { column: usingCol, sourceIndex: srcIdx }
-      }
-    }
-  }
-  return undefined
-}
-
 // The flat coalescing plan moves every USING key to the front. A nested join
 // on the right would instead leave earlier sources ahead of its keys.
 function nonPrefixUsing(block: ParsedSelectBlock): boolean {
   return block.usingJoins?.some(join => join.sourceIndices[0] !== 0) ?? false
 }
 
-function buildUsingCoalescePlan(
-  usingJoins: readonly StarUsingJoin[] | undefined,
-  sourceCount: number
-): { readonly orderedUsingCols: readonly string[]; readonly skippedBySource: ReadonlyMap<number, ReadonlySet<string>> } {
-  const orderedUsingCols: string[] = []
-  const seenCols = new Set<string>()
-  const skippedBySource = new Map<number, Set<string>>()
-  if (!usingJoins?.length) return { orderedUsingCols, skippedBySource }
+const invalidUsing = 'Each JOIN ... USING key must identify one column on each side and remain unambiguous.'
 
+function buildUsingCoalescePlan(
+  usingJoins: readonly StarUsingJoin[],
+  columnsPerSource: readonly (readonly string[])[]
+): ReadonlyMap<string, string> | undefined {
   // Outermost JOIN ... USING puts its coalesced columns first in GoogleSQL.
+  const keys = new Map<string, string>()
+  const counts = new Map<string, number>()
   for (let u = usingJoins.length - 1; u >= 0; u--) {
-    const uj = usingJoins[u]
-    for (const col of uj.columns) {
-      const low = col.toLowerCase()
-      if (!seenCols.has(low)) {
-        seenCols.add(low)
-        orderedUsingCols.push(col)
-      }
-      for (const sIdx of uj.sourceIndices) {
-        if (sIdx < 0 || sIdx >= sourceCount) continue
-        let set = skippedBySource.get(sIdx)
-        if (!set) { set = new Set<string>(); skippedBySource.set(sIdx, set) }
-        set.add(low)
+    for (const name of usingJoins[u].columns) keys.set(name.toLowerCase(), name)
+  }
+
+  // Count each input once, preserving its leftmost spelling. A proven earlier
+  // coalescence contributes exactly one key to a later join's left side.
+  let next = 0
+  const includeUntil = (end: number) => {
+    while (next < end) {
+      for (const column of columnsPerSource[next++]) {
+        const key = column.toLowerCase()
+        if (!keys.has(key)) continue
+        const count = counts.get(key) ?? 0
+        if (!count) keys.set(key, column)
+        counts.set(key, count + 1)
       }
     }
   }
-  return { orderedUsingCols, skippedBySource }
+  for (const { columns, rightStart, sourceIndices } of usingJoins) {
+    if (rightStart === undefined || rightStart < next || rightStart < 1 || rightStart >= sourceIndices.length ||
+      sourceIndices.length > columnsPerSource.length || sourceIndices.some((source, index) => source !== index)) return
+    includeUntil(rightStart)
+    for (const name of columns) if (counts.get(name.toLowerCase()) !== 1) return
+    includeUntil(sourceIndices.length)
+    for (const name of columns) {
+      const key = name.toLowerCase()
+      if (counts.get(key) !== 2) return
+      counts.set(key, 1)
+    }
+  }
+  // A following ON/CROSS input must not shadow the unqualified result.
+  includeUntil(columnsPerSource.length)
+  for (const count of counts.values()) if (count !== 1) return
+  return keys
 }
 
 function resolveBlockColumns(
@@ -2280,11 +2311,12 @@ function resolveBlockColumns(
   ) {
     const item = block.selectItems[0]
     const matching = item.qualifier
-      ? block.sources.filter(src => matchesQualifier(src, item.qualifier!))
+      ? block.sources.filter(src => matchesQualifier(src, item.qualifier!, dialect, block.sources.length))
       : block.sources
     if (matching.length === 1) {
       const resolved = resolveSourceColumns(matching[0], block.cteScope, dialect, defaults, answersByKey, seenCtes, depth, budget, cteMemo)
       if (!resolved.columns) return resolved
+      if (fieldPathCollision(dialect, item.qualifier, resolved.columns)) return { unresolvedReason: 'ambiguous' }
       if (resolved.columns.length > budget.maxColumns) {
         budget.exceeded = true
         budget.exceededReason = 'columns'
@@ -2328,25 +2360,26 @@ function resolveBlockColumns(
       continue
     }
     const matching = item.qualifier
-      ? block.sources.filter(src => matchesQualifier(src, item.qualifier!))
+      ? block.sources.filter(src => matchesQualifier(src, item.qualifier!, dialect, block.sources.length))
       : block.sources
     if (!matching.length) return { unresolvedReason: 'absent' }
     if (item.invalidModifiers || item.qualifier && matching.length !== 1 || collidingAliases(block.sources)) return { unresolvedReason: 'ambiguous' }
     const first = out.length
     const exceptSet = new Set(item.exceptColumns.map(name => name.toLowerCase()))
     const unmatchedExclusions = new Set(exceptSet)
-    const useUsingPlan = !item.qualifier && !!block.usingJoins?.length
+    const usingJoins = !item.qualifier ? block.usingJoins : undefined
     const resolvedList: (readonly string[])[] = []
     let blockColsSoFar = out.length
     for (const src of matching) {
       // Depth is charged once per CTE/derived entry inside `resolveSourceColumns`, not doubled here.
       const resolved = resolveSourceColumns(src, block.cteScope, dialect, defaults, answersByKey, seenCtes, depth, budget, cteMemo)
       if (!resolved.columns) return resolved
-      if (unmatchedExclusions.size) for (const name of resolved.columns) unmatchedExclusions.delete(name.toLowerCase())
+      if (fieldPathCollision(dialect, item.qualifier, resolved.columns)) return { unresolvedReason: 'ambiguous' }
       maxChildHeight = Math.max(maxChildHeight, resolved.subtreeHeight ?? 0)
       resolvedList.push(resolved.columns)
       blockColsSoFar += resolved.columns.length
-      if (blockColsSoFar > budget.maxColumns && exceptSet.size === 0 && !useUsingPlan) {
+      if (usingJoins?.length) budget.workColumns += resolved.columns.length
+      else if (blockColsSoFar > budget.maxColumns && exceptSet.size === 0) {
         budget.exceeded = true
         budget.exceededReason = 'columns'
         budget.exceededColumns = blockColsSoFar
@@ -2357,42 +2390,18 @@ function resolveBlockColumns(
         budget.exceededReason = 'work'
         return { unresolvedReason: 'budgetExceeded' }
       }
+      if (unmatchedExclusions.size) for (const name of resolved.columns) unmatchedExclusions.delete(name.toLowerCase())
     }
-    if (useUsingPlan) {
-      const { orderedUsingCols, skippedBySource } = buildUsingCoalescePlan(block.usingJoins, matching.length)
-      const collision = findUsingCollisionSource(orderedUsingCols, skippedBySource, resolvedList)
-      if (collision) {
-        return {
-          unresolvedReason: 'unindexed',
-          detailMessage: `Column '${collision.column}' from JOIN ... USING collides with another joined source and cannot be expanded unambiguously.`
-        }
-      }
-      for (const usingCol of orderedUsingCols) {
-        const low = usingCol.toLowerCase()
-        if (exceptSet.has(low)) continue
-        let canonical = usingCol
-        for (const cols of resolvedList) {
-          const hit = cols.find(c => c.toLowerCase() === low)
-          if (hit) { canonical = hit; break }
-        }
-        if (!pushCol(canonical)) return { unresolvedReason: 'budgetExceeded' }
-      }
-      for (let idx = 0; idx < resolvedList.length; idx++) {
-        const cols = resolvedList[idx]
-        const skip = skippedBySource.get(idx)
-        for (const col of cols) {
-          const low = col.toLowerCase()
-          if (skip?.has(low) || exceptSet.has(low)) continue
-          if (!pushCol(col)) return { unresolvedReason: 'budgetExceeded' }
-        }
-      }
-    } else {
-      for (const cols of resolvedList) {
-        for (const col of cols) {
-          if (!exceptSet.has(col.toLowerCase())) {
-            if (!pushCol(col)) return { unresolvedReason: 'budgetExceeded' }
-          }
-        }
+    const usingKeys = usingJoins?.length ? buildUsingCoalescePlan(usingJoins, resolvedList) : undefined
+    if (usingJoins?.length && !usingKeys) return { unresolvedReason: 'ambiguous', detailMessage: invalidUsing }
+    if (usingKeys) for (const [key, column] of usingKeys) {
+      if (!exceptSet.has(key) && !pushCol(column)) return { unresolvedReason: 'budgetExceeded' }
+    }
+    for (const cols of resolvedList) {
+      for (const col of cols) {
+        const low = col.toLowerCase()
+        if (usingKeys?.has(low) || exceptSet.has(low)) continue
+        if (!pushCol(col)) return { unresolvedReason: 'budgetExceeded' }
       }
     }
     if (unmatchedExclusions.size || item.replaceItems.length &&
@@ -2618,7 +2627,7 @@ async function probeBigQueryStructWildcard(
   // Match either `tableAlias.structCol.*` or bare `structCol.*` / `structCol.nested.*`.
   const candidates: Array<{ readonly sources: readonly StarFromSource[]; readonly fieldPath: string }> = []
   if (qualifier.length >= 2) {
-    const matchingSources = sources.filter(src => matchesQualifier(src, [qualifier[0]]))
+    const matchingSources = sources.filter(src => matchesQualifier(src, [qualifier[0]], options.dialect, sources.length))
     if (matchingSources.length) {
       candidates.push({ sources: matchingSources, fieldPath: qualifier.slice(1).join('.').toLowerCase() })
     }
@@ -2715,10 +2724,10 @@ function collidingAliases(sources: readonly StarFromSource[]): boolean {
   return false
 }
 
-export function selectedStarSources(target: StarTarget): readonly StarFromSource[] | undefined {
+export function selectedStarSources(target: StarTarget, dialect: ExpandStarDialect): readonly StarFromSource[] | undefined {
   if (collidingAliases(target.sources)) return
   if (!target.qualifier) return target.sources
-  const matching = target.sources.filter(src => matchesQualifier(src, target.qualifier!))
+  const matching = target.sources.filter(src => matchesQualifier(src, target.qualifier!, dialect, target.sources.length))
   return matching.length > 1 ? undefined : matching
 }
 
@@ -2775,7 +2784,7 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
     return { status: 'noSources', target, columnCount: 0, maxColumns, message: 'No FROM table or CTE found to expand *.' }
   }
 
-  const targetSources = selectedStarSources(target)
+  const targetSources = selectedStarSources(target, options.dialect)
   if (!targetSources) return {
     status: 'unresolvedSource', target, columnCount: 0, maxColumns, canRefresh: false,
     message: 'Use distinct table aliases before expanding SELECT *.'
@@ -2975,6 +2984,7 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
   let anyRefreshable = false
   let resolvedColumnsSoFar = 0
   let nonExcludedColumnsSoFar = 0
+  const usingJoins = !target.qualifier ? target.block.usingJoins : undefined
 
   for (const src of targetSources) {
     const resolved = resolveSourceColumns(src, target.block.cteScope, options.dialect, options.defaults, answersByKey, new Set<ParsedCte>(), 0, budget, cteMemo)
@@ -2995,12 +3005,18 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
       unresolved.push(sourceDisplayName(src))
       continue
     }
+    if (fieldPathCollision(options.dialect, target.qualifier, resolved.columns)) return {
+      status: 'unresolvedSource', target, columnCount: 0, maxColumns, canRefresh: false,
+      message: 'Use a table alias to distinguish this wildcard from a field path.'
+    }
     resolvedColumnsSoFar += resolved.columns.length
-    if (exceptSet.size === 0 && !target.block.usingJoins?.length) {
+    // Charge repeated CTE inputs even when the column arrays were memoized.
+    if (usingJoins?.length) budget.workColumns += resolved.columns.length
+    else if (exceptSet.size === 0) {
       if (resolvedColumnsSoFar > maxColumnsBudget) {
         return budgetExceededResult('columns', resolvedColumnsSoFar)
       }
-    } else if (exceptSet.size > 0 && !target.block.usingJoins?.length) {
+    } else {
       for (const col of resolved.columns) {
         if (!exceptSet.has(col.toLowerCase())) {
           if (++nonExcludedColumnsSoFar > maxColumnsBudget) {
@@ -3037,25 +3053,9 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
     }
   }
 
-  const useUsingPlan = !target.qualifier && !!target.block.usingJoins?.length
-  const { orderedUsingCols, skippedBySource } = useUsingPlan
-    ? buildUsingCoalescePlan(target.block.usingJoins, resolvedPerSource.length)
-    : { orderedUsingCols: [] as readonly string[], skippedBySource: new Map<number, ReadonlySet<string>>() }
-
-  if (useUsingPlan) {
-    const collision = findUsingCollisionSource(orderedUsingCols, skippedBySource, resolvedPerSource.map(item => item.columns))
-    if (collision) {
-      const collidingName = sourceDisplayName(resolvedPerSource[collision.sourceIndex].src)
-      return {
-        status: 'unresolvedSource',
-        target,
-        columnCount: 0,
-        maxColumns,
-        canRefresh: false,
-        unresolvedSources: [collidingName],
-        message: `Column '${collision.column}' from JOIN ... USING collides with a column of the same name on '${collidingName}'; expand manually to avoid an ambiguous reference.`
-      }
-    }
+  const usingKeys = usingJoins?.length ? buildUsingCoalescePlan(usingJoins, resolvedPerSource.map(item => item.columns)) : undefined
+  if (usingJoins?.length && !usingKeys) return {
+    status: 'unresolvedSource', target, columnCount: 0, maxColumns, canRefresh: false, message: invalidUsing
   }
 
   const entries: ExpandedColumnEntry[] = []
@@ -3086,18 +3086,9 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
     return 'ok'
   }
 
-  if (useUsingPlan) {
-    for (const usingCol of orderedUsingCols) {
-      const low = usingCol.toLowerCase()
-      let canonical = usingCol
-      for (const item of resolvedPerSource) {
-        const hit = item.columns.find(c => c.toLowerCase() === low)
-        if (hit) { canonical = hit; break }
-      }
-      // GoogleSQL JOIN ... USING emits coalesced join keys ONCE, unqualified, and first.
-      const emitStatus = emitColumn(canonical, undefined)
-      if (emitStatus !== 'ok') return budgetExceededResult(emitStatus, emitStatus === 'columns' ? entries.length + 1 : entries.length)
-    }
+  if (usingKeys) for (const column of usingKeys.values()) {
+    const emitStatus = emitColumn(column, undefined)
+    if (emitStatus !== 'ok') return budgetExceededResult(emitStatus, emitStatus === 'columns' ? entries.length + 1 : entries.length)
   }
 
   // Only emitted references must be addressable. EXCEPT can remove every
@@ -3106,10 +3097,9 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
   for (let srcIdx = 0; srcIdx < resolvedPerSource.length; srcIdx++) {
     const { src, columns } = resolvedPerSource[srcIdx]
     const prefix = shouldPrefix ? formatSourcePrefix(src, options.dialect, duplicateRefNames, target.qualifier) : undefined
-    const skipSet = skippedBySource.get(srcIdx)
     for (const colName of columns) {
       const lower = colName.toLowerCase()
-      if (skipSet?.has(lower)) continue
+      if (usingKeys?.has(lower)) continue
       if (!exceptSet.has(lower)) {
         const key = options.dialect === 'bigquery' ? lower : colName
         const previous = owners.get(key)
