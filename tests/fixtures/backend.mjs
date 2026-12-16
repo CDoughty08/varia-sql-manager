@@ -3121,6 +3121,14 @@ async function workbench(id, method, params, credit) {
       const sql = String(params?.sql ?? '')
       const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
       const lines = sql.split(/\r?\n/)
+      if (dialect === 'bigquery' && lines.join('\n') === hintSamples.bigquery) {
+        const range = { startLine: 1, startColumn: 1, endLine: lines.length, endColumn: lines.at(-1).length + 1, kind: 'SELECT' }
+        return respond(id, {
+          dialect, found: true, primaryRange: range, preambleRanges: [], batchRange: { ...range, kind: 'SCRIPT' },
+          effectiveSql: sql, lineMap: [{ effectiveStartLine: 1, sourceStartLine: 1, lineCount: lines.length }],
+          summary: 'Lines 1–5', notes: [], isSingleQuery: true, fallbackToBatch: false
+        })
+      }
       const line = Math.max(1, Math.min(Number(params?.line) || 1, lines.length))
       if (!sql.trim()) {
         return respond(id, { dialect, found: false, preambleRanges: [], effectiveSql: '', lineMap: [], summary: 'No statement', notes: [] })

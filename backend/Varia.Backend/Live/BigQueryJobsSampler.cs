@@ -963,7 +963,8 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
             if (under.Contains(job.Id)) continue;
             var mine = args.AllUsers || args.Pinned is not null ? state.Mine.Contains(job.Id) : true;
             var open = expanded.Contains(job.Id) && state.Children.TryGetValue(job.Id, out var children) ? children.Items : null;
-            rows.Add(Row(job, now, mine, args.Prices != false, job.Script ? open is null ? "▸ " : "▾ " : "", null));
+            // A directly pinned child stands alone in the grid but still belongs to its script.
+            rows.Add(Row(job, now, mine, args.Prices != false, job.Script ? open is null ? "▸ " : "▾ " : "", job.Parent));
             foreach (var child in open ?? []) rows.Add(Row(child, now, mine, args.Prices != false, "    ↳ ", job.Id));
         }
         return rows;

@@ -229,6 +229,7 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                             {
                                 if (candidate.Closing && candidate.CloseTask is { } freeing) { reclaimed = freeing; break; }
                                 if (!candidate.Closing && candidate.Foreground == 0 && candidate.Prepass == 0 && candidate.Background.Count == 0
+                                    && (!descriptions.TryGetValue(id, out var pending) || pending.Revoked || pending.Stop.IsCancellationRequested)
                                     && (idle is null || candidate.LastUsed < idle.Value.Binding.LastUsed))
                                     idle = (id, candidate);
                             }

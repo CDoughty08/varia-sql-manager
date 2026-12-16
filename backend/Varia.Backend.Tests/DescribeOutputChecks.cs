@@ -58,6 +58,7 @@ internal static class DescribeOutputChecks
         SqlLint(check);
         await Metadata(check);
         await Dispatch(check);
+        await QueuedCancellation(check);
         await DocumentBinding(check);
     }
 
@@ -169,6 +170,49 @@ internal static class DescribeOutputChecks
         await service.DispatchAsync("language.close", JsonSerializer.SerializeToElement(new { documentId = request.SessionId }), Wire);
         check(await pending.WaitAsync(TimeSpan.FromSeconds(5)) is DescribeOutputResult { Status: "unavailable" },
             "language close cancels isolated work even when no passive binding exists");
+    }
+
+    private static async Task QueuedCancellation(Action<bool, string> check)
+    {
+        using var service = new SqlService(CheckStores.Unprobed());
+        var id = service.Register("Server=unused", ServerProfile.Fallback("16.0"), "One");
+        var opens = 0;
+        service.Open = (_, _) => { opens++; throw new InvalidOperationException("offline"); };
+        Task<object> Describe(DescribeOutputRequest request) =>
+            service.DispatchAsync("language.describeOutput", JsonSerializer.SerializeToElement(request, Wire), Wire);
+
+        // Simulate another document occupying the diagnostics parser. The gate stays closed
+        // until both cancelled requests settle and we have checked the admission limit.
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var blocker = TsqlScopeReader.RunOnBackgroundParseThreadAsync(() =>
+        {
+            entered.SetResult();
+            release.Wait();
+            return true;
+        }, default);
+        var watchdog = TimeSpan.FromSeconds(10);
+        try
+        {
+            await entered.Task.WaitAsync(watchdog);
+            foreach (var request in new[] { Sample(id), Sample(id) })
+            {
+                var pending = Describe(request);
+                check(!pending.IsCompleted, "admit the description behind another document's parse");
+                await service.DispatchAsync("language.close", JsonSerializer.SerializeToElement(new { documentId = request.SessionId }), Wire);
+                check(await pending.WaitAsync(watchdog) is DescribeOutputResult { Status: "unavailable" },
+                    "closing the document settles its queued description before the parser is released");
+            }
+            check(await Describe(Sample(id)).WaitAsync(watchdog) is DescribeOutputResult { Status: "unavailable" },
+                "cancelled workers still hold both parser reservations until their actual completion");
+        }
+        finally
+        {
+            release.Set();
+            await blocker.WaitAsync(watchdog);
+        }
+        await TsqlScopeReader.RunOnBackgroundParseThreadAsync(() => true, default).WaitAsync(watchdog);
+        check(opens == 0, "draining cancelled parsers opens no connections");
     }
 
     private static async Task DocumentBinding(Action<bool, string> check)

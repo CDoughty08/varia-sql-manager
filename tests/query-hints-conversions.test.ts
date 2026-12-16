@@ -93,6 +93,24 @@ describe('conversion and narrowing hints', () => {
       { ...sized('varchar', 10), collation: 'Latin1_General_100_CI_AS' }), narrow)[0].evidence).toContain('re-encoded')
   })
 
+  it('keeps potential code page loss visible for equal or wider byte strings', () => {
+    const source = { ...sized('varchar', 20), collation: 'Cyrillic_General_CI_AS' }
+    for (const width of [20, 40]) {
+      const to = { ...sized('varchar', width), collation: 'Latin1_General_CI_AS' }
+      const conversion = types(source, to)
+      expect(labels(conversion, { ...implicit, 'textEditor.queryHints.implicitConversion.lossy': false })).toEqual([])
+      expect(labels(conversion, { ...implicit, 'textEditor.queryHints.implicitConversion.widening': false })).toHaveLength(1)
+      const [risk] = labels(conversion, narrow)
+      expect(risk.evidence).toContain('may change when re-encoded')
+      if (width === 20) expect(risk.label).toContain('collation change')
+      expect(labels(conversion, { ...narrow, 'textEditor.queryHints.narrowing.encoding': false })).toEqual([])
+      expect(labels(conversion, { ...narrow, 'textEditor.queryHints.narrowing.potential': false })).toEqual([])
+      expect(labels(types(source, { ...to, collation: source.collation.toLowerCase() }), narrow)).toEqual([])
+      expect(labels(types({ ...source, collation: 'Cyrillic_General_100_CI_AS_SC_UTF8' },
+        { ...to, collation: 'Latin1_General_100_CI_AS_SC_UTF8' }), narrow)).toEqual([])
+    }
+  })
+
   it('accounts for fractional and integer digits separately and respects exact ranges', () => {
     const precisionOff = { ...narrow, 'textEditor.queryHints.narrowing.precision': false }
     const scaleOff = { ...narrow, 'textEditor.queryHints.narrowing.scale': false }

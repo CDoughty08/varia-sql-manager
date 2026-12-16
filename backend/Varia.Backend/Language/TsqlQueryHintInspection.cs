@@ -53,17 +53,20 @@ internal sealed partial class TsqlQueryHints
         AddInspection(root, Span(name), [.. name.Identifiers.Select(part => part.Value)], null, "read", "procedure");
     }
 
-    // ScriptDom represents both t.Doc.value() and db.schema.fn() as scalar calls.
-    // Gather only visible qualifiers, without binding columns or probing the catalog.
-    private HashSet<string>? InspectionQualifiers(FromClause from)
+    // ScriptDom can represent column methods as either scalar or table functions.
+    // Use only syntax and already-bound local declarations, never new catalog probes.
+    private sealed record InspectionSource(int End, string? Qualifier, Func<string, bool>? HasColumn);
+
+    private List<InspectionSource>? InspectionSources(FromClause from)
     {
         if (from.TableReferences.Count > MaxJoinedSources) return null;
+        var sources = new List<InspectionSource>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var pending = new Stack<TableReference>(from.TableReferences);
         while (pending.TryPop(out var table))
         {
             token.ThrowIfCancellationRequested();
-            if (names.Count + pending.Count >= MaxJoinedSources) return null;
+            if (sources.Count + pending.Count >= MaxJoinedSources) return null;
             switch (table)
             {
                 case JoinTableReference join:
@@ -82,16 +85,69 @@ internal sealed partial class TsqlQueryHints
                 SchemaObjectFunctionTableReference function => function.SchemaObject.BaseIdentifier?.Value,
                 _ => null
             };
-            if (name is null || !Safe(name) || !names.Add(Key(name))) return null;
+            var qualifier = name is not null && Safe(name) ? Key(name) : null;
+            if (qualifier is not null && !names.Add(qualifier)) qualifier = null;
+            sources.Add(new(Span(table).End, qualifier, InspectionColumns(table)));
         }
-        return names;
+        return sources;
+    }
+
+    private Func<string, bool>? InspectionColumns(TableReference table)
+    {
+        // A known local source with an unresolved definition (for example a UNION
+        // or a recursive CTE) cannot rule out a column method. Never use an index
+        // match alone to choose a schema function in that scope.
+        if (table is NamedTableReference { SchemaObject.Identifiers: [{ Value: { } name }] })
+        {
+            var key = Key(name);
+            if (ctes.TryGetValue(key, out var cte)) return Local(cte);
+            if (temps.TryGetValue(key, out var temp)) return Local(temp);
+        }
+        if (table is VariableTableReference variable)
+            return Local(tableVariables.GetValueOrDefault(Key(variable.Variable.Name)));
+        if (table is not TableReferenceWithAliasAndColumns local) return null;
+        return InspectionNames(local.Columns, (local as QueryDerivedTable)?.QueryExpression);
+
+        static Func<string, bool> Local(Definition? definition) => definition is null
+            ? static _ => true : definition.MayHaveColumn ?? definition.Columns.ContainsKey;
+    }
+
+    private Func<string, bool> InspectionNames(IList<Identifier>? declared, QueryExpression? expression)
+    {
+        // An explicit list replaces the SELECT names. A derived table may not have
+        // been bound by Sources, for example on the left of an APPLY to a method.
+        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (declared is { Count: > 0 and <= QueryHintBuilder.MaxItems })
+        {
+            foreach (var column in declared)
+            {
+                token.ThrowIfCancellationRequested();
+                if (Safe(column.Value)) columns.Add(Key(column.Value));
+            }
+        }
+        else if (declared is not { Count: > 0 } && expression is QuerySpecification
+            { SelectElements.Count: <= QueryHintBuilder.MaxItems } query)
+        {
+            foreach (var element in query.SelectElements)
+            {
+                token.ThrowIfCancellationRequested();
+                if (element is SelectStarExpression) return static _ => true;
+                if (element is not SelectScalarExpression scalar) continue;
+                var name = scalar.ColumnName?.Value ??
+                    (scalar.Expression is ColumnReferenceExpression { Collation: null, ColumnType: ColumnType.Regular } column
+                        ? column.MultiPartIdentifier?.Identifiers.LastOrDefault()?.Value : null);
+                if (name is not null && Safe(name)) columns.Add(Key(name));
+            }
+        }
+        else if (expression is not null || declared is { Count: > 0 }) return static _ => true;
+        return columns.Contains;
     }
 
     // Visit all table syntax, including places the projection binder does not descend
     // into (for example a subquery inside WHERE). Missing sites invalidate counts.
     private sealed class InspectionVisitor(TsqlQueryHints owner, int root) : TSqlFragmentVisitor
     {
-        private readonly Stack<Lazy<HashSet<string>?>> scopes = new();
+        private readonly Stack<(QueryHintSpan From, Lazy<List<InspectionSource>?> Sources)> scopes = new();
 
         public override void ExplicitVisit(QuerySpecification node)
         {
@@ -101,7 +157,7 @@ internal sealed partial class TsqlQueryHints
                 return;
             }
             // The SELECT list precedes FROM. Keep outer aliases visible to correlated calls.
-            scopes.Push(new(() => owner.InspectionQualifiers(from)));
+            scopes.Push((Span(from), new(() => owner.InspectionSources(from))));
             try { base.ExplicitVisit(node); }
             finally { scopes.Pop(); }
         }
@@ -120,19 +176,26 @@ internal sealed partial class TsqlQueryHints
             if (!owner.objects || owner.OverBudget ||
                 node.CallTarget is not MultiPartIdentifierCallTarget { MultiPartIdentifier: { } qualifier } ||
                 qualifier.Identifiers.Count is not (1 or 2)) return;
-            if (qualifier.Identifiers is [{ Value: { } head }, _])
-            {
-                var key = Key(head);
-                foreach (var scope in scopes)
-                    if (scope.Value is not { } names || names.Contains(key)) return;
-            }
             Routine([.. qualifier.Identifiers, node.FunctionName], new(qualifier.StartOffset, Span(node.FunctionName).End), null);
         }
 
         private void Routine(IList<Identifier> names, QueryHintSpan span, string? alias)
         {
-            if (!owner.objects || root >= owner.slots.Count || names.Count is not (2 or 3) ||
+            if (!owner.objects || owner.OverBudget || root >= owner.slots.Count || names.Count is not (2 or 3) ||
                 names.Any(id => !Safe(id?.Value))) return;
+            var head = Key(names[0].Value);
+            foreach (var (from, scope) in scopes)
+            {
+                if (scope.Value is not { } sources) return;
+                foreach (var source in sources)
+                {
+                    // A call in FROM cannot see its own alias or a later input.
+                    if (span.Start >= from.Start && span.Start < from.End && source.End > span.Start) continue;
+                    if (names.Count == 3
+                        ? source.Qualifier is null || head.Equals(source.Qualifier, StringComparison.OrdinalIgnoreCase)
+                        : source.HasColumn?.Invoke(head) == true) return;
+                }
+            }
             owner.AddInspection(root, span, [.. names.Select(id => id.Value)], alias, "read", "function");
         }
     }
