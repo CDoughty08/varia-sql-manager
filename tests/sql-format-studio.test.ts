@@ -4873,6 +4873,98 @@ describe('SqlFormattingService notices', () => {
     }
   })
 
+  it('lets a failure several editors share go once the rest complete, after one of them closes or its model goes away', async () => {
+    const { notifications, formatSql, svc } = setup()
+    const errors = () => notifications.getSnapshot().visible.filter(toast => toast.severity === 'error').map(toast => [toast.message, toast.count])
+    // Monaco models tell their watchers when they go away (a Cross-Engine Split pane leaving split view disposes its model).
+    const watched = (text: string, id: string) => {
+      const m = createFakeModel(text)
+      const record = m.model as unknown as Record<string, unknown>
+      const listeners = new Set<() => void>()
+      record.onWillDispose = (cb: () => void) => { listeners.add(cb); return { dispose: () => { listeners.delete(cb) } } }
+      const dispose = record.dispose as () => void
+      record.dispose = () => { for (const cb of [...listeners]) cb(); dispose() }
+      const doc: QueryDocument = { id, name: `${id}.sql`, dirty: true, savedVersionId: null, database: 'master' }
+      return { model: m.model, listeners, editor: createFakeCodeEditor(m.model).editor, doc }
+    }
+    const restarting = { ok: false, error: 'The formatter is restarting.' }
+    const failBoth = async (...editors: ReturnType<typeof watched>[]) => {
+      for (const e of editors) {
+        formatSql.mockResolvedValueOnce(restarting)
+        await svc.formatDocument(e.editor, e.doc)
+      }
+      expect(errors()).toEqual([['The formatter is restarting.', 2]])
+    }
+    try {
+      // A's model goes away while it shares B's failure: B's next completed run is the last word, and the failure goes.
+      const a = watched('select 1', 'shared-a')
+      const b = watched('select 2', 'shared-b')
+      await failBoth(a, b)
+      expect(a.listeners.size).toBe(1)
+      a.model.dispose()
+      expect(a.listeners.size).toBe(0)
+      expect(errors()).toEqual([['The formatter is restarting.', 2]])
+      formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult('SELECT 2') })
+      await svc.formatDocument(b.editor, b.doc)
+      expect(errors()).toEqual([])
+      expect(b.listeners.size).toBe(0)
+      // Closing a query releases its failure the same way, and the failure goes with the last query that had it.
+      const c = watched('select 3', 'shared-c')
+      const d = watched('select 4', 'shared-d')
+      await failBoth(c, d)
+      svc.clearDocumentReport(c.doc.id)
+      expect(c.listeners.size).toBe(0)
+      expect(errors()).toEqual([['The formatter is restarting.', 2]])
+      svc.clearDocumentReport(d.doc.id)
+      expect(errors()).toEqual([])
+      expect(d.listeners.size).toBe(0)
+    } finally {
+      svc.dispose()
+      notifications.dispose()
+    }
+  })
+
+  it('leaves a warning dismissed or cleared while a save\'s format was running gone when the save prompt is cancelled', async () => {
+    const { notifications, formatSql, svc } = setup({ 'textEditor.sqlFormatting.formatOnSave': true })
+    const keyed = () => notifications.getSnapshot().visible.filter(toast => toast.key !== undefined).map(toast => toast.message)
+    const m = createFakeModel('select 1')
+    const ed = createFakeCodeEditor(m.model)
+    let undoTo = ''
+    Object.assign(m.model, { undo: () => m.setValue(undoTo) })
+    const doc: QueryDocument = { id: 'dismissed-in-flight', name: 'InFlight.sql', dirty: true, savedVersionId: null, database: 'master' }
+    const takeDown: [string, () => void][] = [
+      ['Dismiss', () => notifications.dismiss(notifications.getSnapshot().visible[0]!.id)],
+      ['Clear all', () => notifications.clear()]
+    ]
+    try {
+      for (const [, takeItDown] of takeDown) {
+        formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('select 1', 40, false) })
+        await svc.formatDocument(ed.editor, doc)
+        expect(keyed()).toEqual([expect.stringMatching(/lines 40–52/)])
+        // The save asks the formatter; the warning is taken down before the answer comes back.
+        undoTo = m.model.getValue()
+        let answer!: (value: unknown) => void
+        formatSql.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+        const asked = formatSql.mock.calls.length + 1
+        const saving = svc.maybeFormatOnSave(doc, m.model, ed.editor)
+        await vi.waitFor(() => expect(formatSql).toHaveBeenCalledTimes(asked))
+        takeItDown()
+        expect(keyed()).toEqual([])
+        // The format applies and raises nothing, as a save never does; the cancelled prompt undoes it, and the warning stays gone.
+        answer({ ok: true, value: spanResult('SELECT 1', 43, true) })
+        const rollback = await saving
+        expect(rollback).toBeTypeOf('function')
+        expect(keyed()).toEqual([])
+        rollback!()
+        expect(m.model.getValue()).toBe('select 1')
+        expect(keyed()).toEqual([])
+      }
+    } finally {
+      svc.dispose()
+      notifications.dispose()
+    }
+  })
+
   it('takes a range run\'s warning away when a clean range run covers every statement it named, where they are now', async () => {
     const { notifications, formatSql, svc } = setup({ 'textEditor.sqlFormatting.formatOnPaste': true })
     const keyed = () => notifications.getSnapshot().visible.filter(toast => toast.key !== undefined).map(toast => toast.message)
