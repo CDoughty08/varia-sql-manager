@@ -175,6 +175,39 @@ internal static class GoogleSqlQueryHintChecks
             mapping.Items[declared].Declaration == "c" && mapping.Items.Count(i => i.WildcardMatch == "position") == 2 &&
             mapping.Projections is null && mapping.Edges.Count == 0,
             "set mapping alone keeps the exact aliased source and both arms over a joined CTE");
+
+        const string tables = " FROM (SELECT 1 AS id, 2 AS lhs) l JOIN (SELECT 1 AS id, 3 AS rhs) r ";
+        const string rewrite = "SELECT * REPLACE (7 AS id)" + tables;
+        foreach (var family in new[] { "starCount", "starAction", "starPreview" })
+        {
+            var coalesced = Bind(rewrite + "USING (id)", [family]);
+            check(coalesced.Items.Single(i => i.Kind == "star") is { Sources: [var l, var r], Replacements: null } &&
+                coalesced.Items[l] is { Local: true, Name.Value: "l" } && coalesced.Items[r] is { Local: true, Name.Value: "r" },
+                family + " permits REPLACE on the one coalesced USING key");
+            check(Bind(rewrite + "ON l.id = r.id", [family]).Items.Single(i => i.Kind == "star") is
+                { Source: null, Sources: null, Replacements: null },
+                family + " does not bind REPLACE to two independent output columns");
+        }
+        foreach (var family in new[] { "trace", "lineage" })
+        {
+            const string renamed = "SELECT * REPLACE (r.rhs AS id)" + tables + "USING (id)";
+            var traced = Bind(renamed, [family]);
+            check(traced.Items.Single(i => i.Kind == "star") is { Sources: [_, var second], Replacements: [var operand] } &&
+                traced.Items[operand] is { Name.Value: "id", Origin: ["r", "rhs"], Relation: var relation, Type: null } &&
+                relation == second && renamed[traced.Items[operand].Span.Start..traced.Items[operand].Span.End] == "r.rhs" &&
+                traced.Edges.Any(edge => edge.From == second && edge.To == operand),
+                family + " traces the replacement expression on a coalesced USING key");
+            var literal = Bind(rewrite + "USING (id)", [family]);
+            check(literal.Items.Single(i => i.Kind == "star").Replacements is [var constant] &&
+                literal.Items[constant] is { SourceFree: true, Origin: null, Type: null } && literal.Edges.Count == 0,
+                family + " preserves a source-free replacement for a coalesced key");
+            foreach (var invalid in new[] { rewrite + "ON l.id = r.id",
+                "SELECT l.* REPLACE (7 AS rhs)" + tables + "USING (id)",
+                "SELECT * REPLACE (7 AS id) FROM (SELECT 1 AS id) JOIN (SELECT 2 AS id) r USING (id)" })
+                check(Bind(invalid, [family]).Items.Single(i => i.Kind == "star") is
+                    { Source: null, Sources: null, Replacements: null },
+                    family + " rejects ambiguous, wrong-side or anonymously joined replacement targets");
+        }
         foreach (var expression in new[] { "COUNT(*)", "2 * 3" })
             check(Bind($"SELECT * REPLACE ({expression} AS a) FROM (SELECT {expression} AS a) d", ["starAction"])
                 is { Items: [_, { DeclarationKind: "derived" }, { Name.Value: "a" }, { Source: 4 }, { Local: true, DefinitionId: 1 }] },
@@ -214,6 +247,9 @@ internal static class GoogleSqlQueryHintChecks
             "SELECT src.* FROM (SELECT 1 AS id) SRC",
             "SELECT * FROM (SELECT 1 AS id) a JOIN (SELECT 2 AS id) b USING (id, ID)",
             "SELECT * REPLACE (7 AS x) FROM (SELECT 1 AS x) a CROSS JOIN (SELECT 2 AS x) b",
+            "SELECT * REPLACE (7 AS x) FROM (SELECT 1 AS id, 2 AS x) a JOIN (SELECT 3 AS id, 4 AS x) b USING (id)",
+            "SELECT l.* REPLACE (7 AS rhs)" + tables + "USING (id)",
+            "SELECT * FROM (SELECT 1 AS id) JOIN (SELECT 2 AS id) r USING (id)",
             "SELECT * EXCEPT (missing) FROM (SELECT 1 AS id) s", "SELECT * REPLACE (2 AS missing) FROM (SELECT 1 AS id) s",
             "SELECT * FROM (SELECT 1 + * AS bogus) d", "SELECT * REPLACE (1 + * AS a) FROM (SELECT 1 AS a) d",
             "SELECT *, 1 + * AS bogus FROM (SELECT 1 AS a) d",

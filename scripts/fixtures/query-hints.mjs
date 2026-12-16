@@ -302,6 +302,22 @@ async function checkMappings(page, mod, application) {
   }
   await expect(labels(page)).toHaveText(['[→ CustomerId]', '[→ PostalCode]', '[→ CustomerId]', '[→ PostalCode]'])
   await capture('insert-target')
+  // The INSERT column list wraps at 40. Labels on the SELECT lines still
+  // correspond to the same four slots after the editor recomputes line offsets.
+  const wrap = enabled => page.evaluate(enabled => window.varia.updateSettings({
+    'textEditor.sql.wordWrap': enabled ? true : null,
+    'textEditor.monaco.wordWrapMode': enabled ? 'wordWrapColumn' : null,
+    'textEditor.monaco.wordWrapColumn': enabled ? 40 : null
+  }), enabled)
+  try {
+    expect(await wrap(true)).toMatchObject({ ok: true })
+    await expect.poll(() => editorLines(page).count()).toBeGreaterThan(importSample.split('\n').length)
+    await expect(labels(page)).toHaveText(['[→ CustomerId]', '[→ PostalCode]', '[→ CustomerId]', '[→ PostalCode]'])
+    await capture('wrap')
+    expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(importSample)
+  } finally {
+    expect(await wrap(false)).toMatchObject({ ok: true })
+  }
   await settings(page, { 'insertTarget.mode': 'off', 'setMapping.mode': 'always' })
   await expect(labels(page)).toHaveText(['[→ id]', '[→ code]'])
   await capture('set-mapping')

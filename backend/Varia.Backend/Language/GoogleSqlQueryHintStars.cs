@@ -46,6 +46,7 @@ internal sealed partial class GoogleSqlQueryHints
                 var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 if (!keys.Columns.All(key => Identifier(key.Identifier) is { } col &&
                     seen.Add(col) && inputs.All(input => HasColumn(input, col)))) return false;
+                inputs[0].UsingKeys = seen;
             }
             pending.Push(join.Right);
             pending.Push(join.Left);
@@ -166,7 +167,8 @@ internal sealed partial class GoogleSqlQueryHints
         if (star.ReplaceClause is { } replace)
             foreach (var column in replace.Items)
                 if (InvalidScalarStar(column.Expression) || Identifier(column.Alias) is not { } name || !used.Add(name) ||
-                    inputs.Count(i => HasColumn(i, name)) != 1) return false;
+                    inputs.Count(i => HasColumn(i, name)) != 1 &&
+                    !(inputs.Count == 2 && inputs[0].UsingKeys?.Contains(name) == true)) return false;
         return true;
     }
 }

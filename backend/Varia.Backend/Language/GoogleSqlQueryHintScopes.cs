@@ -35,6 +35,7 @@ internal sealed partial class GoogleSqlQueryHints
     {
         internal string? KeyName { get; } = Path.Length == 0 ? null : Key(Alias ?? Path[^1]);
         internal GoogleSqlHintCatalog.Star? HotStar;
+        internal HashSet<string>? UsingKeys;
         internal bool Selected;
         internal int Id;
     }

@@ -250,6 +250,7 @@ internal static class TsqlQueryHintChecks
             "SELECT COUNT(*), 2 * 3", "SELECT 1 WHERE EXISTS (SELECT * FROM t)", "SELECT * FROM dbo.T",
             "SELECT * FROM (SELECT *) x", "SELECT * FROM (SELECT 1, 2) x", "SELECT * FROM (SELECT 1 AS n, 2 AS n) x",
             "WITH x AS (SELECT 1 AS a) SELECT * FROM X", "SELECT x.* FROM (SELECT 1 AS code) X",
+            "WITH [r\u00e9sum\u00e9] AS (SELECT 1 AS a) SELECT * FROM [resume]", "SELECT [resume].* FROM (SELECT 1 AS code) [r\u00e9sum\u00e9]",
             "WITH x AS (SELECT * FROM dbo.T) SELECT * FROM x", "SELECT * FROM (SELECT 1 x) a CROSS JOIN (SELECT 2 y) A"
         })
             check((await Bind(service, sql, families: ["starAction"])).Items.All(i => i.Source is null && i.Sources is null),
@@ -562,12 +563,18 @@ internal static class TsqlQueryHintChecks
                     "discard the whole failed expression and its dependants without suppressing siblings: " + tail);
             }
         }
+        var distinct = await Bind(service, "DECLARE @n int = 4; WITH c AS (SELECT 1 AS [r\u00e9sum\u00e9]) " +
+            "SELECT [resume], @\u0144, [r\u00e9sum\u00e9], @n FROM c", families: ["lineage", "outputType"]);
+        check(Outputs(distinct) is [_, { Type: null, Origin: null }, { Type: null, SourceFree: null },
+                { Type.Value.Base: "int", Origin: ["c", "r\u00e9sum\u00e9"] }, { Type.Value.Base: "int", SourceFree: true }],
+            "a collation collision cannot prove a local column or a source-free variable without exact spelling");
         var free = await Bind(service, "DECLARE @n int = 4; SELECT @n, 5, t.a + @n + 1 FROM T t; " +
             "SET @n = (SELECT a FROM T); SELECT a + @n FROM T;", families: ["lineage"]);
         check(free.IsIncomplete && free.Items.Count(i => i.SourceFree == true) == 4 &&
             free.Items.Count(i => i.Kind == "expression") == 3 && free.Items.Where(i => i.SourceFree == true).All(i => i.Origin is null),
             "source-free literals and local leaves never survive an unknown assignment or a failed sibling");
-        foreach (var assignment in new[] { "SELECT @n=t.n FROM dbo.T t", "SELECT @N=t.n FROM dbo.T t", "SET @N=(SELECT n FROM dbo.T)" })
+        foreach (var assignment in new[] { "SELECT @n=t.n FROM dbo.T t", "SELECT @N=t.n FROM dbo.T t", "SET @N=(SELECT n FROM dbo.T)",
+            "SELECT @ń=t.n FROM dbo.T t", "SET @ｎ=(SELECT n FROM dbo.T)" })
         {
             var script = "DECLARE @n int=0; " + assignment + "; SELECT a.x+@n AS total, a.y FROM dbo.A a";
             var start = script.LastIndexOf("SELECT", StringComparison.Ordinal);
@@ -586,6 +593,15 @@ internal static class TsqlQueryHintChecks
             !changed.Edges.Any(e => e.From == values[0].Id && e.To == values[^1].Id) &&
             changed.Edges.Any(e => e.From == values[^1].Relation && e.To == values[^1].Id),
             "a later insert stops lineage at the temporary table rather than claiming only its original rows");
+        foreach (var writtenAs in new[] { "#resume", "#Ｒésumé", "#re\u0301sume\u0301" })
+        {
+            var changedName = await Bind(service, "SELECT a INTO [#Résumé] FROM dbo.Original; INSERT [" + writtenAs +
+                "](a) SELECT b FROM dbo.Added; SELECT a AS result FROM [#Résumé]", families: ["lineage"]);
+            var result = Outputs(changedName)[^1];
+            check(result.Name?.Value == "result" && changedName.Edges.Where(e => e.To == result.Id).ToArray() is [var read] &&
+                read.From == result.Relation && changedName.Items[read.From].Usage == "read",
+                "a possible write through a collation variant ends the original row lineage");
+        }
         foreach (var insert in new[] {
             "INSERT dbo.Dest(a) OUTPUT inserted.a INTO #t(a) SELECT b FROM dbo.Added",
             "WITH w AS (SELECT a FROM #t) INSERT w(a) SELECT b FROM dbo.Added",
@@ -708,6 +724,15 @@ internal static class TsqlQueryHintChecks
             Outputs(await Bind(service, "SELECT Thing.Id, t.Missing, t.Odd, t.Price FROM Thing AS t", id)) is
             [{ Type: null }, { Type: null, Nullable: null }, { Type: null }, { Type.Value: { Precision: 18, Scale: 2 } }],
             "respect case, alias shadowing, absent typed details and invalid Unicode widths");
+        foreach (var localName in new[] { "Thíng", "Ｔhing", "Thıng", "Thİng", "Thi\u0301ng" })
+        {
+            var local = $"WITH [{localName}] AS (SELECT CAST(1 AS tinyint) AS Id) SELECT Id FROM ";
+            var uncertain = await Bind(service, local + "Thing", id, ["lineage", "outputType"]);
+            check(!Outputs(uncertain).Any(o => o.Type?.Evidence == "index" || o.Origin is ["Thing", "Id"]),
+                "an uncertain CTE spelling never falls back to a catalog match");
+            var exact = await Bind(service, local + $"[{localName}]", id, ["lineage", "outputType"]);
+            check(Outputs(exact)[^1].Type is { Value.Base: "tinyint" }, "exact Unicode CTE spelling remains resolvable");
+        }
         var indexedSet = await Bind(service, "SELECT Id FROM Thing UNION SELECT Id FROM Thing", id, ["outputType"]);
         check(indexedSet.Edges.Count == 0 && Outputs(indexedSet) is
             [{ Type: { Evidence: "index", Value.Base: "int" } }, { Type: { Evidence: "index", Value.Base: "int" } }],

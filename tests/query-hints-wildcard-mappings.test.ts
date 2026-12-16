@@ -356,6 +356,25 @@ describe('wildcard mappings', () => {
       .toEqual(['Id ← o.Id', 'Amount ← o.Amount'])
   })
 
+  it('retains all contributors of a chained USING key and none when it is replaced', async () => {
+    for (const replace of ['', ' REPLACE (7 AS id)']) {
+      const sql = 'SELECT *' + replace +
+        ' FROM (SELECT 1 AS x, 2 AS Id) a JOIN (SELECT 2 AS id) b USING (id) JOIN (SELECT 2 AS id, 3 AS z) c USING (id)'
+      const [star] = findStarsInQuery(sql, 'bigquery')
+      const result = await expandStarTarget(star, { dialect: 'bigquery', defaults: {} })
+      expect(result.status).toBe('ok')
+      expect(result.columns?.map(c => c.name)).toEqual([replace ? 'id' : 'Id', 'x', 'z'])
+      const entry = result.columns![0]
+      if (replace) {
+        expect(entry.inputs).toBeUndefined()
+        expect(sql.slice(entry.replacementSpan!.start, entry.replacementSpan!.end)).toBe('7')
+      } else {
+        expect(entry.inputs?.map(i => [i.sourceIndex, i.ordinal, i.name]))
+          .toEqual([[0, 2, 'Id'], [1, 1, 'id'], [2, 1, 'id']])
+      }
+    }
+  })
+
   it('keeps original ordinals and paths for USING, removes EXCEPT and separates the REPLACE span', async () => {
     const sql = 'SELECT * EXCEPT (dropme) REPLACE (a.x + 2 AS x) FROM ds.One a JOIN ds.Two b USING (id)'
     const [star] = findStarsInQuery(sql, 'bigquery')

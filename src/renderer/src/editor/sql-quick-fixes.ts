@@ -130,6 +130,24 @@ export function starEditor(monaco: QuickFixMonaco, model: Monaco.editor.ITextMod
   return owners.find(editor => editor.hasTextFocus?.() || editor.hasWidgetFocus?.()) ?? (owners.length === 1 ? owners[0] : undefined)
 }
 
+// Monaco's model attachment event misses a rebind while a second editor keeps the model attached.
+// Share one guard per editor binding across pending lookups, commands and confirmations.
+const starEditorOwners = new WeakMap<Monaco.editor.ICodeEditor, () => boolean>()
+export function captureStarEditor(editor: Monaco.editor.ICodeEditor): () => boolean {
+  const existing = starEditorOwners.get(editor)
+  if (existing) return existing
+  const current = (): boolean => starEditorOwners.get(editor) === current
+  const retire = () => {
+    starEditorOwners.delete(editor)
+    changing?.dispose()
+    closing?.dispose()
+  }
+  const changing = editor.onWillChangeModel?.(retire)
+  const closing = editor.onDidDispose?.(retire)
+  starEditorOwners.set(editor, current)
+  return current
+}
+
 export function prepareStarEdit(
   monaco: QuickFixMonaco, model: Monaco.editor.ITextModel, editor: Monaco.editor.ICodeEditor | undefined,
   target: StarTarget, expected: string, expanded: ExpandStarResult, current: () => boolean
@@ -1385,13 +1403,14 @@ export class SqlQuickFixService implements Disposable {
 
   private captureBinding(model: Monaco.editor.ITextModel, context: ModelTargetContext, editor?: Monaco.editor.ICodeEditor) {
     this.trackModel(model)
+    const sameEditor = editor && captureStarEditor(editor)
     const previous = this.starBindings.get(model)
     const binding = previous && sameTargetContext(context, previous) ? previous : context
     const version = model.getVersionId(), created = Date.now()
     this.starBindings.set(model, binding)
     return () => Date.now() >= created && Date.now() - created <= starEditLifetimeMs &&
       this.starBindings.get(model) === binding && this.matchesBinding(model, binding) &&
-      model.getVersionId() === version && (!editor || editor.getModel() === model && !!this.deps.monaco.editor.getEditors?.().includes(editor) &&
+      model.getVersionId() === version && (!editor || !!sameEditor?.() && editor.getModel() === model && !!this.deps.monaco.editor.getEditors?.().includes(editor) &&
         (!binding.documentId || !this.deps.documents.activeEditors ||
           this.deps.documents.activeEditors(binding.documentId).some(owner => owner === editor)))
   }
@@ -1487,6 +1506,8 @@ export class SqlQuickFixService implements Disposable {
 
     const trustedDefaultSchema = dialect === 'sqlserver'
       && live?.defaultSchema
+      // Redirects can change the home database without probing its default schema.
+      && (this.deps.connections.bindingRevision?.(live) ?? 0) === 0
       && (!rawDatabase || !live.database || rawDatabase === live.database)
       ? live.defaultSchema
       : undefined
