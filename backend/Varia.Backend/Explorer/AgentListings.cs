@@ -44,10 +44,10 @@ internal static class AgentListings
     private static string? Disabledness(bool enabled) => enabled ? null : "disabled";
 
     private static ExplorerQuery List(string id, string from, string key, string select, Func<Row, ExplorerNode> map, string? where = null, FilterColumns? filter = null,
-        string? ownerJoin = null) => new()
+        string? ownerJoin = null, bool labelOrder = false) => new()
     {
         Id = id, Scope = QueryScope.Database, Database = Msdb, From = _ => from, Where = where is null ? null : _ => where, Keys = [key], Select = _ => select,
-        Filter = filter ?? new(Name: key), OwnerJoin = ownerJoin, RowsNeedOwner = ownerJoin is not null, Map = map
+        Filter = filter ?? new(Name: key), OwnerJoin = ownerJoin, RowsNeedOwner = ownerJoin is not null, Map = map, LabelOrder = labelOrder
     };
 
     private static ExplorerNode Named(Row row, string kind, string? status = null, string? detail = null, DateTime? created = null, string? label = null, bool? hasChildren = null) =>
@@ -77,10 +77,11 @@ internal static class AgentListings
         },
         List("agentAlerts", "dbo.sysalerts AS a", "a.name", "a.enabled", row => Named(row, "agentAlert", Disabledness(row.B(0)))),
         List("agentOperators", "dbo.sysoperators AS o", "o.name", "o.enabled", row => Named(row, "agentOperator", Disabledness(row.B(0)))),
-        // Every subsystem but TSQL (subsystem_id 1), to which no proxy can be assigned; labelled with SSMS's step-type names.
+        // Every subsystem but TSQL (subsystem_id 1), to which no proxy can be assigned; labelled with SSMS's step-type names and
+        // listed by those labels, as SSMS does (the keys, such as ANALYSISCOMMAND or CmdExec, sort otherwise).
         List("agentProxySubsystems", "dbo.syssubsystems AS ss", "ss.subsystem", "(SELECT COUNT_BIG(*) FROM dbo.sysproxysubsystem AS ps WHERE ps.subsystem_id = ss.subsystem_id)",
             row => Named(row, "agentProxySubsystem", label: AgentCatalog.Current.SubsystemLabels.GetValueOrDefault(row.Key(0), row.Key(0)), hasChildren: true,
-                detail: row.I(0) == 1 ? "1 proxy" : row.I(0).ToString(CultureInfo.InvariantCulture) + " proxies"), "ss.subsystem_id <> 1"),
+                detail: row.I(0) == 1 ? "1 proxy" : row.I(0).ToString(CultureInfo.InvariantCulture) + " proxies"), "ss.subsystem_id <> 1", labelOrder: true),
         List("agentProxies", "dbo.sysproxies AS p", "p.name", "p.enabled", row => Named(row, "agentProxy", Disabledness(row.B(0))), InSubsystem),
         List("agentUnassignedProxies", "dbo.sysproxies AS p", "p.name", "p.enabled", row => Named(row, "agentProxy", Disabledness(row.B(0))),
             "NOT EXISTS (SELECT 1 FROM dbo.sysproxysubsystem AS ps WHERE ps.proxy_id = p.proxy_id)")

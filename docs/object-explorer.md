@@ -163,8 +163,8 @@ The folders that move are those below Tables, Views, Synonyms, Programmability; 
 
 ## Object children
 
-Child folders list their rows by name, except Columns and Parameters, which keep the object's order, and an SSIS project's Packages,
-which list in deployment order (`package_id`: a package name can be longer than a sysname cursor key). Every other kind is a leaf.
+Child folders list their rows by name, except Columns and Parameters, which keep the object's order. An SSIS project's Packages list
+by name, then `package_id`, and page by both (a package name can be longer than a sysname). Every other kind is a leaf.
 
 | Kind | Subtypes | Children |
 | --- | --- | --- |
@@ -221,7 +221,7 @@ which list in deployment order (`package_id`: a package name can be longer than 
 The server's SQL Server Agent node is its own node (a singleton: its ref names only its kind), after the server's folders, on the
 servers Agent runs on (docs/sql-server-agent.md); BigQuery connections have none. Its
 children follow SSMS: Jobs, Job Activity Monitor (a leaf; double-clicking it opens Job Activity Monitor), Alerts, Operators, Proxies (a row per
-subsystem, then Unassigned Proxies) and Error Logs. Which of them a login sees depends on its Agent role, read when the node
+subsystem, by its step-type label, then Unassigned Proxies) and Error Logs. Which of them a login sees depends on its Agent role, read when the node
 expands: sysadmin sees all; SQLAgentOperatorRole Jobs, Job Activity Monitor, Alerts and Operators; SQLAgentReaderRole and
 SQLAgentUserRole Jobs and Job Activity Monitor (a User sees only its own jobs, as msdb's sysjobs_view filters them). Proxies and Error
 Logs are sysadmin's alone: msdb lets no Agent role read the proxy tables, and the error logs come from xp_enumerrorlogs. A

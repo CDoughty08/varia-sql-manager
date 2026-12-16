@@ -29,6 +29,7 @@ internal static class ExplorerChecks
         Header(check);
         Errors(check);
         Cursors(check);
+        Ordering(check);
         Refs(check);
         Identity(check);
         Filters(check);
@@ -438,19 +439,91 @@ internal static class ExplorerChecks
         var ids = new long[] { 0, 1, 2147483648, long.MaxValue };
         check(ids.All(id => ExplorerCursor.Parse(ExplorerCursor.Encode("ssisPackages", new(null, null, null, id)), "ssisPackages", Keyset.Id) == new CursorKey(null, null, null, id))
             && ExplorerCursor.Encode("ssisPackages", new(null, null, null, long.MaxValue)).Length < 40,
-            "bigint id cursors round-trip from 0 to 2^63 - 1 (Keyset.Id: SSIS packages, whose names can exceed sysname)");
+            "bigint id cursors round-trip from 0 to 2^63 - 1 (Keyset.Id)");
         string Id(params byte[] bytes) => "v1.ssisPackages." + Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         var id = ExplorerCursor.Encode("ssisPackages", new(null, null, null, 7));
         check(Rejected(Id(4, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff), "ssisPackages", Keyset.Id) && Rejected(Id(4, 1, 0, 0, 0, 0, 0, 0), "ssisPackages", Keyset.Id)
             && Rejected(Id(4, 1, 0, 0, 0, 0, 0, 0, 0, 0), "ssisPackages", Keyset.Id) && Rejected(id, "ssisPackages", Keyset.Name) && Rejected(id, "ssisPackages", Keyset.Ordinal)
             && Rejected(Id(3, 1, 0, 0, 0), "ssisPackages", Keyset.Id) && Rejected(Id(1, 1, 65, 0), "ssisPackages", Keyset.Id),
             "negative, short, long and other-keyset id cursors are rejected, and an id cursor fits no other keyset");
+        // Keyset.NameId: an SSIS package's name (nvarchar(260), longer than a sysname key) and its package_id.
+        var packageNames = new[] { "a", "Daily.dtsx", new string('\uffff', 260), "lone \ud800 surrogate.dtsx", "Ünïcødé表.dtsx" };
+        var longestPackage = ExplorerCursor.Encode("ssisPackages", new(new string('\uffff', 260), null, null, long.MaxValue));
+        check(packageNames.All(name => ids.All(key => ExplorerCursor.Parse(ExplorerCursor.Encode("ssisPackages", new(name, null, null, key)), "ssisPackages", Keyset.NameId) == new CursorKey(name, null, null, key)))
+            && longestPackage.Length == "v1.ssisPackages.".Length + 708 && longestPackage.Length <= ExplorerCursor.MaxLength,
+            "name-and-id cursors round-trip any package name up to 260 characters with any id, the longest in 724 characters");
+        string NameId(int length, int units, long key)
+        {
+            var bytes = new List<byte> { 5, (byte)length, (byte)(length >> 8) };
+            for (var i = 0; i < units; i++) bytes.AddRange([65, 0]);
+            var buffer = new byte[8];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(buffer, key);
+            bytes.AddRange(buffer);
+            return Id([.. bytes]);
+        }
+        var named = ExplorerCursor.Encode("ssisPackages", new("Daily.dtsx", null, null, 7));
+        check(!Rejected(NameId(3, 3, 7), "ssisPackages", Keyset.NameId) && Rejected(NameId(0, 0, 7), "ssisPackages", Keyset.NameId) && Rejected(NameId(261, 261, 7), "ssisPackages", Keyset.NameId)
+            && Rejected(NameId(3, 2, 7), "ssisPackages", Keyset.NameId) && Rejected(NameId(3, 4, 7), "ssisPackages", Keyset.NameId) && Rejected(NameId(3, 3, -1), "ssisPackages", Keyset.NameId)
+            && Rejected(named, "ssisPackages", Keyset.Id) && Rejected(named, "ssisPackages", Keyset.Name) && Rejected(id, "ssisPackages", Keyset.NameId)
+            && Rejected(ExplorerCursor.Encode("ssisPackages", new("Daily.dtsx", null, null)), "ssisPackages", Keyset.NameId),
+            "empty, overlong, short, long, negative-id and other-keyset name-and-id cursors are rejected, and no other keyset's cursor fits it");
         check(Rejected(valid, "views", Keyset.SchemaName) && Rejected(valid, "tables", Keyset.Name) && Rejected("v2.tables." + payload, "tables", Keyset.SchemaName)
             && Rejected("v1.tables." + payload[..^2] + "+/", "tables", Keyset.SchemaName) && Rejected("v1.tables." + new string('A', 1601), "tables", Keyset.SchemaName)
             && Rejected("v1.tables.", "tables", Keyset.SchemaName) && Rejected("v1.tables." + payload + "AAAA", "tables", Keyset.SchemaName)
             && Rejected(Raw(3, 0xff, 0xff, 0xff, 0xff), "columns", Keyset.Ordinal) && Rejected(Raw(3, 1, 0, 0), "columns", Keyset.Ordinal)
             && Rejected(Raw(1, 129), "columns", Keyset.Name) && Rejected(Raw(1, 0), "columns", Keyset.Name) && Rejected(Raw(1, 2, 65, 0), "columns", Keyset.Name),
             "tampered, oversized, wrong-query, wrong-shape, non-base64url and out-of-range cursors are rejected");
+    }
+
+    /// <summary>Every listing's order: rows by name (schema, then name) as SSMS lists them, in the order its keyset pages by,
+    /// except the lists SSMS keeps in the object's own order. The ORDER BY and the keyset predicate name the same keys.</summary>
+    private static void Ordering(Action<bool, string> check)
+    {
+        var problems = new List<string>();
+        // Columns and Parameters keep the object's order (column_id, parameter_id), as SSMS does.
+        string[] objectOrder = ["columns", "parameters"];
+        foreach (var (id, query) in ExplorerQueries.All)
+        {
+            var text = query.Render(new SqlRender(16, ParentKind: query.ChildFolder ? "table" : null));
+            var keys = string.Join(", ", query.Keys);
+            var predicate = query.Keyset switch
+            {
+                Keyset.Name => "(@k1 IS NULL OR " + query.Keys[0] + " > @k1)",
+                Keyset.SchemaName => "(@k1 IS NULL OR " + query.Keys[0] + " > @k1 OR (" + query.Keys[0] + " = @k1 AND " + query.Keys[1] + " > @k2))",
+                Keyset.NameId => "(@kb IS NULL OR " + query.Keys[0] + " > @k1 OR (" + query.Keys[0] + " = @k1 AND " + query.Keys[1] + " > @kb))",
+                Keyset.Ordinal => query.Keys[0] + " > ISNULL(@kn, 0)",
+                _ => "(@kb IS NULL OR " + query.Keys[0] + " > @kb)"
+            };
+            var ordered = query.Candidates is null
+                ? text.Contains(predicate, StringComparison.Ordinal) && text.EndsWith(" ORDER BY " + keys + ";", StringComparison.Ordinal)
+                : text.Contains("(@k1 IS NULL OR s.name > @k1 OR (s.name = @k1 AND o.name > @k2))", StringComparison.Ordinal) && text.Contains(" ORDER BY s.name, o.name)", StringComparison.Ordinal)
+                    && text.EndsWith(" ORDER BY k.k1, k.k2;", StringComparison.Ordinal) && keys == "s.name, t.name";
+            if (!ordered) problems.Add(id + " does not order by its keyset (" + keys + ")");
+            var byObject = query.Keyset == Keyset.Ordinal;
+            if (byObject != objectOrder.Contains(id)) problems.Add(id + (byObject ? " keeps an ordinal order" : " does not keep the object's order"));
+            if (query.Keyset == Keyset.Id) problems.Add(id + " pages by a bare id, not by name");
+            // Rows by name: the first key is the name the row shows (a schema-scoped row's schema, then its name), unless the
+            // listing sorts by label (Proxies' subsystems).
+            var nameKey = query.Keys[0].EndsWith(".name", StringComparison.Ordinal) && (query.Keyset != Keyset.SchemaName || query.Keys[0] == "s.name" || id == "agentJobs");
+            if (!byObject && !nameKey && !query.LabelOrder) problems.Add(id + " is not ordered by name: " + keys);
+        }
+        check(problems.Count == 0, "every listing orders by name, (schema, name) or label, the way its keyset pages, but Columns and Parameters (the object's order): " + string.Join("; ", problems));
+
+        var packages = ExplorerQueries.All["ssisPackages"];
+        var packageText = packages.Render(new SqlRender(16));
+        check(packages.Keyset == Keyset.NameId && packages.Keys.SequenceEqual(["pk.name", "pk.package_id"])
+            && packageText.Contains("WHERE pk.project_id = @owner_id AND (@kb IS NULL OR pk.name > @k1 OR (pk.name = @k1 AND pk.package_id > @kb)) ORDER BY pk.name, pk.package_id;", StringComparison.Ordinal),
+            "an SSIS project's Packages list by name, then package_id, and page by both: " + packageText);
+        var subsystems = ExplorerQueries.All["agentProxySubsystems"];
+        var labels = Varia.Backend.Agent.AgentCatalog.Current.SubsystemLabels.Where(pair => pair.Key != "TSQL")
+            .Select(pair => new ExplorerNode(new NodeRefDto("object", new ObjectRefDto("agentProxySubsystem", Name: pair.Key)), pair.Value, "folder", true))
+            .OrderBy(node => node.Ref.Object!.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        var sorted = ExplorerQuery.ByLabel(labels).Select(node => node.Label).ToList();
+        check(subsystems.LabelOrder && ExplorerQueries.All.Values.Count(query => query.LabelOrder) == 1
+            && sorted.SequenceEqual(["Operating system (CmdExec)", "PowerShell", "Replication Distributor", "Replication Merge", "Replication Queue Reader", "Replication Snapshot",
+                "Replication Transaction-Log Reader", "SQL Server Analysis Services Command", "SQL Server Analysis Services Query", "SQL Server Integration Services Package"])
+            && ExplorerQuery.ByLabel([.. new[] { "b", "B", "a", "A" }.Select(label => labels[0] with { Label = label })]).Select(node => node.Label).SequenceEqual(["A", "a", "B", "b"]),
+            "Proxies list their subsystems by SSMS's step-type labels, case-insensitively, not by subsystem key: " + string.Join(", ", sorted));
     }
 
     private static ExplorerChildrenArgs Args(NodeRefDto node, string? subtype = null, string? cursor = null, int? pageSize = null, ExplorerFilterDto? filter = null, string? requestId = null) =>
@@ -706,7 +779,9 @@ internal static class ExplorerChecks
             try { ExplorerService.Bind(values); return false; }
             catch (InvalidOperationException) { return true; }
         }
-        check(Cut(own with { ObjectName = new string('x', 129) }) && Cut(own with { SsisProject = new string('p', 129) }) && !Cut(own with { ObjectName = new string('x', 128) }),
+        check(Cut(own with { ObjectName = new string('x', 129) }) && Cut(own with { SsisProject = new string('p', 129) }) && !Cut(own with { ObjectName = new string('x', 128) })
+            && !Cut(own with { Key = new CursorKey(new string('k', 260), null, null, 1) }) && Cut(own with { Key = new CursorKey(new string('k', 261), null, null, 1) })
+            && CatalogSql.Declarations.Contains("@k1 nvarchar(260),", StringComparison.Ordinal),
             "a value longer than its parameter's declaration is refused rather than cut by SqlClient");
         var box = new ExplorerProfile(16, false);
         check(listing.HasChildren("login", null, box) && !catalog.HasChildren("login", null, box), "a kind that lists rows of its own can expand without static folders");

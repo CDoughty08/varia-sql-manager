@@ -19,6 +19,8 @@ internal sealed class Row(SqlDataReader reader, RowContext context, int keys)
     public string Key(int index) => reader.GetString(index);
     public int Ordinal => Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture);
     public long Id => Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
+    /// <summary>A bigint key column (Keyset.NameId's second key).</summary>
+    public long KeyId(int index) => Convert.ToInt64(reader.GetValue(index), CultureInfo.InvariantCulture);
     public bool Null(int index) => reader.IsDBNull(keys + index);
     /// <summary>A name or text, verbatim (identifiers may end in spaces).</summary>
     public string? S(int index) => Null(index) ? null : Convert.ToString(reader.GetValue(keys + index), CultureInfo.InvariantCulture);
@@ -77,6 +79,13 @@ internal sealed class ExplorerQuery
     public bool ChecksAccess { get; init; }
     /// <summary>Pages by candidate keys (Tables: sorting every remaining sys.tables row per page is too slow at 100,000).</summary>
     public CandidateKeys? Candidates { get; init; }
+    /// <summary>A small fixed set whose labels are not its keys (Proxies' subsystems, labelled as SSMS's step types): read in one
+    /// page of the largest size whatever the request asks, and listed by label, as SSMS does.</summary>
+    public bool LabelOrder { get; init; }
+
+    /// <summary>A label-ordered listing's rows, by label as SSMS sorts them (case-insensitive, then ordinal for a stable order).</summary>
+    public static List<ExplorerNode> ByLabel(IEnumerable<ExplorerNode> nodes) =>
+        [.. nodes.OrderBy(node => node.Label, StringComparer.OrdinalIgnoreCase).ThenBy(node => node.Label, StringComparer.Ordinal)];
 
     public string Render(SqlRender render)
     {
@@ -93,6 +102,7 @@ internal sealed class ExplorerQuery
             Keyset.Name => "(@k1 IS NULL OR " + Keys[0] + " > @k1)",
             Keyset.SchemaName => "(@k1 IS NULL OR " + Keys[0] + " > @k1 OR (" + Keys[0] + " = @k1 AND " + Keys[1] + " > @k2))",
             Keyset.Id => "(@kb IS NULL OR " + Keys[0] + " > @kb)",
+            Keyset.NameId => "(@kb IS NULL OR " + Keys[0] + " > @k1 OR (" + Keys[0] + " = @k1 AND " + Keys[1] + " > @kb))",
             _ => Keys[0] + " > ISNULL(@kn, 0)"
         };
         string Conditions(params string?[] parts)
@@ -126,6 +136,7 @@ internal sealed class ExplorerQuery
         Keyset.Name => new(row.Key(0), null, null),
         Keyset.SchemaName => new(row.Key(0), row.Key(1), null),
         Keyset.Id => new(null, null, null, row.Id),
+        Keyset.NameId => new(row.Key(0), null, null, row.KeyId(1)),
         _ => new(null, null, row.Ordinal)
     };
 }
@@ -507,13 +518,13 @@ internal static class ExplorerQueries
             "(SELECT COUNT_BIG(*) FROM [catalog].[environment_variables] AS v WHERE v.environment_id = e.environment_id), e.description, e.created_time", "e.folder_id = @owner_id", FolderOwner,
             row => Node(row.Context, new ObjectRefDto("ssisEnvironment", Name: row.Key(0), SsisFolder: row.Context.Owner.Name), row.Key(0), sublabel: ExplorerLabels.Variables(row.I(0)),
                 detail: row.S(1), created: row.T(2)?.DateTime)),
-        // Package names can be longer than a sysname cursor key (nvarchar(260)), so packages page by package_id: deployment order.
+        // By name as SSMS lists them, then package_id; a package name is nvarchar(260), longer than a sysname key, hence NameId.
         new ExplorerQuery
         {
-            Id = "ssisPackages", Scope = QueryScope.Ssis, Keyset = Keyset.Id, OwnerLookup = ProjectOwner, From = _ => "[catalog].[packages] AS pk", Where = _ => "pk.project_id = @owner_id",
-            Keys = ["pk.package_id"], Select = _ => "pk.name, pk.entry_point, pk.description", Filter = new(Name: "pk.name"),
-            Map = row => Node(row.Context, new ObjectRefDto("ssisPackage", Name: row.S(0), SsisFolder: row.Context.Owner.SsisFolder, SsisProject: row.Context.Owner.Name), row.S(0)!,
-                row.B(1) ? "entryPoint" : "child", detail: ExplorerLabels.Join([row.B(1) ? null : "Not an entry point", row.S(2)]))
+            Id = "ssisPackages", Scope = QueryScope.Ssis, Keyset = Keyset.NameId, OwnerLookup = ProjectOwner, From = _ => "[catalog].[packages] AS pk", Where = _ => "pk.project_id = @owner_id",
+            Keys = ["pk.name", "pk.package_id"], Select = _ => "pk.entry_point, pk.description", Filter = new(Name: "pk.name"),
+            Map = row => Node(row.Context, new ObjectRefDto("ssisPackage", Name: row.Key(0), SsisFolder: row.Context.Owner.SsisFolder, SsisProject: row.Context.Owner.Name), row.Key(0),
+                row.B(0) ? "entryPoint" : "child", detail: ExplorerLabels.Join([row.B(0) ? null : "Not an entry point", row.S(1)]))
         }
     }.Concat(AgentListings.Queries).ToDictionary(query => query.Id, StringComparer.Ordinal);
 
