@@ -331,11 +331,14 @@ async function checkInspection(page, mod, languageCalls, provider) {
     const button = queryHintActions(page)
     await expect(button).toHaveText([label])
     await expect(labels(page)).toHaveCount(0)
+    expect((await languageCalls('language.queryHints')).at(-1).params.families).toEqual([id])
     const file = (sql ? '' : 'bigquery-') + id.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase())
     const box = await editorSurface(page).boundingBox()
     await page.screenshot({ path: imagePath(file), clip: { ...box, width: Math.min(box.width, 720), height: Math.min(box.height, 230) } })
     if (id === 'cteReferences' || id === 'tempReads' || id === 'tempWrites') {
-      const line = id === 'cteReferences' ? 6 : id === 'tempReads' ? 4 : 2
+      const reference = id === 'cteReferences' ? 'FROM sales' : id === 'tempReads' ? 'FROM ' + stage : 'INSERT INTO ' + stage
+      const line = script.split('\n').findIndex(row => row.includes(reference)) + 1
+      expect(line).toBeGreaterThan(0)
       await button.click()
       await expect(quickInputRows(page)).toContainText([`Line ${line}, column`])
       await quickInput(page).screenshot({ path: imagePath(file + '-list') })
@@ -1037,8 +1040,10 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await expect(quickInput(page)).toBeHidden()
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(googleStarSample)
   expect(await languageCalls('language.lookup')).toHaveLength(lookups)
-  await settings(page, { enabled: false, defaultMode: 'statement', 'starCount.mode': null, 'starPreview.mode': null })
+  await settings(page, { enabled: false, defaultMode: 'statement', 'starCount.mode': null, 'starPreview.mode': null,
+    'outputType.bigquery.mode': 'off' })
   await checkInspection(page, mod, languageCalls, 'bigquery')
+  await settings(page, { 'outputType.bigquery.mode': 'always' })
   await pasteScript(page, mod, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect(await activity(languageCalls)).toEqual(before)

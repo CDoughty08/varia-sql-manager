@@ -260,7 +260,7 @@ const targetedRoleRequest = z.object({
 let closeApproved = false
 // Methods that open connections, run queries/DDL/SSIS/kills or touch BigQuery credentials must not start once close is approved.
 const closeBlockedMethods = new Set([
-  'connections.connect', 'connections.databases', 'connections.changePassword', 'actions.execute',
+  'connections.connect', 'connections.databases', 'connections.changePassword', 'language.describeOutput', 'actions.execute',
   'ssis.execute', 'activity.kill', 'bigquery.account', 'bigquery.projects',
   'bigquery.copyToTable', 'bigquery.windowedProfile',
   'query.execute', 'query.executeMulti', 'query.attach', 'results.remoteQuery'
