@@ -157,6 +157,35 @@ describe('explicit SQL Server schema requests', () => {
     expect(describe).not.toHaveBeenCalled()
   })
 
+  it('keeps significant spaces visible during approval and sends the unchanged database name', async () => {
+    const { service, state, quickInput, owner, describe } = fixture()
+    state.database = 'Sales  QA'
+    const pending = service.describe(owner)
+    quickInput.filter('Send')
+    const view = quickInput.getSnapshot()
+    expect(view.message?.text).toBe('Server "Example" · Database "Sales\u00a0\u00a0QA"')
+    expect(view.rows[0].item.tooltip).toContain('"Sales  QA"')
+    quickInput.accept(0)
+    await pending
+    expect(describe).toHaveBeenCalledExactlyOnceWith({ ...request, database: state.database, requestId: expect.any(String) })
+  })
+
+  it.each([
+    { reason: 'blank', invalid: '  \r\n ' }, { reason: 'invalid', invalid: "SELECT N'secret'\0" }
+  ])('reports a $reason document after consent without disclosing its contents', async ({ invalid }) => {
+    const { service, quickInput, owner, model, describe, notifications } = fixture()
+    model.getValue.mockReturnValue(invalid)
+    const pending = service.describe(owner)
+    expect(model.getValue).not.toHaveBeenCalled()
+    quickInput.accept(1)
+    await pending
+    expect(describe).not.toHaveBeenCalled()
+    expect(notifications.notify).toHaveBeenCalledExactlyOnceWith({
+      severity: 'warning', message: 'No text was sent. Enter one SELECT statement and remove any invalid characters.'
+    })
+    expect(service.evidence(owner)).toBeUndefined()
+  })
+
   it('rechecks the backend binding revision and allows fresh consent after a binding change', async () => {
     const { service, state, quickInput, owner, describe, signal } = fixture()
     const stale = service.describe(owner)

@@ -123,9 +123,8 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
       if (!this.valid(ticket)) return
       const title = 'Describe output schema'
       const destination = server + ' · ' + target.database
-      // The single-line description can elide the entire database. Keep a long target
-      // in the wrapping message area even when the user filters or changes the active choice.
-      const wrapTarget = destination.length > 40 || server.includes('·') || target.database.includes('·')
+      // Quote ambiguous names and keep long targets visible even while filtering.
+      const wrapTarget = destination.length > 40 || [server, target.database].some(name => name.trim() !== name || name.includes('  ') || name.includes('·'))
       const fullTarget = 'Server "' + server.replaceAll('"', '""') + '" · Database "' + target.database.replaceAll('"', '""') + '"'
       const approval = quickInput.pick({
         purpose: 'queryHints', title, ariaLabel: title, placeholder: 'Send the entire document, including literals, for metadata only?',
@@ -137,12 +136,20 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
         ]
       })
       ticket.picker = quickInput.getSnapshot().session
-      if (wrapTarget && this.ticket === ticket) quickInput.setAnswer({ items: [], message: { severity: 'info', text: fullTarget } })
+      if (wrapTarget && this.ticket === ticket) {
+        // HTML collapses consecutive spaces that can distinguish two database names.
+        const text = fullTarget.replace(/ {2,}/g, spaces => '\u00a0'.repeat(spaces.length))
+        quickInput.setAnswer({ items: [], message: { severity: 'info', text } })
+      }
       const consent = await approval
       ticket.picker = undefined
       if (consent?.id !== 'send' || !this.valid(ticket) || quickInput.visible) return
       const request = describeOutputRequestSchema.safeParse({ ...target, requestId: crypto.randomUUID(), text: model.getValue() })
-      if (!request.success || !this.valid(ticket)) return
+      if (!this.valid(ticket)) return
+      if (!request.success) {
+        notifications.notify({ severity: 'warning', message: 'No text was sent. Enter one SELECT statement and remove any invalid characters.' })
+        return
+      }
       ticket.sent = request.data.requestId
       const response = await api.languageDescribeOutput(request.data)
       ticket.sent = undefined
