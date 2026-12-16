@@ -130,7 +130,7 @@ internal sealed partial class TsqlQueryHints
     private Omitted? OmittedList(InsertStatement statement)
     {
         var insert = statement.InsertSpecification;
-        if (!(inserts || trace) || statement.WithCtesAndXmlNamespaces is not null) return null;
+        if (!(inserts || trace || conversions) || statement.WithCtesAndXmlNamespaces is not null) return null;
         var variable = (insert.Target as VariableTableReference)?.Variable;
         var table = (insert.Target as NamedTableReference)?.SchemaObject;
         if (variable is null && table is null) return null;

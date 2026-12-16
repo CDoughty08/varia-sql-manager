@@ -202,6 +202,24 @@ internal static partial class GoogleSqlQueryHintChecks
         check(write.Items.Where(i => i.Kind == "target").ToArray() is [{ Name.Value: "a", Implicit: true },
             { Name.Value: "b", Implicit: true }] && write.Edges.Count(e => e.Kind == "assigns") == 4,
             "GoogleSQL plain script-local target order applies independently to each VALUES row");
+        const string rowSql = "CREATE TEMP TABLE t(id INT64); INSERT t VALUES (7), (CAST(NULL AS INT64))";
+        var rowTypes = Bind(rowSql, ["outputType"]);
+        var rowStates = Bind(rowSql, ["nullability"]);
+        check(!rowTypes.IsIncomplete && !rowStates.IsIncomplete &&
+            rowTypes.Items.Where(i => i.Form is not null).ToArray() is
+                [{ Type.Value.Base: "INT64", Nullable: null }, { Type.Value.Base: "INT64", Nullable: null }] &&
+            rowStates.Items.Where(i => i.Form is not null).ToArray() is
+                [{ Type: null, Nullable.Value: false }, { Type: null, Nullable.Value: true }] &&
+            rowTypes.Items.Concat(rowStates.Items).All(i => i.Kind != "target" && i.Destination is null) &&
+            rowTypes.Edges.Count == 0 && rowStates.Edges.Count == 0,
+            "GoogleSQL VALUES inputs retain independent type and nullability without requesting implicit targets");
+        var unknownRows = run("INSERT Sales.Customers VALUES (1,2)", ["outputType", "insertTarget"]);
+        check(unknownRows.IsIncomplete && unknownRows.Items.Where(i => i.Kind == "output").ToArray() is
+                [{ Type.Value.Base: "INT64" }, { Type.Value.Base: "INT64" }] &&
+            unknownRows.Items.All(i => i.Kind != "target" && i.Destination is null) && unknownRows.Edges.Count == 0,
+            "an unproved BigQuery destination cannot hide a VALUES input or authorize a positional link");
+        check(Bind("INSERT T VALUES (1), (2,3)", ["outputType"]) is { IsIncomplete: true, Edges.Count: 0 },
+            "GoogleSQL still detects uneven VALUES rows without a destination list");
         const string declared = "CREATE TEMP TABLE a(n INT64); ";
         foreach (var columns in new[] { @"`C\x6fde` INT64", "a INT64, PRIMARY KEY (a) NOT ENFORCED", "a INT64, A INT64" })
         {

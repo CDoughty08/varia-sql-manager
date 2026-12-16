@@ -8,6 +8,8 @@ namespace Varia.Backend.Language;
 internal sealed record QueryHintFacet<T>(T? Value, string? Evidence = null, string? Unknown = null);
 internal sealed record QueryHintCapacity(object Size, string Unit);
 internal sealed record QueryHintType(string Base, QueryHintCapacity? Capacity = null, byte? Precision = null, byte? Scale = null, string? Collation = null);
+internal sealed record QueryHintConversion(QueryHintType From, QueryHintType To, string Context, bool Column, bool Explicit,
+    bool? CertainLoss = null);
 internal sealed record QueryHintArgument(string Routine, string Parameter, bool Literal, bool SameName,
     string? Type = null, string? Mode = null);
 internal sealed record QueryHintKeyPair(string Child, string Parent, bool Matched);
@@ -22,7 +24,9 @@ internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, in
     string? Declaration = null, QueryHintSpan? Identifier = null, int? DefinitionId = null, string? Usage = null,
     bool? SourceFree = null, string[]? Path = null, bool? Local = null, int[]? Sources = null,
     int[]? Replacements = null, string? WildcardMatch = null,
-    bool? Implicit = null, QueryHintArgument? Argument = null, QueryHintKey? Key = null);
+    bool? Implicit = null, QueryHintArgument? Argument = null, QueryHintKey? Key = null,
+    string? Computation = null, bool? NullExtended = null,
+    QueryHintFacet<QueryHintType>? SetType = null, QueryHintConversion? Conversion = null);
 internal sealed record QueryHintProjection(string[] Path, string[] Columns, string?[]? Types = null);
 internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
 internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
@@ -90,7 +94,8 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             if (item.ReturnsRows is false || item.Parent is not null && item.ReturnsRows is true ||
                 item.Scope is not null || item.Name is not null || item.Type is not null || item.Nullable is not null) throw Invalid();
         }
-        else if (item.Kind is not ("output" or "expression" or "target" or "source" or "star" or "ordinal" or "argument" or "relationship" or "partialKey") ||
+        else if (item.Kind is not ("output" or "expression" or "target" or "source" or "star" or "ordinal" or "conversion" or
+            "argument" or "relationship" or "partialKey") ||
             item.Parent is not null || item.ReturnsRows is not null || item.Scope is null ||
             item.SetOperator is not null || item.Destination is not null || item.ValuesRow is not null ||
             item.Kind is "source" or "star" or "ordinal" && (item.Type is not null || item.Nullable is not null) ||
@@ -148,13 +153,8 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             (item.Kind != "source" || item.Usage is not (null or "read" or "write"))) throw Invalid();
         if (item.Destination is not null)
             foreach (var part in item.Destination) bytes += LabelBytes(part);
-        if (item.Type?.Value is { } type)
-        {
-            if (type.Precision == 0 || type.Scale > type.Precision || type.Capacity is { } capacity &&
-                (capacity.Size is not ("max" or int and > 0) || capacity.Unit is not ("bytes" or "characters" or "utf16")))
-                throw Invalid();
-            bytes += LabelBytes(type.Base) + (type.Collation is null ? 0 : LabelBytes(type.Collation));
-        }
+        if (item.Type?.Value is { } type) bytes += TypeBytes(type);
+        bytes += InferenceBytes(item);
         if (item.Path is not null) bytes += item.Path.Sum(LabelBytes);
         starReferences += item.Sources?.Length ?? (item.Source is null ? 0 : 1);
         starReferences += item.Replacements?.Length ?? 0;
@@ -163,6 +163,36 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         if (item.Kind == "star") Incomplete("unknownWidth");
         items.Add(item.Id, item);
         return true;
+    }
+
+    private static int TypeBytes(QueryHintType type)
+    {
+        if (type.Precision == 0 || type.Scale > type.Precision || type.Capacity is { } capacity &&
+            (capacity.Size is not ("max" or int and > 0) || capacity.Unit is not ("bytes" or "characters" or "utf16")))
+            throw Invalid();
+        return LabelBytes(type.Base) + (type.Collation is null ? 0 : LabelBytes(type.Collation));
+    }
+
+    private int InferenceBytes(QueryHintItem item)
+    {
+        if (item.Kind == "conversion")
+        {
+            if (item.Conversion is not { } change || item.Name is not null || item.Type is not null || item.Nullable is not null ||
+                item.NullExtended is not null || item.SetType is not null || item.Computation is not null ||
+                change.Context is not ("predicate" or "join" or "expression" or "set" or "write") ||
+                change.Explicit && change.Context != "expression" || change.CertainLoss == false || change.From == change.To ||
+                !request.Families.Contains("narrowing") && (change.Explicit || !request.Families.Contains("implicitConversion")))
+                throw Invalid();
+            return TypeBytes(change.From) + TypeBytes(change.To);
+        }
+        if (item.Conversion is not null ||
+            item.Computation is not null && (item.Computation is not ("window" or "aggregate") || item.Form != "expression") ||
+            item.NullExtended is not null && (item.NullExtended != true || item.Form != "column" ||
+                item.Nullable is not { Value: true, Evidence: "inferred" })) throw Invalid();
+        if (item.SetType is null) return 0;
+        if (item.Kind != "output" || item.Ordinal is null || item.SetType is not { Value: { } common, Evidence: "inferred", Unknown: null } ||
+            items[item.Scope!.Value] is not { Parent: not null, SetOperator: null, ValuesRow: null }) throw Invalid();
+        return TypeBytes(common);
     }
 
     internal bool Add(QueryHintEdge edge)
@@ -249,7 +279,8 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         if (item.Implicit is not null && (item.Implicit != true || item.Kind != "target" ||
             items[item.Scope!.Value].Destination is null || item.Name is not { Evidence: "syntax" or "index", Value: not null } ||
             request.Context.ProviderId == Providers.BigQuery && item.Name.Evidence != "syntax" ||
-            !(request.Families.Contains("insertTarget") || request.Families.Contains("trace")))) throw Invalid();
+            !(request.Families.Contains("insertTarget") || request.Families.Contains("trace") ||
+                request.Context.ProviderId == Providers.SqlServer && request.Families.Any(f => f is "implicitConversion" or "narrowing")))) throw Invalid();
         if ((item.Kind == "argument") != (item.Argument is not null) ||
             (item.Kind is "relationship" or "partialKey") != (item.Key is not null)) throw Invalid();
         if (item.Argument is null && item.Key is null) return 0;

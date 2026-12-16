@@ -270,10 +270,14 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   - `TsqlQueryHints` uses guarded ScriptDom parsing to keep source spans and ordered projection slots. Resolve
     literals, explicit casts and batch-local declarations without a connection. Bind direct columns only against
     verified hot metadata. `TsqlQueryHintCatalog` groups lookups by database and bounds fallback work if the index
-    cannot admit a lookup array. An unknown-width wildcard stops ordinal assignment for later columns.
+    cannot admit a lookup array. After the grouped lookup, `TsqlQueryHintInference` evaluates supported
+    expressions with explicit limits on depth and work. Only conversion requests collect directional
+    conversion facts. An unknown-width wildcard stops ordinal assignment for later columns.
   - An INSERT owns its target slots. Each VALUES row and positional set branch owns a separate
     projection scope. Publish `assigns` and `branch` edges only for fully proven widths. Later branches point
-    to their first counterpart. `query-hint-mappings.ts` follows those links without inferring a common type.
+    to their first counterpart. `query-hint-mappings.ts` uses `setType` from the first output for the
+    combined result and `type` from the target for the destination. Both are independent of the input
+    expression's own type label.
     `query-hint-trace.ts` walks upstream and downstream separately so unrelated outputs with a shared input
     stay distinct. Its editor-owned highlights and keyboard navigation expire with the analysis.
     Omitted target lists require positive proof of column order and write eligibility. Their shared table

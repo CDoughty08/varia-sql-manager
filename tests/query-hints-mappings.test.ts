@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { projectionLabels, type ProjectionContext } from '../src/renderer/src/editor/query-hint-projections'
 import { queryHintGraphSchema, type QueryHintGraph } from '../src/shared/query-hints/facts'
+import { matchesQueryHintsRequest, type QueryHintsRequest } from '../src/shared/query-hints/ipc'
 import { activeHintSettings, type HintOverrides } from '../src/shared/settings/query-hints'
 
 const text = 'INSERT INTO dbo.T (amount) SELECT sourceValue AS net UNION ALL SELECT gross'
@@ -48,6 +49,28 @@ describe('query hint positional labels', () => {
       'textEditor.queryHints.setMapping.later': false }).map(item => item.label)).toEqual(['UNION #1'])
     expect(labels({ 'textEditor.queryHints.insertTarget.mode': 'off', 'textEditor.queryHints.setMapping.union': false })).toEqual([])
     expect(labels({}, { ...graph, edges: [] })).toEqual([])
+  })
+  it('shows verified assignment and set result types without enabling output type labels', () => {
+    const mappings: QueryHintGraph = {
+      ...graph, items: graph.items.map(node => {
+        if (node.kind === 'target') return { ...node, type: { value: { base: 'int' }, evidence: 'index' } }
+        if (node.kind === 'output' && node.id === 4) return { ...node, setType: { value: { base: 'bigint' }, evidence: 'inferred' } }
+        return node
+      })
+    }
+    const sets: QueryHintsRequest = {
+      requestId: crypto.randomUUID(), documentId: crypto.randomUUID(), text, version: 3,
+      context: { providerId: 'sqlserver', connectionId: crypto.randomUUID() }, families: ['setMapping', 'insertTarget']
+    }
+    const result = { ...mappings, version: 3, attachSequence: 1 }
+    expect(matchesQueryHintsRequest(result, sets)).toBe(true)
+    expect(matchesQueryHintsRequest(result, { ...sets, families: ['insertTarget'] })).toBe(false)
+    expect(labels({ 'textEditor.queryHints.outputType.mode': 'off', 'textEditor.queryHints.insertTarget.targetType': true,
+      'textEditor.queryHints.setMapping.typeDetail': true }, mappings).map(item => item.label)).toEqual([
+      '→ amount · int', '→ amount · int', '→ net · result bigint'
+    ])
+    expect(labels({ 'textEditor.queryHints.insertTarget.targetType': false, 'textEditor.queryHints.setMapping.typeDetail': false }, mappings)
+      .map(item => item.label)).toEqual(['→ amount', '→ amount', '→ net'])
   })
   it('applies selection filters to the alias range and limits each provider independently', () => {
     const prefs = { 'textEditor.queryHints.insertTarget.scope': 'selection', 'textEditor.queryHints.setMapping.sqlserver.mode': 'off' } as const

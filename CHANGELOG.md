@@ -8,6 +8,7 @@
 
 - **Check joins and calls.** Read positional parameter names beside arguments. See which declared foreign key matches a join, preview missing comparisons when they fit and inspect INSERT destinations when column order is known.
 - **Query hints.** See types, nullability and the columns behind numeric sort positions in the SQL Server and BigQuery editors. Customize each hint, choose different defaults for each engine, or reveal hints just for the current tab.
+- **SQL Server expression types.** See the types of calculations, aggregates and window functions. Filter nullability hints to columns changed by an outer join, compare types across a UNION and see the declared type of an INSERT destination.
 - **Column sources.** Follow aliases through common table expressions, derived tables and temporary objects. Choose the nearest or base source and see how GoogleSQL matches columns by name across set operations.
 - **Wildcard hints.** See the number of columns behind a wildcard, preview the list or use the existing Expand \* Quick Fix from the editor. Turn each hint on or off separately.
 - **Review column order.** See which destination receives each value in an INSERT and compare columns across UNION, INTERSECT and EXCEPT. Trace a column in either direction and jump back to where you started.

@@ -54,6 +54,7 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
         internal readonly Dictionary<string, Column> Columns = new(comparer);
         internal Star? Expansion;
         internal int? Parent;
+        internal Column? Return;
         internal bool Ambiguous;
     }
 
@@ -65,12 +66,11 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
         internal readonly Dictionary<string, Dictionary<string, Source>> Tables = new(comparer);
     }
 
-    internal Column? Request(string? current, NamedTableReference source, IList<Identifier> parts)
+    internal Column? Request(string? current, NamedTableReference source, string field, string? qualifier = null)
     {
-        if (!IdentifierOk(parts[^1].Value)) return null;
-        var relation = Table(current, source, parts.Count == 2 ? parts[0].Value : null, out _, out var unavailable);
+        if (!IdentifierOk(field)) return null;
+        var relation = Table(current, source, qualifier, out _, out var unavailable);
         if (relation is null) return unavailable ? new() { Reason = "incompleteMetadata" } : null;
-        var field = parts[^1].Value;
         if (!relation.Columns.TryGetValue(field, out var column)) relation.Columns.Add(field, column = new());
         return column;
     }
@@ -102,9 +102,25 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
         // An alias hides the original name. Compare aliases exactly across databases whose collations may differ.
         var comparer = current == name ? db.Comparer : StringComparer.Ordinal;
         if (qualifier is not null && !comparer.Equals(qualifier, source.Alias?.Value ?? table)) return null;
+        key = (name, schema, table);
+        return Relation(db, table, schema);
+    }
+
+    internal Column? Function(string? current, MultiPartIdentifier path, string function)
+    {
+        var name = path.Identifiers.Count == 2 ? path.Identifiers[0]?.Value : current;
+        if (path.Identifiers.Count is < 1 or > 2 || path.Identifiers[^1]?.Value is not { } schema || name is null ||
+            !IdentifierOk(name) || !IdentifierOk(schema) || !IdentifierOk(function) || contained && (current != home || name != home))
+            return null;
+        if (!databases.TryGetValue(name, out var db)) databases.Add(name, db = Open(name));
+        if (db is null) return new() { Reason = "incompleteMetadata" };
+        return Relation(db, function, schema).Return ??= new();
+    }
+
+    private static Source Relation(Database db, string table, string schema)
+    {
         if (!db.Tables.TryGetValue(table, out var schemas)) db.Tables.Add(table, schemas = new(db.Comparer));
         if (!schemas.TryGetValue(schema, out var relation)) schemas.Add(schema, relation = new(db.Comparer));
-        key = (name, schema, table);
         return relation;
     }
 
@@ -145,7 +161,7 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
                 if (!Visit()) return false;
                 if (table.Parent(at) >= 0 || !db.Tables.TryGetValue(table.Name(at), out var schemas) ||
                     table.Schema(at) is not { } schema || !schemas.TryGetValue(schema, out var source) ||
-                    table.Kind(at) is not ("table" or "view")) continue;
+                    table.Kind(at) is not ("table" or "view" or "function")) continue;
                 if (source.Parent is not null) source.Ambiguous = true;
                 else
                 {
@@ -155,13 +171,23 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
             }
 
             if (parents.Count == 0) continue;
-            IEnumerable<int> children = lookupKeys is { HasChildren: true }
+            foreach (var (index, source) in parents)
+            {
+                if (source.Return is not { } result || table.Kind(index) != "function" ||
+                    table.Subtype(index) is not ("scalar" or "clrScalar")) continue;
+                if (source.Ambiguous) result.Reason = "ambiguous";
+                result.Found = true;
+                result.Detail = table.Typed(index);
+            }
+            IEnumerable<int> children = parents.Values.All(source => source.Columns.Count == 0 && source.Expansion is null) ? []
+                : lookupKeys is { HasChildren: true }
                 ? parents.Keys.SelectMany(lookupKeys.Children)
                 : Enumerable.Range(table.NamesCount, table.Count - table.NamesCount);
             foreach (var at in children)
             {
                 if (!Visit()) return false;
-                if (!parents.TryGetValue(table.Parent(at), out var source) || table.Kind(at) != "column") continue;
+                if (!parents.TryGetValue(table.Parent(at), out var source) || table.Kind(at) != "column" ||
+                    table.Kind(source.Parent!.Value) == "function") continue;
                 var name = table.Name(at);
                 if (source.Expansion is { } star && !source.Ambiguous &&
                     !star.Collect(name, table.Typed(at), ref projectedColumns)) return false;
@@ -175,7 +201,10 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
             {
                 token.ThrowIfCancellationRequested();
                 if (invalidated)
+                {
+                    if (source.Return is { } result) result.Reason = "incompleteMetadata";
                     foreach (var column in source.Columns.Values) column.Reason = "incompleteMetadata";
+                }
                 else if (!source.Ambiguous) source.Expansion?.Complete();
             }
         }

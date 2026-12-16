@@ -74,10 +74,11 @@ internal static partial class TsqlQueryHintChecks
             implicitWrite.Edges is [{ To: 1, Evidence: "index" }, { To: 2 }, { To: 1 }, { To: 2 }],
             "verified ordered SQL table columns bind every VALUES row independent of index traversal order");
         const string projected = "INSERT app.Plain SELECT o.* FROM app.Orders AS o";
-        var mapped = await Run(projected, "insertTarget", "starPreview", "argument");
+        var mapped = await Run(projected, "insertTarget", "starPreview", "argument", "narrowing");
         check(mapped.Items.Where(i => i.Kind == "target").ToArray() is
-                [{ Implicit: true, Name: { Value: "first", Evidence: "index" } }, { Implicit: true, Name.Value: "second" }] &&
-            mapped.Items.Any(i => i is { Parent: 0, WildcardMatch: "position" }) &&
+                [{ Implicit: true, Name: { Value: "first", Evidence: "index" }, Type: { Value.Base: "int", Evidence: "index" } },
+                    { Implicit: true, Name.Value: "second", Type.Value.Base: "int" }] &&
+            mapped.Items.All(i => i.Conversion is null) && mapped.Items.Any(i => i is { Parent: 0, WildcardMatch: "position" }) &&
             mapped.Items.Single(i => i.Kind == "star").Source is { } src &&
             mapped.Items[src].Path is ["Keys", "app", "Orders"] &&
             mapped.Projections is [{ Columns: ["CustomerId", "Tenant"] }] && mapped.Edges.Count == 0,
@@ -92,11 +93,62 @@ internal static partial class TsqlQueryHintChecks
         check(Outputs(independent) is [{ Type.Value.Base: "int" }] && independent.Edges.Count == 0 &&
             independent.Items.All(i => i.Kind != "target" && i.Destination is null),
             "projection hints remain available when omitted target mapping is disabled");
+        const string rowSql = "DECLARE @t TABLE (id int); INSERT @t VALUES (CAST(7 AS tinyint)), (CAST(NULL AS tinyint))";
+        var rowTypes = await Bind(service, rowSql, families: ["outputType"]);
+        var rowStates = await Bind(service, rowSql, families: ["nullability"]);
+        check(!rowTypes.IsIncomplete && !rowStates.IsIncomplete &&
+            rowTypes.Items.Where(i => i.Form is not null).ToArray() is
+                [{ Type.Value.Base: "tinyint", Nullable: null }, { Type.Value.Base: "tinyint", Nullable: null }] &&
+            rowStates.Items.Where(i => i.Form is not null).ToArray() is
+                [{ Type: null, Nullable.Value: false }, { Type: null, Nullable.Value: true }] &&
+            rowTypes.Items.Concat(rowStates.Items).All(i => i.Kind != "target" && i.Destination is null) &&
+            rowTypes.Edges.Count == 0 && rowStates.Edges.Count == 0,
+            "SQL Server VALUES inputs retain independent type and nullability without requesting implicit targets");
+        var unknownRows = await Run("INSERT app.IdentityTable VALUES (CAST(7 AS tinyint))", "outputType", "insertTarget");
+        check(unknownRows.IsIncomplete && Outputs(unknownRows) is [{ Type.Value.Base: "tinyint" }] &&
+            unknownRows.Items.All(i => i.Kind != "target" && i.Destination is null) && unknownRows.Edges.Count == 0,
+            "an unproved SQL Server destination cannot hide a VALUES input or authorize a positional link");
+        check(await Bind(service, "INSERT T VALUES (1), (2,3)", families: ["outputType"]) is
+            { IsIncomplete: true, Edges.Count: 0 }, "SQL Server still detects uneven VALUES rows without a destination list");
         foreach (var unpaired in new[] { await Run(projected, "starCount"),
             await Run(projected.Replace("app.Plain", "app.IdentityTable"), "insertTarget", "starCount") })
             check(unpaired.Projections is [{ Columns: ["CustomerId", "Tenant"] }] &&
                 unpaired.Items.All(i => i.Kind != "target" && i.Destination is null && i.ReturnsRows is null) &&
                 unpaired.Edges.Count == 0, "a disabled or unproved target leaves independent star evidence intact");
+
+        foreach (var family in new[] { "implicitConversion", "narrowing" })
+        {
+            var catalogWrite = await Run("DECLARE @b bigint; INSERT app.Plain SELECT @b, 2", family);
+            var localWrite = await Run("DECLARE @b bigint; DECLARE @t TABLE (id int); INSERT @t VALUES (@b)", family);
+            foreach (var (write, provenance) in new[] { (catalogWrite, "index"), (localWrite, "syntax") })
+                check(write.Items.Any(i => i is { Implicit: true, Type.Value.Base: "int" } && i.Type.Evidence == provenance) &&
+                    write.Edges.Any(e => e.Kind == "assigns" && e.Evidence == provenance) &&
+                    write.Items.Where(i => i.Conversion is not null).ToArray() is
+                        [{ Conversion: { Context: "write", From.Base: "bigint", To.Base: "int", Explicit: false } }],
+                    "a conversion-only request can prove a declared or indexed implicit assignment");
+            foreach (var sql in new[] { "DECLARE @b bigint; INSERT app.IdentityTable SELECT @b",
+                "DECLARE @b bigint; INSERT app.UnknownShape VALUES (@b)",
+                "DECLARE @b bigint; CREATE TABLE #t(id int IDENTITY, k int); INSERT #t VALUES (@b)" })
+            {
+                var unproved = await Run(sql, family);
+                check(!unproved.Items.Any(i => i.Kind == "target" || i.Conversion?.Context == "write") &&
+                    !unproved.Edges.Any(e => e.Kind == "assigns"), "conversion requests cannot bypass the write eligibility proof");
+            }
+        }
+        const string shadow = "DECLARE @b bigint; WITH Plain AS (SELECT CustomerId AS [first], Tenant AS [second] FROM app.Orders) INSERT Plain";
+        var implicitCte = await Run(shadow + " SELECT @b, 1", "insertTarget", "implicitConversion", "outputType");
+        var explicitCte = await Run(shadow + " ([first], [second]) SELECT @b, 1", "insertTarget", "implicitConversion");
+        check(implicitCte.Items.All(i => i.Kind != "target" && i.Conversion is null) &&
+            implicitCte.Edges.All(e => e.Kind != "assigns") && Outputs(implicitCte).Any(o => o.Type?.Value?.Base == "bigint") &&
+            explicitCte.Items.Count(i => i.Kind == "target" && i.Type is null) == 2 && explicitCte.Items.All(i => i.Conversion is null) &&
+            explicitCte.Edges.Count(e => e.Kind == "assigns") == 2,
+            "a CTE destination cannot inherit implicit order, explicit types or assignment conversions from a physical namesake");
+
+        var wide = "DECLARE @n smallint, @b bigint; SELECT p.*, " +
+            string.Join(',', Enumerable.Repeat("@n+@b", QueryHintBuilder.MaxItems / 2)) + " FROM app.Plain p";
+        check(await Run(wide, "starCount") is { Projections: [{ Columns: ["first", "second"] }] } &&
+            await Run(wide, "starCount", "implicitConversion") is { Items.Count: 0, Edges.Count: 0, Projections: null, Reasons: ["budget"] },
+            "late conversion growth drops the full wildcard graph before publishing projections");
 
         var reviewed = await Run(join.Replace("c.Id", "o.*, SUBSTRING('abc', 1, 2)") + predicate,
             "relationship", "partialKey", "argument", "starCount");
@@ -104,6 +156,16 @@ internal static partial class TsqlQueryHintChecks
             reviewed.Items.Single(i => i.Kind == "star").Source is { } reviewedSource &&
             reviewed.Items[reviewedSource].Path is ["Keys", "app", "Orders"],
             "late review sites do not shift a joined wildcard's source identity");
+
+        const string all = "DECLARE @n bigint; SELECT o.*, c.Id, o.CustomerId+@n, SUBSTRING('abc', 1, 2) " +
+            "FROM app.Orders o LEFT JOIN app.Customers c ON " + predicate;
+        var combined = await Run(all, "relationship", "argument", "starPreview", "outputType", "nullability", "implicitConversion");
+        check(Outputs(combined) is [{ Kind: "star", Source: { } input }, { Type.Value.Base: "int",
+                Nullable: { Value: true, Evidence: "inferred" }, NullExtended: null }, { Type.Value.Base: "bigint" }, _] &&
+            combined.Items[input].Path is ["Keys", "app", "Orders"] && combined.Items.Count(i => i.Argument is not null) == 3 &&
+            combined.Items.Any(i => i.Key?.Unique == true) && combined.Items.Any(i =>
+                i.Conversion is { Context: "expression", Column: true, From.Base: "int", To.Base: "bigint" }),
+            "join, argument and wildcard sites coexist with conversion facts and an outer join with unknown source nullability");
 
         const string script = "DECLARE @t TABLE (a int, b int); SELECT SUBSTRING('abc', 1, 2); " +
             "INSERT @t SELECT s.* FROM (SELECT 1 AS x, 2 AS y) AS s";

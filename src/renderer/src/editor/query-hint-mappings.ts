@@ -4,7 +4,7 @@ import type { HintOverrides } from '../../../shared/settings/query-hints'
 type Output = Extract<QueryHintItem, { kind: 'output' }>
 type Target = Extract<QueryHintItem, { kind: 'target' }>
 type Scope = Extract<QueryHintItem, { kind: 'scope' }>
-type Mapping = { id: 'insertTarget' | 'setMapping', label: string, evidence: string, smart: boolean }
+type Mapping = { id: 'insertTarget' | 'setMapping', label: string, evidence: string, smart: boolean, type?: Output['type'] }
 type SetLink = { first: Output, operation: NonNullable<Scope['setOperator']>, different: boolean, named: boolean }
 const nameOf = (item: Output | Target) => item.name && 'value' in item.name ? item.name.value : undefined
 
@@ -75,6 +75,10 @@ export function mappingLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
   return (item: Output, limit: number): (Mapping | undefined)[] => {
     const link = branches.get(item.id) ?? firsts.get(item.id)
     const target = targets.get(link?.first.id ?? item.id)
-    return [target && assignment(item, target, limit), link && set(item, link)]
+    const assignmentLabel = target && assignment(item, target, limit)
+    const branchLabel = link && set(item, link)
+    if (assignmentLabel && target && prefs['textEditor.queryHints.insertTarget.targetType']) assignmentLabel.type = target.type
+    if (branchLabel && prefs['textEditor.queryHints.setMapping.typeDetail']) branchLabel.type = link?.first.setType
+    return [assignmentLabel, branchLabel]
   }
 }

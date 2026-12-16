@@ -59,7 +59,10 @@ function eligibleOutput(item: Output, settings: HintOverrides) {
     case 'literal': return settings['textEditor.queryHints.outputType.literals']
     case 'cast': return settings['textEditor.queryHints.outputType.casts']
     case 'local': return true
-    case 'expression': return settings['textEditor.queryHints.outputType.computed']
+    case 'expression':
+      if (item.computation === 'aggregate') return settings['textEditor.queryHints.outputType.aggregates']
+      if (item.computation === 'window') return settings['textEditor.queryHints.outputType.windows']
+      return settings['textEditor.queryHints.outputType.computed']
     default: return false
   }
 }
@@ -173,7 +176,11 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     const available = input ? limit - Math.min(input.length, limit / 2) - 1 : limit
     for (const mapping of mappings(item, available)) {
       if (!mapping || !accept(mapping.id, item, mapping.smart, span)) continue
-      add(mapping.id, span, prefixed(mapping.label), mapping.evidence, item.scope)
+      const facet = mapping.type
+      const typeLabel = facet && 'value' in facet && (facet.evidence !== 'inferred' || settings['textEditor.queryHints.localInference'])
+        ? formatType(facet.value, settings) : undefined
+      const type = typeLabel ? (mapping.id === 'setMapping' ? ' · result ' : ' · ') + typeLabel : ''
+      add(mapping.id, span, prefixed(mapping.label + type), short(mapping.evidence + type, hintEvidenceLimit), item.scope)
     }
     const smart = item.form !== 'column' || item.aliasEnd !== undefined || item.aliasStart !== undefined ||
       caret >= span.start && caret <= span.end
@@ -182,18 +189,20 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     if (!hiddenTypes.has(item.scope) && type && 'value' in type && (local || type.evidence !== 'inferred') && eligibleOutput(item, settings)
       && accept('outputType', item, smart, span)) {
       const label = formatType(type.value, settings)
-      add('outputType', span, detailed('outputType') ? `Type ${label}` : label, source[type.evidence], item.scope)
+      const evidence = item.form === 'expression' && type.evidence === 'index' ? 'Indexed metadata' : source[type.evidence]
+      add('outputType', span, detailed('outputType') ? `Type ${label}` : label, evidence, item.scope)
     }
     const nullable = item.nullable
     if (!nullable || !('value' in nullable) || !local && nullable.evidence === 'inferred') continue
     const states = settings['textEditor.queryHints.nullability.states']
-    if (states !== 'both' && !nullable.value) continue
+    if (states === 'changed' ? !item.nullExtended : states !== 'both' && !nullable.value) continue
     if (!accept('nullability', item, nullable.evidence !== 'index' || smart, span)) continue
     const words = nullable.value ? 'nullable' : 'not null'
     const symbol = nullable.value ? '?' : '!'
-    const label = settings['textEditor.queryHints.nullability.style'] === 'symbol' ? symbol : words
+    const origin = item.nullExtended && settings['textEditor.queryHints.nullability.origin'] ? ' · source not null' : ''
+    const label = (settings['textEditor.queryHints.nullability.style'] === 'symbol' ? symbol : words) + origin
     add('nullability', span, detailed('nullability') ? `${label} · ${source[nullable.evidence]}` : label,
-      `${words} · ${source[nullable.evidence]}`, item.scope)
+      `${words}${origin} · ${source[nullable.evidence]}`, item.scope)
   }
   return labels
 }

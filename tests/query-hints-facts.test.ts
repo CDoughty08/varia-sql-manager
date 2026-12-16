@@ -68,6 +68,101 @@ describe('query hint projection contract', () => {
     }
   })
 
+  it('keeps the first input distinct from its set result and a conversion on the exact mapped operand', () => {
+    const text = 'SELECT CAST(1 AS tinyint) UNION ALL SELECT CAST(2 AS bigint)'
+    const scope = { ...root, span: { start: 0, end: text.length } }
+    const left = { kind: 'scope', id: 1, parent: 0, span: { start: 0, end: text.indexOf(' UNION') } }
+    const right = { ...left, id: 3, span: { start: text.lastIndexOf('SELECT'), end: text.length }, setOperator: 'union' }
+    const from = { base: 'tinyint' }, to = { base: 'bigint' }
+    const first = { ...output, scope: 1, id: 2, span: { start: 7, end: left.span.end }, type: { value: from, evidence: 'syntax' },
+      setType: { value: to, evidence: 'inferred' } }
+    const second = { ...output, scope: 3, id: 4, span: { start: text.lastIndexOf('CAST'), end: text.length }, type: { value: to, evidence: 'syntax' } }
+    const change = { kind: 'conversion', scope: 1, id: 5, span: first.span, conversion: { from, to, context: 'set', column: false, explicit: false } }
+    const items = [scope, left, first, right, second, change]
+    const edges = [{ kind: 'branch', from: 4, to: 2, evidence: 'syntax' }]
+    const graph = { ...valid, items, edges }
+    const parser = queryHintGraphSchema(text)
+    expect(parser.parse(graph)).toEqual(graph)
+    expect(parser.safeParse({ ...graph, edges: [] }).success).toBe(false)
+    for (const [a, b] of [
+      [left, { ...right, setOperator: undefined }],
+      [{ ...left, span: scope.span }, { ...right, parent: left.id }]
+    ]) {
+      const plain = { ...first, setType: undefined }
+      const accepts = (...items: unknown[]) => parser.safeParse({ ...graph, items }).success
+      expect(accepts(scope, a, plain, b, second)).toBe(true) // A positional trace carries no type claim.
+      expect(accepts(scope, a, first, b, second)).toBe(false)
+      expect(accepts(scope, a, plain, b, second, change)).toBe(false)
+    }
+    const patch = (id: number, fields: object) => parser.safeParse({
+      ...graph, items: items.map(i => i.id === id ? { ...i, ...fields } : i)
+    }).success
+    expect(patch(2, { setType: { ...first.setType, evidence: 'index' } })).toBe(false)
+    expect(patch(4, { setType: first.setType })).toBe(false)
+    expect(patch(5, { span: { start: 7, end: 8 } })).toBe(false)
+    for (const fields of [{ context: 'write' }, { context: 'exec' }, { explicit: true }, { to: from },
+      { certainLoss: false }, { from: { base: 'int', scale: 4, precision: 2 } }, { text: 'secret' }])
+      expect(patch(5, { conversion: { ...change.conversion, ...fields } })).toBe(false)
+  })
+
+  it('keeps SQL Server set proof on the INSERT arms even when a CTE precedes them', () => {
+    const text = 'WITH c AS (SELECT 1 AS n) INSERT t(dest) SELECT n FROM c UNION ALL SELECT CAST(2 AS bigint)'
+    const span = (token: string) => ({ start: text.indexOf(token), end: text.indexOf(token) + token.length })
+    const statement = { kind: 'scope', id: 0, span: span(text), destination: ['t'] }
+    const target = { kind: 'target', id: 1, scope: 0, ordinal: 1, span: span('dest') }
+    const cte = { kind: 'scope', id: 2, parent: 0, span: span('c AS (SELECT 1 AS n)'),
+      declarationKind: 'cte', declaration: 'c', identifier: span('c') }
+    const inner = { ...output, id: 3, scope: 2, span: span('1') }
+    const left = { kind: 'scope', id: 4, parent: 0, span: span('SELECT n FROM c') }
+    const first = { ...output, id: 5, scope: 4, span: { start: left.span.start + 7, end: left.span.start + 8 } }
+    const right = { kind: 'scope', id: 6, parent: 0, setOperator: 'union', span: span('SELECT CAST(2 AS bigint)') }
+    const last = { ...output, id: 7, scope: 6, span: span('CAST(2 AS bigint)') }
+    const accepts = (to: number) => queryHintGraphSchema(text).safeParse({
+      ...valid,
+      items: [statement, target, cte, inner, left, first, right, last].map(node => node.id === to
+        ? { ...node, setType: { value: { base: 'bigint' }, evidence: 'inferred' } } : node),
+      edges: [{ kind: 'assigns', from: first.id, to: target.id, evidence: 'syntax' },
+        { kind: 'branch', from: last.id, to, evidence: 'syntax' }]
+    }).success
+    expect(accepts(first.id)).toBe(true)
+    expect(accepts(inner.id)).toBe(false)
+    const acceptsWrite = (source: typeof first, proof: boolean) => queryHintGraphSchema(text).safeParse({
+      ...valid,
+      items: [statement, target, cte, inner, left, first, right, last, ...(proof ? [{
+        id: 8, kind: 'conversion', scope: source.scope, span: source.span,
+        conversion: { context: 'write', from: { base: 'int' }, to: { base: 'bigint' }, column: false, explicit: false }
+      }] : [])],
+      edges: [{ kind: 'assigns', from: source.id, to: target.id, evidence: 'syntax' }]
+    }).success
+    expect(acceptsWrite(first, true)).toBe(true)
+    for (const other of [inner, last]) {
+      expect(acceptsWrite(other, false)).toBe(true)
+      expect(acceptsWrite(other, true)).toBe(false)
+    }
+  })
+
+  it('requires inferred nullable columns for extension, and expressions for aggregate or window classification', () => {
+    const accepts = (fields: object) => schema.safeParse({ ...valid, items: [root, { ...output, ...fields }] }).success
+    const extended = { form: 'column', nullExtended: true, nullable: { value: true, evidence: 'inferred' } }
+    expect(accepts(extended)).toBe(true)
+    for (const nullable of [undefined, { unknown: 'ambiguous' }, { value: false, evidence: 'inferred' }, { value: true, evidence: 'index' }])
+      expect(accepts({ ...extended, nullable })).toBe(false)
+    for (const computation of ['aggregate', 'window']) {
+      expect(accepts({ form: 'expression', computation })).toBe(true)
+      expect(accepts({ ...extended, computation })).toBe(false)
+    }
+  })
+
+  it('counts both conversion types and their collations in the metadata budget', () => {
+    const collation = '界'.repeat(128)
+    const conversion = { from: { base: 'varchar', collation }, to: { base: 'nvarchar', collation }, context: 'expression', column: true, explicit: false }
+    const bytes = 2 * 128 * 3 + 'varcharnvarchar'.length
+    const n = Math.floor(queryHintLimits.metadataBytes / bytes)
+    const changes = Array.from({ length: n + 1 }, (_, i) => ({ kind: 'conversion', scope: 0, id: i + 2, span: output.span, conversion }))
+    expect(schema.safeParse({ ...valid, items: [root, output, ...changes.slice(0, n)] }).success).toBe(true)
+    expect(schema.safeParse({ ...valid, items: [root, output, ...changes] }).success).toBe(false)
+  })
+
   it('retains independent evidence on the same slot', () => {
     const slot = {
       ...output, name: { value: 'Price', evidence: 'syntax' },

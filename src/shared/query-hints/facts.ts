@@ -29,6 +29,13 @@ const dataType = z.strictObject({
   collation: hintLabelSchema.optional()
 }).refine(t => t.precision === undefined || t.scale === undefined || t.scale <= t.precision)
 
+const conversion = z.strictObject({
+  from: dataType, to: dataType, context: z.enum(['predicate', 'join', 'expression', 'write', 'set']),
+  column: z.boolean(), explicit: z.boolean(), certainLoss: z.literal(true).optional()
+}).refine(({ from, to, context, explicit }) =>
+  (!explicit || context === 'expression') &&
+  (from.base !== to.base || from.capacity?.size !== to.capacity?.size || from.capacity?.unit !== to.capacity?.unit ||
+    from.precision !== to.precision || from.scale !== to.scale || from.collation !== to.collation))
 const argument = z.strictObject({
   routine: z.enum(['procedure', 'udf', 'builtIn']), parameter: hintLabelSchema, literal: z.boolean(), sameName: z.boolean(),
   type: hintLabelSchema.optional(), mode: z.enum(['IN', 'OUT', 'INOUT']).optional()
@@ -68,6 +75,7 @@ const item = z.discriminatedUnion('kind', [
   z.strictObject({ ...named, kind: z.literal('source'), path: objectPath.optional(), local: z.literal(true).optional(),
     definitionId: id.optional(), usage: z.enum(['read', 'write']).optional() }),
   z.strictObject({ ...operand, kind: z.literal('expression') }),
+  z.strictObject({ ...site, kind: z.literal('conversion'), conversion }),
   z.strictObject({ ...typed, kind: z.literal('target'), ordinal, implicit: z.literal(true).optional() }),
   z.strictObject({ ...site, kind: z.literal('argument'), argument }),
   z.strictObject({ ...site, kind: z.literal('relationship'), key }),
@@ -77,7 +85,10 @@ const item = z.discriminatedUnion('kind', [
     // Keep the expression range for inspection and mapping. Place a label after any explicit alias.
     form: z.enum(['column', 'cast', 'literal', 'local', 'expression']).optional(),
     aliasEnd: offset.optional(),
-    aliasStart: offset.optional()
+    aliasStart: offset.optional(),
+    computation: z.enum(['aggregate', 'window']).optional(),
+    nullExtended: z.literal(true).optional(),
+    setType: z.strictObject({ value: dataType, evidence: z.literal('inferred') }).optional()
   }),
   // A SQL Server declaration can give the output a different name outside its SELECT.
   z.strictObject({ ...named, kind: z.literal('ordinal'), output: id, clause: z.enum(['orderBy', 'groupBy']) }),
@@ -93,6 +104,7 @@ const edge = z.strictObject({
 export type QueryHintItem = z.infer<typeof item>
 export type QueryHintEdge = z.infer<typeof edge>
 export type QueryHintDataType = z.infer<typeof dataType>
+export type QueryHintConversion = z.infer<typeof conversion>
 
 /** Shape only. A response must also pass validHintGraph against the original request. */
 export const hintGraphShape = z.strictObject({
@@ -177,6 +189,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
   const items = new Map<number, QueryHintItem>()
   const scopes = new Map<number, ScopeState>()
   const encoder = new TextEncoder()
+  const typeBytes = ({ base, collation }: QueryHintDataType) => encoder.encode(base).length + (collation ? encoder.encode(collation).length : 0)
   let metadataBytes = passive?.metadataBytes ?? 0
   let unknownWidth = false
   let statementEnd = 0
@@ -242,6 +255,12 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
         projectionEnd: start, next: 1, targetEnd: start, target: 1, names: new Map()
       })
     } else if (scope) {
+      if (node.kind === 'conversion') {
+        const change = node.conversion
+        if (passive && !passive.families.includes('narrowing') &&
+          (change.explicit || !passive.families.includes('implicitConversion'))) return false
+        metadataBytes += typeBytes(change.from) + typeBytes(change.to)
+      }
       if (node.kind === 'argument') {
         const { mode, routine, literal } = node.argument
         if (passive && (!passive.families.includes(node.kind) || routine !== 'builtIn' && !passive.connected) ||
@@ -270,7 +289,8 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
           const owner = items.get(node.scope)
           if (owner?.kind !== 'scope' || !owner.destination || !node.name || !('value' in node.name) ||
             !['index', 'syntax'].includes(node.name.evidence) || value.provider === 'bigquery' && node.name.evidence !== 'syntax' ||
-            passive && !passive.families.some(id => id === 'trace' || id === 'insertTarget')) return false
+            passive && !passive.families.some(id => id === 'trace' || id === 'insertTarget' ||
+              value.provider === 'sqlserver' && (id === 'implicitConversion' || id === 'narrowing'))) return false
           if (node.ordinal === 1) scope.implicit = { start, evidence: node.name.evidence, names: new Set() }
           else if (!scope.implicit || start !== scope.implicit.start || end !== scope.targetEnd ||
             node.name.evidence !== scope.implicit.evidence) return false
@@ -310,6 +330,16 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
           scope.next = undefined
           unknownWidth = true
         } else {
+          if (node.computation && node.form !== 'expression') return false
+          if (node.nullExtended && (node.form !== 'column' || !node.nullable || !('value' in node.nullable) ||
+            !node.nullable.value || node.nullable.evidence !== 'inferred')) return false
+          if (node.setType) {
+            const owner = items.get(node.scope)
+            if (node.ordinal === undefined || owner?.kind !== 'scope' || owner.parent === undefined ||
+              owner.setOperator || owner.valuesRow || passive && !passive.families.includes('outputType') &&
+                !passive.families.includes('setMapping')) return false
+            metadataBytes += typeBytes(node.setType.value)
+          }
           if (node.ordinal !== scope.next) return false
           if (scope.next !== undefined) scope.next++
           if (node.name && 'value' in node.name && localEvidence(node.name.evidence)) {
@@ -329,10 +359,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
         if (node.qualifier) metadataBytes += encoder.encode(node.qualifier).length
       }
       if ('name' in node && node.name && 'value' in node.name) metadataBytes += encoder.encode(node.name.value).length
-      if ('type' in node && node.type && 'value' in node.type) {
-        const { base, collation } = node.type.value
-        metadataBytes += encoder.encode(base).length + (collation ? encoder.encode(collation).length : 0)
-      }
+      if ('type' in node && node.type && 'value' in node.type) metadataBytes += typeBytes(node.type.value)
       if (metadataBytes > queryHintLimits.metadataBytes) return false
     }
     items.set(node.id, node)
@@ -372,6 +399,10 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
 
 function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, scopes: Map<number, ScopeState>): boolean {
   const seen = new Set<string>()
+  const setResults = new Set<number>()
+  const mapped = new Set<string>()
+  const siteKey = (context: 'write' | 'set', node: Extract<QueryHintItem, { kind: 'output' | 'conversion' }>) =>
+    [context, node.scope, node.span.start, node.span.end].join('/')
   // Each projection is either the input to a set operation or the source for one target list.
   // A VALUES row owns its own projection, so different rows can share one destination.
   const routes = new Map<number, { kind: QueryHintEdge['kind'], destination: number }>()
@@ -389,6 +420,37 @@ function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, sc
     const route = routes.get(from.scope)
     if (route && (route.kind !== link.kind || route.destination !== to.scope)) return false
     routes.set(from.scope, { kind: link.kind, destination: to.scope })
+    if (link.kind === 'assigns') {
+      // Only a direct VALUES row or the first SELECT can prove a SQL Server
+      // write conversion. A trace from a CTE or a later arm is insufficient.
+      const source = items.get(from.scope)
+      if (value.provider !== 'sqlserver' || (source?.kind === 'scope' && source.parent === to.scope &&
+        !source.declarationKind && !source.setOperator)) mapped.add(siteKey('write', from))
+    } else if (to.kind === 'output') {
+      // A positional link alone can support tracing. SQL Server proves a set type or
+      // conversion only between sibling SELECT arms, never a WITH definition or VALUES row.
+      if (value.provider === 'sqlserver') {
+        const first = items.get(to.scope), later = items.get(from.scope)
+        if (first?.kind !== 'scope' || first.setOperator || first.declarationKind || first.valuesRow ||
+          later?.kind !== 'scope' || !later.setOperator || later.declarationKind ||
+          later.parent !== first.parent || first.span.end > later.span.start) {
+          if (to.setType || from.setType) return false
+          continue
+        }
+      }
+      setResults.add(to.id)
+      mapped.add(siteKey('set', from))
+      mapped.add(siteKey('set', to))
+    }
+  }
+
+  // A statement-local conversion may refer to the first branch, whose link is incoming.
+  for (const node of items.values()) {
+    if (node.kind === 'output' && node.setType && !setResults.has(node.id)) return false
+    if (node.kind === 'conversion') {
+      const { context } = node.conversion
+      if ((context === 'set' || context === 'write') && !mapped.has(siteKey(context, node))) return false
+    }
   }
 
   // Within a scope each ordinal or proven name is unique. Following a set chain must lead to a

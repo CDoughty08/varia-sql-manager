@@ -6,7 +6,7 @@ namespace Varia.Backend.Language;
 
 /// <summary>Only built-in types with proven facets. Never promote an alias, an untyped column
 /// or a missing capacity to a fully specified type.</summary>
-internal static class TsqlQueryHintTypes
+internal static partial class TsqlQueryHintTypes
 {
     private static bool Fixed(string name) => name is "tinyint" or "smallint" or "int" or "bigint" or "bit" or
         "money" or "smallmoney" or "date" or "datetime" or "smalldatetime" or "uniqueidentifier" or "real";
@@ -27,6 +27,9 @@ internal static class TsqlQueryHintTypes
     private static QueryHintType? Time(string name, int scale) =>
         scale is >= 0 and <= 7 ? new(name, Scale: (byte)scale) : null;
 
+    internal static (bool? Nullable, string? Collation) Metadata(TypedDetail detail) =>
+        (detail.SqlNullable, detail.Collation);
+
     internal static QueryHintType? Indexed(TypedDetail column)
     {
         if (column.UserDefinedType || column.TableType || column.SystemTypeId != column.UserTypeId) return null;
@@ -34,9 +37,10 @@ internal static class TsqlQueryHintTypes
         if (Sized(name))
         {
             var bytes = column.MaxLength;
-            if (Unicode(name) && bytes != -1)
-                return bytes > 0 && bytes % 2 == 0 ? Capacity(name, bytes / 2) : null;
-            return Capacity(name, bytes);
+            if (Unicode(name) && bytes != -1 && (bytes <= 0 || bytes % 2 != 0)) return null;
+            var type = Capacity(name, Unicode(name) && bytes != -1 ? bytes / 2 : bytes);
+            return type is not null && Text(type) && Metadata(column).Collation is { } collation &&
+                QueryHintRequest.SafeLabel(collation, 128) ? type with { Collation = collation } : type;
         }
         if (name is "decimal" or "numeric") return Number(name, column.Precision, column.Scale);
         if (name is "time" or "datetime2" or "datetimeoffset") return Time(name, column.Scale);
@@ -60,11 +64,26 @@ internal static class TsqlQueryHintTypes
     internal static QueryHintType? LiteralType(Literal literal) => literal switch
     {
         IntegerLiteral i when Integer(i, out _) => new("int"),
+        NumericLiteral value => Exact(value.Value),
+        // ScriptDom unquotes text but keeps line continuations that SQL Server removes.
+        // Never claim a physical width or definite loss from the raw token in this case.
+        StringLiteral or BinaryLiteral when literal.Value.Contains("\\\n", StringComparison.Ordinal) ||
+            literal.Value.Contains("\\\r", StringComparison.Ordinal) => null,
+        BinaryLiteral data when data.Value.StartsWith("0x", StringComparison.OrdinalIgnoreCase) =>
+            Capacity("varbinary", (data.Value.Length - 1) / 2),
         StringLiteral { IsNational: true } s => Capacity("nvarchar", s.Value.Length),
         // Only ASCII has a known byte count without a code page or UTF-8 collation.
         StringLiteral s when s.Value.All(ch => ch <= 127) => Capacity("varchar", s.Value.Length),
         _ => null
     };
+
+    private static QueryHintType? Exact(string text)
+    {
+        var point = text.IndexOf('.');
+        if (point < 0) return null;
+        var scale = text.Length - point - 1;
+        return Number("numeric", Math.Max(1, text.AsSpan(0, point).TrimStart('0').Length + scale), scale);
+    }
 
     private static bool Integer(IntegerLiteral literal, out int value) =>
         int.TryParse(literal.Value, NumberStyles.None, CultureInfo.InvariantCulture, out value);

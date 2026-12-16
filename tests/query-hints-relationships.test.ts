@@ -3,7 +3,7 @@ import { prepareHints } from '../src/renderer/src/editor/query-hint-layout'
 import { projectionLabels } from '../src/renderer/src/editor/query-hint-projections'
 import { columnTrace } from '../src/renderer/src/editor/query-hint-trace'
 import { queryHintSample } from '../src/shared/query-hints/catalog'
-import { queryHintGraphSchema, type QueryHintGraph } from '../src/shared/query-hints/facts'
+import { queryHintGraphSchema, validHintGraph, type QueryHintGraph } from '../src/shared/query-hints/facts'
 import { matchesQueryHintsRequest, type QueryHintsRequest } from '../src/shared/query-hints/ipc'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
 
@@ -118,6 +118,12 @@ describe('argument and declared-key hints', () => {
     ], edges: [1, 2].map(id => ({ kind: 'assigns', from: 3 + id, to: id, evidence: 'syntax' })) }
     const schema = queryHintGraphSchema(sql)
     const result = schema.parse(source)
+    for (const family of ['implicitConversion', 'narrowing']) {
+      const request = { connected: false, metadataBytes: 0, families: [family] }
+      expect(validHintGraph(result, sql, request)).toBe(true)
+      expect(validHintGraph({ ...result, provider: 'bigquery' }, sql, request)).toBe(false)
+      expect(validHintGraph(result, sql, { ...request, families: ['outputType'] })).toBe(false)
+    }
     const indexed = { ...source,
       items: source.items.map(node => 'name' in node ? { ...node, name: { ...node.name, evidence: 'index' } } : node),
       edges: source.edges.map(edge => ({ ...edge, evidence: 'index' })) }

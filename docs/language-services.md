@@ -36,8 +36,43 @@ to move to the expression, or select an action to invoke it.
 | Inline hint | What to look for |
 | --- | --- |
 | Output type | Smart highlights the current column, renamed outputs and supported expressions. Choose whether to include literals, casts, direct columns, length, precision and scale. |
-| Nullability | Show nullable expressions or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
+| Nullability | Show nullable expressions, changes caused by joins or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
 | Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
+
+### SQL Server expression types
+
+Try `DECLARE @price decimal(12,2), @rate decimal(10,4)` followed by `SELECT @price * @rate AS total`.
+The inferred result is `decimal(23,6)`. A `SUM(@price)` in that query's place yields `decimal(38,2)`.
+These are SQL Server's [precision and scale rules](https://learn.microsoft.com/en-us/sql/t-sql/data-types/precision-scale-and-length-transact-sql).
+A type describes the result shape. A calculation can still overflow or fail.
+
+Under **Output type**, choose **Computed expressions**, **Aggregates** and **Window functions** separately.
+For example, you can keep `SUM(price)` and `ROW_NUMBER() OVER (ORDER BY price)` visible while hiding the
+type of `price * rate`. The editor also handles supported casts, concatenation, `CASE`, `ISNULL` and
+`COALESCE`. A schema-qualified scalar function needs an indexed return type. String widths use
+bytes for `varchar` and UTF-16 code units for `nvarchar`. The editor may omit a type when lengths use
+different units, collations conflict, or a parameterization choice could affect precision.
+
+In a `LEFT JOIN` or `OUTER APPLY`, a column on the right can be null even when declared `NOT NULL`.
+A `RIGHT JOIN` can extend the left side with nulls and a `FULL JOIN` can extend both. The editor marks
+a change only when it knows the source was non-nullable. Choose **Changed only** to focus on those columns.
+Turn on **Include source nullability** to see
+`[nullable · source not null]` in the default style. Qualify columns in joins to make their source clear.
+
+### Compare SQL Server input and destination types
+
+For `INSERT INTO Contacts (PostalCode) SELECT zip FROM Customers`, **Show target type** can add the
+declared type of `PostalCode` to the destination label. The editor uses a known type from a local
+declaration, a `SELECT INTO` projection or the available index. If you omit the target list, **Include
+omitted target lists** also requires a proven order for the writable columns. A CTE can hide a table
+with the same name. In that case the editor omits the destination type. You can still see types on
+the input expressions with **INSERT destination** turned off.
+
+For positional `UNION`, `INTERSECT` and `EXCEPT`, choose **Show types** in the set mapping settings to see
+the combined result. For example, `SELECT 1 AS id UNION ALL SELECT CAST(2 AS bigint)` combines an
+`int` and a `bigint` into a `bigint`. Both mapping options work with **Output type** turned off. Unknown
+wildcard widths or different column counts can prevent matching. A verified position can still have
+an unknown result type.
 
 ### Find the source of an output
 

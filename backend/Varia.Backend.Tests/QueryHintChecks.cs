@@ -316,7 +316,13 @@ internal static class QueryHintChecks
         var metadata = NewFacts();
         var name = new string('界', 1024);
         for (int i = 1; i <= 86; i++) metadata.Add(new QueryHintItem(i, "source", new(7, 8), Scope: 0, Name: new(name, "syntax")));
-        check(new[] { items, edges, metadata }.All(f => f.Build() is { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"], IsIncomplete: true }),
+        var conversions = new QueryHintBuilder(request with { Families = ["narrowing"] }, null);
+        conversions.Add(new QueryHintItem(0, "scope", new(0, 8)));
+        for (int i = 1; i <= 360; i++)
+            conversions.Add(new QueryHintItem(i, "conversion", new(7, 8), Scope: 0, Conversion: new(
+                new("varchar", new(80, "bytes"), Collation: name[..128]), new("nvarchar", new(32, "utf16"), Collation: name[..128]),
+                "write", true, false)));
+        check(new[] { items, edges, metadata, conversions }.All(f => f.Build() is { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"], IsIncomplete: true }),
             "item, edge and UTF-8 metadata budgets drop whole graphs");
         var preview = new QueryHintBuilder(request with { Families = ["starPreview"] }, 0);
         var labels = Enumerable.Range(0, 100).Select(i => "col" + i).ToArray();
@@ -420,6 +426,11 @@ internal static class QueryHintChecks
             new(1, "source", new(7, 8), Scope: 0, Name: new("x", "index")),
             new(1, "output", new(7, 8), Scope: 0, Ordinal: 1, Type: new(new("int"), "observed")),
             new(1, "output", new(7, 8), Scope: 0, Form: "unknown"),
+            new(1, "output", new(7, 8), Scope: 0, Form: "column", Computation: "window"),
+            new(1, "output", new(7, 8), Scope: 0, Form: "column", NullExtended: true),
+            new(1, "output", new(7, 8), Scope: 0, SetType: new(new("int"), "inferred")),
+            new(1, "conversion", new(7, 8), Scope: 0),
+            new(1, "conversion", new(7, 8), Scope: 0, Conversion: new(new("int"), new("bigint"), "expression", false, false)),
             new(1, "output", new(7, 8), Scope: 0, Form: "literal", AliasEnd: 9),
             new(1, "output", new(7, 8), Scope: 0, Form: "column", AliasEnd: 7),
             new(1, "ordinal", new(7, 8), Scope: 0, Output: 2, Clause: "orderBy"),

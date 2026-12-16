@@ -93,7 +93,7 @@ const help: Record<string, string> = {
   'partialKey.predicate': 'Show a read-only preview of missing comparisons in the hint details.',
   'partialKey.declared': 'Include declared-only keys and unenforced BigQuery constraints.',
   'argument.literalsOnly': 'Show parameter names only beside literal values.',
-  'nullability.states': 'Choose Both states to include known non-nullable results.',
+  'nullability.states': 'Choose Changed only for columns made nullable by a join, or Both states to include known non-nullable results.',
   'nullability.style': 'Use words or a compact symbol to indicate nullability.',
   'ordinal.orderBy': 'Identify the projected column referenced by a position in ORDER BY.',
   'ordinal.groupBy': 'Identify positional references in GoogleSQL GROUP BY. SQL Server does not use these positions.',
@@ -205,10 +205,6 @@ export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.appearance.hideEditing',
   'textEditor.queryHints.trace.priority',
-  'textEditor.queryHints.insertTarget.targetType',
-  'textEditor.queryHints.setMapping.typeDetail',
-  'textEditor.queryHints.outputType.computed', 'textEditor.queryHints.outputType.aggregates',
-  'textEditor.queryHints.outputType.windows',
-  'textEditor.queryHints.outputType.depth', 'textEditor.queryHints.nullability.origin'
+  'textEditor.queryHints.outputType.depth'
 ])
 export type ActiveHintKey = typeof activeHintSettings.definitions[number]['key']
