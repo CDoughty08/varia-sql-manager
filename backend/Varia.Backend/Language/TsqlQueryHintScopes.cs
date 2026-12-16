@@ -216,7 +216,7 @@ internal sealed partial class TsqlQueryHints
             Input? item;
             switch (reference)
             {
-                case QualifiedJoin join when trace || lineage:
+                case QualifiedJoin join when trace || lineage || Projections:
                     pending.Push(join.SecondTableReference);
                     pending.Push(join.FirstTableReference);
                     continue;

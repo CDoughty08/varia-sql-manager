@@ -541,6 +541,21 @@ internal static class GoogleSqlQueryHintChecks
             [{ Type.Value.Base: "INT64" }, { Type.Value.Base: "INT64", Type.Evidence: "inferred" }] &&
             types.Items.All(i => i.Origin is null && i.Relation is null) && types.Edges.Count == 0,
             "GoogleSQL CTE direct types do not require tracing or mappings");
+        const string joinedBody = "SELECT 1 AS x FROM dbo.A a JOIN dbo.B b ON a.id=b.id";
+        foreach (var sql in new[] { $"WITH c AS ({joinedBody}) SELECT c.x FROM c", $"SELECT c.x FROM ({joinedBody}) c" })
+        {
+            var joinedTypes = Bind(sql, ["outputType"]);
+            check(joinedTypes.Edges.Count == 0 && joinedTypes.Items.Where(i => i.Kind == "output").ToArray() is
+                [{ Type.Value.Base: "INT64" }, { Type.Value.Base: "INT64" }],
+                "a join inside a local GoogleSQL projection keeps the literal and inherited type without lineage");
+        }
+        var outerJoin = Bind("WITH c AS (SELECT 1 AS x) SELECT c.x FROM dbo.A a LEFT JOIN c ON a.id=c.x ORDER BY 1",
+            ["outputType", "nullability", "ordinal"]);
+        check(outerJoin.Edges.Count == 0 && outerJoin.Items.Where(i => i.Kind == "output").ToArray() is
+            [{ Type.Value.Base: "INT64", Nullable.Value: false }, { Nullable: null } joinedColumn] &&
+            outerJoin.Items.Single(i => i.Kind == "ordinal").Output == joinedColumn.Id,
+            "a GoogleSQL CTE consumed by a join keeps its own facts without claiming outer nullability");
+
         foreach (var sql in new[] { "WITH c AS (SELECT 1 AS x) SELECT x, CAST(3 AS STRING), 4 FROM c ORDER BY 1",
             "SELECT x, CAST(3 AS STRING), 4 FROM (SELECT 1 AS x) c ORDER BY 1" })
         {

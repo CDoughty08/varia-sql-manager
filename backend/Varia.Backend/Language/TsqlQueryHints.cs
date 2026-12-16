@@ -168,7 +168,10 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         {
             var wildcard = stars && query.SelectElements.Any(element => element is SelectStarExpression);
             if (!Projections && !trace && !lineage && !wildcard) return;
-            if (!wildcard && !Flat(query) && !trace && !lineage && query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])
+            // Keep local declarations visible even when their consumer joins another table.
+            if (!wildcard && !Flat(query) && !trace && !lineage &&
+                query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference] &&
+                !(select.WithCtesAndXmlNamespaces is not null && query.FromClause?.TableReferences is [QualifiedJoin]))
             {
                 facts.Incomplete("unsupported");
                 return;
