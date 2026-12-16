@@ -211,16 +211,6 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             !path[1].Equals("_SESSION", StringComparison.OrdinalIgnoreCase) &&
             !path[1].Equals("INFORMATION_SCHEMA", StringComparison.OrdinalIgnoreCase));
 
-    // A partial set cannot prove a wildcard mapping. Publish a route only after its last arm binds.
-    internal void WildcardRoute(int scope, string match)
-    {
-        if (exhausted) return;
-        if (!items.TryGetValue(scope, out var item) || item.Kind != "scope" || item.Parent is null ||
-            item.WildcardMatch is not null || match is not ("position" or "name") ||
-            match == "name" && request.Context.ProviderId != Providers.BigQuery) throw Invalid();
-        items[scope] = item with { WildcardMatch = match };
-    }
-
     // One complete visible list per exact path. Nested calls never duplicate or split a projection.
     internal bool Project(QueryHintProjection projection)
     {
@@ -279,8 +269,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         if (item.Implicit is not null && (item.Implicit != true || item.Kind != "target" ||
             items[item.Scope!.Value].Destination is null || item.Name is not { Evidence: "syntax" or "index", Value: not null } ||
             request.Context.ProviderId == Providers.BigQuery && item.Name.Evidence != "syntax" ||
-            !(request.Families.Contains("insertTarget") || request.Families.Contains("trace") ||
-                request.Context.ProviderId == Providers.SqlServer && request.Families.Any(f => f is "implicitConversion" or "narrowing")))) throw Invalid();
+            !request.Families.Any(f => f is "insertTarget" or "trace" or "implicitConversion" or "narrowing"))) throw Invalid();
         if ((item.Kind == "argument") != (item.Argument is not null) ||
             (item.Kind is "relationship" or "partialKey") != (item.Key is not null)) throw Invalid();
         if (item.Argument is null && item.Key is null) return 0;

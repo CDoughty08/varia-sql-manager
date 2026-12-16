@@ -368,6 +368,7 @@ Choose what to show beside each expression. Complex expressions can have unknown
 | `textEditor.queryHints.outputType.numericFacets` | Output type · Show precision and scale | Boolean | True | All | At once | Show numeric precision and scale when known. The editor can show [tinyint]. |
 | `textEditor.queryHints.outputType.length` | Output type · Show length | Boolean | True | All | At once | Include known lengths, such as varchar(64). The editor can show [tinyint]. |
 | `textEditor.queryHints.outputType.casing` | Output type · Type casing | One of `dialect` (Dialect default), `upper` (Uppercase), `lower` (Lowercase) | Dialect default | All | At once | Use the dialect’s type names or force uppercase or lowercase. The editor can show [tinyint]. |
+| `textEditor.queryHints.outputType.depth` | Output type · Nested type depth | Integer 0–8 | 2 | All | At once | Choose how many levels of GoogleSQL ARRAY and STRUCT types to show. Zero shows only the outer type. The editor can show [ARRAY&lt;STRUCT&lt;INT64>>]. |
 | `textEditor.queryHints.nullability.mode` | Nullability · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Inherit uses the general visibility setting unless a provider overrides it. The editor can show [nullable]. |
 | `textEditor.queryHints.nullability.scope` | Nullability · Limit to | One of `all` (All eligible sites), `statement` (Current statement), `selection` (Selection) | All eligible sites | All | At once | Narrow the eligible sites. Selection shows nothing when there is no selection. The editor can show [nullable]. |
 | `textEditor.queryHints.nullability.detail` | Nullability · Label detail | One of `brief` (Brief), `detailed` (Detailed) | Brief | All | At once | Choose a brief or detailed label. The editor can show [nullable]. |
@@ -789,4 +790,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (418 today).
+A patch holds at most one entry per setting (419 today).

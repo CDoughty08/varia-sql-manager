@@ -19,10 +19,10 @@ internal static partial class GoogleSqlQueryHintChecks
             """);
         if (shadow)
         {
-            foreach (var field in new[] { "C", "Cé" })
+            foreach (var field in new[] { "C", "Cé", "opaque" })
                 table.Schema.Fields.Add(new TableFieldSchema
                 {
-                    Name = field, Type = "RECORD", Mode = "NULLABLE",
+                    Name = field, Type = "RECORD", Mode = field == "opaque" ? null : "NULLABLE",
                     Fields = [new TableFieldSchema { Name = "Id", Type = "INTEGER", Mode = "REQUIRED" }]
                 });
         }
@@ -79,6 +79,35 @@ internal static partial class GoogleSqlQueryHintChecks
             run(mixedAlias + " AND o.Tenant=`cé`.Tenant", ["relationship"]).Items.All(i => i.Key is null) &&
             run(mixedAlias.Replace("cé", "acheté"), ["partialKey"]).Items.Any(i => i.Kind == "partialKey"),
             "a case variant of a non-ASCII STRUCT name vetoes both full and partial key claims");
+        const string collision = "SELECT c.Id FROM Sales.StructOrders o JOIN Sales.Customers c ON o.CustomerId=c.Id " +
+            "WHERE c.Id < NUMERIC '2'";
+        var clear = collision.Replace("c.Id", "buyer.Id").Replace("Customers c", "Customers buyer");
+        foreach (var review in new string[][] { [], ["partialKey"] })
+        {
+            string[] families = ["lineage", "outputType", "nullability", "implicitConversion", .. review];
+            var ambiguous = run(collision, families);
+            var unknownModeAlias = run(collision.Replace("c.Id", "opaque.Id").Replace("Customers c", "Customers opaque"), families);
+            check(unknownModeAlias.Reasons.Contains("ambiguous") && unknownModeAlias.Edges.Count == 0 &&
+                unknownModeAlias.Items.Single(i => i.Kind == "output") is { Type: null, Nullable: null, Origin: null, Relation: null } &&
+                unknownModeAlias.Items.All(i => i.Key is null && i.Conversion is null),
+                "a same-named record with missing mode remains a possible interpretation of a qualified path");
+            var foldedCollision = run(collision.Replace("c.Id", "`cé`.Id").Replace("Customers c", "Customers `cé`"), families);
+            check(foldedCollision.Reasons.Contains("ambiguous") && foldedCollision.Edges.Count == 0 &&
+                foldedCollision.Items.Single(i => i.Kind == "output") is { Type: null, Nullable: null, Origin: null, Relation: null } &&
+                foldedCollision.Items.All(i => i.Key is null && i.Conversion is null),
+                "a mixed-case non-ASCII alias collision blocks inference independently of key hints");
+            var resolved = run(clear, families);
+            check(ambiguous.Reasons.Contains("ambiguous") && ambiguous.Edges.Count == 0 &&
+                ambiguous.Items.Single(i => i.Kind == "output") is { Type: null, Nullable: null, Origin: null, Relation: null } &&
+                ambiguous.Items.All(i => i.Key is null && i.Conversion is null) &&
+                resolved.Items.Single(i => i.Kind == "output") is { Type: { Value.Base: "INT64", Evidence: "index" },
+                    Nullable.Value: false, Origin: ["Sales", "Customers", "Id"], Qualifier: "buyer", Relation: { } parent } output &&
+                resolved.Edges is [{ Kind: "contributes", From: var from, To: var to }] && from == parent && to == output.Id &&
+                resolved.Items.Single(i => i.Kind == "conversion") is { Span: { } site,
+                    Conversion: { Column: true, Context: "predicate", From.Base: "INT64", To.Base: "NUMERIC" } } &&
+                clear[site.Start..site.End] == "buyer.Id" && resolved.Items.Count(i => i.Kind == "partialKey") == review.Length,
+                "a STRUCT/alias collision blocks both direct column evidence and coercions independently of key review");
+        }
         foreach (var sql in new[] { join + "o.CustomerId=c.Id OR o.Tenant=c.Tenant", join + "CAST(o.CustomerId AS INT64)=c.Id",
             join + "o.CustomerId=c.Id AND o.Tenant=c.Id", join.Replace("KeyOrders", "Listed") + predicate,
             join.Replace("Customers", "customers") + predicate })
@@ -132,7 +161,7 @@ internal static partial class GoogleSqlQueryHintChecks
         foreach (var family in new[] { "insertTarget", "argument", "relationship", "partialKey" })
         {
             var result = run("CREATE TEMP TABLE Orders(Id STRING); SELECT Id FROM Orders", ["outputType", family]);
-            check(result.Items.LastOrDefault(item => item.Kind == "output") is { Type: null } &&
+            check(result.Items.LastOrDefault(item => item.Kind == "output") is { Type: { Value.Base: "STRING", Evidence: "inferred" } } &&
                 result.Items.All(item => item.Type?.Evidence != "index"), "local declarations still shadow persistent metadata without trace or lineage");
         }
         const string projection = "SELECT s.* REPLACE (SUBSTR(s.b, 1) AS b) FROM (SELECT 1 AS a, 'abc' AS b) s";
@@ -172,10 +201,24 @@ internal static partial class GoogleSqlQueryHintChecks
             bounded.Items.Where(i => i.Kind == "argument").ToArray() is [{ Argument.Parameter: "price" }] &&
             run("SELECT Sales.bundle(1)", ["argument"]).Items.Any(i => i.Argument?.Parameter == "quantity"),
             "nested table fields and routine return structures consume the same bounded node allowance");
+        // Read the nested field and the projection from one table payload. Its remaining four
+        // slots admit asFloat's argument and return type once, but cannot also admit fee's argument.
+        var typed = run("SELECT n.*, n.row_data.field1, Sales.asFloat(1), Sales.fee(1) FROM Sales.NodeLimit n",
+            ["outputType", "starPreview", "argument"]);
+        check(typed.Reasons.Contains("budget") && typed.Projections is [{ Columns: ["row_data"], Types: ["STRUCT"] }] &&
+            typed.Items.Where(i => i.Kind == "output").ToArray() is [
+                { Type: { Value.Base: "INT64", Evidence: "index" } },
+                { Type: { Value.Base: "FLOAT64", Evidence: "index" } }, { Type: null }] &&
+            typed.Items.Where(i => i.Kind == "argument").ToArray() is [{ Argument.Parameter: "x" }],
+            "nested inference and wildcard expansion share the request's schema budget with routine outputs and roles");
         var bytes = run("SELECT * FROM Sales.LargeA; SELECT * FROM Sales.LargeB", ["starCount"]);
         check(bytes.Reasons.Contains("budget") && bytes.Projections is [{ Path: [Project, Dataset, "LargeA"] }] &&
             run("SELECT * FROM Sales.LargeB", ["starCount"]).Projections is [{ Columns: ["row_data"] }],
             "structured metadata is charged by decoded size, including nested fields absent from the projection");
+        var limited = run("SELECT row_data FROM Sales.LargeA; SELECT * FROM Sales.LargeB", ["outputType", "starCount"]);
+        check(limited.Reasons.Contains("budget") && limited.Projections is null &&
+            limited.Items is [_, { Type.Value.Base: "STRUCT" }, _, { Kind: "star", Source: null }],
+            "a prior inferred record charges decoded bytes before a different owner can publish a star");
         var derived = Bind("SELECT x.value_col FROM (SELECT 1 AS value_col) x", ["outputType", "argument"]);
         check(derived.Items.Last(i => i.Kind == "output").Type?.Value?.Base == "INT64",
             "argument review preserves a derived projection with lineage and wildcard hints disabled");
@@ -197,6 +240,17 @@ internal static partial class GoogleSqlQueryHintChecks
             check(unpaired.Items.Single(i => i.Kind == "star").Source is not null &&
                 unpaired.Items.All(i => i.Kind != "target" && i.Destination is null) && unpaired.Edges.Count == 0,
                 "a disabled or unproved target leaves independent local star evidence intact");
+        const string implicitWrite = "CREATE TEMP TABLE dst(n FLOAT64); INSERT dst VALUES (1); INSERT dst SELECT 2";
+        var conversions = Bind(implicitWrite, ["implicitConversion"]);
+        check(!conversions.IsIncomplete && conversions.Edges.Count(e => e.Kind == "assigns") == 2 &&
+            conversions.Items.Count(i => i is { Implicit: true, Name: { Value: "n", Evidence: "syntax" }, Type: null }) == 2 &&
+            conversions.Items.Count(i => i.Conversion is { From.Base: "INT64", To.Base: "FLOAT64", Context: "write" }) == 2 &&
+            Bind(implicitWrite, ["insertTarget"]).Items.Count(i => i is { Implicit: true, Type.Value.Base: "FLOAT64" }) == 2,
+            "a proven implicit target supplies typed writes and conversions independently in both INSERT forms");
+        var unknown = run("INSERT Sales.Customers SELECT 1, 2", ["implicitConversion", "outputType"]);
+        check(unknown.IsIncomplete && unknown.Items.Count(i => i.Kind == "output") == 2 &&
+            unknown.Items.All(i => i is { Implicit: null, Conversion: null, Destination: null }) && unknown.Edges.Count == 0,
+            "an unproven implicit target cannot turn a source slot into its own write destination");
         const string insert = "CREATE TEMP TABLE temp_rows(a INT64, b STRING); INSERT temp_rows VALUES (1,'foo'),(2,'bar')";
         var write = Bind(insert, ["insertTarget"]);
         check(write.Items.Where(i => i.Kind == "target").ToArray() is [{ Name.Value: "a", Implicit: true },
@@ -222,12 +276,14 @@ internal static partial class GoogleSqlQueryHintChecks
             "GoogleSQL still detects uneven VALUES rows without a destination list");
         const string declared = "CREATE TEMP TABLE a(n INT64); ";
         foreach (var columns in new[] { @"`C\x6fde` INT64", "a INT64, PRIMARY KEY (a) NOT ENFORCED", "a INT64, A INT64" })
+        foreach (var extra in new string[][] { [], ["trace"], ["outputType"], ["implicitConversion"] })
         {
-            var privateOrder = Bind($"CREATE TEMP TABLE t ({columns}); INSERT t VALUES(1); " +
-                "INSERT ds.other(n) VALUES(1); SELECT SUBSTR('abc', 1)", ["insertTarget", "argument"]);
-            check(privateOrder.Items.Where(i => i.Kind == "target").ToArray() is [{ Name.Value: "n" }] &&
-                privateOrder.Edges.Count(e => e.Kind == "assigns") == 1 && privateOrder.Items.Count(i => i.Argument is not null) == 2,
-                "an opaque private declaration hides only the omitted column list, preserving explicit targets and arguments");
+            var unknownOrder = Bind($"CREATE TEMP TABLE t ({columns}); INSERT t VALUES(1); " +
+                "INSERT ds.other(n) VALUES(1); SELECT SUBSTR('abc', 1)", ["insertTarget", "argument", .. extra]);
+            check(unknownOrder.Items.Where(i => i.Kind == "target").ToArray() is [{ Name.Value: "n" }] &&
+                unknownOrder.Edges.Count(e => e.Kind == "assigns") == 1 && unknownOrder.Items.Count(i => i.Argument is not null) == 2 &&
+                !unknownOrder.Items.Any(i => i is { Kind: "output", Name.Value: "a" }),
+                "an opaque declaration hides only the omitted column list, preserving explicit targets and arguments");
         }
         var duplicateOrder = Bind("CREATE TEMP TABLE t(`Cé` INT64, `cé` STRING); INSERT t VALUES (1,'v')", ["insertTarget"]);
         check(duplicateOrder.Items.All(i => i.Kind != "target") && duplicateOrder.Edges.Count == 0,

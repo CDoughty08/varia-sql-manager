@@ -336,7 +336,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 - **GoogleSQL query hints.** Bind projection expressions to exact source spans. Local literals, casts and
   declarations need no data access. Verify session defaults before using an unqualified path. Preserve case
   in dataset and table lookups and suppress unproved facts for repeated or nested fields, temporary shadows,
-  incomplete metadata and ambiguous names. Never initiate a dry run to resolve an inline label.
+  incomplete metadata and ambiguous names. Use only hot, complete raw field paths to resolve parent modes,
+  repeated elements and routine signatures. Keep declared parameters on targets and literal coercions on
+  the original operand. Preserve the input type separately from a proven common set type. Nested labels
+  contain only ordered field types, without names. Fall back to the outer kind if any field is unknown or
+  the shape exceeds eight levels, 48 nodes or 192 characters. Never initiate a dry run to resolve an inline label.
 - **GoogleSQL CST/AST parser (`GoogleSqlParser`).** `backend/Varia.Backend/BigQuery/GoogleSqlParser.cs` and
   `GoogleSqlAst.cs` provide an in-memory, zero-dependency, trivia-preserving, fail-closed recursive-descent GoogleSQL
   CST/AST parser bounded at `1,000,000` characters (`DefaultMaxInputLength`), nesting depth `128`

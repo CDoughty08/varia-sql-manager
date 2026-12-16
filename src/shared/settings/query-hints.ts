@@ -87,6 +87,7 @@ const help: Record<string, string> = {
   'outputType.numericFacets': 'Show numeric precision and scale when known.',
   'outputType.length': 'Include known lengths, such as varchar(64).',
   'outputType.casing': 'Use the dialect’s type names or force uppercase or lowercase.',
+  'outputType.depth': 'Choose how many levels of GoogleSQL ARRAY and STRUCT types to show. Zero shows only the outer type.',
   'insertTarget.implicit': 'Use declared table order only when every writable target is known.',
   'relationship.multiplicity': 'Mark a referenced key as unique only when a usable unique index covers all matched columns.',
   'relationship.unenforced': 'Include declared-only keys and unenforced BigQuery constraints.',
@@ -157,7 +158,8 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
     const label = hint ? `${hint.label} · ${control.label}` : control.label
     const option = key.split('.').at(-1)!
     const guidance = provider ? pageDescriptions[provider] : (id && help[`${id}.${option}`]) || help[option]
-    const description = `${guidance ?? label + ' in the query editor.'}${id ? ' The editor can show ' + queryHintSample(id, provider) + '.' : ''}`
+    const sample = id === 'outputType' && option === 'depth' ? '[ARRAY<STRUCT<INT64>>]' : id && queryHintSample(id, provider)
+    const description = `${guidance ?? label + ' in the query editor.'}${sample ? ' The editor can show ' + sample + '.' : ''}`
     const group = provider ? 'Visibility overrides' : hint?.label
     const title = provider ? `${pages[provider]} · ${label}` : undefined
     const def = { ...control, key, page: `${hintPrefix}.${page}`, group, label, title, description, keywords: ['CodeLens', 'inlay', id ?? page, key] }
@@ -204,7 +206,6 @@ export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTar
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.appearance.hideEditing',
-  'textEditor.queryHints.trace.priority',
-  'textEditor.queryHints.outputType.depth'
+  'textEditor.queryHints.trace.priority'
 ])
 export type ActiveHintKey = typeof activeHintSettings.definitions[number]['key']

@@ -39,7 +39,8 @@ internal sealed record GoogleSqlHintContext(string? Project, string? Dataset, st
 internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSqlHintContext> readContext,
     Func<DatabaseIndex, bool> current, QueryHintBuilder facts, CancellationToken token)
 {
-    private readonly Dictionary<GoogleSqlTableReference, Source> sources = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<GoogleSqlNameNode, Source> sources = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<BigQuerySchema, Shape> decoded = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<DatabaseIndex> reads = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<(string Project, string Dataset, string Table, string Kind), (Relation?, Value)> owners = [];
     private GoogleSqlHintContext? context;
@@ -49,10 +50,11 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
     private static readonly Value Ambiguous = new(null, null, Reason: "ambiguous");
     private static readonly Value Budget = new(null, null, Reason: "budget");
 
-    private sealed record Source(string? Alias, Relation? Relation, Value Fallback);
-    private sealed record Relation(DatabaseIndex Read, ObjectTable Objects, int Owner, string[] Path)
+    private sealed record Source(Relation? Relation, Value Fallback);
+    private sealed record Shape(Dictionary<string, Value>? Columns, Value Fallback, bool Complete = false);
+    private sealed record Relation(DatabaseIndex Read, ObjectTable Objects, int Owner, string[] Path, bool HasMetadata)
     {
-        internal Dictionary<string, Value>? Columns;
+        internal Shape? Shape;
         internal bool CheckedSchema, CheckedStar;
         internal BigQuerySchema? Schema;
         internal Star? Star;
@@ -66,33 +68,38 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
             throw new RequestException("STALE", "The query analysis context changed.");
     }
 
-    private Source Find(GoogleSqlTableReference table)
+    private Source Find(GoogleSqlNameNode name)
     {
-        if (sources.TryGetValue(table, out var source)) return source;
-        if (sources.Count >= MaxSources) return new(null, null, Budget);
-        sources.Add(table, source = Read(table));
+        if (sources.TryGetValue(name, out var source)) return source;
+        if (sources.Count >= MaxSources) return new(null, Budget);
+        sources.Add(name, source = Read(name));
         return source;
     }
 
-    internal Value Column(GoogleSqlTableReference table, string? qualifier, string column)
+    internal Value Column(GoogleSqlNameNode table, string column)
     {
         if (!BqNames.IsColumn(column)) return Unsupported;
+        var shape = Columns(table);
+        return shape.Columns?.GetValueOrDefault(Key(column), shape.Fallback) ?? shape.Fallback;
+    }
+
+    private Shape Columns(GoogleSqlNameNode table)
+    {
         var source = Find(table);
-        if (source.Relation is not { } relation) return source.Fallback;
-        var key = Key(column);
-        if (qualifier is not null && Key(qualifier) != source.Alias) return Unresolved;
-        if (qualifier is null && key == source.Alias) return Ambiguous;
-        if (relation.Columns is null)
-        {
-            if (!Visit(relation.Objects.Count)) return Budget;
-            relation.Columns = ReadColumns(relation);
-        }
-        return relation.Columns.GetValueOrDefault(key, source.Fallback);
+        if (source.Relation is not { } relation) return new(null, source.Fallback);
+        if (relation.Shape is { } known) return known;
+        // Only a legacy snapshot can use flattened display types. A refused structured read
+        // (including budget exhaustion) must not fall through to weaker evidence.
+        if (!relation.HasMetadata)
+            return relation.Shape = Visit(relation.Objects.Count) ? ReadColumns(relation) : new(null, Budget);
+        if (ReadSchema(relation) is not { } schema) return relation.Shape = new(null, Missing);
+        if (!decoded.TryGetValue(schema, out var shape)) decoded.Add(schema, shape = Structured(schema));
+        return relation.Shape = shape;
     }
 
     internal Star? Wildcard(GoogleSqlTableReference table, bool preview)
     {
-        var source = Find(table);
+        var source = Find(table.Name);
         if (source.Relation is not { } relation)
         {
             facts.Incomplete(source.Fallback.Reason);
@@ -145,16 +152,43 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
         return type is not null && field.Mode == "REPEATED" ? "ARRAY<" + type + ">" : type;
     }
 
-    private Source Read(GoogleSqlTableReference table)
+    // A differently cased non-ASCII name can veto an alias or an exclusion,
+    // but cannot prove a positive binding. Index these names only on demand.
+    private readonly Dictionary<object, HashSet<string>> folded = new(ReferenceEqualityComparer.Instance);
+
+    internal bool CaseVariant<T>(Dictionary<string, T> columns, string name)
     {
-        if (lookup is null) return new(null, null, Unresolved);
-        if (Path(table.Name) is not { } parts) return new(null, null, Unsupported);
+        if (name.All(char.IsAscii) || columns.ContainsKey(name)) return false;
+        if (!folded.TryGetValue(columns, out var names))
+        {
+            if (!Visit(columns.Count)) return true;
+            folded.Add(columns, names = new(columns.Keys, StringComparer.OrdinalIgnoreCase));
+        }
+        return names.Contains(name);
+    }
+
+    // An absent mode can leave a known RECORD or JSON column without a usable
+    // type. Its name still prevents a unique interpretation of a qualified path.
+    internal bool PathCollision(Dictionary<string, Value> columns, string name) =>
+        CaseVariant(columns, name) ||
+        columns.TryGetValue(Key(name), out var field) && field.Type is null or "STRUCT" or "JSON";
+
+    internal bool PathCollision(GoogleSqlNameNode table, string name) =>
+        Columns(table).Columns is { } columns && PathCollision(columns, name);
+
+    internal bool Excludes(GoogleSqlNameNode table, string name) =>
+        Columns(table) is { Complete: true, Columns: { } columns } && !columns.ContainsKey(Key(name)) && !CaseVariant(columns, name);
+
+    internal BigQuerySchema? Routine(GoogleSqlNameNode name) => ReviewDetail(name, "scalar")?.Schema;
+
+    private Source Read(GoogleSqlNameNode table)
+    {
+        if (lookup is null) return new(null, Unresolved);
+        if (Path(table) is not { } parts) return new(null, Unsupported);
         context ??= readContext();
-        if (context.Resolve(parts) is not { } path) return new(null, null, Unresolved);
-        var alias = table.Alias is { } explicitAlias ? Identifier(explicitAlias.Alias) : path.Table;
-        if (alias is null) return new(null, null, Unsupported);
+        if (context.Resolve(parts) is not { } path) return new(null, Unresolved);
         var (relation, fallback) = FindOwner(path, "table");
-        return new(Key(alias), relation, fallback);
+        return new(relation, fallback);
     }
 
     // A payload can be shared by multiple owners. Verify each exact path and kind separately,
@@ -195,7 +229,7 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
             details.Of(owner) is not { Detailed: true, Whole: true, ColumnsCut: false, Stale: false, Unconfirmed: false, PutBack: false })
             return (null, Missing);
 
-        return (new Relation(read, objects, owner, [path.Project, path.Dataset, path.Table]), Missing);
+        return (new Relation(read, objects, owner, [path.Project, path.Dataset, path.Table], details.Metadata.ContainsKey(owner)), Missing);
     }
 
     private bool Visit(int count)
@@ -205,7 +239,7 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
         return false;
     }
 
-    private Dictionary<string, Value> ReadColumns(Relation relation)
+    private Shape ReadColumns(Relation relation)
     {
         var (objects, owner) = (relation.Objects, relation.Owner);
         Dictionary<string, Value> columns = new(StringComparer.Ordinal);
@@ -221,7 +255,43 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
             var value = type is null ? Missing : new Value(type, null, "index", "incompleteMetadata");
             if (!columns.TryAdd(key, value)) columns[key] = Ambiguous;
         }
-        return columns;
+        return new(columns, Missing);
+    }
+
+    private Shape Structured(BigQuerySchema schema)
+    {
+        if (!schema.PathsComplete || schema.Fields is not { } fields)
+            return new(null, schema.Gaps.HasFlag(BigQueryPathGaps.Ambiguous) ? Ambiguous : Missing);
+        if (!Visit(fields.Length)) return new(null, Budget);
+        var columns = new Dictionary<string, Value>(StringComparer.Ordinal);
+        var records = new Dictionary<string, Value>?[fields.Length];
+        for (var i = 0; i < fields.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var field = fields[i];
+            var parent = field.Parent == -1 ? columns : field.Parent >= 0 && field.Parent < i ? records[field.Parent] : null;
+            if (parent is null) continue;
+            if (!BqNames.IsColumn(field.Name)) return new(null, Missing);
+            var value = Missing;
+            if (field.Mode is "REQUIRED" or "NULLABLE" or "REPEATED")
+            {
+                var nullable = field.Mode == "NULLABLE";
+                if (field.Type is "RECORD" or "STRUCT")
+                {
+                    var children = records[i] = new(StringComparer.Ordinal);
+                    value = new("STRUCT", nullable, "index", Fields: children);
+                }
+                else if (field.Type is { } raw && (raw == "FLOAT" ? "FLOAT64" : Scalar(raw)) is { } type)
+                {
+                    var declared = GoogleSqlQueryHints.Parameters(type, field.MaxLength, field.Precision, field.Scale);
+                    value = new(type, nullable, "index", Target: declared);
+                }
+                if (field.Mode == "REPEATED" && value.Type is not null)
+                    value = ArrayOf(value, false, "index");
+            }
+            if (!parent.TryAdd(Key(field.Name), value)) return new(null, Ambiguous);
+        }
+        return new(columns, Missing, Complete: true);
     }
 
     private static string? ColumnType(string text)

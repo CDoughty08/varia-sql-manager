@@ -290,7 +290,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
           if (owner?.kind !== 'scope' || !owner.destination || !node.name || !('value' in node.name) ||
             !['index', 'syntax'].includes(node.name.evidence) || value.provider === 'bigquery' && node.name.evidence !== 'syntax' ||
             passive && !passive.families.some(id => id === 'trace' || id === 'insertTarget' ||
-              value.provider === 'sqlserver' && (id === 'implicitConversion' || id === 'narrowing'))) return false
+              id === 'implicitConversion' || id === 'narrowing')) return false
           if (node.ordinal === 1) scope.implicit = { start, evidence: node.name.evidence, names: new Set() }
           else if (!scope.implicit || start !== scope.implicit.start || end !== scope.targetEnd ||
             node.name.evidence !== scope.implicit.evidence) return false
@@ -421,22 +421,24 @@ function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, sc
     if (route && (route.kind !== link.kind || route.destination !== to.scope)) return false
     routes.set(from.scope, { kind: link.kind, destination: to.scope })
     if (link.kind === 'assigns') {
-      // Only a direct VALUES row or the first SELECT can prove a SQL Server
-      // write conversion. A trace from a CTE or a later arm is insufficient.
+      // Both providers write from a direct VALUES row or the first SELECT.
+      // A trace from a CTE or a later arm is insufficient.
       const source = items.get(from.scope)
-      if (value.provider !== 'sqlserver' || (source?.kind === 'scope' && source.parent === to.scope &&
-        !source.declarationKind && !source.setOperator)) mapped.add(siteKey('write', from))
+      if (source?.kind === 'scope' && source.parent === to.scope &&
+        !source.declarationKind && !source.setOperator) mapped.add(siteKey('write', from))
     } else if (to.kind === 'output') {
-      // A positional link alone can support tracing. SQL Server proves a set type or
-      // conversion only between sibling SELECT arms, never a WITH definition or VALUES row.
-      if (value.provider === 'sqlserver') {
-        const first = items.get(to.scope), later = items.get(from.scope)
-        if (first?.kind !== 'scope' || first.setOperator || first.declarationKind || first.valuesRow ||
-          later?.kind !== 'scope' || !later.setOperator || later.declarationKind ||
-          later.parent !== first.parent || first.span.end > later.span.start) {
-          if (to.setType || from.setType) return false
-          continue
-        }
+      // A positional link can support tracing without proving a common type. Both
+      // dialects need sibling arms. GoogleSQL can put the enclosing declaration
+      // or an anonymous derived table's full span on the first arm.
+      const first = items.get(to.scope), later = items.get(from.scope)
+      const enclosing = value.provider === 'bigquery' && first?.kind === 'scope' && later?.kind === 'scope' &&
+        first.span.start < later.span.start && first.span.end >= later.span.end
+      if (first?.kind !== 'scope' || first.setOperator || first.valuesRow ||
+        later?.kind !== 'scope' || !later.setOperator || later.declarationKind ||
+        later.parent !== first.parent || to.span.end > later.span.start ||
+        !enclosing && (first.declarationKind || first.span.end > later.span.start)) {
+        if (to.setType || from.setType) return false
+        continue
       }
       setResults.add(to.id)
       mapped.add(siteKey('set', from))

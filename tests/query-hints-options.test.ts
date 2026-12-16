@@ -25,7 +25,7 @@ const size = 'textEditor.sql.tabSize'
 it('registers the working projection controls and no future settings', () => {
   expectTypeOf<Extract<SettingKey, `textEditor.queryHints.${string}`>>().toEqualTypeOf<ActiveHintKey>()
   expectTypeOf<SettingsValues[typeof output]>().toEqualTypeOf<'inherit' | 'off' | 'smart' | 'onDemand' | 'statement' | 'always'>()
-  expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.outputType.depth' | 'textEditor.queryHints.run.mode'>>().toBeNever()
+  expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.run.mode'>>().toBeNever()
   expect(settingsPatchSchema.safeParse({ 'textEditor.queryHints.nullability.states': 'changed' }).success).toBe(true)
   expect(defaultSettings['textEditor.queryHints.nullability.states']).toBe('nullable')
   expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage', 'starCount', 'starPreview', 'starAction', 'argument', 'relationship', 'partialKey'])
@@ -34,7 +34,13 @@ it('registers the working projection controls and no future settings', () => {
     'setMapping.typeDetail', 'insertTarget.targetType']) {
     expect(settingsPatchSchema.safeParse({ ['textEditor.queryHints.' + key]: true }).success).toBe(true)
   }
-  for (const key of ['outputType.depth', 'appearance.statementDensity', 'run.mode']) {
+  const depth = 'textEditor.queryHints.outputType.depth'
+  expectTypeOf<SettingsValues[typeof depth]>().toEqualTypeOf<number>()
+  expect(activeHintSettings.definitions.find(def => def.key === depth)?.description).toContain('ARRAY<STRUCT<INT64>>')
+  for (const value of [-1, 0, 1, 8, 9, 1.5]) {
+    expect(settingsPatchSchema.safeParse({ [depth]: value }).success).toBe(Number.isInteger(value) && value >= 0 && value <= 8)
+  }
+  for (const key of ['appearance.statementDensity', 'run.mode']) {
     expect(settingsPatchSchema.safeParse({ ['textEditor.queryHints.' + key]: true }).success).toBe(false)
     expect(Object.hasOwn(defaultSettings, 'textEditor.queryHints.' + key)).toBe(false)
   }

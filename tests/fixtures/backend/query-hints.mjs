@@ -197,6 +197,36 @@ function implicitReply(result, text) {
 }
 export const namedSample = 'SELECT 1 AS id, 2 AS amount\nUNION ALL BY NAME\nSELECT 3 AS amount, 4 AS id'
 
+export const nestedSample = 'SELECT\n' +
+  '    [item] AS entries,\n' +
+  '    item.x AS qty,\n' +
+  '    item.x / 2 AS half,\n' +
+  '    SUM(item.x) OVER () AS total\n' +
+  'FROM UNNEST([STRUCT(7 AS x)]) AS item'
+
+function nestedReply(result, text, families) {
+  const { items } = result
+  items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true })
+  for (const [part, alias, base] of [
+    ['[item]', 'entries', 'ARRAY<STRUCT<INT64>>'],
+    ['item.x', 'qty', 'INT64'],
+    ['item.x / 2', 'half', 'FLOAT64'],
+    ['SUM(item.x) OVER ()', 'total', 'INT64']
+  ]) {
+    const start = text.indexOf(part)
+    const item = {
+      id: items.length, ordinal: items.length, kind: 'output', scope: 0, form: alias === 'qty' ? 'column' : 'expression',
+      span: { start, end: start + part.length }, aliasEnd: text.indexOf('AS ' + alias, start) + 3 + alias.length,
+      name: { value: alias, evidence: 'syntax' }
+    }
+    if (alias === 'total') item.computation = 'window'
+    if (families.includes('outputType')) item.type = { value: { base }, evidence: 'inferred' }
+    if (families.includes('nullability')) item.nullable = { value: alias === 'total', evidence: 'inferred' }
+    items.push(item)
+  }
+  return result
+}
+
 function scopeReply(result, text, families) {
   const named = result.provider === 'bigquery'
   const name = value => ({ value, evidence: 'syntax' })
@@ -207,7 +237,7 @@ function scopeReply(result, text, families) {
   const link = (from, to) => result.edges.push({ kind: named ? 'branchByName' : 'contributes', from, to, evidence: 'syntax' })
   result.items.push({ id: 0, kind: 'scope', span: span(text), returnsRows: true })
   if (named) {
-    const typed = families.includes('outputType')
+    const typed = families.includes('outputType') || families.includes('setMapping')
     const int64 = { value: { base: 'INT64' }, evidence: 'inferred' }
     for (const [id, first, last] of [[1, '1', 'amount'], [4, '3', 'id']]) {
       result.items.push({ id, kind: 'scope', parent: 0,
@@ -216,7 +246,8 @@ function scopeReply(result, text, families) {
       for (let ordinal = 1; ordinal <= 2; ordinal++) {
         const column = (ordinal === 1) === (id === 1) ? 'id' : 'amount'
         result.items.push({ id: id + ordinal, scope: id, kind: 'output', ordinal, form: 'literal',
-          ...typed ? { type: int64 } : {},
+          // Both arms have local types, but only the first owns the combined result.
+          ...typed ? { type: int64 } : {}, ...typed && id === 1 ? { setType: int64 } : {},
           name: name(column), span: span(String(Number(first) + ordinal - 1)), aliasEnd: span(column, id === 4).end })
       }
     }
@@ -303,6 +334,7 @@ export function queryHintReply({ context, version, text, families }) {
     return scopeReply(result, text, families)
   if (provider === 'sqlserver' && [importSample, traceSample, valuesSample].includes(sample))
     return mappingReply(result, text, families, sample)
+  if (provider === 'bigquery' && sample === nestedSample) return nestedReply(result, text, families)
   const grouped = provider === 'bigquery' && sample === groupedSample
   if (!context.connectionId || !grouped && sample !== hintSamples[provider]) return result
   items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true })

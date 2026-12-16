@@ -6,7 +6,7 @@ internal sealed partial class GoogleSqlQueryHints
 {
     // The catalog interns one complete projection per exact resolved path. Repeated aliases
     // still need separate source IDs so modifiers and lineage refer to the correct occurrence.
-    private readonly HashSet<QueryHintProjection> projected = new(ReferenceEqualityComparer.Instance);
+    private readonly List<QueryHintProjection> projected = [];
 
     private bool StarSources(GoogleSqlSelectExpression select, List<Relation> inputs)
     {
@@ -60,8 +60,8 @@ internal sealed partial class GoogleSqlQueryHints
     private static string? Single(GoogleSqlNameNode path) =>
         path.Segments is [{ Tokens: [var token] }] ? Identifier(token) : null;
 
-    // Decide before publishing any children. A value table or implicit UNNEST cannot
-    // supply column evidence, but an explicit list above it still has known output names.
+    // Unsupported bodies can still have explicit names. Array inputs need full binding
+    // before we can decide whether only the enclosing projection's names are known.
     private bool NeedsShapeOnly(GoogleSqlSelectExpression select)
     {
         if (!SimpleProjection(select)) return true;
@@ -85,8 +85,20 @@ internal sealed partial class GoogleSqlQueryHints
                     continue;
                 case GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null } table:
                     if (TableInput(table, out _) is not { } input) return false;
-                    opaque |= input.Correlated(names);
-                    name = input.KeyName;
+                    name = input.Correlated(names) ? Key(input.Alias ?? input.Path[^1]) : input.KeyName;
+                    break;
+                case GoogleSqlUnnestTableExpression unnest:
+                    name = null;
+                    if (unnest.Alias is { } element)
+                    {
+                        if (Identifier(element.Alias) is not { } value) return false;
+                        name = Key(value);
+                    }
+                    if (unnest.WithOffset is { } position)
+                    {
+                        var offset = position.Alias is { } label ? Identifier(label.Alias) : "offset";
+                        if (offset is null || !names.Add(Key(offset))) return false;
+                    }
                     break;
                 case GoogleSqlSubqueryTableExpression subquery:
                     name = null;
@@ -160,7 +172,7 @@ internal sealed partial class GoogleSqlQueryHints
                 }
             }
         }
-        return facts.Add(new QueryHintItem(next++, "star", slot, Scope: scope, Replacements: replacementIds,
+        return Add(new QueryHintItem(next++, "star", slot, Scope: scope, Replacements: replacementIds,
             Source: ids is [var single] ? single : null, Sources: ids is { Length: > 1 } ? ids : null));
     }
 
@@ -173,7 +185,7 @@ internal sealed partial class GoogleSqlQueryHints
         {
             token.ThrowIfCancellationRequested();
             var origin = Resolve(item.Expression, sources);
-            if (!facts.Add(new QueryHintItem(next++, "expression", Span(item.Expression), Scope: scope,
+            if (!Add(new QueryHintItem(next++, "expression", Span(item.Expression), Scope: scope,
                 Name: new(Identifier(item.Alias), "syntax"), Origin: origin?.Path, Qualifier: origin?.Input.Alias,
                 Relation: origin?.Input.Id, SourceFree: Form(item.Expression, true) == "literal" ? true : null))) return false;
         }

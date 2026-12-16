@@ -39,9 +39,25 @@ function short(value: string, max: number) {
   return value.slice(0, /[\uD800-\uDBFF]/.test(value[count - 1]) ? count - 1 : count) + '…'
 }
 
-function formatType(type: QueryHintDataType, prefs: HintOverrides) {
+// The adapter sends only container kinds and canonical scalar types. Hide complete
+// levels together, retaining delimiters for the visible levels.
+function nestedType(base: string, limit: number) {
+  if (!base.startsWith('ARRAY<') && !base.startsWith('STRUCT<')) return base
+  const outer = base.slice(0, base.indexOf('<'))
+  if (limit === 0 || base.length > 192) return outer
+  let depth = 0, result = ''
+  for (const char of base) {
+    if (char === '<' && ++depth > 8) return outer
+    if (depth <= limit) result += char
+    if (char === '>' && --depth < 0) return outer
+  }
+  return depth === 0 ? result : outer
+}
+
+function formatType(type: QueryHintDataType, prefs: HintOverrides, provider: QueryHintGraph['provider']) {
   const casing = prefs['textEditor.queryHints.outputType.casing']
-  const base = casing === 'upper' ? type.base.toUpperCase() : casing === 'lower' ? type.base.toLowerCase() : type.base
+  const name = provider === 'bigquery' ? nestedType(type.base, prefs['textEditor.queryHints.outputType.depth'] ?? 2) : type.base
+  const base = casing === 'upper' ? name.toUpperCase() : casing === 'lower' ? name.toLowerCase() : name
   const full = prefs['textEditor.queryHints.appearance.inlineDensity'] === 'full'
   const facets: (number | string)[] = []
   if (type.capacity && prefs['textEditor.queryHints.outputType.length']) {
@@ -123,6 +139,7 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
       if (scope.span.end <= end) hiddenTypes.add(scope.id)
     }
   }
+
   const mappings = mappingLabels(graph, byId, settings)
   const lineage = lineageLabels(graph, byId, settings)
   const selection = selectionState(context.selections)
@@ -178,7 +195,7 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
       if (!mapping || !accept(mapping.id, item, mapping.smart, span)) continue
       const facet = mapping.type
       const typeLabel = facet && 'value' in facet && (facet.evidence !== 'inferred' || settings['textEditor.queryHints.localInference'])
-        ? formatType(facet.value, settings) : undefined
+        ? formatType(facet.value, settings, graph.provider) : undefined
       const type = typeLabel ? (mapping.id === 'setMapping' ? ' · result ' : ' · ') + typeLabel : ''
       add(mapping.id, span, prefixed(mapping.label + type), short(mapping.evidence + type, hintEvidenceLimit), item.scope)
     }
@@ -188,7 +205,7 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     const type = item.type
     if (!hiddenTypes.has(item.scope) && type && 'value' in type && (local || type.evidence !== 'inferred') && eligibleOutput(item, settings)
       && accept('outputType', item, smart, span)) {
-      const label = formatType(type.value, settings)
+      const label = formatType(type.value, settings, graph.provider)
       const evidence = item.form === 'expression' && type.evidence === 'index' ? 'Indexed metadata' : source[type.evidence]
       add('outputType', span, detailed('outputType') ? `Type ${label}` : label, evidence, item.scope)
     }

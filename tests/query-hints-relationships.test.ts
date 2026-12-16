@@ -121,7 +121,7 @@ describe('argument and declared-key hints', () => {
     for (const family of ['implicitConversion', 'narrowing']) {
       const request = { connected: false, metadataBytes: 0, families: [family] }
       expect(validHintGraph(result, sql, request)).toBe(true)
-      expect(validHintGraph({ ...result, provider: 'bigquery' }, sql, request)).toBe(false)
+      expect(validHintGraph({ ...result, provider: 'bigquery' }, sql, request)).toBe(true)
       expect(validHintGraph(result, sql, { ...request, families: ['outputType'] })).toBe(false)
     }
     const indexed = { ...source,

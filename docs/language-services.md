@@ -59,7 +59,30 @@ a change only when it knows the source was non-nullable. Choose **Changed only**
 Turn on **Include source nullability** to see
 `[nullable · source not null]` in the default style. Qualify columns in joins to make their source clear.
 
-### Compare SQL Server input and destination types
+### GoogleSQL expression types
+
+Try this query with **Output type** set to **Always** and local inference on.
+
+```sql
+SELECT
+    [item] AS entries,
+    item.x AS qty,
+    item.x / 2 AS half,
+    SUM(item.x) OVER () AS total
+FROM UNNEST([STRUCT(7 AS x)]) AS item
+```
+
+The field `item.x` has type `INT64`. Division by 2 produces `FLOAT64`, while this windowed sum returns
+`INT64`. Use **Nested type depth** to choose how much of the array type to read. For `entries`, depth
+0 shows `ARRAY`, 1 shows `ARRAY<STRUCT>` and 2 shows `ARRAY<STRUCT<INT64>>`. The label lists field types in
+order, omits field names and can collapse a large or incomplete structure to its outer kind.
+
+The editor can follow indexed nested fields, repeated columns, `UNNEST` elements and offsets. A missing
+or ambiguous field path can leave a label blank. A `LEFT JOIN UNNEST` can add nulls even to required
+fields. `SAFE_CAST` can also produce a null. The editor needs a verified signature to show the return
+type of a dataset-qualified scalar function.
+
+### Compare input and destination types
 
 For `INSERT INTO Contacts (PostalCode) SELECT zip FROM Customers`, **Show target type** can add the
 declared type of `PostalCode` to the destination label. The editor uses a known type from a local
@@ -68,11 +91,16 @@ omitted target lists** also requires a proven order for the writable columns. A 
 with the same name. In that case the editor omits the destination type. You can still see types on
 the input expressions with **INSERT destination** turned off.
 
+In GoogleSQL, a `STRING(12)` target allows
+12 characters and `BYTES(12)` allows 12 bytes. A read of either column shows the base type. The same
+rule drops precision and scale when you read a `NUMERIC` or `BIGNUMERIC` column.
+
 For positional `UNION`, `INTERSECT` and `EXCEPT`, choose **Show types** in the set mapping settings to see
 the combined result. For example, `SELECT 1 AS id UNION ALL SELECT CAST(2 AS bigint)` combines an
 `int` and a `bigint` into a `bigint`. Both mapping options work with **Output type** turned off. Unknown
 wildcard widths or different column counts can prevent matching. A verified position can still have
-an unknown result type.
+an unknown result type. In GoogleSQL, the editor can also show the common type of two branches
+aligned by name. For instance, `SELECT 1 AS id UNION ALL BY NAME SELECT 2.5 AS id` produces `FLOAT64`.
 
 ### Find the source of an output
 

@@ -17,9 +17,9 @@ internal sealed partial class GoogleSqlQueryHints
 
         bool Publish(QueryHintItem item)
         {
-            if (next == scope && !facts.Add(new QueryHintItem(next++, "scope", Span(statement),
+            if (next == scope && !Add(new QueryHintItem(next++, "scope", Span(statement),
                 ReturnsRows: statement is GoogleSqlQueryStatement ? true : null))) return false;
-            return facts.Add(item with { Id = next++ });
+            return Add(item with { Id = next++ });
         }
 
         if ((relationships || partialKeys) && statement is GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression
@@ -119,7 +119,7 @@ internal sealed partial class GoogleSqlQueryHints
     {
         // REST does not prove a missing GeneratedColumn means a writable field, nor can we infer the
         // ingestion-time partition policy from a display label. Local plain declarations can prove both.
-        if (!(inserts || trace) || insert.OpenColumnsParen is not null || TablePath(insert.Target) is not { } path ||
+        if (!(inserts || trace || Conversions) || insert.OpenColumnsParen is not null || TablePath(insert.Target) is not { } path ||
             !TempPath(path) || temporary.GetValueOrDefault(Key(path[^1])) is not { } temp || temp.Name != path[^1])
             return null;
         return temp.DeclaredTargets;

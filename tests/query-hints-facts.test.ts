@@ -105,8 +105,39 @@ describe('query hint projection contract', () => {
       expect(patch(5, { conversion: { ...change.conversion, ...fields } })).toBe(false)
   })
 
-  it('keeps SQL Server set proof on the INSERT arms even when a CTE precedes them', () => {
-    const text = 'WITH c AS (SELECT 1 AS n) INSERT t(dest) SELECT n FROM c UNION ALL SELECT CAST(2 AS bigint)'
+  it('requires sibling set arms for typed GoogleSQL routes even inside a named CTE', () => {
+    const text = 'WITH c AS (SELECT 1.5 AS n UNION ALL BY NAME SELECT 2 AS n) SELECT c.n FROM c'
+    const span = (token: string) => ({ start: text.indexOf(token), end: text.indexOf(token) + token.length })
+    const scope = { ...root, span: span(text) }
+    const left = { kind: 'scope', id: 1, parent: 0, span: span('c AS (SELECT 1.5 AS n UNION ALL BY NAME SELECT 2 AS n)'),
+      declarationKind: 'cte', declaration: 'c', identifier: span('c') }
+    const right = { kind: 'scope', id: 3, parent: 0, span: span('SELECT 2 AS n'), setOperator: 'union' }
+    const first = { ...output, id: 2, scope: 1, form: 'literal', name: { value: 'n', evidence: 'syntax' }, span: span('1.5') }
+    const second = { ...first, id: 4, scope: 3, span: span('2') }
+    const to = { base: 'FLOAT64' }
+    const typed = { ...first, setType: { value: to, evidence: 'inferred' } }
+    const change = { kind: 'conversion', scope: 3, id: 5, span: second.span,
+      conversion: { from: { base: 'INT64' }, to, context: 'set', column: false, explicit: false } }
+    const parser = queryHintGraphSchema(text)
+    for (const kind of ['branch', 'branchByName']) {
+      const edges = [{ kind, from: 4, to: 2, evidence: 'syntax' }]
+      const accepts = (...items: unknown[]) => parser.safeParse({ ...complete, provider: 'bigquery', items, edges }).success
+      expect(accepts(scope, left, typed, right, second, change)).toBe(true)
+      expect(accepts(scope, { kind: 'scope', id: 1, parent: 0, span: left.span }, typed, right, second, change)).toBe(true)
+      for (const later of [{ ...right, setOperator: undefined }, { ...right, parent: 1 }]) {
+        expect(accepts(scope, left, first, later, second)).toBe(true)
+        expect(accepts(scope, left, typed, later, second)).toBe(false)
+        expect(accepts(scope, left, first, later, second, change)).toBe(false)
+      }
+    }
+  })
+
+  it.each(['sqlserver', 'bigquery'])('keeps %s set and write proof on the INSERT arms when a CTE precedes them', provider => {
+    const bigQuery = provider === 'bigquery'
+    const from = { base: bigQuery ? 'INT64' : 'int' }, toType = { base: bigQuery ? 'NUMERIC' : 'bigint' }
+    const prefix = bigQuery ? 'INSERT t(dest) WITH c AS (SELECT 1 AS n)' : 'WITH c AS (SELECT 1 AS n) INSERT t(dest)'
+    const cast = `CAST(2 AS ${toType.base})`
+    const text = `${prefix} SELECT n FROM c UNION ALL SELECT ${cast}`
     const span = (token: string) => ({ start: text.indexOf(token), end: text.indexOf(token) + token.length })
     const statement = { kind: 'scope', id: 0, span: span(text), destination: ['t'] }
     const target = { kind: 'target', id: 1, scope: 0, ordinal: 1, span: span('dest') }
@@ -115,22 +146,22 @@ describe('query hint projection contract', () => {
     const inner = { ...output, id: 3, scope: 2, span: span('1') }
     const left = { kind: 'scope', id: 4, parent: 0, span: span('SELECT n FROM c') }
     const first = { ...output, id: 5, scope: 4, span: { start: left.span.start + 7, end: left.span.start + 8 } }
-    const right = { kind: 'scope', id: 6, parent: 0, setOperator: 'union', span: span('SELECT CAST(2 AS bigint)') }
-    const last = { ...output, id: 7, scope: 6, span: span('CAST(2 AS bigint)') }
+    const right = { kind: 'scope', id: 6, parent: 0, setOperator: 'union', span: span(`SELECT ${cast}`) }
+    const last = { ...output, id: 7, scope: 6, span: span(cast) }
     const accepts = (to: number) => queryHintGraphSchema(text).safeParse({
-      ...valid,
+      ...valid, provider,
       items: [statement, target, cte, inner, left, first, right, last].map(node => node.id === to
-        ? { ...node, setType: { value: { base: 'bigint' }, evidence: 'inferred' } } : node),
+        ? { ...node, setType: { value: toType, evidence: 'inferred' } } : node),
       edges: [{ kind: 'assigns', from: first.id, to: target.id, evidence: 'syntax' },
         { kind: 'branch', from: last.id, to, evidence: 'syntax' }]
     }).success
     expect(accepts(first.id)).toBe(true)
     expect(accepts(inner.id)).toBe(false)
     const acceptsWrite = (source: typeof first, proof: boolean) => queryHintGraphSchema(text).safeParse({
-      ...valid,
+      ...valid, provider,
       items: [statement, target, cte, inner, left, first, right, last, ...(proof ? [{
         id: 8, kind: 'conversion', scope: source.scope, span: source.span,
-        conversion: { context: 'write', from: { base: 'int' }, to: { base: 'bigint' }, column: false, explicit: false }
+        conversion: { context: 'write', from, to: toType, column: false, explicit: false }
       }] : [])],
       edges: [{ kind: 'assigns', from: source.id, to: target.id, evidence: 'syntax' }]
     }).success

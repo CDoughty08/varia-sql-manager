@@ -324,6 +324,29 @@ internal static class QueryHintChecks
                 "write", true, false)));
         check(new[] { items, edges, metadata, conversions }.All(f => f.Build() is { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"], IsIncomplete: true }),
             "item, edge and UTF-8 metadata budgets drop whole graphs");
+        foreach (var provider in new[] { Providers.SqlServer, Providers.BigQuery })
+        {
+            foreach (var family in new[] { "implicitConversion", "narrowing", "outputType" })
+            {
+                foreach (var evidence in new[] { "syntax", "index" })
+                {
+                    const string sql = "INSERT t SELECT 1";
+                    var query = Request(provider) with { Text = sql, Focus = null, Families = [family] };
+                    var route = new QueryHintBuilder(query, evidence == "index" ? 0 : null);
+                    route.Add(new QueryHintItem(0, "scope", new(0, sql.Length), Destination: ["t"]));
+                    var allowed = family != "outputType" && (provider == Providers.SqlServer || evidence == "syntax");
+                    try
+                    {
+                        route.Add(new QueryHintItem(1, "target", new(7, 8), Scope: 0, Ordinal: 1, Name: new("id", evidence), Implicit: true));
+                        check(allowed, "only SQL Server can prove implicit target order from an index, and only for a relevant family");
+                    }
+                    catch (RequestException ex)
+                    {
+                        check(!allowed && ex.Code == "BACKEND_ERROR", "declared destinations work for either conversion family in both dialects");
+                    }
+                }
+            }
+        }
         var preview = new QueryHintBuilder(request with { Families = ["starPreview"] }, 0);
         var labels = Enumerable.Range(0, 100).Select(i => "col" + i).ToArray();
         check(!preview.Project(new(["db", "dbo", "t"], labels, [.. Enumerable.Repeat(name, labels.Length)])) &&
