@@ -59,6 +59,7 @@ export const queryHistoryRecordSchema = z.object({
 }).strict()
 
 export const queryHistoryListSchema = z.object({
+  entryId: queryHistoryEntryIdSchema.optional(),
   search: z.string().max(queryHistoryLimits.searchChars).optional(),
   dialect: queryHistoryDialectSchema.optional(),
   server: z.string().max(queryHistoryLimits.serverChars).optional(),

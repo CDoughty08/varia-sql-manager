@@ -1,12 +1,14 @@
 import { z } from 'zod'
-import { maxSafetyScriptCharacters, safetyCategories } from '../shared/safety/guardrails'
+import { maxSafetyScriptCharacters, safetyCategories, type ClassifySafetyResult } from '../shared/safety/guardrails'
+import { ctePreviewLimits, verifiedCteRead } from '../shared/query-hints/cte-preview'
+import { queryRunHintsSchema, validateRunResult } from '../shared/query-hints/run-evidence'
 import { lineMapSchema, resolveStatementResultSchema } from '../shared/statement-scope'
 import { deleteProfileRequestSchema, formatSqlRequestSchema, formatSqlResultSchema, setScopedDefaultRequestSchema, sqlFormatProfileSchema } from '../shared/formatting'
 import { planParseSchema, planDocumentSchema } from '../shared/plans'
-import { estimatedPlanRequestSchema, estimatedPlanResultSchema } from '../shared/estimated-plans'
+import { estimatedPlanRequestSchema, estimatedPlanResultSchema, validateEstimateScope } from '../shared/estimated-plans'
 import { queryParseRequestSchema, queryParseResultSchema, tooLargeParseScript } from '../shared/query-parse'
 import { indexChangedMaxItems, indexStoreConfigureModes, type RpcMethod } from '../shared/contracts'
-import { bigQueryDryRunRequestSchema, bigQueryDryRunResultSchema } from '../shared/bigquery/dry-run'
+import { bigQueryDryRunRequestSchema, bigQueryDryRunResultSchema, editorEstimateSchema } from '../shared/bigquery/dry-run'
 import { bigQueryQueryParametersSchema } from '../shared/bigquery/parameters'
 import { resultsRemoteQuerySchema } from '../shared/bigquery/remote-view'
 import { bigQueryPreviewTargetSchema, bigQueryPropertiesRequestSchema, bigQueryPropertiesSchema } from '../shared/bigquery/objects'
@@ -41,6 +43,7 @@ import { agentErrorLogsResultSchema, agentErrorLogsSchema } from '../shared/agen
 import { languageParseResultSchema, languageParseSchema } from '../shared/agent/parse.ts'
 import { languageCloseSchema, languageRequestSchema, languageCompleteRequestSchema, languageHoverRequestSchema, languageDiagnosticsRequestSchema, languageCompletionsSchema, languageHoverSchema, languageStatusSchema, languageRefreshRequestSchema, languageRefreshResultSchema, languageDiagnosticResultSchema, languageDefinitionSchema } from '../shared/language-service'
 import { matchesQueryHintsRequest, queryHintsRequestSchema, queryHintsResultSchema, type QueryHintsResult } from '../shared/query-hints/ipc'
+import { describeOutputRequestSchema, describeOutputResultSchema, matchesDescribeRequest, type DescribeOutputResult } from '../shared/query-hints/describe'
 export {
   queryHistoryClearSchema,
   queryHistoryDeleteSchema,
@@ -126,6 +129,7 @@ export const requestSchemas = {
   'language.hover': languageHoverRequestSchema,
   'language.diagnostics': languageDiagnosticsRequestSchema,
   'language.queryHints': queryHintsRequestSchema,
+  'language.describeOutput': describeOutputRequestSchema,
   'language.refresh': languageRefreshRequestSchema,
   'language.close': languageCloseSchema,
   'language.definition': languageRequestSchema,
@@ -155,6 +159,7 @@ export const requestSchemas = {
   'databases.list': z.object({ connectionId }).strict(),
   'tables.columns': z.object({ connectionId, database, schema: name, name }).strict(),
   'query.execute': z.object({
+    runHints: queryRunHintsSchema.optional(),
     connectionId, sessionId: z.uuid(), database: database.optional(), dataset: dataset.optional(), noDefaultDataset: z.literal(true).optional(), sql: z.string().min(1).max(maxScriptCharacters, tooLargeScript), queryId: z.uuid(),
     startLine: z.number().int().min(1).max(1_000_000).optional(), startColumn: z.number().int().min(1).max(1_000_000).optional(),
     maxRows: z.number().int().min(0).max(limits.maxRows), maxResultSets: z.number().int().min(limits.maxResultSets.min).max(limits.maxResultSets.max).optional(),
@@ -234,8 +239,12 @@ export const requestSchemas = {
     dialect: z.enum(['sqlserver', 'bigquery']).optional(),
     connectionId: connectionId.optional(),
     startLine: lineNumber.optional(),
-    allowDeclareInReadOnly: z.boolean().optional()
-  }).strict(),
+    allowDeclareInReadOnly: z.boolean().optional(),
+    ctePreviewRows: z.int().min(1).max(ctePreviewLimits.rows).optional()
+  }).strict().refine(p => p.ctePreviewRows === undefined || (
+    !!p.dialect && !!p.connectionId && !p.allowDeclareInReadOnly && (p.startLine ?? 1) === 1 &&
+    p.sql.length > 0 && p.sql.length <= ctePreviewLimits.characters
+  )),
   'language.resolveStatement': z.object({
     sql: z.string().max(maxScriptCharacters, tooLargeScript),
     line: lineNumber,
@@ -285,6 +294,7 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
   'language.hover': languageHoverSchema,
   'language.diagnostics': languageDiagnosticResultSchema,
   'language.queryHints': queryHintsResultSchema,
+  'language.describeOutput': describeOutputResultSchema,
   'language.refresh': languageRefreshResultSchema,
   'language.close': z.object({ closed: z.boolean() }).strict(),
   'language.definition': languageDefinitionSchema,
@@ -329,7 +339,8 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
       readOnlyReason: z.string().max(1024).optional()
     }).strict()).max(100_000),
     hasSyntaxErrors: z.boolean(),
-    readOnlySafe: z.boolean()
+    readOnlySafe: z.boolean(),
+    verifiedCteRead: z.literal(true).optional()
   }).strict(),
   'language.resolveStatement': resolveStatementResultSchema,
   'language.formatSql': formatSqlResultSchema,
@@ -356,10 +367,22 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
 }
 
 export function validateResult(method: RpcMethod, value: unknown, params?: unknown): unknown {
-  const schema = resultSchemas[method]
+  if (method === 'query.execute') return validateRunResult(value, params)
+  if (method === 'plans.estimate') value = validateEstimateScope(value, params)
+  const hintRequest = method === 'bigquery.dryRun' ? (params as { hintEvidence?: unknown } | undefined)?.hintEvidence : undefined
+  const schema = hintRequest === 'estimate' || hintRequest === 'schema' || hintRequest === 'execute'
+    ? editorEstimateSchema(hintRequest) : resultSchemas[method]
   if (!schema) return value
   const parsed = schema.safeParse(value)
   if (!parsed.success) throw new Error('The backend sent an invalid answer.')
+  if (method === 'language.classifySafety' && (parsed.data as ClassifySafetyResult).verifiedCteRead) {
+    const request = requestSchemas[method].safeParse(params)
+    if (!request.success || !verifiedCteRead(request.data, parsed.data as ClassifySafetyResult)) throw new Error('The backend sent an invalid answer.')
+  }
+  if (method === 'language.describeOutput') {
+    const request = describeOutputRequestSchema.safeParse(params)
+    if (!request.success || !matchesDescribeRequest(parsed.data as DescribeOutputResult, request.data)) throw new Error('The backend sent an invalid answer.')
+  }
   if (method === 'language.queryHints') {
     const request = queryHintsRequestSchema.safeParse(params)
     if (!request.success || !matchesQueryHintsRequest(parsed.data as QueryHintsResult, request.data)) throw new Error('The backend sent an invalid answer.')

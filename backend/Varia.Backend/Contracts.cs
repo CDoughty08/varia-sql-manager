@@ -80,7 +80,7 @@ internal sealed record QueryArgs(string ConnectionId, string SessionId, string? 
     long? MaximumBytesBilled = null, bool? Prices = null, int StartColumn = 1, string? Residence = null, int? WindowCacheMiB = null, BigQuery.BigQueryPreviewTarget? Preview = null,
     string? JobKey = null, bool NoDefaultDataset = false, bool NoSession = false, int? MaxTextChars = null, int? MaxDocumentChars = null, int? MaxBinaryBytes = null, bool ProbeTransactionFallback = false,
     bool ReadOnly = false, bool AllowDeclareInReadOnly = false, IReadOnlyList<LineMapSegment>? LineMap = null,
-    IReadOnlyList<BigQuery.BigQueryQueryParameterDto>? Parameters = null);
+    IReadOnlyList<BigQuery.BigQueryQueryParameterDto>? Parameters = null, QueryRunHints? RunHints = null);
 /// <summary>query.parse: SQL Server syntax-only parse (SET PARSEONLY ON) on an isolated non-pooled connection.</summary>
 internal sealed record QueryParseArgs(string ConnectionId, string SessionId, string RequestId, string Database, string Sql, int StartLine = 1);
 internal sealed record QueryParseResult(string Status, List<MessageEntry> Messages, bool MessagesTruncated, int CompletedBatches, int TotalBatches,
@@ -226,7 +226,8 @@ internal sealed record QueryResult(List<ResultDescriptor> ResultSets, int Discar
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? TranCount = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TranState = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? XactState = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? TranOpenedAt = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? TranOpenedAt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] QueryRunProof? RunProof = null);
 
 internal sealed record MultiQueryTargetArgs(string TargetKey, string ConnectionId, string Label, string? Environment = null, string? Database = null,
     string? Dataset = null, long? MaximumBytesBilled = null, bool NoDefaultDataset = false);
@@ -917,7 +918,8 @@ internal sealed record LanguageHydrateResult(List<LanguageHydrateOutcome> Outcom
 internal sealed record LanguageParseError(int Line, int Column, int Number, string Message);
 internal sealed record LanguageParseResult(IReadOnlyList<LanguageParseError> Errors, bool Truncated);
 /// <summary>language.classifySafety (QOL-02): static safety &amp; read-only classification for T-SQL and GoogleSQL scripts.</summary>
-internal sealed record ClassifySafetyArgs(string Sql, string? Dialect = null, string? ConnectionId = null, int StartLine = 1, bool AllowDeclareInReadOnly = false);
+internal sealed record ClassifySafetyArgs(string Sql, string? Dialect = null, string? ConnectionId = null, int StartLine = 1,
+    bool AllowDeclareInReadOnly = false, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? CtePreviewRows = null);
 internal sealed record ClassifiedStatement(
     string Category,
     string Kind,
@@ -931,7 +933,8 @@ internal sealed record ClassifiedStatement(
     string Summary,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetName = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReadOnlyReason = null);
-internal sealed record ClassifySafetyResult(string Dialect, IReadOnlyList<ClassifiedStatement> Statements, bool HasSyntaxErrors, bool ReadOnlySafe);
+internal sealed record ClassifySafetyResult(string Dialect, IReadOnlyList<ClassifiedStatement> Statements, bool HasSyntaxErrors, bool ReadOnlySafe,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? VerifiedCteRead = null);
 /// <summary>Compact line-mapping segment translating effective (synthesized) SQL lines back to 1-based source editor lines.
 /// Bounded to <see cref="QueryMessages.MaxLineMapSegments"/> (256) segments in both Zod and C#.</summary>
 internal sealed record LineMapSegment(

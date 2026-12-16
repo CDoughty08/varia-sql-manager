@@ -302,6 +302,36 @@ describe('expand-star helper (T-SQL & BigQuery)', () => {
     expect(cycleRes.status).toBe('unresolvedSource')
   })
 
+  it('preserves complete GoogleSQL REPLACE expressions with array, type and call commas', async () => {
+    const first = 'ARRAY<STRUCT<a INT64, b STRING>>[STRUCT(1, "a,b"), STRUCT(2, "c")]'
+    const second = '[1, 2, [3, 4][OFFSET(0)]]'
+    const sql = `WITH t AS (SELECT 1 AS x, 2 AS y) SELECT * REPLACE (${second} AS y, ${first} AS x) FROM t`
+    const result = await expandStarAtOffset(sql, sql.indexOf('*'), { dialect: 'bigquery', defaults: {} })
+    expect(result.replacement).toBe(`${first} AS x, ${second} AS y`)
+  })
+
+  it.each([
+    'EXCEPT (absent) REPLACE (1 AS x)', 'EXCEPT (x,)',
+    'REPLACE (1, 2 AS x)', 'REPLACE (AS x)', 'REPLACE (1 AS x,)', 'REPLACE ()', 'REPLACE ([1, 2 AS x)',
+    'REPLACE (1 AS x, 2 AS X)', 'REPLACE (1 AS absent)', 'REPLACE (1 AS x) REPLACE (2 AS y)',
+    'EXCEPT (x) REPLACE (1 AS x)', 'REPLACE (1 AS x AS y)', 'REPLACE (1 AS `prefix.x`)'
+  ])('never expands a partially understood wildcard with %s', async modifier => {
+    const sql = `WITH t AS (SELECT 1 AS x, 2 AS y) SELECT * ${modifier} FROM t`
+    const result = await expandStarAtOffset(sql, sql.indexOf('*'), { dialect: 'bigquery', defaults: {} })
+    expect(result.replacement).toBeUndefined()
+  })
+
+  it('rejects ambiguous REPLACE names and invalid nested substitutions', async () => {
+    for (const sql of [
+      'WITH t AS (SELECT 1 AS `prefix.x`) SELECT * REPLACE (2 AS x) FROM t',
+      'WITH t AS (SELECT 1 AS x) SELECT * REPLACE (2 AS x) FROM t a CROSS JOIN t b',
+      'WITH t AS (SELECT 1 AS x), u AS (SELECT * REPLACE (2 AS y) FROM t) SELECT * FROM u'
+    ]) {
+      const result = await expandStarAtOffset(sql, sql.lastIndexOf('*'), { dialect: 'bigquery', defaults: {} })
+      expect(result.replacement).toBeUndefined()
+    }
+  })
+
   it('expands BigQuery SELECT * with EXCEPT, REPLACE, backticks, nested STRUCT filtering, and pseudo-column exclusion', async () => {
     const { lookup } = makeTableLookup({
       'my-proj.sales.orders': makeAnswer(

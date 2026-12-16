@@ -34,7 +34,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     public static readonly string[] MethodNames =
     [
         "plans.parse", "plans.estimate",
-        "language.status", "language.complete", "language.hover", "language.diagnostics", "language.queryHints", "language.refresh", "language.close", "language.definition",
+        "language.status", "language.complete", "language.hover", "language.diagnostics", "language.queryHints", "language.describeOutput", "language.refresh", "language.close", "language.definition",
         "system.health", "connections.connect", "connections.databases", "connections.changePassword", "connections.discover", "connections.preview", "connections.disconnect",
         "connections.identity",
         "databases.list", "tables.columns", "query.execute", "query.executeMulti", "query.parse", "query.cancel", "query.session.close", "query.session.state", "query.transactionAction",
@@ -686,7 +686,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     /// <summary>The methods whose frames may carry a password or a sensitive value: methodPolicies' sensitive entries
     /// (tests/validation.test.ts compares the two lists), zeroed here as main zeroes its copy.</summary>
-    internal static readonly string[] SensitiveMethods = ["connections.connect", "connections.databases", "connections.changePassword", "connections.preview", "ssis.execute", "actions.execute", "bigquery.account", "bigquery.projects", "bigquery.cancelJobs", "explorer.indexStore.configure", "network.configure", "ssisStudio.createProject", "ssisStudio.unlockProject", "ssisStudio.setSecret", "ssisStudio.saveProjectProperties", "ssisStudio.applyPackageXml", "ssisStudio.buildIspac", "ssisStudio.importProject", "ssisStudio.envMatrix.applySync", "ssisStudio.diff.stageChunk", "ssisStudio.diff.semantic"];
+    internal static readonly string[] SensitiveMethods = ["language.describeOutput", "connections.connect", "connections.databases", "connections.changePassword", "connections.preview", "ssis.execute", "actions.execute", "bigquery.account", "bigquery.projects", "bigquery.cancelJobs", "explorer.indexStore.configure", "network.configure", "ssisStudio.createProject", "ssisStudio.unlockProject", "ssisStudio.setSecret", "ssisStudio.saveProjectProperties", "ssisStudio.applyPackageXml", "ssisStudio.buildIspac", "ssisStudio.importProject", "ssisStudio.envMatrix.applySync", "ssisStudio.diff.stageChunk", "ssisStudio.diff.semantic"];
     public bool Sensitive(string method) => Array.IndexOf(SensitiveMethods, method) >= 0;
 
     /// <summary>The methods whose responses may carry sensitive values (e.g. decrypted package XML): methodPolicies'
@@ -778,6 +778,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "language.hover" => (object?)await language.HoverAsync(Read<LanguageRequest>(parameters, json), Token(context), context?.Remaining) ?? null!,
         "language.diagnostics" => await language.DiagnosticsAsync(Read<LanguageDiagnosticsRequest>(parameters, json), Token(context)),
         "language.queryHints" => await language.QueryHintsAsync(QueryHintRequest.Read(parameters), Token(context)),
+        "language.describeOutput" => await DescribeOutputAsync(DescribeOutputRequest.Read(parameters), Token(context)),
         "language.refresh" => await language.RefreshAsync(Read<LanguageRefreshRequest>(parameters, json), Token(context)),
         "language.close" => await language.CloseAsync(Read<LanguageCloseArgs>(parameters, json).DocumentId, Token(context)),
         "language.definition" => (object?)await definitions.ResolveAsync(Read<LanguageRequest>(parameters, json), Token(context)) ?? null!,
@@ -875,7 +876,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "language.parse" => await StepParser.ParseAsync(Read<LanguageParseArgs>(parameters, json), Token(context)),
         "language.lookup" => await LookupIndexAsync(Read<LanguageLookupArgs>(parameters, json), context),
         "language.hydrate" => await HydrateIndexAsync(Read<LanguageHydrateArgs>(parameters, json), Token(context)),
-        "language.classifySafety" => await ClassifySafetyAsync(Read<ClassifySafetyArgs>(parameters, json), Token(context)),
+        "language.classifySafety" => await ClassifySafetyAsync(QueryCtePreviews.Requested(parameters)
+            ? QueryCtePreviews.ReadSafety(parameters) : Read<ClassifySafetyArgs>(parameters, json), Token(context)),
         "language.resolveStatement" => await ResolveStatementAsync(Read<ResolveStatementArgs>(parameters, json), Token(context)),
         "language.formatSql" => await FormatSqlAsync(Read<FormatSqlArgs>(parameters, json), Token(context)),
         _ when method.StartsWith("ssisStudio.", StringComparison.Ordinal) => await ssisStudio.DispatchAsync(method, parameters, json, Token(context)),
@@ -1779,7 +1781,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             throw new RequestException("INVALID_PARAMS", "Dialect must be sqlserver or bigquery.");
         }
 
-        return await StatementSafetyClassifier.ClassifyAsync(args with { Dialect = dialect }, token);
+        var result = await StatementSafetyClassifier.ClassifyAsync(args with { Dialect = dialect }, token);
+        return await QueryCtePreviews.VerifyAsync(args, result, token);
     }
 
     private async Task<ResolveStatementResult> ResolveStatementAsync(ResolveStatementArgs args, CancellationToken token)
@@ -1867,6 +1870,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         using var cancelled = context?.Token.Register(() => { if (context.Reason == CancelReason.Deadline) TryCancel(cancellation); else running.Cancel(); });
         using var events = new QueryEventSink(context is null ? null : context.SendEvent);
         QuerySession? session = null;
+        string? observedEpoch = null;
+        RunStatement? observedStatement = null;
+        RunObservations? observations = null;
         var entered = false;
         var sessionEntered = false;
         // The error that ended the script, which can end the session before managed SNI's asynchronous close updates its state.
@@ -2008,6 +2014,13 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             entered = session.TryEnter();
             if (!entered) throw new RequestException("SESSION_BUSY", "A query is already running in this tab.");
             // This query now owns the session, so the session's earlier results are released before any new row is stored.
+            // Any unobserved command can affect the following run (SET, USE, temporary objects).
+            observedEpoch = QueryRunEvidence.Begin(args, session.HasOpened, session.ObservedEpoch);
+            if (args.RunHints?.Guarded == true && (observedEpoch is null || args.RunHints.EstimateEpoch is not null ||
+                string.IsNullOrWhiteSpace(args.Database) || session.HasOpened && session.Connection.Database != args.Database))
+                throw new RequestException("INVALID_PARAMS", "The statement session changed. Review the query and try again.");
+            if (observedEpoch is not null && args.RunHints?.Schema == true) observations = new();
+            session.ObservedEpoch = null;
             budget = store.BeginQuery(args.SessionId);
             var connection = session.Connection;
             connection.FireInfoMessageEventOnUserErrors = false;
@@ -2040,6 +2053,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                 }
             }
             database = connection.Database;
+            if (database != args.Database) observedEpoch = null;
             if (failure is null && (args.IncludeActualPlan || args.IncludeLivePlan) && session.Spid is { } captureSpid)
             {
                 var profile = Profile(args.ConnectionId);
@@ -2160,7 +2174,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                                         var current = reader;
                                         (var fate, prefetched, plan) = await tally.SortAsync(reader, args.DiscardResults, sets.Count, args.MaxResultSets, prefix =>
                                         {
-                                            var built = ColumnPlan.From(current, prefix, cellCaps);
+                                            var built = ColumnPlan.From(current, prefix, cellCaps,
+                                                observe: observations is not null && sets.Count < QueryRunEvidence.MaxParts && current.FieldCount <= observations.Remaining);
                                             return (built, built.IsPlan, built.DescriptorBytes + descriptorBytes > MaxSummaryDescriptorBytes);
                                         }, token);
                                         // Every set with columns is counted, kept or not; once sets are no longer kept, none is named.
@@ -2174,6 +2189,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                                                 // A name's bytes count with the columns', toward the summary's bound.
                                                 descriptorBytes += plan.DescriptorBytes + (name is null ? 0 : System.Text.Encoding.UTF8.GetByteCount(name) + 8);
                                                 currentSet = opened;
+                                                observations?.Add(sets.Count, plan.Observed);
                                                 sets.Add(opened);
                                                 events.Opened(opened);
                                             }
@@ -2477,6 +2493,12 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                             database = session.Connection.Database;
                             spid = session.Spid;
                             login = session.Login;
+                            if (observedEpoch is not null && status == "completed" && completed == totalBatches && Raised() == 0
+                                && failure is null && spid is > 0 && database == args.Database)
+                            {
+                                observedStatement = await QueryRunEvidence.SqlAsync(args.Sql, batches, token);
+                                if (observedStatement is not null) session.ObservedEpoch = observedEpoch;
+                            }
                         }
                         if (lost)
                         {
@@ -2528,7 +2550,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             totalBatches, database, messages.Truncated, SummaryBudget(budget?.StoppedBytes), completedAt, spid, login, plans.Count > 0 ? plans : null, planOrder,
             statisticsSample ?? (args.IncludeClientStatistics ? new([], null, "Execution ended before statistics collection could start.") : null),
             IndexStale: search.StaleMarkOf(args.ConnectionId),
-            TranCount: txn.TranCount, TranState: txn.TranState, XactState: txn.XactState, TranOpenedAt: txn.TranOpenedAt);
+            TranCount: txn.TranCount, TranState: txn.TranState, XactState: txn.XactState, TranOpenedAt: txn.TranOpenedAt,
+            RunProof: QueryRunEvidence.Finish(args, observedEpoch, observedStatement, descriptors,
+                tally.Discarded, observations?.Columns.GetValueOrDefault(0), observations: observations));
     }
 
     private bool StoreActualPlans(string sessionId, List<ActualPlanCapture.CapturedPlan> captured, Dictionary<int, uint>? idsByEvent, List<ResultDescriptor> plans)

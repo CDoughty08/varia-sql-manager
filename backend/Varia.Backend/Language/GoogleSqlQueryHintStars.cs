@@ -4,72 +4,77 @@ namespace Varia.Backend.Language;
 
 internal sealed partial class GoogleSqlQueryHints
 {
-    private sealed class StarInput(QueryHintSpan span, string? name, HashSet<string> columns)
+    // A conversion-only request needs operand types for the renderer's exact expansion, not a
+    // guessed width or a conversion on the star token. Leave unrelated outputs and targets alone.
+    private readonly HashSet<int> wildcardTypes = [];
+
+    private QueryHintItem WildcardType(QueryHintItem item)
     {
-        internal readonly QueryHintSpan Span = span;
-        internal readonly string? Name = name;
-        internal readonly HashSet<string> Columns = columns;
-        internal int? Id;
+        if (item.Type is not null || item.Kind is not ("output" or "target") || item.Scope is not { } scope ||
+            !wildcardTypes.Contains(scope) || !values.TryGetValue(item.Id, out var value) || value.Type is null) return item;
+        var type = item.Kind == "target" ? value.Target ?? Display(value) : Display(value);
+        return item with { Type = new(type, value.Evidence) };
     }
 
-    // The persistent BigQuery index cannot yet certify a complete projection. A query-local
-    // SELECT with distinct, explicit output names can. Never fall back to the catalog for a CTE.
-    private bool LocalSources(GoogleSqlQueryExpression query, out GoogleSqlSelectExpression select, out List<StarInput> inputs)
+    // Delay the handoff until every arm and every gap has bound. Otherwise a rejected final
+    // branch can leave an apparently complete INSERT or set prefix in the render graph.
+    private void WildcardRoute(string match, int? root, int[] starts, List<Branch> branches)
     {
-        select = null!;
-        inputs = [];
-        var ctes = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        if (query is GoogleSqlWithQueryExpression withQuery)
+        for (var i = 0; i < starts.Length; i++)
         {
-            if (withQuery.WithClause.RecursiveKeyword is not null ||
-                withQuery.WithClause.Ctes.Count > QueryHintBuilder.MaxStarSources) return false;
-            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var cte in withQuery.WithClause.Ctes)
+            var count = branches[i].Query.Items.Count;
+            if (count == 0) return;
+            for (var j = 0; j < count; j++)
             {
                 token.ThrowIfCancellationRequested();
-                if (Identifier(cte.Name) is not { } name || !names.Add(name) || Shape(cte.Query) is not { } columns) return false;
-                ctes.Add(name, columns);
+                if (slots[starts[i] + j] is { Kind: "star", Source: null, Sources: null }) return;
             }
-            query = withQuery.Body;
         }
-        if (query is not GoogleSqlSelectExpression { AsModifier: null, FromClause: { } from, GroupByClause: null,
-                HavingClause: null, QualifyClause: null, WindowClause: null } body ||
-            !body.Items.Any(item => item is GoogleSqlStarSelectItem)) return false;
-        select = body;
-        var aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        return Collect(from.Source, inputs, 0);
+        foreach (var start in starts)
+        {
+            var arm = slots[start].Scope!.Value;
+            slots[arm] = slots[arm] with { WildcardMatch = match };
+            if (Conversions) wildcardTypes.Add(arm);
+        }
+        if (Conversions && root is { } target) wildcardTypes.Add(target);
+    }
 
-        bool Collect(GoogleSqlTableExpression source, List<StarInput> list, int depth)
+    // The persistent BigQuery index cannot yet certify a complete projection. Reuse the
+    // scope binder's exact relation identities for simple, fully named local shapes only.
+    private bool LocalSources(GoogleSqlSelectExpression select, List<Relation> inputs)
+    {
+        if (select.FromClause is not { } from || select.GroupByClause is not null ||
+            inputs.Count is < 1 or > QueryHintBuilder.MaxStarSources) return false;
+        foreach (var input in inputs)
         {
             token.ThrowIfCancellationRequested();
-            // Comma and JOIN chains are parsed iteratively. The left spine can be much deeper than
-            // the parser's expression nesting limit before the first source has been visited.
-            if (depth >= QueryHintBuilder.MaxStarSources || list.Count >= QueryHintBuilder.MaxStarSources) return false;
-            switch (source)
-            {
-                case GoogleSqlJoinTableExpression join:
-                    if (!Collect(join.Left, list, depth + 1) || !Collect(join.Right, list, depth + 1)) return false;
-                    if (join.Condition is not GoogleSqlUsingJoinCondition keys) return true;
-                    // Keep USING to a single proven join. The shared expansion helper owns key ordering.
-                    if (!ReferenceEquals(source, from.Source) || list.Count != 2) return false;
-                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    return keys.Columns.All(key => Identifier(key.Identifier) is { } col &&
-                        seen.Add(col) && list.All(input => input.Columns.Contains(col)));
-                case GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null } table
-                    when Single(table.Name) is { } name && ctes.TryGetValue(name, out var columns):
-                    var exposed = table.Alias is null ? name : Identifier(table.Alias.Alias);
-                    if (exposed is null || !aliases.Add(exposed)) return false;
-                    list.Add(new(Span(table.Name), exposed, columns));
-                    return true;
-                case GoogleSqlSubqueryTableExpression derived when Shape(derived.Query) is { } fields:
-                    var alias = derived.Alias is null ? null : Identifier(derived.Alias.Alias);
-                    if (alias is null ? derived.Alias is not null || !ReferenceEquals(source, from.Source) : !aliases.Add(alias)) return false;
-                    list.Add(new(Span(derived), alias, fields));
-                    return true;
-                default: return false;
-            }
+            if (input.Definition is not { StarColumns: not null, Unknown: false, Written: false } definition ||
+                definition.Kind == "temp" || input.Path.LastOrDefault() != definition.Name ||
+                definition.Name is null && inputs.Count > 1) return false;
         }
+
+        // A single USING join has a provable input order. The shared expansion helper
+        // owns the output order and the contributors of each coalesced key.
+        var pending = new Stack<GoogleSqlTableExpression>();
+        pending.Push(from.Source);
+        while (pending.TryPop(out var node))
+        {
+            token.ThrowIfCancellationRequested();
+            if (node is not GoogleSqlJoinTableExpression join) continue;
+            if (join.Condition is GoogleSqlUsingJoinCondition keys)
+            {
+                if (!ReferenceEquals(node, from.Source) || inputs.Count != 2) return false;
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (!keys.Columns.All(key => Identifier(key.Identifier) is { } col &&
+                    seen.Add(col) && inputs.All(input => HasColumn(input, col)))) return false;
+            }
+            pending.Push(join.Right);
+            pending.Push(join.Left);
+        }
+        return true;
     }
+
+    private static bool HasColumn(Relation input, string name) => input.Definition!.StarColumns!.Contains(name);
 
     private static string? Single(GoogleSqlNameNode path) =>
         path.Segments is [{ Tokens: [var token] }] ? Identifier(token) : null;
@@ -82,56 +87,81 @@ internal sealed partial class GoogleSqlQueryHints
         foreach (var item in query.Items)
         {
             token.ThrowIfCancellationRequested();
-            if (item is not GoogleSqlExpressionSelectItem output ||
-                output.Expression is GoogleSqlStarExpression or GoogleSqlMemberAccessExpression { Member.Kind: GoogleSqlTokenKind.Star } ||
+            if (item is not GoogleSqlExpressionSelectItem output || Star(output.Expression) ||
                 OutputName(output) is not { } name || !names.Add(name)) return null;
         }
         return names;
     }
 
-    private bool AddStar(GoogleSqlSelectItem item, int scope, QueryHintSpan slot, List<StarInput>? inputs)
+    private bool AddStar(GoogleSqlSelectItem item, int scope, QueryHintSpan slot, List<Relation>? inputs,
+        List<GoogleSqlReplaceItem> replacements, int afterSources)
     {
-        int[]? ids = null;
+        int[]? ids = null, replacementIds = null;
         if (item is GoogleSqlStarSelectItem star && inputs is not null)
         {
             if (star.Qualifier is { } path)
             {
                 // Do not mistake a struct field for an alias.
-                inputs = Single(path) is { } name && inputs.All(input => !input.Columns.Contains(name)) &&
-                    inputs.FirstOrDefault(input => input.Name == name) is { } one ? [one] : null;
+                inputs = Single(path) is { } name && inputs.All(input => !HasColumn(input, name)) &&
+                    inputs.FirstOrDefault(input => (input.Alias ?? input.Path.LastOrDefault()) == name) is { } one ? [one] : null;
             }
             if (inputs is not null && ValidModifiers(star, inputs))
             {
-                ids = new int[inputs.Count];
-                for (var i = 0; i < inputs.Count; i++)
+                ids = inputs.Select(input => input.Id).ToArray();
+                if (Conversions)
+                    foreach (var input in inputs)
+                        if (input.Definition is { Kind: not null } definition) wildcardTypes.Add(definition.Scope);
+                if ((Follow || Conversions) && star.ReplaceClause is { Items.Count: > 0 } replace)
                 {
-                    var input = inputs[i];
-                    if (input.Id is null)
+                    replacementIds = new int[replace.Items.Count];
+                    for (var i = 0; i < replace.Items.Count; i++)
                     {
-                        input.Id = next++;
-                        if (!facts.Add(new QueryHintItem(input.Id.Value, "source", input.Span, Scope: scope,
-                            Name: input.Name is null ? null : new(input.Name, "syntax"), Local: true))) return false;
+                        token.ThrowIfCancellationRequested();
+                        replacementIds[i] = afterSources + replacements.Count;
+                        replacements.Add(replace.Items[i]);
                     }
-                    ids[i] = input.Id.Value;
                 }
             }
         }
-        return facts.Add(new QueryHintItem(next++, "star", slot, Scope: scope,
+        return Add(new QueryHintItem(next++, "star", slot, Scope: scope, Replacements: replacementIds,
             Source: ids is [var single] ? single : null, Sources: ids is { Length: > 1 } ? ids : null));
     }
 
-    private static bool ValidModifiers(GoogleSqlStarSelectItem star, List<StarInput> inputs)
+    private bool Replacements(List<GoogleSqlReplaceItem> replacements, int scope, List<Relation> sources)
+    {
+        // Replacement names identify destination slots only. Trace the expression on
+        // its own merits and never inherit the old column's origin or type.
+        var start = next;
+        var typed = Conversions && sources.All(input => input.Definition?.Kind is "cte" or "derived");
+        foreach (var item in replacements)
+        {
+            token.ThrowIfCancellationRequested();
+            var origin = Resolve(item.Expression, sources);
+            var value = typed ? Infer(item.Expression, sources, scope) : Unsupported;
+            if (typed && value.Type is null && !value.UntypedNull) facts.Incomplete(value.Reason);
+            if (!Add(new QueryHintItem(next++, "expression", Span(item.Expression), Scope: scope,
+                Name: new(Identifier(item.Alias), "syntax"), Type: value.Type is null ? null : new(Display(value), value.Evidence),
+                Origin: origin?.Path, Qualifier: origin?.Input.Alias,
+                Relation: origin?.Input.Id, SourceFree: Form(item.Expression, true) == "literal" ? true : null))) return false;
+        }
+        if (!Follow) return true;
+        for (var i = 0; i < replacements.Count; i++)
+            if (!Trace(replacements[i].Expression, scope, start + i, sources)) return false;
+        return true;
+    }
+
+    private static bool ValidModifiers(GoogleSqlStarSelectItem star, List<Relation> inputs)
     {
         if (star.ExceptClause is null && star.ReplaceClause is null) return true;
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (star.ExceptClause is { } except)
             foreach (var column in except.Columns)
                 if (Identifier(column.Identifier) is not { } name || !used.Add(name) ||
-                    !inputs.Any(i => i.Columns.Contains(name))) return false;
+                    !inputs.Any(i => HasColumn(i, name))) return false;
         if (star.ReplaceClause is { } replace)
             foreach (var column in replace.Items)
                 if (Identifier(column.Alias) is not { } name || !used.Add(name) ||
-                    inputs.Count(i => i.Columns.Contains(name)) != 1) return false;
+                    inputs.Count(i => HasColumn(i, name)) != 1) return false;
         return true;
     }
 }

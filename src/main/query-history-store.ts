@@ -1009,6 +1009,7 @@ export class QueryHistoryStore {
     const environments = [...new Set(snapshot.entries.flatMap(entry => entry.environment ? [entry.environment] : []))].sort((a, b) => a.localeCompare(b))
 
     let filtered = snapshot.entries.filter(entry => {
+      if (params.entryId && entry.id !== params.entryId) return false
       if (params.dialect && entry.dialect !== params.dialect) return false
       if (params.server && entry.server !== params.server) return false
       if (params.environment && entry.environment !== params.environment) return false

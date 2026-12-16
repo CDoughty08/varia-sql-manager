@@ -1,8 +1,12 @@
 import type { editor } from 'monaco-editor'
+import { iconSpec, type CodiconId } from '../../../shared/icons'
 import { queryHintLimits } from '../../../shared/query-hints/facts'
 import type { HintValues } from '../../../shared/settings/query-hints'
 import { spaceScale } from '../../../shared/theme/metrics'
 import { quickInputLimits } from '../quickinput/QuickInputService'
+
+// The inspector includes a line and column before the explanation.
+export const hintEvidenceLimit = quickInputLimits.description - 40
 
 /** An already eligible label with a one-based Monaco anchor. For a projection, anchor after the expression or alias. */
 export interface QueryHintLabel {
@@ -12,6 +16,7 @@ export interface QueryHintLabel {
   readonly evidence: string
   readonly projection?: number
   readonly statement?: boolean
+  readonly icon?: CodiconId
   /** Index into this editor revision's local actions. The language service cannot send an action. */
   readonly action?: number
   readonly priority?: number
@@ -41,7 +46,7 @@ export function prepareHints(model: Pick<editor.ITextModel, 'getLineCount' | 'ge
   for (const item of items) {
     if (!item) continue
     const { line, column, label, evidence, projection, statement, priority, action } = item
-    if (!safe(label, quickInputLimits.label) || !safe(evidence, quickInputLimits.description - 40)
+    if (!safe(label, quickInputLimits.label) || !safe(evidence, hintEvidenceLimit)
       || !Number.isInteger(line) || line < 1 || line > model.getLineCount() || !Number.isInteger(column) || column < 1
       || (priority !== undefined && (!Number.isInteger(priority) || priority < 0 || priority > 100))
       || (projection !== undefined && !Number.isSafeInteger(projection))
@@ -51,7 +56,8 @@ export function prepareHints(model: Pick<editor.ITextModel, 'getLineCount' | 'ge
     if (column > text.length + 1 || /[\uDC00-\uDFFF]/.test(text.charAt(column - 1))) continue
     bytes += encoder.encode(label).length + encoder.encode(evidence).length
     if (bytes > queryHintLimits.metadataBytes) return []
-    labels.push({ line, column, label, evidence, projection, statement, priority, action })
+    const icon = statement && item.icon && iconSpec(item.icon)?.source === 'codicon' ? item.icon : undefined
+    labels.push({ line, column, label, evidence, projection, statement, priority, action, icon })
   }
   return labels.sort(byPosition)
 }

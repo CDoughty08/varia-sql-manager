@@ -87,7 +87,7 @@ import { decodeControl, encodeControl } from '../../src/shared/ipc/wire/msgpack.
 import { decodePage, encodePage } from '../../src/shared/ipc/wire/pages.ts'
 import { copyText, exportText, isHidden, validTurn } from '../../src/shared/results/text-writer.ts'
 import { parseDirective, shapes } from './backend/shapes.mjs'
-import { queryHintReply } from './backend/query-hints.mjs'
+import { batchJobDetails, cteOutput, describeOutputReply, hintBatch, hintJob, hintJobDetails, hintRead, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
 import { backendMethods } from '../../src/shared/ipc/methods.ts'
 import { nameKey } from '../../src/shared/ordinal-casing.ts'
 import { gunzipSync } from 'node:zlib'
@@ -324,6 +324,8 @@ const waitingScripts = new Map()
 // Each tab's session: its SPID, open transaction count and compile-only options, until query.session.close or its
 // connection's disconnect.
 const sessions = new Map()
+// Only a completed hint run proves reuse. A BigQuery dry run carries the tab ID even before the first job.
+const hintSessions = new Map()
 let nextSpid = controlDirectory && existsSync(join(controlDirectory, 'wide-session-ids')) ? 10000 : 51
 /** Applies a script's BEGIN TRAN, COMMIT and ROLLBACK to its session, as SQL Server would count them in @@TRANCOUNT. */
 function runInSession({ sessionId, connectionId, sql }) {
@@ -1524,8 +1526,9 @@ function liveSubscribe(id, credit, params) {
   if (credit === undefined) return fail(id, 'INVALID_PARAMS', 'A live subscription is a stream: it needs credit.')
   const explorer = params.source === 'explorer' && Array.isArray(params.probes) && explorerStatus() !== undefined, ssis = params.source === 'ssis.catalog'
   const operations = params.source === 'ssis.operations', agent = params.source === 'agent.jobs' || params.source === 'agent.history' || params.source === 'agent.errorLog' || params.source === 'server.errorLog' || params.source === 'agent.tree' || params.source === 'agent.overview'
-  if ((params.source !== 'debug.synthetic' && params.source !== 'activity' && !explorer && !ssis && !operations && !agent) || !Array.isArray(params.probes)) return fail(id, 'INVALID_PARAMS', 'Unknown live source.')
-  if (!explorer && params.probes.some(probe => !(params.source === 'activity' ? liveProbes[probe.probe]?.source === 'activity' : ssis ? probe.probe === 'ssis.catalogProbe' : operations ? probe.probe === ssisOperationsProbe : agent ? liveProbes[probe.probe]?.source === params.source : syntheticProbes.includes(probe.probe)))) return fail(id, 'INVALID_PARAMS', 'The fake backend does not implement this probe.')
+  const jobs = params.source === 'bigquery.jobs' && workbenchConnections.get(params.connectionId)?.bigQuery
+  if ((params.source !== 'debug.synthetic' && params.source !== 'activity' && !explorer && !ssis && !operations && !agent && !jobs) || !Array.isArray(params.probes)) return fail(id, 'INVALID_PARAMS', 'Unknown live source.')
+  if (!explorer && params.probes.some(probe => !(params.source === 'activity' ? liveProbes[probe.probe]?.source === 'activity' : ssis ? probe.probe === 'ssis.catalogProbe' : operations ? probe.probe === ssisOperationsProbe : agent || jobs ? liveProbes[probe.probe]?.source === params.source : syntheticProbes.includes(probe.probe)))) return fail(id, 'INVALID_PARAMS', 'The fake backend does not implement this probe.')
   if (explorer && !workbenchConnections.has(params.connectionId)) return fail(id, 'NOT_CONNECTED', 'Connect to a SQL Server first.')
   if ([...lives.values()].some(live => live.subscriptionId === params.subscriptionId)) return fail(id, 'DUPLICATE_REQUEST', 'This live view is already open.')
   // A CANCEL that came while the request was logged or held: SqlService registers the request before it reads the next
@@ -1534,7 +1537,7 @@ function liveSubscribe(id, credit, params) {
   const now = Date.now()
   const live = {
     id, subscriptionId: params.subscriptionId, connectionId: params.connectionId, initial: credit, available: credit, args: { ...params.args }, paused: false,
-    probes: new Map(params.probes.map(probe => [probe.probe, { ...probe, dueAt: now, last: -1, resumed: false, samples: 0, tracks: new Map() }])),
+    probes: new Map(params.probes.map(probe => [probe.probe, { ...probe, ...jobs ? { intervalMs: probe.intervalMs ?? liveProbes[probe.probe].intervalMs.default } : {}, dueAt: now, last: -1, resumed: false, samples: 0, tracks: new Map() }])),
     seq: 0, ticks: 0, revisions: [], previous: new Map(), timer: undefined, started: now, sampledAt: 0, source: params.source, kept: new Map(),
     // As the real source does when the catalog's database does not exist: its first tick reports it, and the view ends.
     missing: operations ? ssisFailures[workbenchConnections.get(params.connectionId)?.server] : undefined
@@ -1556,6 +1559,7 @@ function liveSubscribe(id, credit, params) {
     for (const [probe, state] of states) if (state.state === 'unavailable') live.probes.get(probe).unavailable = true
     sendLive(live, { type: 'live.opened', seq: 0, source: 'activity', probes: [...live.probes.values()].map(probe => ({ probe: probe.probe, intervalMs: probe.intervalMs, minIntervalMs: liveProbes[probe.probe].intervalMs.min, maxIntervalMs: liveProbes[probe.probe].intervalMs.max, ...states.get(probe.probe) })) })
   } else sendLive(live, explorer ? explorerOpened([...live.probes.keys()])
+    : jobs ? { ...explorerOpened([...live.probes.keys()]), source: params.source }
     : operations ? { ...opened([...live.probes.keys()], params.source), isolation: 'readUncommitted', probes: [...live.probes.values()].map(probe => ({ probe: probe.probe, intervalMs: probe.intervalMs, minIntervalMs: 1000, maxIntervalMs: 60_000, state: 'ok' })) }
     : opened([...live.probes.keys()], params.source))
   wakeLive(live)
@@ -1807,6 +1811,21 @@ function sessionTableResult(spec, prefix, rows) {
   const columns = spec.columns.map(column => ({ name: column.name, dataType: column.dataType, wire: 'text', nullable: true, ...(column.role ? { role: column.role } : {}) }))
   return storeResult({ columns, rows: rows.map(row => spec.columns.map(column => row[id(column)] ?? null)) }, 0)
 }
+function hintJobSample(live, probe) {
+  const spec = liveProbes[probe.probe]
+  const pinned = batchJobDetails(live.args.jobs?.[0]?.jobId)?.job ?? hintJobDetails.job
+  const result = sessionTableResult(spec.tables[0], '', [{
+    ...pinned, job: pinned.jobId, parent: pinned.parentJobId, mine: '1', hidden: '0', children: String(pinned.childCount ?? 0), state: 'Done', type: 'Query',
+    statement: pinned.statement, created: '2026-11-21 10:00:00', duration: '42 ms', user: 'ana@example.com'
+  }])
+  const retired = live.kept.get(probe.probe)
+  if (retired) stored.delete(retired[0])
+  live.kept.set(probe.probe, [result.resultId])
+  return {
+    tables: [{ table: 0, descriptor: describe(result), revision: probe.samples, ...retired ? { retired } : {} }],
+    status: spec.status.map(id => ({ id, value: id === 'unreachable' ? '' : id === 'progress' ? 100 : id === 'held' ? 1 : 0 }))
+  }
+}
 /** A table's next revision number: one more for every sample and every re-sort. */
 const revisionOf = probe => probe.samples + (probe.resorts ?? 0)
 function activitySessionsSample(live, probe, revision = revisionOf(probe)) {
@@ -2035,6 +2054,7 @@ function wakeLive(live) {
     probe.resumed = false
     const n = ++probe.samples
     if (live.source === 'explorer') samples.push({ ...sample, ...explorerSample(live, probe) })
+    else if (live.source === 'bigquery.jobs') samples.push({ ...sample, ...hintJobSample(live, probe) })
     else if (probe.probe === 'activity.overview' && controlDirectory && existsSync(join(controlDirectory, 'activity-failing'))) errors.push({ probe: probe.probe, code: 'BLOCKED', message: 'The overview waited too long for a lock and will try again.', retryInMs: probe.intervalMs, terminal: false })
     else if (probe.probe === 'activity.overview') samples.push({ ...sample, metrics: overviewMetrics(n, sample.gap === 'baseline' || sample.gap === 'resumed') })
     else if (probe.probe === 'activity.sessions') samples.push({ ...sample, ...activitySessionsSample(live, probe) })
@@ -2968,6 +2988,28 @@ async function workbench(id, method, params, credit) {
   }
   switch (method) {
     case 'system.health': return respond(id, { protocolVersion: 2, runtime: 'fake', platform: process.platform, smoVersion: 'fake', sqlClientVersion: 'fake', sqliteVersion: '3.0.0' })
+    case 'bigquery.dryRun': {
+      if (!workbenchConnections.get(params.connectionId)?.bigQuery) return respond(id, { faked: true, bytesProcessed: 0 })
+      const inSession = !!params.sessionId && hintSessions.get(params.sessionId)?.connectionId === params.connectionId
+      const sql = params.sql?.replaceAll('\r\n', '\n')
+      if (sql === hintBatch.bigquery) return respond(id, { bytesProcessed: 1024, bytesPresent: true, statementType: 'SCRIPT', inSession })
+      if (params.hintEvidence === 'execute' && (sql === cteOutput('bigquery') || sql === cteOutput('bigquery', 'basis')))
+        return respond(id, { bytesProcessed: 1024, bytesPresent: true, statementType: 'SELECT', inSession,
+          contextEpoch: 'c'.repeat(params.sessionId ? 64 : 32) })
+      if (params.hintEvidence === 'execute' && sql === hintRead.bigquery) {
+        return respond(id, { bytesProcessed: 5 * 2 ** 30, statementType: 'SELECT', bytesPresent: true,
+          inSession, contextEpoch: 'b'.repeat(params.sessionId ? 64 : 32) })
+      }
+      if (sql !== hintSamples.bigquery) return respond(id, { faked: true, bytesProcessed: 0 })
+      if (!params.hintEvidence) return respond(id, { bytesProcessed: 1024, statementType: 'SELECT' })
+      return respond(id, {
+        bytesProcessed: 5 * 2 ** 30, statementType: 'SELECT', bytesPresent: true, inSession,
+        contextEpoch: 'a'.repeat(params.sessionId ? 64 : 32),
+        ...params.hintEvidence === 'schema' ? { schemaComplete: true, schema: [
+          { name: 'id', type: 'INT64', mode: 'REQUIRED' }, { name: 'customer', type: 'STRING', mode: 'NULLABLE' }
+        ] } : {}
+      })
+    }
     case 'bigquery.account': return respond(id, { kind: 'emulator', account: 'Anonymous (emulator)' })
     case 'language.lookup': {
       const conn = workbenchConnections.get(params.connectionId)
@@ -3100,6 +3142,13 @@ async function workbench(id, method, params, credit) {
     case 'language.classifySafety': {
       const sql = String(params?.sql ?? '')
       const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
+      const generated = sql.replaceAll('\r\n', '\n')
+      if (params.ctePreviewRows === 7 && (generated === cteOutput(dialect) || generated === cteOutput(dialect, 'basis')))
+        return respond(id, { dialect, readOnlySafe: true, hasSyntaxErrors: false, verifiedCteRead: true, statements: [
+          { kind: dialect === 'bigquery' ? 'WITH ... SELECT' : 'SELECT', category: 'readOnly', readOnlyAllowed: true, tempOnly: false,
+            startLine: 1, endLine: generated.split('\n').length, startColumn: 1, endColumn: generated.split('\n').at(-1).length + 1,
+            batchNumber: 1, summary: 'CTE SELECT query' }
+        ] })
       const baseLine = Math.max(1, Number(params?.startLine) || 1)
       const allowDeclare = !!params?.allowDeclareInReadOnly
       const statements = []
@@ -3256,6 +3305,7 @@ async function workbench(id, method, params, credit) {
       })
     }
     case 'language.queryHints': return respond(id, queryHintReply(params))
+    case 'language.describeOutput': return respond(id, describeOutputReply(params, workbenchConnections.get(params.connectionId)))
     case 'language.status': {
       if (await controlled('language-status-fail')) return fail(id, 'BACKEND_UNAVAILABLE', 'SQL language provider availability check failed.')
       const configured = await controlled('language-enabled')
@@ -3331,7 +3381,9 @@ async function workbench(id, method, params, credit) {
     }
     case 'plans.estimate': {
       const xml = await controlled('estimate-notice', true) ? fixturePlanXml + '<!-- estimate-notice -->' : fixturePlanXml
-      return respond(id, { plans: [{ xml, batchNumber: 1, iteration: 1 }], database: params.database })
+      const observed = params.observeScope && params.sql?.replaceAll('\r\n', '\n') === hintSamples.sqlserver
+      return respond(id, { plans: [{ xml, batchNumber: 1, iteration: 1 }], database: params.database,
+        ...observed ? { scope: { requestId: params.requestId, start: 0, end: params.sql.length, wholeRun: false } } : {} })
     }
     case 'query.parse': {
       const startLine = params.startLine ?? 1
@@ -3458,6 +3510,7 @@ async function workbench(id, method, params, credit) {
     case 'connections.preview': return respond(id, { connectionString: 'Data Source=' + params.server })
     case 'connections.disconnect':
       for (const [sessionId, session] of sessions) if (session.connectionId === params.connectionId) sessions.delete(sessionId)
+      for (const [sessionId, session] of hintSessions) if (session.connectionId === params.connectionId) hintSessions.delete(sessionId)
       for (const live of [...lives.values()]) if (live.connectionId === params.connectionId) endLive(live, 'disconnected')
       if (indexedConnections.delete(params.connectionId)) reportIndexMemory()
       return respond(id, { disconnected: workbenchConnections.delete(params.connectionId) })
@@ -3465,6 +3518,7 @@ async function workbench(id, method, params, credit) {
       if (params.transaction === 'commit' && sessions.get(params.sessionId)?.transactions && await controlled('fail-commit')) {
         return fail(id, 'SQL_ERROR', 'The transaction was not committed, and the query stays open. Msg 3930, Level 16, State 1\nThe current transaction cannot be committed.')
       }
+      hintSessions.delete(params.sessionId)
       return respond(id, { closed: sessions.delete(params.sessionId) })
     }
     case 'query.session.state': {
@@ -3727,6 +3781,13 @@ async function workbench(id, method, params, credit) {
   const connection = workbenchConnections.get(params.connectionId)
   if (!connection) return fail(id, 'NOT_CONNECTED', 'Connect to a SQL Server first.')
   switch (method) {
+
+    case 'bigquery.jobs.get':
+      if (connection.bigQuery && params.jobId === hintJob.jobId && params.location === hintJob.location)
+        return respond(id, hintJobDetails)
+      if (connection.bigQuery && params.location === hintJob.location && batchJobDetails(params.jobId))
+        return respond(id, batchJobDetails(params.jobId))
+      break
     case 'databases.list': return respond(id, await databaseRows())
     case 'scripting.script': return respond(id, { text: 'CREATE TABLE dbo.Orders (Id int);', database: params.targets[0].database ?? 'master', warnings: [], commands: 1, elapsedMs: 1 })
     // Object actions: Delete Object's row for the target, its DROP script, and one done step.
@@ -3873,6 +3934,29 @@ GO
         return fail(id, 'READ_ONLY_VIOLATION', 'Execution refused: tab is locked in Read-Only mode.')
       }
       beginQuery(params.sessionId)
+      const hint = runHintFixture(params, connection.bigQuery, column)
+      if (hint) {
+        const previous = hintSessions.get(params.sessionId)
+        if (params.runHints.session === 'reuse' &&
+            (previous?.connectionId !== params.connectionId || previous.epoch !== params.runHints.contextEpoch))
+          return fail(id, 'STALE', 'The query hint session changed.')
+        if (!connection.bigQuery) {
+          runInSession(params)
+          write(FrameKind.EVENT, id, 0, { type: 'session.opened', ...probe(params.sessionId) })
+        }
+        if (params.includeActualPlan && !connection.bigQuery) {
+          const plan = { columns: [{ ...column('Microsoft SQL Server 2005 XML Showplan', 'xml'), role: 'plan' }],
+            rows: [[fixturePlanXml]], kind: 'executionPlan' }
+          hint.patch.planSets = [describe(storeResult(plan, 0))]
+        }
+        const result = summary(id, params.database ?? params.dataset ?? '', hint.sets, { ...hint.patch, ...connection.bigQuery ? {} : probe(params.sessionId) })
+        if (!hint.proof) return respond(id, result)
+        if (!params.noSession) hintSessions.set(params.sessionId, { connectionId: params.connectionId, epoch: hint.proof.contextEpoch })
+        const runProof = hint.proof.parts
+          ? { ...hint.proof, parts: hint.proof.parts.map(part => ({ ...part, resultId: result.resultSets[part.index].resultId })) }
+          : { ...hint.proof, resultId: result.resultSets[0]?.resultId }
+        return respond(id, { ...result, runProof })
+      }
       runInSession(params)
       write(FrameKind.EVENT, id, 0, { type: 'session.opened', ...probe(params.sessionId) })
       if (directive) return runDirective(id, params, directive)

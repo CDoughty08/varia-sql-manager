@@ -5,8 +5,10 @@ import type { BackendMethod, BackendMethods, BackendResultDescriptor, BackendSta
 import { deadlineFor, methodAllows, optionsAllow, requestProvider } from '../../shared/ipc/methods'
 import type { ProviderId } from '../../shared/providers'
 import { hintAnalysisLimits } from '../../shared/query-hints/ipc'
+import { describeLimits } from '../../shared/query-hints/describe'
 import { endIdleResultSchema, jobLimits } from '../../shared/bigquery/jobs'
 import { jobProgressSchema, operationProgressSchema, queryEventSchema, queryMultiResultSchema, queryResultSchema, sessionCloseResultSchema, type JobProgressEvent, type OperationProgressEvent } from '../../shared/ipc/port-messages'
+import { validateRunResult } from '../../shared/query-hints/run-evidence'
 import { actionProgressEventSchema, type ActionProgressEvent } from '../../shared/actions/schema.ts'
 import { objectIndexProgressEventSchema, type ObjectIndexProgressEvent } from '../../shared/explorer/search.ts'
 import { liveEndSchema, liveEventFits, liveEventSchema, liveUpdateResultSchema, stampLive, type LiveEvent, type LiveSubscribeParams } from '../../shared/live/schema'
@@ -109,6 +111,7 @@ export class BackendSupervisor {
   /** Each live connection's provider, from the options its connect sent (absent: SQL Server). */
   private readonly providers = new Map<string, ProviderId>()
   private hintRequests = 0
+  private describes = 0
   private readonly lost = new Set<string>()
   /** Query session ids by the generation their last script ran on. */
   private readonly sessions = new Map<string, number>()
@@ -190,6 +193,13 @@ export class BackendSupervisor {
 
   request<M extends BackendMethod>(method: M, params: BackendMethods[M]['params'], o: RequestOptions = {}): Promise<BackendMethods[M]['result']> {
     // One supervisor owns all windows. Count startup waits too, and keep admission until settlement even after CANCEL.
+    if (method === 'language.describeOutput') {
+      const { generation } = params as BackendMethods['language.describeOutput']['params']
+      if (this.readyGeneration !== generation) return Promise.reject(new BackendError('CONNECTION_LOST', sentences.connectionLost))
+      if (this.describes >= describeLimits.concurrent) return Promise.reject(new BackendError('TOO_MANY_REQUESTS', sentences.tooMany))
+      this.describes++
+      return this.dispatch(method, params, { ...o, generation }).finally(() => { this.describes-- })
+    }
     if (method !== 'language.queryHints') return this.dispatch(method, params, o)
     if (this.hintRequests >= hintAnalysisLimits.concurrent) return Promise.reject(new BackendError('TOO_MANY_REQUESTS', sentences.tooMany))
     this.hintRequests++
@@ -490,7 +500,7 @@ export class BackendSupervisor {
     // The summary's descriptors name results this generation holds, and its budget's seq counts in this generation; main
     // stamps the generation on both. A remote query (Load into memory) and a re-attached BigQuery job answer a query's summary.
     if (method === 'query.execute' || method === 'results.remoteQuery' || method === 'query.attach') {
-      const parsed = queryResultSchema.safeParse(result)
+      const parsed = queryResultSchema.safeParse(validateRunResult(result, method === 'query.execute' ? params : undefined))
       if (!parsed.success) throw new BackendError('BACKEND_ERROR', sentences.invalid)
       const { planSets, resultSets, budget, ...summary } = parsed.data
       return { ...summary, resultSets: resultSets.map(descriptor => stamp(descriptor, connection.generation)),

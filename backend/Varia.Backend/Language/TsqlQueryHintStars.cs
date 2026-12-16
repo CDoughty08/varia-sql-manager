@@ -10,19 +10,21 @@ internal sealed partial class TsqlQueryHints
         internal readonly string Name = name;
         internal readonly NamedTableReference? Table = table;
         internal TsqlQueryHintCatalog.Star? Expansion;
+        internal int? DefinitionId;
         internal int? Id;
     }
 
     private readonly List<(int Slot, StarInput[] Inputs)> plannedStars = [];
+    private readonly HashSet<int> typedStarScopes = [];
     private int starLinks;
 
     // Assign identities from the parser, never from a lower-cased or dot-joined name. The Quick Fix
     // resolver owns the final visible list, qualifier rendering, quote style and expansion policy.
-    private void PlanStars(SelectStatement select, QuerySpecification query, int scope)
+    private void PlanStars(WithCtesAndXmlNamespaces? clause, QuerySpecification query, int first, List<Input> bound)
     {
         if (query.FromClause is not { } from) return;
         var ctes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (select.WithCtesAndXmlNamespaces is { } clause)
+        if (clause is not null)
         {
             if (clause.XmlNamespaces is not null || clause.CommonTableExpressions.Count > QueryHintBuilder.MaxStarSources) return;
             foreach (var cte in clause.CommonTableExpressions)
@@ -47,10 +49,19 @@ internal sealed partial class TsqlQueryHints
             else if (star.Qualifier.Identifiers is [var id] && sources.FirstOrDefault(s => s.Name == id.Value) is { } one) inputs = [one];
             else continue;
             starLinks += inputs.Length;
-            if (starLinks > QueryHintBuilder.MaxEdges) return;
+            if (OverBudget) return;
             foreach (var input in inputs)
-                if (input.Table is not null) input.Expansion ??= catalog?.RequestStar(database, input.Table, preview);
-            plannedStars.Add((scope + i + 1, inputs));
+            {
+                if (input.Table is not null) input.Expansion ??= catalog?.RequestStar(database, input.Table, preview, conversions);
+                else if (conversions && bound.FirstOrDefault(b => b.Qualifier == input.Name)?.Local is { } local)
+                {
+                    // The same FROM was bound by Sources, which rejects ambiguous aliases. Reuse
+                    // its definition ID. Tracing and inspection already emit a read at this site.
+                    typedStarScopes.Add(local.Id);
+                    if (!Track) input.DefinitionId = local.Id;
+                }
+            }
+            plannedStars.Add((first + i, inputs));
         }
 
         bool Collect(TableReference reference, int depth = 0)
@@ -126,7 +137,8 @@ internal sealed partial class TsqlQueryHints
                     var shape = input.Expansion?.Projection;
                     if (shape is not null) projections.Add(shape);
                     slots.Add((new(slots.Count, "source", input.Span, Scope: star.Scope, Name: new(input.Name, "syntax"),
-                        Path: shape?.Path, Local: shape is null ? true : null), null));
+                        Path: shape?.Path, Local: shape is null ? true : null,
+                        DefinitionId: input.DefinitionId, Usage: input.DefinitionId is null ? null : "read"), null));
                 }
                 ids[i] = input.Id.Value;
             }

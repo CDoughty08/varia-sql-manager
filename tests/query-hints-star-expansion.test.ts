@@ -49,6 +49,7 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
     getLanguageId: () => big ? 'googlesql' : 'sql', isDisposed: () => false, getVersionId: () => state.version,
     onDidChangeAttached: (fn: () => void) => { attached.add(fn); return { dispose: () => attached.delete(fn) } },
     getLineContent: () => state.text, getLineCount: () => 1, onDidChangeContent: noop, onWillDispose: noop,
+    getLineMaxColumn: (line: number) => state.text.split(/\r?\n/)[line - 1].length + 1,
     getOffsetAt: (pos: Monaco.IPosition) => pos.column - 1,
     getPositionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 })
   } as unknown as Monaco.editor.ITextModel
@@ -103,6 +104,24 @@ describe('query hint wildcard contract', () => {
     const result = queryHintsResultSchema.safeParse(value)
     return result.success && matchesQueryHintsRequest(result.data, input)
   }
+  it('only accepts aligned structured wildcard types for conversion requests within metadata limits', () => {
+    const typed = (dataTypes: unknown[], columns = names) => ({ ...graph(columns), projections: [{ path, columns, dataTypes }] })
+    const valid = typed([{ base: 'int' }, null, null, null])
+    for (const kind of ['narrowing', 'implicitConversion'] as const) {
+      const input = { ...request, families: [kind] }
+      expect(accepts(valid, input)).toBe(true)
+      expect(accepts(typed([{ base: 'int' }]), input)).toBe(false)
+      for (const bad of [{ base: 'int', precision: 38, scale: 3 }, { base: 'numeric', precision: 39, scale: 5 },
+        { base: 'char' }, { base: 'datetime2', scale: 8 }, { base: 'money', collation: 'Latin1' },
+        { base: 'varchar', capacity: { size: 8001, unit: 'bytes' } }, { base: 'nvarchar', capacity: { size: 4001, unit: 'utf16' } }])
+        expect(accepts(typed([bad, null, null, null]), input)).toBe(false)
+      expect(accepts(typed([{ base: 'varchar', capacity: { size: 3, unit: 'characters' } }, null, null, null]), input)).toBe(false)
+      const huge = Array.from({ length: 280 }, (_, i) => 'c' + i)
+      expect(accepts(typed(huge.map(() => ({ base: 'varchar', collation: 'x'.repeat(1000) })), huge), input)).toBe(false)
+    }
+    expect(accepts(valid)).toBe(false)
+    expect(accepts(valid, { ...request, families: ['lineage'] })).toBe(false)
+  })
   it('requires connected, requested SQL Server projections with complete types and an exact referenced path', () => {
     const base = graph(), p = base.projections![0]
     expect(accepts(base)).toBe(true)
@@ -161,8 +180,8 @@ describe('passive stars and Quick Fix parity', () => {
     fx.fixes.dispose()
   })
 
-  it('allows only proven local GoogleSQL sources, preserving EXCEPT, REPLACE and USING', async () => {
-    const text = 'WITH L AS (SELECT 1 AS id, 2 AS a), R AS (SELECT 1 AS id, 3 AS b) SELECT * EXCEPT (b) REPLACE (true AS a) FROM L JOIN R USING (id)'
+  it.each(['true', '[1, 2]', 'STRUCT<a INT64, b STRING>(1, "b")'])('preserves local GoogleSQL EXCEPT, REPLACE and USING with %s', async expression => {
+    const text = `WITH L AS (SELECT 1 AS id, 2 AS a), R AS (SELECT 1 AS id, 3 AS b) SELECT * EXCEPT (b) REPLACE (${expression} -- keep AS outside this comment\r\n AS a) FROM L JOIN R USING (id)`
     const fx = setup([], text, true)
     const source = (name: string, id: number) => {
       const start = text.lastIndexOf(' ' + name + ' ') + 1
@@ -174,12 +193,14 @@ describe('passive stars and Quick Fix parity', () => {
         { kind: 'star', id: 1, scope: 0, sources: [2, 3], span: { start: text.indexOf('*'), end: text.indexOf(' FROM') } },
         source('L', 2), source('R', 3)]
     })
-    expect(entry.columns.map(c => c.sql)).toEqual(['id', 'true AS a'])
-    expect(entry.columns[1]).toMatchObject({ replaced: true })
+    expect(entry.columns.map(c => c.sql)).toEqual(['id', `${expression} AS a`])
+    const start = text.indexOf(expression, text.indexOf('REPLACE'))
+    expect(entry.columns[1]).toMatchObject({ replaced: true, replacementSpan: { start, end: start + expression.length } })
+    expect(entry.columns[1].inputs).toBeUndefined()
     expect(entry.columns[1].type).toBeUndefined()
     expect(fx.lookup).not.toHaveBeenCalled()
     await entry.invoke!()
-    expect(fx.state.text).toContain('SELECT id, true AS a FROM L')
+    expect(fx.state.text).toContain(`SELECT id, ${expression} AS a FROM L`)
     fx.fixes.dispose()
   })
 
@@ -256,6 +277,23 @@ describe('passive stars and Quick Fix parity', () => {
     expect(await run()).toBe('stale')
     expect(await fx.fixes.runExpandStarConfirm({ uri: 'query:1', version: 1, replacement: 'foo' })).toBe('stale')
     expect(fx.edit).not.toHaveBeenCalled()
+    fx.fixes.dispose()
+  })
+
+  it.each(['\n', '\r\n', ''])('keeps End in a wide statement unless it starts the next statement (separator %j)', async separator => {
+    const first = 'SELECT * FROM ds.Orders;'
+    const fx = setup(Array.from({ length: 20 }, (_, i) => 'c' + i), first + separator + 'SELECT 1', true)
+    const hygiene = fx.advisory()
+    await hygiene.refreshTab('q')
+    const context = { id: 'q', model: fx.model, editor: fx.editor, actions: [], current: () => true,
+      view: { provider: 'bigquery' as const }, caret: first.length, selections: [], existing: () => false }
+    for (const mode of ['always', 'statement'] as const) {
+      const settings = { ...defaultSettings, 'textEditor.queryHints.starAction.mode': mode,
+        'textEditor.queryHints.starAction.scope': mode === 'always' ? 'statement' as const : 'all' as const }
+      expect(wideStarActions(hygiene, { ...context, settings, caret: first.length - 1 })).toHaveLength(1)
+      expect(wideStarActions(hygiene, { ...context, settings })).toHaveLength(separator ? 1 : 0)
+    }
+    hygiene.dispose()
     fx.fixes.dispose()
   })
 

@@ -13,7 +13,7 @@ database management tools in one app, with SSMS's features and keys and a modern
 ## Highlights
 
 - **Query editor**: Monaco-based T-SQL editor with IntelliSense, Go To Definition (F12) and Peek (Ctrl+hover, Alt+F12), `GO`
-  batches, and a separate session per query tab.
+  batches, and a separate session per query tab. [Query hints](docs/language-services.md#query-hints) show types, row counts and links to retained results in SQL Server and BigQuery.
 - **Results** stay with each query, below the editor or to its right. Sort, filter, search, highlight, transpose,
   pivot, profile and compare in-memory results without running the query again. View [named results](docs/named-result-sets-scope.md)
   as tabs or stacked and export to CSV, tab-delimited text, JSON or Excel.

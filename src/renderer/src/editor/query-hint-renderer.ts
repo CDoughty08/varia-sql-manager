@@ -1,4 +1,5 @@
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
+import { codiconClass } from '../../../shared/icons'
 import { languageLimits } from '../../../shared/language-service'
 import { minimumFontSize, spaceScale } from '../../../shared/theme/metrics'
 import type { Disposable } from '../core/types'
@@ -217,6 +218,13 @@ export function renderQueryHints(
         button.type = 'button'
         button.className = more ? 'query-hint-overflow' : 'query-hint-action'
         button.textContent = label
+        if (!more && items[0].icon) {
+          const icon = page.createElement('span')
+          icon.className = codiconClass(items[0].icon)
+          icon.dataset.icon = items[0].icon
+          icon.setAttribute('aria-hidden', 'true')
+          button.prepend(icon)
+        }
         const detail = more ? (items.length === 1 ? 'Inspect 1 more hint' : `Inspect ${items.length} more hints`) : describe(items[0])
         if (appearance.hover) button.title = detail
         button.setAttribute(more ? 'aria-label' : 'aria-description', detail)
@@ -236,7 +244,7 @@ export function renderQueryHints(
       const overflowWidth = (count: number) => Math.ceil(measure('+' + count)) + spaceScale[3]
       const reserve = overflowWidth(overflow.length + labels.length)
       for (const item of labels) {
-        const needed = Math.ceil(measure(item.label)) + spaceScale[3]
+        const needed = Math.ceil(measure(item.label)) + spaceScale[3] + (item.icon ? size + spaceScale[1] : 0)
         if (needed > appearance.maxWidth || free - needed < (overflow.length || item !== labels.at(-1) ? reserve : 0)) overflow.push(item)
         else { free -= needed; add([item], item.label, false) }
       }

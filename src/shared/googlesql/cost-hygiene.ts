@@ -742,6 +742,40 @@ interface ResolvedTableMeta {
   readonly columnNames: ReadonlySet<string>
 }
 
+// A nested SELECT can use a range variable declared outside its block, including in a
+// later FROM clause. Index possible range names once per statement, limited to the
+// project and dataset names that could start a resolved multipart path.
+function nestedRangeNames(toks: readonly Tok[], tables: ReadonlyMap<string, ResolvedTableMeta>) {
+  const roots = new Set<string>()
+  for (const { path } of tables.values()) {
+    roots.add(path[0].toLowerCase())
+    roots.add(path[1].toLowerCase())
+  }
+  type Names = Map<string, { first: number, last: number }>
+  const nested = new Map<number, Names>()
+  let names: Names = new Map()
+  let depth = 0
+  for (let i = 0; i < toks.length; i++) {
+    const tok = toks[i]
+    if (isPunct(tok, '(')) depth++
+    else if (isPunct(tok, ')')) depth--
+    else if (!depth && isPunct(tok, ';')) names = new Map()
+    else if (depth && isWord(tok, 'SELECT')) nested.set(tok.start, names)
+    else if (isName(tok)) {
+      // An explicit alias replaces the implicit name of a table or field path.
+      const path = isPunct(toks[i + 1], '.', '-') || tok.kind === 'quotedIdentifier' ? readTableName(toks, i, toks.length) : undefined
+      if (path) i = path.next - 1
+      if (isWord(toks[i + 1], 'AS')) continue
+      const leaf = (path?.parts.at(-1) ?? tok.text).toLowerCase()
+      if (!roots.has(leaf)) continue
+      const use = names.get(leaf)
+      if (use) use.last = tok.start
+      else names.set(leaf, { first: tok.start, last: tok.start })
+    }
+  }
+  return nested
+}
+
 function sourceMatchesQualifier(source: StarFromSource, qualifier: string): boolean {
   const low = qualifier.toLowerCase()
   if (source.alias && source.alias.toLowerCase() === low) return true
@@ -829,12 +863,18 @@ export async function analyzeBigQueryCostHygieneResult(
 
   // Split statements by top-level `;` and analyze every query block under COST_HYGIENE_MAX_BLOCKS.
   const ctx: AnalysisContext = { blocks: [], nodes: [] }
-  const statements: TextSpan[] = []
+  const editableStatements: TextSpan[] = []
   let stmtStart = 0
   const statement = (end: number) => {
     const previous = ctx.blocks.length
     analyzeRange(toks, match, stmtStart, end, EMPTY_CTE_SCOPE, ctx)
-    if (ctx.blocks.length > previous) statements.push({ start: toks[stmtStart].start, end: (toks[end] ?? toks[end - 1]).end })
+    if (ctx.blocks.length === previous) return
+    // The advisory parser does not decode GoogleSQL hex, octal or Unicode escapes.
+    // A different table or an outer alias can share the spelling it approximates.
+    for (let i = stmtStart; i < end; i++) {
+      if (toks[i].kind === 'quotedIdentifier' && toks[i].text.includes('\\')) return
+    }
+    editableStatements.push({ start: toks[stmtStart].start, end: (toks[end] ?? toks[end - 1]).end })
   }
   for (let i = 0; i < toks.length; i++) {
     if (isPunct(toks[i], '(')) { i = match[i] >= 0 ? match[i] : toks.length; continue }
@@ -1010,6 +1050,7 @@ export async function analyzeBigQueryCostHygieneResult(
   // 2. `SELECT *` on wide tables (reusing QOL-08's `findStarsInQuery`, skipping struct wildcards).
   // SET and temporary DDL can change what a short table name denotes across the entire script.
   const changesDefaults = stars.length > 0 && toks.some(t => isWord(t, 'SET', 'CREATE', 'DROP', 'ALTER', 'EXECUTE', 'CALL'))
+  const nested = stars.length && toks.some(t => isPunct(t, '(')) ? nestedRangeNames(toks, metaByKey) : undefined
   for (const star of stars) {
     if (isStructWildcardStar(star, metaByKey, defaults)) continue
     const targetSources = selectedStarSources(star)
@@ -1018,8 +1059,17 @@ export async function analyzeBigQueryCostHygieneResult(
     // A wide table is enough for the warning, but an editor edit needs the whole selected shape.
     // For t.* rule out a same-named STRUCT field in every input before treating t as an alias.
     const qualifier = star.qualifier?.[0]?.toLowerCase()
+    const ranges = new Set<string>()
     const editable = !star.inExists && !(usesDefaults && changesDefaults) && star.sources.every(src => {
       if (src.kind !== 'object') return false
+      // A preceding range variable can make sales.items an implicit UNNEST even when a
+      // catalog table has exactly that path. Its columns cannot authorize a replacement.
+      if (src.parts.length > 1) {
+        const root = src.parts[0].toLowerCase()
+        const use = nested?.get(star.blockSpan.start)?.get(root)
+        if (ranges.has(root) || use && (use.first < star.blockSpan.start || use.last >= star.blockSpan.end)) return false
+      }
+      ranges.add(src.refName.toLowerCase())
       const path = resolveTablePath(src.parts, defaults)
       const meta = path && metaByKey.get(starPathKey(path))
       return meta?.editable && (!qualifier || !meta.columnNames.has(qualifier))
@@ -1034,7 +1084,7 @@ export async function analyzeBigQueryCostHygieneResult(
       if (meta.topLevelColumnCount >= COST_HYGIENE_WIDE_TABLE_MIN_COLUMNS && bytes >= COST_HYGIENE_WIDE_TABLE_MIN_BYTES) {
         const starExpr = star.qualifier ? `SELECT ${star.label}` : 'SELECT *'
         const owner = editable && starHints.length < COST_HYGIENE_MAX_HINTS &&
-          statements.find(s => s.start <= star.span.start && s.end >= star.span.end)
+          editableStatements.find(s => s.start <= star.span.start && s.end >= star.span.end)
         pushHint(starHints, {
           code: 'select-star-wide',
           severity: 'hint',

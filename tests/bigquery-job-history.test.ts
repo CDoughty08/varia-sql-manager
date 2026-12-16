@@ -227,6 +227,89 @@ function history(settings: Record<string, unknown> = {}) {
 }
 
 describe('Job History documents', () => {
+  const own = { connectionId: 'bq1', jobId: 'job_1', project: 'varia-alpha', location: 'US' }
+  it('opens only the verified top-level job in My jobs, even with an All users document', async () => {
+    const { service, api, handle, documents } = history()
+    const id = service.open('bq1')
+    service.setScope(id, 'all')
+    service.setText(id, 'old filter')
+    documents.newQuery()
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true }) })
+    expect(await service.openOwnJob(own, () => true)).toBe(true)
+    expect(api.bigQueryJob).toHaveBeenCalledExactlyOnceWith({ connectionId: 'bq1', jobId: 'job_1', location: 'US' })
+    expect(handle().args.at(-1)).toMatchObject({ scope: 'mine', jobs: [{ jobId: 'job_1', location: 'US' }] })
+    expect(documents.active?.id).toBe(id)
+    expect(service.get(id)).toMatchObject({ detailsOpen: true, text: '', expanded: [], selected: { jobId: 'job_1', mine: true },
+      details: { jobId: 'job_1', loading: false, value: { job: { location: 'US' } } } })
+  })
+
+  it('accepts only the exact script or child relationship and keeps child restrictions on the selected row', async () => {
+    const { service, api, documents } = history()
+    const child = { ...own, parentJobId: 'script_1' }
+    for (const patch of [{ parentJobId: 'script_2' }, { parentJobId: undefined }, { statement: 'SCRIPT' }, { statement: 'UPDATE' }]) {
+      api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, statement: 'SELECT', parentJobId: child.parentJobId, ...patch }) })
+      expect(await service.openOwnJob(child, () => true)).toBe(false)
+    }
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, statement: 'SELECT', parentJobId: child.parentJobId }) })
+    expect(await service.openOwnJob(child, () => true)).toBe(true)
+    const id = documents.active!.id
+    expect(service.get(id)?.selected).toMatchObject({ jobId: child.jobId, parentJobId: child.parentJobId })
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, statement: 'SCRIPT', childCount: 2, jobId: child.parentJobId }) })
+    expect(await service.openOwnJob({ ...own, jobId: child.parentJobId, script: true }, () => true)).toBe(true)
+    expect(service.get(id)?.selected).toMatchObject({ jobId: child.parentJobId, children: 2 })
+  })
+
+  it('never replaces newer navigation or filters while a job detail lookup is pending', async () => {
+    const { service, api, documents } = history()
+    const id = service.open('bq1')
+    service.setScope(id, 'all')
+    service.setText(id, 'my filter')
+    const source = documents.newQuery().id
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true }) })
+    const opening = service.openOwnJob(own, () => true)
+    documents.activate(id)
+    documents.activate(source)
+    expect(await opening).toBe(false)
+    expect(documents.active?.id).toBe(source)
+    expect(service.get(id)).toMatchObject({ text: 'my filter', filters: { scope: 'all' }, detailsOpen: false })
+  })
+
+  it('keeps a pinned execution on delayed grid mount without requesting details for stale All users rows', async () => {
+    const { service, grid, api, documents } = history()
+    const id = service.open('bq1')
+    service.setScope(id, 'all')
+    documents.newQuery()
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true }) })
+    expect(await service.openOwnJob(own, () => true)).toBe(true)
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    expect(service.get(id)?.selected?.jobId).toBe(own.jobId)
+    grid.select(cells({ job: 'other_job', mine: '0' }))
+    await Promise.resolve()
+    grid.select(cells({ location: 'EU' }))
+    await Promise.resolve()
+    expect(service.get(id)?.selected).toMatchObject({ jobId: own.jobId, mine: true, location: 'US' })
+    grid.select(cells())
+    await Promise.resolve()
+    expect(service.get(id)?.selected).toMatchObject({ jobId: own.jobId, user: 'ana@example.com' })
+    expect(api.bigQueryJob).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops stale, unverified, child and mismatched job links before opening a history tab', async () => {
+    const { service, api, live } = history()
+    expect(await service.openOwnJob({ ...own, project: 'other' }, () => true)).toBe(false)
+    expect(api.bigQueryJob).not.toHaveBeenCalled()
+    for (const patch of [{ jobId: 'other' }, { project: 'other' }, { location: 'EU' }, { referenceVerified: undefined }, { parentJobId: 'script_2' }]) {
+      api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, ...patch }) })
+      expect(await service.openOwnJob(own, () => true)).toBe(false)
+    }
+    let current = true
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true }) })
+    const opening = service.openOwnJob(own, () => current)
+    current = false
+    expect(await opening).toBe(false)
+    expect(live.open).not.toHaveBeenCalled()
+  })
+
   it('open one document per BigQuery connection on the bigquery.jobs source, pinning the jobs a link names', () => {
     const { service, documents, handle, live } = history()
     const id = service.open('bq1')

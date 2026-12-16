@@ -8,6 +8,16 @@ const inside = (placement: { x: number; y: number; maxHeight: number }, size: { 
   placement.x >= m && placement.y >= m && placement.x + size.width <= viewport.width - m && placement.y + Math.min(size.height, placement.maxHeight) <= viewport.height - m
 
 describe('menu placement', () => {
+  it('keeps a flipped query menu above the press after moving clear of the window buttons', () => {
+    const viewport = { width: 1024, height: 700 }, avoid = rect(880, 0, 144, 39)
+    const press = { kind: 'point', x: 980, y: 656 } as const
+    const size = { width: 365, height: 625 }
+    const placed = placeScrollingMenu(press, size, viewport, avoid, () => size.width + 15)
+    expect(placed.y).toBe(avoid.bottom + m)
+    expect(placed.y + placed.maxHeight).toBe(press.y)
+    expect(placed.x + size.width + 15).toBe(press.x)
+  })
+
   it('places a menu that scrolls by its width with the scroll bar, so one aligned right of a cell still ends at its edge', () => {
     // A tall menu below a cell near the right edge of a short window: it fits neither below nor above, so it scrolls.
     const viewport = { width: 1024, height: 700 }, size = { width: 260, height: 640 }, cell = rect(880, 300, 120, 24), bar = 15

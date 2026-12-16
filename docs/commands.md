@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (692)
+## Commands (700)
 
 ### File
 
@@ -160,6 +160,13 @@ keys it uses are listed below.
 | Activate Query Hint (not in the palette) | `editor.activateQueryHint` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | — |
 | Inspect Query Hints | `editor.inspectQueryHints` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Inspect Query Hints |
 | Show Query Hints Now | `editor.showQueryHints` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Show Hints Now |
+| Preview CTE at Caret | `editor.previewQueryCte` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Preview CTE at Caret |
+| Trace Query Column | `editor.traceQueryColumn` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Trace Query Column |
+| Inspect Column Trace… | `editor.inspectQueryTrace` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Inspect Column Trace… |
+| Next Trace Hop | `editor.nextQueryTrace` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Next Trace Hop |
+| Previous Trace Hop | `editor.previousQueryTrace` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Previous Trace Hop |
+| Return to Trace Origin | `editor.returnQueryTrace` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Return to Trace Origin |
+| Clear Column Trace | `editor.clearQueryTrace` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Clear Column Trace |
 | Toggle Query Hints for This Tab | `editor.toggleQueryHints` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Toggle Hints for This Tab |
 | Set Query Hint Visibility for This Tab… | `editor.setQueryHintMode` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Set Visibility for This Tab… |
 | Hide This Kind of Query Hint… | `editor.hideQueryHint` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | Editor context menu › Query Hints › Hide This Kind… |
@@ -219,6 +226,7 @@ keys it uses are listed below.
 | Disconnect | `query.disconnect` | — | — | — | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Connection › Disconnect |
 | Disconnect All Queries | `query.disconnectAll` | — | — | — | `anyDocumentConnected && !documentBusy` | Query › Connection › Disconnect All Queries |
 | Change Database… | `query.changeDatabase` | Ctrl+U | Ctrl+U | ⌘U | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Change Database… |
+| Describe Output Schema… | `editor.describeOutputSchema` | — | — | — | `activeDocumentIsQuery && !activeDocumentIsMultiServer` | — |
 | Copy (not in the palette) | `output.copy` | Ctrl+C (`outputGridFocus`) | Ctrl+C (`outputGridFocus`) | ⌘C (`outputGridFocus`) | Always | Query Output context menu › Copy |
 | Copy with Headers (not in the palette) | `output.copyWithHeaders` | Ctrl+Shift+C (`outputGridFocus`) | Ctrl+Shift+C (`outputGridFocus`) | ⇧⌘C (`outputGridFocus`) | Always | Query Output context menu › Copy with Headers |
 | Copy Raw (not in the palette) | `output.copyRaw` | — | — | — | Always | Query Output context menu › Copy Raw |
@@ -1078,6 +1086,13 @@ Right-click the query editor, or press Shift+F10 or the context-menu key in it. 
 | --- | --- | --- | --- |
 | `1_inspect` | **I**nspect Query Hints | `editor.inspectQueryHints` | Always |
 | `1_inspect` | **S**how Hints Now | `editor.showQueryHints` | Always |
+| `1_inspect` | Pr**e**view CTE at Caret | `editor.previewQueryCte` | Always |
+| `1_trace` | Tr**a**ce Query Column | `editor.traceQueryColumn` | Always |
+| `1_trace` | Inspect C**o**lumn Trace… | `editor.inspectQueryTrace` | Always |
+| `1_trace` | **N**ext Trace Hop | `editor.nextQueryTrace` | Always |
+| `1_trace` | **P**revious Trace Hop | `editor.previousQueryTrace` | Always |
+| `1_trace` | Return to Trace Ori**g**in | `editor.returnQueryTrace` | Always |
+| `1_trace` | C**l**ear Column Trace | `editor.clearQueryTrace` | Always |
 | `2_tab` | **T**oggle Hints for This Tab | `editor.toggleQueryHints` | Always |
 | `2_tab` | Set **V**isibility for This Tab… | `editor.setQueryHintMode` | Always |
 | `2_tab` | **H**ide This Kind… | `editor.hideQueryHint` | Always |

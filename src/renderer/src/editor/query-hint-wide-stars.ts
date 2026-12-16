@@ -20,13 +20,17 @@ export function wideStarActions(hygiene: Hygiene, context: {
   if (view.provider !== 'bigquery' || !settings['textEditor.googleSql.costHygieneHints']) return []
   const labels: QueryHintLabel[] = []
   const seen = new Set<number>()
+  const atLineEnd = (offset: number) => {
+    const { lineNumber, column } = model.getPositionAt(offset)
+    return column === model.getLineMaxColumn(lineNumber)
+  }
   for (const hint of hygiene.editableStars(id, model, editor)) {
     const site = hint.starSite
     const { start, end } = hint.span
     if (!site || site.usesDefaults && context.unverifiedDefaults || site.start > start || site.end < end ||
       site.end > model.getValueLength() || start < 0 || start >= end || seen.has(start) || context.existing(hint.span)) continue
     const visible = (at: number, ranges: readonly Span[]) => showsHint(settings, 'starAction', view, {
-      smart: true, current: site.start <= at && (at < site.end || at === site.end && at === model.getValueLength()),
+      smart: true, current: site.start <= at && (at < site.end || at === site.end && atLineEnd(at)),
       selected: ranges.some(s => s.start !== s.end && s.start < end && s.end > start),
       hasSelection: ranges.some(s => s.start !== s.end)
     })
