@@ -220,12 +220,16 @@ internal sealed partial class GoogleSqlQueryHints
                 if (!facts.Add(new QueryHintItem(temp.Scope, "scope", Span(create), DeclarationKind: temp.Kind,
                     Declaration: temp.Name, Identifier: temp.Identifier))) return false;
             }
+            // A case variant can rule out a unique column order, including in
+            // non-ASCII names for which positive bindings require exact spelling.
+            HashSet<string> names = new(StringComparer.OrdinalIgnoreCase);
             foreach (var element in create.Columns!.Elements)
             {
                 token.ThrowIfCancellationRequested();
                 if (element is not GoogleSqlColumnDefinition { Type: not null } column ||
                     Identifier(column.Name) is not { } name) return UnknownDeclaration("unsupported");
-                if (!temp.Columns.TryAdd(Key(name), publish ? next : -1)) return UnknownDeclaration("ambiguous");
+                if (!names.Add(name) || !temp.Columns.TryAdd(Key(name), publish ? next : -1))
+                    return UnknownDeclaration("ambiguous");
                 if (publish && !facts.Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
                     Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax")))) return false;
             }

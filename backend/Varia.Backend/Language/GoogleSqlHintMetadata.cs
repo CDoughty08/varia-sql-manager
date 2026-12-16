@@ -126,7 +126,8 @@ internal sealed partial class GoogleSqlHintCatalog
                 if (field.Parent >= 0) continue;
                 // A path may instead access a field on a STRUCT or JSON column named like the alias.
                 var scalar = field.Type is { } type ? Scalar(type) : null;
-                if (scalar is null or "JSON" && (Identifiers.Equals(a, field.Name) || Identifiers.Equals(b, field.Name))) return null;
+                if (scalar is null or "JSON" && (StringComparer.OrdinalIgnoreCase.Equals(a, field.Name) ||
+                    StringComparer.OrdinalIgnoreCase.Equals(b, field.Name))) return null;
                 if (field.Mode is "NULLABLE" or "REQUIRED" && scalar is not null) fields.Add(field.Name);
             }
             return fields;
