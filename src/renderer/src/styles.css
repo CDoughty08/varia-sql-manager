@@ -4310,6 +4310,14 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .toast-actions button { padding: 2px 8px; border-color: var(--varia-button-border); }
 .toast-status { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .toast-close { flex: none; }
+/* A repeated notice's count (×3), beside the close button; the header above the stack counts the toasts and clears them. */
+.toast-count { flex: none; margin-top: 2px; padding: 0 5px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
+.toast-stack-header { display: flex; align-items: center; gap: var(--varia-space-2); padding: 2px 2px 2px var(--varia-space-2); pointer-events: auto; border: 1px solid var(--varia-notifications-border); border-radius: var(--varia-radius-sm); background: var(--varia-notifications-background); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+.toast-stack-count { font-variant-numeric: tabular-nums; }
+.toast-clear-all { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 1px 6px; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-notifications-foreground); font-size: inherit; line-height: inherit; cursor: pointer; }
+.toast-clear-all:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+.toast-clear-all:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
+.toast-clear-all .codicon { font-size: var(--varia-glyph-sm); }
 .toast-more { margin: 0; padding: 2px var(--varia-space-2); pointer-events: auto; border-radius: var(--varia-radius-sm); background: var(--varia-notifications-background); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 @media (forced-colors: active) {
   /* A toast keeps its outline, and its glyph says the severity as its role's label does. */

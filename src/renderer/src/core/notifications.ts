@@ -29,7 +29,11 @@ export interface ToastInput {
   /** Observe the actual card while it is mounted in the toast stack. */
   readonly onMount?: (element: HTMLElement) => (() => void) | undefined
 }
-export interface Toast extends ToastInput { readonly id: number }
+export interface Toast extends ToastInput {
+  readonly id: number
+  /** How many times this same notice has been raised while it was there (absent for once); see `sameNotice`. */
+  readonly count?: number
+}
 export interface NotificationSnapshot {
   /** The toasts on screen, oldest first; at most `notificationLimits.visible`. */
   readonly visible: readonly Toast[]
@@ -52,6 +56,17 @@ export interface NotificationSnapshot {
 export const notificationLimits = { visible: 3, queued: 20, message: 500, actions: 2, autoHideMs: 8000 } as const
 
 const bounded = (text: string) => text.length > notificationLimits.message ? text.slice(0, notificationLimits.message - 1) + '…' : text
+const sameReport = (a: ToastInput['report'], b: ToastInput['report']) => a === b || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b))
+const sameActions = (a: ToastInput['actions'], b: ToastInput['actions']) => (a?.length ?? 0) === (b?.length ?? 0) && (a ?? []).every((action, index) => action.label === b?.[index]?.label)
+/**
+ * Whether an unkeyed toast repeats one already there (same severity, sentence, details and action labels), so a command
+ * run again (Format Document on the same query, say) counts up one toast instead of stacking copies. Keyed toasts
+ * already replace their own, and a toast with `onDismiss` or `onMount` keeps its own lifecycle, so neither is merged.
+ */
+const sameNotice = (toast: Toast, input: ToastInput, message: string) => toast.key === undefined && input.key === undefined
+  && !toast.onDismiss && !input.onDismiss && !toast.onMount && !input.onMount
+  && toast.severity === input.severity && toast.message === message && toast.priority === input.priority && toast.autoHide === input.autoHide
+  && sameReport(toast.report, input.report) && sameActions(toast.actions, input.actions?.slice(0, notificationLimits.actions))
 /** Whether a toast leaves by itself. */
 export const autoHides = (toast: ToastInput) => toast.autoHide !== undefined ? toast.autoHide : toast.severity !== 'error' && !toast.actions?.length
 
@@ -75,13 +90,17 @@ export class NotificationService extends SnapshotStore<NotificationSnapshot> imp
     this.timers = options.timers ?? browserTimers
   }
 
-  /** Shows a toast (or queues it behind three), and returns its id for `dismiss`. */
+  /** Shows a toast (or queues it behind three, or counts up the same notice already there), and returns its id for `dismiss`. */
   notify(input: ToastInput): number {
     if (this.disposed) return 0
     const previouslyVisible = this.toasts.slice(0, notificationLimits.visible)
-    const replaced = input.key === undefined ? -1 : this.toasts.findIndex(item => item.key === input.key)
+    const message = bounded(input.message)
+    const repeated = input.key === undefined ? this.toasts.findIndex(item => sameNotice(item, input, message)) : -1
+    const replaced = repeated >= 0 ? repeated : input.key === undefined ? -1 : this.toasts.findIndex(item => item.key === input.key)
     const id = replaced >= 0 ? this.toasts[replaced].id : this.nextId++
-    const toast: Toast = { ...input, id, message: bounded(input.message), actions: input.actions?.slice(0, notificationLimits.actions) }
+    const count = repeated >= 0 ? (this.toasts[repeated].count ?? 1) + 1 : undefined
+    // A repeat takes the newest actions (their callbacks may act on newer state) and keeps the toast's place, as a key does.
+    const toast: Toast = { ...input, id, message, actions: input.actions?.slice(0, notificationLimits.actions), ...count ? { count } : {} }
     let dropped: Toast | undefined
     if (replaced >= 0) {
       // Its hold stays (the pointer or focus is still on it); only its time starts over, for the new sentence.
@@ -170,7 +189,7 @@ export class NotificationService extends SnapshotStore<NotificationSnapshot> imp
     this.update()
   }
 
-  /** Notifications: Clear All. */
+  /** Clear All Notifications, from the palette or the stack's Clear all button: every toast, shown or waiting. */
   clear(): void {
     const removed = this.toasts
     for (const toast of removed) this.forget(toast.id)

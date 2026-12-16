@@ -90,6 +90,33 @@ it.each(['main', 'SSIS popout'])('dismissal in %s with no prior focus never rais
   } finally { act(() => root.unmount()); notifications.dispose() }
 })
 
+it.each(['main', 'SSIS popout'])('Clear all in %s empties the stack and returns focus to where it came from', host => {
+  const owner = host === 'main' ? document : popout().document
+  const origin = owner.createElement('button')
+  owner.body.append(origin)
+  const holder = owner.createElement('div')
+  owner.body.append(holder)
+  const root = createRoot(holder)
+  const notifications = new NotificationService()
+  const dismissed = vi.fn()
+  notifications.notify({ severity: 'warning', message: 'Formatting skipped 2 regions.', onDismiss: dismissed })
+  notifications.notify({ severity: 'error', message: 'Save failed.' })
+  const render = () => act(() => root.render(createElement(Toasts, { notifications, snapshot: notifications.getSnapshot(), focusFallback: vi.fn() })))
+  const stop = notifications.subscribe(render)
+  try {
+    render()
+    expect(holder.querySelector('.toast-stack-count')?.textContent).toBe('2 notifications')
+    // Focus arrives in the stack from the button, as Focus Notifications moves it there.
+    act(() => { origin.focus(); holder.querySelector<HTMLElement>('.toast:last-of-type')!.focus() })
+    const clear = holder.querySelector<HTMLButtonElement>('.toast-clear-all')!
+    act(() => { clear.focus(); clear.click() })
+    expect(notifications.getSnapshot()).toMatchObject({ visible: [], queued: 0 })
+    expect(dismissed).toHaveBeenCalledOnce()
+    expect(holder.querySelector('.toast-stack')).toBeNull()
+    expect(owner.activeElement).toBe(origin)
+  } finally { stop(); act(() => root.unmount()); notifications.dispose() }
+})
+
 it('returns to the local SQL editor only while its workspace is visible', () => {
   const node = document.createElement('div')
   document.body.append(node)

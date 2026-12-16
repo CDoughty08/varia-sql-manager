@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixes
+
+#### Workbench
+
+- **Stacked notifications:** When more than one notification is open, a header above them shows how many there are and offers Clear all\. A notice that repeats, such as the same formatter warning after Format Document runs again, counts up on one notification \(×3\) instead of stacking copies\.
+
 ## [0.12.0] - 2026-12-15
 
 Keep results beside the query that produced them, run one statement at a time and preview formatting for T\-SQL and GoogleSQL\. Compare results across tabs, investigate slow queries in Query Store and follow Agent jobs and SSIS executions across servers\. On upgrade, Varia copies your work into a separate profile for 0\.12\.

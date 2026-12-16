@@ -212,6 +212,77 @@ describe('notification service', () => {
     notifications.clear()
     expect(notifications.getSnapshot().tucked).toBe(false)
   })
+  it('counts a repeated unkeyed notice up on one toast, keeping its id, place and hold and starting its time over', () => {
+    const { notifications, timers } = service()
+    const ran: string[] = []
+    const warn = (run = 'first') => notifications.notify({ severity: 'warning', message: 'Formatting skipped 2 regions.', actions: [{ label: 'Open Formatter Studio', run: () => ran.push(run) }] })
+    const first = warn()
+    const other = notifications.notify({ severity: 'info', message: 'Other.' })
+    notifications.hold(first, true)
+    expect(warn('second')).toBe(first)
+    expect(warn('third')).toBe(first)
+    const [repeated] = notifications.getSnapshot().visible
+    expect(notifications.getSnapshot().visible.map(toast => [toast.id, toast.count])).toEqual([[first, 3], [other, undefined]])
+    // Each repeat is read again, and the newest actions run.
+    expect(notifications.getSnapshot().announcement).toMatchObject({ toastId: first, text: 'Formatting skipped 2 regions.' })
+    notifications.run(first, repeated.actions![0])
+    expect(ran).toEqual(['third'])
+    // A repeat of an information toast that leaves by itself gets its full time again.
+    const info = notifications.notify({ severity: 'info', message: 'Already formatted.' })
+    timers.advance(notificationLimits.autoHideMs - 1)
+    expect(notifications.notify({ severity: 'info', message: 'Already formatted.' })).toBe(info)
+    timers.advance(notificationLimits.autoHideMs - 1)
+    expect(messages(notifications)).toContain('Already formatted.')
+    timers.advance(1)
+    expect(messages(notifications)).not.toContain('Already formatted.')
+    // Dismissing the counted toast removes it whole; the next one starts at one again.
+    notifications.notify({ severity: 'warning', message: 'Repeat.' })
+    const repeat = notifications.notify({ severity: 'warning', message: 'Repeat.' })
+    notifications.dismiss(repeat)
+    expect(notifications.notify({ severity: 'warning', message: 'Repeat.' })).not.toBe(repeat)
+    expect(notifications.getSnapshot().visible.find(toast => toast.message === 'Repeat.')?.count).toBeUndefined()
+  })
+  it('keeps different notices, keyed ones and ones with their own lifecycle apart', () => {
+    const { notifications } = service()
+    const notice = { severity: 'warning', message: 'Could not format.' } as const
+    notifications.notify(notice)
+    notifications.notify({ ...notice, severity: 'error' })
+    notifications.notify({ ...notice, message: 'Could not format the statement.' })
+    notifications.notify({ ...notice, actions: [{ label: 'Open Formatter Studio', run: () => {} }] })
+    notifications.notify({ ...notice, key: 'format:t1' })
+    notifications.notify({ ...notice, onDismiss: () => {} })
+    notifications.notify({ ...notice, priority: 'high' })
+    notifications.notify({ ...notice, autoHide: false })
+    notifications.notify({ severity: 'error', message: 'Failed.', report: { code: 'SQL_ERROR', details: { number: 1 } } })
+    notifications.notify({ severity: 'error', message: 'Failed.', report: { code: 'SQL_ERROR', details: { number: 2 } } })
+    const snapshot = notifications.getSnapshot()
+    expect(snapshot.visible.length + snapshot.queued).toBe(10)
+    expect(snapshot.visible.every(toast => toast.count === undefined)).toBe(true)
+    // The same report counts up, and a queued repeat stays queued.
+    notifications.notify({ severity: 'error', message: 'Failed.', report: { code: 'SQL_ERROR', details: { number: 2 } } })
+    expect(notifications.getSnapshot().queued).toBe(7)
+    notifications.clear()
+    expect(notifications.getSnapshot()).toMatchObject({ visible: [], queued: 0, tucked: false })
+  })
+  it('clears every toast, shown and waiting, calls each onDismiss once, and ends any hold or timer', () => {
+    const { notifications, timers } = service()
+    const dismissed: string[] = []
+    const held = notifications.notify({ severity: 'info', message: 'Held.' })
+    notifications.notify({ severity: 'error', message: 'Shown.', onDismiss: () => dismissed.push('shown') })
+    for (let index = 0; index < 4; index++) notifications.notify({ severity: 'warning', message: `Waiting ${index}.`, onDismiss: () => dismissed.push(`waiting ${index}`) })
+    notifications.notify({ severity: 'warning', message: 'Waiting 0.' })
+    notifications.hold(held, true)
+    notifications.clear()
+    expect(dismissed).toEqual(['shown', 'waiting 0', 'waiting 1', 'waiting 2', 'waiting 3'])
+    expect(notifications.getSnapshot()).toMatchObject({ visible: [], queued: 0 })
+    // Neither a stale timer nor the old hold reaches the next toast.
+    const next = notifications.notify({ severity: 'info', message: 'Next.' })
+    notifications.hold(held, false)
+    timers.advance(notificationLimits.autoHideMs)
+    expect(notifications.getSnapshot().visible.map(toast => toast.id)).not.toContain(next)
+    notifications.dismiss(held)
+    expect(dismissed).toHaveLength(5)
+  })
   it('invokes onDismiss when a queued toast is evicted past the queue cap', () => {
     const { notifications } = service()
     const evicted: string[] = []
@@ -228,7 +299,7 @@ describe('notification service', () => {
 })
 
 describe('toast stack', () => {
-  const noop = { dismiss: () => {}, run: () => {}, hold: () => {} }
+  const noop = { dismiss: () => {}, run: () => {}, hold: () => {}, clear: () => {} }
   it('draws each toast with its glyph, a word for its severity, its actions and a close button, and live regions', () => {
     const { notifications } = service()
     notifications.notify({ severity: 'info', message: 'Saved 400 rows to w1.csv.', actions: [{ label: 'Show results', run: () => {} }] })
@@ -247,6 +318,30 @@ describe('toast stack', () => {
     expect(markup).toContain('aria-label="Error" aria-describedby="m2" tabindex="-1"><span class="codicon codicon-error toast-icon" data-icon="error" aria-hidden="true"></span><div class="toast-body"><p id="m2" class="toast-message">The package failed.</p>'
       + '<div class="toast-actions"><button type="button">Copy details</button><span class="toast-status" role="status"></span></div>')
     expect(markup).toContain('<div class="visually-hidden" role="status"></div><div class="visually-hidden" role="alert"><span>The package failed.</span></div>')
+  })
+  it('counts the stack in a header with Clear all only once there is more than one toast, and shows a repeat\'s count', () => {
+    const { notifications } = service()
+    notifications.notify({ severity: 'warning', message: 'Formatting skipped 2 regions.' })
+    const single = renderToStaticMarkup(createElement(Toasts, { snapshot: notifications.getSnapshot(), notifications: noop }))
+    expect(single).not.toContain('toast-stack-header')
+    expect(single).not.toContain('toast-count')
+    notifications.notify({ severity: 'warning', message: 'Formatting skipped 2 regions.' })
+    notifications.notify({ severity: 'warning', message: 'Formatting skipped 2 regions.' })
+    const repeated = renderToStaticMarkup(createElement(Toasts, { snapshot: notifications.getSnapshot(), notifications: noop }))
+    // Still one toast: no header, but its count, which its description reads after the sentence.
+    expect(repeated).not.toContain('toast-stack-header')
+    const [messageId, countId] = /aria-describedby="([^" ]+) ([^"]+)"/.exec(repeated)!.slice(1)
+    expect(repeated).toContain(`<p id="${messageId}" class="toast-message">Formatting skipped 2 regions.</p>`)
+    expect(repeated).toContain(`<span id="${countId}" class="toast-count" title="Shown 3 times"><span aria-hidden="true">×3</span><span class="visually-hidden">Shown 3 times</span></span>`)
+    for (let index = 0; index < 4; index++) notifications.notify({ severity: 'info', message: `I${index}.` })
+    const stacked = renderToStaticMarkup(createElement(Toasts, { snapshot: notifications.getSnapshot(), notifications: noop }))
+    expect(stacked).toContain('<section class="toast-stack" aria-label="Notifications"><div class="toast-stack-header"><span class="toast-stack-count" aria-live="polite" aria-atomic="true">5 notifications</span>'
+      + '<button type="button" class="toast-clear-all" aria-label="Clear all notifications" title="Clear All Notifications"><span class="codicon codicon-clear-all" data-icon="clear-all" aria-hidden="true"></span>Clear all</button></div>')
+    expect(stacked).toContain('<p class="toast-more">2 more notifications</p>')
+    // The header is no toast: the stack's groups are still only the toasts.
+    expect([...stacked.matchAll(/role="group"/g)]).toHaveLength(notificationLimits.visible)
+    notifications.setTucked(true)
+    expect(renderToStaticMarkup(createElement(Toasts, { snapshot: notifications.getSnapshot(), notifications: noop }))).not.toContain('toast-stack-header')
   })
   it('counts the toasts waiting, and keeps the live regions, empty, when nothing shows', () => {
     const { notifications } = service()
