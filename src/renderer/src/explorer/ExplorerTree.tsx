@@ -20,16 +20,20 @@ const { rowHeight } = explorerLimits
 /** The live region speaks the latest announcement once things settle, as a screen reader cannot keep up with every page. */
 const announceDelayMs = 500
 /**
- * Where a dragged server drops: above or below a server row; `end` (the background) draws the line below the tree's last row.
- * `folder` is a Connection Folder row whose last shown row is `rowId`: below it a server goes last in that folder, a folder after it.
+ * Where a dragged server drops: above or below a server row, or `into` a Connection Folder's header (last in it); `end` (the
+ * background) draws the line below the tree's last row. `folder` is a Connection Folder row whose last shown row is `rowId`:
+ * below it a server goes last in that folder, a folder after it. `depth` is the tree level the server lands at, where its line
+ * starts, so a place in a folder and one among the ungrouped servers below the same row draw different lines.
  */
-interface DropMark { readonly rowId: number; readonly edge: DropEdge; readonly end?: true; readonly folder?: number }
+interface DropMark { readonly rowId: number; readonly edge: DropEdge | 'into'; readonly end?: true; readonly folder?: number; readonly depth?: number }
 /** The line below Connection Folder row `folderRow`'s last shown row, unless the dragged folder (`from`) is that folder. */
 function afterFolderMark(rows: VisibleRows, folderRow: number, from?: number): DropMark | undefined {
   if (folderRow < 0 || rows.ids[folderRow] === from) return undefined
   return { rowId: rows.ids[lastDescendant(rows, folderRow)], edge: 'after', folder: rows.ids[folderRow] }
 }
-const sameMark = (left: DropMark | undefined, right: DropMark): boolean => !!left && left.rowId === right.rowId && left.edge === right.edge && left.end === right.end && left.folder === right.folder
+const sameMark = (left: DropMark | undefined, right: DropMark): boolean => !!left && left.rowId === right.rowId && left.edge === right.edge && left.end === right.end && left.folder === right.folder && left.depth === right.depth
+/** Where a mark's line starts: the indent of the level the dragged row lands at (full width at the roots). */
+const dropIndentOf = (mark: DropMark): number | undefined => mark.depth && mark.depth > 1 ? (mark.depth - 1) * explorerLimits.indent : undefined
 interface FollowedQuery {
   readonly query: string
   readonly connection: string
@@ -136,6 +140,7 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
   }, [clearServerPointer])
   useEffect(() => clearServerPointer, [clearServerPointer])
   const layout = useMemo(() => rowLayout(rows), [rows])
+  const folderEndsTree = connectionFolderEndingAt(rows, rows.count - 1) >= 0
   const latest = useRef({ rows, layout })
   latest.current = { rows, layout }
   const bands = pinnedServerBands(layout, view.top, view.height, topLimit, bottomLimit)
@@ -467,7 +472,7 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
         // even when that row is the tree's last: only the background below it drops a server last among the ungrouped.
         const folderRow = connectionFolderEndingAt(rows, rowIndex(rows, rowId))
         if (folderRow >= 0 && rows.ids[folderRow] !== rowId) {
-          const mark: DropMark = { rowId, edge, folder: rows.ids[folderRow] }
+          const mark: DropMark = { rowId, edge, folder: rows.ids[folderRow], depth: rows.levels[folderRow] + 1 }
           event.preventDefault()
           if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
           setDropMark(current => sameMark(current, mark) ? current : mark)
@@ -480,8 +485,11 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
       if (from === undefined || (!end && !folderTarget && !explorer.serverPlace(rowId))) { setDropMark(undefined); return }
       event.preventDefault()
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-      if (end && !folderTarget) setDropMark(mark => mark?.end && mark.rowId === last ? mark : { rowId: last, edge: 'after', end: true })
-      else setDropMark(mark => sameMark(mark, { rowId, edge }) ? mark : { rowId, edge })
+      // A server over a folder's header goes last in the folder, however far below the header that is: the header is outlined.
+      const mark: DropMark = folderTarget ? { rowId, edge: 'into' }
+        : end ? { rowId: last, edge: 'after', end: true }
+        : { rowId, edge, depth: rows.levels[rowIndex(rows, rowId)] }
+      setDropMark(current => sameMark(current, mark) ? current : mark)
     },
     dragEnd: () => { dragging.current = undefined; draggingPin.current = undefined; draggingFolder.current = undefined; setDropMark(undefined); serverDrop.end() },
     // The pointer's row stays known while it rests, so pressing Peek on Hover's modifier peeks it without a move.
@@ -551,7 +559,7 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
       if (!source?.connectionFolderId || !target?.connectionFolderId || !connectionFolders) return
       const ids = connectionFolders.getSnapshot().folders.map(folder => folder.id)
       if (!ids.includes(target.connectionFolderId)) return
-      const at = connectionDropSlot(ids, source.connectionFolderId, { key: target.connectionFolderId, edge: mark.folder !== undefined ? 'after' : mark.edge })
+      const at = connectionDropSlot(ids, source.connectionFolderId, { key: target.connectionFolderId, edge: mark.folder === undefined && mark.edge === 'before' ? 'before' : 'after' })
       if (at !== undefined) connectionFolders.reorderFolder(source.connectionFolderId, at)
       return
     }
@@ -587,7 +595,7 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
           const parentFolder = targetNode.parent ? explorer.node(targetNode.parent) : undefined
           if (parentFolder?.syntheticKind === 'connectionFolder' && parentFolder.connectionFolderId) {
             const targetKey = explorer.folderMemberKeyOf(targetNode.id)
-            dropInFolder(parentFolder, targetKey ? { key: targetKey, edge: mark.edge } : undefined)
+            dropInFolder(parentFolder, targetKey && mark.edge !== 'into' ? { key: targetKey, edge: mark.edge } : undefined)
             return
           }
           connectionFolders.assignConnection(memberKey, undefined)
@@ -737,9 +745,13 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
             active={!!node && node.kind === 'server' && node.connectionId === activeConnectionId} color={node?.kind === 'server' ? accents.get(node.connectionId) : undefined} environment={node?.kind === 'server' ? environments.get(node.connectionId) : undefined}
             actions={actions} menuTarget={rowTarget} renaming={renaming !== undefined && rowId === renaming}
             status={kind === RowKind.Node && node ? rowStatus(statuses.get(node.connectionId), node, agentTree, ssisExplorer) : undefined}
-            recovery={label && recovery ? { label, run: () => act(recovery, rows) } : undefined} drop={dropAt?.end ? (index === rows.count - 1 ? 'after' : undefined) : dropAt?.rowId === rowId ? dropAt.edge : undefined} />
+            recovery={label && recovery ? { label, run: () => act(recovery, rows) } : undefined} drop={dropAt?.end ? (index === rows.count - 1 ? 'after' : undefined) : dropAt?.rowId === rowId ? dropAt.edge : undefined}
+            dropIndent={!dropAt?.end && dropAt?.rowId === rowId ? dropIndentOf(dropAt) : undefined} />
         })}
       </div>
+      {/* When a Connection Folder ends the tree, below its last row a server goes last in it: this row of background below
+          everything stays, even in a tree that fills its pane, for the drop that takes a server out of its folder. */}
+      {folderEndsTree && <div className="explorer-drop-gutter" aria-hidden="true" style={{ height: rowHeight }} />}
     </div>
     {/* Keyed by the announcement, so the same sentence again is a new node, which screen readers speak again. */}
     <div className="visually-hidden" role="status">{announcement && <span key={announcement.id}>{announcement.text}</span>}</div>

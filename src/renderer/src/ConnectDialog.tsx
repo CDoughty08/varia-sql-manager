@@ -1962,8 +1962,13 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
             {filter && <button type="button" className="ui-button icon-button connection-filter-clear" aria-label="Clear filter" onClick={() => { setFilter(''); filterInput.current?.focus() }}><Icon name="close" /></button>}
           </div>
           <div id="connection-sources" className="connection-sources" role="tabpanel" aria-label={tab === 'history' ? 'History' : 'Browse'}
-            // The empty space under the last list drops as the ungrouped lists do; gaps between the lists above it do not.
-            onDragOver={event => { if (tab === 'history' && belowRail(event)) belowFoldersDragOver(event) }}
+            // The empty space under the last list drops as the ungrouped lists do. Anything else no list took (a gap between the
+            // lists, the folder bar) drops nothing, so no line or outline may stay from the list the drag left.
+            onDragOver={event => {
+              if (tab !== 'history' || event.defaultPrevented) return
+              if (belowRail(event)) belowFoldersDragOver(event)
+              if (!event.defaultPrevented && folderDropTarget) setFolderDropTarget(undefined)
+            }}
             onDrop={event => { if (tab === 'history' && belowRail(event)) belowFoldersDrop(event) }}
             onDragLeave={event => { if (folderDropTarget && !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setFolderDropTarget(undefined) }}>
             {!loaded && <p className="connection-empty">Loading saved connections…</p>}

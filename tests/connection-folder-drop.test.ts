@@ -14,6 +14,8 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import ExplorerTree from '../src/renderer/src/explorer/ExplorerTree'
 import { connectionFolderEndingAt, flatten, lastConnectionFolderRow, type NodeTable, type TreeNode } from '../src/renderer/src/explorer/tree-model'
 import { readyBackend, workbenchFixture } from './fixtures/workbench'
+import { stylesheetRules } from './fixtures/css-rules'
+import { compare, selectorParts, specificity } from './fixtures/css-cascade'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -204,12 +206,16 @@ describe('Connect dialog drops at the end of the list', () => {
       await fire(alpha, 'drop', transfer)
       expect(order()).toEqual([keys[2], keys[0], keys[1]])
 
-      // The empty space under the lists takes a connection out of its folder.
+      // The empty space under the lists takes a connection out of its folder. A gap between the lists drops nothing, so
+      // passing over it clears the outline the folder above drew.
       const rail = host.querySelector('#connection-sources')!
       box(rail.lastElementChild!, 0, 300)
       transfer = dataTransfer()
       await fire(row(1), 'dragstart', transfer)
+      await fire(alpha, 'dragover', transfer)
+      expect(alpha.classList.contains('connect-folder-drop-active')).toBe(true)
       await fire(rail, 'dragover', transfer, 250)
+      expect(alpha.classList.contains('connect-folder-drop-active')).toBe(false)
       expect(service.folderIdOf(keys[0])).toBe(folderAId)
       await fire(rail, 'drop', transfer, 250)
       expect(service.folderIdOf(keys[0])).toBe(folderAId)
@@ -311,10 +317,73 @@ describe('Object Explorer drops at the end of a folder', () => {
       await fire(tree, 'drop', transfer)
       expect(service.getSnapshot().folders.map(folder => folder.id)).toEqual([folderAId, folderBId])
       expect(service.getSnapshot().itemOrder?.[folderAId]).toEqual([keyC])
+
+      // A server over an open folder's header goes last in it: the header is outlined, with no line beside it that would
+      // point into the folder above.
+      expect(rows().nodes.slice(0, rows().count).map(node => node?.label)).toEqual(['Alpha', 'end-srv-c', 'Beta', 'end-srv-a', 'end-srv-b'])
+      transfer = dataTransfer()
+      box(rowOf('Beta'), 100, 22)
+      await fire(rowOf('end-srv-c'), 'dragstart', transfer)
+      await fire(rowOf('Beta'), 'dragover', transfer, 120)
+      expect(rowOf('Beta').getAttribute('data-drop')).toBe('into')
+      expect(rowOf('Beta').querySelector('.oe-drop-line')).toBeNull()
+      expect(rowOf('end-srv-c').hasAttribute('data-drop')).toBe(false)
+      await fire(tree, 'drop', transfer)
+      expect(service.getSnapshot().itemOrder?.[folderBId]).toEqual([keyA, keyB, keyC])
+
+      // Every server is in a folder and the last folder ends the tree. Below its last row a server goes last in that folder,
+      // its line at the folder's indent; the row of background kept below the tree takes it out of its folder, its line full width.
+      expect(rows().nodes.slice(0, rows().count).map(node => node?.label)).toEqual(['Alpha', 'Beta', 'end-srv-a', 'end-srv-b', 'end-srv-c'])
+      const gutter = () => tree.querySelector<HTMLElement>('.explorer-drop-gutter')
+      expect(gutter()).not.toBeNull()
+      transfer = dataTransfer()
+      box(rowOf('end-srv-c'), 200, 44)
+      await fire(rowOf('end-srv-a'), 'dragstart', transfer)
+      await fire(rowOf('end-srv-c'), 'dragover', transfer, 238)
+      expect(rowOf('end-srv-c').getAttribute('data-drop')).toBe('after')
+      expect(rowOf('end-srv-c').querySelector<HTMLElement>('.oe-drop-line')!.style.insetInlineStart).toBe('16px')
+      await fire(gutter()!, 'dragover', transfer, 310)
+      expect(rowOf('end-srv-c').getAttribute('data-drop')).toBe('after')
+      expect(rowOf('end-srv-c').querySelector<HTMLElement>('.oe-drop-line')!.style.insetInlineStart).toBe('')
+      await fire(tree, 'drop', transfer)
+      expect(service.folderIdOf(keyA)).toBeUndefined()
+      expect(rows().nodes.slice(0, rows().count).map(node => node?.label)).toEqual(['Alpha', 'Beta', 'end-srv-b', 'end-srv-c', 'end-srv-a'])
+      // An ungrouped server ends the tree now: the lower half of its last row drops last among them, so no row is kept.
+      expect(gutter()).toBeNull()
     } finally {
       act(() => root.unmount())
       host.remove()
       workbench.dispose()
     }
+  })
+})
+
+describe('Connect rail drop targets', () => {
+  // happy-dom lays nothing out, so the drops above cannot see a margin no handler covers: the stylesheet is checked instead.
+  const rules = stylesheetRules().filter(rule => rule.at.length === 0)
+  /** The winning value of `property` (or its `margin` shorthand) among the rules whose selector is one of `selectors`. */
+  const winner = (selectors: readonly string[], property: string) => {
+    let best: { value: string; rank: [number, number, number] } | undefined
+    for (const rule of rules) {
+      for (const part of selectorParts(rule.selector)) {
+        if (!selectors.includes(part.replace(/\s+/g, ' '))) continue
+        for (const declaration of rule.declarations) {
+          if (declaration.property !== property && declaration.property !== property.split('-')[0]) continue
+          const rank = specificity(part)
+          if (!best || compare(rank, best.rank) >= 0) best = { value: declaration.value, rank }
+        }
+      }
+    }
+    return best?.value
+  }
+  it('leave no margin under a folder\'s last row, where a connection drops last in it', () => {
+    // A margin is outside the folder's box: a drop there reached no folder and was refused.
+    const folder = ['.connection-sources details', '.connect-folder-section', 'details.connect-folder-section', '.connection-sources details.connect-folder-section', '.connection-sources .connect-folder-section']
+    expect(winner(folder, 'margin-bottom')).toBe('0')
+    expect(winner(folder, 'padding-bottom')).toMatch(/(^|\s)[1-9]\d*px$/)
+  })
+  it('keep the first ungrouped list\'s top margin inside the ungrouped drop target', () => {
+    // Without a new formatting context the margin collapses through the target into a gap that drops nothing.
+    expect(winner(['.connect-ungrouped-drop'], 'display')).toBe('flow-root')
   })
 })

@@ -66,11 +66,13 @@ password in both versions, remove it in each one. Treat both copies as private w
   expose **Connect Folder** (reconnecting offline roots and opening saved connections assigned to the folder) and
   **Disconnect Folder** in their context menu. Sticky server headers continue to pin the active server root while
   scrolling inside grouped folders.
-- In grouped Object Explorer, a server dropped on a folder's header, or on the lower half of the folder's last row (its
-  last server, or that server's last open row), goes last in that folder, even when that row is the tree's last. Only
-  the background below the tree's last row moves a server last among the ungrouped servers. A folder dropped on another
-  folder's header goes above or below it, below a folder's last row goes after that folder, and among the ungrouped
-  servers or below the tree's last row goes last.
+- In grouped Object Explorer, a server dropped on a folder's header (which is outlined), or on the lower half of the
+  folder's last row (its last server, or that server's last open row), goes last in that folder, even when that row is
+  the tree's last. Only the background below the tree's last row moves a server last among the ungrouped servers; when a
+  folder ends the tree, a row of background stays below it, even in a tree that fills the pane. A drop line starts at the
+  indent of the level the server lands at: indented inside a folder, full width among the ungrouped servers. A folder
+  dropped on another folder's header goes above or below it, below a folder's last row goes after that folder, and among
+  the ungrouped servers or below the tree's last row goes last.
 
 ## Server order and expansion
 
