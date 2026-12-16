@@ -243,7 +243,7 @@ internal static class IndexUnitCodecChecks
         {
             var world = new World();
             var key = IndexFileChecks.ResourceKey with { Definitions = definitions };
-            var set = await world.Catalog.AcquireAsync(key, _ => ResourceObjects(world, definitions));
+            var set = await world.Catalog.AcquireAsync(key, _ => ResourceObjects(world, definitions, metadata: true));
             var readAt = new DateTime(2026, 11, 2, 3, 4, 5, DateTimeKind.Utc);
             var (summary, blocks) = Encode(IndexUnit.Of(set, readAt));
             LoadedUnit? Plain(long most, out IndexFileProblem problem)

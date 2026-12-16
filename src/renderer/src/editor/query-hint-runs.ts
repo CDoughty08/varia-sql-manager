@@ -59,6 +59,8 @@ interface RunPresentation {
   view: HintView
   anchor: { lineNumber: number, column: number }
   length: number
+  after?: string
+  afterAt?(offset: number): string | undefined
   caret: number
   selections: readonly Span[]
   positionAt?(offset: number): { lineNumber: number; column: number }
@@ -99,8 +101,12 @@ function sliceLabels(run: QueryRunEvidence | RunPart, context: RunPresentation, 
   const prefix = batch ? run.provider === 'bigquery' ? 'Script · ' : 'Batch · ' : index === undefined ? '' : 'Result ' + (index + 1) + ' · '
   const { start, end } = run.span
   if (view.provider !== run.provider || start < 0 || start >= end || end > length) return []
+  // At a line break or delimiter the caret still belongs to this statement. An immediately
+  // adjacent statement claiming the same offset takes precedence.
+  const boundary = end === length || (context.afterAt ? /[\s;]/.test(context.afterAt(end) ?? '')
+    : index !== undefined && nextStart !== undefined ? nextStart > end : /[\s;]/.test(context.after ?? ''))
   const site = {
-    smart: true, current: start <= caret && (caret < end || caret === end && caret !== nextStart),
+    smart: true, current: start <= caret && (caret < end || caret === end && boundary && caret !== nextStart),
     hasSelection: selections.some(s => s.start < s.end),
     selected: selections.some(s => s.start < s.end && start < s.end && s.start < end)
   }

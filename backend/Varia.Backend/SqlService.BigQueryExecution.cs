@@ -216,12 +216,17 @@ internal sealed partial class SqlService
             throw new RequestException("NOT_CONNECTED", "The connection was closed.");
         }
         // Outside the tab's session (above), a run never shares another tab's queue.
+        var guarded = args.RunHints?.Guarded == true;
+        var estimateEpoch = guarded ? bigQuery.HintEpoch(connection, outside ? null : args.SessionId) : null;
+        var priorSession = guarded && !outside ? bigQuery.FindSession(args.SessionId) : null;
         var session = outside ? new BigQueryTabSession(args.SessionId, connection) : bigQuery.Session(args.SessionId, connection);
+        var executionEpoch = guarded ? session.StableHintEpoch() : null;
         string? observedEpoch = null, observedSession = null;
         RunStatement? observedStatement = null;
         QueryRunColumn[]? observedColumns = null;
         RunObservations? observations = null;
         var verifiedJob = false;
+        var requestedSession = false;
         bool KnownDefaults() => !session.DefaultsStale && !session.DefaultProjectSet && session.DefaultDataset is null
             && session.TempTables.Count == 0 && session.UnnamedTempTables == 0 && session.Tail is null;
         using var cancelled = context?.Token.Register(() => { if (context.Reason == CancelReason.Deadline) TryCancel(cancellation); else running.Cancel(); });
@@ -410,6 +415,14 @@ internal sealed partial class SqlService
             if (attach is null && args.RunHints is not null && !defaultsUse.Mentions && KnownDefaults()
                 && dataset == args.Dataset && (dataset is not null || args.NoDefaultDataset))
                 observedEpoch = QueryRunEvidence.Begin(args, observedSession is not null, session.ObservedEpoch);
+            if (guarded && (observedEpoch is null || executionEpoch is null || estimateEpoch is null ||
+                args.RunHints?.EstimateEpoch != estimateEpoch || bigQuery.Find(args.ConnectionId) != connection ||
+                !estimateEpoch.StartsWith(connection.Binding.Epoch, StringComparison.Ordinal) ||
+                session.StableHintEpoch(ownsQueue: true) != executionEpoch ||
+                !outside && (bigQuery.FindSession(args.SessionId) != session ||
+                    (priorSession is not null ? priorSession != session || estimateEpoch != connection.Binding.Epoch + executionEpoch :
+                        observedSession is not null))))
+                throw new RequestException("INVALID_PARAMS", "The estimated statement context changed. Review the query and try again.");
             session.ObservedEpoch = null;
             session.ActiveCancelled = false;
             session.StopActive = running.Cancel;
@@ -605,10 +618,15 @@ internal sealed partial class SqlService
                 try
                 {
                     var inserted = await bigQuery.InsertJobAsync(connection, job, dataset, token);
+                    requestedSession = job.Configuration.Query.CreateSession == true;
                     if (sessionJob && BigQueryJobException.Of(inserted) is { } gone && BigQueryService.SessionGone(gone, session.Id)) throw gone;
                     Volatile.Write(ref created, true);
                     session.AddInserted(jobId);
                     bigQuery.Reached();
+                    // Never attach a receipt to a different job, even if subsequent page reads succeed.
+                    if (observedEpoch is not null && (inserted.JobReference?.ProjectId != project ||
+                        inserted.JobReference.JobId != jobId || location is not null &&
+                        inserted.JobReference.Location is { } placed && placed != location)) observedEpoch = null;
                     location = KnownLocation(inserted.JobReference?.Location) ?? location;
                     BigQueryService.CaptureSession(session, inserted, location);
                     sessionJob |= session.Id is not null;
@@ -627,7 +645,7 @@ internal sealed partial class SqlService
                 }
                 // The session expired (24 hours idle or 7 days): the refused job ran nothing, so the query runs once more in a
                 // new session, and Messages says what was lost.
-                catch (Exception error) when (attempt == 1 && sessionJob && !created && BigQueryService.SessionGone(error, session.Id) && !token.IsCancellationRequested)
+                catch (Exception error) when (!guarded && attempt == 1 && sessionJob && !created && BigQueryService.SessionGone(error, session.Id) && !token.IsCancellationRequested)
                 {
                     retrying = true;
                     observedEpoch = null;
@@ -696,6 +714,7 @@ internal sealed partial class SqlService
                 isScript = script;
                 if (observedEpoch is not null && finished.Statistics?.ParentJobId is null
                     && finished.JobReference?.ProjectId == project && finished.JobReference.JobId == jobId
+                    && (location is null || finished.JobReference.Location is null || finished.JobReference.Location == location)
                     && page is { JobComplete: true } && QueryRunEvidence.MatchesPage(page.Root, project, jobId, location)
                     && finished.Statistics?.SessionInfo?.SessionId == session.Id
                     && (outside ? session.Id is null : session.Id is not null && (observedSession is null || observedSession == session.Id)))
@@ -946,7 +965,14 @@ internal sealed partial class SqlService
             {
                 if (observedStatement is not null && complete && status == "completed" && failure is null && !token.IsCancellationRequested
                     && !running.Superseded && !session.ActiveCancelled && KnownDefaults())
+                {
+                    // Only a verified first job created by this tab proves initially unset session variables.
+                    // Adopted sessions, scripts and queries mentioning defaults must still read those values.
+                    if (requestedSession && observedSession is null && session.Id is not null && verifiedJob
+                        && !session.HasKnownDefaults && !defaultsUse.Mentions)
+                        session.SetDefaults(null, null, false);
                     session.ObservedEpoch = observedEpoch;
+                }
                 else observedStatement = null;
                 session.StopActive = null;
                 session.DetachActive = null;

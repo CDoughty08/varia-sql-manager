@@ -66,10 +66,11 @@ interface Origin {
   tabId: string; queryId: string; provider: Provider; connectionId: string; generation: number
   project?: string; location?: string; mode: boolean; database: string; targetId?: string; connectionTarget?: string
   binding: number; model: Model; version: number; execution: number; source: SourceOffsets; length: number
-  session?: object; request: QueryRunHints; dispatched?: boolean; omitSchema?: boolean
+  session?: object; request: QueryRunHints; dispatched?: boolean; omitSchema?: boolean; sessionOnly?: boolean
   estimate?: EstimatedPlanMode; unverifiedSession?: boolean; history?: boolean; historyBatch?: boolean; actual?: boolean
   value?: QueryRunEvidence
   handles: Map<string, { handle: ResultSetEntry['handle']; index: number; batch: number; width: number; stop: () => void }>
+  edit?: Disposable
 }
 
 const count = (n: number | undefined): n is number => n !== undefined && Number.isSafeInteger(n) && n >= 0
@@ -85,6 +86,35 @@ function sameTokens(provider: Provider, left: string, right: string) {
     const other = effective[i]
     return t.kind === other.kind && left.slice(t.start, t.end) === right.slice(other.start, other.end)
   })
+}
+
+/** The backend proves result order. Check the mapped token boundaries in one pass before
+ * attaching it to the editor. Nested SELECTs, including CTE bodies, never own result grids. */
+function resultAnchors(provider: Provider, sql: string, spans: readonly { start: number; end: number }[]) {
+  let depth = 0, next = 0, projected = false, previous = ''
+  for (const token of tokenize(provider, sql)) {
+    if (/^(?:space|newline|whitespace|lineComment|blockComment|comment)$/.test(token.kind)) continue
+    const raw = sql.slice(token.start, token.end)
+    const word = token.kind === 'word' ? raw.toUpperCase() : raw
+    if (spans[next]?.start === token.start) {
+      if (depth || (next && !projected) || !(word === 'SELECT' || provider === 'sqlserver' && word === 'WITH')) return false
+      next++
+      projected = false
+    }
+    const current = spans[next - 1]
+    if (current && token.start >= current.end) {
+      // Only terminators and an unrepeated SQL Server batch separator can be between results.
+      if (word !== ';' && !(provider === 'sqlserver' && (word === 'GO' || previous === 'GO' && /^0*1$/.test(word)))) return false
+    } else if (current && token.end > current.end) return false
+    else if (word === '(') depth++
+    else if (word === ')') { if (--depth < 0) return false }
+    else if (!depth && word === 'SELECT' && previous !== '.') {
+      if (!current || projected) return false
+      projected = true
+    }
+    previous = word
+  }
+  return !depth && next === spans.length && projected
 }
 
 interface SourceOffsets {
@@ -108,9 +138,11 @@ function sourceOffsets(model: Model, provider: Provider, sql: string, line: numb
   if (!sql.length || sql.length > maximum || model.getValueLength() > maximum || line < 1 || line > model.getLineCount()
     || column < 1 || column > model.getLineMaxColumn(line)) return
   const primary = model.getOffsetAt({ lineNumber: line, column })
-  if (!map?.length) return offset(model, provider, sql, line, column) === undefined ? undefined : { start: primary, primary, shifts: [] }
+  const source = model.getValue()
+  if (!map?.length) return source.startsWith(sql, primary) && observable(provider, source, sql, primary)
+    ? { start: primary, primary, shifts: [] } : undefined
   if (map.length > maxLineMapSegments) return
-  const source = model.getValue(), first = map[0], shifts: SourceOffsets['shifts'] = []
+  const shifts: SourceOffsets['shifts'] = []
   const lines = sql.split(/(\r\n|\n|\r)/)
   let effective = 0, n = 0, start = -1, end = 0, delta = 0
   for (const segment of map) {
@@ -136,19 +168,26 @@ function sourceOffsets(model: Model, provider: Provider, sql: string, line: numb
   }
   const original = source.slice(start, end)
   if (n * 2 - 1 !== lines.length || primary < start || primary >= end || !sameTokens(provider, original, sql) ||
-    offset(model, provider, original, first.sourceStartLine, first.sourceStartColumn ?? 1) !== start) return
-  // Plan collection can intentionally omit individual statement receipts. A mapped primary must
-  // still be a real SELECT token, even when only the exact whole batch can be identified.
-  if (primary !== start && !tokenize(provider, original).some(t => t.kind === 'word' && t.start === primary - start &&
-    original.slice(t.start, t.end).toUpperCase() === 'SELECT')) return
+    !observable(provider, source, original, start)) return
+  // Even without individual receipts (e.g. actual plans), a mapped preamble must
+  // precede exactly one result statement, anchored at the requested primary.
+  if (primary !== start && !resultAnchors(provider, original, [{ start: primary - start, end: original.length }])) return
   return { start, primary, shifts }
 }
 
-/** Whitespace or complete, earlier SELECTs may precede a selection. Prove its boundaries in the source.
- * Never splice together fragments, infer a missing preamble or treat a substring of a token as a statement. */
-function offset(model: Model, provider: Provider, sql: string, line: number, column: number) {
-  const start = model.getOffsetAt({ lineNumber: line, column }), source = model.getValue()
-  if (!source.startsWith(sql, start)) return
+function sourceOffset(model: Model, sql: string, line: number, column: number, map?: readonly LineMapSegment[]) {
+  if (!sql.length || model.getValueLength() > maximum || line < 1 || line > model.getLineCount()
+    || column < 1 || column > model.getLineMaxColumn(line)) return
+  if (map?.length && (map.length !== 1 || map[0].effectiveStartLine !== 1 || map[0].sourceStartLine !== line
+    || (map[0].sourceStartColumn ?? 1) !== column || map[0].lineCount !== sql.split(/\r\n|\n|\r/).length)) return
+  const start = model.getOffsetAt({ lineNumber: line, column })
+  const source = model.getValue()
+  if (source.startsWith(sql, start)) return { source, start }
+}
+
+/** Keep display evidence restricted to exact slices preceded only by whitespace or complete SELECTs.
+ * A guarded action can prove its own session without making an earlier write eligible for observation. */
+function observable(provider: Provider, source: string, sql: string, start: number) {
   const prefix = source.slice(0, start), suffix = source.slice(start + sql.length).trimStart()
   if (prefix.trim()) {
     let first = true
@@ -167,7 +206,7 @@ function offset(model: Model, provider: Provider, sql: string, line: number, col
     const trimmed = sql.trimEnd(), last = tokenize(provider, trimmed).at(-1)
     if (!last || trimmed.slice(last.start) !== ';') return
   }
-  return start
+  return true
 }
 
 const activeSession = (state: QueryState | undefined, provider: Provider) => provider === 'bigquery' ? state?.bigQuerySession : state?.session
@@ -200,6 +239,10 @@ function matchingParts(summary: QueryResult, proof: QueryRunProof, o: Origin, jo
     listed.add(part.index)
   }
   const source = o.model.getValue()
+  const offset = o.source.start
+  if (!resultAnchors(o.provider, source.slice(offset, mapped(o.source, o.length)), parts.map(p => ({
+    start: mapped(o.source, p.start) - offset, end: mapped(o.source, p.end) - offset
+  })))) return
   for (const p of parts) {
     const set = summary.resultSets[p.index]
     const start = mapped(o.source, p.start), end = mapped(o.source, p.end)
@@ -339,16 +382,48 @@ export class QueryRunEvidenceService implements Disposable {
     this.budget.release(origin)
     for (const item of origin.handles.values()) item.stop()
     origin.handles.clear()
+    origin.edit?.dispose()
     if (origin.value) this.emit(id)
   }
 
-  capture(tabId: string, queryId: string, sql: string, line: number, column: number, map?: readonly LineMapSegment[], estimate?: EstimatedPlanMode) {
+  /** Session eligibility is independent of whether the last-run labels are displayed. */
+  executionContext(id: string) {
+    const { documents, connections, queries, settings } = this.deps
+    const doc = documents.get(id), state = queries.getSnapshot()[id]
+    if (!doc?.connectionId || !isQueryDocument(doc) || doc.multiMode || !connections.isLive(doc.connectionId) ||
+      !knownSession(state) || state?.jobs?.length || state?.running) return
+    const provider = doc.provider ?? 'sqlserver'
+    const connection = connections.get(doc.connectionId)
+    if (!connection || (connection.providerId ?? 'sqlserver') !== provider ||
+      (provider === 'sqlserver' ? !doc.database : doc.database && !/^\w{1,1024}$/.test(doc.database))) return
+    const session = activeSession(state, provider)
+    const fresh = provider === 'bigquery' && runsFresh(doc, settings.get('queryExecution.bigQuery.queryMode'))
+    const epoch = session && this.epochs.get(session)
+    if (session && (!epoch || fresh)) return
+    const request: QueryRunHints = epoch ? { session: 'reuse', schema: false, contextEpoch: epoch }
+      : { session: fresh ? 'fresh' : 'initial', schema: false }
+    const revision = connections.bindingRevision(connection), environment = connection.environment
+    const current = () => {
+      const now = queries.getSnapshot()[id], selected = documents.get(id), live = connections.get(connection.id)
+      return !!selected && !selected.multiMode && selected.database === doc.database &&
+        selected.connectionId === connection.id && selected.targetId === doc.targetId && !!selected.readOnlyLock === !!doc.readOnlyLock &&
+        !!live && live.generation === connection.generation && live.targetId === connection.targetId &&
+        live.environment === environment && (live.providerId ?? 'sqlserver') === provider && connections.isLive(connection.id) &&
+        connections.bindingRevision(connection) === revision && knownSession(now) && !now?.jobs?.length &&
+        activeSession(now, provider) === session && (!session || this.epochs.get(session) === epoch) &&
+        (provider !== 'bigquery' || runsFresh(selected, settings.get('queryExecution.bigQuery.queryMode')) === fresh)
+    }
+    return { current, request }
+  }
+
+  capture(tabId: string, queryId: string, sql: string, line: number, column: number, map?: readonly LineMapSegment[],
+    { guarded, estimate }: { guarded?: QueryRunHints; estimate?: EstimatedPlanMode } = {}) {
     this.invalidate(tabId)
     const { documents, connections, queries, settings } = this.deps
     const options = this.deps.hintOptions(tabId)
     const doc = documents.get(tabId), model = documents.getModel(tabId)
     if (!doc?.connectionId || !model || model.isDisposed() || !isQueryDocument(doc) || doc.multiMode || !connections.isLive(doc.connectionId)) return
-    if (estimate ? !options.estimated : !options.enabled && !(options.actual && doc.includeActualPlan)) return
+    if (estimate ? !options.estimated : !guarded && !options.enabled && !(options.actual && doc.includeActualPlan)) return
     const connection = connections.get(doc.connectionId), provider = doc.provider ?? 'sqlserver'
     if (!connection || (connection.providerId ?? 'sqlserver') !== provider) return
     const big = provider === 'bigquery'
@@ -358,20 +433,34 @@ export class QueryRunEvidenceService implements Disposable {
     const mode = big && runsFresh(doc, settings.get('queryExecution.bigQuery.queryMode'))
     if (!knownSession(state) || state?.jobs?.length || (mode && session)) return
     const epoch = session && this.epochs.get(session)
-    if (estimate && (big || map?.length)) return
     const actual = !estimate && !big && options.actual && !!doc.includeActualPlan
-    if (session && !epoch && !estimate && !options.historyBatch && !actual) return
-    const source = sourceOffsets(model, provider, sql, line, column, map)
+    if (estimate && (big || map?.length) || (session && !epoch && (guarded || !estimate && !options.historyBatch && !actual))) return
+    // A guarded run owns a single exact source slice. It can advance its
+    // session even when a preceding write prevents publishing any result labels.
+    const exact = guarded ? sourceOffset(model, sql, line, column, map) : undefined
+    if (guarded && !exact) return
+    const source = exact ? { start: exact.start, primary: exact.start, shifts: [] }
+      : sourceOffsets(model, provider, sql, line, column, map)
     if (!source) return
-    const request: QueryRunHints = epoch ? { session: 'reuse', schema: options.schema, contextEpoch: epoch }
-      : { session: mode ? 'fresh' : 'initial', schema: options.schema }
-    this.captures.set(tabId, {
-      tabId, queryId, model, source, length: sql.length, version: model.getVersionId(), execution: queries.executionVersion(tabId),
-      estimate, unverifiedSession: !!session && !epoch, history: !estimate && options.history, historyBatch: options.historyBatch,
-      actual,
+    const sessionOnly = !!exact && !observable(provider, exact.source, sql, exact.start) || !estimate && !options.enabled && !actual
+    if (sessionOnly && (!guarded || mode)) return
+    const schema = !estimate && !sessionOnly && options.schema
+    const request: QueryRunHints = epoch ? { session: 'reuse', schema, contextEpoch: epoch }
+      : { session: mode ? 'fresh' : 'initial', schema }
+    if (guarded && (guarded.session !== request.session || guarded.session === 'reuse' && guarded.contextEpoch !== epoch)) return
+    const origin: Origin = {
+      tabId, queryId, model, source, sessionOnly, length: sql.length, version: model.getVersionId(), execution: queries.executionVersion(tabId),
+      estimate, unverifiedSession: !!session && !epoch, history: !sessionOnly && !estimate && options.history, historyBatch: options.historyBatch,
+      actual: !sessionOnly && actual,
       provider, connectionId: connection.id, project, mode, database: doc.database, targetId: doc.targetId,
       binding: connections.bindingRevision(connection), connectionTarget: connection.targetId, generation: connection.generation,
       location: big && session ? queries.sessionLocation(tabId) : undefined, session, request, handles: new Map()
+    }
+    this.captures.set(tabId, origin)
+    // Once a tab is dirty, edits need not publish a document snapshot. Release its evidence
+    // and handle listener immediately, including when the editor is parked.
+    origin.edit = model.onDidChangeContent(() => {
+      if (this.captures.get(tabId) === origin) this.invalidate(tabId)
     })
   }
 
@@ -385,7 +474,7 @@ export class QueryRunEvidenceService implements Disposable {
       || connection.generation !== o.generation || doc.database !== o.database || (doc.provider ?? 'sqlserver') !== provider
       || (connection.providerId ?? 'sqlserver') !== provider || model.isDisposed() || documents.getModel(id) !== model
       || model.getVersionId() !== o.version || queries.executionVersion(id) !== o.execution || !knownSession(state)
-      || (o.estimate ? !options.estimated : !options.enabled && !(o.actual && options.actual))) return false
+      || (o.estimate ? !options.estimated : !o.sessionOnly && !options.enabled && !(o.actual && options.actual))) return false
     if (provider === 'bigquery' && (runsFresh(doc, settings.get('queryExecution.bigQuery.queryMode')) !== o.mode
       || !('project' in connection.options) || connection.options.project !== o.project
       || (o.location !== undefined && queries.sessionLocation(id) !== o.location))) return false
@@ -436,6 +525,19 @@ export class QueryRunEvidenceService implements Disposable {
     this.emit(id)
   }
 
+  /** Carry forward only the opaque session proof. Generated SQL has no source statement to annotate. */
+  completePreview(id: string, queryId: string, request: QueryRunHints, length: number, summary?: QueryResult, raw?: QueryRunProof) {
+    const state = this.deps.queries.getSnapshot()[id], provenance = state?.provenance
+    const proof = raw && validatedRunProof(raw, { queryId, length, runHints: request })
+    if (!provenance?.ctePreview || provenance.queryId !== queryId || state.running || !knownSession(state) ||
+      proof?.kind !== 'select' || !summary || summary.status !== 'completed' || summary.error ||
+      summary.database !== provenance.database || state.summary !== summary) return
+    if (state.session && summary.spid && state.session.spid === summary.spid && !summary.job)
+      this.epochs.set(state.session, proof.contextEpoch)
+    if (state.bigQuerySession && summary.bigQuerySession === state.bigQuerySession.info && proof.jobVerified)
+      this.epochs.set(state.bigQuerySession, proof.contextEpoch)
+  }
+
   complete(id: string, queryId: string, summary?: QueryResult, raw?: QueryRunProof) {
     const o = this.captures.get(id)
     if (!o || queryId !== o.queryId || o.value) return
@@ -477,6 +579,7 @@ export class QueryRunEvidenceService implements Disposable {
       return
     }
     if (session) this.epochs.set(session, proof.contextEpoch)
+    if (o.sessionOnly) return this.invalidate(id)
 
     const result = results.getSnapshot()[id]
     const identity = { queryId, provider: o.provider }

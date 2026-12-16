@@ -92,6 +92,29 @@ describe('query hint dependencies and assignments', () => {
     expect(accepts(queryHintLimits.edges + 1)).toBe(false)
   })
 
+  it('charges symbolic sources and replacement spans against the same limit as explicit links', () => {
+    const text = 'SELECT * REPLACE (n AS x) FROM t'
+    const at = spans(text)
+    const check = queryHintGraphSchema(text)
+    const expressions = Array.from({ length: 65 }, (_, i) => ({
+      id: i + 3, kind: 'expression', scope: 0, span: at('n'), name: name('x')
+    }))
+    const links = expressions.flatMap(a => expressions.filter(b => b !== a).map(b => link('contributes', a.id, b.id)))
+    const accepts = (count: number, replacements = [3]) => check.safeParse({
+      provider: 'bigquery', isIncomplete: true, reasons: ['unknownWidth'], edges: links.slice(0, count),
+      items: [
+        { kind: 'scope', id: 0, span: at(text) },
+        { kind: 'star', id: 1, scope: 0, span: at('* REPLACE (n AS x)'), source: 2, replacements },
+        { kind: 'source', id: 2, scope: 0, span: at('t') },
+        ...expressions
+      ]
+    }).success
+    expect(accepts(queryHintLimits.edges - 2)).toBe(true)
+    expect(accepts(queryHintLimits.edges - 1)).toBe(false)
+    expect(accepts(0, [3, 3])).toBe(false)
+    expect(accepts(0, [2])).toBe(false)
+  })
+
   it.each(['observed', 'described', 'estimated'])('rejects %s result metadata as proof of an assignment', evidence => {
     const edges = [{ ...link('assigns', 7, 1), evidence }]
     expect(schema.safeParse({ ...graph, edges }).success).toBe(false)

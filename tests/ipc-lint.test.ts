@@ -77,6 +77,8 @@ await import(${JSON.stringify(core)})`
       [join('src', 'shared', 'language-service.ts'), 'languageHoverSchema = z.object(', 'the whole answer, not a member: no hover answers null'],
       [join('src', 'shared', 'language-service.ts'), /^\}\)\.strict\(\)\.nullable\(\)$/, 'the unindented end of languageDefinitionSchema: the whole answer, not a member: no definition answers null'],
       [join('src', 'shared', 'live', 'schema.ts'), 'metrics: z.array(z.number().nullable())', 'array elements, whose nulls the backend keeps'],
+      [join('src', 'shared', 'query-hints', 'facts.ts'), 'types: z.array(hintLabelSchema.nullable())', 'unknown type entries retain their place in the array'],
+      [join('src', 'shared', 'query-hints', 'facts.ts'), 'dataTypes: z.array(dataType.nullable())', 'unknown conversion operands retain their projected column ordinal in the array'],
       [join('src', 'shared', 'settings', 'schema.ts'), 'settingsPatchSchema = z.object(', 'a patch the renderer sends, where null resets a setting'],
       [join('src', 'shared', 'theme', 'choice.ts'), 'themePreviewSchema = z.object(', 'the renderer\'s own value, never a backend answer'],
       [join('src', 'main', 'index.ts'), 'recoveryIds: z.array(', 'array elements of a request the renderer sends'],

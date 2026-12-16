@@ -691,6 +691,8 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     const model = {
       uri: { toString: () => 'file:///tab-1.sql' },
       getValue: () => modelText,
+      getLanguageId: () => 'googlesql',
+      getValueLength: () => modelText.length,
       getVersionId: () => 1,
       isDisposed: () => false,
       onDidChangeContent: () => ({ dispose: () => {} }),
@@ -704,6 +706,7 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
       providerId: 'bigquery',
       options: { provider: 'bigquery', project: 'proj' }
     }
+    const editor = { getModel: () => model }
     const service = new BigQueryCostHygieneService({
       api: {
         languageLookup: async () => ({
@@ -741,7 +744,7 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
         MarkerSeverity: { Hint: 1, Info: 2, Warning: 4, Error: 8 } as never,
         editor: {
           setModelMarkers: () => {},
-          getEditors: () => []
+          getEditors: () => [editor]
         } as never
       } as never,
       confirmExpandStar,

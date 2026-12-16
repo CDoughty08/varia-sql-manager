@@ -57,6 +57,12 @@ describe('exact execution labels', () => {
     const prefs = { ...off, 'textEditor.queryHints.viewResults.mode': 'statement' } as const
     const context = { positionAt, caret: parts[0].span.end }
     expect(show(batch, prefs, context).names).toEqual(['Result 1 · View results'])
+    const sameLine = { ...context, positionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 }) }
+    for (const after of [' ', ';', '\r', '\n']) {
+      const afterAt = (offset: number) => offset === context.caret ? after : undefined
+      expect(show(batch, prefs, { ...sameLine, afterAt }).names).toEqual(['Result 1 · View results'])
+    }
+    expect(show(batch, prefs, { ...sameLine, afterAt: () => 'S' }).names).toEqual([])
     const adjacent = { ...batch, parts: [parts[0], { ...parts[1], span: { start: context.caret, end } }] }
     expect(show(adjacent, prefs, context).names).toEqual(['Result 2 · View results · truncated'])
   })
@@ -167,6 +173,12 @@ describe('exact execution labels', () => {
       'textEditor.queryHints.viewResults.scope': 'selection' } as const
     expect(show(run, prefs, { caret: start - 1, selections: [{ start: 0, end: start }] }).names).toEqual([])
     expect(show(run, prefs, { caret: end, selections: [{ start: end, end }] }).names).toEqual(['1,234 rows returned'])
+    const first = { ...run, span: { start: 0, end: 9 } }
+    for (const after of ['\r', '\n', ' ', '\t', ';']) {
+      expect(show(first, prefs, { caret: 9, after }).names).toEqual(['1,234 rows returned'])
+    }
+    expect(show(first, prefs, { caret: 9, after: 'S' }).names).toEqual([])
+    expect(show(first, prefs, { caret: 10, after: '\r' }).names).toEqual([])
     expect(show(run, prefs, { caret: 0, selections: [span] }).names).toEqual(['View results'])
     expect(show(run, { ...prefs, 'textEditor.queryHints.rowCount.sqlserver.mode': 'off' },
       { view: { provider: 'sqlserver', reveal: true } }).names).toEqual([])
@@ -255,7 +267,8 @@ describe('run-only editor lifetime', () => {
     const events = new EventBus()
     const quickInput = new QuickInputService({ capture: () => null, restore: vi.fn() })
     const listen = { subscribe: () => () => {} }
-    const queryHints = vi.fn(), tab = 'query'
+    const queryHints = vi.fn(), notify = vi.fn(), tab = 'query'
+    let activeId = tab
     const doc = { id: tab, provider: 'sqlserver' }
     let values = settings({ ...off, 'textEditor.queryHints.lastRun.mode': 'always',
       'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.typingPause': 100 })
@@ -275,14 +288,15 @@ describe('run-only editor lifetime', () => {
     let observer: (() => void) | undefined
     const execute = vi.fn(async (_command, args) => { observer?.(); await queryHintActions.accept(args) })
     const controller = new QueryHintController({
+      describeOutput: { ...listen, invalidate: vi.fn(), available: () => false, evidence: () => undefined, dispose: vi.fn() },
       monaco, events, quickInput, runs, commands: () => ({ execute }), connections: listen, objectSearch: listen,
-      notifications: { notify: vi.fn() }, editorPeek: { cancelHover: vi.fn() },
+      notifications: { notify }, editorPeek: { cancelHover: vi.fn() },
       sqlLanguage: { ...listen, queryHints, onForegroundChange: () => () => {}, isForegroundBusy: () => false,
         hintBinding: () => ({ documentId: tab, key: 'sql', context: { providerId: doc.provider }, epoch: 1 }) },
       queries: { ...listen, executionVersion: () => 1, sessionLocation: () => 'US', getSnapshot: () => ({}) },
       backend: { ...listen, getSnapshot: () => ({ state: { status: 'ready', generation: 3 } }) },
       settings: { ...listen, getSnapshot: () => ({ values, revision: 1 }), get: (key: keyof SettingsValues) => values[key] },
-      documents: { ...listen, get: () => doc, activeEditors: () => [editor], getSnapshot: () => ({ activeId: tab }) },
+      documents: { ...listen, get: () => doc, activeEditors: () => [editor], getSnapshot: () => ({ activeId }) },
       editorGroups: { ...listen, groupOf: () => ({ active: tab, id: 'group' }) },
       workspace: { ...listen, sqlHidden: { hidden: () => false } }, panes: { ...listen, getSnapshot: () => ({ editor: true }) }
     } as unknown as ConstructorParameters<typeof QueryHintController>[0])
@@ -367,6 +381,11 @@ describe('run-only editor lifetime', () => {
       'textEditor.queryHints.viewPlan.mode': 'always' })
     publish({ ...run, historyId: 'hidden', plans: [plan] })
     await tick()
+    observer = () => editor.setPosition({ lineNumber: 2, column: 5 })
+    quickInput.accept(inspect().indexOf('View in history'))
+    expect(openHistory).not.toHaveBeenCalled()
+    await tick()
+    observer = undefined
     quickInput.accept(inspect().indexOf('View in history'))
     expect(openHistory).toHaveBeenCalledWith(tab, 'one', expect.any(Function))
     quickInput.accept(inspect().indexOf('View actual plan'))
@@ -381,12 +400,18 @@ describe('run-only editor lifetime', () => {
     await tick()
     expect(controller.setMode(tab, 'viewPlan', 'always')).toBe(false)
     expect(inspect()).toEqual(['View job'])
+    openJob.mockResolvedValueOnce(false)
     quickInput.accept(0)
     expect(openJob).toHaveBeenCalledWith(tab, 'one', expect.any(Function))
     const permitted = openJob.mock.calls[0][2]
     expect(permitted()).toBe(true)
+    // A pending job may park this editor to navigate. A failure must not interrupt a different tab.
+    activeId = 'other'
     slot.setVisible(false)
     expect(permitted()).toBe(true)
+    await tick()
+    expect(notify).not.toHaveBeenCalled()
+    activeId = tab
     slot.setVisible(true)
     await tick()
     inspect()

@@ -66,6 +66,7 @@ import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
 import type { LanguageRequest, LanguageCompleteRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
 import type { QueryHintsRequest, QueryHintsResult } from './query-hints/ipc'
+import type { DescribeOutputRequest, DescribeOutputResult } from './query-hints/describe'
 import type { ClassifySafetyParams, ClassifySafetyResult } from './safety/guardrails'
 import type { LineMapSegment, ResolveStatementParams, ResolveStatementResult } from './statement-scope'
 import type { DeleteProfileRequest, FolderFormatResolution, FormatSqlParams, FormatSqlResult, SetScopedDefaultRequest, SqlFormatProfile, SqlFormatProfilesState, SqlTrustedFolderEntry } from './formatting'
@@ -1264,6 +1265,7 @@ export interface RpcMethods {
   'language.hover': { params: LanguageHoverRequest; result: LanguageHover }
   'language.diagnostics': { params: LanguageDiagnosticsRequest; result: LanguageDiagnosticResult }
   'language.queryHints': { params: QueryHintsRequest; result: QueryHintsResult }
+  'language.describeOutput': { params: DescribeOutputRequest; result: DescribeOutputResult }
   'language.refresh': { params: LanguageRefreshRequest; result: LanguageRefreshResult }
   'language.close': { params: { documentId: string }; result: { closed: boolean } }
   'language.definition': { params: LanguageRequest; result: LanguageDefinition }
@@ -1587,6 +1589,8 @@ export interface VariaApi {
   languageHover(request: LanguageHoverRequest): Promise<ApiResult<LanguageHover>>
   languageDiagnostics(request: LanguageDiagnosticsRequest): Promise<ApiResult<LanguageDiagnosticResult>>
   languageQueryHints(request: QueryHintsRequest): Promise<ApiResult<QueryHintsResult>>
+  /** Explicit, isolated SQL Server metadata request. Never used by passive language features. */
+  languageDescribeOutput(request: DescribeOutputRequest): Promise<ApiResult<DescribeOutputResult>>
   languageRefresh(request: LanguageRefreshRequest): Promise<ApiResult<LanguageRefreshResult>>
   languageDefinition(request: LanguageRequest): Promise<ApiResult<LanguageDefinition>>
   languageCancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>

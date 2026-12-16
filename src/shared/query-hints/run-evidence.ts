@@ -3,11 +3,12 @@ import { jobIdSchema } from '../bigquery/jobs'
 import type { QueryOptions, QueryResult } from '../contracts'
 import type { QueryHintDataType } from './facts'
 
+const guard = { guarded: z.literal(true).optional(), estimateEpoch: z.string().max(64).regex(/^(?:[0-9a-f]{32}|[0-9a-f]{64})$/).optional() }
 export const queryRunHintsSchema = z.discriminatedUnion('session', [
-  z.object({ session: z.literal('initial'), schema: z.boolean() }).strict(),
-  z.object({ session: z.literal('fresh'), schema: z.boolean() }).strict(),
-  z.object({ session: z.literal('reuse'), schema: z.boolean(), contextEpoch: z.uuid() }).strict()
-])
+  z.object({ session: z.literal('initial'), schema: z.boolean(), ...guard }).strict(),
+  z.object({ session: z.literal('fresh'), schema: z.boolean(), ...guard }).strict(),
+  z.object({ session: z.literal('reuse'), schema: z.boolean(), contextEpoch: z.uuid(), ...guard }).strict()
+]).refine(value => !value.estimateEpoch || value.guarded)
 export type QueryRunHints = z.infer<typeof queryRunHintsSchema>
 
 const maxColumns = 256
