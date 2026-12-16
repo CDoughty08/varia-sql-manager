@@ -79,10 +79,17 @@ export function lineageLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
         const scope = nodes.get(relation.definitionId)
         if (scope?.kind !== 'scope' || (scope.declarationKind !== 'temp' && scope.declarationKind !== 'tableVariable')) return false
       }
+      // Match the GoogleSQL binder's ASCII-only column identity within a proven range.
+      // Keep the first spelling for display and distinguish both sides of a self-join.
+      const column = parts.at(-1)!
+      const key = graph.provider === 'bigquery' && relation?.kind === 'source'
+        ? JSON.stringify([relation.id, /^[\x20-\x7e]+$/.test(column) ? column.toLowerCase() : column])
+        : JSON.stringify([node.relation, node.qualifier, ...parts])
+      if (sources.has(key)) return true
       const full = parts.map(quote).join('.')
       const display = qualification === 'full' ? full : qualification === 'alias' && node.qualifier
-        ? [node.qualifier, parts.at(-1)!].map(quote).join('.') : parts.slice(-2).map(quote).join('.')
-      sources.set(JSON.stringify([node.relation, node.qualifier, ...parts]), { display, full })
+        ? [node.qualifier, column].map(quote).join('.') : parts.slice(-2).map(quote).join('.')
+      sources.set(key, { display, full })
       return true
     }
     if (!visit(item, 0) || !sources.size) return

@@ -89,11 +89,12 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     break;
                 case GoogleSqlQueryStatement query:
                     declarations = false;
-                    if (Projects || sets || Follow || stars) MapSelect(query.Query, Span(query));
+                    if (Projects || sets || Follow || stars && HasProjectionStar(query.Query)) MapSelect(query.Query, Span(query));
                     break;
                 case GoogleSqlInsertStatement insert:
                     declarations = false;
-                    if (Projects || inserts || sets || Follow || stars && insert.SourceQuery is not null) Insert(insert);
+                    if (Projects || inserts || sets || Follow || stars && insert.SourceQuery is { } input && HasProjectionStar(input))
+                        Insert(insert);
                     break;
                 default:
                     facts.Incomplete("unsupported");
@@ -177,6 +178,24 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
     {
         while (expression is GoogleSqlParenthesizedExpression parens) expression = parens.Inner;
         return expression is GoogleSqlStarExpression or GoogleSqlMemberAccessExpression { Member.Kind: GoogleSqlTokenKind.Star };
+    }
+
+    // A wildcard-only request must not spend its graph on unrelated sets, CTEs or INSERTs.
+    // Look through nested FROM bodies, but not multiplication, COUNT(*) or scalar subqueries.
+    private bool HasProjectionStar(GoogleSqlQueryExpression query)
+    {
+        var span = query.Span;
+        if (!request.Text.AsSpan(span.Start, span.Length).Contains('*')) return false;
+        List<object> pending = [query];
+        while (pending.Count > 0)
+        {
+            token.ThrowIfCancellationRequested();
+            var current = pending[^1];
+            pending.RemoveAt(pending.Count - 1);
+            if (current is GoogleSqlSelectItem item && Star(item)) return true;
+            if (current is GoogleSqlNode node && current is not GoogleSqlExpressionNode) node.CollectChildren(pending);
+        }
+        return false;
     }
 
     private bool HasInvalidOperand(GoogleSqlSelectExpression select) =>

@@ -66,7 +66,8 @@ const item = z.discriminatedUnion('kind', [
     aliasEnd: offset.optional(),
     aliasStart: offset.optional()
   }),
-  z.strictObject({ ...site, kind: z.literal('ordinal'), output: id, clause: z.enum(['orderBy', 'groupBy']) }),
+  // A SQL Server declaration can give the output a different name outside its SELECT.
+  z.strictObject({ ...named, kind: z.literal('ordinal'), output: id, clause: z.enum(['orderBy', 'groupBy']) }),
   // A star is a gap in the projection, never a one-column expression. Hints resolve it through Expand *.
   z.strictObject({ ...site, kind: z.literal('star'), source: id.optional(), sources: z.array(id).min(2).max(64).optional(),
     replacements: z.array(id).min(1).max(queryHintLimits.items).optional() })
@@ -243,6 +244,13 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
           || node.clause === 'groupBy' && value.provider !== 'bigquery'
           || start < (scope.ordinalEnd ?? scope.projectionEnd) || end - start > 6
           || text.slice(start, end) !== String(output.ordinal)) return false
+        if (node.name) {
+          const owner = items.get(node.scope)
+          if (value.provider !== 'sqlserver' || owner?.kind !== 'scope' ||
+            owner.declarationKind !== 'cte' && owner.declarationKind !== 'derived' ||
+            !output.name || !('value' in output.name) || output.name.evidence !== 'syntax' ||
+            ('value' in node.name ? node.name.evidence !== 'syntax' : node.name.unknown !== 'unresolved')) return false
+        }
         scope.ordinalEnd = end
       }
       if (node.kind === 'output' || node.kind === 'star') {

@@ -134,7 +134,8 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
       if (!settings[`${hintPrefix}.ordinal.${item.clause}`] || !accept('ordinal', item, true, item.span)) continue
       const output = byId.get(item.output)
       if (output?.kind !== 'output' || output.ordinal === undefined || output.scope !== item.scope) continue
-      const name = output.name && 'value' in output.name ? output.name.value : undefined
+      const local = item.name ?? output.name
+      const name = local && 'value' in local ? local.value : undefined
       const expression = settings['textEditor.queryHints.ordinal.expression'] === 'expression'
       // Don't duplicate a long expression when multiple ORDER BY sites refer to the same output.
       const sourceText = () => short(text.slice(output.span.start, Math.min(output.span.end, output.span.start + 257)),

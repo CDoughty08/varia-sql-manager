@@ -147,6 +147,9 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
           paths.push({ origin: [definition.declaration, input.name], relation: local.id, qualifier: value(source), output: origin.id })
         }
       } else {
+        // A shape-only CTE read is a single token. A derived source spans its entire
+        // body, so linking it would trace every expression to every destination.
+        if (source.local && input.sourceKind !== 'cte') break
         // ScriptDom emits separate physical lookup and syntax IDs. Reuse the syntax
         // vertex for traversal so a click on FROM sees both explicit and star outputs.
         const read = reads.get(key)

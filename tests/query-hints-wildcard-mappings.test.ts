@@ -48,7 +48,7 @@ function fixture(named = false) {
   ]
   const facts: QueryHintsResult = { provider: 'bigquery', version: 3, items, edges: [], reasons: ['unknownWidth'], isIncomplete: true }
   const columns = ['a', 'b'].map((name, i) => ({
-    name, sql: 'opaque', inputs: [{ sourceIndex: 0, name, ordinal: i + 1, span: span(35) }]
+    name, sql: 'opaque', inputs: [{ sourceKind: 'cte' as const, sourceIndex: 0, name, ordinal: i + 1, span: span(35) }]
   }))
   return { items, facts, site: { star, columns, qualified: false } }
 }
@@ -67,6 +67,43 @@ describe('wildcard mappings', () => {
     ])
     expect(trace(graph, 25)).toBeUndefined()
     expect(trace(graph, 10)?.hops.map(h => h.span.start)).toEqual(expect.arrayContaining([10, 25, 35, named ? 60 : 75]))
+  })
+
+  it('keeps assignments without tracing through an unbound GoogleSQL derived body', async () => {
+    const body = '(SELECT n AS x, 7 AS fixed_col FROM UNNEST([1,2]) AS n) s'
+    const select = 'SELECT * FROM ' + body
+    const sql = 'INSERT INTO dst(alpha,beta) ' + select
+    const at = locate(sql)
+    const graph = await resolve(sql, { provider: 'bigquery', version: 1, isIncomplete: true,
+      reasons: ['unsupported', 'unknownWidth'], edges: [], items: [
+        { id: 0, kind: 'scope', span: at(sql), destination: ['dst'] },
+        { id: 1, kind: 'target', span: at('alpha'), scope: 0, ordinal: 1, name: name('alpha') },
+        { id: 2, kind: 'target', span: at('beta'), scope: 0, ordinal: 2, name: name('beta') },
+        { id: 3, kind: 'scope', span: at(select), parent: 0, wildcardMatch: 'position' },
+        { id: 4, kind: 'star', span: at('*'), scope: 3, source: 5 },
+        { id: 5, kind: 'source', span: at(body), scope: 3, name: name('s'), local: true }
+      ] })
+    expect(trace(graph, at('7').start)).toBeUndefined()
+    expect(trace(graph, at('alpha').start)?.hops.map(h => h.label)).toEqual(['Destination 1 · alpha', 'Output 1 · x'])
+    expect(trace(graph, at('beta').start)?.hops.map(h => h.label)).toEqual(['Destination 2 · beta', 'Output 2 · fixed_col'])
+    expect(lineage(graph, at('*').start)).toEqual([])
+  })
+
+  it('distinguishes a shape-only SQL Server subquery from a narrow CTE read', async () => {
+    const body = '(SELECT n AS x, COUNT(*) AS total FROM dbo.T GROUP BY n)'
+    for (const cte of [false, true]) {
+      const sql = cte ? 'WITH d AS ' + body + ' SELECT * FROM d' : 'SELECT * FROM ' + body + ' d'
+      const star = span(sql.indexOf('SELECT *') + 7)
+      const read = cte ? span(sql.length - 1) : locate(sql)(body + ' d')
+      const graph = await resolve(sql, { provider: 'sqlserver', version: 1, isIncomplete: true,
+        reasons: ['unsupported', 'unknownWidth'], edges: [], items: [
+          { id: 0, kind: 'scope', span: locate(sql)(sql), returnsRows: true },
+          { id: 1, kind: 'star', span: star, scope: 0, source: 2 },
+          { id: 2, kind: 'source', span: read, scope: 0, name: name('d'), local: true }
+        ] })
+      expect(trace(graph, sql.indexOf('COUNT'))).toBeUndefined()
+      expect(graph.edges.length).toBe(cte ? 2 : 0)
+    }
   })
 
   it('follows the SQL Server derived alias to its own slot at the exact display budget', async () => {

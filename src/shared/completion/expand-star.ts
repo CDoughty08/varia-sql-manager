@@ -108,7 +108,9 @@ function chargeJoin(scope: CteScope, links: number) {
 // Use a broader shadow check for SQL Server, where a local name can match under
 // a different case, accent or width. Resolution still requires exact spelling.
 function cteKey(scope: CteScope, name: string): string {
-  return scope.google ? name.toLowerCase() : name.normalize('NFKD').replace(/\p{M}/gu, '').toUpperCase()
+  return scope.google ? name.toLowerCase() : name.normalize('NFKD').replace(/\p{M}/gu, '')
+    .replace(/[\u30a1-\u30f6\u30fd]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60))
+    .replace(/ẞ/g, 'SS').toUpperCase().trimEnd()
 }
 
 function lookupCte(scope: CteScope, name: string): ParsedCte | undefined {
@@ -185,6 +187,7 @@ export interface StarTarget {
 
 /** One contributing column in the original projection. */
 export interface ExpandedColumnInput {
+  readonly sourceKind: StarFromSource['kind']
   /** Zero-based index in selectedStarSources, one-based ordinal within that source. */
   readonly sourceIndex: number
   readonly ordinal: number
@@ -3130,7 +3133,7 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
   const input = (sourceIndex: number, index: number): ExpandedColumnInput => {
     const { src, columns } = resolvedPerSource[sourceIndex]
     return {
-      sourceIndex, ordinal: index + 1, name: columns[index], span: src.span,
+      sourceKind: src.kind, sourceIndex, ordinal: index + 1, name: columns[index], span: src.span,
       path: src.kind === 'object' ? src.parts : src.kind === 'cte' ? [src.cteName] : src.refName ? [src.refName] : undefined
     }
   }

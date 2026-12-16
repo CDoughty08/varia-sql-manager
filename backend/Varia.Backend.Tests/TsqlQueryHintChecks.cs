@@ -148,6 +148,19 @@ internal static class TsqlQueryHintChecks
             sites[0].Span == new QueryHintSpan(second, second + 1) && sites[1].Span == new QueryHintSpan(first, first + 1),
             "ORDER BY maps only the digits to prior output ids in sort order using UTF-16 offsets");
 
+        var renamed = await Bind(service,
+            "WITH c(x,y) AS (SELECT TOP (1) t.a AS y, [x] = t.b FROM dbo.T t ORDER BY 1, 2) SELECT c.x FROM c ORDER BY 1",
+            families: ["ordinal", "trace"]);
+        check(Outputs(renamed) is [{ Name.Value: "x" }, { Name.Value: "y" }, { Origin: ["c", "x"] }] &&
+            renamed.Items.Where(i => i.Kind == "ordinal").ToArray() is [
+                { Name: { Value: "y", Evidence: "syntax" } }, { Name.Value: "x" }, { Name: null }],
+            "inner ordinals keep trailing and prefix aliases while the consumer sees the public CTE names");
+        var anonymous = await Bind(service,
+            "SELECT d.x FROM (SELECT TOP (1) a + 1 FROM dbo.T ORDER BY 1) d(x)", families: ["ordinal"]);
+        check(Outputs(anonymous)[0].Name?.Value == "x" &&
+            anonymous.Items.Single(i => i.Kind == "ordinal").Name is { Unknown: "unresolved", Value: null },
+            "a derived table column list cannot invent an inner alias for an anonymous expression");
+
         var gap = await Bind(service, "SELECT 1; SELECT 1 AS x, *, 2 AS x FROM dbo.T ORDER BY 1, 2, 3");
         check(gap.Reasons.Contains("unknownWidth") &&
             gap.Items.Where(item => item.Kind == "ordinal").ToArray() is [{ Scope: 2, Output: 3 }],
@@ -601,6 +614,16 @@ internal static class TsqlQueryHintChecks
             check(result.Name?.Value == "result" && changedName.Edges.Where(e => e.To == result.Id).ToArray() is [var read] &&
                 read.From == result.Relation && changedName.Items[read.From].Usage == "read",
                 "a possible write through a collation variant ends the original row lineage");
+        }
+        foreach (var kana in new[] { "#ア", "#ｱ" })
+        {
+            var sql = $"SELECT a INTO [#あ] FROM dbo.Original; INSERT [{kana}](a) SELECT b FROM dbo.Added; SELECT a AS x FROM [#あ]";
+            var last = sql.LastIndexOf("SELECT", StringComparison.Ordinal);
+            var update = await Bind(service, sql, families: ["lineage"], focus: new(last, last + 6));
+            var result = Outputs(update)[^1];
+            check(result.Name?.Value == "x" && update.Edges.Where(e => e.To == result.Id).ToArray() is [var read] &&
+                read.From == result.Relation && update.Items[read.From].Usage == "read",
+                "a write through a kana variant outside the focus can change the rows of the temporary table");
         }
         foreach (var insert in new[] {
             "INSERT dbo.Dest(a) OUTPUT inserted.a INTO #t(a) SELECT b FROM dbo.Added",

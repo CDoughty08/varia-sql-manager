@@ -266,6 +266,18 @@ internal static class GoogleSqlQueryHintChecks
 
     private static void WildcardMappings(Action<bool, string> check)
     {
+        const string unrelated = "SELECT 1 UNION ALL SELECT 2; INSERT T (x) SELECT 3; " +
+            "WITH c AS (SELECT 4 AS n) SELECT COUNT(*), 7 * 2 FROM c; ";
+        const string eligible = "INSERT T (x) SELECT * FROM (SELECT 4 AS x) d";
+        foreach (var family in new[] { "starCount", "starPreview", "starAction" })
+        {
+            var result = Bind(unrelated + eligible, [family]);
+            check(result.Reasons.SequenceEqual(["unknownWidth"]) && result.Edges.Count == 0 &&
+                result.Items.All(i => i.Span.Start >= unrelated.Length) &&
+                result.Items.Single(i => i.Kind == "star").Source is { } source && result.Items[source].Local == true,
+                family + " skips star-free statements and still resolves the INSERT input");
+        }
+
         const string insert = "INSERT Sales.Target (a, b, c) WITH src AS (SELECT 1 AS x, 2 AS y)\r\n" +
             "SELECT /* 🧭 */ 7, s.* EXCEPT (y), 9 FROM src s";
         foreach (var family in new[] { "insertTarget", "trace" })
