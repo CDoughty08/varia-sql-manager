@@ -5,7 +5,7 @@ import * as dryRun from '../src/shared/bigquery/dry-run'
 import { methodAllows, optionsAllow } from '../src/shared/ipc/methods'
 import { validateRequest, validateResult } from '../src/main/validation'
 import { defaultSettings, type SettingKey, type SettingsValues } from '../src/shared/settings/catalog'
-import { BigQueryCostService, costOptOut, dryRunDebounceMs, dryRunMarkerOwner, type CostPromptAnswer, type CostPromptRequest } from '../src/renderer/src/services/bigquery-cost'
+import { BigQueryCostService, costOptOut, dryRunDebounceMs, dryRunMarkerOwner, type BigQueryCostDeps, type CostPromptAnswer, type CostPromptRequest } from '../src/renderer/src/services/bigquery-cost'
 import { CostPromptService, costPromptText } from '../src/renderer/src/services/bigquery-cost-prompt'
 import { costChip } from '../src/renderer/src/BigQueryCostChip'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
@@ -88,7 +88,8 @@ describe('cost rules', () => {
   })
 })
 
-function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { enabled: boolean; schema: boolean }, withRuns = false) {
+function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { enabled: boolean; schema: boolean }, withRuns = false,
+  parameters?: BigQueryCostDeps['parameters']) {
   const docs = documentFixture({ provider: () => 'bigquery' })
   const values: Record<string, unknown> = { ...defaultSettings, ...settings }
   const listeners = new Set<() => void>()
@@ -116,7 +117,7 @@ function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { e
     execute, cancel: vi.fn(), confirmSessions: vi.fn(), querySessionState: vi.fn()
   }, connections.get, docs.events, { begin: vi.fn(), finish: vi.fn() }) : undefined
   const service = new BigQueryCostService({
-    hintOptions, queries: runs ?? {
+    hintOptions, parameters, queries: runs ?? {
       executionVersion: () => 0, sessionLocation: () => undefined, notify: warning,
       getSnapshot: () => queries, subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }
     },
@@ -185,6 +186,27 @@ describe('matching BigQuery query hint evidence', () => {
     f.docs.events.emit({ type: 'query.finished', tabId: f.tab.id, queryId: 'q', summary: { job: { bytesProcessed: 42 } } as never })
     expect(f.markers.mock.calls.at(-1)?.[2]).toHaveLength(whole ? 0 : 1)
     expect(f.service.getSnapshot().get(f.tab.id)?.phase).toBe(whole ? 'ran' : 'refused')
+    f.service.dispose()
+  })
+
+  it.each(['parameters', 'unavailable'] as const)('keeps the document diagnostic after a partial run (%s)', async phase => {
+    const f = fixture({}, undefined, false, {
+      buildForSql: (_id, sql) => phase === 'parameters' && sql.includes('@missing')
+        ? { ok: false, reason: 'unset', error: 'Missing query parameter' }
+        : { ok: true, signature: '' },
+      onDidChangeParameters: () => ({ dispose() {} })
+    })
+    f.model.edit('SELECT 42;\nSELECT @missing')
+    if (phase === 'unavailable') f.replies.push({ ok: false, error: 'Could not estimate this document' })
+    f.tick()
+    await f.settle()
+    const before = f.service.getSnapshot().get(f.tab.id)
+    expect(before?.phase).toBe(phase)
+    f.replies.push(ok())
+    const receipt = await f.service.approveStatement(f.tab.id, 'SELECT 42;', 'select', false, false, new AbortController().signal, () => true)
+    expect(receipt?.current()).toBe(true)
+    f.docs.events.emit({ type: 'query.finished', tabId: f.tab.id, queryId: 'q', summary: { job: { bytesProcessed: 42 } } as never })
+    expect(f.service.getSnapshot().get(f.tab.id)).toEqual(before)
     f.service.dispose()
   })
 
@@ -570,6 +592,57 @@ describe('matching BigQuery query hint evidence', () => {
     if (change === 'replacement') expect(f.evidence()?.bytesProcessed).toBe(99)
     else expect(f.evidence()).toBeUndefined()
     expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(change === 'replacement' ? 2 : 1)
+    f.service.dispose()
+  })
+
+  it('keeps a pending statement ticket while the edit debounce diagnoses the script', async () => {
+    const f = fixture({}, enabled)
+    const id = f.tab.id
+    f.model.edit('SELECT bad; SELECT 2')
+    f.service.previewStatement(id, 'SELECT 2', undefined, 13, 1)
+    f.tick()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
+    expect(f.api.bigQueryDryRun.mock.calls[0][0]).toMatchObject({ sql: 'SELECT 2', hintEvidence: 'schema' })
+    expect(f.api.bigQueryDryRun.mock.calls[1][0]).toMatchObject({ sql: 'SELECT bad; SELECT 2' })
+    f.pending[1].resolve({ ok: false, code: 'SQL_ERROR', error: 'Unrecognized name: bad at [1:8]' })
+    await f.settle()
+    f.pending[0].resolve(ok())
+    await f.settle()
+    expect(f.evidence()).toMatchObject({ kind: 'statement', span: { start: 12, end: 20 }, bytesProcessed: GiB })
+    expect(f.service.getSnapshot().get(id)).toEqual({ phase: 'estimate', bytes: GiB })
+    f.service.clearStatementPreview(id)
+    expect(f.evidence()).toBeUndefined()
+    expect(f.service.getSnapshot().get(id)).toMatchObject({ phase: 'refused' })
+    expect(f.markers).toHaveBeenLastCalledWith(expect.anything(), dryRunMarkerOwner,
+      [expect.objectContaining({ startLineNumber: 1, startColumn: 8 })])
+    f.service.dispose()
+  })
+
+  it('updates the document estimate without replacing a statement still open in the inspector', async () => {
+    const f = fixture({}, enabled)
+    const id = f.tab.id, sql = 'SELECT 2'
+    f.model.edit(sql)
+    f.service.previewStatement(id, sql, undefined, 1, 1)
+    f.pending[0].resolve(ok())
+    await f.settle()
+    const preview = f.evidence()!
+    const release = f.service.holdStatementEstimate(id, f.docs.documents.getModel(id)!, preview)!
+    f.service.clearStatementPreview(id)
+    const changed = vi.fn()
+    f.service.subscribeHintEvidence(changed)
+    f.tick()
+    expect(f.evidence()).toBe(preview)
+    expect(f.api.bigQueryDryRun.mock.calls[1][0]).not.toHaveProperty('hintEvidence')
+    f.pending[1].resolve(estimate(2 * GiB))
+    await f.settle()
+    expect(f.service.getSnapshot().get(id)).toEqual({ phase: 'estimate', bytes: 2 * GiB })
+    expect(f.service.estimateFor(id, sql)).toBe(2 * GiB)
+    expect(f.evidence()).toBe(preview)
+    expect(changed).not.toHaveBeenCalled()
+    release()
+    expect(changed).toHaveBeenCalledExactlyOnceWith(id)
+    expect(f.evidence()).toBeUndefined()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
     f.service.dispose()
   })
 

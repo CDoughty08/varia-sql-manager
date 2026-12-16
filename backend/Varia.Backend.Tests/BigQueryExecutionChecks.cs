@@ -845,6 +845,22 @@ internal static partial class BigQueryExecutionChecks
                 && unknown.Result.ResultSets.Single() is { RowsTotal: 1, RowsRead: 1 },
                 $"a {residence} first-page count identical to the descriptor is not a reported total");
         }
+
+        jobs.OmitTotal = false;
+        jobs.Destination = null;
+        // A schema larger than the hint budget can still fit in the grid. Only a clipped grid needs the flag.
+        foreach (var width in new[] { PageBuilder.MaxColumns, PageBuilder.MaxColumns + 1 })
+        {
+            jobs.Schema = Schema([.. Enumerable.Range(0, width).Select(i => Field("c" + i, "INTEGER"))]);
+            jobs.Rows = [Row(new JsonNode?[width])];
+            var wide = await harness.Execute("SELECT * FROM t", Request);
+            bool? clipped = width > PageBuilder.MaxColumns ? true : null;
+            check(wide.Result?.RunProof is { Kind: "select", ResultId: > 0, TotalVerified: true, Schema: null } receipt
+                && receipt.ColumnsTruncated == clipped
+                && wide.Result.ResultSets.Single() is { RowsRead: 1, RowsStored: 1, Truncated: null, TruncatedCells: 0 } retained
+                && retained.ResultId == receipt.ResultId && retained.Columns.Count == PageBuilder.MaxColumns,
+                $"a {width}-field result reports column clipping independently of its verified row total and unavailable schema");
+        }
     }
 
     static async Task PollAndPageAsync(Action<bool, string> check)

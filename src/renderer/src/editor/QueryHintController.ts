@@ -76,6 +76,7 @@ interface Slot {
   view?: QueryHintView
   facts?: QueryHintsResult
   run?: QueryRunEvidence
+  canRun?: boolean
   clock?: Timer
   frame?: number
   cursor?: string
@@ -142,6 +143,7 @@ export class QueryHintController implements Disposable {
   private runIntent?: { slot: Slot; current(): boolean; stop: AbortController }
   private focused?: Slot
   private menuOwner?: Slot
+  private runLinkIntent = 0
   private disposed = false
 
   constructor(private readonly deps: Dependencies) {
@@ -479,7 +481,10 @@ export class QueryHintController implements Disposable {
       if (!slot.binding) continue
       if (slot.demand) slot.watch ??= this.service.watch(slot.binding.model)
       this.present(slot)
-      if (slot.facts && slot.demand?.families.includes('describeSchema')) this.queue(slot)
+      // A document task can disable Execute without changing the editor binding or the SQL.
+      // Keep its facts and repaint Run on both sides of the task.
+      if (slot.facts && (slot.demand?.families.includes('describeSchema') ||
+        slot.facts.executions && slot.canRun !== this.deps.queries.canExecute(slot.binding.id))) this.queue(slot)
     }
   }
 
@@ -569,7 +574,9 @@ export class QueryHintController implements Disposable {
     const owner = this.describeOwner(slot, binding)
     const describe = this.deps.describeOutput
     const canDescribe = slot.demand?.families.includes('describeSchema') && describe.available(owner)
-    const cursor = JSON.stringify([caret, selections, canDescribe])
+    const canRun = !!facts?.executions && this.deps.queries.canExecute(id)
+    slot.canRun = canRun
+    const cursor = JSON.stringify([caret, selections, canDescribe, canRun])
     const mappings = slot.demand?.families.some(id => id === 'insertTarget' || id === 'setMapping' || id === 'lineage' ||
       id === 'trace' || id === 'implicitConversion' || id === 'narrowing')
     if (facts && (mappings || slot.demand?.families.some(id => id === 'starPreview' || id === 'starCount' || id === 'starAction')) &&
@@ -683,11 +690,13 @@ export class QueryHintController implements Disposable {
       refresh: delay => { refresh = delay },
       action: kind => actions.push(async () => {
         if (runs.evidence(id, model) !== run) return
+        // A newer run link supersedes pending navigation even if it leaves this editor active.
+        const intent = ++this.runLinkIntent
         const mode = this.mode(id, kind), revision = settings.getSnapshot().revision
         // Opening Job History may park this editor. Retain its permission only for the original
         // tab and preferences. A relative-time repaint does not change that permission. The
         // run owner independently checks the model and result identity.
-        const allowed = () => !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
+        const allowed = () => intent === this.runLinkIntent && !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
           settings.getSnapshot().revision === revision &&
           (!slot.binding || slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
             this.view(slot, binding).reveal === view.reveal && samePosition())
@@ -700,7 +709,7 @@ export class QueryHintController implements Disposable {
     }))
     const tools = this.deps.execution
     if (tools && facts?.executions && facts.items.length <= limit && runs?.executionContext(id) &&
-      this.deps.queries.canExecute(id) && selections.length === 1 && selections[0].start === selections[0].end) {
+      canRun && selections.length === 1 && selections[0].start === selections[0].end) {
       const active = facts.executions.find(({ span }) => span.start <= caret && caret < span.end)
         ?? facts.executions.find(({ span }) => caret === span.end && (caret === text.length || /[\s;]/.test(text[caret])))
       for (const anchor of facts.executions) {

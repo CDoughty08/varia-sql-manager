@@ -1037,6 +1037,8 @@ server changes, or it is lost.
   one-based ordinals with independently optional `name`, `type` and `nullable`. The metadata fits 256 KiB
   even with escaped names. Missing facets remain unknown. Main drops invalid or unsolicited proof, and
   the renderer separates it from ordinary result events and query history.
+  When the grid omits columns, a BigQuery SELECT with a verified `resultId` carries `columnsTruncated: true`
+  and no `schema`. This flag is independent of job location, row totals and `truncatedCells` on the descriptor.
   BigQuery marks a reported first-page total matching the result descriptor with `totalVerified: true`.
   A fallback page length cannot establish that total. BigQuery can mark a verified top-level run with
   `jobVerified: true`. Following its link calls

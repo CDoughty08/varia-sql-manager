@@ -102,7 +102,10 @@ describe('exact execution labels', () => {
     const prefs = { ...off, 'textEditor.queryHints.rowCount.mode': 'always', 'textEditor.queryHints.viewResults.mode': 'always' } as const
     const dml = { ...run, kind: 'dml', affectedRows: 0 } as const
     expect(show(dml, prefs).names).toEqual(['0 rows affected'])
-    expect(show(dml, prefs).labels[0].evidence).toMatch(/triggers/)
+    expect(show(dml, prefs).labels[0].evidence).toMatch(/SQL Server.*triggers/)
+    const big = show({ ...dml, provider: 'bigquery' }, prefs)
+    expect(big.names).toEqual(['0 rows affected'])
+    expect(big.labels[0].evidence).toBe('BigQuery reported this many rows affected by the statement.')
     expect(show({ ...dml, affectedRows: -1 }, prefs).names).toEqual([])
     expect(show(dml, { ...prefs, 'textEditor.queryHints.rowCount.affected': false }).names).toEqual([])
     const cut = { ...run, truncated: true, retainedRows: 70 }
@@ -119,6 +122,28 @@ describe('exact execution labels', () => {
       .toEqual(['1,203 rows in BigQuery · 100 rows retained at completion · truncated'])
     expect(show({ ...capped, remoteRows: undefined }, prefs).names).toEqual(['100 rows retained at completion · truncated'])
     expect(show({ ...remote, remoteRows: undefined }, prefs).names).toEqual([])
+  })
+
+  it('explains omitted columns and shortened cells independently and honors each truncated-result switch', () => {
+    const prefs = { ...off, 'textEditor.queryHints.rowCount.mode': 'always', 'textEditor.queryHints.viewResults.mode': 'always' } as const
+    const clipped = { ...run, provider: 'bigquery', schema: undefined, truncated: true, columnsTruncated: true } as const
+    const both = show(clipped, prefs)
+    expect(both.names).toEqual(['1,234 rows returned · truncated', 'View results · truncated'])
+    expect(both.actions).toEqual(['viewResults'])
+    for (const label of both.labels) {
+      expect(label.evidence).toContain('columns omitted')
+      expect(label.evidence).not.toContain('cell values')
+    }
+    const count = show(clipped, { ...prefs, 'textEditor.queryHints.viewResults.truncated': false })
+    expect(count.names).toEqual([both.names[0]])
+    expect(count.actions).toEqual([])
+    expect(show(clipped, { ...prefs, 'textEditor.queryHints.rowCount.truncated': false }).names).toEqual([both.names[1]])
+    for (const columnsTruncated of [undefined, true] as const) {
+      for (const label of show({ ...clipped, columnsTruncated, cellsTruncated: true }, prefs).labels) {
+        expect(label.evidence).toContain('cell values shortened')
+        expect(label.evidence.includes('columns omitted')).toBe(!!columnsTruncated)
+      }
+    }
   })
 
   it('only offers a job on BigQuery, without exposing identity when hidden', () => {
@@ -145,6 +170,18 @@ describe('observed projection overlays', () => {
     expect(combined.get(3)).toMatchObject({
       type: other.get(3)!.type, typeConflict: true, nullable: { value: false }, nullabilityConflict: false
     })
+  })
+
+  it('compares SQL Server numeric and decimal as synonyms without losing precision and scale checks', () => {
+    const conflict = (base: string, type: string) => {
+      const local = { ...facts, items: facts.items.map(item => item.id === 3 && item.kind === 'output'
+        ? { ...item, type: { value: { base, precision: 18, scale: 2 }, evidence: 'index' as const } } : item) }
+      return runOverlay(local, { ...run, schema: [{ name: 'tax', type }] })?.get(3)?.typeConflict
+    }
+    expect(conflict('numeric', 'decimal(18,2)')).toBe(false)
+    expect(conflict('decimal', 'numeric(18,2)')).toBe(false)
+    expect(conflict('numeric', 'decimal(18,3)')).toBe(true)
+    expect(conflict('numeric', 'decimal(16,2)')).toBe(true)
   })
 
   it('uses only the selected statement and preserves each type facet and conflicting local evidence', () => {
