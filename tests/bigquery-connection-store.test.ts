@@ -51,7 +51,8 @@ describe('BigQuery saved connections (bigquery-connections.json)', () => {
   it('refuses a key file reference main no longer knows, keeps at most 30 recent entries, and labels by entry', async () => {
     const directory = await folder(), store = new BigQueryConnectionStore(join(directory, 'bigquery-connections.json'), new BigQueryKeyFiles())
     await expect(store.upsert({ options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'serviceAccountKey', keyFile: '6f0c2b8e-4d1a-4c3b-9e2f-1a2b3c4d5e6f' } })).rejects.toThrow('The key file is no longer available. Choose it again.')
-    vi.useFakeTimers()
+    // Only recency needs a fixed clock. Windows may need a real timer to retry an atomic rename.
+    vi.useFakeTimers({ toFake: ['Date'] })
     try {
       for (let index = 0; index < 32; index++) { vi.setSystemTime(Date.UTC(2026, 10, 1, 0, index)); await store.rememberEntry(gcloud(`varia-project-${String(index).padStart(2, '0')}`)) }
     } finally { vi.useRealTimers() }
@@ -70,7 +71,7 @@ describe('BigQuery saved connections (bigquery-connections.json)', () => {
     const keyPath = join(directory, 'reader.json'), keyFile = keyFiles.register(keyPath)
     const keyed: BigQueryConnectionOptions = { provider: 'bigquery', project: 'varia-keyed', authentication: 'serviceAccountKey', keyFile }
     const store = new BigQueryConnectionStore(path, keyFiles)
-    vi.useFakeTimers()
+    vi.useFakeTimers({ toFake: ['Date'] })
     try {
       vi.setSystemTime(Date.UTC(2026, 10, 1))
       await store.rememberEntry(keyed)
