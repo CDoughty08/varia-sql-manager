@@ -141,9 +141,9 @@ export function describeSkippedFallbackSpans(spans: readonly SkippedSpan[]): str
 /**
  * Moves skipped spans from the lines of `before` to the lines they occupy in `after`, once the formatted text replaces
  * the buffer: a long script grows by hundreds of lines, so source lines point at unrelated statements. The backend
- * reports where it placed a statement it kept as written (`formattedStartLine`); only a span without that (a T-SQL
- * fallback, a `-- fmt: off` region) is mapped through the line diff, which is exact when its first and last lines
- * come out unchanged.
+ * reports where it placed a statement it kept as written or laid out token by token (`formattedStartLine`); only a span
+ * without that (a T-SQL batch kept as written for a parse error, a `-- fmt: off` region) is mapped through the line diff,
+ * which is exact for text that comes out unchanged.
  */
 export function mapSkippedSpansThroughFormat<T extends SkippedSpan>(before: string, after: string, spans: readonly T[]): T[] {
   const withLines = (span: T, startLine: number, endLine: number): T => {
@@ -374,6 +374,11 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   /** Every skipped-span warning key issued, with its document, so closing the tab takes down each of its panes' warnings. */
   private readonly skippedSpanKeys = new Map<string, string | undefined>()
   private readonly modelSerials = new WeakMap<editor.ITextModel, number>()
+  /**
+   * A warning's model going away retires the warning: a new model of the same script (a Cross-Engine Split tab's BigQuery
+   * pane leaving split view and coming back) gets a new key, so its clean format could not close it.
+   */
+  private readonly skippedSpanModelWatches = new Map<string, { dispose(): void }>()
   private nextModelSerial = 0
 
   constructor(
@@ -947,6 +952,8 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   /** Takes down a script's skipped-span warning and the mark its Go to statement uses. */
   private clearSkippedSpanWarning(key: string): void {
     this.skippedSpanKeys.delete(key)
+    this.skippedSpanModelWatches.get(key)?.dispose()
+    this.skippedSpanModelWatches.delete(key)
     this.releaseSkippedSpanMark(key)
     this.notifications?.dismissByKey?.(key, { silent: true })
   }
@@ -971,6 +978,9 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   ): Pick<ToastInput, 'key' | 'actions' | 'onDismiss'> {
     const key = this.skippedSpanKey(model, doc)
     this.skippedSpanKeys.set(key, doc?.id)
+    if (!this.skippedSpanModelWatches.has(key) && typeof model.onWillDispose === 'function') {
+      this.skippedSpanModelWatches.set(key, model.onWillDispose(() => this.clearSkippedSpanWarning(key)))
+    }
     this.releaseSkippedSpanMark(key)
     const firstLine = Math.min(Math.max(1, spans.reduce((min, s) => Math.min(min, s.startLine), Number.POSITIVE_INFINITY)), model.getLineCount())
     const actions: ToastAction[] = []
@@ -1262,6 +1272,8 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   dispose(): void {
     this.disposed = true
     for (const key of [...this.skippedSpanMarks.keys()]) this.releaseSkippedSpanMark(key)
+    for (const watch of this.skippedSpanModelWatches.values()) watch.dispose()
+    this.skippedSpanModelWatches.clear()
   }
 }
 

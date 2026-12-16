@@ -75,7 +75,7 @@ describe('Getting Started registration and dependencies', () => {
       // Only a whole-document format retires the warning, and each Cross-Engine Split pane keeps its own.
       expect(html).toMatch(/A later <[^>]*data-help-command="edit\.formatDocument"[^>]*>.*? of that script that skips nothing closes its warning/)
       expect(text).toContain('formatting only a selection or the statement at the caret leaves it open')
-      expect(text).toContain('A Cross-Engine Split query keeps a separate warning for its SQL Server and BigQuery panes')
+      expect(text).toContain('A Cross-Engine Split query keeps a separate warning for its SQL Server and BigQuery panes, and leaving split view closes the BigQuery pane’s warning')
       expect(text).not.toContain('closes when a later format skips nothing')
     } finally { fixture.dispose() }
   })

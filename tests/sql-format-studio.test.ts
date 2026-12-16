@@ -4374,7 +4374,7 @@ describe('Skipped spans name the lines the user sees (large GoogleSQL scripts)',
     const oneLineBefore = 'select a, b from t; CREATE SEARCH INDEX i ON ds.t (ALL COLUMNS); select c, d from u;\n'
     const oneLineAfter = 'SELECT\n    a,\n    b\nFROM t;\n\nCREATE SEARCH INDEX i ON ds.t (ALL COLUMNS);\n\nSELECT\n    c,\n    d\nFROM u;\n'
     expect(mapSkippedSpansThroughFormat(oneLineBefore, oneLineAfter, [{ ...span(1, 1), formattedStartLine: 6, formattedEndLine: 6 }])).toEqual([span(6, 6)])
-    // A span without formatted lines (a T-SQL fallback) still maps through the diff, in its place among the others.
+    // A span without formatted lines (a `-- fmt: off` region) still maps through the diff, in its place among the others.
     const mixed = mapSkippedSpansThroughFormat(
       'select 1;\nKEEP x;\nselect 2;\n',
       'SELECT\n    1;\n\nKEEP x;\n\nSELECT\n    2;\n',
@@ -4402,7 +4402,7 @@ describe('Skipped spans name the lines the user sees (large GoogleSQL scripts)',
     expect(formatted.split('\n').indexOf('SELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);') + 1).toBe(301)
     const placed = { ...span(61, 61), formattedStartLine: 301, formattedEndLine: 301 }
     expect(skippedSpansOnShownLines(source, formatted, [placed], false)).toEqual([span(301, 301)])
-    // A T-SQL span carries no formatted lines and maps through the diff, across a line-ending change.
+    // A span without formatted lines maps through the diff, across a line-ending change.
     expect(skippedSpansOnShownLines('select 1;\r\nKEEP x;\r\n', 'SELECT\n    1;\n\nKEEP x;\n', [span(2, 2)], false)).toEqual([span(4, 4)])
     // An aborted run shows the source, so the report keeps source lines.
     expect(skippedSpansOnShownLines(source, source, [placed], true)).toEqual([span(61, 61)])
@@ -4621,5 +4621,57 @@ describe('Skipped spans name the lines the user sees (large GoogleSQL scripts)',
     expect(notifications.dismissByKey).toHaveBeenCalledWith(ssToast.key, { silent: true })
     expect(bqMarks).toHaveBeenLastCalledWith(['bq-0'], [])
     expect(ssMarks).toHaveBeenLastCalledWith(['ss-0'], [])
+  })
+
+  it('retires a warning when its model goes away, so a script whose model was replaced is not left with a stale warning', async () => {
+    const notifications = { notify: vi.fn(), dismissByKey: vi.fn() }
+    const withDisposeEvent = (fake: ReturnType<typeof createFakeModel>, prefix: string) => {
+      const record = fake.model as unknown as Record<string, unknown>
+      const listeners = new Set<() => void>()
+      record.onWillDispose = vi.fn((cb: () => void) => {
+        listeners.add(cb)
+        return { dispose: () => { listeners.delete(cb) } }
+      })
+      const dispose = record.dispose as () => void
+      record.dispose = () => { for (const cb of [...listeners]) cb(); dispose() }
+      record.deltaDecorations = vi.fn((_old: string[], next: unknown[]) => next.map((_, i) => `${prefix}-${i}`))
+      record.getDecorationRange = vi.fn(() => ({ startLineNumber: 6, startColumn: 1, endLineNumber: 6, endColumn: 1 }))
+      return { listeners, marks: record.deltaDecorations as ReturnType<typeof vi.fn> }
+    }
+    const source = 'select a, b from t;\nKEEP x;\nselect 1;\n'
+    const first = createFakeModel(source, googleSqlLanguageId)
+    const firstWatch = withDisposeEvent(first, 'first')
+    const doc: QueryDocument = { id: 'split-2', name: 'Split.sql', dirty: false, savedVersionId: null, database: '' }
+    let next = makeFormatResult('SELECT\n    a,\n    b\nFROM t;\n\nKEEP x;\n\nSELECT 1;\n', {
+      dialect: 'bigquery',
+      report: { skippedSpans: [{ ...span(2, 2), formattedStartLine: 6, formattedEndLine: 6 }] } as unknown as FormatSqlResult['report']
+    })
+    const svc = new SqlFormattingService({ formatSql: vi.fn(async () => ({ ok: true as const, value: next })) }, makeSettings(), notifications)
+
+    expect(await svc.formatDocument(createFakeCodeEditor(first.model).editor, doc)).toBe(true)
+    const toast = notifications.notify.mock.calls.at(-1)![0]
+    expect(firstWatch.listeners.size).toBe(1)
+    // A second warning for the same model replaces the first and keeps one watch.
+    first.model.setValue(source)
+    expect(await svc.formatDocument(createFakeCodeEditor(first.model).editor, doc)).toBe(true)
+    expect(notifications.notify.mock.calls.at(-1)![0].key).toBe(toast.key)
+    expect(firstWatch.listeners.size).toBe(1)
+    expect(notifications.dismissByKey).not.toHaveBeenCalled()
+
+    // The pane leaves split view: its model is disposed, and the warning and its mark go with it.
+    first.model.dispose()
+    expect(notifications.dismissByKey).toHaveBeenCalledWith(toast.key, { silent: true })
+    expect(firstWatch.marks).toHaveBeenLastCalledWith(['first-0'], [])
+    expect(firstWatch.listeners.size).toBe(0)
+
+    // A clean format of the new model raises nothing, and a warning on it is retired by a later clean format.
+    const second = createFakeModel(source, googleSqlLanguageId)
+    const secondWatch = withDisposeEvent(second, 'second')
+    next = makeFormatResult('SELECT\n    a,\n    b\nFROM t;\n\nSELECT 1;\n', { dialect: 'bigquery' })
+    const notified = notifications.notify.mock.calls.length
+    expect(await svc.formatDocument(createFakeCodeEditor(second.model).editor, doc)).toBe(true)
+    expect(notifications.notify.mock.calls.slice(notified).some(([t]) => t.severity === 'warning')).toBe(false)
+    expect(secondWatch.listeners.size).toBe(0)
+    svc.dispose()
   })
 })
