@@ -239,6 +239,12 @@ internal sealed class BqFormatContext
     /// <summary>Set while a statement lays out when its <c>;</c> takes a line of its own (a list's final comma and its comments).</summary>
     public bool BreakBeforeStatementSemicolon { get; set; }
 
+    /// <summary>
+    /// Set on a first run that collects the final commas <c>bqTrailingComma: 'remove'</c> drops with comments of their own
+    /// (<see cref="BqLayoutHelpers.RemovesFinalComma"/>); without it such commas stay.
+    /// </summary>
+    public HashSet<GoogleSqlToken>? CommentedFinalCommas { get; init; }
+
     public bool SemicolonFollows(GoogleSqlToken? tok) => tok is not null && ReferenceEquals(tok, TokenBeforeStatementSemicolon);
 
     public bool IsSentinelToken(GoogleSqlToken tok) =>

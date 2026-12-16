@@ -1257,12 +1257,28 @@ internal static class BigQueryFormatterChecks
                 && r3h3.FormattedSql == "SELECT a FROM t;",
                 $"R3-H3: Whitespace-padded short SELECT inlines cleanly on Pass 1 (got: {r3h3.FormattedSql})");
 
-            // R3-H4: Two same-line EOF block comments keep sharing their line, as before any other token, and the last converts
-            // cleanly to a line comment on Pass 1 (idempotent!)
+            // R3-H4: Two same-line EOF block comments both convert cleanly to line comments on Pass 1 (idempotent!), also above
+            // a final `;` that finalOptional drops, where the next pass reads them as the script's end; under commentStyle
+            // 'preserve' they keep sharing their line.
             var r3h4 = Fmt("SELECT 1;\n/* c1 */ /* c2 */", options: new { commentStyle = "line" });
             check(!r3h4.Aborted && r3h4.Report.Verified && r3h4.Report.Idempotent
-                && r3h4.FormattedSql == "SELECT 1;\n/* c1 */ -- c2",
+                && r3h4.FormattedSql == "SELECT 1;\n-- c1\n-- c2",
                 $"R3-H4: Two same-line EOF block comments convert idempotently on Pass 1 (got:\n{r3h4.FormattedSql})");
+            foreach (var (sql, options, expected) in new (string, object, string)[]
+            {
+                ("SELECT 1;\n/* c1 */ /* c2 */ /* c3 */\n-- d\n", new { commentStyle = "line" }, "SELECT 1;\n-- c1\n-- c2\n-- c3\n-- d"),
+                ("SELECT a FROM t\n/* c1 */ /* c2 */\n;", new { commentStyle = "line", semicolons = "finalOptional" }, "FROM t\n-- c1\n-- c2"),
+                ("SELECT a FROM t\n/* c1 */ /* c2 */ -- c3\n;\n", new { commentStyle = "line", semicolons = "finalOptional" }, "FROM t\n-- c1\n-- c2\n-- c3"),
+                ("SELECT a FROM t\n/* c1 */ /* c2 */\n;", new { commentStyle = "line" }, "FROM t\n/* c1 */ -- c2\n;"),
+                ("SELECT 1;\n/* c1 */ /* c2\n c3 */", new { commentStyle = "line" }, "SELECT 1;\n-- c1\n/* c2\n c3 */"),
+                ("SELECT 1;\n/* c1 */ /* c2 */", new { commentStyle = "preserve" }, "SELECT 1;\n/* c1 */ /* c2 */")
+            })
+            {
+                var r = Fmt(sql, options: options);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && r.Report.SkippedSpans.Count == 0
+                    && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
+                    $"R3-H4: Comments that share a line at the end of the script convert to line comments one per line under commentStyle 'line': {sql} (got:\n{r.FormattedSql})");
+            }
 
             // R3-M2: Raw DDL utility preserves reserved keywords after ON/TO/etc. and known keyword pairs (ON TABLE, CONSTRAINT IF)
             var r3m2 = Fmt("grant select on table ds.tbl to 'user:a@b.com';\nalter table ds.tbl drop constraint if exists pk;",

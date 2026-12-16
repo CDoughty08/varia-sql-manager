@@ -1252,8 +1252,12 @@ internal static class BigQueryFormatterLargeScriptChecks
         {
             // bqTrailingComma 'remove' dropped a final comma with comments of its own, which then became the last item's on
             // the next pass: that pass kept the list inline (Compact) or aligned it (River) and the statement fell back with a
-            // warning; and a line comment on both the last item and the comma before a `;` aborted the script. A comma with
-            // its own comment is kept now, unless its only comment is a line comment that moves past the `;` either way.
+            // warning; and a line comment on both the last item and the comma before a `;` aborted the script. Keeping such
+            // commas instead stopped 'remove' working for the most common shape (`b, -- note`). The formatter now takes them
+            // out of the text before it lays the list out, so the comments are the last item's on both passes, and keeps
+            // only a comma with a comment above it (removed, its line would leave a blank line below that comment). Every
+            // shape, list and layout must format without a skipped span, and drop the comma wherever the same list
+            // without comments drops it.
             // Under colLayout 'preserve' a one-item SELECT list that breaks onto the line after SELECT took 'add' only on
             // the next pass, which read that line break as the source's.
             var optionSets = new (string Name, object Options)[]
@@ -1263,6 +1267,8 @@ internal static class BigQueryFormatterLargeScriptChecks
                 ("remove, river", new { clauseAlign = "river", commaPos = "leading", alignAs = true, alignOnEquals = true, alignCaseThen = true, bqTrailingComma = "remove" }),
                 ("remove, aligned", new { bqTrailingComma = "remove", alignAs = true, alignEquals = true, alignDdl = true, alignTrailComments = true }),
                 ("remove, preserve", new { bqTrailingComma = "remove", colLayout = "preserve", commaPos = "preserve" }),
+                ("remove, line comments", new { bqTrailingComma = "remove", commentStyle = "line", semicolons = "finalOptional" }),
+                ("remove, block comments, respectFirstBreak", new { bqTrailingComma = "remove", commentStyle = "block", colLayout = "respectFirstBreak" }),
                 ("add, preserve", new { bqTrailingComma = "add", colLayout = "preserve", commaPos = "preserve" })
             };
             string[] lists =
@@ -1272,27 +1278,64 @@ internal static class BigQueryFormatterLargeScriptChecks
                 "SELECT\n  a,\n  b{C}",
                 "SELECT STRUCT(\n  1 AS a,\n  2 AS b{C}) AS s",
                 "CREATE TABLE ds.t (\n  a INT64,\n  b STRING{C})",
-                "CREATE TABLE ds.t (a INT64)\nOPTIONS (\n  description = 'x',\n  friendly_name = 'y'{C})"
+                "CREATE TABLE ds.t (a INT64)\nOPTIONS (\n  description = 'x',\n  friendly_name = 'y'{C})",
+                "SELECT * EXCEPT (a, b{C}) FROM t",
+                "WITH c AS (\n  SELECT\n    a,\n    b{C}  FROM t\n)\nSELECT * FROM c",
+                "CREATE TABLE ds.t (\n  a INT64,\n  s STRUCT<x INT64, y STRING{C}>\n)",
+                "BEGIN\n  SELECT\n    a,\n    b{C}  FROM t;\nEND"
             ];
-            string[] finalCommas = [", -- last\n", ", /* last */\n", ", /* a */ -- b\n", "\n  , -- last\n", "\n  -- above\n  ,\n", " -- x\n  , -- y\n", " /* x */, -- y\n", " -- x\n  , /* y */\n"];
+            string[] finalCommas = [", -- last\n", ", /* last */\n", ", /* a */ -- b\n", "\n  , -- last\n", "\n  -- above\n  ,\n", " -- x\n  , -- y\n", " /* x */, -- y\n", " -- x\n  , /* y */\n", ", /* c */ ", ",  # h\n", ", -- last\n\n"];
             var failures = new List<string>();
+            var kept = new List<string>();
             foreach (var list in lists)
-            foreach (var finalComma in finalCommas)
             foreach (var tail in new[] { ";\n", ";\nSELECT 2;\n" })
             foreach (var eol in new[] { "\n", "\r\n" })
             foreach (var (name, options) in optionSets)
             {
-                var script = ("SELECT 1;\n" + list.Replace("{C}", finalComma, StringComparison.Ordinal) + tail).Replace("\n", eol, StringComparison.Ordinal);
-                var r = Fmt(script, options);
-                if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
-                    failures.Add($"[{name}] {JsonSerializer.Serialize(script)} (abort={r.AbortReason}, spans={Fallbacks(r)})");
+                string Script(string finalComma) => ("SELECT 1;\n" + list.Replace("{C}", finalComma, StringComparison.Ordinal) + tail).Replace("\n", eol, StringComparison.Ordinal);
+                var commas = Fmt(Script(",\n"), options).FormattedSql.Count(c => c == ',');
+                foreach (var finalComma in finalCommas)
+                {
+                    var script = Script(finalComma);
+                    var r = Fmt(script, options);
+                    if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
+                        failures.Add($"[{name}] {JsonSerializer.Serialize(script)} (abort={r.AbortReason}, spans={Fallbacks(r)})");
+                    else if (name.StartsWith("remove", StringComparison.Ordinal) && !finalComma.Contains("above", StringComparison.Ordinal)
+                        && r.FormattedSql.Count(c => c == ',') != commas)
+                        kept.Add($"[{name}] {JsonSerializer.Serialize(script)} (got:\n{r.FormattedSql})");
+                }
             }
             check(failures.Count == 0,
                 $"A list's final comma with comments formats under bqTrailingComma remove and add without a skipped span or abort ({failures.Count} failed, first: {failures.FirstOrDefault()})");
-            var kept = Fmt("SELECT 1;\nSELECT\n  a,\n  b, -- last\nFROM t;", new { bqTrailingComma = "remove" });
-            var dropped = Fmt("SELECT 1;\nSELECT\n  a,\n  b,\nFROM t;", new { bqTrailingComma = "remove" });
-            check(kept.FormattedSql.Contains("b,  -- last\n", StringComparison.Ordinal) && dropped.FormattedSql.Contains("    b\nFROM t;", StringComparison.Ordinal),
-                $"bqTrailingComma 'remove' keeps a final comma that has its own comment and drops one that has none (got:\n{kept.FormattedSql}\nand\n{dropped.FormattedSql})");
+            check(kept.Count == 0,
+                $"bqTrailingComma 'remove' drops a final comma with comments of its own wherever it drops one without ({kept.Count} kept, first: {kept.FirstOrDefault()})");
+            foreach (var (sql, expected, lastRow) in new[]
+            {
+                ("SELECT\n  a,\n  b, -- last\nFROM t;", "    a,\n    b  -- last\nFROM t;", " b  -- last\n"),
+                ("CREATE TABLE d.t (\n  a INT64,\n  b STRING, -- last col\n);", "    a INT64,\n    b STRING  -- last col\n);", " b STRING  -- last col\n"),
+                ("SELECT a, b, /* c */ FROM t;", "    a,\n    b /* c */\nFROM t;", " b /* c */\n"),
+                ("SELECT\n  a,\n  b\n  , -- last\nFROM t;", "    a,\n    b  -- last\nFROM t;", " b  -- last\n"),
+                ("SELECT\n  a,\n  b,\nFROM t;", "    a,\n    b\nFROM t;", " b\nFROM t;"),
+                ("SELECT\n  a,\n  b\n  -- above\n  ,\nFROM t;", "    b\n    -- above\n    ,\nFROM t;", "    -- above\n    ,\n")
+            })
+            {
+                var r = Fmt("SELECT 1;\n" + sql, new { bqTrailingComma = "remove" });
+                check(Fallbacks(r).Length == 0 && r.Report.Verified && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
+                    $"bqTrailingComma 'remove' drops a final comma and keeps its comments beside the last item: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                var leading = Fmt("SELECT 1;\n" + sql, new { bqTrailingComma = "remove", commaPos = "leading" });
+                check(Fallbacks(leading).Length == 0 && leading.Report.Verified && leading.FormattedSql.Contains(lastRow, StringComparison.Ordinal),
+                    $"bqTrailingComma 'remove' drops a final comma beside leading commas too: {sql} (spans={Fallbacks(leading)}, got:\n{leading.FormattedSql})");
+            }
+            foreach (var sql in new[]
+            {
+                "CREATE TABLE t (\n  a INT64, -- a col\n  b STRING -- b col\n  -- end\n);",
+                "SELECT\n  a, /* x */\n  b, -- y\n  c\nFROM t;"
+            })
+            {
+                var r = Fmt(sql, new { bqTrailingComma = "remove", alignDdl = true, alignTrailComments = true });
+                check(Fallbacks(r).Length == 0 && r.Report.Verified && r.FormattedSql.Count(c => c == ',') == sql.Count(c => c == ','),
+                    $"bqTrailingComma 'remove' keeps the commas between items that have comments: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
             var single = Fmt("SELECT 1;\nSELECT STRUCT(\n  1 AS a,\n  2 AS b -- last\n) AS s;", new { bqTrailingComma = "add", colLayout = "preserve", commaPos = "preserve" });
             check(Fallbacks(single).Length == 0 && single.FormattedSql.Contains(") AS s,;", StringComparison.Ordinal),
                 $"colLayout 'preserve' lays out a one-item SELECT list the formatter breaks as the next pass reads it (spans={Fallbacks(single)}, got:\n{single.FormattedSql})");

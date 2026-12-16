@@ -356,13 +356,18 @@ internal static class BqLayoutHelpers
     /// Line comments and standalone block comments emit followed by <see cref="Doc.HardLine"/>;
     /// inline single-line block comments on the same line emit with a trailing space.
     /// </summary>
-    public static Doc EmitLeadingComments(BqFormatContext ctx, GoogleSqlToken tok, bool allowLeadingBlankLine = false)
+    /// <param name="endsScript">
+    /// The comments end the script on the next pass (above a final <c>;</c> that <c>finalOptional</c> drops): one that
+    /// shares its line with a later one prints as end-of-script comments do (<see cref="SharedLineCommentConverts"/>).
+    /// </param>
+    public static Doc EmitLeadingComments(BqFormatContext ctx, GoogleSqlToken tok, bool allowLeadingBlankLine = false, bool endsScript = false)
     {
         if (!HasLeadingComment(tok)) return Doc.Empty;
 
         var parts = new List<Doc>();
         var pendingNewlines = 0;
         var emittedAny = false;
+        var previousEndedLine = false;
 
         for (var i = 0; i < tok.LeadingTrivia.Count; i++)
         {
@@ -393,13 +398,15 @@ internal static class BqLayoutHelpers
             var hasNewlineAfter = HasNewlineBeforeNextNonWs(tok.LeadingTrivia, i + 1);
             var isLine = tr.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment;
             var isSentinel = ctx.IsSentinelText(tr.Text);
-            var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: hasNewlineAfter);
+            var convertsOnSharedLine = endsScript && !hasNewlineAfter && HasCommentAfter(tok.LeadingTrivia, i + 1) && SharedLineCommentConverts(ctx, tr);
+            var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: hasNewlineAfter || convertsOnSharedLine);
             var nowLine = formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#');
 
             // Leading trivia starts after the previous token's line break, or at a multi-line block comment that the
             // previous token's trailing trivia left on its line. A comment here began its own line unless it is that
-            // comment or an earlier comment shares its line.
-            var ownLine = emittedAny ? pendingNewlines > 0 : pendingNewlines > 0 || tok.LeadingTrivia[0].Column == 1;
+            // comment or an earlier comment shares its line (and did not become a line comment, which ends it).
+            var ownLine = emittedAny ? pendingNewlines > 0 || previousEndedLine : pendingNewlines > 0 || tok.LeadingTrivia[0].Column == 1;
+            previousEndedLine = convertsOnSharedLine && nowLine;
 
             if (isSentinel)
             {
@@ -611,6 +618,14 @@ internal static class BqLayoutHelpers
         return Doc.Concat(parts);
     }
 
+    /// <summary>
+    /// Whether <c>commentStyle: 'line'</c> converts a block comment that shares its line with a later comment at the end of
+    /// the script, or above a final <c>;</c> that <c>finalOptional</c> drops, where the next pass reads them as the script's
+    /// end: converted, it ends its line and the later comment starts the next.
+    /// </summary>
+    public static bool SharedLineCommentConverts(BqFormatContext ctx, GoogleSqlTrivia trivia) =>
+        BqTokenRules.TryPlanConvertibleBlockComment(ctx, trivia, out _, out _);
+
     public static bool HasCommentAfter(IReadOnlyList<GoogleSqlTrivia> trivia, int startIndex)
     {
         for (var i = startIndex; i < trivia.Count; i++)
@@ -661,10 +676,10 @@ internal static class BqLayoutHelpers
     /// <see cref="EmitLeadingComments"/> leaves before the token: the caller spaces what follows (<see cref="SpaceAfter"/>),
     /// or a comment that began its own line printed two spaces before the next word, and the next pass one.
     /// </summary>
-    public static Doc EmitOmittedTokenComments(BqFormatContext ctx, GoogleSqlToken? omitted)
+    public static Doc EmitOmittedTokenComments(BqFormatContext ctx, GoogleSqlToken? omitted, bool endsScript = false)
     {
         if (omitted is null) return Doc.Empty;
-        var lead = EmitLeadingComments(ctx, omitted);
+        var lead = EmitLeadingComments(ctx, omitted, endsScript: endsScript);
         var trail = EmitTrailingComments(ctx, omitted);
         return trail is EmptyDoc ? WithoutTrailingSpace(lead) : Doc.Concat(lead, trail);
     }
@@ -1694,18 +1709,28 @@ internal static class BqLayoutHelpers
     private static bool FinalCommaKept(BqFormatContext ctx, GoogleSqlToken comma) => !RemovesFinalComma(ctx, comma);
 
     /// <summary>
-    /// Whether <c>bqTrailingComma: 'remove'</c> drops a list's final comma. One before a protected span or at an unclosed
-    /// range end stays, and so does one with comments of its own: dropped, its comments became the last item's on the next
-    /// pass, which laid the list out differently (inline, or aligned) and the statement fell back with a warning. A line
-    /// comment the statement's <c>;</c> takes either way (<c>b, -- c</c> then <c>;</c>) does not keep it, unless the last item ends
-    /// in a line comment, which the <c>;</c> takes instead, leaving the comma's below the <c>;</c> as the next statement's.
+    /// Whether <c>bqTrailingComma: 'remove'</c> drops a list's final comma here. One before a protected span or at an
+    /// unclosed range end stays. One with comments of its own drops here only when its only comment is a line comment the
+    /// statement's <c>;</c> takes either way (<c>b, -- c</c> then <c>;</c>) and the last item does not end in a line comment.
+    /// Printed after the last item, any other's comments become that item's on the next pass, which can lay the list out
+    /// differently (inline, aligned, or with the comma's line comment below the <c>;</c> as the next statement's): a first
+    /// run collects those commas (<see cref="BqFormatContext.CommentedFinalCommas"/>), and the formatter then removes them
+    /// from the text before it lays it out, as the next pass reads it (<see cref="BigQueryFormatter"/>).
     /// </summary>
-    public static bool RemovesFinalComma(BqFormatContext ctx, GoogleSqlToken? comma) =>
-        comma is not null && ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove"
-        && !EndsWithProtectedSpan(ctx, comma) && !ctx.IsAtUnclosedRangeEnd(comma)
-        && (!HasAnyComment(comma)
-            || (ctx.SemicolonFollows(comma) && !HasLeadingComment(comma) && TrailingCommentsPrintAsLineComment(ctx, comma, only: true)
-                && !(ctx.CodeBeforeStatementSemicolonToken is { } lastItemEnd && EndsWithLineComment(lastItemEnd))));
+    public static bool RemovesFinalComma(BqFormatContext ctx, GoogleSqlToken? comma)
+    {
+        if (comma is null || !ctx.CanNormalize("bqTrailingComma") || ctx.Options.BqTrailingComma != "remove"
+            || EndsWithProtectedSpan(ctx, comma) || ctx.IsAtUnclosedRangeEnd(comma))
+            return false;
+        if (!HasAnyComment(comma)) return true;
+        if (ctx.SemicolonFollows(comma) && !HasLeadingComment(comma) && TrailingCommentsPrintAsLineComment(ctx, comma, only: true)
+            && !(ctx.CodeBeforeStatementSemicolonToken is { } lastItemEnd && EndsWithLineComment(lastItemEnd)))
+            return true;
+        // A comment above the comma keeps it: removed, its line is left empty below the comment, a blank line.
+        if (ctx.CommentedFinalCommas is not { } collected || HasLeadingComment(comma)) return false;
+        collected.Add(comma);
+        return true;
+    }
 
     private static bool EndsWithLineSuffix(ListItemSpec item) => EndsWithLineSuffix(item.Content);
 

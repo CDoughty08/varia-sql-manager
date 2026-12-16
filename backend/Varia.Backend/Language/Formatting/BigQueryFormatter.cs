@@ -138,6 +138,35 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             }
         }
 
+        // Final commas `bqTrailingComma: 'remove'` drops with comments of their own come out of the text first, so the list
+        // lays out with those comments as its last item's, as the next pass reads them.
+        // A removal that changes how the script parses (a comma that was not a final one) is not made.
+        if (RemoveCommentedFinalCommas(ctx, script, maskedSql, cancellationToken) is { } removed
+            && GoogleSqlParser.Parse(
+                removed.Sql,
+                new GoogleSqlParserOptions(MaxInputLength: Math.Max(GoogleSqlParser.DefaultMaxInputLength, removed.Sql.Length))) is var reparsed
+            && reparsed.Diagnostics.Count == script.Diagnostics.Count
+            && reparsed.Statements.Count == script.Statements.Count
+            && reparsed.Statements.Count(st => st is GoogleSqlUnparsedStatement) == script.Statements.Count(st => st is GoogleSqlUnparsedStatement))
+        {
+            script = reparsed;
+            ctx = new BqFormatContext(
+                script,
+                sentinelPrefix,
+                options,
+                enabledClasses,
+                behavior,
+                disabledRules,
+                printConfig,
+                cancellationToken,
+                metadata,
+                sentinelMask,
+                verifyPerStatement,
+                _testStatementOverride);
+            for (var i = 0; i < removed.Count; i++)
+                ctx.RecordEdit("normalize", "bqTrailingComma", ",", null);
+        }
+
         // Full Layout + CST/Doc-IR mode (fail closed if pathological AST nesting exhausts execution stack)
         try
         {
@@ -198,11 +227,100 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         }
     }
 
+    /// <summary>
+    /// The text without the final commas that <c>bqTrailingComma: 'remove'</c> drops with comments of their own, or
+    /// <see langword="null"/> when there are none. A first run over the script collects them
+    /// (<see cref="BqLayoutHelpers.RemovesFinalComma"/>). Printed after the last item, such a comma's comments became that
+    /// item's on the next pass, which laid the list out differently, and the statement fell back with a warning; laid out
+    /// from this text, the list is what the next pass reads. Every line stays where it was, so lines the formatter reports
+    /// are the source's: a comma that starts its line hands its comments up to the end of the last item's line (unless that
+    /// ends in a line comment), leaving its own line empty, and any other comma becomes a space.
+    /// </summary>
+    private static (string Sql, int Count)? RemoveCommentedFinalCommas(BqFormatContext ctx, GoogleSqlScript script, string sql, CancellationToken cancellationToken)
+    {
+        if (!ctx.CanNormalize("bqTrailingComma") || ctx.Options.BqTrailingComma != "remove" || script.Statements.Count == 0)
+            return null;
+        var tokenBefore = new Dictionary<GoogleSqlToken, GoogleSqlToken>(ReferenceEqualityComparer.Instance);
+        foreach (var stmt in script.Statements)
+        {
+            if (stmt is GoogleSqlUnparsedStatement) continue;
+            GoogleSqlToken? previous = null;
+            foreach (var tok in stmt.DescendantTokens())
+            {
+                if (tok.Kind == GoogleSqlTokenKind.Comma && previous is not null && BqLayoutHelpers.HasAnyComment(tok))
+                    tokenBefore[tok] = previous;
+                previous = tok;
+            }
+        }
+        if (tokenBefore.Count == 0) return null;
+
+        var collect = new BqFormatContext(
+            script,
+            ctx.SentinelPrefix,
+            ctx.Options,
+            ctx.Classes,
+            ctx.Behavior,
+            ctx.DisabledRules,
+            ctx.PrintConfig,
+            cancellationToken,
+            ctx.Metadata,
+            ctx.SentinelMask,
+            verifyPerStatement: false)
+        {
+            CommentedFinalCommas = new HashSet<GoogleSqlToken>(ReferenceEqualityComparer.Instance)
+        };
+        try
+        {
+            BqDmlDdlScriptFormatter.FormatStatementSequence(collect, script.Statements, isTopLevel: true, nextTokenAfterSequence: script.EndOfFile);
+        }
+        catch (Exception ex) when (ex is BqStackDepthExceededException or SqlFormatOutputLimitException)
+        {
+            return null;
+        }
+        var commas = collect.CommentedFinalCommas.Where(tokenBefore.ContainsKey).OrderByDescending(c => c.Start).ToList();
+        if (commas.Count == 0) return null;
+
+        var text = sql;
+        foreach (var comma in commas)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var before = tokenBefore[comma];
+            var lineBreak = text.LastIndexOf('\n', comma.Start - 1);
+            var commentsEnd = comma.End;
+            var startsLine = lineBreak >= before.End && string.IsNullOrWhiteSpace(text[(lineBreak + 1)..comma.Start])
+                && !before.TrailingTrivia.Concat(comma.LeadingTrivia).Any(t => t.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment);
+            foreach (var tr in comma.TrailingTrivia)
+            {
+                if (tr.Kind == GoogleSqlTriviaKind.NewLine) break;
+                if (tr.Text.Contains('\n')) startsLine = false;
+                if (BqLayoutHelpers.IsCommentTrivia(tr)) commentsEnd = tr.End;
+            }
+            if (startsLine)
+            {
+                var itemLineEnd = lineBreak > 0 && text[lineBreak - 1] == '\r' ? lineBreak - 1 : lineBreak;
+                while (itemLineEnd > before.End && text[itemLineEnd - 1] is ' ' or '\t') itemLineEnd--;
+                text = new StringBuilder(text.Length)
+                    .Append(text, 0, itemLineEnd)
+                    .Append(' ')
+                    .Append(text.AsSpan(comma.End, commentsEnd - comma.End).Trim())
+                    .Append(text, itemLineEnd, comma.Start - itemLineEnd)
+                    .Append(text, commentsEnd, text.Length - commentsEnd)
+                    .ToString();
+            }
+            else
+            {
+                text = string.Concat(text.AsSpan(0, comma.Start), " ".AsSpan(), text.AsSpan(comma.End));
+            }
+        }
+        return (text, commas.Count);
+    }
+
     internal static Doc EmitEofComments(BqFormatContext ctx, GoogleSqlToken eof)
     {
         var parts = new List<Doc>();
         var pendingNewlines = 0;
         var emittedAny = false;
+        var previousIsLine = false;
 
         for (var i = 0; i < eof.LeadingTrivia.Count; i++)
         {
@@ -216,18 +334,19 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
 
             if (emittedAny)
             {
-                // Comments that shared a line keep sharing it, as they do before any other token: split, they read
-                // differently from the ones a dropped final `;` left in place.
+                // Comments that shared a line keep sharing it, as they do before any other token, unless the earlier one
+                // became a line comment (commentStyle 'line'), which ends its line.
                 parts.Add(pendingNewlines >= 2 && ctx.Options.MaxBlankLines > 0
                     ? Doc.BlankLines(Math.Min(pendingNewlines - 1, ctx.Options.MaxBlankLines))
-                    : pendingNewlines >= 1 ? Doc.HardLine : Doc.CommentGap);
+                    : pendingNewlines >= 1 || previousIsLine ? Doc.HardLine : Doc.CommentGap);
             }
 
             var isSentinel = ctx.IsSentinelText(tr.Text);
-            // C2 & H4: a line break follows a comment that a later one does not share a line with; the final EOF comment
-            // has no emitted newline after it, so it may convert iff AllowEofLineComment is true!
+            // C2 & H4: a comment followed by another converts when a line break follows it, or when it can end the line it
+            // shares (BqLayoutHelpers.SharedLineCommentConverts); the final EOF comment has no emitted newline after it, so
+            // it may convert iff AllowEofLineComment is true!
             var canConvert = BqLayoutHelpers.HasCommentAfter(eof.LeadingTrivia, i + 1)
-                ? BqLayoutHelpers.HasNewlineBeforeNextNonWs(eof.LeadingTrivia, i + 1)
+                ? BqLayoutHelpers.HasNewlineBeforeNextNonWs(eof.LeadingTrivia, i + 1) || BqLayoutHelpers.SharedLineCommentConverts(ctx, tr)
                 : ctx.PrintConfig.AllowEofLineComment;
             var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: canConvert);
             var isLine = formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#');
@@ -238,6 +357,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
 
             pendingNewlines = 0;
             emittedAny = true;
+            previousIsLine = isLine && !isSentinel;
         }
         return Doc.Concat(parts);
     }

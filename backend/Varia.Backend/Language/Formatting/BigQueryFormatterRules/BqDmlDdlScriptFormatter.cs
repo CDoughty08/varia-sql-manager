@@ -632,7 +632,7 @@ internal static class BqDmlDdlScriptFormatter
                     ctx.RecordEdit("normalize", "semicolons", ";", null);
                     // Nothing follows the dropped `;`, so the line break (or blank lines) after a comment above it
                     // would end the text with a blank line that the next pass trims.
-                    var comments = BqLayoutHelpers.EmitOmittedTokenComments(ctx, sourceSemi);
+                    var comments = BqLayoutHelpers.EmitOmittedTokenComments(ctx, sourceSemi, endsScript: true);
                     return comments is ConcatDoc { Parts: [.., LineDoc { Hard: true } or BlankLinesDoc] } c && !BqLayoutHelpers.HasTrailingComment(sourceSemi)
                         ? Doc.Concat(c.Parts.Take(c.Parts.Count - 1).ToList())
                         : comments;
@@ -1465,7 +1465,7 @@ internal static class BqDmlDdlScriptFormatter
 
             var isLast = i == built.Count - 1;
             var prefix = (i > 0 && commaPos == "leading") ? leadingPrefix : "";
-            var canRemoveLast = BqLayoutHelpers.RemovesFinalComma(ctx, b.TrailingComma);
+            var canRemoveLast = isLast && BqLayoutHelpers.RemovesFinalComma(ctx, b.TrailingComma);
             var hasComma = !isLast
                 ? commaPos != "leading"
                 : (b.TrailingComma is not null && !canRemoveLast);
@@ -1753,7 +1753,7 @@ internal static class BqDmlDdlScriptFormatter
             }
             var isLast = i == built.Count - 1;
             var prefix = (i > 0 && commaPos == "leading") ? leadingPrefix : "";
-            var canRemoveLastOpt = BqLayoutHelpers.RemovesFinalComma(ctx, b.Item.TrailingComma);
+            var canRemoveLastOpt = isLast && BqLayoutHelpers.RemovesFinalComma(ctx, b.Item.TrailingComma);
             var hasComma = !isLast
                 ? commaPos != "leading"
                 : (b.Item.TrailingComma is not null && !canRemoveLastOpt);

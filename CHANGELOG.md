@@ -4,7 +4,7 @@
 
 ### Fixes
 
-- **GoogleSQL formatting of long scripts:** Format Document no longer skips valid statements with a warning, or aborts the whole script, because of comments between words, around commas or at the end of a script, blank lines, or constructs such as `PIVOT`, `MATCH_RECOGNIZE`, BigQuery ML clauses and `FOR SYSTEM_TIME AS OF` after an alias. A statement it still cannot read (such as `GRAPH_TABLE`) stays as written while the rest of the script formats, and the warning names the line where that statement ends up, in both dialects, offers Go to statement, and closes after a Format Document that skips nothing. Format Selection no longer warns about, or aborts on, a selection that starts or ends partway through a valid statement. With `bqTrailingComma: remove`, a final comma that carries its own comment is now kept.
+- **GoogleSQL formatting of long scripts:** Format Document no longer skips valid statements with a warning, or aborts the whole script, because of comments between words, around commas or at the end of a script, blank lines, or constructs such as `PIVOT`, `MATCH_RECOGNIZE`, BigQuery ML clauses and `FOR SYSTEM_TIME AS OF` after an alias. A statement it still cannot read (such as `GRAPH_TABLE`) stays as written while the rest of the script formats, and the warning names the line where that statement ends up, in both dialects, offers Go to statement, and closes after a Format Document that skips nothing. Format Selection no longer warns about, or aborts on, a selection that starts or ends partway through a valid statement. With `bqTrailingComma: remove`, a final comma that carries its own comment is removed without a warning, its comment kept beside the last item.
 
 ## [0.12.0] - 2026-12-15
 
