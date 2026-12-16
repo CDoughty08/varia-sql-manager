@@ -3,7 +3,7 @@ import { hintSamples, starSample } from '../../tests/fixtures/backend/query-hint
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
   queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow,
-  quickInput, quickInputActive, quickInputBox, quickInputRows
+  quickFixMenu, quickInput, quickInputActive, quickInputBox, quickInputRows, toasts
 } from './ui.mjs'
 
 const snapshot = page => page.evaluate(() => window.__variaQueryHints.snapshot())
@@ -236,6 +236,9 @@ async function configure(page, application, failures) {
   await ui.search.fill('CodeLens')
   await expect(ui.heading).toContainText('Search')
   await capture('search')
+  await ui.search.fill('cost-hygiene')
+  await expect(ui.dialog.getByRole('switch', { name: 'Show free cost-hygiene hints while editing', exact: true })).toBeChecked()
+  await capture('bigquery-wide-table')
   await ui.search.fill('')
   await ui.modified.click()
   await expect(ui.control('outputType.mode')).toHaveValue('onDemand')
@@ -438,6 +441,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   expect(calls.at(-1).params).toMatchObject({ families: ['ordinal', 'outputType', 'starAction', 'starCount', 'starPreview'], context: { providerId: 'bigquery', connectionId } })
   expect(calls.every(call => call.params.context.providerId === 'bigquery')).toBe(true)
   const wide = 'SELECT *\nFROM `varia-fake.sales.daily_metrics`'
+  const saved = (await page.evaluate(() => window.varia.getSettings())).value.values
   await settings(page, { 'starAction.mode': 'always', 'starAction.detail': 'detailed' })
   await pasteScript(page, mod, application, wide)
   await page.keyboard.press('Escape')
@@ -451,9 +455,40 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await action.click()
   await expect.poll(async () => (await snapshot(page)).text).toContain('measure_18')
   await editorTextbox(page).focus()
+  await page.keyboard.press(mod + '+Home')
+  await expect(editorLines(page).first()).toContainText('measure_1')
+  await captureEditor(page, 'bigquery-wide-expanded')
   await page.keyboard.press(`${mod}+Z`)
   await expect.poll(async () => (await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(wide)
-  await settings(page, { 'starAction.mode': null, 'starAction.detail': null })
+  // The original Quick Fix remains available beside the one advisory action.
+  await page.keyboard.press(mod + '+Home')
+  await page.keyboard.press('End')
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press(mod + '+Period')
+  const fixes = quickFixMenu(page)
+  await expect(fixes).toContainText('Expand SELECT *')
+  await page.screenshot({ path: imagePath('bigquery-wide-quick-fix') })
+  await page.keyboard.press('Escape')
+  await expect(fixes).toBeHidden()
+
+  // The cached advisory must take the same confirmation path as the ordinary edit.
+  await pasteScript(page, mod, application, wide.replace('daily_metrics', 'daily_metrics_archive'))
+  await page.keyboard.press('Escape')
+  await expect(action).toHaveText(['Expand * · wide table'])
+  const { text, version } = await snapshot(page)
+  const lookups = (await languageCalls('language.lookup')).length
+  await action.click()
+  const confirm = toasts(page).filter({ hasText: 'Expand all 201 columns' })
+  await expect(confirm).toBeVisible()
+  await page.screenshot({ path: imagePath('bigquery-wide-confirm') })
+  await confirm.getByRole('button', { name: 'Dismiss notification', exact: true }).click()
+  await expect(confirm).toBeHidden()
+  expect(await snapshot(page)).toMatchObject({ text, version })
+  expect(await languageCalls('language.lookup')).toHaveLength(lookups)
+  await settings(page, {
+    'starAction.mode': saved['textEditor.queryHints.starAction.mode'],
+    'starAction.detail': saved['textEditor.queryHints.starAction.detail']
+  })
   await pasteScript(page, mod, application, hintSamples.bigquery)
   await settings(page, { enabled: false })
   await expect(labels(page)).toHaveCount(0)
