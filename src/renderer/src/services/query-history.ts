@@ -79,7 +79,7 @@ export interface QueryHistoryServiceOptions {
   readonly connections: QueryHistoryConnectionsAdapter
   readonly settings: QueryHistorySettingsAdapter
   readonly notifications?: Pick<NotificationService, 'notify'>
-  readonly releaseReceipt?: (entryId?: string) => void
+  readonly releaseReceipt?: (removed?: string | ReadonlySet<string>) => void
   readonly focus?: (id: string) => void
 }
 
@@ -216,11 +216,16 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     void this.refresh()
   }
 
-  private forgetReceipts(entryId?: string) {
-    if (!entryId || this.receipts && this.receipts.removed.size >= queryHistoryLimits.maxEntries) this.receipts = undefined
-    else this.receipts?.removed.add(entryId)
+  private forgetReceipts(removed?: string | ReadonlySet<string>) {
+    if (!removed) this.receipts = undefined
+    else if (this.receipts) {
+      for (const id of typeof removed === 'string' ? [removed] : removed) {
+        if (this.receipts.removed.size >= queryHistoryLimits.maxEntries) { this.receipts = undefined; break }
+        this.receipts.removed.add(id)
+      }
+    }
     this.navigation++
-    this.options.releaseReceipt?.(entryId)
+    this.options.releaseReceipt?.(removed)
   }
 
   /** A click may read this one stored entry. Do not search SQL or let a missing row
@@ -241,10 +246,16 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     }
     const list = await api.list({ entryId, limit: 1 })
     if (!waiting() || !list.ok) return false
-    if (list.value.total !== 1 || list.value.entries.length !== 1 || list.value.entries[0].id !== entryId) return expired()
+    if (!list.value.total && !list.value.entries.length) return expired()
+    if (list.value.total !== 1 || list.value.entries.length !== 1 || list.value.entries[0].id !== entryId) return false
     const detail = await api.get(entryId)
     if (!waiting() || !detail.ok) return false
-    if (detail.value?.id !== entryId) return expired()
+    if (!detail.value) {
+      // A transient file read error also returns null. Only absent metadata proves deletion.
+      const probe = await api.list({ entryId, limit: 1 })
+      return waiting() && probe.ok && !probe.value.total && !probe.value.entries.length ? expired() : false
+    }
+    if (detail.value.id !== entryId) return false
     this.listSeq++
     this.detailSeq++
     this.hasLoaded = true
@@ -312,7 +323,9 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       const response = await this.historyApi.record(bounded)
       if (!response.ok || this.disposed) return
       const saved = response.value
-      if (saved && stored && receipts && receipts === this.receipts && !receipts.removed.has(saved.id) &&
+      // A delete can overtake a write's response. Don't reinsert its row in the visible panel.
+      if (saved && receipts?.removed.has(saved.id)) return
+      if (saved && stored && receipts && receipts === this.receipts &&
         this.options.settings.get('environment.queryHistory.enabled') &&
         saved.dialect === bounded.dialect && saved.status === 'succeeded' && bounded.status === saved.status &&
         saved.server === bounded.server.trim() && saved.database === bounded.database &&
@@ -330,6 +343,7 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       const status = current.status
       if (
         recorded
+        && (!receipts || receipts === this.receipts)
         && this.hasLoaded
         && !current.loading
         && !current.loadingMore
@@ -596,7 +610,16 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       this.options.notifications?.notify({ severity: 'error', message: response.error })
       return { ok: false, deleted: 0, error: response.error }
     }
-    this.forgetReceipts()
+    if (!keepPinned || response.value.deleted) {
+      const removed = keepPinned && response.value.deletedIds ? new Set(response.value.deletedIds) : undefined
+      this.forgetReceipts(removed)
+      // Don't leave deleted rows or their SQL visible if the following refresh fails.
+      const current = this.getSnapshot()
+      const entries = current.entries.filter(entry => removed && !removed.has(entry.id))
+      const selected = entries.some(entry => entry.id === current.selectedId)
+      this.publish({ ...current, entries, total: entries.length,
+        ...selected ? {} : { selectedId: undefined, selectedSql: undefined, selectedSqlLoading: false, selectedSqlError: undefined } })
+    }
     await this.refresh(true)
     this.options.notifications?.notify({
       severity: 'info',

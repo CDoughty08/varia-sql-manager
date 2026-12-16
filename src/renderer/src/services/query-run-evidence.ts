@@ -196,8 +196,11 @@ export class QueryRunEvidenceService implements Disposable {
     this.emit(o.tabId)
   }
 
-  releaseHistory(entryId?: string) {
-    for (const o of this.captures.values()) if (!entryId || o.value?.historyId === entryId) this.dropHistory(o)
+  releaseHistory(removed?: string | ReadonlySet<string>) {
+    for (const o of this.captures.values()) {
+      const id = o.value?.historyId
+      if (!removed || id && (typeof removed === 'string' ? removed === id : removed.has(id))) this.dropHistory(o)
+    }
   }
 
   /** The recording service invokes this only after the main process has actually stored an entry.

@@ -1042,6 +1042,8 @@ server changes, or it is lost.
   A saved Query History entry supplies only its opaque row ID to the hint. The dispatch ID stays in the renderer.
   On a click, `varia:query-history-list` accepts an optional exact `entryId` UUID filter with `limit: 1` before
   reading the matching entry. Hints never search saved SQL.
+  When **Keep Pinned** removes entries, `varia:query-history-clear` also returns `deletedIds` (up to 5,000 UUIDs)
+  so only those links expire. The response includes no SQL or previews.
 - **Plan links.** SQL Server actual snapshots match the execution ID, generation, result ID and captured plan row.
   On `plans.estimate`, optional `observeScope: true` requests a local scope for the estimate itself. For submitted SQL
   up to 262,144 UTF-16 units, the result can carry `scope` with `requestId`, half-open offsets `start` and `end`
