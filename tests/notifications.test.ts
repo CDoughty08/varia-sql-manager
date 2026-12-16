@@ -616,4 +616,14 @@ describe('notification docs', () => {
     const rule = /count an unkeyed repeat \(([^)]*\))/.exec(architecture)?.[1] ?? ''
     for (const term of ['`group`', 'severity', 'sentence', 'details', '`priority`', '`autoHide`', 'no actions', 'Copy details is not one', '`onDismiss`', '`onMount`']) expect(rule).toContain(term)
   })
+  it('say a formatter failure goes only after a run over the whole script, not any run', () => {
+    // releaseFailure runs after a whole-document run that completes; a Format Selection that completes leaves the failure.
+    const services = read('docs/language-services.md').replace(/\s+/g, ' ')
+    expect(services).toContain('that editor\'s next whole-document run that the formatter completes removes it')
+    // Anywhere in the changelog, release records included, so the check outlives the release that moves the entry.
+    const changelog = read('CHANGELOG.md').replace(/\\/g, '')
+    const failureLines = changelog.split('\n').filter(line => /formatter error/i.test(line))
+    expect(failureLines.length).toBeGreaterThan(0)
+    for (const line of failureLines) expect(line).not.toMatch(/completed a run(?! over the whole script)/)
+  })
 })
