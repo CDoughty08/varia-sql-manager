@@ -267,6 +267,58 @@ describe('matching BigQuery query hint evidence', () => {
     expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
   })
 
+  it('retires a pending preview on a value edit and refreshes only the document estimate after the pause', async () => {
+    const f = fixture({}, enabled, true), owner = f.parameters!, sql = 'SELECT @label'
+    const id = f.tab.id, chip = () => f.service.getSnapshot().get(id)
+    f.model.edit(sql)
+    owner.updateBinding(id, 'named:label', { value: 'first' })
+    f.replies.push(ok({ bytesProcessed: 10 }))
+    f.tick()
+    await f.settle()
+    expect(chip()).toEqual({ phase: 'estimate', bytes: 10 })
+    f.service.previewStatement(id, sql, undefined, 1, 1)
+    owner.updateBinding(id, 'named:label', { value: 'next' })
+    expect(chip()).toBeUndefined()
+    expect(f.service.estimateFor(id, sql)).toBeUndefined()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
+
+    f.replies.push(ok({ bytesProcessed: 20 }))
+    f.tick()
+    await f.settle()
+    expect(f.api.bigQueryDryRun.mock.calls[2][0]).toMatchObject({ parameters: [{ name: 'label', value: 'next' }] })
+    expect(chip()).toEqual({ phase: 'estimate', bytes: 20 })
+    f.pending[0].resolve(ok({ bytesProcessed: 99 }))
+    await f.settle()
+    expect(chip()).toEqual({ phase: 'estimate', bytes: 20 })
+    f.service.clearStatementPreview(id)
+    expect(chip()).toEqual({ phase: 'estimate', bytes: 20 })
+    expect(f.evidence()).toMatchObject({ kind: 'document', bytesProcessed: 20 })
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(3)
+  })
+
+  it('drops the cached preview across a type change and back, even with diagnostics switched off', async () => {
+    const f = fixture({}, enabled, true), owner = f.parameters!, sql = 'SELECT ?'
+    const id = f.tab.id
+    f.model.edit(sql)
+    owner.updateBinding(id, 'pos:0', { type: 'STRING', value: '42' })
+    f.replies.push(ok({ bytesProcessed: 10 }))
+    f.service.previewStatement(id, sql, undefined, 1, 1)
+    await f.settle()
+    expect(f.evidence()).toMatchObject({ kind: 'statement', bytesProcessed: 10 })
+    f.values['textEditor.googleSql.dryRunDiagnostics'] = false
+    f.notify()
+    owner.updateBinding(id, 'pos:0', { type: 'INT64' })
+    owner.updateBinding(id, 'pos:0', { type: 'STRING' })
+    f.service.clearStatementPreview(id)
+    f.tick()
+    expect(f.service.getSnapshot().get(id)).toBeUndefined()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(1)
+    f.replies.push(ok({ bytesProcessed: 20 }))
+    expect(await f.service.beforeExecute(id, sql)).toBe(true)
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
+    expect(f.service.estimateFor(id, sql)).toBe(20)
+  })
+
   it('uses a proved positional slice beyond the first page and never rebuilds its submitted payload for approval', async () => {
     const f = fixture({}, enabled, true), owner = f.parameters!
     const prefix = 'SELECT ?;\r\n'.repeat(130), sql = 'SELECT ?'

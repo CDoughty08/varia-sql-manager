@@ -285,7 +285,9 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     if (deps.parameters) {
       const stopParams = deps.parameters.onDidChangeParameters(tabId => {
         const entry = this.entries.get(tabId)
-        if (entry) this.edited(entry)
+        if (!entry) return
+        this.reset(entry)
+        if (this.deps.settings.get('textEditor.googleSql.dryRunDiagnostics')) this.scheduleDiagnostics(entry)
       })
       this.subscriptions.push(() => stopParams.dispose())
     }
@@ -578,6 +580,11 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   }
 
   private reset(entry: Entry): void {
+    // A new binding or target invalidates both the preview and the estimate it would restore on release.
+    entry.previewSeq = (entry.previewSeq ?? 0) + 1
+    entry.previewActive = false
+    entry.previewPrior = undefined
+    entry.previewCached = undefined
     this.invalidateHintEvidence(entry.id)
     entry.revision++
     clearTimeout(entry.timer)
@@ -600,6 +607,10 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       if (this.getSnapshot().get(entry.id)?.phase !== 'checking') { this.clearMarkers(entry); this.put(entry.id, undefined) }
       return
     }
+    this.scheduleDiagnostics(entry)
+  }
+
+  private scheduleDiagnostics(entry: Entry): void {
     const schedule = this.deps.schedule ?? ((callback, ms) => setTimeout(callback, ms))
     // A timer cleared since (Execute went first, another edit) does nothing, whatever the scheduler.
     const timer: ReturnType<typeof setTimeout> = schedule(() => { if (entry.timer !== timer) return; entry.timer = undefined; this.diagnose(entry) }, dryRunDebounceMs)
