@@ -255,6 +255,10 @@ export const MAX_SCOPED_LAST_REPORTS = 64
 
 /** Which run raised an editor's notice that names skipped lines: one over the whole script, or one over a range. */
 type LineNoticeScope = 'document' | 'range'
+/** An editor's notice that names lines: the skipped statements it names, and the toast as it was raised. */
+interface LineNotice { readonly spans: string; readonly input: ToastInput }
+/** An editor's notices that name lines at one moment, so an undone format can put them back as they were. */
+type LineNoticeState = Readonly<Record<LineNoticeScope, LineNotice | undefined>>
 
 /**
  * Renderer service coordinating SQL formatting profiles, scoped defaults, hardened `.varia-format.json`
@@ -267,7 +271,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   private formattingPaste = false
   private readonly noticeKeys = new WeakMap<editor.ITextModel, string>()
   /** Each editor's notices that name lines, while they are on screen, by the skipped statements they name. */
-  private readonly lineNotices = { document: new WeakMap<editor.ITextModel, string>(), range: new WeakMap<editor.ITextModel, string>() }
+  private readonly lineNotices = { document: new WeakMap<editor.ITextModel, LineNotice>(), range: new WeakMap<editor.ITextModel, LineNotice>() }
   private noticeCount = 0
 
   constructor(
@@ -431,16 +435,42 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   private showLineNotice(model: editor.ITextModel, input: ToastInput, spans: string, wholeDocument: boolean, silent = false): void {
     if (!wholeDocument) {
       if (silent) return
-      this.lineNotices.range.set(model, spans)
-      this.notifications?.notify({ ...input, key: this.formatNoticeKey(model, 'range'), onDismiss: () => this.lineNotices.range.delete(model) })
+      this.raiseLineNotice(model, 'range', spans, input)
       return
     }
     const shown = this.lineNotices.document.get(model)
     if (silent && shown === undefined && !this.lineNotices.range.has(model)) return
     this.dismissLineNotice(model, 'range')
-    if (silent && shown === spans) return
-    this.lineNotices.document.set(model, spans)
-    this.notifications?.notify({ ...input, key: this.formatNoticeKey(model, 'document'), onDismiss: () => this.lineNotices.document.delete(model) })
+    if (silent && shown?.spans === spans) return
+    this.raiseLineNotice(model, 'document', spans, input)
+  }
+
+  private raiseLineNotice(model: editor.ITextModel, scope: LineNoticeScope, spans: string, input: ToastInput): void {
+    const notice: LineNotice = { spans, input: { ...input, key: this.formatNoticeKey(model, scope), onDismiss: () => this.lineNotices[scope].delete(model) } }
+    this.lineNotices[scope].set(model, notice)
+    this.notifications?.notify(notice.input)
+  }
+
+  private lineNoticeState(model: editor.ITextModel): LineNoticeState {
+    return { document: this.lineNotices.document.get(model), range: this.lineNotices.range.get(model) }
+  }
+
+  /**
+   * Puts the editor's notices that name lines back as they were `before` a format whose report changed them (to `after`),
+   * when that format is undone (a save prompt cancelled after format on save): its line numbers describe a layout the
+   * editor no longer has. A notice dismissed or cleared since stays gone.
+   */
+  private restoreLineNotices(model: editor.ITextModel, before: LineNoticeState, after: LineNoticeState): void {
+    for (const scope of ['document', 'range'] as const) {
+      const notice = before[scope]
+      const current = this.lineNotices[scope].get(model)
+      if (current !== after[scope] || current === notice) continue
+      if (notice === undefined) this.dismissLineNotice(model, scope)
+      else {
+        this.lineNotices[scope].set(model, notice)
+        this.notifications?.notify(notice.input)
+      }
+    }
   }
 
   private dismissLineNotice(model: editor.ITextModel, scope: LineNoticeScope): void {
@@ -1004,6 +1034,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     const mountedTarget = target && target.getModel() === model ? target : undefined
     if (isReadOnlyEditor(mountedTarget, this.readOnlyOptionId)) return undefined
     let priorSelections: readonly TextSelection[] | null = null
+    const priorNotices = this.lineNoticeState(model)
     const outcome = await this.runFormat(mountedTarget, model, doc, {
       sourceLabel: 'varia.formatOnSave',
       silentNoChange: true,
@@ -1013,6 +1044,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     }).catch(() => ({ status: 'unchanged' as const, message: '' }))
     if (outcome.status !== 'applied' || model.isDisposed()) return undefined
     const appliedVersion = model.getVersionId()
+    const appliedNotices = this.lineNoticeState(model)
     return () => {
       if (model.isDisposed() || model.getVersionId() !== appliedVersion) return
       const undoable = model as editor.ITextModel & { undo?: () => void }
@@ -1025,7 +1057,9 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       } else if (mountedTarget && mountedTarget.getModel() === model && typeof mountedTarget.trigger === 'function') {
         mountedTarget.trigger('varia.formatOnSave.rollback', 'undo', null)
         if (priorSelections?.length) mountedTarget.setSelections(priorSelections)
-      }
+      } else return
+      // The text is back as it was before the save's format, so its warning is too.
+      this.restoreLineNotices(model, priorNotices, appliedNotices)
     }
   }
 

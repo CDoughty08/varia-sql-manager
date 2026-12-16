@@ -7,7 +7,7 @@
 #### Workbench
 
 - **Stacked notifications:** When more than one notification is open, a header above them shows how many there are and offers Clear all\. A notice that repeats with the same text and no buttons counts up on one notification instead of stacking copies\.
-- **Formatter warnings:** A warning about skipped statements belongs to its query editor\. The next run over the whole script replaces it, including a format on save, and one that skips nothing removes it, so a warning no longer points at line numbers from an earlier run\. Formatting only a selection or statement, or on paste, leaves that warning in place, and a skipped statement in the selection gets a warning of its own beside it\. The same formatter error from several editors counts up on one notification\.
+- **Formatter warnings:** A warning about skipped statements belongs to its query editor\. The next run over the whole script replaces it, including a format on save, and one that skips nothing removes it, so a warning no longer points at line numbers from an earlier run\. When a cancelled save prompt undoes a format on save, the warning goes back to what it said before\. Formatting only a selection or statement, or on paste, leaves that warning in place, and a skipped statement in the selection gets a warning of its own beside it\. The same formatter error from several editors counts up on one notification\.
 
 ## [0.12.0] - 2026-12-15
 

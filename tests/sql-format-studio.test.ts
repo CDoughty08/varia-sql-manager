@@ -4590,6 +4590,66 @@ describe('SqlFormattingService notices', () => {
     }
   })
 
+  it('puts the editor\'s warning back as it was when a save prompt is cancelled and the save\'s format is undone', async () => {
+    const { notifications, formatSql, svc } = setup({ 'textEditor.sqlFormatting.formatOnSave': true })
+    const keyed = () => notifications.getSnapshot().visible.filter(toast => toast.key !== undefined).map(toast => [toast.key, toast.message])
+    const m = createFakeModel('select 1')
+    const ed = createFakeCodeEditor(m.model)
+    // Undo on the model, as Monaco's TextModel does: the rollback's first choice.
+    let undoTo = ''
+    Object.assign(m.model, { undo: () => m.setValue(undoTo) })
+    const doc: QueryDocument = { id: 'rollback-notice', name: 'Rollback.sql', dirty: true, savedVersionId: null, database: 'master' }
+    const saveThenCancel = async (value: unknown) => {
+      undoTo = m.model.getValue()
+      formatSql.mockResolvedValueOnce(value)
+      const rollback = await svc.maybeFormatOnSave(doc, m.model, ed.editor)
+      expect(rollback).toBeTypeOf('function')
+      return rollback!
+    }
+    try {
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('select 1', 40, false) })
+      await svc.formatDocument(ed.editor, doc)
+      const before = keyed()
+      expect(before).toEqual([[expect.any(String), expect.stringMatching(/lines 40–52.*source left unchanged\.$/)]])
+      const id = notifications.getSnapshot().visible[0].id
+      // The save formats and its report moves the warning to the new layout; the cancelled prompt undoes both.
+      let rollback = await saveThenCancel({ ok: true, value: spanResult('SELECT 1', 43, true) })
+      expect(keyed()).toEqual([[before[0][0], expect.stringMatching(/^Formatted SQL \(Skipped 1 .*lines 43–55/)]])
+      rollback()
+      expect(m.model.getValue()).toBe('select 1')
+      expect(keyed()).toEqual(before)
+      expect(notifications.getSnapshot().visible[0].id).toBe(id)
+      // A save that skips nothing removes the warning; undoing it brings the warning back.
+      rollback = await saveThenCancel({ ok: true, value: makeFormatResult('SELECT 1') })
+      expect(keyed()).toEqual([])
+      rollback()
+      expect(keyed()).toEqual(before)
+      // A warning dismissed after the save stays gone.
+      rollback = await saveThenCancel({ ok: true, value: spanResult('SELECT 1', 43, true) })
+      notifications.dismiss(notifications.getSnapshot().visible[0].id)
+      rollback()
+      expect(keyed()).toEqual([])
+      // A range run's warning that the save's whole-document report replaced comes back in its place.
+      ed.setSelection({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 9 })
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('select 1', 3, false) })
+      await svc.formatSelection(ed.editor, doc)
+      const range = keyed()
+      expect(range).toEqual([[expect.stringMatching(/:range$/), expect.stringMatching(/lines 3–15/)]])
+      rollback = await saveThenCancel({ ok: true, value: spanResult('SELECT 1', 5, true) })
+      expect(keyed()).toEqual([[expect.not.stringMatching(/:range$/), expect.stringMatching(/lines 5–17/)]])
+      rollback()
+      expect(keyed()).toEqual(range)
+      // An edit since the save keeps the format, and so the warning that describes it.
+      rollback = await saveThenCancel({ ok: true, value: spanResult('SELECT 1', 5, true) })
+      m.setValue('SELECT 1 -- edited')
+      rollback()
+      expect(keyed()).toEqual([[expect.not.stringMatching(/:range$/), expect.stringMatching(/lines 5–17/)]])
+    } finally {
+      svc.dispose()
+      notifications.dispose()
+    }
+  })
+
   it('lets a save\'s whole-document report take the place of a range run\'s warning', async () => {
     const { notifications, formatSql, svc } = setup({ 'textEditor.sqlFormatting.formatOnSave': true })
     const keyed = () => notifications.getSnapshot().visible.filter(toast => toast.key !== undefined).map(toast => toast.message)
