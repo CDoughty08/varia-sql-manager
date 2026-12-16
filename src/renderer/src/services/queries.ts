@@ -1513,6 +1513,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (!sql.trim()) return
     const requestId = crypto.randomUUID()
     const observer = this.runEvidence
+    const prior = mode === 'session' ? this.getSnapshot()[tabId]?.session : undefined
+    const owner = prior && observer?.executionContext(tabId)
     observer?.capture(tabId, requestId, sql, startLine, startColumn, undefined, { estimate: mode })
     const planContext = this.retainedPlans ? this.planContext(tabId, requestId, sql, startLine, this.now(), mode) : undefined
     this.update(tabId, { ...this.getSnapshot()[tabId], running: { queryId: requestId, connectionId, startedAt: this.now(), kind: 'estimate', estimateMode: mode }, estimated: { requestId, connectionId, mode, loading: true, view: 'plan' } })
@@ -1540,8 +1542,13 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     }
     const snapshot = this.getSnapshot(), current = snapshot[tabId]
     if (this.disposed || !this.documents.get(tabId) || current?.running?.queryId !== requestId) return
-    const session = mode === 'session' && result?.session && this.documents.get(tabId)?.connectionId === connectionId && this.connected(tabId)
+    const reported = mode === 'session' && result && this.documents.get(tabId)?.connectionId === connectionId && this.connected(tabId)
       ? { connectionId, ...result.session } : undefined
+    // A successful estimate restores the borrowed session. Preserve its proof before publishing,
+    // independently of optional plan links. A replacement can reuse the same SPID.
+    const session = reported?.spid && prior && current.session === prior && prior.connectionId === connectionId &&
+      prior.spid === reported.spid && prior.login === reported.login && owner?.request.session === 'reuse' && owner.current()
+      ? prior : reported
     const characters = result?.plans.reduce((sum, plan) => sum + plan.xml.length, 0) ?? 0
     // The optional source observation belongs only to this request's hint owner.
     const observed = result

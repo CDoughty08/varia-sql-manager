@@ -543,6 +543,61 @@ async function runAndPreviewFixture() {
   return { ...setup, chooseRun }
 }
 
+async function runWithHistoryFixture() {
+  const setup = await runAndPreviewFixture()
+  const { settings, publishRun, model, controller, quickInput } = setup
+  settings.set({ 'environment.queryHistory.enabled': true, 'textEditor.queryHints.viewHistory.mode': 'always' })
+  publishRun({ queryId: 'one', provider: 'sqlserver', kind: 'select', span: { start: 0, end: model.getValueLength() },
+    completedAt: Date.now(), elapsedMs: 42, historyId: crypto.randomUUID(), truncated: false })
+  await tick()
+  const chooseHistory = () => {
+    expect(controller.inspect(tab)).toBe(true)
+    const index = quickInput.getSnapshot().rows.findIndex(row => row.item.label === 'View in history')
+    expect(index).toBeGreaterThanOrEqual(0)
+    quickInput.accept(index)
+  }
+  return { ...setup, chooseHistory }
+}
+
+it.each(['Run', 'Preview CTE'])('keeps a delayed history reply from interrupting a newer %s review', async next => {
+  const { controller, runs, notify, queries, chooseRun, chooseHistory } = await runWithHistoryFixture()
+  const pending = deferred<void>()
+  runs.openHistory.mockImplementationOnce(async (_id, _query, allowed) => {
+    await pending.promise
+    return allowed()
+  })
+  chooseHistory()
+  expect(runs.openHistory.mock.calls[0][2]()).toBe(true)
+  const review = next === 'Run' ? chooseRun() : controller.previewCte(tab)
+  await tick()
+  const prompt = controller.runReview.getSnapshot()!
+  expect(prompt.action).toBe(next === 'Run' ? 'Run statement' : 'Run preview')
+  pending.resolve()
+  await expect(runs.openHistory.mock.results[0].value).resolves.toBe(false)
+  await tick()
+  expect(controller.runReview.getSnapshot()).toBe(prompt)
+  expect(notify).not.toHaveBeenCalled()
+  controller.runReview.cancel()
+  await review
+  expect(queries.execute).not.toHaveBeenCalled()
+})
+
+it('retires an older Run resolution when a history lookup starts without switching tabs', async () => {
+  const { controller, runs, queries, chooseRun, chooseHistory, resolvePositioned } = await runWithHistoryFixture()
+  const resolve = resolvePositioned.getMockImplementation()!
+  const pending = deferred<void>()
+  resolvePositioned.mockImplementationOnce(async () => { await pending.promise; return resolve() })
+  chooseRun()
+  await tick()
+  expect(resolvePositioned).toHaveBeenCalledOnce()
+  chooseHistory()
+  pending.resolve()
+  await tick()
+  expect(runs.openHistory.mock.calls[0][2]()).toBe(true)
+  expect(controller.runReview.getSnapshot()).toBeUndefined()
+  expect(queries.execute).not.toHaveBeenCalled()
+})
+
 it('retires a resolving Run even when a newer Preview CTE is cancelled at the same caret', async () => {
   const { controller, queries, resolvePositioned, chooseRun } = await runAndPreviewFixture()
   const resolve = resolvePositioned.getMockImplementation()!
@@ -1573,6 +1628,60 @@ describe('editor query hints', () => {
     if (!expired) expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('Try again') }))
   })
 
+  it.each(['reveal', 'hold', 'override', 'caret'])('never revives a pending BigQuery job link after restoring the %s', async change => {
+    const { slot, controller, doc, editor, quickInput, publishRun, runs, notify } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.viewJob.mode': 'onDemand',
+      'textEditor.queryHints.duration.mode': 'always', 'textEditor.queryHints.hold': 'ctrlAlt'
+    }, 1, { text, graph, connected: true })
+    doc.provider = 'bigquery'
+    slot.setVisible(true)
+    publishRun({
+      queryId: 'one', provider: 'bigquery', kind: 'select', span: { start: 0, end: text.length },
+      completedAt: Date.now(), elapsedMs: 42, truncated: false,
+      job: { connectionId: doc.connectionId!, project: 'project', location: 'US', jobId: 'job' }
+    })
+    const hold = new KeyboardEvent('keydown', { key: 'Alt', altKey: true, ctrlKey: true })
+    vi.spyOn(hold, 'getModifierState').mockImplementation(key => key === 'Alt' || key === 'Control')
+    if (change === 'hold') controller.handleKeyDown(hold)
+    else controller.toggleReveal(tab)
+    await tick(450)
+    const pending = deferred<void>()
+    runs.openJob.mockImplementationOnce(async (_id, _query, allowed) => {
+      await pending.promise
+      return allowed()
+    })
+    const chooseJob = () => {
+      expect(controller.inspect(tab)).toBe(true)
+      const index = quickInput.getSnapshot().rows.findIndex(row => row.item.label === 'View job')
+      expect(index).toBeGreaterThanOrEqual(0)
+      quickInput.accept(index)
+    }
+    chooseJob()
+    expect(runs.openJob.mock.calls[0][2]()).toBe(true)
+    if (change === 'hold') {
+      controller.handleKeyUp(new KeyboardEvent('keyup', { key: 'Alt' }))
+      controller.handleKeyDown(hold)
+    } else if (change === 'reveal') {
+      controller.toggleReveal(tab)
+      controller.toggleReveal(tab)
+    } else if (change === 'override') {
+      controller.setMode(tab, 'viewJob', 'off')
+      controller.restoreModes(tab)
+    } else {
+      const before = editor.getPosition()!
+      editor.setPosition({ lineNumber: 1, column: 2 })
+      editor.setPosition(before)
+    }
+    await tick(450)
+    expect(controller.isRevealed(tab)).toBe(true)
+    pending.resolve()
+    await expect(runs.openJob.mock.results[0].value).resolves.toBe(false)
+    await tick()
+    expect(notify).not.toHaveBeenCalled()
+    chooseJob()
+    expect(runs.openJob.mock.calls[1][2]()).toBe(true)
+  })
+
   it.each(['View results', 'View job'])('supersedes a delayed BigQuery job reveal without stale feedback after %s', async next => {
     const { slot, controller, doc, quickInput, publishRun, runs, notify } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.viewJob.mode': 'always',
@@ -1976,11 +2085,15 @@ describe('editor query hints', () => {
     publishRun({ ...next, parts: next.parts?.map(part => ({ ...part, grid: { ...part.grid!, entryKey: 'new-' + part.index } })) })
     expect(quickInput.visible).toBe(false)
     await tick()
-    open()
+    const previous = editor.getPosition()!
+    const retired = open()
     editor.setPosition({ lineNumber: 2, column: 1 })
+    editor.setPosition(previous)
     expect(quickInput.visible).toBe(false)
     await tick()
-    open()
+    const fresh = open()
+    quickInput.accept(1, retired)
+    expect(quickInput.getSnapshot()).toMatchObject({ visible: true, session: fresh })
     settings.set({ 'textEditor.queryHints.viewResults.includeBatch': false })
     expect(quickInput.visible).toBe(false)
     expect(runs.openGrid).toHaveBeenCalledOnce()
