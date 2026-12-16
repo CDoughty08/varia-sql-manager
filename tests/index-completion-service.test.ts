@@ -1954,6 +1954,9 @@ describe('IndexCompletionService session temp tables', () => {
     expect(await labels(tab.id, 'SELECT * FROM _SESSION.Tmp_O|')).toEqual(['tmp_orders'])
     // Another qualifier names an indexed dataset or project, never the session.
     expect(await labels(tab.id, 'SELECT * FROM sales.|')).not.toContain('tmp_orders')
+    // A temp table has no name parts below it: `_SESSION.<table>.` is not the session qualifier.
+    expect(await labels(tab.id, 'SELECT * FROM _SESSION.tmp_orders.|')).not.toContain('tmp_orders')
+    expect(await labels(tab.id, 'SELECT * FROM `_SESSION.tmp_orders.|')).not.toContain('tmp_orders')
   })
 
   it('keeps a session temp table named as a dataset, and drops one a CTE shadows whatever its case', async () => {
