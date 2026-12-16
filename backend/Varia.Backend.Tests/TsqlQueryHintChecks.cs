@@ -523,6 +523,24 @@ internal static class TsqlQueryHintChecks
                 sessionProjection.Items.Single(i => i.Kind == "ordinal").Output == known.Id &&
                 sessionProjection.Items.All(i => i.Kind != "source" && i.Origin is null && i.Relation is null),
                 "an undeclared session table keeps independent T-SQL casts and ordinals without claiming a source");
+
+            var sessionInsert = await Bind(service, "INSERT dbo.T(v) SELECT 7 FROM #scratch", families: ["insertTarget", .. extra]);
+            var sessionSet = await Bind(service, "SELECT 7 FROM #scratch UNION ALL SELECT 8", families: ["setMapping", .. extra]);
+            check(sessionInsert.Edges is [{ Kind: "assigns" }] && sessionSet.Edges is [{ Kind: "branch" }] &&
+                sessionInsert.Items.Concat(sessionSet.Items).All(i => i.Type is null && i.Kind != "source" && i.Origin is null),
+                "flat T-SQL INSERT and set arms keep positional routes independently of session metadata and tracing");
+            var sessionStar = await Bind(service, "INSERT dst(a,b) SELECT d.* FROM (SELECT 1 AS x, 2 AS y) d " +
+                "UNION ALL SELECT 7, s.* FROM #scratch s", families: ["insertTarget", "setMapping", .. extra]);
+            check(sessionStar.IsIncomplete && sessionStar.Edges.All(e => e.Kind is not ("assigns" or "branch" or "branchByName")) &&
+                sessionStar.Items.All(i => i.Kind != "source" || i.Name?.Value != "#scratch"),
+                "an unresolved T-SQL session star cannot certify the width of a set or an INSERT");
+            var sessionCte = await Bind(service, "WITH c AS (SELECT TOP (1) CAST(7 AS tinyint) AS k, s.n " +
+                "FROM #scratch AS s ORDER BY 1) SELECT c.k FROM c", families: ["outputType", "nullability", "ordinal", .. extra]);
+            check(Outputs(sessionCte) is [{ Type.Value.Base: "tinyint" } cast, { Type: null, Origin: null, Relation: null },
+                { Type.Value.Base: "tinyint", Nullable: null }] &&
+                sessionCte.Items.Single(i => i.Kind == "ordinal").Output == cast.Id &&
+                sessionCte.Items.All(i => i.Kind != "source" || i.DefinitionId is not null),
+                "a nested T-SQL cast and ordinal survive an unknown input without linking the session table");
         }
         var droppedSession = await Bind(service, "DROP TABLE IF EXISTS #scratch; " + sessionSql,
             families: ["outputType", "ordinal", "lineage"]);
@@ -556,10 +574,16 @@ internal static class TsqlQueryHintChecks
                 comma.Items.Single(i => i.Kind == "ordinal").Output == projected.Id,
                 "comma-joined CTE types and ordinals are independent of tracing");
         }
-        var ordinary = await Bind(service, "CREATE TABLE #spare (n int); SELECT 1 FROM dbo.A a JOIN dbo.B b ON a.n=b.n ORDER BY 1",
-            families: ["outputType", "ordinal"]);
-        check(ordinary.IsIncomplete && ordinary.Items.All(i => i.ReturnsRows != true && i.Kind != "ordinal"),
-            "an unrelated temporary table does not enable ordinary T-SQL joins");
+        const string plainJoin = "SELECT 1 AS x, b.n FROM dbo.A a LEFT JOIN dbo.B b ON a.n=b.n ORDER BY 1";
+        foreach (var prefix in new[] { "", "CREATE TABLE #spare (n int); " })
+        foreach (var extra in new string[][] { [], ["trace"], ["lineage"], ["insertTarget"], ["setMapping"] })
+        {
+            var ordinary = await Bind(service, prefix + plainJoin, families: ["outputType", "nullability", "ordinal", .. extra]);
+            check(Outputs(ordinary).TakeLast(2).ToArray() is
+                [{ Type.Value.Base: "int", Nullable.Value: false } literal, { Type: null, Nullable: null }] &&
+                ordinary.Items.Single(i => i.Kind == "ordinal").Output == literal.Id,
+                "a T-SQL join keeps independent literal and ordinal hints without guessing a column type or nullability");
+        }
 
         const string joinedBody = "SELECT 1 AS x FROM dbo.A a JOIN dbo.B b ON a.id=b.id";
         foreach (var body in new[] { joinedBody, $"SELECT d.x FROM ({joinedBody}) d" })
@@ -613,6 +637,30 @@ internal static class TsqlQueryHintChecks
         check(Outputs(derived) is [{ Name.Value: "code" }, { Origin: ["d", "code"], Type.Value.Base: "tinyint", Nullable: null }] &&
             derived.Items.Single(i => i.DeclarationKind == "derived").Declaration == "d",
             "a derived column list defines the public name and direct type without a nullable claim");
+        const string collated = "t.name COLLATE Latin1_General_CI_AS";
+        foreach (var sql in new[]
+        {
+            $"SELECT d.name FROM (SELECT {collated} FROM dbo.T t) d",
+            $"WITH d AS (SELECT {collated} FROM dbo.T t) SELECT d.name FROM d"
+        })
+        {
+            var unnamed = await Bind(service, sql, families: ["lineage"]);
+            check(unnamed.IsIncomplete && Outputs(unnamed) is [{ Name: null, Origin: ["dbo", "T", "name"] }] &&
+                unnamed.Items.All(i => i.DefinitionId is null),
+                "COLLATE preserves operand lineage without creating an implicit local column name");
+        }
+        foreach (var sql in new[]
+        {
+            $"SELECT d.n FROM (SELECT {collated} AS n FROM dbo.T t) d",
+            $"SELECT d.n FROM (SELECT {collated} FROM dbo.T t) d(n)",
+            $"WITH d(n) AS (SELECT {collated} FROM dbo.T t) SELECT d.n FROM d"
+        })
+        {
+            var named = await Bind(service, sql, families: ["trace"]);
+            check(Outputs(named) is [{ Name.Value: "n", Origin: ["dbo", "T", "name"] } inner, { Origin: ["d", "n"] } outer] &&
+                named.Edges.Contains(new("contributes", inner.Id, outer.Id, "syntax")),
+                "an explicit alias or local column list names a collated expression for downstream reads");
+        }
         var joined = await Bind(service, "WITH c AS (SELECT 1 AS x) SELECT a.x + b.x AS sum_x, x FROM c a JOIN c b ON a.x=b.x",
             families: ["lineage"]);
         var refs = joined.Items.Where(i => i.Usage == "read").ToArray();
@@ -849,9 +897,11 @@ internal static class TsqlQueryHintChecks
             check(Outputs(await Bind(service, sql, id, ["outputType"])) is
                 [{ Type: { Evidence: "index", Value.Base: "int" } }, { Type: { Evidence: "inferred", Value.Base: "int" } }],
                 "local projections keep the indexed type with tracing and mappings turned off");
+        var selfJoin = await Bind(service, "SELECT t.Id FROM Thing t LEFT JOIN Thing u ON t.Id=u.Id", id);
+        check(selfJoin.IsIncomplete && Outputs(selfJoin) is [{ Type: null, Nullable: null, Origin: null }],
+            "an indexed self-join cannot borrow metadata from either input");
         foreach (var text in new[]
         {
-            "SELECT t.Id FROM Thing t LEFT JOIN Thing u ON t.Id=u.Id",
             "SELECT t.Id FROM Thing t OUTER APPLY (SELECT 1 AS a) u",
             "SELECT Id FROM Thing GROUP BY Id",
             "SELECT Id INTO dbo.Permanent FROM Thing", "SELECT Id FROM Thing FOR JSON AUTO",

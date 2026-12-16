@@ -113,7 +113,7 @@ internal static class GoogleSqlQueryHintChecks
             check(Bind(query) is { IsIncomplete: true } partial && partial.Items.All(i => i.Type is null && i.Nullable is null),
                 "GoogleSQL avoids guessing unsupported expression types for " + query);
         foreach (var query in new[] { "SELECT 1 UNION ALL BY NAME SELECT 2",
-            "SELECT 1 FROM UNNEST([1]) AS x", "SELECT 1 FROM a LEFT JOIN b ON a.id=b.id", "SELECT 1 GROUP BY 1",
+            "SELECT 1 FROM UNNEST([1]) AS x", "SELECT 1 GROUP BY 1",
             "WITH RECURSIVE c AS (SELECT 1) SELECT 1 FROM c", "SET @@dataset_id='other'; SELECT 1", "SELECT AS STRUCT 1 AS x",
             "SELECT CAST(7 AS", "SELECT 'open" })
             check(Bind(query) is { IsIncomplete: true, Items.Count: 0 }, "GoogleSQL suppresses unproven scope " + query);
@@ -705,6 +705,24 @@ internal static class GoogleSqlQueryHintChecks
                 sessionProjection.Items.All(i => i.Kind != "source" && i.Origin is null && i.Relation is null) &&
                 sessionProjection.Edges.Count == 0,
                 "an unknown GoogleSQL session table keeps independent literals and ordinals without binding script variables");
+
+            var sessionInsert = Bind("INSERT dst(v) SELECT 7 FROM _SESSION.scratch", ["insertTarget", .. extra]);
+            var sessionSet = Bind("SELECT 7 FROM _SESSION.scratch UNION ALL SELECT 8", ["setMapping", .. extra]);
+            check(sessionInsert.Edges is [{ Kind: "assigns" }] && sessionSet.Edges is [{ Kind: "branch" }] &&
+                sessionInsert.Items.Concat(sessionSet.Items).All(i => i.Type is null && i.Kind != "source" && i.Origin is null),
+                "flat GoogleSQL INSERT and set arms keep positional routes independently of session metadata and tracing");
+            var sessionStar = Bind("INSERT dst(a,b) SELECT d.* FROM (SELECT 1 AS x, 2 AS y) d " +
+                "UNION ALL SELECT 7, s.* FROM _SESSION.scratch s", ["insertTarget", "setMapping", .. extra]);
+            check(sessionStar.IsIncomplete && sessionStar.Edges.All(e => e.Kind is not ("assigns" or "branch" or "branchByName")) &&
+                sessionStar.Items.All(i => i.Kind != "source" || i.Name?.Value != "scratch"),
+                "an unresolved GoogleSQL session star cannot certify the width of a set or an INSERT");
+            var sessionCte = Bind("DECLARE n INT64 DEFAULT 5; WITH c AS (SELECT 7 AS k, n FROM _SESSION.scratch ORDER BY 1) " +
+                "SELECT c.k FROM c", ["outputType", "nullability", "ordinal", .. extra]);
+            check(sessionCte.Items.Where(i => i.Kind == "output").ToArray() is [{ Type.Value.Base: "INT64" } literal,
+                { Type: null, Origin: null, Relation: null, SourceFree: null }, { Type.Value.Base: "INT64", Nullable: null }] &&
+                sessionCte.Items.Single(i => i.Kind == "ordinal").Output == literal.Id &&
+                sessionCte.Items.All(i => i.Kind != "source" || i.DefinitionId is not null),
+                "a nested GoogleSQL literal and ordinal survive an unknown input without linking a table or variable");
         }
         var droppedSession = Bind("CREATE TEMP TABLE scratch(n INT64); DROP TABLE scratch; " + sessionSql,
             ["outputType", "ordinal", "lineage"]);
@@ -732,17 +750,18 @@ internal static class GoogleSqlQueryHintChecks
             check(positions.Items.Count(i => i.Kind == "ordinal") == 1 && positions.Items.All(i => i.Type is null),
                 "a joined GoogleSQL local keeps its ordinal without requesting types: " + source);
         }
-        var ordinary = Bind("CREATE TEMP TABLE spare (n INT64); SELECT 1 FROM ds.A a JOIN ds.B b ON a.n=b.n ORDER BY 1",
-            ["outputType", "ordinal"]);
-        check(ordinary.IsIncomplete && ordinary.Items.All(i => i.ReturnsRows != true && i.Kind != "ordinal"),
-            "an unrelated temporary table does not enable ordinary GoogleSQL joins");
-        const string plainJoin = "SELECT 1 FROM ds.A a JOIN ds.B b ON a.n=b.n ORDER BY 1";
-        foreach (var mapping in new[] { "insertTarget", "setMapping" })
+        const string plainJoin = "SELECT 1 AS x, b.n FROM ds.A a LEFT JOIN ds.B b ON a.n=b.n ORDER BY 1";
+        foreach (var prefix in new[] { "", "CREATE TEMP TABLE spare (n INT64); " })
+        foreach (var extra in new string[][] { [], ["trace"], ["lineage"], ["insertTarget"], ["setMapping"] })
         {
-            var independent = Bind(plainJoin, ["outputType", "ordinal", mapping]);
-            check(independent.Items.Count == 0 && Bind(plainJoin, [mapping]).Items.Count == 0,
-                "enabling " + mapping + " does not publish unrelated standalone joins");
+            var ordinary = Bind(prefix + plainJoin, ["outputType", "nullability", "ordinal", .. extra]);
+            check(ordinary.Items.Where(i => i.Kind == "output").TakeLast(2).ToArray() is
+                [{ Type.Value.Base: "INT64", Nullable.Value: false } literal, { Type: null, Nullable: null }] &&
+                ordinary.Items.Single(i => i.Kind == "ordinal").Output == literal.Id,
+                "a GoogleSQL join keeps independent literal and ordinal hints without guessing a column type or nullability");
         }
+        foreach (var mapping in new[] { "insertTarget", "setMapping" })
+            check(Bind(plainJoin, [mapping]).Items.Count == 0, mapping + " alone does not publish an unrelated join");
 
         var types = Bind("WITH c AS (SELECT 1 AS x) SELECT x FROM c", ["outputType"]);
         check(!types.IsIncomplete && types.Items.Where(i => i.Kind == "output").ToArray() is
@@ -1231,6 +1250,11 @@ internal static class GoogleSqlQueryHintChecks
             "one-part paths need a dataset while two-part paths only need the billing project");
         check(Known("DECLARE id STRING; SELECT id FROM Sales.Orders") &&
             Unknown("DECLARE id STRING; SELECT id FROM Sales.Listed"), "a missing column does not prove a variable binding");
+        var sessionInput = Local("DECLARE Id STRING; INSERT dst(v) SELECT Id FROM `_SESSION.Orders`",
+            families: ["insertTarget", "outputType", "lineage"]);
+        check(sessionInput.Edges is [{ Kind: "assigns" }] &&
+            sessionInput.Items.All(i => i.Kind != "source" && i.Type is null && i.Origin is null && i.SourceFree is null),
+            "a session input maps by position without borrowing an indexed type or same-named script variable");
         var localTemp = Local("CREATE TEMP TABLE Orders AS SELECT 's' AS Id; SELECT Id FROM Orders");
         check(Unknown("SELECT Id FROM Orders; SET @@dataset_project_id = 'other-project';") &&
             localTemp.IsIncomplete && localTemp.Items.Where(i => i.Kind == "output").ToArray() is

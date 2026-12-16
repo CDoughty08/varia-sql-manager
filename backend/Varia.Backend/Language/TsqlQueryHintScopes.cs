@@ -205,48 +205,10 @@ internal sealed partial class TsqlQueryHints
 
     private const int MaxJoinedSources = 32;
 
-    // A joined local projection still owns its types and sort positions with trace and lineage off.
-    // Inspect just the FROM tree here. Sources still has to prove each input and its exact alias.
-    private bool HasJoinedLocal(FromClause? from, WithCtesAndXmlNamespaces? clause)
-    {
-        if (from?.TableReferences is not { Count: > 0 and <= MaxJoinedSources } tables) return false;
-        var pending = new Stack<TableReference>(tables.Reverse());
-        var width = pending.Count;
-        var local = false;
-        while (pending.TryPop(out var node))
-        {
-            token.ThrowIfCancellationRequested();
-            switch (node)
-            {
-                case QualifiedJoin join:
-                    if (++width > MaxJoinedSources) return false;
-                    pending.Push(join.SecondTableReference);
-                    pending.Push(join.FirstTableReference);
-                    break;
-                case QueryDerivedTable:
-                    local = true;
-                    break;
-                case VariableTableReference variable:
-                    var name = variable.Variable.Name;
-                    local |= tableVariables.GetValueOrDefault(Key(name))?.Name == name;
-                    break;
-                case NamedTableReference table:
-                    var path = table.SchemaObject;
-                    var target = path.BaseIdentifier.Value;
-                    local |= path.Identifiers.Count == 1 && clause?.CommonTableExpressions is { Count: <= 32 } declarations &&
-                        declarations.Any(cte => cte.ExpressionName.Value == target);
-                    local |= Temp(path) && temps.GetValueOrDefault(Key(target))?.Name == target;
-                    break;
-                default: return false;
-            }
-        }
-        return width > 1 && local;
-    }
-
     private List<Input>? Sources(QuerySpecification query, int scope, int depth)
     {
         if (query.FromClause is null) return [];
-        if (depth >= 16) return null;
+        if (depth >= 16 || query.FromClause.TableReferences.Count > MaxJoinedSources) return null;
         var inputs = new List<Input>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var wildcard = stars && HasStar(query);
@@ -254,7 +216,7 @@ internal sealed partial class TsqlQueryHints
         while (pending.TryPop(out var reference))
         {
             token.ThrowIfCancellationRequested();
-            if (OverBudget || inputs.Count >= MaxJoinedSources) return null;
+            if (OverBudget || inputs.Count + pending.Count >= MaxJoinedSources) return null;
             Input? item;
             switch (reference)
             {
@@ -276,9 +238,10 @@ internal sealed partial class TsqlQueryHints
                     else if (path[^1].StartsWith('#'))
                     {
                         if (!Temp(table.SchemaObject)) return null;
-                        // A session table may predate this script. Keep independent expressions and
-                        // sort positions without granting a table identity or a persistent lookup.
-                        if (slots[scope].Item.ReturnsRows == true && query.FromClause.TableReferences is [NamedTableReference] &&
+                        // An undeclared session table cannot prove a nested wildcard's width.
+                        // Keep explicit projections without inventing a source or dropping part of a join.
+                        if ((slots[scope].Item.ReturnsRows == true || !HasStar(query)) &&
+                            query.FromClause.TableReferences is [NamedTableReference] &&
                             !temps.ContainsKey(key) && !droppedTemps.Contains(key) && (table.Alias is null || Safe(table.Alias.Value)))
                         {
                             facts.Incomplete("unresolved");

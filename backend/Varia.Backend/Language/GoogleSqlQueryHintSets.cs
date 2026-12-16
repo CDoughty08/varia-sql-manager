@@ -219,8 +219,8 @@ internal sealed partial class GoogleSqlQueryHints
     // Long unparenthesized UNION ALL chains are left-deep, independent of the parser's depth limit.
     private bool Branches(GoogleSqlQueryExpression query, List<Branch> branches, bool local, bool mapsInput)
     {
-        // An enabled mapping family does not make an unrelated standalone join eligible.
-        // An INSERT input, a set arm and their local definitions can need positional proof.
+        // Projection facts survive joins without tracing. A mapping alone still needs an
+        // INSERT input, a set arm or one of their local definitions.
         mapsInput |= local && (inserts || sets);
         // A trailing ORDER BY or LIMIT belongs at the end of the entire chain. A grouped
         // arm can also have its own clauses inside the parentheses.
@@ -234,9 +234,8 @@ internal sealed partial class GoogleSqlQueryHints
             {
                 case GoogleSqlSelectExpression select when Flat(select) || SimpleProjection(select) &&
                     (Follow || select.FromClause?.Source is GoogleSqlSubqueryTableExpression ||
-                        select.FromClause?.Source is GoogleSqlJoinTableExpression join &&
-                            (mapsInput || Projects && (local || ctes.Count > 0 || HasJoinedLocal(join))) ||
-                        request.WantsStars && (local || select.Items.Any(Star))):
+                     select.FromClause?.Source is GoogleSqlJoinTableExpression && (mapsInput || Projects) ||
+                     request.WantsStars && (local || select.Items.Any(Star))):
                     if (!allowTail && (select.OrderByClause is not null || select.LimitClause is not null)) return false;
                     if (HasInvalidOperand(select)) return false;
                     branches.Add(new(select, operation));

@@ -254,7 +254,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         var wildcard = request.WantsStars && select.Items.Any(Star);
         // Keep the projection of an undeclared session table without resolving its columns
         // as script variables. The FROM clause still exists, even without a binding.
-        var detached = parent is null && definition is null &&
+        var detached = (parent is null && definition is null || !select.Items.Any(Star)) &&
             source is { ForSystemTime: null, WithOffset: null, TableSample: null } &&
             TablePath(source.Name) is { Length: 2 } sessionPath && TempPath(sessionPath) &&
             !temporary.ContainsKey(Key(sessionPath[1])) && (source.Alias is null || Identifier(source.Alias.Alias) is not null);
