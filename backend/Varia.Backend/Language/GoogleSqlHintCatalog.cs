@@ -162,8 +162,32 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
         return type is not null && field.Mode == "REPEATED" ? "ARRAY<" + type + ">" : type;
     }
 
+    // A differently cased non-ASCII name can veto an alias or an exclusion,
+    // but cannot prove a positive binding. Index these names only on demand.
+    private readonly Dictionary<object, HashSet<string>> folded = new(ReferenceEqualityComparer.Instance);
+
+    internal bool CaseVariant<T>(Dictionary<string, T> columns, string name)
+    {
+        if (name.All(char.IsAscii) || columns.ContainsKey(name)) return false;
+        if (!folded.TryGetValue(columns, out var names))
+        {
+            if (!Visit(columns.Count)) return true;
+            folded.Add(columns, names = new(columns.Keys, StringComparer.OrdinalIgnoreCase));
+        }
+        return names.Contains(name);
+    }
+
+    // An absent mode can leave a known RECORD or JSON column without a usable
+    // type. Its name still prevents a unique interpretation of a qualified path.
+    internal bool PathCollision(Dictionary<string, Value> columns, string name) =>
+        CaseVariant(columns, name) ||
+        columns.TryGetValue(Key(name), out var field) && field.Type is null or "STRUCT" or "JSON";
+
+    internal bool PathCollision(GoogleSqlNameNode table, string name) =>
+        Columns(table).Columns is { } columns && PathCollision(columns, name);
+
     internal bool Excludes(GoogleSqlNameNode table, string name) =>
-        Columns(table) is { Complete: true, Columns: { } columns } && !columns.ContainsKey(Key(name));
+        Columns(table) is { Complete: true, Columns: { } columns } && !columns.ContainsKey(Key(name)) && !CaseVariant(columns, name);
 
     internal BigQuerySchema? Routine(GoogleSqlNameNode name) => ReviewDetail(name, "scalar")?.Schema;
 
@@ -172,7 +196,7 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
         var label = alias is null ? null : Identifier(alias);
         if (alias is not null && label is null || Path(name) is not { } parts ||
             routine is not null && (parts.Length < 2 || !BqNames.IsRoutine(parts[^1]) ||
-                routine == "expression" && parts.Length == 2 && Key(parts[0]) == "SAFE")) return null;
+                routine == "expression" && BuiltInPath(parts))) return null;
         context ??= readContext();
         if (context.Resolve(parts) is not { } path) { facts.Incomplete("unresolved"); return null; }
         var (relation, fallback) = FindOwner(path, routine ?? "relation");

@@ -82,7 +82,7 @@ const item = z.discriminatedUnion('kind', [
   }),
   z.strictObject({ ...named, kind: z.literal('source'), path: objectPath.optional(), local: z.literal(true).optional(),
     definitionId: id.optional(), usage: z.enum(['read', 'write']).optional(), object: object.optional() }),
-  z.strictObject({ ...operand, kind: z.literal('expression') }),
+  z.strictObject({ ...operand, kind: z.literal('expression'), form: z.literal('column').optional() }),
   z.strictObject({ ...site, kind: z.literal('conversion'), conversion }),
   z.strictObject({ ...typed, kind: z.literal('target'), ordinal, implicit: z.literal(true).optional() }),
   z.strictObject({ ...site, kind: z.literal('argument'), argument }),
@@ -98,7 +98,8 @@ const item = z.discriminatedUnion('kind', [
     nullExtended: z.literal(true).optional(),
     setType: z.strictObject({ value: dataType, evidence: z.literal('inferred') }).optional()
   }),
-  z.strictObject({ ...site, kind: z.literal('ordinal'), output: id, clause: z.enum(['orderBy', 'groupBy']) }),
+  // A SQL Server declaration can give the output a different name outside its SELECT.
+  z.strictObject({ ...named, kind: z.literal('ordinal'), output: id, clause: z.enum(['orderBy', 'groupBy']) }),
   // A star is a gap in the projection, never a one-column expression. Hints resolve it through Expand *.
   z.strictObject({ ...site, kind: z.literal('star'), source: id.optional(), sources: z.array(id).min(2).max(64).optional(),
     replacements: z.array(id).min(1).max(queryHintLimits.items).optional() })
@@ -141,7 +142,7 @@ interface ScopeState {
 }
 
 // Be conservative for non-ASCII identifiers until the binder can supply a proven comparison key.
-const nameKey = (name: string) => /^[\x20-\x7e]+$/.test(name) ? name.toLowerCase() : name
+export const queryHintNameKey = (name: string) => /^[\x20-\x7e]+$/.test(name) ? name.toLowerCase() : name
 
 // Only the dialect adapter can prove SQL semantics. Check all structural claims again at the graph boundary.
 function legalEdge(from: QueryHintItem, to: QueryHintItem, kind: QueryHintEdge['kind'], scopes: Map<number, ScopeState>, items: Map<number, QueryHintItem>): boolean {
@@ -166,7 +167,7 @@ function legalEdge(from: QueryHintItem, to: QueryHintItem, kind: QueryHintEdge['
     case 'branchByName': {
       if (from.kind !== 'output' || to.kind !== 'output' || from.scope === to.scope || !from.name || !('value' in from.name)) return false
       if (left.next === undefined || right.next === undefined || left.names.size !== left.next - 1 || right.names.size !== right.next - 1) return false
-      const key = nameKey(from.name.value)
+      const key = queryHintNameKey(from.name.value)
       return left.names.get(key) === from.id && right.names.get(key) === to.id
     }
     case 'contributes':
@@ -294,6 +295,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
   if (value.isIncomplete !== (value.reasons.length > 0) || new Set(value.reasons).size !== value.reasons.length) return false
   if (passive && !passive.connected && value.edges.some(edge => edge.evidence === 'index')) return false
   const items = new Map<number, QueryHintItem>()
+  const replacementColumns = new Set<number>()
   const scopes = new Map<number, ScopeState>()
   const encoder = new TextEncoder()
   const typeBytes = ({ base, collation }: QueryHintDataType) => encoder.encode(base).length + (collation ? encoder.encode(collation).length : 0)
@@ -406,11 +408,11 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
       if (node.kind === 'relationship' || node.kind === 'partialKey') {
         const { child, parent, name, enforcement, unique, pairs } = node.key
         if (passive && (!passive.connected || !passive.families.includes(node.kind)) ||
-          nameKey(child) === nameKey(parent) || (value.provider === 'bigquery') !== (enforcement === 'unenforced') ||
+          queryHintNameKey(child) === queryHintNameKey(parent) || (value.provider === 'bigquery') !== (enforcement === 'unenforced') ||
           unique && (enforcement !== 'enforced' || node.kind === 'partialKey') ||
           !pairs.some(pair => pair.matched) || (node.kind === 'partialKey') !== pairs.some(pair => !pair.matched) ||
-          new Set(pairs.map(pair => nameKey(pair.child))).size !== pairs.length ||
-          new Set(pairs.map(pair => nameKey(pair.parent))).size !== pairs.length) return false
+          new Set(pairs.map(pair => queryHintNameKey(pair.child))).size !== pairs.length ||
+          new Set(pairs.map(pair => queryHintNameKey(pair.parent))).size !== pairs.length) return false
         for (const part of [child, parent, name ?? '']) metadataBytes += encoder.encode(part).length
         for (const pair of pairs) metadataBytes += encoder.encode(pair.child).length + encoder.encode(pair.parent).length
       }
@@ -430,7 +432,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
           if (node.ordinal === 1) scope.implicit = { start, evidence: node.name.evidence, names: new Set() }
           else if (!scope.implicit || start !== scope.implicit.start || end !== scope.targetEnd ||
             node.name.evidence !== scope.implicit.evidence) return false
-          const column = nameKey(node.name.value)
+          const column = queryHintNameKey(node.name.value)
           if (scope.implicit.names.has(column)) return false
           scope.implicit.names.add(column)
         } else if (scope.implicit || start < scope.targetEnd) return false
@@ -443,6 +445,13 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
           || node.clause === 'groupBy' && value.provider !== 'bigquery'
           || start < (scope.ordinalEnd ?? scope.projectionEnd) || end - start > 6
           || text.slice(start, end) !== String(output.ordinal)) return false
+        if (node.name) {
+          const owner = items.get(node.scope)
+          if (value.provider !== 'sqlserver' || owner?.kind !== 'scope' ||
+            owner.declarationKind !== 'cte' && owner.declarationKind !== 'derived' ||
+            !output.name || !('value' in output.name) || output.name.evidence !== 'syntax' ||
+            ('value' in node.name ? node.name.evidence !== 'syntax' : node.name.unknown !== 'unresolved')) return false
+        }
         scope.ordinalEnd = end
       }
       if (node.kind === 'output' || node.kind === 'star') {
@@ -472,7 +481,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
           if (node.ordinal !== scope.next) return false
           if (scope.next !== undefined) scope.next++
           if (node.name && 'value' in node.name && localEvidence(node.name.evidence)) {
-            const key = nameKey(node.name.value)
+            const key = queryHintNameKey(node.name.value)
             scope.names.set(key, scope.names.has(key) ? -1 : node.id)
           }
         }
@@ -482,6 +491,12 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
         if (passive && fact && 'evidence' in fact && (!localEvidence(fact.evidence) || !passive.connected && fact.evidence === 'index')) return false
       }
       if (node.kind === 'output' || node.kind === 'expression') {
+        if (node.kind === 'expression' && node.form === 'column') {
+          if (value.provider !== 'bigquery' || !node.type || !('value' in node.type) || node.sourceFree ||
+            !node.name || !('value' in node.name) || node.name.evidence !== 'syntax' ||
+            passive && !passive.families.some(id => id === 'implicitConversion' || id === 'narrowing')) return false
+          replacementColumns.add(node.id)
+        }
         if (node.qualifier && !node.origin) return false
         if (node.sourceFree && (node.origin || node.relation !== undefined)) return false
         for (const part of node.origin ?? []) metadataBytes += encoder.encode(part).length
@@ -523,7 +538,8 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
       for (const id of node.replacements) {
         const part = items.get(id)
         if (++sourceRefs > queryHintLimits.edges || part?.kind !== 'expression' || !part.name || !('value' in part.name) ||
-          part.scope !== node.scope || part.span.start < node.span.start || part.span.end > node.span.end) return false
+          part.scope !== node.scope || part.span.start < node.span.start || part.span.end > node.span.end ||
+          part.form === 'column' && !replacementColumns.delete(id)) return false
       }
     }
     if (node.sources && (node.source !== undefined || new Set(node.sources).size !== node.sources.length)) return false
@@ -533,7 +549,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
       if (source.path) referenced.add(JSON.stringify(source.path))
     }
   }
-  return referenced.size === paths.size && validLinks(value, items, scopes)
+  return !replacementColumns.size && referenced.size === paths.size && validLinks(value, items, scopes)
 }
 
 function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, scopes: Map<number, ScopeState>): boolean {
@@ -561,6 +577,17 @@ function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, sc
     routes.set(from.scope, { kind: link.kind, destination: to.scope })
     if (link.kind === 'assigns') mapped.add(siteKey('write', from))
     else if (to.kind === 'output') {
+      // A positional link can support tracing without proving a common type. Both
+      // dialects need sibling arms. GoogleSQL can put the enclosing declaration
+      // and its full span on the first arm, including in a BY NAME set.
+      const first = items.get(to.scope), later = items.get(from.scope)
+      if (first?.kind !== 'scope' || first.setOperator || first.valuesRow ||
+        later?.kind !== 'scope' || !later.setOperator || later.declarationKind ||
+        later.parent !== first.parent ||
+        value.provider === 'sqlserver' && (first.declarationKind || first.span.end > later.span.start)) {
+        if (to.setType || from.setType) return false
+        continue
+      }
       setResults.add(to.id)
       mapped.add(siteKey('set', from))
       mapped.add(siteKey('set', to))

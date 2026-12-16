@@ -146,8 +146,12 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             item.Parent is not null || item.ReturnsRows is not null || item.Scope is null ||
             item.SetOperator is not null || item.Destination is not null || item.ValuesRow is not null ||
             item.Kind is "source" or "star" or "ordinal" && (item.Type is not null || item.Nullable is not null) ||
-            item.Kind is "star" or "ordinal" && item.Name is not null) throw Invalid();
-        if (item.Kind != "output" && (item.Form is not null || item.AliasEnd is not null || item.AliasStart is not null) ||
+            item.Kind == "star" && item.Name is not null) throw Invalid();
+        if (item.Kind != "output" && (item.AliasEnd is not null || item.AliasStart is not null || item.NullExtended is not null) ||
+            item.Kind != "output" && item.Form is not null && (item is not
+                { Kind: "expression", Form: "column", Type.Value: not null, Name.Evidence: "syntax", SourceFree: null } ||
+                request.Context.ProviderId != Providers.BigQuery ||
+                !request.Families.Any(f => f is "implicitConversion" or "narrowing")) ||
             item.AliasStart is { } aliasStart && (request.Context.ProviderId != Providers.SqlServer ||
                 item.AliasEnd is not null || aliasStart < items[item.Scope!.Value].Span.Start ||
                 !new QueryHintSpan(aliasStart, item.Span.Start).Valid(request.Text)) ||
@@ -162,6 +166,9 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                 item.Clause == "groupBy" && request.Context.ProviderId != Providers.BigQuery ||
                 !request.Text.AsSpan(item.Span.Start, item.Span.End - item.Span.Start)
                     .SequenceEqual(number.ToString(System.Globalization.CultureInfo.InvariantCulture))) throw Invalid();
+            if (item.Name is { } local && (request.Context.ProviderId != Providers.SqlServer ||
+                items[item.Scope!.Value].DeclarationKind is not ("cte" or "derived") || output.Name?.Evidence != "syntax" ||
+                local.Evidence != "syntax" && local.Unknown != "unresolved")) throw Invalid();
         }
         else if (item.Output is not null || item.Clause is not null) throw Invalid();
         if (item.Kind != "star" && (item.Source is not null || item.Sources is not null) ||
@@ -323,6 +330,8 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
     {
         if (exhausted) return QueryHintResult.Budget(request.Version, request.Context.ProviderId, sequence);
         var unreferenced = projections.Count > 0 ? projections.Keys.ToHashSet() : null;
+        var replacementColumns = items.Values.Where(i => i is { Kind: "expression", Form: "column" })
+            .Select(i => i.Id).ToHashSet();
         foreach (var item in items.Values)
         {
             if (item.Relation is { } relation && (!items.TryGetValue(relation, out var input) || input.Kind != "source" || input.Scope != item.Scope))
@@ -337,9 +346,10 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                 foreach (var key in item.Replacements)
                     if (!items.TryGetValue(key, out var expression) || expression.Kind != "expression" ||
                         expression.Scope != item.Scope || expression.Name?.Value is null ||
-                        expression.Span.Start < item.Span.Start || expression.Span.End > item.Span.End) throw Invalid();
+                        expression.Span.Start < item.Span.Start || expression.Span.End > item.Span.End ||
+                        expression.Form == "column" && !replacementColumns.Remove(key)) throw Invalid();
         }
-        if (unreferenced is { Count: > 0 }) throw Invalid();
+        if (unreferenced is { Count: > 0 } || replacementColumns.Count != 0) throw Invalid();
         QueryHintItem Inspect(QueryHintItem item)
         {
             if (item.DeclarationKind is null) return item;

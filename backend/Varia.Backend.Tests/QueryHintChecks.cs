@@ -491,6 +491,27 @@ internal static class QueryHintChecks
             check(!accepted && combined.Build() is { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"] },
                 "one extra wildcard reference or trace edge drops the entire graph");
         }
+        var typedColumn = new QueryHintItem(2, "expression", new(7, 8), Scope: 0, Name: new("x", "syntax"),
+            Form: "column", Type: new(new("INT64"), "inferred"));
+        bool AcceptsColumn(QueryHintItem column, string family = "narrowing", int references = 1)
+        {
+            var builder = new QueryHintBuilder(Request(Providers.BigQuery) with { Families = [family] }, null);
+            try
+            {
+                builder.Add(new QueryHintItem(0, "scope", new(0, 8)));
+                builder.Add(new QueryHintItem(1, "source", new(7, 8), Scope: 0, Local: true));
+                builder.Add(column);
+                for (var i = 0; i < references; i++)
+                    builder.Add(new QueryHintItem(3 + i, "star", new(7, 8), Scope: 0, Source: 1, Replacements: [2]));
+                return builder.Build().Items.Count == 3 + references;
+            }
+            catch (RequestException error) when (error.Code == "BACKEND_ERROR") { return false; }
+        }
+        check(AcceptsColumn(typedColumn) && AcceptsColumn(typedColumn, "implicitConversion") &&
+            !AcceptsColumn(typedColumn, "trace") && !AcceptsColumn(typedColumn, references: 0) &&
+            !AcceptsColumn(typedColumn, references: 2) && !AcceptsColumn(typedColumn with { Form = "literal" }) &&
+            !AcceptsColumn(typedColumn with { Type = null }) && !AcceptsColumn(typedColumn with { SourceFree = true }),
+            "only one BigQuery star can own a typed column replacement requested for conversion hints");
         var replaced = new QueryHintBuilder(Request(Providers.BigQuery) with { Families = ["trace", "argument"] }, null);
         replaced.Add(new QueryHintItem(0, "scope", new(0, 8)));
         replaced.Add(new QueryHintItem(1, "source", new(7, 8), Scope: 0, Local: true));
@@ -507,6 +528,16 @@ internal static class QueryHintChecks
             !replaced.Add(new QueryHintEdge("contributes", 1, expressions[remainder], "syntax")) &&
             replaced.Build() is { Items.Count: 0, Reasons: ["budget"] },
             "replacement expressions, source IDs and ordinary edges still share the limit with argument sites present");
+
+        const string ordered = "SELECT 7 AS a ORDER BY 1";
+        var orderedFacts = new QueryHintBuilder(request with { Text = ordered, Families = ["ordinal"] }, null);
+        orderedFacts.Add(new QueryHintItem(0, "scope", new(0, ordered.Length), ReturnsRows: true));
+        orderedFacts.Add(new QueryHintItem(1, "output", new(7, 8), Scope: 0, Ordinal: 1, Name: new("a", "syntax")));
+        var site = new QueryHintItem(2, "ordinal", new(ordered.Length - 1, ordered.Length), Scope: 0, Output: 1, Clause: "orderBy");
+        try { orderedFacts.Add(site with { Name = new("b", "syntax") }); check(false, "ordinary SELECT accepted a local rename"); }
+        catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "only renamed declarations have a separate ordinal name"); }
+        check(orderedFacts.Add(site), "the same ordinal is valid without a local rename");
+
         foreach (var invalid in new QueryHintItem[]
         {
             new(1, "source", new(7, 8), Scope: 0, Name: new("a\u202eb", "syntax")),

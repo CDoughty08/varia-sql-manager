@@ -5,6 +5,8 @@ namespace Varia.Backend.Language;
 internal sealed partial class GoogleSqlQueryHints
 {
     private HashSet<QueryHintSpan>? completedReferences;
+    // A provisional scope may still be discarded and its ID reused.
+    private readonly HashSet<int> inspectedColumns = [];
 
     // Verify coverage outside the projections, too. A subquery in a predicate
     // can consume a CTE even when the outer query has no FROM clause.

@@ -12,6 +12,7 @@ import { MenuController } from '../src/renderer/src/menus/MenuController'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
 import { resolveHotStars, type QueryHintStar } from '../src/renderer/src/editor/query-hint-stars'
 import { findStarsInQuery } from '../src/shared/completion/expand-star'
+import { WildcardHints } from '../src/renderer/src/editor/query-hint-wildcards'
 import { previousWelcomeQueryText, welcomeQueryText } from '../src/renderer/src/services/documents'
 import { languageLimits } from '../src/shared/language-service'
 import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
@@ -225,6 +226,37 @@ describe('inspecting query hints in Monaco', () => {
     expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['c · View schema'])
     quickInput.accept(0)
     expect(quickInput.getSnapshot().message).toBeUndefined()
+    expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['1. n · int'])
+  })
+
+  it('keeps the chosen schema action when projection labels push a lower priority reference list past the cap', async () => {
+    const prefix = cte + ';\r\nSELECT '
+    const sql = prefix + Array(50).fill('1').join(', ')
+    const combined = queryHintGraphSchema(sql).parse({
+      ...cteGraph, items: [...cteGraph.items,
+        { kind: 'scope', id: 5, span: { start: sql.lastIndexOf('SELECT'), end: sql.length }, returnsRows: true },
+        ...Array.from({ length: 50 }, (_, i) => ({
+          kind: 'output', id: 6 + i, scope: 5, ordinal: 1 + i, form: 'literal',
+          span: { start: prefix.length + 3 * i, end: prefix.length + 3 * i + 1 },
+          type: { value: { base: 'int' }, evidence: 'inferred' }, nullable: { value: false, evidence: 'inferred' }
+        }))
+      ]
+    })
+    const { slot, controller, quickInput } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.maxItems': 100,
+      'textEditor.queryHints.outputType.mode': 'always', 'textEditor.queryHints.nullability.mode': 'always',
+      'textEditor.queryHints.nullability.states': 'both',
+      'textEditor.queryHints.cteReferences.mode': 'always', 'textEditor.queryHints.cteReferences.priority': 0,
+      'textEditor.queryHints.cteSchema.mode': 'always', 'textEditor.queryHints.cteSchema.priority': 100
+    }, 1, { text: sql, graph: combined })
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    const rows = quickInput.getSnapshot().rows.map(row => row.item.label)
+    expect(rows).toHaveLength(100)
+    expect(rows).not.toContain('c · 2 references')
+    expect(rows[0]).toBe('c · View schema')
+    quickInput.accept(0)
     expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['1. n · int'])
   })
 
@@ -466,6 +498,38 @@ describe('column trace in Monaco', () => {
     expect(queryHints).toHaveBeenCalledOnce()
   })
 
+  it.each(['editor.traceQueryColumn', 'editor.inspectQueryTrace'])('reports an ambiguous %s after the cached wildcard enters view', async name => {
+    const sql = 'SELECT * FROM (SELECT 1 AS x, 2 AS y) d'
+    const star = sql.indexOf('*')
+    const { slot, editor, controller, documents, queryHints, resolveStars } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.trace.mode': 'always',
+      'textEditor.queryHints.trace.trigger': 'caret'
+    }, 1, { text: sql, graph: queryHintGraphSchema(sql).parse({
+      provider: 'sqlserver', isIncomplete: true, reasons: ['unknownWidth'], edges: [], items: [
+        { kind: 'scope', id: 0, span: { start: 0, end: sql.length }, returnsRows: true },
+        { kind: 'star', id: 1, scope: 0, span: { start: star, end: star + 1 }, source: 2 },
+        { kind: 'source', id: 2, scope: 0, name: { value: 'd', evidence: 'syntax' }, local: true,
+          span: { start: sql.indexOf('(SELECT'), end: sql.length } }
+      ]
+    }) })
+    const ranges = vi.spyOn(editor, 'getVisibleRanges').mockReturnValue([])
+    editor.setPosition({ lineNumber: 1, column: star + 1 })
+    slot.setVisible(true)
+    await tick()
+    expect(resolveStars).not.toHaveBeenCalled()
+    ranges.mockReturnValue([new monaco.Range(1, 1, 1, sql.length + 1)])
+    const { command, reportWarning } = hintCommands({ controller, documents })
+    const { run } = command(name)
+    run()
+    expect(resolveStars).toHaveBeenCalledOnce()
+    expect(reportWarning).not.toHaveBeenCalled()
+    await tick()
+    expect(reportWarning).toHaveBeenCalledOnce()
+    run()
+    expect(reportWarning).toHaveBeenCalledTimes(2)
+    expect(queryHints).toHaveBeenCalledOnce()
+  })
+
   it.each(['caret', 'focus', 'picker', 'edit'])('withholds a deferred no-links warning after a change to %s', async change => {
     const { slot, controller, editor, focus, quickInput, model } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.trace.mode': 'always',
@@ -655,7 +719,7 @@ describe('column trace in Monaco', () => {
     expect(controller.hasTrace(tab)).toBe(false)
   })
 
-  it('re-proves a pinned origin and hop when a different wildcard enters or leaves the viewport', async () => {
+  it('re-proves a pinned origin and hop across wildcard visibility and appearance changes', async () => {
     const sql = insert + ';\nSELECT * FROM (SELECT 1 AS x) d'
     const start = sql.indexOf('(SELECT')
     const star = sql.indexOf('*')
@@ -667,7 +731,7 @@ describe('column trace in Monaco', () => {
         { kind: 'source', id: 5, scope: 3, name: { value: 'd', evidence: 'syntax' }, local: true, span: { start, end: sql.length } }
       ]
     })
-    const { editor, controller, slot, model, queryHints, resolveStars } = fixture({
+    const { editor, controller, slot, model, queryHints, resolveStars, settings } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.trace.mode': 'onDemand',
       'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command'
     }, 1, { text: sql, graph })
@@ -682,6 +746,9 @@ describe('column trace in Monaco', () => {
     ranges.mockReturnValue([new monaco.Range(1, 1, 2, 30)])
     await tick()
     expect(resolveStars).toHaveBeenCalledOnce()
+    settings.set({ 'textEditor.queryHints.appearance.brackets': false })
+    await tick()
+    expect(resolveStars).toHaveBeenCalledTimes(2)
     expect(controller.stepTrace(tab, -1)).toBe(true)
     expect(editor.getSelection()).toEqual(origin)
     ranges.mockReturnValue([new monaco.Range(1, 1, 1, 26)])
@@ -694,7 +761,7 @@ describe('column trace in Monaco', () => {
     expect(controller.stepTrace(tab, 1)).toBe(true)
     await tick()
     expect(controller.hasTrace(tab)).toBe(false)
-    expect(resolveStars).toHaveBeenCalledTimes(2)
+    expect(resolveStars).toHaveBeenCalledTimes(3)
     model.setValue(sql + ' ')
     finish([])
     await tick()
@@ -873,6 +940,43 @@ describe('column trace in Monaco', () => {
 })
 
 describe('editor query hints', () => {
+  it('revokes a pending wildcard edit and closes its preview on presentation changes with trace active', async () => {
+    const text = 'SELECT * FROM t'
+    const star: QueryHintStar['star'] = { kind: 'star', id: 1, scope: 0, source: 2, span: { start: 7, end: 8 } }
+    const graph = queryHintGraphSchema(text).parse({
+      provider: 'sqlserver', isIncomplete: true, reasons: ['unknownWidth'], edges: [], items: [
+        { kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true }, star,
+        { kind: 'source', id: 2, scope: 0, span: { start: 14, end: 15 }, local: true }
+      ]
+    })
+    const render = vi.spyOn(WildcardHints.prototype, 'labels')
+    const { editor, slot, queryHints, resolveStars, settings, quickInput } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.starPreview.mode': 'always',
+      'textEditor.queryHints.starAction.mode': 'always', 'textEditor.queryHints.trace.mode': 'always'
+    }, 1, { text, graph })
+    vi.spyOn(editor, 'getVisibleRanges').mockReturnValue([new monaco.Range(1, 1, 1, text.length + 1)])
+    const columns = Array.from({ length: 201 }, (_, i) => ({ name: 'c' + i, sql: 'c' + i }))
+    let confirm: (() => boolean) | undefined
+    resolveStars.mockImplementation(async (_, facts, _editor, current) => [{
+      star: facts.items[1] as QueryHintStar['star'], columns, qualified: false, invoke: async () => { confirm = current }
+    }])
+    slot.setVisible(true)
+    await tick()
+    const [preview, expand] = render.mock.calls.at(-1)![4]
+    await expand()
+    expect(confirm?.()).toBe(true)
+    settings.set({ 'textEditor.queryHints.starAction.bare': false })
+    expect(confirm?.()).toBe(false)
+    await preview()
+    expect(quickInput.visible).toBe(false)
+    await tick()
+    await render.mock.calls.at(-1)![4][0]()
+    expect(quickInput.visible).toBe(true)
+    settings.set({ 'textEditor.queryHints.starPreview.typeDetail': false })
+    expect(quickInput.visible).toBe(false)
+    expect(queryHints).toHaveBeenCalledOnce()
+  })
+
   it('requires loaded settings and an ordinary visible editor, and revokes the proof fixture and preview owners', async () => {
     const { slot, controller, doc, group, documents, model, queryHints, queries, settings, workspace } = fixture({}, 0)
     slot.setVisible(true)

@@ -63,6 +63,42 @@ describe('column source evidence', () => {
     expect(labels({ 'textEditor.queryHints.lineage.mode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
       'textEditor.queryHints.outputType.ctes': false })).toEqual([])
   })
+  it.each([
+    ['bigquery', 's.price', 'S.PRICE', '← s.price'],
+    ['bigquery', 's.price', 's.tax', '← 2 sources'],
+    ['bigquery', 's.price', 't.price', '← 2 sources'],
+    ['bigquery', 's.`Pé`', 's.`pé`', '← 2 sources'],
+    ['sqlserver', 's.price', 's.PRICE', '← 2 sources']
+  ] as const)('counts bound columns in %s for %s + %s and keeps the first spelling', (provider, left, right, expected) => {
+    const join = right.startsWith('t.')
+    const expr = left + ' + ' + right
+    const text = 'SELECT ' + expr + ' AS total FROM ds.Sales s' + (join ? ' CROSS JOIN ds.Sales t' : '')
+    const at = (token: string, last = false) => {
+      const start = last ? text.lastIndexOf(token) : text.indexOf(token)
+      return { start, end: start + token.length }
+    }
+    const operand = (id: number, token: string, relation: number) => ({
+      id, kind: 'expression', scope: 0, span: at(token), relation, qualifier: relation === 2 ? 's' : 't',
+      origin: ['ds', 'Sales', token.slice(2).replaceAll('`', '')]
+    })
+    const input = queryHintGraphSchema(text).parse({
+      provider, isIncomplete: false, reasons: [],
+      items: [
+        { id: 0, kind: 'scope', span: at(text), returnsRows: true },
+        { id: 1, kind: 'output', scope: 0, form: 'expression', ordinal: 1, span: at(expr), aliasEnd: at('total').end },
+        { id: 2, kind: 'source', scope: 0, span: at('ds.Sales'), usage: 'read' },
+        ...(join ? [{ id: 3, kind: 'source', scope: 0, span: at('ds.Sales', true), usage: 'read' }] : []),
+        operand(4, left, 2), operand(5, right, join ? 3 : 2)
+      ],
+      edges: [4, 5].map(from => ({ kind: 'contributes', from, to: 1, evidence: 'syntax' }))
+    })
+    const shown = projectionLabels(input, {
+      settings: { ...activeHintSettings.defaults, 'textEditor.queryHints.defaultMode': 'off',
+        'textEditor.queryHints.lineage.mode': 'always', 'textEditor.queryHints.lineage.qualification': 'alias' },
+      text, caret: 0, selections: [], view: { provider }
+    })
+    expect(shown.map(label => label.label)).toEqual([expected])
+  })
   it('does not turn an unresolved definition or a cycle into a base column', () => {
     expect(labels({}, { ...graph, edges: [] })).toEqual(['← Orders.price'])
     expect(labels({}, { ...graph, edges: [...graph.edges, { kind: 'contributes', from: 5, to: 3, evidence: 'syntax' }] })).toEqual([])

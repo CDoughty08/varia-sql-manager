@@ -50,7 +50,19 @@ export function lineageLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
       }
       const parents = inputs.get(node.id)
       const expanded = node.kind === 'output' && wildcardDetails(node)
-      if (expanded && expanded.sources.length && (nearest || !parents)) return expanded.sources.every(collect)
+      if (expanded && expanded.sources.length) {
+        // A mixed USING key can have both a physical contributor and a local output.
+        // Walk the exact contributors in input order, even when only one has a parent.
+        if (nearest) return expanded.sources.every(collect)
+        path.add(node.id)
+        const complete = expanded.sources.every(source => {
+          if (source.output === undefined) return collect(source)
+          const parent = nodes.get(source.output)
+          return parent?.kind === 'output' && visit(parent, depth + 1)
+        })
+        path.delete(node.id)
+        return complete
+      }
       if (parents && !(nearest && node.origin)) {
         path.add(node.id)
         const complete = parents.every(input => visit(input, depth + 1))
@@ -67,10 +79,17 @@ export function lineageLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
         const scope = nodes.get(relation.definitionId)
         if (scope?.kind !== 'scope' || (scope.declarationKind !== 'temp' && scope.declarationKind !== 'tableVariable')) return false
       }
+      // Match the GoogleSQL binder's ASCII-only column identity within a proven range.
+      // Keep the first spelling for display and distinguish both sides of a self-join.
+      const column = parts.at(-1)!
+      const key = graph.provider === 'bigquery' && relation?.kind === 'source'
+        ? JSON.stringify([relation.id, /^[\x20-\x7e]+$/.test(column) ? column.toLowerCase() : column])
+        : JSON.stringify([node.relation, node.qualifier, ...parts])
+      if (sources.has(key)) return true
       const full = parts.map(quoteHintName).join('.')
       const display = qualification === 'full' ? full : qualification === 'alias' && node.qualifier
-        ? [node.qualifier, parts.at(-1)!].map(quoteHintName).join('.') : parts.slice(-2).map(quoteHintName).join('.')
-      sources.set(JSON.stringify([node.relation, node.qualifier, ...parts]), { display, full })
+        ? [node.qualifier, column].map(quoteHintName).join('.') : parts.slice(-2).map(quoteHintName).join('.')
+      sources.set(key, { display, full })
       return true
     }
     if (!visit(item, 0) || !sources.size) return

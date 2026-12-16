@@ -45,6 +45,38 @@ internal static partial class GoogleSqlQueryHintChecks
         check(deep.Items is [_, { Type.Value.Base: { } full }, { Type.Value.Base: "STRUCT" }, { Type.Value.Base: "INT64" }] &&
             full.Count(c => c == '<') == 8 && full.Count(c => c == '>') == 8,
             "the eight-level display budget collapses a deeper label without dropping a provable field path");
+        foreach (var sql in new[] { "WITH c AS (SELECT 7 AS n FROM UNNEST(@items) x) SELECT c.n FROM c",
+            "SELECT c.n FROM (SELECT 7 AS n FROM UNNEST(@items) x) c" })
+        foreach (var extra in new[] { "insertTarget", "setMapping", "lineage", "starAction", "implicitConversion", "narrowing" })
+        {
+            var retained = Bind(sql, ["outputType", "nullability", extra]);
+            check(retained.Items.Where(i => i.Kind == "output").ToArray() is
+                [{ Type.Value.Base: "INT64", Nullable.Value: false }, { Type.Value.Base: "INT64", Nullable.Value: false }] &&
+                retained.Edges.Count == 0, extra + " preserves an independent constant above an opaque array");
+        }
+        const string implicitArray = "WITH c AS (SELECT 7 AS n FROM (SELECT @items AS xs) d CROSS JOIN d.xs x) SELECT c.n FROM c";
+        foreach (var families in new string[][] { ["outputType"], ["outputType", "lineage"],
+            ["outputType", "insertTarget"], ["outputType", "starAction"] })
+        {
+            var retained = Bind(implicitArray, families);
+            check(retained.Items.Count(i => i is { Kind: "output", Type.Value.Base: "INT64" }) == 2 &&
+                retained.Edges.Count == 0, "an implicit unknown array preserves independent output types without an origin");
+        }
+        var foldedSources = Bind("SELECT `né` FROM (SELECT 1 AS `Né`) a CROSS JOIN (SELECT 's' AS `né`) b",
+            ["outputType", "lineage"]);
+        check(foldedSources.Items.Last(i => i.Kind == "output") is { Type: null, Origin: null, Relation: null } &&
+            foldedSources.Edges.Count == 0, "a competing local case variant suppresses both type and lineage");
+        var mixedArray = Bind("WITH c AS (SELECT 7 AS n, x AS v FROM UNNEST(@items) x) " +
+            "SELECT c.*, c.n AS k, c.v AS u FROM c", ["starAction", "lineage", "outputType"]);
+        check(mixedArray.Items.Any(i => i is { Kind: "output", Name.Value: "k", Type.Value.Base: "INT64" }) &&
+            mixedArray.Items.Any(i => i is { Kind: "output", Name.Value: "u", Type: null, Origin: null }) &&
+            mixedArray.Items.Single(i => i.Kind == "star").Source is { } id &&
+            mixedArray.Items[id] is { Local: true, DefinitionId: null, Usage: null },
+            "an unknown array leaves the wildcard shape and independent types intact without inventing origins");
+        const string pair = "(x.a, x.b).a FROM (SELECT 1 AS a, 2 AS b) x";
+        check(Bind("SELECT " + pair).Items.All(i => i.Kind != "output" || i.Span.Start != 7 || i.Type is null) &&
+            Bind("SELECT STRUCT" + pair).Items.Any(i => i.Kind == "output" && i.Span.Start == 7 && i.Type?.Value?.Base == "INT64"),
+            "only STRUCT inherits field names from path expressions, never an anonymous tuple");
         check(Bind("SELECT item.x, idx FROM UNNEST([STRUCT(7 AS x)]) AS item WITH OFFSET AS idx").Items is
             [_, { Type.Value.Base: "INT64", Nullable.Value: false }, { Type.Value.Base: "INT64", Nullable.Value: false }],
             "UNNEST exposes struct fields and an independent INT64 offset");
@@ -63,16 +95,64 @@ internal static partial class GoogleSqlQueryHintChecks
             "materialized float fields and array elements do not retain literal-only coercions");
         check(Bind("WITH c AS (SELECT 1 x UNION ALL SELECT NUMERIC '2' x) SELECT c.x FROM c").Items.Last() is
             { Type.Value.Base: "NUMERIC", Nullable.Value: false }, "a local read observes the common set type, never just the first branch");
+        foreach (var (left, operation, right, nullable) in new[]
+        {
+            ("1", "UNION ALL", "CAST(NULL AS INT64)", true),
+            ("1", "EXCEPT DISTINCT", "CAST(NULL AS INT64)", false),
+            ("CAST(NULL AS INT64)", "EXCEPT DISTINCT", "1", true),
+            ("CAST(NULL AS INT64)", "INTERSECT DISTINCT", "1", false),
+            ("1", "INTERSECT DISTINCT", "CAST(NULL AS INT64)", false)
+        })
+        {
+            var sql = $"WITH c AS (SELECT {left} AS n {operation} SELECT {right}) SELECT c.n FROM c";
+            foreach (var families in new string[][] { Both, ["nullability"] })
+                check(Bind(sql, families).Items.Last().Nullable?.Value == nullable,
+                    "the result of " + operation + " has its own nullability independently of the input labels");
+        }
         const string byName = "SELECT 1 id, 'x' label UNION ALL BY NAME SELECT 'y' label, 2.0 id";
         check(Bind(byName, ["setMapping"]).Items is
             [_, _, { Type.Value.Base: "INT64", SetType.Value.Base: "FLOAT64" }, { Type.Value.Base: "STRING" },
                 _, { Type.Value.Base: "STRING" }, { Type.Value.Base: "FLOAT64" }],
             "setMapping alone includes the local and result types for independently configured type detail");
-        check(Bind("CREATE TEMP TABLE x AS SELECT CAST(1 AS NUMERIC) amount; INSERT x (amount) VALUES (2)", ["insertTarget"])
-            .Items.Single(i => i.Kind == "target").Type?.Value?.Base == "NUMERIC" &&
-            Bind("CREATE TEMP TABLE x (t STRING(10)); INSERT x(t) VALUES ('a')", ["insertTarget"]).Items
-                .Single(i => i.Kind == "target").Type?.Value?.Capacity is { Size: 10, Unit: "characters" },
-            "insertTarget can bind declared and inferred temporary table shapes in isolation");
+        const string declarations = "CREATE TEMP TABLE x AS SELECT CAST(1 AS NUMERIC) amount; " +
+            "CREATE TEMP TABLE y (t STRING(10)); ";
+        var targetsOnly = Bind(declarations + "INSERT y(t) VALUES ('a'); INSERT x(amount) VALUES (2)", ["insertTarget"]);
+        check(targetsOnly.Items.All(i => i.Span.Start >= declarations.Length && i.DeclarationKind is null && i.Origin is null) &&
+            targetsOnly.Items.Where(i => i.Kind == "target").ToArray() is
+                [{ Name.Value: "t", Implicit: null, Type.Value.Capacity: { Size: 10, Unit: "characters" } },
+                    { Name.Value: "amount", Implicit: null, Type.Value.Base: "NUMERIC" }] &&
+            targetsOnly.Items.Where(i => i.Kind == "output").ToArray() is [{ Type: null }, { Type: null }] &&
+            targetsOnly.Edges is [{ Kind: "assigns", From: 3, To: 1 }, { Kind: "assigns", From: 7, To: 5 }],
+            "insertTarget retains each private declaration's type as provisional graph IDs are reused");
+        var setsOnly = Bind(declarations + "SELECT x.amount, y.t FROM x CROSS JOIN y UNION ALL SELECT 2, 'more'", ["setMapping"]);
+        check(setsOnly.Items.All(i => i.Span.Start >= declarations.Length && i.DeclarationKind is null && i.Origin is null) &&
+            setsOnly.Items.Where(i => i.Kind == "output").ToArray() is
+                [{ Type.Value.Base: "NUMERIC", SetType.Value.Base: "NUMERIC" },
+                    { Type.Value: { Base: "STRING", Capacity: null }, SetType.Value.Base: "STRING" },
+                    { Type.Value.Base: "INT64" }, { Type.Value.Base: "STRING" }] &&
+            setsOnly.Edges is [{ Kind: "branch", From: 5, To: 2 }, { Kind: "branch", From: 6, To: 3 }],
+            "setMapping uses private CTAS and declared field types without publishing their scopes or read capacities");
+        check(Bind("CREATE TEMP TABLE dst AS SELECT [STRUCT(1 AS id)] AS items; " +
+            "INSERT dst(items) SELECT [STRUCT(2 AS id)]", ["insertTarget"]).Items.Single(i => i.Kind == "target")
+                .Type?.Value?.Base == "ARRAY<STRUCT<INT64>>",
+            "a CTAS destination retains the proven nested layout independently of output labels");
+        const string parameterized = "CREATE TEMP TABLE dst(s STRING(2), b BYTES(3), n NUMERIC(5,2)); ";
+        foreach (var statement in new[] { "INSERT dst VALUES ('four', b'xyz', 1)", "INSERT dst SELECT 'four', b'xyz', 1" })
+        {
+            var sql = parameterized + statement;
+            var inferredList = Bind(sql, ["insertTarget"]);
+            check(inferredList.Items.All(i => i.Span.Start >= parameterized.Length && i.DeclarationKind is null) &&
+                inferredList.Items.Where(i => i.Kind == "target").ToArray() is
+                [{ Implicit: true, Type.Value.Capacity: { Size: 2, Unit: "characters" } },
+                    { Implicit: true, Type.Value.Capacity: { Size: 3, Unit: "bytes" } },
+                    { Implicit: true, Type.Value: { Precision: 5, Scale: 2 } }] &&
+                Bind(sql, ["narrowing"]).Items.Any(i => i.Conversion is { Context: "write", CertainLoss: true, To.Base: "STRING" }),
+                "a simple parameterized declaration proves implicit order and write checks without output labels");
+        }
+        foreach (var column in new[] { "STRING(0)", "NUMERIC(2,3)", "BYTES(2) DEFAULT b'x'", "ARRAY<INT64>" })
+            check(Bind($"CREATE TEMP TABLE dst(x {column}); INSERT dst VALUES (1)", ["insertTarget", "narrowing"]).Items
+                .All(i => i.Kind != "target" && i.Conversion is null),
+                "a malformed, modified or non-scalar declaration cannot establish implicit destination order");
         const string joinedWrite = "CREATE TEMP TABLE t AS SELECT r.i AS v FROM (SELECT 1 AS x) l " +
             "LEFT JOIN (SELECT 2 AS i) r ON FALSE; INSERT t(v) VALUES (1); SELECT v FROM t";
         foreach (var families in new string[][] { ["nullability"], Both, ["nullability", "insertTarget", "trace"] })
@@ -102,6 +182,20 @@ internal static partial class GoogleSqlQueryHintChecks
                 "a temporary write preserves nested types and retires field nullability independently of target hints");
         check(Bind("SELECT id FROM UNNEST([STRUCT('s' AS id)]) AS r WITH OFFSET AS id").Items is
             [_, { Type: null, Nullable: null }], "an offset cannot override a same-named UNNEST field");
+        check(Bind("SELECT id, id.id FROM UNNEST([STRUCT('s' AS id)]) AS id").Items is
+            [_, { Type: null, Nullable: null }, { Type.Value.Base: "STRING" }],
+            "a field named like its value table needs a qualifier to establish its type");
+        foreach (var sql in new[]
+        {
+            "SELECT e.x FROM UNNEST([STRUCT(1 AS x, STRUCT('s' AS x) AS e)]) AS e",
+            "SELECT `cÉ`.x FROM UNNEST([STRUCT(1 AS x, STRUCT('s' AS x) AS `cé`)]) AS `cÉ`",
+            "SELECT `cÉ` FROM UNNEST([STRUCT('s' AS `cé`)]) AS e WITH OFFSET AS `cÉ`"
+        })
+            check(Bind(sql).Items is [_, { Type: null, Nullable: null }],
+                "an UNNEST alias or offset cannot override a competing element path");
+        check(Bind("SELECT item FROM (SELECT [1] AS ids) d CROSS JOIN `d.ids` AS item") is { IsIncomplete: true } quoted &&
+            quoted.Items.All(i => i.Name?.Value != "item" || i.Type is null),
+            "a single quoted table name cannot prove an implicit UNNEST even when an array path has the same spelling");
         var widths = Bind("CREATE TEMP TABLE t (a STRING(2), b BYTES(2)); " +
             "INSERT t (a,b) VALUES ('a😀',b'xy'), ('éy',b'xyz'), ('😀😀😀',b'\\x41')", ["narrowing"]);
         check(widths.Items.Where(i => i.Kind == "conversion").Select(i => i.Conversion?.CertainLoss)
@@ -127,6 +221,8 @@ internal static partial class GoogleSqlQueryHintChecks
             Bind(arithmetic, ["narrowing"]).Items.Any(i => i.Conversion is { Explicit: true, To.Base: "FLOAT64" }),
             "coercion-only requests omit output labels and distinguish explicit operands at exact UTF-16 offsets");
         foreach (var unsupported in new[] { "SELECT @unknown + 1", "SELECT IF(TRUE, '1', 2)", "SELECT [1, TRUE]",
+            "SELECT ABS(1,)", "SELECT [1,]", "SELECT [1][OFFSET(0,)]", "SELECT [1][OFFSET(p => 0)]", "SELECT STRUCT(1 AS a,)",
+            "SELECT CAST([STRUCT(1 AS x)] AS ARRAY<STRUCT<x STRING>>)[OFFSET(0)].x",
             "SELECT x FROM UNNEST(@items) x", "SELECT a.x FROM UNNEST([STRUCT(1 AS y)]) a",
             "SELECT 1 UNION ALL SELECT TRUE", "SELECT 1 UNION ALL SELECT *, 2 FROM f", "SELECT [1,2].value",
             "DECLARE a NUMERIC(40, 2); SELECT a", "DECLARE b STRING(0); SELECT b",
@@ -183,11 +279,48 @@ internal static partial class GoogleSqlQueryHintChecks
         }
 
         const string target = "CREATE TEMP TABLE dst(a FLOAT64); INSERT dst ";
+        const string replaceArray = "SELECT d.* REPLACE (d.v AS v) FROM ";
+        var proven = Bind(target + replaceArray + "(SELECT x AS v FROM UNNEST([1]) x) d", ["implicitConversion"]);
+        check(proven.Items.Single(i => i.Kind == "star") is { Source: { } array, Replacements: [var element] } &&
+            proven.Items[array] is { DefinitionId: { } local, Usage: "read" } &&
+            proven.Items.Single(i => i.Scope == local) is { Name.Value: "v", Type.Value.Base: "INT64" } &&
+            proven.Items[element] is { Type.Value.Base: "INT64", Relation: var relation } && relation == array &&
+            proven.Items.Single(i => i.Kind == "target") is { Implicit: true, Type.Value.Base: "FLOAT64" },
+            "a proven array supplies its exact local output and replacement types without enabling type labels");
+        foreach (var from in new[] { "(SELECT COUNT(*) AS v FROM ds.T HAVING TRUE) d",
+            "(SELECT x AS v FROM UNNEST(@items) x) d CROSS JOIN (SELECT 8 AS sibling) other" })
+        {
+            var opaque = Bind(target + replaceArray + from, ["narrowing"]);
+            check(opaque.Items.Single(i => i.Kind == "star") is
+                    { Scope: { } owner, Source: { } sourceId, Replacements: [var expr] } &&
+                opaque.Items[owner].WildcardMatch == "position" &&
+                opaque.Items[sourceId] is { Local: true, DefinitionId: null, Usage: null } &&
+                opaque.Items[expr] is { Type: null, Origin: null, Relation: null } &&
+                opaque.Items.All(i => i.Conversion is null && (i.Kind != "output" || i.Type is null)) &&
+                opaque.Items.Single(i => i.Kind == "target").Type?.Value?.Base == "FLOAT64" && opaque.Edges.Count == 0,
+                "a names-only local cannot lend its missing or recycled scope ID to a typed wildcard: " + from);
+        }
         var direct = Bind(target + "SELECT * EXCEPT (y) REPLACE (s.y AS x) FROM (SELECT 'str' AS x, 2 AS y) s", ["implicitConversion"]);
         check(direct.Items.Single(i => i.Kind == "target") is { Implicit: true, Type.Value.Base: "FLOAT64" } &&
             direct.Items.Single(i => i.Kind == "star") is { Source: { } read, Replacements: [var expression] } &&
             direct.Items[expression] is { Name.Value: "x", Type.Value.Base: "INT64", Relation: { } input, Origin: ["s", "y"] } &&
             input == read && direct.Edges.Count == 0, "a replacement can read an excluded input without inheriting its destination's type");
+        const string wrapped = "SELECT * REPLACE (((s.x)) AS x) FROM (SELECT 1 AS x) s";
+        var wrappedSql = target + wrapped;
+        var replacedColumn = Bind(wrappedSql, ["implicitConversion"]);
+        check(replacedColumn.Items.Single(i => i.Kind == "star") is { Source: { } wrappedOwner, Replacements: [var piece] } &&
+            replacedColumn.Items[piece] is { Type.Value.Base: "INT64", Relation: { } wrappedRelation,
+                Origin: ["s", "x"], Span: var wrappedSite } &&
+            wrappedOwner == wrappedRelation && wrappedSql[wrappedSite.Start..wrappedSite.End] == "((s.x))",
+            "a parenthesized replacement retains its column proof and entire display span");
+        const string nestedWrite = "CREATE TEMP TABLE dst(x STRING(2)); " +
+            "INSERT dst SELECT s.* EXCEPT(rec) REPLACE ((s.rec.v) AS x) " +
+            "FROM (SELECT 'old' AS x, STRUCT('long' AS v) AS rec) s";
+        var nestedWriteFacts = Bind(nestedWrite, ["narrowing"]);
+        check(nestedWriteFacts.Items.Single(i => i.Kind == "star") is { Replacements: [var nestedPiece] } &&
+            nestedWriteFacts.Items[nestedPiece] is { Form: "column", Type.Value.Base: "STRING", Relation: null, Origin: null,
+                Span: var nestedPath } && nestedWrite[nestedPath.Start..nestedPath.End] == "(s.rec.v)",
+            "a replacement field can prove a column conversion without a direct lineage link");
         var missing = Bind(target + "SELECT * REPLACE (s.missing AS x) FROM (SELECT 1 AS x) s", ["narrowing", "trace"]);
         check(missing.Items.Single(i => i.Kind == "star").Replacements is [var unsolved] &&
             missing.Items[unsolved] is { Type: null, Origin: null, Relation: null } && missing.Edges.Count == 0,
@@ -195,6 +328,7 @@ internal static partial class GoogleSqlQueryHintChecks
         foreach (var unproven in new[] {
             first + "LEFT OUTER UNION ALL BY NAME SELECT 2 AS x",
             first + "UNION ALL SELECT * FROM Sales.Unknown",
+            first + "UNION ALL SELECT * FROM _SESSION.missing",
             first + "UNION ALL SELECT a.x, a.y FROM t a CROSS JOIN u A",
             target + "SELECT * REPLACE ('z' AS missing) FROM (SELECT 1 AS x) s"
         })
@@ -313,7 +447,8 @@ internal static partial class GoogleSqlQueryHintChecks
             comparisons.Items.Where(i => i.Conversion is not null).All(i => compare[i.Span.Start..i.Span.End] == "a.id"),
             "join and predicate coercions use the exact column operand, independent of output types");
         foreach (var query in new[] { "SELECT c.items.price FROM Sales.Catalog c", "SELECT other FROM Sales.Catalog",
-            "SELECT id FROM Sales.Incomplete", "SELECT Sales.asFloat('1')", "SELECT i.price FROM Sales.Listed c, UNNEST(c.items) i",
+            "SELECT id FROM Sales.Incomplete", "SELECT Sales.asFloat('1')", "SELECT Sales.asFloat(1,)",
+            "SELECT i.price FROM Sales.Listed c, UNNEST(c.items) i",
             "SELECT id FROM Sales.Catalog a JOIN Sales.Catalog b ON a.id=b.id" })
             check(bind(query, Both) is { IsIncomplete: true } unknown && unknown.Items.All(i => i.Type is null && i.Nullable is null),
                 "missing mode, array boundary, bad UDF argument or ambiguous path suppresses " + query);

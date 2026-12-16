@@ -13,7 +13,7 @@ import type { Workbench } from '../core/workbench'
 import { isQueryDocument } from '../documents'
 import { monacoEscapeContextKeys, peekCardContextKey } from '../languages/EditorPeekService'
 import { hasHintText, QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
-import type { QueryHintAppearance, QueryHintLabel } from './query-hint-layout'
+import { limitHintLabels, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
 import { queryHintActions, type QueryHintAction } from './query-hint-actions'
 import { inspectionLabels, inspectionReason } from './query-hint-inspection'
 import { activateInspection } from './query-hint-inspection-actions'
@@ -342,7 +342,17 @@ export class QueryHintController implements Disposable {
       } else if ((reconfigure || repaint === slot) && previous?.families.includes('trace') && slot.demand.families.includes('trace')) {
         // Changing the requested families can evict this graph synchronously in demandChanged.
         if (familiesChanged) slot.trace.suspendPin()
-        if (reconfigure) slot.labels = undefined
+        else if (reconfigure && slot.stars && slot.facts) {
+          // Rebuilding the wildcard view also replaces its stitched graph. Save the
+          // route while it still owns the view and re-prove it after resolution.
+          slot.trace.suspendPin({ previous: slot.facts, next: slot.facts })
+        }
+        if (reconfigure) {
+          // A setting can revoke a pending expansion without changing the requested families.
+          slot.stars?.dispose()
+          slot.stars = undefined
+          slot.labels = undefined
+        }
         slot.cursor = undefined
         this.queue(slot)
       } else if (reconfigure || repaint === slot) this.clearView(slot)
@@ -468,7 +478,6 @@ export class QueryHintController implements Disposable {
         model.getOffsetAt(range.getStartPosition()) === selections[i].start && model.getOffsetAt(range.getEndPosition()) === selections[i].end)
     }
     if (slot.stars) items.push(...slot.stars.labels(values, view, caret, selections, actions))
-    const cap = values['textEditor.queryHints.maxItems']
     for (const { anchor, label, evidence, priority, action, icon } of inspectionLabels(facts, context)) {
       const { lineNumber, column } = model.getPositionAt(anchor)
       const index = action && actions.push(() => activateInspection(action, {
@@ -476,15 +485,8 @@ export class QueryHintController implements Disposable {
       }, this.deps)) - 1
       items.push({ line: lineNumber, column, statement: true, label, evidence, priority, action: index, icon })
     }
-    if (items.length > cap) {
-      items.sort((a, b) => (b.priority ?? 50) - (a.priority ?? 50))
-      items.length = cap
-      const all = actions.splice(0)
-      for (let i = 0; i < items.length; i++) {
-        const label = items[i]
-        if (label.action !== undefined) items[i] = { ...label, action: actions.push(all[label.action]) - 1 }
-      }
-    }
+    limitHintLabels(items, actions, values['textEditor.queryHints.maxItems'])
+    // Actions capture caret and selection ownership, even when their labels stay identical.
     if (!actions.length && slot.facts === facts && sameLabels(items, slot.labels)) return
     this.clearLabels(slot)
     slot.labels = items
@@ -597,7 +599,12 @@ export class QueryHintController implements Disposable {
     if (slot.binding !== binding) return false
     if (this.service.get(binding.model)) {
       this.paint(slot)
-      return !!slot.stars?.resolving || slot.trace.visible
+      // A viewport change can defer even a cached command until its stars resolve.
+      if (slot.stars?.resolving) {
+        command.onMissing = onMissing
+        return true
+      }
+      return slot.trace.visible
     }
     // Cached failures are reported by the caller. A pending command owns its deferred feedback.
     command.onMissing = onMissing

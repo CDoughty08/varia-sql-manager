@@ -53,6 +53,20 @@ describe('language-service IPC boundary', () => {
     expect(validateResult('language.refresh', { refreshed: true })).toEqual({ refreshed: true })
     expect(() => validateResult('language.refresh', { refreshed: true, command: 'run' })).toThrow('invalid answer')
   })
+  it('accepts a bounded SQL Server lookup spelling only beside a distinct, unambiguous canonical path', () => {
+    const summary = (requestPath: unknown, patch = {}) => languageLookupResultSchema.safeParse({ index: 'ready', answers: [{
+      state: 'ready', path: ['Sales', 'dbo', 'Orders'], items: [], truncated: false,
+      object: { name: 'Orders', kind: 'table', detailed: true, requestPath, ...patch }
+    }] }).success
+    const request = ['Sales', '*', 'orders']
+    expect(summary(request)).toBe(true)
+    expect(summary(['Sales', 'DBO', 'Orders'])).toBe(true)
+    expect(summary(request, { ambiguous: true })).toBe(false)
+    expect(summary(request, { kind: 'bqTable' })).toBe(false)
+    expect(summary(request, { name: 'Other' })).toBe(false)
+    for (const invalid of [['Sales', 'dbo', 'Orders'], ['Sales', '*', 'Orders'], request.slice(1), [...request, 'extra'],
+      ['Sales', '', 'orders'], ['Sales', 'dbo', 'o'.repeat(1025)], ['Sales', 'dbo', 2]]) expect(summary(invalid)).toBe(false)
+  })
   it('pins Lookup and Metadata lanes and validates T-3c wait, requestId, loading, coldDatabases and languageCancel', () => {
     expect(methodPolicies['language.lookup'].lane).toBe('lookup')
     expect(methodPolicies['language.complete'].lane).toBe('lookup')

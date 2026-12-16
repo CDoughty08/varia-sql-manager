@@ -159,6 +159,21 @@ describe('wildcard hint lifetimes', () => {
     expect(f.invoke).toHaveBeenCalledTimes(1)
   })
 
+  it('charges visible fields without duplicating the same input path for each column', async () => {
+    const f = fixture(new HintCacheBudget(512), 'bigquery')
+    const path = ['project1', 'd'.repeat(1000), 't']
+    f.site.columns = f.site.columns.map((column, index) => ({
+      ...column, inputs: [{ sourceKind: 'object' as const, sourceIndex: 0, ordinal: index + 1, name: column.name, path }]
+    }))
+    f.owner.refresh()
+    await Promise.resolve()
+    expect(f.labels().map(item => item.label)).toEqual(['2 columns · duplicate names', 'Preview columns', 'Expand *'])
+    const mapped = fixture(new HintCacheBudget(512))
+    mapped.owner.refresh(100)
+    await Promise.resolve()
+    expect(mapped.labels()).toEqual([])
+  })
+
   it('charges repeated columns to the workbench budget and retires stale actions on eviction', async () => {
     const budget = new HintCacheBudget(512)
     const f = fixture(budget)
