@@ -121,6 +121,8 @@ describe('independent retained execution links', () => {
         expect(f.evidence()?.elapsedMs).toBeUndefined()
         f.options.historyBatch = false
         expect(await f.service.openHistory(f.id, f.evidence()!.queryId, () => true)).toBe(false)
+        f.publish()
+        expect(f.evidence()).toBeUndefined()
       }
     }
   })

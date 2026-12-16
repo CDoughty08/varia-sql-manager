@@ -98,7 +98,9 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
   private listSeq = 0
   private detailSeq = 0
   private navigation = 0
-  private receiptEpoch = 0
+  // Responses can arrive after another tab removed an entry. Keep only IDs removed
+  // while writes overlap, so one expired entry cannot cancel unrelated receipts.
+  private receipts?: { pending: number; removed: Set<string> }
   private readonly pendingReads = new Map<string, ReturnType<QueryHistoryApi['get']>>()
   private readonly inserts = new Map<string, { target: QueryHistoryService['insertTarget']; revision: number | undefined; promise: Promise<boolean> }>()
   private hasLoaded = false
@@ -215,7 +217,8 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
   }
 
   private forgetReceipts(entryId?: string) {
-    this.receiptEpoch++
+    if (!entryId || this.receipts && this.receipts.removed.size >= queryHistoryLimits.maxEntries) this.receipts = undefined
+    else this.receipts?.removed.add(entryId)
     this.navigation++
     this.options.releaseReceipt?.(entryId)
   }
@@ -230,18 +233,18 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       this.getSnapshot().recordingEnabled && this.options.settings.get('environment.queryHistory.enabled')
     const waiting = () => valid() && this.insertTarget === target && this.options.documents.getSnapshot().activeId === active
     if (!api || !queryHistoryEntryIdPattern.test(entryId) || !waiting()) return false
+    const expired = () => {
+      // Releasing this receipt also retires the originating editor action.
+      this.forgetReceipts(entryId)
+      this.options.notifications?.notify({ severity: 'info', message: 'This query history entry is no longer available.' })
+      return false
+    }
     const list = await api.list({ entryId, limit: 1 })
-    if (!waiting()) return false
-    if (!list.ok || list.value.total !== 1 || list.value.entries.length !== 1 || list.value.entries[0].id !== entryId) {
-      this.forgetReceipts(entryId)
-      return false
-    }
+    if (!waiting() || !list.ok) return false
+    if (list.value.total !== 1 || list.value.entries.length !== 1 || list.value.entries[0].id !== entryId) return expired()
     const detail = await api.get(entryId)
-    if (!waiting()) return false
-    if (!detail.ok || detail.value?.id !== entryId) {
-      this.forgetReceipts(entryId)
-      return false
-    }
+    if (!waiting() || !detail.ok) return false
+    if (detail.value?.id !== entryId) return expired()
     this.listSeq++
     this.detailSeq++
     this.hasLoaded = true
@@ -303,12 +306,14 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       ...input.errorSummary ? { errorSummary: input.errorSummary.slice(0, queryHistoryLimits.errorSummaryChars) } : {},
       ...input.executedAt !== undefined ? { executedAt: input.executedAt } : {}
     }
+    const receipts = stored && (this.receipts ??= { pending: 0, removed: new Set<string>() })
+    if (receipts) receipts.pending++
     try {
-      const epoch = this.receiptEpoch
       const response = await this.historyApi.record(bounded)
       if (!response.ok || this.disposed) return
       const saved = response.value
-      if (saved && stored && this.receiptEpoch === epoch && this.options.settings.get('environment.queryHistory.enabled') &&
+      if (saved && stored && receipts && receipts === this.receipts && !receipts.removed.has(saved.id) &&
+        this.options.settings.get('environment.queryHistory.enabled') &&
         saved.dialect === bounded.dialect && saved.status === 'succeeded' && bounded.status === saved.status &&
         saved.server === bounded.server.trim() && saved.database === bounded.database &&
         saved.environment === bounded.environment && saved.durationMs === bounded.durationMs &&
@@ -366,6 +371,8 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       void this.refresh()
     } catch {
       // Never block or surface recording errors onto query execution.
+    } finally {
+      if (receipts && --receipts.pending === 0 && receipts === this.receipts) this.receipts = undefined
     }
   }
 
@@ -700,6 +707,7 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     this.disposed = true
     this.inserts.clear()
     this.pendingReads.clear()
+    this.receipts = undefined
     this.registration.dispose()
     this.docSub()
     this.settingsSub()

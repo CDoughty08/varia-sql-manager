@@ -249,6 +249,44 @@ describe('exact saved entry navigation', () => {
     expect(api.get).not.toHaveBeenCalled()
   })
 
+  it.each(['list', 'get'] as const)('keeps a link available after a transient %s failure', async read => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const { api, entries } = createFakeHistoryApi()
+    Object.assign(fixture.api, { queryHistory: api })
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    await fixture.queryHistory.recordExecution({ sqlText: 'SELECT 1', server: 'test', dialect: 'sqlserver', status: 'succeeded', durationMs: 1 })
+    const id = entries[0].id
+    vi.mocked(api[read]).mockResolvedValueOnce({ ok: false, error: 'Unavailable' })
+    expect(await fixture.queryHistory.openRecorded(id, () => true)).toBe(false)
+    expect(fixture.releaseHistoryReceipt).not.toHaveBeenCalled()
+    expect(fixture.queryHistory.getSnapshot().documentId).toBeUndefined()
+    expect(await fixture.queryHistory.openRecorded(id, () => true)).toBe(true)
+  })
+
+  it('retires only the expired ID while two receipts are pending', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const { api } = createFakeHistoryApi()
+    Object.assign(fixture.api, { queryHistory: api })
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    const input = { sqlText: 'SELECT 8', dialect: 'bigquery', server: 'test', status: 'succeeded', durationMs: 2 } as const
+    const expired = await api.record(input), live = await api.record(input)
+    if (!expired.ok || !expired.value || !live.ok || !live.value) throw new Error('Missing saved entries')
+    const first = deferred<typeof expired>(), second = deferred<typeof live>()
+    vi.mocked(api.record).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const receipt = vi.fn()
+    const pending = [fixture.queryHistory.recordExecution(input, receipt), fixture.queryHistory.recordExecution(input, receipt)]
+    await api.delete(expired.value.id)
+    expect(await fixture.queryHistory.openRecorded(expired.value.id, () => true)).toBe(false)
+    expect(fixture.releaseHistoryReceipt).toHaveBeenCalledExactlyOnceWith(expired.value.id)
+    expect(fixture.notifications.getSnapshot().visible.at(-1)?.message).toContain('no longer available')
+    first.resolve(expired)
+    second.resolve(live)
+    await Promise.all(pending)
+    expect(receipt).toHaveBeenCalledExactlyOnceWith(live.value.id)
+  })
+
   it('does not deliver a pending receipt after pausing and resuming recording', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)

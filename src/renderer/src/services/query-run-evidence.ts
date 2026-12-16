@@ -188,6 +188,7 @@ export class QueryRunEvidenceService implements Disposable {
 
   private dropHistory(o: Origin) {
     o.history = false
+    if (o.value?.kind === 'run' && !o.value.plans?.length) return this.invalidate(o.tabId)
     if (!o.value?.historyId) return
     const { historyId: _id, ...rest } = o.value
     o.value = rest
