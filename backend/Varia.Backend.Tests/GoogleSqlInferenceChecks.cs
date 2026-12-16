@@ -9,6 +9,12 @@ internal static partial class GoogleSqlQueryHintChecks
 {
     private static void Inference(Action<bool, string> check)
     {
+        const string signedLiterals = "SELECT -1, -(1), (+2.5), +((2.5)), -(1 + 2)";
+        var signedOutputs = Bind(signedLiterals).Items.Skip(1).ToArray();
+        check(signedOutputs.Select(i => i.Form).SequenceEqual(["literal", "literal", "literal", "literal", "expression"]) &&
+            signedOutputs.Select(i => i.Type?.Value?.Base).SequenceEqual(["INT64", "INT64", "FLOAT64", "FLOAT64", "INT64"]) &&
+            signedLiterals[signedOutputs[3].Span.Start..signedOutputs[3].Span.End] == "+((2.5))",
+            "signed numbers retain literal filtering and the whole output span through parentheses");
         var numbers = Bind("SELECT 1 + 2, 1 / 2, 3 * NUMERIC '1.1', NUMERIC '2' - BIGNUMERIC '3', 1 + 1.2, 'ab' || 'c'");
         check(!numbers.IsIncomplete && numbers.Items.Skip(1).Select(i => i.Type?.Value?.Base)
             .SequenceEqual(["INT64", "FLOAT64", "NUMERIC", "BIGNUMERIC", "FLOAT64", "STRING"]),
