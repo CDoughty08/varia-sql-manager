@@ -26,8 +26,6 @@ internal readonly record struct GoogleSqlParseStats(
 /// Known out-of-scope GoogleSQL forms intentionally fail closed as a single lossless
 /// <see cref="GoogleSqlUnparsedStatement"/> (leaving valid sibling statements unaffected):
 /// <list type="bullet">
-/// <item><description><c>PIVOT</c> and <c>UNPIVOT</c> table operators.</description></item>
-/// <item><description>TVF keyword-prefixed descriptors such as <c>ML.PREDICT(MODEL d.m, ...)</c> and <c>APPENDS(TABLE d.t, ...)</c>.</description></item>
 /// <item><description><c>CREATE SEARCH INDEX ... (ALL COLUMNS)</c> and <c>CREATE VECTOR INDEX</c> DDL.</description></item>
 /// </list>
 /// </remarks>
@@ -1409,10 +1407,17 @@ internal static class GoogleSqlParser
                 var alias = ConsumeIdentifier(GoogleSqlTokenRole.AliasIdentifier);
                 return new(asKw, alias);
             }
-            if (IsIdentifierToken(Current, allowReserved: false))
+            if (IsIdentifierToken(Current, allowReserved: false) && !IsPivotOperatorStart())
                 return new(null, Consume(GoogleSqlTokenRole.AliasIdentifier));
             return null;
         }
+
+        // PIVOT and UNPIVOT are not reserved, so `FROM t PIVOT (...)` must not read PIVOT as t's implicit alias.
+        bool IsPivotOperatorStart() =>
+            (Current.IsKeyword("PIVOT") && Peek(1).Kind == GoogleSqlTokenKind.OpenParen)
+            || (Current.IsKeyword("UNPIVOT")
+                && (Peek(1).Kind == GoogleSqlTokenKind.OpenParen
+                    || ((Peek(1).IsKeyword("INCLUDE") || Peek(1).IsKeyword("EXCLUDE")) && Peek(2).IsKeyword("NULLS"))));
 
         // --------------------------------------------------------------------
         // Pipe Stages (|>)
@@ -1708,6 +1713,99 @@ internal static class GoogleSqlParser
         }
 
         GoogleSqlTableExpression ParseTablePrimary()
+        {
+            var primary = ParseTablePrimaryCore();
+            while (IsPivotOperatorStart())
+                primary = Current.IsKeyword("PIVOT") ? ParsePivotOperator(primary) : ParseUnpivotOperator(primary);
+            return primary;
+        }
+
+        GoogleSqlPivotTableExpression ParsePivotOperator(GoogleSqlTableExpression source)
+        {
+            var pivotKw = Consume(GoogleSqlTokenRole.Keyword);
+            var open = ConsumeKind(GoogleSqlTokenKind.OpenParen, GoogleSqlTokenRole.Punctuation, "'('");
+            var aggregates = ParsePivotItems();
+            if (aggregates.Count == 0)
+                throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Expected an aggregate function call in PIVOT.");
+            var forKw = ConsumeKeyword("FOR");
+            // Binds tighter than IN so `FOR quarter IN (...)` is not read as an IN predicate.
+            var input = ParseBitwiseOrExpression();
+            var inKw = ConsumeKeyword("IN");
+            var inOpen = ConsumeKind(GoogleSqlTokenKind.OpenParen, GoogleSqlTokenRole.Punctuation, "'('");
+            var columns = ParsePivotItems();
+            if (columns.Count == 0)
+                throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Expected at least one pivot column in PIVOT ... IN.");
+            var inClose = ConsumeKind(GoogleSqlTokenKind.CloseParen, GoogleSqlTokenRole.Punctuation, "')'");
+            var close = ConsumeKind(GoogleSqlTokenKind.CloseParen, GoogleSqlTokenRole.Punctuation, "')'");
+            var alias = TryParseAlias();
+            return new(source, pivotKw, open, aggregates, forKw, input, inKw, inOpen, columns, inClose, close, alias);
+        }
+
+        List<GoogleSqlPivotItem> ParsePivotItems()
+        {
+            var items = new List<GoogleSqlPivotItem>();
+            while (!IsEof && Current.Kind != GoogleSqlTokenKind.CloseParen && !Current.IsKeyword("FOR"))
+            {
+                var expr = ParseExpression();
+                var alias = TryParseAlias();
+                var comma = TryConsumeKind(GoogleSqlTokenKind.Comma, GoogleSqlTokenRole.Punctuation);
+                items.Add(new(expr, alias, comma));
+                if (comma is null) break;
+            }
+            return items;
+        }
+
+        GoogleSqlUnpivotTableExpression ParseUnpivotOperator(GoogleSqlTableExpression source)
+        {
+            var unpivotKw = Consume(GoogleSqlTokenRole.Keyword);
+            GoogleSqlToken? nullsMode = null;
+            GoogleSqlToken? nullsKw = null;
+            if (Current.IsKeyword("INCLUDE") || Current.IsKeyword("EXCLUDE"))
+            {
+                nullsMode = Consume(GoogleSqlTokenRole.Keyword);
+                nullsKw = ConsumeKeyword("NULLS");
+            }
+            var open = ConsumeKind(GoogleSqlTokenKind.OpenParen, GoogleSqlTokenRole.Punctuation, "'('");
+            var values = ParseUnpivotColumnSet(GoogleSqlTokenRole.AliasIdentifier);
+            var forKw = ConsumeKeyword("FOR");
+            var nameColumn = ConsumeIdentifier(GoogleSqlTokenRole.AliasIdentifier);
+            var inKw = ConsumeKeyword("IN");
+            var inOpen = ConsumeKind(GoogleSqlTokenKind.OpenParen, GoogleSqlTokenRole.Punctuation, "'('");
+            var items = new List<GoogleSqlUnpivotItem>();
+            while (!IsEof && Current.Kind != GoogleSqlTokenKind.CloseParen)
+            {
+                var columns = ParseUnpivotColumnSet(GoogleSqlTokenRole.ColumnIdentifier);
+                var asKw = TryConsumeKeyword("AS");
+                GoogleSqlToken? label = null;
+                if (Current.Kind is GoogleSqlTokenKind.StringLiteral or GoogleSqlTokenKind.NumberLiteral)
+                    label = Consume(GoogleSqlTokenRole.Literal);
+                else if (asKw is not null)
+                    throw Fail(GoogleSqlDiagnosticCode.UnexpectedToken, $"Expected a string or integer label after AS in UNPIVOT, found {DescribeToken(Current)}.");
+                var comma = TryConsumeKind(GoogleSqlTokenKind.Comma, GoogleSqlTokenRole.Punctuation);
+                items.Add(new(columns, asKw, label, comma));
+                if (comma is null) break;
+            }
+            if (items.Count == 0)
+                throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Expected at least one column in UNPIVOT ... IN.");
+            var inClose = ConsumeKind(GoogleSqlTokenKind.CloseParen, GoogleSqlTokenRole.Punctuation, "')'");
+            var close = ConsumeKind(GoogleSqlTokenKind.CloseParen, GoogleSqlTokenRole.Punctuation, "')'");
+            var alias = TryParseAlias();
+            return new(source, unpivotKw, nullsMode, nullsKw, open, values, forKw, nameColumn, inKw, inOpen, items, inClose, close, alias);
+        }
+
+        GoogleSqlUnpivotColumnSet ParseUnpivotColumnSet(GoogleSqlTokenRole role)
+        {
+            if (Current.Kind != GoogleSqlTokenKind.OpenParen)
+                return new(null, [new GoogleSqlIdentifierItem(ConsumeIdentifier(role), null)], null);
+            var open = Consume(GoogleSqlTokenRole.Punctuation);
+            var columns = ParseIdentifierList(role);
+            if (columns.Count == 0)
+                throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Expected at least one column in UNPIVOT column set.");
+            var close = ConsumeKind(GoogleSqlTokenKind.CloseParen, GoogleSqlTokenRole.Punctuation, "')'");
+            return new(open, columns, close);
+        }
+
+        GoogleSqlTableExpression ParseTablePrimaryCore()
         {
             EnterDepth();
             try
@@ -3666,13 +3764,20 @@ internal static class GoogleSqlParser
                     argName = Consume(GoogleSqlTokenRole.NamedArgument);
                     arrow = Consume(GoogleSqlTokenRole.Operator);
                 }
-                var expr = ParseExpression();
+                var expr = IsDescriptorArgumentStart()
+                    ? new GoogleSqlDescriptorArgumentExpression(Consume(GoogleSqlTokenRole.Keyword), ParseDottedName(GoogleSqlTokenRole.TableIdentifier))
+                    : ParseExpression();
                 var alias = allowAlias && Current.IsKeyword("AS") ? TryParseAlias() : null;
                 var comma = TryConsumeKind(GoogleSqlTokenKind.Comma, GoogleSqlTokenRole.Punctuation);
                 args.Add(new(argName, arrow, expr, alias, comma));
                 if (comma is null) break;
             }
         }
+
+        // `MODEL ds.m` / `TABLE ds.t`: a keyword directly followed by a name is never an expression.
+        bool IsDescriptorArgumentStart() =>
+            (Current.IsKeyword("MODEL") || Current.IsKeyword("TABLE"))
+            && IsIdentifierToken(Peek(1), allowReserved: false);
 
         GoogleSqlStructConstructorExpression ParseStructConstructor(GoogleSqlToken? structKw, GoogleSqlStructTypeNode? explicitType)
         {

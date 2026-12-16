@@ -193,6 +193,10 @@ internal static class BqExpressionFormatter
             GoogleSqlArraySubqueryExpression arrSub => FormatArraySubquery(ctx, arrSub),
             GoogleSqlParenthesizedExpression paren => FormatParenthesized(ctx, paren, ectx),
             GoogleSqlSubqueryExpression subq => FormatSubqueryExpr(ctx, subq),
+            GoogleSqlDescriptorArgumentExpression desc => Doc.Concat(
+                BqLayoutHelpers.EmitToken(ctx, desc.Keyword, BqTokenRules.FormatKeyword(ctx, desc.Keyword)),
+                Doc.Text(" "),
+                BqLayoutHelpers.EmitTableNameNode(ctx, desc.Name, isCteReference: false)),
             _ => Doc.Text(expr.ToFullText())
         };
     }

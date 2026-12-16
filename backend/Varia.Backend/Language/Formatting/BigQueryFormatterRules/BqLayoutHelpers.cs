@@ -464,6 +464,21 @@ internal static class BqLayoutHelpers
         return false;
     }
 
+    private static bool TryGetSoleOwnLineTrailingComment(GoogleSqlToken tok, out GoogleSqlTrivia comment)
+    {
+        comment = default!;
+        var found = false;
+        for (var i = 0; i < tok.TrailingTrivia.Count; i++)
+        {
+            var tr = tok.TrailingTrivia[i];
+            if (!IsCommentTrivia(tr)) continue;
+            if (found || tr.Text.Contains('\n') || !HasNewlineBeforeNextNonWs(tok.TrailingTrivia, i + 1)) return false;
+            comment = tr;
+            found = true;
+        }
+        return found;
+    }
+
     public static bool HasTrailingCommentFollowedByNewline(GoogleSqlToken? tok)
     {
         if (tok is null) return false;
@@ -636,6 +651,16 @@ internal static class BqLayoutHelpers
         if (!HasTrailingComment(prevComma))
         {
             parts.Add(Doc.Text(LeadingCommaPrefix(ctx)));
+            return Doc.Concat(parts);
+        }
+
+        // `a,\n -- note\n b` first prints as `, -- note` (the comment leads `b`); on the next pass the comment trails the
+        // comma, so print it the same way or the output is not idempotent and the statement falls back verbatim.
+        if (TryGetSoleOwnLineTrailingComment(prevComma, out var ownLine) && !ctx.IsSentinelText(ownLine.Text))
+        {
+            parts.Add(Doc.Text(LeadingCommaPrefix(ctx)));
+            parts.Add(Doc.Text(BqTokenRules.FormatComment(ctx, ownLine, canConvertToLineComment: true)));
+            parts.Add(Doc.HardLine);
             return Doc.Concat(parts);
         }
 

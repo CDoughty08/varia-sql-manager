@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **GoogleSQL formatting of long scripts:** Format Document no longer leaves valid statements unformatted or warns about lines with nothing wrong. PIVOT, UNPIVOT and `MODEL`/`TABLE` arguments (such as `ML.PREDICT`) now format, and leading commas keep a comment between list items. Remaining skipped statements are reported at their lines in the formatted text, with a count, up to three locations and Go to line. Lines below `-- fmt: off` regions, Dataform config blocks and multi-line Jinja tags are also reported correctly for T-SQL.
+
 ## [0.12.0] - 2026-12-15
 
 Keep results beside the query that produced them, run one statement at a time and preview formatting for T\-SQL and GoogleSQL\. Compare results across tabs, investigate slow queries in Query Store and follow Agent jobs and SSIS executions across servers\. On upgrade, Varia copies your work into a separate profile for 0\.12\.

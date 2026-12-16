@@ -1083,11 +1083,8 @@ internal static class GoogleSqlParserChecks
             // Pinned fail-closed out-of-scope forms (documented on GoogleSqlParser; exact round-trip + valid sibling survival)
             foreach (var (sql, label) in new[]
             {
-                ("SELECT * FROM t PIVOT(SUM(sales) FOR quarter IN ('Q1', 'Q2')); SELECT 1 AS sibling;", "PIVOT"),
-                ("SELECT * FROM t UNPIVOT(val FOR col IN (q1, q2)); SELECT 1 AS sibling;", "UNPIVOT"),
-                ("SELECT * FROM ML.PREDICT(MODEL d.m, (SELECT 1 AS x)); SELECT 1 AS sibling;", "ML.PREDICT(MODEL ...)"),
-                ("SELECT * FROM APPENDS(TABLE d.t, NULL, NULL); SELECT 1 AS sibling;", "APPENDS(TABLE ...)"),
-                ("CREATE SEARCH INDEX my_idx ON d.t (ALL COLUMNS); SELECT 1 AS sibling;", "CREATE SEARCH INDEX (ALL COLUMNS)")
+                ("CREATE SEARCH INDEX my_idx ON d.t (ALL COLUMNS); SELECT 1 AS sibling;", "CREATE SEARCH INDEX (ALL COLUMNS)"),
+                ("CREATE VECTOR INDEX my_idx ON d.t (embedding) OPTIONS (index_type = 'IVF'); SELECT 1 AS sibling;", "CREATE VECTOR INDEX")
             })
             {
                 var pinned = ParseAndAssertRoundTrip(sql, $"SF6 fail-closed: {label}", expectClean: false);
@@ -1095,6 +1092,28 @@ internal static class GoogleSqlParserChecks
                     && pinned.Statements is [GoogleSqlUnparsedStatement, GoogleSqlQueryStatement],
                     $"SF6: known out-of-scope form fails closed with exact round-trip and sibling survival: {label}");
             }
+
+            // PIVOT/UNPIVOT operators and MODEL/TABLE descriptor arguments parse (they used to fail closed as parse errors).
+            static GoogleSqlTableExpression? FromSource(GoogleSqlScript script) =>
+                script.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression { FromClause: { } from } }] ? from.Source : null;
+
+            var pivot = ParseAndAssertRoundTrip("SELECT * FROM t PIVOT(SUM(sales) AS total, COUNT(*) n FOR quarter IN ('Q1' AS q1, 'Q2')) AS p", "PIVOT operator");
+            check(FromSource(pivot) is GoogleSqlPivotTableExpression { Source: GoogleSqlTableReference { Alias: null }, Aggregates.Count: 2, PivotColumns.Count: 2, InputColumn: GoogleSqlIdentifierExpression, Alias: not null },
+                "PIVOT parses as an operator on its source, not as the source's implicit alias");
+            var pivotSub = ParseAndAssertRoundTrip("SELECT * FROM (SELECT a, b FROM t) AS s PIVOT(MAX(a) FOR b IN (1, 2)) UNPIVOT(v FOR k IN (`1`, `2`))", "PIVOT then UNPIVOT on a subquery");
+            check(FromSource(pivotSub) is GoogleSqlUnpivotTableExpression { Source: GoogleSqlPivotTableExpression { Source: GoogleSqlSubqueryTableExpression { Alias: not null } } },
+                "PIVOT and UNPIVOT chain on an aliased subquery");
+            var unpivot = ParseAndAssertRoundTrip("SELECT * FROM t UNPIVOT EXCLUDE NULLS ((a, b) FOR s IN ((q1, q2) AS 'h1', (q3, q4) AS 2))", "multi-column UNPIVOT");
+            check(FromSource(unpivot) is GoogleSqlUnpivotTableExpression { NullsModeKeyword: not null, ValueColumns.Columns.Count: 2, Items: [{ Label: not null }, { Label: not null }] },
+                "multi-column UNPIVOT with EXCLUDE NULLS and literal labels parses");
+            var pivotAlias = ParseAndAssertRoundTrip("SELECT pivot FROM t pivot JOIN u unpivot ON TRUE", "PIVOT/UNPIVOT as plain aliases");
+            check(pivotAlias.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression { FromClause.Source: GoogleSqlJoinTableExpression { Left: GoogleSqlTableReference { Alias: not null }, Right: GoogleSqlTableReference { Alias: not null } } } }],
+                "PIVOT/UNPIVOT without a parenthesis stay implicit aliases");
+            var descriptors = ParseAndAssertRoundTrip("SELECT * FROM ML.PREDICT(MODEL `p.d.m`, TABLE d.t, STRUCT(0.5 AS threshold)); SELECT f(table) FROM t;", "MODEL/TABLE descriptor arguments");
+            check(descriptors.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression { FromClause.Source: GoogleSqlTableFunctionExpression { Arguments: [{ Expression: GoogleSqlDescriptorArgumentExpression }, { Expression: GoogleSqlDescriptorArgumentExpression }, _] } } }, GoogleSqlQueryStatement],
+                "ML.PREDICT(MODEL ..., TABLE ...) parses descriptor arguments; a bare `table` column stays an expression");
+            var pivotBad = ParseAndAssertRoundTrip("SELECT * FROM t PIVOT(SUM(x) FOR y IN ()); SELECT 1 AS sibling;", "PIVOT with empty IN", expectClean: false);
+            check(pivotBad.Statements is [GoogleSqlUnparsedStatement, GoogleSqlQueryStatement], "a PIVOT with an empty IN list still fails closed");
         }
 
         // 14. PR #958 Should fix #7: Shared lexical golden comparing GoogleSqlScanner and GoogleSqlParser

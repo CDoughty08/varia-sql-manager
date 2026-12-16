@@ -601,15 +601,15 @@ internal static class BigQueryFormatterChecks
 
         // 13. Parse-Failure Policies, Templates/Directives & Range Formatting
         {
-            const string partialBad = "select a from t;\nSELECT * FROM tbl PIVOT(SUM(x) FOR y IN ('a'));\nselect b from u;";
+            const string partialBad = "select a from t;\nCREATE SEARCH INDEX idx ON tbl (ALL COLUMNS);\nselect b from u;";
             var skipRes = Fmt(partialBad, options: new { colLayout = "inline", nlAfterSelect = false },
                 behavior: new { parseFailurePolicy = "skipStatement", insertFinalNewline = false, verifyFormattingOutput = true });
             check(!skipRes.Aborted && skipRes.Report.Verified && skipRes.Report.Idempotent
                 && skipRes.FormattedSql.Contains("SELECT a\nFROM t;", StringComparison.Ordinal)
-                && skipRes.FormattedSql.Contains("PIVOT(SUM(x) FOR y IN ('a'));", StringComparison.Ordinal)
+                && skipRes.FormattedSql.Contains("CREATE SEARCH INDEX idx ON tbl (ALL COLUMNS);", StringComparison.Ordinal)
                 && skipRes.FormattedSql.Contains("SELECT b\nFROM u;", StringComparison.Ordinal)
                 && skipRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
-                $"parseFailurePolicy=skipStatement formats valid sibling statements and preserves unsupported PIVOT verbatim (got:\n{skipRes.FormattedSql})");
+                $"parseFailurePolicy=skipStatement formats valid sibling statements and preserves unsupported CREATE SEARCH INDEX verbatim (got:\n{skipRes.FormattedSql})");
 
             var abortRes = Fmt(partialBad,
                 behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
@@ -936,10 +936,10 @@ internal static class BigQueryFormatterChecks
             var h6Range = Fmt("BEGIN\n  select a from t;\nEND;",
                 enabledClasses: new { layout = false, casing = true, normalize = false, rewrite = false },
                 range: new FormatSqlRange(2, 2, 2, 19));
-            var h6Abort = Fmt("select a from t;\nSELECT * FROM tbl PIVOT(SUM(x) FOR y IN ('a'));",
+            var h6Abort = Fmt("select a from t;\nCREATE SEARCH INDEX idx ON tbl (ALL COLUMNS);",
                 enabledClasses: new { layout = false, casing = true, normalize = false, rewrite = false },
                 behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
-            var h6Skip = Fmt("select a from t;\nSELECT * FROM tbl PIVOT(SUM(x) FOR y IN ('a'));",
+            var h6Skip = Fmt("select a from t;\nCREATE SEARCH INDEX idx ON tbl (ALL COLUMNS);",
                 enabledClasses: new { layout = false, casing = true, normalize = false, rewrite = false },
                 behavior: new { parseFailurePolicy = "skipStatement", insertFinalNewline = false, verifyFormattingOutput = true });
             check(!h6Range.Aborted && h6Range.FormattedSql == "BEGIN\n  SELECT a FROM t;\nEND;"
@@ -3121,6 +3121,8 @@ internal static class BigQueryFormatterChecks
             check(ReferenceEquals(wideTable.ColumnsIgnoreCase, wideTable.ColumnsIgnoreCase) && wideTable.ColumnsIgnoreCase.Contains("COL_999"),
                 "PR1001 R2 Nit: SqlFormatCatalogTable.ColumnsIgnoreCase reuses cached HashSet instance across references");
         }
+
+        BigQueryFormatterLargeScriptChecks.Run(check);
 
         await Task.CompletedTask;
     }

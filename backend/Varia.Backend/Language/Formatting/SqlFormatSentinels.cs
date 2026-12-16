@@ -29,6 +29,80 @@ internal sealed record SentinelRestoreResult(
     int MissingCount);
 
 /// <summary>
+/// Maps a 1-based line of <see cref="SentinelMaskResult.MaskedSql"/> back to the unmasked slice: a sentinel takes one
+/// line where its original (a <c>-- fmt: off</c> region, a multi-line template or Dataform block) may take several.
+/// </summary>
+internal sealed class MaskedLineMap
+{
+    private static readonly MaskedLineMap Identity = new([], []);
+
+    // Ascending masked lines that hold a multi-line sentinel, and the lines each one hides.
+    private readonly int[] _lines;
+    private readonly int[] _extra;
+
+    private MaskedLineMap(int[] lines, int[] extra)
+    {
+        _lines = lines;
+        _extra = extra;
+    }
+
+    public static MaskedLineMap Build(SentinelMaskResult mask)
+    {
+        if (mask.Entries.Count == 0) return Identity;
+        var lines = new List<int>();
+        var extra = new List<int>();
+        var masked = mask.MaskedSql;
+        var pos = 0;
+        var line = 1;
+        foreach (var entry in mask.Entries)
+        {
+            var hidden = CountLineBreaks(entry.OriginalText, 0, entry.OriginalText.Length) - CountLineBreaks(entry.Token, 0, entry.Token.Length);
+            if (hidden <= 0) continue;
+            var at = masked.IndexOf(entry.Token, pos, StringComparison.Ordinal);
+            if (at < 0) continue;
+            line += CountLineBreaks(masked, pos, at);
+            pos = at;
+            if (lines.Count > 0 && lines[^1] == line) extra[^1] += hidden;
+            else
+            {
+                lines.Add(line);
+                extra.Add(hidden);
+            }
+        }
+        return lines.Count == 0 ? Identity : new MaskedLineMap([.. lines], [.. extra]);
+    }
+
+    /// <summary>The slice line where a span starting on masked <paramref name="line"/> starts.</summary>
+    public int ToSliceStartLine(int line) => line + HiddenBefore(line, inclusive: false);
+
+    /// <summary>The slice line where a span ending on masked <paramref name="line"/> ends (past any sentinel on that line).</summary>
+    public int ToSliceEndLine(int line) => line + HiddenBefore(line, inclusive: true);
+
+    private int HiddenBefore(int line, bool inclusive)
+    {
+        var total = 0;
+        for (var i = 0; i < _lines.Length; i++)
+        {
+            if (_lines[i] > line || (!inclusive && _lines[i] == line)) break;
+            total += _extra[i];
+        }
+        return total;
+    }
+
+    private static int CountLineBreaks(string text, int start, int end)
+    {
+        var count = 0;
+        for (var i = start; i < end; i++)
+        {
+            var c = text[i];
+            if (c == '\n') count++;
+            else if (c == '\r' && (i + 1 >= text.Length || text[i + 1] != '\n')) count++;
+        }
+        return count;
+    }
+}
+
+/// <summary>
 /// Reversible pre-parse sentinel pass that runs BEFORE <see cref="SqlScript.Parse"/>.
 /// Masks SQLCMD directives/variables, Jinja/dbt templates, Dataform blocks/interpolations,
 /// dynamic <c>-- fmt: off</c> / <c>-- fmt: on</c> / <c>-- fmt: skip</c> spans, and Varia

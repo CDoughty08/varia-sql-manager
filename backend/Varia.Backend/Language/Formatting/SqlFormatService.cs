@@ -534,6 +534,7 @@ internal sealed class SqlFormatService
         var effectiveDisabledRules = MergeDisabledRules(MergeDisabledRules(mask.DisabledRules, boundary.InheritedDisabledRules), inactiveDisabledRules);
         var conflicts = new List<FormatSqlConflict>();
         var skippedSpans = OffsetSkippedSpans(mask.SkippedSpans, boundary.LineOffset);
+        var maskLines = MaskedLineMap.Build(mask);
         var ambiguous = new List<string>();
         var declaredEdits = new List<DeclaredTokenEdit>();
         var extraInactive = new List<FormatSqlInactiveRule>();
@@ -705,15 +706,7 @@ internal sealed class SqlFormatService
                 conflicts.AddRange(astResult.Conflicts);
                 if (astResult.InactiveRules is { Count: > 0 })
                     extraInactive.AddRange(astResult.InactiveRules);
-                if (boundary.LineOffset > 0)
-                {
-                    foreach (var span in astResult.SkippedSpans)
-                        skippedSpans.Add(span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset });
-                }
-                else
-                {
-                    skippedSpans.AddRange(astResult.SkippedSpans);
-                }
+                skippedSpans.AddRange(MapMaskedSkippedSpans(astResult.SkippedSpans, maskLines, boundary.LineOffset));
                 ambiguous.AddRange(astResult.AmbiguousColumns);
 
                 return new SinglePassOutput(
@@ -743,9 +736,7 @@ internal sealed class SqlFormatService
                 {
                     if (span.Kind == "parseError")
                     {
-                        skippedSpans.Add(boundary.LineOffset > 0
-                            ? span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset }
-                            : span);
+                        skippedSpans.Add(MapMaskedSkippedSpan(span, maskLines, boundary.LineOffset));
                     }
                 }
                 if (!skippedSpans.Any(s => s.Kind == "parseError"))
@@ -792,15 +783,7 @@ internal sealed class SqlFormatService
                 conflicts.AddRange(astResult.Conflicts);
                 if (astResult.InactiveRules is { Count: > 0 })
                     extraInactive.AddRange(astResult.InactiveRules);
-                if (boundary.LineOffset > 0)
-                {
-                    foreach (var span in astResult.SkippedSpans)
-                        skippedSpans.Add(span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset });
-                }
-                else
-                {
-                    skippedSpans.AddRange(astResult.SkippedSpans);
-                }
+                skippedSpans.AddRange(MapMaskedSkippedSpans(astResult.SkippedSpans, maskLines, boundary.LineOffset));
                 ambiguous.AddRange(astResult.AmbiguousColumns);
 
                 formattedMasked = astResult.FormattedSql;
@@ -920,9 +903,7 @@ internal sealed class SqlFormatService
                         {
                             if (span.Kind == "parseError")
                             {
-                                skippedSpans.Add(boundary.LineOffset > 0
-                                    ? span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset }
-                                    : span);
+                                skippedSpans.Add(MapMaskedSkippedSpan(span, maskLines, boundary.LineOffset));
                             }
                         }
                         if (!skippedSpans.Any(s => s.Kind == "parseError"))
@@ -963,15 +944,7 @@ internal sealed class SqlFormatService
                         conflicts.AddRange(inPlaceAst.Conflicts);
                         if (inPlaceAst.InactiveRules is { Count: > 0 })
                             extraInactive.AddRange(inPlaceAst.InactiveRules);
-                        if (boundary.LineOffset > 0)
-                        {
-                            foreach (var span in inPlaceAst.SkippedSpans)
-                                skippedSpans.Add(span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset });
-                        }
-                        else
-                        {
-                            skippedSpans.AddRange(inPlaceAst.SkippedSpans);
-                        }
+                        skippedSpans.AddRange(MapMaskedSkippedSpans(inPlaceAst.SkippedSpans, maskLines, boundary.LineOffset));
                         ambiguous.AddRange(inPlaceAst.AmbiguousColumns);
                         declaredEdits.AddRange(inPlaceAst.DeclaredEdits);
                         formattedMasked = inPlaceAst.FormattedSql;
@@ -1070,6 +1043,21 @@ internal sealed class SqlFormatService
         merged.UnionWith(inheritedRules);
         return merged;
     }
+
+    private static IEnumerable<FormatSqlSkippedSpan> MapMaskedSkippedSpans(IReadOnlyList<FormatSqlSkippedSpan> spans, MaskedLineMap maskLines, int lineOffset)
+    {
+        foreach (var span in spans)
+            yield return MapMaskedSkippedSpan(span, maskLines, lineOffset);
+    }
+
+    // Dialect formatters see the masked text, where each sentinel takes one line for an original that may span several
+    // (a fmt: off region, a multi-line template); their spans are moved back onto the slice's lines, then the document's.
+    private static FormatSqlSkippedSpan MapMaskedSkippedSpan(FormatSqlSkippedSpan span, MaskedLineMap maskLines, int lineOffset) =>
+        span with
+        {
+            StartLine = maskLines.ToSliceStartLine(span.StartLine) + lineOffset,
+            EndLine = maskLines.ToSliceEndLine(span.EndLine) + lineOffset
+        };
 
     private static List<FormatSqlSkippedSpan> OffsetSkippedSpans(IReadOnlyList<FormatSqlSkippedSpan> spans, int lineOffset)
     {

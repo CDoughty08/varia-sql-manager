@@ -1901,6 +1901,120 @@ internal sealed record GoogleSqlParenthesizedTableExpression(
     }
 }
 
+/// <summary><c>source PIVOT (aggregate [AS alias], ... FOR input_column IN (pivot_column [AS alias], ...)) [AS alias]</c>.</summary>
+internal sealed record GoogleSqlPivotTableExpression(
+    GoogleSqlTableExpression Source,
+    GoogleSqlToken PivotKeyword,
+    GoogleSqlToken OpenParen,
+    IReadOnlyList<GoogleSqlPivotItem> Aggregates,
+    GoogleSqlToken ForKeyword,
+    GoogleSqlExpressionNode InputColumn,
+    GoogleSqlToken InKeyword,
+    GoogleSqlToken InOpenParen,
+    IReadOnlyList<GoogleSqlPivotItem> PivotColumns,
+    GoogleSqlToken InCloseParen,
+    GoogleSqlToken CloseParen,
+    GoogleSqlAliasClause? Alias) : GoogleSqlTableExpression
+{
+    internal override void CollectChildren(List<object> children)
+    {
+        children.Add(Source);
+        children.Add(PivotKeyword);
+        children.Add(OpenParen);
+        AddChildren(children, Aggregates);
+        children.Add(ForKeyword);
+        children.Add(InputColumn);
+        children.Add(InKeyword);
+        children.Add(InOpenParen);
+        AddChildren(children, PivotColumns);
+        children.Add(InCloseParen);
+        children.Add(CloseParen);
+        AddChild(children, Alias);
+    }
+}
+
+internal sealed record GoogleSqlPivotItem(
+    GoogleSqlExpressionNode Expression,
+    GoogleSqlAliasClause? Alias,
+    GoogleSqlToken? TrailingComma) : GoogleSqlNode
+{
+    internal override void CollectChildren(List<object> children)
+    {
+        children.Add(Expression);
+        AddChild(children, Alias);
+        AddChild(children, TrailingComma);
+    }
+}
+
+/// <summary>
+/// <c>source UNPIVOT [{INCLUDE|EXCLUDE} NULLS] (values FOR name_column IN (columns [AS label], ...)) [AS alias]</c>, where
+/// <c>values</c> and each IN entry are one column or a parenthesized column set.
+/// </summary>
+internal sealed record GoogleSqlUnpivotTableExpression(
+    GoogleSqlTableExpression Source,
+    GoogleSqlToken UnpivotKeyword,
+    GoogleSqlToken? NullsModeKeyword,
+    GoogleSqlToken? NullsKeyword,
+    GoogleSqlToken OpenParen,
+    GoogleSqlUnpivotColumnSet ValueColumns,
+    GoogleSqlToken ForKeyword,
+    GoogleSqlToken NameColumn,
+    GoogleSqlToken InKeyword,
+    GoogleSqlToken InOpenParen,
+    IReadOnlyList<GoogleSqlUnpivotItem> Items,
+    GoogleSqlToken InCloseParen,
+    GoogleSqlToken CloseParen,
+    GoogleSqlAliasClause? Alias) : GoogleSqlTableExpression
+{
+    internal override void CollectChildren(List<object> children)
+    {
+        children.Add(Source);
+        children.Add(UnpivotKeyword);
+        AddChild(children, NullsModeKeyword);
+        AddChild(children, NullsKeyword);
+        children.Add(OpenParen);
+        children.Add(ValueColumns);
+        children.Add(ForKeyword);
+        children.Add(NameColumn);
+        children.Add(InKeyword);
+        children.Add(InOpenParen);
+        AddChildren(children, Items);
+        children.Add(InCloseParen);
+        children.Add(CloseParen);
+        AddChild(children, Alias);
+    }
+}
+
+/// <summary>One column, or <c>(column, ...)</c> when <see cref="OpenParen"/> is set.</summary>
+internal sealed record GoogleSqlUnpivotColumnSet(
+    GoogleSqlToken? OpenParen,
+    IReadOnlyList<GoogleSqlIdentifierItem> Columns,
+    GoogleSqlToken? CloseParen) : GoogleSqlNode
+{
+    internal override void CollectChildren(List<object> children)
+    {
+        AddChild(children, OpenParen);
+        AddChildren(children, Columns);
+        AddChild(children, CloseParen);
+    }
+}
+
+/// <summary>An UNPIVOT IN entry with its optional row label (a string or integer literal).</summary>
+internal sealed record GoogleSqlUnpivotItem(
+    GoogleSqlUnpivotColumnSet Columns,
+    GoogleSqlToken? AsKeyword,
+    GoogleSqlToken? Label,
+    GoogleSqlToken? TrailingComma) : GoogleSqlNode
+{
+    internal override void CollectChildren(List<object> children)
+    {
+        children.Add(Columns);
+        AddChild(children, AsKeyword);
+        AddChild(children, Label);
+        AddChild(children, TrailingComma);
+    }
+}
+
 internal sealed record GoogleSqlJoinTableExpression(
     GoogleSqlTableExpression Left,
     IReadOnlyList<GoogleSqlToken> JoinModifiers,
@@ -2326,6 +2440,18 @@ internal sealed record GoogleSqlStructFieldType(
 // ============================================================================
 
 internal abstract record GoogleSqlExpressionNode : GoogleSqlNode;
+
+/// <summary>A table-valued function's <c>MODEL name</c> or <c>TABLE name</c> argument (<c>ML.PREDICT(MODEL ds.m, TABLE ds.t)</c>).</summary>
+internal sealed record GoogleSqlDescriptorArgumentExpression(
+    GoogleSqlToken Keyword,
+    GoogleSqlNameNode Name) : GoogleSqlExpressionNode
+{
+    internal override void CollectChildren(List<object> children)
+    {
+        children.Add(Keyword);
+        children.Add(Name);
+    }
+}
 
 internal sealed record GoogleSqlLiteralExpression(
     GoogleSqlToken Token,

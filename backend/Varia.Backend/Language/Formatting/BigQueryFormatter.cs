@@ -598,6 +598,37 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     continue;
                 }
 
+                if (node is GoogleSqlPivotTableExpression or GoogleSqlUnpivotTableExpression)
+                {
+                    GoogleSqlTableExpression pivotSource;
+                    if (node is GoogleSqlPivotTableExpression pivotNode)
+                    {
+                        pivotSource = pivotNode.Source;
+                        RecordAliasEdit(pivotNode.Alias, tblAsMode, "tableAliasAs");
+                        foreach (var pivotItem in pivotNode.Aggregates)
+                            RecordAliasEdit(pivotItem.Alias, colAsMode, "colAliasAs");
+                        foreach (var pivotItem in pivotNode.PivotColumns)
+                            RecordAliasEdit(pivotItem.Alias, colAsMode, "colAliasAs");
+                    }
+                    else
+                    {
+                        var unpivotNode = (GoogleSqlUnpivotTableExpression)node;
+                        pivotSource = unpivotNode.Source;
+                        RecordAliasEdit(unpivotNode.Alias, tblAsMode, "tableAliasAs");
+                    }
+                    // Names inside the operator are the source's columns, never the enclosing SELECT's: no qualification.
+                    buf.Clear();
+                    node.CollectChildren(buf);
+                    for (var i = buf.Count - 1; i >= 0; i--)
+                    {
+                        if (buf[i] is not GoogleSqlNode child) continue;
+                        stack.Push(ReferenceEquals(child, pivotSource)
+                            ? new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, child, item.Scope, item.AllowQualify)
+                            : new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, child, Scope: null, AllowQualify: false));
+                    }
+                    continue;
+                }
+
                 if (tblAsMode != "preserve")
                 {
                     switch (node)
@@ -1135,6 +1166,16 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             {
                 stack.Push((table, selectAliases, cteNames, tableQualifiers, currentRangeVars));
             }
+            else if (table is GoogleSqlPivotTableExpression or GoogleSqlUnpivotTableExpression)
+            {
+                var pivotSource = table is GoogleSqlPivotTableExpression pv ? pv.Source : ((GoogleSqlUnpivotTableExpression)table).Source;
+                CollectFromClauseLayoutOff(ctx, pivotSource, currentRangeVars, selectAliases, cteNames, tableQualifiers, tableNameNodes, stack, accumulateInto: currentRangeVars);
+                childBuf.Clear();
+                table.CollectChildren(childBuf);
+                for (var c = childBuf.Count - 1; c >= 0; c--)
+                    if (childBuf[c] is GoogleSqlNode child && !ReferenceEquals(child, pivotSource))
+                        stack.Push((child, selectAliases, cteNames, tableQualifiers, currentRangeVars));
+            }
             else
             {
                 childBuf.Clear();
@@ -1184,6 +1225,16 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     break;
                 case GoogleSqlTableFunctionExpression tvf when tvf.Alias is not null:
                     qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(tvf.Alias.Alias.Text));
+                    break;
+                case GoogleSqlPivotTableExpression pivot:
+                    if (pivot.Alias is not null)
+                        qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(pivot.Alias.Alias.Text));
+                    stack.Push(pivot.Source);
+                    break;
+                case GoogleSqlUnpivotTableExpression unpivot:
+                    if (unpivot.Alias is not null)
+                        qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(unpivot.Alias.Alias.Text));
+                    stack.Push(unpivot.Source);
                     break;
             }
         }

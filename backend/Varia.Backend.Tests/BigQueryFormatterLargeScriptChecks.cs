@@ -1,0 +1,492 @@
+using System.Text;
+using System.Text.Json;
+using Varia.Backend.BigQuery;
+using Varia.Backend.Language.Formatting;
+
+namespace Varia.Backend.Tests;
+
+/// <summary>
+/// Large multi-statement GoogleSQL scripts (scripting, DDL, DML, PIVOT/UNPIVOT, ML descriptors, JS UDF bodies, comments
+/// between statements) format without bogus skipped spans, and a genuine skipped span names the document lines where the
+/// statement really is, also behind multi-line sentinels (<c>-- fmt: off</c>, Dataform blocks) and in a range.
+/// </summary>
+internal static class BigQueryFormatterLargeScriptChecks
+{
+    private static readonly JsonSerializerOptions WireJson = new(JsonSerializerDefaults.Web);
+
+    // A nightly rollup: DECLARE/SET, temp tables, QUALIFY, PIVOT/UNPIVOT, MERGE, DML, BEGIN...EXCEPTION, transactions,
+    // LOOP/WHILE/FOR/REPEAT, labels, CALL, EXECUTE IMMEDIATE, EXPORT DATA, DDL, SQL and JS UDFs, literals of every kind,
+    // and a last statement without a semicolon.
+    internal const string RollupScript = """"
+        -- Nightly order rollup
+        # hash comment at top
+        DECLARE run_date DATE DEFAULT CURRENT_DATE('America/New_York');
+        DECLARE cutoff TIMESTAMP DEFAULT TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 DAY);
+        DECLARE regions ARRAY<STRING> DEFAULT ['us', 'eu', 'apac'];
+        DECLARE cfg STRUCT<max_rows INT64, label STRING> DEFAULT STRUCT(1000 AS max_rows, 'nightly' AS label);
+        DECLARE i INT64 DEFAULT 0;
+        DECLARE row_count INT64;
+        DECLARE x, y INT64 DEFAULT 1;
+
+        SET row_count = (SELECT COUNT(*) FROM `my-project.sales_ds.orders` WHERE order_date = run_date);
+        SET (x, y) = (SELECT AS STRUCT 1, 2);
+
+        /* Stage 1: temp tables */
+        CREATE TEMP TABLE recent_orders AS
+        SELECT
+          o.order_id,
+          o.customer_id,
+          o.amount,
+          o.created_at,
+          ROW_NUMBER() OVER (PARTITION BY o.customer_id ORDER BY o.created_at DESC) AS rn
+        FROM `my-project.sales_ds.orders` AS o
+        WHERE o.created_at >= cutoff
+          AND o.status IN ('PAID', 'SHIPPED')
+        QUALIFY rn <= 5;
+
+        CREATE TEMP TABLE customer_totals AS
+        WITH base AS (
+          SELECT customer_id, SUM(amount) AS total, COUNT(*) AS n
+          FROM recent_orders
+          GROUP BY customer_id
+        ), ranked AS (
+          SELECT *, RANK() OVER (ORDER BY total DESC) AS r
+          FROM base
+        )
+        SELECT * FROM ranked WHERE r <= 100;
+
+        CREATE OR REPLACE TEMP TABLE pivoted AS
+        SELECT * FROM (
+          SELECT customer_id, EXTRACT(MONTH FROM created_at) AS m, amount FROM recent_orders
+        )
+        PIVOT (SUM(amount) FOR m IN (1 AS jan, 2 AS feb, 3 AS mar));
+
+        CREATE TEMP TABLE unpivoted AS
+        SELECT * FROM pivoted
+        UNPIVOT (amount FOR month IN (jan, feb, mar));
+
+        -- merge into dims
+        MERGE `my-project.sales_ds.customer_dim` T
+        USING customer_totals S
+        ON T.customer_id = S.customer_id
+        WHEN MATCHED AND S.total > T.lifetime_value THEN
+          UPDATE SET lifetime_value = S.total, updated_at = CURRENT_TIMESTAMP()
+        WHEN NOT MATCHED BY TARGET THEN
+          INSERT (customer_id, lifetime_value, updated_at) VALUES (S.customer_id, S.total, CURRENT_TIMESTAMP())
+        WHEN NOT MATCHED BY SOURCE AND T.updated_at < cutoff THEN
+          DELETE;
+
+        INSERT INTO `my-project.sales_ds.audit_log` (event, at_ts, details)
+        VALUES ('rollup', CURRENT_TIMESTAMP(), JSON '{"rows": 10, "ok": true}'),
+               ('rollup2', CURRENT_TIMESTAMP(), JSON '{"rows": 0}');
+
+        UPDATE `my-project.sales_ds.orders` o
+        SET o.flag = TRUE
+        FROM customer_totals c
+        WHERE o.customer_id = c.customer_id AND c.r <= 10;
+
+        DELETE FROM `my-project.sales_ds.staging` WHERE load_date < DATE_SUB(run_date, INTERVAL 30 DAY);
+
+        BEGIN
+          DECLARE inner_count INT64 DEFAULT 0;
+          SET inner_count = (SELECT COUNT(*) FROM customer_totals);
+          IF inner_count = 0 THEN
+            SELECT 'no data' AS msg;
+          ELSEIF inner_count < 10 THEN
+            SELECT 'little data' AS msg;
+          ELSE
+            SELECT 'lots of data' AS msg, inner_count;
+          END IF;
+        EXCEPTION WHEN ERROR THEN
+          SELECT @@error.message, @@error.statement_text;
+        END;
+
+        BEGIN TRANSACTION;
+        INSERT INTO `my-project.sales_ds.t1` SELECT * FROM recent_orders;
+        DELETE FROM `my-project.sales_ds.t2` WHERE TRUE;
+        COMMIT TRANSACTION;
+
+        LOOP
+          SET i = i + 1;
+          IF i >= 3 THEN
+            LEAVE;
+          END IF;
+        END LOOP;
+
+        WHILE i < 10 DO
+          SET i = i + 1;
+          CONTINUE;
+        END WHILE;
+
+        FOR rec IN (SELECT customer_id, total FROM customer_totals LIMIT 5)
+        DO
+          INSERT INTO `my-project.sales_ds.top_customers` (customer_id, total) VALUES (rec.customer_id, rec.total);
+        END FOR;
+
+        REPEAT
+          SET i = i - 1;
+        UNTIL i <= 0
+        END REPEAT;
+
+        outer_loop: LOOP
+          SET i = i + 1;
+          IF i > 5 THEN LEAVE outer_loop; END IF;
+        END LOOP outer_loop;
+
+        CALL `my-project.sales_ds.refresh_stats`(run_date, 'full');
+
+        EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM `my-project.sales_ds.orders` WHERE amount > ?' INTO row_count USING 100;
+        EXECUTE IMMEDIATE FORMAT('SELECT %d', 5);
+
+        EXPORT DATA OPTIONS (
+          uri = 'gs://my-bucket/exports/orders-*.csv',
+          format = 'CSV',
+          overwrite = TRUE,
+          header = TRUE,
+          field_delimiter = ','
+        ) AS
+        SELECT order_id, amount FROM recent_orders ORDER BY order_id;
+
+        CREATE OR REPLACE TABLE `my-project.sales_ds.daily_summary`
+        PARTITION BY DATE(created_at)
+        CLUSTER BY customer_id
+        OPTIONS (description = 'Daily summary', labels = [('team', 'sales')])
+        AS
+        SELECT customer_id, DATE(created_at) AS d, SUM(amount) AS total, ANY_VALUE(created_at) AS created_at
+        FROM recent_orders
+        GROUP BY customer_id, d;
+
+        CREATE OR REPLACE VIEW `my-project.sales_ds.v_top` AS
+        SELECT c.*, SAFE.PARSE_DATE('%Y-%m-%d', '2024-01-01') AS d, SAFE_DIVIDE(c.total, c.n) AS avg_amt
+        FROM customer_totals c;
+
+        CREATE TEMP FUNCTION add_one(x INT64) AS (x + 1);
+
+        CREATE OR REPLACE FUNCTION `my-project.sales_ds.parse_json_js`(json_str STRING)
+        RETURNS ARRAY<STRUCT<k STRING, v FLOAT64>>
+        LANGUAGE js
+        AS r"""
+          var obj = JSON.parse(json_str);
+          var out = [];
+          for (var k in obj) { out.push({k: k, v: obj[k]}); }
+          // a ; semicolon inside the body
+          return out;
+        """;
+
+        CREATE TEMP FUNCTION multiline_js(a STRING)
+        RETURNS STRING
+        LANGUAGE js AS """
+          return a + ";" + 'x';
+        """;
+
+        SELECT
+          ARRAY<STRUCT<a INT64, b STRING>>[(1, 'x'), (2, 'y')] AS arr,
+          STRUCT<id INT64, tags ARRAY<STRING>>(1, ['a', 'b']) AS s,
+          [1, 2, 3] AS nums,
+          (SELECT AS STRUCT 1 AS a, 'b' AS b) AS st,
+          CASE WHEN amount > 100 THEN 'big' WHEN amount > 10 THEN 'mid' ELSE 'small' END AS bucket,
+          INTERVAL 5 DAY AS iv,
+          INTERVAL '1-2 3 4:5:6' YEAR TO SECOND AS iv2,
+          DATE '2024-01-01' AS d,
+          TIMESTAMP '2024-01-01 00:00:00 UTC' AS ts,
+          NUMERIC '1.23' AS num,
+          JSON '{"a": [1, 2]}' AS j,
+          b'bytes' AS byt,
+          r'raw\d+' AS re,
+          'it\'s escaped\n' AS esc,
+          """triple "quoted" string""" AS tq,
+          @param_one AS p1,
+          @@project_id AS proj,
+          add_one(2) AS plus
+        FROM recent_orders, UNNEST(regions) AS region WITH OFFSET AS pos
+        WHERE region != 'xx'
+        ORDER BY pos
+        LIMIT 10;
+
+        ASSERT (SELECT COUNT(*) FROM customer_totals) > 0 AS 'customer_totals must not be empty';
+
+        SELECT * EXCEPT (rn) REPLACE (amount * 2 AS amount)
+        FROM recent_orders
+        WHERE created_at BETWEEN cutoff AND CURRENT_TIMESTAMP()
+        WINDOW w AS (PARTITION BY customer_id ORDER BY created_at);
+
+        SELECT customer_id, SUM(amount) OVER w AS running
+        FROM recent_orders
+        WINDOW w AS (PARTITION BY customer_id ORDER BY created_at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW);
+
+        -- final statement without semicolon
+        SELECT 1 AS done
+        """";
+
+    // DDL, procedures, table functions, recursive CTEs, aggregates and subscripts, set operations, a CASE statement,
+    // nested exception blocks, LOAD DATA, ML.PREDICT descriptors and comments holding semicolons.
+    internal const string WarehouseScript = """"
+        CREATE SCHEMA IF NOT EXISTS `my-project.staging_ds` OPTIONS (location = 'US');
+        DROP TABLE IF EXISTS `my-project.staging_ds.tmp_events`;
+        TRUNCATE TABLE `my-project.staging_ds.events`;
+        ALTER TABLE `my-project.staging_ds.events` ADD COLUMN IF NOT EXISTS source STRING;
+        ALTER TABLE `my-project.staging_ds.events` SET OPTIONS (expiration_timestamp = TIMESTAMP '2030-01-01 00:00:00 UTC');
+
+        CREATE TABLE IF NOT EXISTS `my-project.staging_ds.events` (
+          event_id STRING NOT NULL,
+          user_id INT64,
+          payload JSON,
+          tags ARRAY<STRING>,
+          attrs STRUCT<name STRING, score FLOAT64>,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP()
+        )
+        PARTITION BY DATE(created_at)
+        CLUSTER BY user_id
+        OPTIONS (require_partition_filter = TRUE);
+
+        CREATE OR REPLACE PROCEDURE `my-project.staging_ds.load_events`(IN p_date DATE, OUT p_rows INT64)
+        BEGIN
+          DECLARE msg STRING;
+          INSERT INTO `my-project.staging_ds.events` (event_id, user_id, created_at)
+          SELECT GENERATE_UUID(), user_id, TIMESTAMP(p_date)
+          FROM `my-project.raw_ds.events_*`
+          WHERE _TABLE_SUFFIX BETWEEN FORMAT_DATE('%Y%m%d', p_date) AND FORMAT_DATE('%Y%m%d', DATE_ADD(p_date, INTERVAL 1 DAY));
+          SET p_rows = @@row_count;
+          IF p_rows = 0 THEN
+            RAISE USING MESSAGE = FORMAT('No rows for %t', p_date);
+          END IF;
+          RETURN;
+        END;
+
+        CREATE OR REPLACE TABLE FUNCTION `my-project.staging_ds.events_for`(uid INT64)
+        AS (
+          SELECT * FROM `my-project.staging_ds.events` WHERE user_id = uid
+        );
+
+        CREATE MATERIALIZED VIEW `my-project.staging_ds.mv_counts`
+        OPTIONS (enable_refresh = TRUE, refresh_interval_minutes = 60)
+        AS SELECT user_id, COUNT(*) AS n FROM `my-project.staging_ds.events` GROUP BY user_id;
+
+        WITH RECURSIVE nums AS (
+          SELECT 1 AS n
+          UNION ALL
+          SELECT n + 1 FROM nums WHERE n < 10
+        )
+        SELECT n FROM nums;
+
+        SELECT DISTINCT
+          e.user_id,
+          ARRAY_AGG(e.event_id IGNORE NULLS ORDER BY e.created_at DESC LIMIT 1)[SAFE_OFFSET(0)] AS last_event,
+          APPROX_QUANTILES(e.attrs.score, 100)[OFFSET(50)] AS median_score,
+          STRING_AGG(DISTINCT t, ', ' ORDER BY t) AS all_tags,
+          COUNTIF(e.attrs.score > 0.5) AS high,
+          JSON_VALUE(e.payload, '$.device.os') AS os,
+          e.payload.device.model AS model,
+          CAST(e.created_at AS STRING FORMAT 'YYYY-MM-DD') AS d,
+          SAFE_CAST('12' AS INT64) AS twelve,
+          IF(e.user_id IS NULL, 'anon', 'known') AS kind,
+          e.user_id IS DISTINCT FROM 5 AS not_five,
+          EXISTS (SELECT 1 FROM UNNEST(e.tags) AS tg WHERE tg = 'vip') AS is_vip,
+          'x' LIKE ANY ('a%', 'x%') AS like_any
+        FROM `my-project.staging_ds.events` FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR) AS e
+        LEFT JOIN UNNEST(e.tags) AS t
+        CROSS JOIN UNNEST(GENERATE_ARRAY(1, 3)) AS k
+        WHERE e.user_id IN UNNEST(@user_ids)
+          AND e.created_at > TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 7 DAY)
+        GROUP BY ALL
+        HAVING COUNT(*) > 1
+        ORDER BY e.user_id NULLS LAST;
+
+        SELECT * FROM `my-project.staging_ds.events` TABLESAMPLE SYSTEM (10 PERCENT);
+
+        SELECT user_id FROM a
+        EXCEPT DISTINCT
+        SELECT user_id FROM b
+        INTERSECT DISTINCT
+        SELECT user_id FROM c;
+
+        CASE
+          WHEN (SELECT COUNT(*) FROM a) > 0 THEN
+            SELECT 'has rows';
+          ELSE
+            SELECT 'empty';
+        END CASE;
+
+        BEGIN
+          BEGIN
+            SELECT 1/0;
+          EXCEPTION WHEN ERROR THEN
+            SELECT 'inner', @@error.message;
+            RAISE;
+          END;
+        EXCEPTION WHEN ERROR THEN
+          SELECT 'outer';
+        END;
+
+        LOAD DATA OVERWRITE `my-project.staging_ds.loaded`
+        FROM FILES (format = 'CSV', uris = ['gs://bucket/path/*.csv'], skip_leading_rows = 1);
+
+        CREATE OR REPLACE EXTERNAL TABLE `my-project.staging_ds.ext`
+        OPTIONS (format = 'PARQUET', uris = ['gs://bucket/p/*.parquet']);
+
+        INSERT `my-project.staging_ds.events` (event_id) WITH src AS (SELECT 'a' AS id) SELECT id FROM src;
+
+        SELECT * FROM ML.PREDICT(MODEL `my-project.ml.model1`, (SELECT * FROM `my-project.staging_ds.events`));
+
+
+        SELECT
+          a,
+          -- trailing comment ; with semicolon
+          b # hash ; comment
+        FROM t /* block ; comment */
+        WHERE c = 'semi;colon';
+
+        SELECT FORMAT("%s", "double \"quoted\"") AS dq, '''triple 'single' quotes''' AS ts3;
+
+        SELECT * FROM t1 JOIN t2 USING (id) FULL OUTER JOIN t3 ON t2.id = t3.id;
+
+        SELECT ARRAY(SELECT AS STRUCT x, y FROM UNNEST([STRUCT(1 AS x, 2 AS y)])) AS arr_struct;
+
+        SELECT RANGE(DATE '2024-01-01', DATE '2024-02-01') AS r;
+
+        SELECT 1
+        """";
+
+    private static readonly (string Name, object? Options, object? Classes)[] Profiles =
+    [
+        ("varia-calm", null, null),
+        ("strict-sql-server", new { tableAliasAs = "always", joinOuter = "explicit" }, null),
+        ("river", new { clauseAlign = "river", commaPos = "leading", alignAs = true, alignOnEquals = true, alignCaseThen = true }, null),
+        ("compact", new { maxLineWidth = 120, indentSize = 2, colLayout = "inlineIfFits", cteColLayout = "inlineIfFits", nlAfterSelect = false, blankBetweenStatements = 0, blankBetweenCtes = 0, andBreakPolicy = "inlineIfFits", orBreakPolicy = "inlineIfFits", updateSetLayout = "inlineIfFits" }, null),
+        ("casing-only", null, new { layout = false, casing = true, normalize = false, rewrite = false }),
+        ("bigquery-standard", new { indentSize = 2, bqTrailingComma = "add", bqTypeAliases = "canonical", bqHashComments = "toDash", semicolons = "finalOptional", tableAliasAs = "always" }, null)
+    ];
+
+    public static void Run(Action<bool, string> check)
+    {
+        var service = new SqlFormatService();
+
+        FormatSqlResult Fmt(string sql, object? options = null, object? classes = null, FormatSqlRange? range = null, string dialect = Providers.BigQuery) =>
+            service.Format(new FormatSqlArgs(
+                sql,
+                Dialect: dialect,
+                Range: range,
+                EnabledClasses: classes is null ? null : JsonSerializer.SerializeToElement(classes, WireJson),
+                Options: options is null ? null : JsonSerializer.SerializeToElement(options, WireJson),
+                Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson)),
+                null,
+                CancellationToken.None);
+
+        static string Fallbacks(FormatSqlResult r) => string.Join("; ", r.Report.SkippedSpans
+            .Where(s => s.Kind is not ("fmtOff" or "fmtSkip"))
+            .Select(s => $"{s.Kind} L{s.StartLine}-{s.EndLine}: {s.Reason}"));
+
+        static int LineOf(string sql, string marker)
+        {
+            var at = sql.IndexOf(marker, StringComparison.Ordinal);
+            var line = 1;
+            for (var i = 0; i < at; i++)
+                if (sql[i] == '\n') line++;
+            return line;
+        }
+
+        // 1. Valid large scripts format under every built-in profile with no skipped span, verified and idempotent.
+        foreach (var (label, script) in new[] { ("rollup", RollupScript), ("warehouse", WarehouseScript) })
+        {
+            foreach (var (name, options, classes) in Profiles)
+            {
+                var r = Fmt(script, options, classes);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
+                    $"Large {label} script formats under '{name}' with no skipped span (abort={r.AbortReason}, spans={Fallbacks(r)})");
+            }
+        }
+
+        // 2. A long script (both scripts repeated, CRLF) keeps verifying, with no skipped span.
+        {
+            var sb = new StringBuilder();
+            for (var i = 0; i < 12; i++)
+                sb.Append(RollupScript).Append(";\n").Append(WarehouseScript).Append(";\n");
+            var longScript = sb.ToString().Replace("\n", "\r\n", StringComparison.Ordinal);
+            var r = Fmt(longScript);
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains("\r\n", StringComparison.Ordinal),
+                $"A {longScript.Length:N0}-character CRLF script of many statements formats with no skipped span (abort={r.AbortReason}, spans={Fallbacks(r)})");
+        }
+
+        // 3. Minimized repros of constructs that used to fall back verbatim as parse errors.
+        foreach (var (sql, expected) in new[]
+        {
+            ("SELECT * FROM t PIVOT(SUM(sales) FOR quarter IN ('Q1', 'Q2'))", "FROM t PIVOT (SUM(sales) FOR quarter IN ('Q1', 'Q2'))"),
+            ("select * from t pivot(sum(sales) as total, count(*) as n for quarter in ('Q1' as q1, 'Q2' as q2)) as p", "PIVOT (SUM(sales) AS total, COUNT(*) AS n FOR quarter IN ('Q1' AS q1, 'Q2' AS q2)) AS p"),
+            ("SELECT * FROM (SELECT a, b FROM t) PIVOT(MAX(a) FOR b IN (1, 2))", ") PIVOT (MAX(a) FOR b IN (1, 2))"),
+            ("SELECT * FROM t UNPIVOT(val FOR col IN (q1, q2))", "FROM t UNPIVOT (val FOR col IN (q1, q2))"),
+            ("SELECT * FROM t UNPIVOT INCLUDE NULLS ((a, b) FOR s IN ((q1, q2) AS 'first', (q3, q4) AS 'second')) AS u", "UNPIVOT INCLUDE NULLS ((a, b) FOR s IN ((q1, q2) AS 'first', (q3, q4) AS 'second')) AS u"),
+            ("SELECT * FROM t AS x PIVOT(SUM(x.v) FOR x.k IN ('a')) JOIN u ON u.id = id", "FROM t AS x PIVOT (SUM(x.v) FOR x.k IN ('a'))"),
+            ("SELECT pivot FROM t pivot", "FROM t pivot"),
+            ("SELECT * FROM ML.PREDICT(MODEL `p.ds.m`, TABLE ds.t, STRUCT(0.5 AS threshold))", "ML.PREDICT(MODEL `p.ds.m`, TABLE ds.t, STRUCT(0.5 AS threshold))"),
+            ("SELECT * FROM APPENDS(TABLE ds.t, NULL, NULL)", "APPENDS(TABLE ds.t, NULL, NULL)")
+        })
+        {
+            var r = Fmt(sql);
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
+                $"Formats without a skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // A comment on its own line after a trailing comma, under leading commas, printed `, -- note` and then `,  -- note`
+        // on the next pass: not idempotent, so the statement fell back verbatim with an unsupportedConstruct span.
+        foreach (var sql in new[]
+        {
+            "SELECT\n  a,\n  -- note\n  b\nFROM t;",
+            "SELECT a, b FROM t\nGROUP BY\n  a,\n  # note\n  b\nORDER BY\n  a,\n  /* note */\n  b;",
+            "CREATE TABLE t (\n  a INT64,\n  -- note\n  b STRING\n);",
+            "INSERT INTO t (a,\n  -- c\n  b) VALUES (1,\n  -- d\n  2);",
+            "UPDATE t SET a = 1,\n  -- e\n  b = 2 WHERE TRUE;"
+        })
+        {
+            foreach (var options in new object[] { new { commaPos = "leading" }, new { clauseAlign = "river", commaPos = "leading", alignAs = true } })
+            {
+                var r = Fmt(sql, options);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains(", ", StringComparison.Ordinal),
+                    $"Leading commas keep an own-line comment idempotently: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+
+        // 4. A genuine skipped span names the statement's own document lines.
+        const string unsupported = "CREATE SEARCH INDEX idx ON ds.t (ALL COLUMNS);";
+        {
+            var script = RollupScript + ";\n\n" + WarehouseScript + ";\n" + unsupported + "\nSELECT 1;";
+            var line = LineOf(script, unsupported);
+            var r = Fmt(script);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == line && spans[0].EndLine == line && r.FormattedSql.Contains(unsupported, StringComparison.Ordinal),
+                $"The unsupported statement after a long script is reported on its own line {line} (spans={Fallbacks(r)})");
+        }
+
+        // Each sentinel takes one line of the masked text, so lines below a multi-line one used to be reported too high.
+        foreach (var (label, prefix) in new[]
+        {
+            ("-- fmt: off region", "-- fmt: off\nSELECT   1,\n   2,\n     3;\n-- fmt: on\n\nSELECT a FROM t;\n"),
+            ("Dataform config block", "config {\n  type: \"table\",\n  schema: \"x\"\n}\n\nSELECT a FROM t;\n"),
+            ("multi-line Jinja tag", "{% set cols = [\n  'a',\n  'b'\n] %}\nSELECT a FROM t;\n")
+        })
+        {
+            var script = prefix + "\n" + unsupported + "\nSELECT 2 AS z;";
+            var line = LineOf(script, unsupported);
+            var r = Fmt(script);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == line && spans[0].EndLine == line,
+                $"A skipped span below a {label} names line {line} (spans={Fallbacks(r)})");
+        }
+        {
+            const string tsql = "-- fmt: off\nSELECT   1,\n   2,\n     3;\n-- fmt: on\nGO\nSELECT a FROM t;\nGO\nSELECT * FROM WHERE;\nGO\nSELECT 2 AS z;\n";
+            var r = Fmt(tsql, dialect: Providers.SqlServer);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 9,
+                $"A T-SQL skipped span below a -- fmt: off region names line 9 (spans={Fallbacks(r)})");
+        }
+
+        // 5. In a range, the span still names document lines.
+        {
+            var script = RollupScript + ";\n" + unsupported + "\nSELECT 3;";
+            var line = LineOf(script, unsupported);
+            var r = Fmt(script, range: new FormatSqlRange(line, 1, line + 1, 10));
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!r.Aborted && spans.Count >= 1 && spans.All(s => s.StartLine == line),
+                $"A range's skipped span names document line {line} (spans={Fallbacks(r)})");
+        }
+    }
+}

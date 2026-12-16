@@ -32,6 +32,8 @@ import { FormatProfileWidget } from '../src/renderer/src/editor/FormatProfileWid
 import {
   AUTO_FORMAT_MAX_CHARS,
   clampSelectionsToText,
+  describeSkippedFallbackSpans,
+  mapSkippedSpansThroughFormat,
   MAX_SCOPED_LAST_REPORTS,
   selectRewriteConfirmationHunks,
   SqlFormattingService,
@@ -522,6 +524,7 @@ function createFakeModel(initial: string, languageId = 'sql', initialEol: '\n' |
   const model = {
     getValue: () => value,
     getValueLength: () => value.length,
+    getLineCount: () => value.split(/\r\n|\r|\n/).length,
     setValue: (next: string) => { value = next; version += 1; notifyChange() },
     getEOL: () => eol,
     pushEOL,
@@ -599,6 +602,8 @@ function createFakeCodeEditor(
     executeEdits,
     pushUndoStop,
     setSelections,
+    setPosition: vi.fn(),
+    revealLineInCenter: vi.fn(),
     onDidPaste: (cb: typeof pasteListener) => { pasteListener = cb; return { dispose: () => { pasteListener = undefined } } }
   }
   return {
@@ -2216,7 +2221,7 @@ describe('PR #1000 review regressions (Must Fix 1–5, Should Fix 1–13, Nits 1
       severity: 'warning',
       message: expect.stringContaining('Skipped 1 parse error')
     }))
-    const action = notifications.notify.mock.calls[0][0].actions?.[0]
+    const action = notifications.notify.mock.calls[0][0].actions?.find((a: { label: string }) => a.label === 'Open Formatter Studio')
     expect(action?.label).toBe('Open Formatter Studio')
     action?.run()
     expect(openStudioSpy).toHaveBeenCalledTimes(1)
@@ -4333,5 +4338,75 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       ;(window as unknown as { varia: unknown }).varia = prevVaria
       svc.dispose()
     }
+  })
+})
+
+describe('Skipped spans name the lines the user sees (large GoogleSQL scripts)', () => {
+  type Span = FormatSqlResult['report']['skippedSpans'][number]
+  const span = (startLine: number, endLine: number, reason = 'Unsupported statement.'): Span => ({ kind: 'parseError', startLine, endLine, reason })
+
+  it('lists every span up to three, sorted, then a count, with the first one\'s reason', () => {
+    expect(describeSkippedFallbackSpans([span(4, 6, 'A')])).toBe('Skipped 1 parse error (lines 4–6: A)')
+    expect(describeSkippedFallbackSpans([span(40, 40, 'B'), span(4, 6, 'A')])).toBe('Skipped 2 parse errors (lines 4–6, 40; first at line 4: A)')
+    expect(describeSkippedFallbackSpans([span(9, 9), span(1, 2, 'First'), span(5, 5), span(30, 31), span(12, 12)]))
+      .toBe('Skipped 5 parse errors (lines 1–2, 5, 9 and 2 more; first at line 1: First)')
+  })
+
+  it('moves source lines to the formatted text\'s lines', () => {
+    const before = 'select a, b, c from t where x = 1 and y = 2;\nCREATE SEARCH INDEX i ON t (ALL COLUMNS);\nselect 1;\n'
+    const after = 'SELECT\n    a,\n    b,\n    c\nFROM t\nWHERE x = 1\n    AND y = 2;\n\nCREATE SEARCH INDEX i ON t (ALL COLUMNS);\n\nSELECT 1;\n'
+    expect(mapSkippedSpansThroughFormat(before, after, [span(2, 2)])).toEqual([span(9, 9)])
+    const multiBefore = 'select 1;\nPIVOT_LIKE x\n  y\n  z;\n'
+    const multiAfter = 'SELECT\n    1;\n\nPIVOT_LIKE x\n  y\n  z;\n'
+    expect(mapSkippedSpansThroughFormat(multiBefore, multiAfter, [span(2, 4)])).toEqual([span(4, 6)])
+    expect(mapSkippedSpansThroughFormat(before, before, [span(2, 2)])).toEqual([span(2, 2)])
+  })
+
+  it('a long script\'s warning after Format Document names the formatted lines, replaces the last warning, and goes to the line', async () => {
+    const statements = Array.from({ length: 60 }, (_, i) => `select col_a, col_b from ds.t${i} where id = ${i};`)
+    const source = [...statements, 'CREATE SEARCH INDEX i ON ds.t (ALL COLUMNS);', 'select 1;'].join('\n') + '\n'
+    const formatted = [
+      ...statements.map((_, i) => `SELECT\n    col_a,\n    col_b\nFROM ds.t${i}\nWHERE id = ${i};\n`),
+      'CREATE SEARCH INDEX i ON ds.t (ALL COLUMNS);\n',
+      'SELECT 1;'
+    ].join('\n') + '\n'
+    const formattedLine = formatted.split('\n').indexOf('CREATE SEARCH INDEX i ON ds.t (ALL COLUMNS);') + 1
+    expect(formattedLine).toBe(361)
+    const notifications = { notify: vi.fn() }
+    const m = createFakeModel(source, googleSqlLanguageId)
+    const ed = createFakeCodeEditor(m.model)
+    const doc: QueryDocument = { id: 'bq-long', name: 'Long.sql', dirty: false, savedVersionId: null, database: '' }
+    const svc = new SqlFormattingService(
+      {
+        formatSql: vi.fn(async () => ({
+          ok: true as const,
+          value: makeFormatResult(formatted, {
+            dialect: 'bigquery',
+            report: { skippedSpans: [span(61, 61, 'Unexpected keyword or identifier in CREATE statement.')] } as unknown as FormatSqlResult['report']
+          })
+        }))
+      },
+      makeSettings(),
+      notifications,
+      undefined,
+      undefined,
+      undefined,
+      vi.fn()
+    )
+
+    expect(await svc.formatDocument(ed.editor, doc)).toBe(true)
+    expect(m.model.getValue()).toBe(formatted)
+    const toast = notifications.notify.mock.calls.at(-1)![0]
+    expect(toast.severity).toBe('warning')
+    expect(toast.message).toContain(`line ${formattedLine}:`)
+    expect(toast.message).not.toContain('line 61')
+    expect(toast.key).toBe('sql-formatting.skipped:bq-long')
+    expect(svc.getSnapshot().lastReport?.skippedSpans[0]).toMatchObject({ startLine: formattedLine, endLine: formattedLine })
+    const goTo = toast.actions.find((a: { label: string }) => a.label === `Go to line ${formattedLine}`)
+    expect(goTo).toBeDefined()
+    goTo.run()
+    const fakeEditor = ed.editor as unknown as { setPosition: ReturnType<typeof vi.fn>; revealLineInCenter: ReturnType<typeof vi.fn> }
+    expect(fakeEditor.setPosition).toHaveBeenCalledWith({ lineNumber: formattedLine, column: 1 })
+    expect(fakeEditor.revealLineInCenter).toHaveBeenCalledWith(formattedLine)
   })
 })

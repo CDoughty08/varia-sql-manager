@@ -36,7 +36,7 @@ import {
   type TextSelection
 } from '../editor/text-ops'
 import { googleSqlLanguageId } from '../languages/googlesql'
-import type { NotificationService } from '../core/notifications'
+import type { NotificationService, ToastAction, ToastInput } from '../core/notifications'
 import type { QuickInputService, QuickPickItem } from '../quickinput/QuickInputService'
 import type { SettingsService } from '../settings/SettingsService'
 
@@ -110,17 +110,53 @@ function skippedSpanKindLabel(kind: SkippedSpan['kind'], plural: boolean): strin
   }
 }
 
+const MAX_LISTED_SKIPPED_SPANS = 3
+
+/** Names how many spans were skipped and where: every span up to three, then a count, and the first one's reason. */
 export function describeSkippedFallbackSpans(spans: readonly SkippedSpan[]): string {
-  const first = spans[0]!
-  const allSameKind = spans.every(s => s.kind === first.kind)
+  const sorted = [...spans].sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine)
+  const first = sorted[0]!
+  const allSameKind = sorted.every(s => s.kind === first.kind)
   const kindLabel = allSameKind
-    ? skippedSpanKindLabel(first.kind, spans.length !== 1)
-    : (spans.length === 1 ? 'statement' : 'statements')
-  const lineRange = first.startLine === first.endLine
-    ? `line ${first.startLine}`
-    : `lines ${first.startLine}–${first.endLine}`
+    ? skippedSpanKindLabel(first.kind, sorted.length !== 1)
+    : (sorted.length === 1 ? 'statement' : 'statements')
   const reason = first.reason.length > 140 ? `${first.reason.slice(0, 139)}…` : first.reason
-  return `Skipped ${spans.length} ${kindLabel} (${lineRange}: ${reason})`
+  if (sorted.length === 1) {
+    const lineRange = first.startLine === first.endLine
+      ? `line ${first.startLine}`
+      : `lines ${first.startLine}–${first.endLine}`
+    return `Skipped 1 ${kindLabel} (${lineRange}: ${reason})`
+  }
+  const listed = sorted.slice(0, MAX_LISTED_SKIPPED_SPANS)
+    .map(s => s.startLine === s.endLine ? `${s.startLine}` : `${s.startLine}–${s.endLine}`)
+    .join(', ')
+  const more = sorted.length > MAX_LISTED_SKIPPED_SPANS ? ` and ${sorted.length - MAX_LISTED_SKIPPED_SPANS} more` : ''
+  return `Skipped ${sorted.length} ${kindLabel} (lines ${listed}${more}; first at line ${first.startLine}: ${reason})`
+}
+
+/**
+ * Moves skipped spans from the lines of `before` to the lines the same text has in `after`. The backend reports the
+ * source's lines, but once the formatted text replaces the buffer they must name the lines the user now sees: a long
+ * script grows by hundreds of lines, so source lines point at unrelated statements.
+ */
+export function mapSkippedSpansThroughFormat<T extends SkippedSpan>(before: string, after: string, spans: readonly T[]): T[] {
+  if (spans.length === 0 || before === after) return [...spans]
+  const changes = computeMinimalTextEdits(before, after)
+  if (changes.length === 0) return [...spans]
+  const lines = before.split(/\r\n|\r|\n/)
+  // The first and last non-blank characters of a verbatim span sit on lines the diff leaves equal, so they map exactly.
+  const firstColumn = (line: number) => Math.max(0, (lines[line - 1] ?? '').search(/\S/)) + 1
+  const lastColumn = (line: number) => Math.max(1, (lines[line - 1] ?? '').trimEnd().length)
+  const mapped = mapSelectionsThroughTextEdits(before, after, changes, spans.map(span => ({
+    selectionStartLineNumber: span.startLine,
+    selectionStartColumn: firstColumn(span.startLine),
+    positionLineNumber: span.endLine,
+    positionColumn: lastColumn(span.endLine)
+  })))
+  return spans.map((span, i) => {
+    const startLine = mapped[i]!.selectionStartLineNumber
+    return { ...span, startLine, endLine: Math.max(startLine, mapped[i]!.positionLineNumber) }
+  })
 }
 
 /**
@@ -514,7 +550,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     }
 
     const formatted = res.value
-    const publishReport = (docVersion: number) => {
+    const publishReport = (docVersion: number, report: FormatSqlResult['report'] = formatted.report) => {
       const meta: LastReportMeta = {
         profileName: resolved.name,
         dialect: resolution.dialect,
@@ -527,7 +563,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       if (doc?.id) {
         const entries = new Map<string, ScopedLastFormattingReport>(Object.entries(prev.lastReportsByDocId ?? {}))
         entries.delete(doc.id)
-        entries.set(doc.id, { report: formatted.report, meta })
+        entries.set(doc.id, { report, meta })
         while (entries.size > MAX_SCOPED_LAST_REPORTS) {
           const oldestKey = entries.keys().next().value
           if (oldestKey === undefined) break
@@ -537,7 +573,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       }
       this.publish({
         ...prev,
-        lastReport: formatted.report,
+        lastReport: report,
         lastReportMeta: meta,
         ...nextByDocId ? { lastReportsByDocId: nextByDocId } : {}
       })
@@ -584,7 +620,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       this.notifications?.notify({
         severity: fallbackSpans.length > 0 && !wouldChange ? 'warning' : 'info',
         message: msg,
-        ...fallbackSpans.length > 0 && this.onOpenStudio ? { actions: [{ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() }] } : {}
+        ...fallbackSpans.length > 0 ? this.skippedSpanToastParts(target, model, doc, fallbackSpans) : {}
       })
       return { status: 'lint', message: msg, report: formatted.report }
     }
@@ -598,7 +634,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
           this.notifications?.notify({
             severity: 'warning',
             message: msg,
-            ...this.onOpenStudio ? { actions: [{ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() }] } : {}
+            ...this.skippedSpanToastParts(target, model, doc, fallbackSpans)
           })
         } else {
           this.notifications?.notify({ severity: 'info', message: msg })
@@ -790,20 +826,59 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     } finally {
       this.formattingPaste = false
     }
+    // The spans name source lines; from here on the buffer holds the formatted text.
+    const appliedReport = formatted.report.skippedSpans.length > 0
+      ? {
+          ...formatted.report,
+          skippedSpans: mapSkippedSpansThroughFormat(sql.replace(/\r\n|\r|\n/g, targetEolSequence), formattedNormalized, formatted.report.skippedSpans)
+        }
+      : formatted.report
+    const appliedFallbackSpans = appliedReport.skippedSpans.filter(s => s.kind !== 'fmtOff' && s.kind !== 'fmtSkip')
     if (!model.isDisposed()) {
-      publishReport(model.getAlternativeVersionId())
+      publishReport(model.getAlternativeVersionId(), appliedReport)
     }
-    const appliedMsg = fallbackSpans.length > 0
-      ? `Formatted SQL (${describeSkippedFallbackSpans(fallbackSpans)}).`
+    const appliedMsg = appliedFallbackSpans.length > 0
+      ? `Formatted SQL (${describeSkippedFallbackSpans(appliedFallbackSpans)}).`
       : `Applied "${resolved.name}" to the active editor.`
-    if (!opts.silentNoChange && fallbackSpans.length > 0) {
+    if (!opts.silentNoChange && appliedFallbackSpans.length > 0) {
       this.notifications?.notify({
         severity: 'warning',
         message: appliedMsg,
-        ...this.onOpenStudio ? { actions: [{ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() }] } : {}
+        ...this.skippedSpanToastParts(target, model, doc, appliedFallbackSpans)
       })
     }
-    return { status: 'applied', message: appliedMsg, report: formatted.report }
+    return { status: 'applied', message: appliedMsg, report: appliedReport }
+  }
+
+  /**
+   * The skipped-span warning's key and actions: one warning per document (a new format replaces the last one rather than
+   * stacking), Go to line for the first span, and Open Formatter Studio.
+   */
+  private skippedSpanToastParts(
+    target: editor.IStandaloneCodeEditor | undefined,
+    model: editor.ITextModel,
+    doc: QueryDocument | undefined,
+    spans: readonly SkippedSpan[]
+  ): Pick<ToastInput, 'key' | 'actions'> {
+    const firstLine = spans.reduce((min, s) => Math.min(min, s.startLine), Number.POSITIVE_INFINITY)
+    const actions: ToastAction[] = []
+    if (target && Number.isFinite(firstLine)) {
+      actions.push({
+        label: `Go to line ${firstLine}`,
+        run: () => {
+          if (model.isDisposed() || target.getModel() !== model) return
+          const lineNumber = Math.min(Math.max(1, firstLine), model.getLineCount())
+          target.setPosition({ lineNumber, column: 1 })
+          target.revealLineInCenter(lineNumber)
+          target.focus()
+        }
+      })
+    }
+    if (this.onOpenStudio) actions.push({ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() })
+    return {
+      key: `sql-formatting.skipped:${doc?.id ?? 'editor'}`,
+      ...actions.length > 0 ? { actions } : {}
+    }
   }
 
   async formatDocumentDetailed(
