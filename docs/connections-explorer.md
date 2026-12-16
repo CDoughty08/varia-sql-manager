@@ -68,16 +68,19 @@ password in both versions, remove it in each one. Treat both copies as private w
   scrolling inside grouped folders.
 - In grouped Object Explorer, a server dropped on a folder's header (which is outlined), or on the lower half of the
   folder's last row (its last server, or that server's last open row), goes last in that folder, even when that row is
-  the tree's last. Only the background below the tree's last row moves a server last among the ungrouped servers; when a
-  folder ends the tree, a row of background stays below it, even in a tree that fills the pane. A drop line starts at the
-  indent of the level the server lands at: indented inside a folder, full width among the ungrouped servers. A folder
-  dropped on another folder's header goes above it (or below it when that folder is collapsed), below a folder's last
-  row goes after that folder, and among the ungrouped servers or below the tree's last row goes last.
+  the tree's last. Dropped below the tree's last row, or on the lower half of that row when it belongs to an ungrouped
+  server, it goes last among the ungrouped servers; when a folder ends the tree, a row of background stays below it for
+  that drop, even in a tree that fills the pane. A drop line starts at the indent of the level the server lands at:
+  indented inside a folder, full width among the ungrouped servers. A folder dropped on an open folder's header goes
+  above it; on a collapsed or empty folder's header, above it from the upper half and below it from the lower half.
+  Dropped below a folder's last row it goes after that folder, and among the ungrouped servers or below the tree's last
+  row it goes last.
 
 ## Server order and expansion
 
 - Drag a server row onto another to move it above or below that server (onto an expanded server, above it; onto the
-  lower half of the tree's last row or below it, to move it last), or use **Move Up** and **Move Down**
+  lower half of the tree's last row or below it, to move it last; in grouped Object Explorer the lower half of a folder's
+  last row drops in that folder instead), or use **Move Up** and **Move Down**
   (Alt+Up and Alt+Down, also on the server's context menu). Varia announces the new position. The order is the
   connection workspace's, so it survives restarts and reloads.
 - The workspace also keeps which nodes each server had expanded, as connection-free keys (at most 128 per server, 1,024

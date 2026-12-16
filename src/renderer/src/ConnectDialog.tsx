@@ -1817,7 +1817,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       onDragOver: (event: DragEvent<HTMLDivElement>) => {
         if (!draggingMemberKey || !folderContext) return
         event.stopPropagation()
-        // Over its own row the drag moves nothing; letting it reach the folder would drop it last.
+        // Over its own row the drag moves nothing (the row's drop keeps it in place), so it must not reach the folder, whose
+        // outline would promise a move last in it.
         if (draggingMemberKey === memberKey) { setFolderDropTarget(undefined); return }
         event.preventDefault()
         event.dataTransfer.dropEffect = 'move'
