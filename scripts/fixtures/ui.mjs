@@ -641,6 +641,9 @@ export function queryHintParameter(page) {
     chip: queryBar(page).getByRole('button', { name: /^Parameters \(1\)/ }),
     dialog, type: dialog.getByLabel('Type for @input', { exact: true }),
     value: dialog.getByLabel('Value for @input', { exact: true }),
+    array: dialog.getByLabel('ARRAY for @input', { exact: true }),
+    positionalType: dialog.getByLabel('Type for ?1', { exact: true }),
+    positionalValue: dialog.getByLabel('Value for ?1', { exact: true }),
     close: dialog.getByRole('button', { name: 'Close', exact: true })
   }
 }

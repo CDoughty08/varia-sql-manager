@@ -39,6 +39,49 @@ describe('mapping effective parameter slots without retaining bindings', () => {
     } finally { owner.dispose() }
   })
 
+  it('updates the revision before subscribers can read changed bindings or cleared values', () => {
+    const { owner, id } = parameterTab('SELECT ?')
+    try {
+      const original = owner.parameterRevision(id)!
+      const seen: number[] = []
+      const stop = owner.subscribe(() => seen.push(owner.parameterRevision(id)!))
+      owner.updateBinding(id, 'pos:0', { value: 'bound' })
+      owner.clearTab(id)
+      stop()
+      expect(seen).toHaveLength(2)
+      expect(seen[0]).toBeGreaterThan(original)
+      expect(seen[1]).toBeGreaterThan(seen[0])
+      expect(seen[1]).toBe(owner.parameterRevision(id))
+    } finally { owner.dispose() }
+  })
+
+  it('rejects conflicting or missing coordinates for repeated selections while still allowing ordinary Execute', () => {
+    const text = 'SELECT ?;', source = text + ' ' + text + '\n' + text
+    const { owner, id } = parameterTab(source)
+    try {
+      owner.updateBinding(id, 'pos:0', { value: 'bound' })
+      const lineMap = [{ effectiveStartLine: 1, sourceStartLine: 1, sourceStartColumn: 1, lineCount: 1 }]
+      expect(owner.describeParameters(id, text, { lineMap })).toMatchObject({ slots: [{ ordinal: 0 }] })
+      expect(owner.describeParameters(id, text, { startLine: 2, lineMap })).toBeUndefined()
+      expect(owner.describeParameters(id, text, { startColumn: text.length + 2, lineMap })).toBeUndefined()
+      expect(owner.describeParameters(id, text)).toBeUndefined()
+      expect(owner.buildForSql(id, text, undefined, 'observe')).toEqual(owner.buildForSql(id, text))
+    } finally { owner.dispose() }
+  })
+
+  it('withholds Run for attached @ tokens the ordinary extractor skips as possible decorators', () => {
+    const first = 'SELECT@p;', second = "SELECT '@p' /* @p */;", text = first + ' ' + second
+    const { owner, id } = parameterTab(text)
+    try {
+      const next = first.length + 1
+      expect(owner.describeHintParameters(id, text, [{ start: 0, end: first.length }, { start: next, end: text.length }]))
+        .toEqual({ verified: new Set([next]) })
+      expect(owner.buildForSql(id, first, { startLine: 1 }, true).ok).toBe(false)
+      expect(owner.buildForSql(id, first)).toEqual({ ok: true, signature: '' })
+      expect(owner.buildForSql(id, 'SELECT * FROM events@snapshot')).toEqual({ ok: true, signature: '' })
+    } finally { owner.dispose() }
+  })
+
   it('checks even parameter-free Run anchors consistently with strict execution in mixed scripts', () => {
     const first = 'SELECT 1;', span = { start: 0, end: first.length }
     const valid = first + ' SELECT @p;', mixed = valid + ' SELECT ?;'
@@ -82,6 +125,8 @@ describe('mapping effective parameter slots without retaining bindings', () => {
 
   it('does not guess at missing, repeated, reversed or invalid offsets', () => {
     expect(check([first])).toBeUndefined()
+    expect(check([{ ...first, lineCount: 2 }], 'SELECT ?,\n?;', 'SELECT ?, ?,\r\n?;')).toBeUndefined()
+    expect(check([{ ...first, lineCount: 2 }], 'SELECT ?,\n?;', 'SELECT ?,\r\n?;')).toEqual(new Map([[0, 0], [1, 1]]))
     expect(check([first, { ...last, sourceStartColumn: 10 }])).toBeUndefined()
     expect(check([first, { ...last, sourceStartColumn: 999 }])).toBeUndefined()
     expect(check([first, { ...last, effectiveStartLine: 1 }])).toBeUndefined()

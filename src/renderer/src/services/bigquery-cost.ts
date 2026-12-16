@@ -9,7 +9,7 @@ import { SnapshotStore } from '../core/store'
 import { HintCacheBudget } from '../languages/HintCacheBudget'
 import { Emitter, type EventBus } from '../core/events'
 import type { QueryService } from './queries'
-import { costOnly, estimateBindingsMatch, estimateEvidence, estimateSpan, type EstimateBindings, type BigQueryEstimateEvidence, type EstimateTicket, type HintContext } from './bigquery-estimate-evidence'
+import { costOnly, estimateBindingsMatch, estimateEvidence, estimateSource, estimateSpan, type EstimateBindings, type BigQueryEstimateEvidence, type EstimateTicket, type HintContext } from './bigquery-estimate-evidence'
 export type { BigQueryEstimateEvidence } from './bigquery-estimate-evidence'
 import type { Disposable, ExternalStore } from '../core/types'
 import { isQueryDocument, runsFresh } from '../documents'
@@ -780,7 +780,9 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     if (!entry || !connection || !current() || signal.aborted || this.disposed || sql.length > dryRunLimits.hintCharacters ||
       (lineMap?.length ?? 0) > 1 || this.deps.documents.get(id)?.multiMode) return
     const parameterRevision = this.deps.parameters?.parameterRevision(id)
-    if (!estimateBindingsMatch(sql, built, parameterRevision)) return
+    const line = lineMap?.[0]?.sourceStartLine ?? 1, column = lineMap?.[0]?.sourceStartColumn ?? 1
+    if (built?.parameters?.length && !estimateSource(entry.model, sql, line, column, lineMap)) return
+    if (!estimateBindingsMatch(sql, line, column, built, parameterRevision)) return
     this.invalidateHintEvidence(id)
     clearTimeout(entry.timer)
     entry.timer = undefined
@@ -808,7 +810,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     // A parameter signature contains raw values. This one-off approval never caches them or
     // lets an older ordinary estimate stand in for its bytes.
     entry.estimated = built?.parameters?.length ? undefined : { sql, dataset, paramSig: '', result: costOnly(result) }
-    return { epoch: result.contextEpoch, current: owned }
+    return { epoch: result.contextEpoch, current: owned, ...result.bytesPresent && { bytes: result.bytesProcessed } }
   }
 
   /** Free dry-run estimate for a resolved statement-at-caret slice while holding Ctrl+Shift (restored on release). */

@@ -83,17 +83,25 @@ describe('guarded statement dispatch', () => {
     f.queries.bigQueryParametersForSql = build
     f.queries.setSafetyGate(async () => ({ allowed: true }))
     f.queries.setCostGate(async () => true)
-    let approved: unknown
+    let approved: unknown, observedBytes: number | undefined
+    const cached = vi.fn(() => 1234)
+    f.queries.estimateOf = cached
+    f.api.execute.mockImplementationOnce(async request => {
+      observedBytes = f.queries.getSnapshot()[f.id]?.running?.estimateBytes
+      return { ok: true, value: f.reply(request) }
+    })
     f.queries.statementEstimate = async (...args) => {
       approved = args[8]?.parameters
       if (state === 'changed') f.params.revision++
-      return { epoch: 'a'.repeat(32), current: () => true }
+      return { epoch: 'a'.repeat(32), bytes: 5678, current: () => true }
     }
     await f.queries.execute(f.id, undefined, undefined, { sql, startLine: 1, startColumn: 1, lens })
     expect(build).toHaveBeenCalledExactlyOnceWith(f.id, sql, { startLine: 1, startColumn: 1 }, true)
     expect(f.api.execute).toHaveBeenCalledTimes(state === 'verified' ? 1 : 0)
     if (state === 'verified') {
       expect(approved).toBe(parameters)
+      expect(observedBytes).toBe(5678)
+      expect(cached).not.toHaveBeenCalled()
       expect(f.api.execute.mock.calls[0][0].parameters).toBe(approved)
       expect(f.evidence()?.job?.jobId).toBe('job_1')
       expect(JSON.stringify(f.evidence())).not.toContain('internal-only')

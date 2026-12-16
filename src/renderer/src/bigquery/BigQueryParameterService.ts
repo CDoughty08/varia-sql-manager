@@ -5,7 +5,7 @@ import {
   type BigQueryQueryParameter
 } from '../../../shared/bigquery/parameters'
 import { extractGoogleSqlParameters, type ExtractedGoogleSqlParameters } from '../../../shared/googlesql/parameters'
-import { mappedParameters, parameterMapper, type ParameterProof, type ParameterSlot } from './parameter-proof'
+import { mappedParameters, parameterMapper, parameterOrigin, type ParameterProof, type ParameterSlot } from './parameter-proof'
 import { languageLimits } from '../../../shared/language-service'
 import type { LineMapSegment } from '../../../shared/statement-scope'
 import type { EventBus } from '../core/events'
@@ -377,8 +377,6 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
   }
 
   private emitChange(tabId: string): void {
-    const entry = this.entries.get(tabId)
-    if (entry) entry.revision = ++this.sequence
     for (const listener of this.changeListeners) listener(tabId)
   }
 
@@ -619,6 +617,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     }
     entry.openRequestError = undefined
     entry.bindings.set(key, next)
+    entry.revision = ++this.sequence
     this.publishEntry(entry)
     this.emitChange(tabId)
   }
@@ -629,6 +628,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     if (!entry) return
     entry.openRequestError = undefined
     entry.bindings.clear()
+    entry.revision = ++this.sequence
     this.publishEntry(entry)
     this.emitChange(tabId)
   }
@@ -711,7 +711,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     const owner = exact ? this.entries.get(tabId) : undefined
     if (exact && exact !== 'observe' && (!owner || !mapping)) return { ok: false, reason: 'invalid', error: 'Cannot verify the query parameter positions.' }
     const slots: ParameterSlot[] = []
-    const proof = owner && mapping ? { revision: owner.revision, slots } : undefined
+    const proof = owner && mapping ? { revision: owner.revision, slots, origin: parameterOrigin(slice) } : undefined
     if (extracted.mode === 'none') {
       return { ok: true, signature: '', ...proof && { proof } }
     }

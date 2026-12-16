@@ -258,6 +258,7 @@ describe('matching BigQuery query hint evidence', () => {
     const resolve = vi.spyOn(owner, 'buildForSql')
     const approved = await f.service.approveStatement(f.tab.id, sql, 'select', false, false, new AbortController().signal, () => true, map, built)
     expect(approved?.current()).toBe(true)
+    expect(approved?.bytes).toBe(GiB)
     expect(resolve).not.toHaveBeenCalled()
     const request = f.api.bigQueryDryRun.mock.calls[1][0]
     expect(request).toMatchObject({ sql, lineMap: map, hintEvidence: 'execute', parameters: [{ type: 'INT64', value: '42' }] })
@@ -269,6 +270,25 @@ describe('matching BigQuery query hint evidence', () => {
     expect(approved?.current()).toBe(false)
   })
 
+  it('cannot approve a repeated statement with another occurrence’s payload or a changed SQL slice', async () => {
+    const f = fixture({}, enabled, true), owner = f.parameters!, sql = 'SELECT ?;'
+    f.model.edit(sql + ' ' + sql + '\n' + sql)
+    owner.updateBinding(f.tab.id, 'pos:0', { value: 'first' })
+    owner.updateBinding(f.tab.id, 'pos:1', { value: 'second' })
+    owner.updateBinding(f.tab.id, 'pos:2', { value: 'third' })
+    const built = owner.buildForSql(f.tab.id, sql, { startLine: 1, startColumn: 1 }, true)
+    if (!built.ok) throw new Error('Expected exact positional bindings')
+    const approve = (sourceStartLine: number, sourceStartColumn: number, text = sql) =>
+      f.service.approveStatement(f.tab.id, text, 'select', false, false, new AbortController().signal, () => true,
+        [{ effectiveStartLine: 1, sourceStartLine, sourceStartColumn, lineCount: 1 }], built)
+    f.replies.push(ok())
+    expect(await approve(1, sql.length + 2)).toBeUndefined()
+    expect(await approve(2, 1)).toBeUndefined()
+    expect(await approve(1, 1, 'SELECT ? + 1;')).toBeUndefined()
+    expect(f.api.bigQueryDryRun).not.toHaveBeenCalled()
+    expect((await approve(1, 1))?.current()).toBe(true)
+  })
+
   it('requires complete, current proof for parameterized hints and approvals while leaving ordinary costs alone', async () => {
     const f = fixture({}, enabled, true), owner = f.parameters!, sql = 'SELECT ? + ?'
     f.model.edit(sql)
@@ -276,12 +296,13 @@ describe('matching BigQuery query hint evidence', () => {
     owner.updateBinding(f.tab.id, 'pos:1', { type: 'INT64', value: '2' })
     const built = owner.buildForSql(f.tab.id, sql, undefined, true)
     if (!built.ok || !built.proof) throw new Error('Expected exact positional bindings')
-    const { revision, slots: [a, b] } = built.proof
+    const { revision, origin, slots: [a, b] } = built.proof
     const approve = (proof?: typeof built.proof) => f.service.approveStatement(f.tab.id, sql, 'select', false, false,
       new AbortController().signal, () => true, undefined, { parameters: built.parameters, proof })
-    for (const proof of [undefined, { revision: revision + 1, slots: [a, b] }, ...[
-      [a], [a, a], [a, { ...b, ordinal: a.ordinal }], [a, { ...b, array: true }], [a, { ...b, start: b.start - 1 }]
-    ].map(slots => ({ revision, slots }))]) expect(await approve(proof)).toBeUndefined()
+    for (const proof of [undefined, { revision: revision + 1, origin, slots: [a, b] }, ...[
+      [a], [a, a], [a, { ...b, ordinal: a.ordinal }], [a, { ...b, ordinal: 5 }],
+      [{ ...a, ordinal: 3 }, { ...b, ordinal: 4 }], [a, { ...b, array: true }], [a, { ...b, start: b.start - 1 }]
+    ].map(slots => ({ revision, origin, slots }))]) expect(await approve(proof)).toBeUndefined()
     expect(f.api.bigQueryDryRun).not.toHaveBeenCalled()
     f.replies.push(ok())
     const resolve = vi.spyOn(owner, 'buildForSql')

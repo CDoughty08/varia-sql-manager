@@ -1,5 +1,5 @@
 import { expect } from './smoke.mjs'
-import { hintInsert, hintJob, hintParameter, hintSamples } from '../../tests/fixtures/backend/query-hints.mjs'
+import { hintInsert, hintJob, hintParameter, hintPositional, hintSamples } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
   hideOutput, outputPane, queryHintActions, queryHintJobDetails, resultGrid, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryHintParameter,
@@ -538,6 +538,7 @@ async function checkParameterHint(page, mod, application, languageCalls) {
   await palette(page, 'Inspect Query Hints')
   await expect(option(page, 'INT64')).toContainText('BigQuery parameter type')
   await expect(quickInput(page)).not.toContainText('42')
+  await quickInput(page).screenshot({ path: imagePath('bigquery-parameter-inspect') })
   await page.keyboard.press('Escape')
   await expect(quickInput(page)).toBeHidden()
   // Keep both the SQL and type constant. An invalid value alone must revoke the hint.
@@ -548,7 +549,21 @@ async function checkParameterHint(page, mod, application, languageCalls) {
   await expect(labels(page)).toHaveCount(0)
   await bind(() => ui.value.fill('7'))
   await expect(labels(page)).toHaveText('[INT64]')
+  // Change only the binding shape. The array inherits the valid scalar as its first item.
+  await bind(() => ui.array.check())
+  await expect(labels(page)).toHaveText('[ARRAY<INT64>]')
+  await captureEditor(page, 'bigquery-parameter-array')
   expect((await snapshot(page)).text).toBe(hintParameter)
+
+  await pasteScript(page, mod, application, hintPositional)
+  await page.keyboard.press('Escape')
+  await expect(ui.chip).toHaveAccessibleName('Parameters (1) (1 issue)')
+  await bind(async () => {
+    await ui.positionalType.selectOption('DATE')
+    await ui.positionalValue.fill('2025-06-01')
+  })
+  await expect(labels(page)).toHaveText('[DATE]')
+  await captureEditor(page, 'bigquery-parameter-positional')
   await pasteScript(page, mod, application, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   await expect(labels(page)).toHaveText(['[INT64]', '[STRING]', '[customer]'])
