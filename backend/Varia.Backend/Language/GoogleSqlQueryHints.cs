@@ -348,13 +348,6 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                 follow ? Resolve(output.Expression, sources) : null, select.FromClause is not null, inferShape)) return false;
             if (opaque && values[next - 1] is { Type: not null } or { Nullable: not null }) independent = true;
         }
-        if (opaque && !independent)
-        {
-            // No independent evidence survived. Retire the provisional IDs before
-            // reusing them so the outer query cannot mistake one for a known value.
-            definition!.Unknown = true;
-            return DiscardGraph(before);
-        }
         if (follow || inputs is not null && inputs.Exists(input => input.Selected))
         {
             foreach (var input in sources)
@@ -385,7 +378,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     !Trace(item.Expression, scope, start + i, sources)) return false;
             }
         }
-        if (outputs is not { } prefix) return true;
+        if (outputs is not { } prefix) return Finish();
         if (select.GroupByClause is { } group)
             foreach (var item in group.Items)
                 if (item is GoogleSqlGroupByExpressionItem part && !Reference(part.Expression, "groupBy")) return false;
@@ -397,7 +390,16 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             else foreach (var item in order.Items)
                 if (!Reference(item.Expression, "orderBy")) return false;
         }
-        return true;
+        return Finish();
+
+        bool Finish()
+        {
+            if (!opaque || independent) return true;
+            // No independent evidence survived. Retire the provisional IDs before
+            // reusing them so the outer query cannot mistake one for a known value.
+            definition!.Unknown = true;
+            return DiscardGraph(before);
+        }
 
         bool Reference(GoogleSqlExpressionNode expression, string clause)
         {
@@ -414,6 +416,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                 facts.Incomplete("unsupported");
                 return false;
             }
+            // The position points to an explicit projection, independently of its input type.
+            independent = true;
             return Add(new QueryHintItem(next++, "ordinal", site, Scope: scope, Output: prefix[position - 1], Clause: clause));
         }
     }

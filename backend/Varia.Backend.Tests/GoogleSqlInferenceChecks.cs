@@ -48,6 +48,16 @@ internal static partial class GoogleSqlQueryHintChecks
                 [{ Type.Value.Base: "INT64", Nullable.Value: false }, { Type.Value.Base: "INT64", Nullable.Value: false }] &&
                 retained.Edges.Count == 0, extra + " preserves an independent constant above an opaque array");
         }
+        foreach (var clause in new[] { "ORDER BY", "GROUP BY" })
+        foreach (var ordinalFamilies in new string[][] { ["ordinal"], ["ordinal", "lineage"] })
+        {
+            var arrayOrdinal = Bind($"WITH c AS (SELECT x AS v FROM UNNEST(@items) x {clause} 1) SELECT v FROM c",
+                ordinalFamilies);
+            check(arrayOrdinal.Items.Single(i => i.Kind == "ordinal").Output is { } targetOutput &&
+                arrayOrdinal.Items[targetOutput] is { Kind: "output", Name.Value: "v", Type: null } &&
+                arrayOrdinal.Edges.Count == 0 && arrayOrdinal.Items.All(i => i.DefinitionId is null),
+                "an unverified array can support positional links without proving the value's origin");
+        }
         const string implicitArray = "WITH c AS (SELECT 7 AS n FROM (SELECT @items AS xs) d CROSS JOIN d.xs x) SELECT c.n FROM c";
         foreach (var families in new string[][] { ["outputType"], ["outputType", "lineage"],
             ["outputType", "insertTarget"], ["outputType", "starAction"] })
@@ -223,6 +233,27 @@ internal static partial class GoogleSqlQueryHintChecks
             "a name-padded set cannot supply an invented supertype or conversion");
         const string arithmetic = "SELECT /* 😀 */ 1 + CAST(2 AS FLOAT64)";
         var implicitOnly = Bind(arithmetic, ["implicitConversion"]);
+        foreach (var (sql, family, operand) in new[]
+        {
+            ("SELECT CAST(1.5 AS INT64) IS NULL", "narrowing", "1.5"),
+            ("SELECT (1 + CAST(2 AS FLOAT64)) IS NOT NULL", "implicitConversion", "1")
+        })
+        {
+            var tested = Bind(sql, ["outputType", "nullability", family]);
+            check(tested.Items.Single(i => i.Kind == "output") is { Type.Value.Base: "BOOL", Nullable.Value: false } &&
+                tested.Items.Single(i => i.Kind == "conversion") is { Span: var argument } &&
+                sql[argument.Start..argument.End] == operand,
+                "a null test preserves conversions inside its operand and remains a non-null Boolean");
+        }
+        const string typedField = "SELECT STRUCT<x FLOAT64>(1).x";
+        var constructed = Bind(typedField, ["implicitConversion", "outputType"]);
+        check(constructed.Items.Single(i => i.Kind == "output").Type?.Value?.Base == "FLOAT64" &&
+            constructed.Items.Single(i => i.Kind == "conversion") is
+                { Conversion: { Explicit: false, From.Base: "INT64", To.Base: "FLOAT64" }, Span: var convertedField } &&
+            typedField[convertedField.Start..convertedField.End] == "1", "a typed STRUCT coerces its field at the original site");
+        foreach (var invalid in new[] { "SELECT STRUCT<x FLOAT64, y BOOL>(1, 2)", "SELECT ARRAY<FLOAT64>[1, TRUE]" })
+            check(Bind(invalid, ["implicitConversion"]).Items.All(i => i.Conversion is null),
+                "an incompatible element cannot leave an apparent conversion on an earlier field");
         var unboundRow = Bind("INSERT Sales.Unknown VALUES (1 + CAST(2 AS FLOAT64))", ["implicitConversion"]);
         check(unboundRow.Edges.Count == 0 && unboundRow.Items.All(i => i.Kind != "target" && i.Destination is null) &&
             unboundRow.Items.Single(i => i.Kind == "conversion").Conversion is
