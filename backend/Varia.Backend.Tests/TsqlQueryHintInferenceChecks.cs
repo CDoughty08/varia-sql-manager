@@ -73,6 +73,12 @@ internal static partial class TsqlQueryHintChecks
     private static async Task Inference(SqlService service, Action<bool, string> check)
     {
         async Task<QueryHintItem[]> Types(string text) => Outputs(await Bind(service, text, families: ["outputType"]));
+        const string signedLiterals = "SELECT 1, -1, (+2.5), -(3), -(1 + 2)";
+        var signedOutputs = await Types(signedLiterals);
+        check(signedOutputs.Select(i => i.Form).SequenceEqual(["literal", "literal", "literal", "literal", "expression"]) &&
+            signedOutputs.All(i => i.Type is not null) &&
+            signedLiterals[signedOutputs[2].Span.Start..signedOutputs[2].Span.End] == "(+2.5)",
+            "signed numbers obey the literal visibility setting and retain the entire expression span");
         check(DescribedOutputs(await Bind(service, WidthGolden)) is [
                 { Type.Value.Capacity.Size: 8000 }, { Type.Value.Capacity.Size: 4000 }, { Type.Value.Capacity.Size: "max" },
                 { Type.Value.Base: "bigint" }, { Type.Value.Collation: "Latin1_General_100_BIN2" }] &&
