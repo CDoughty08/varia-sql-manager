@@ -1129,6 +1129,14 @@ internal static class GoogleSqlParserChecks
                     $"Utility CREATE parses as a token run: {ddl}");
             }
 
+            // A Hive-partitioned external table's `WITH PARTITION COLUMNS [(...)]` used to fail closed as a parse error.
+            var hive = ParseAndAssertRoundTrip("CREATE OR REPLACE EXTERNAL TABLE d.ext (a INT64) WITH PARTITION COLUMNS (dt DATE, region STRING) WITH CONNECTION `us.conn` OPTIONS (format = 'PARQUET', uris = ['gs://b/x/*']); SELECT 1 AS sibling;", "WITH PARTITION COLUMNS");
+            check(!hive.HasErrors && hive.Statements is [GoogleSqlCreateStatement { Clauses: [GoogleSqlColumnDefinitionList, GoogleSqlDdlTokenClause { Tokens.Count: 3 }, GoogleSqlColumnDefinitionList { Elements.Count: 2 }, GoogleSqlDdlTokenClause, GoogleSqlOptionsClause] }, GoogleSqlQueryStatement],
+                "WITH PARTITION COLUMNS is a clause whose column list parses as a CREATE TABLE's, apart from WITH CONNECTION");
+            var hiveAuto = ParseAndAssertRoundTrip("CREATE EXTERNAL TABLE d.ext WITH CONNECTION `us.conn` WITH PARTITION COLUMNS OPTIONS (format = 'CSV', uris = ['gs://b/x/*'])", "WITH PARTITION COLUMNS without a list");
+            check(!hiveAuto.HasErrors && hiveAuto.Statements is [GoogleSqlCreateStatement { Clauses: [GoogleSqlDdlTokenClause { Tokens.Count: 3 }, GoogleSqlDdlTokenClause { Tokens.Count: 3 }, GoogleSqlOptionsClause] }],
+                "WITH PARTITION COLUMNS without a column list ends the WITH CONNECTION clause before it");
+
             var match = ParseAndAssertRoundTrip("SELECT * FROM t MATCH_RECOGNIZE (PARTITION BY a ORDER BY ts MEASURES COUNT(*) AS n PATTERN (x y+ z{1,3}) DEFINE y AS y.v > x.v) AS mr", "MATCH_RECOGNIZE");
             check(FromSource(match) is GoogleSqlMatchRecognizeTableExpression { Source: GoogleSqlTableReference { Alias: null }, Alias: not null, BodyTokens.Count: > 10 },
                 "MATCH_RECOGNIZE parses as an operator on its source with its body kept as tokens");

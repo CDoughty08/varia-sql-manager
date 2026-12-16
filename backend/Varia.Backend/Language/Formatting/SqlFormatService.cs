@@ -254,13 +254,24 @@ internal sealed class SqlFormatService
                 || (classes.Rewrite && options.QualifyColumns == "qualify" && inactiveDisabledRules?.Contains("qualifyColumns") != true);
             if (rangeStatus == StatementRangeStatus.ParseError && !run.SkippedSpans.Any(s => s.Kind == "parseError"))
             {
+                // The range check reads the whole masked document, where a sentinel takes one line for an original that
+                // may span several (a fmt: off region): its line, and the one its reason names, move onto the document's.
+                var fullMaskLines = rangeSlice.FullMaskedSql is { } fullMasked && rangeSlice.FullMaskEntries is { } fullEntries
+                    ? MaskedLineMap.Build(fullMasked, fullEntries)
+                    : null;
                 var errLine = Math.Max(1, rangeParseErrorLine);
+                var errReason = rangeParseErrorMessage ?? "Syntax error prevents formatting this range.";
+                if (fullMaskLines is not null)
+                {
+                    errLine = fullMaskLines.ToSliceStartLine(errLine);
+                    errReason = PlaceParseErrorLocation(errReason, fullMaskLines, lineOffset: 0);
+                }
                 run = run with
                 {
                     SkippedSpans =
                     [
                         .. run.SkippedSpans,
-                        new FormatSqlSkippedSpan("parseError", errLine, errLine, rangeParseErrorMessage ?? "Syntax error prevents formatting this range.")
+                        new FormatSqlSkippedSpan("parseError", errLine, errLine, errReason)
                     ]
                 };
             }
@@ -2496,7 +2507,8 @@ internal sealed class SqlFormatService
         int EndOffset = 0,
         string? FullMaskedSql = null,
         int MaskedStartOffset = 0,
-        int MaskedEndOffset = 0);
+        int MaskedEndOffset = 0,
+        IReadOnlyList<SentinelEntry>? FullMaskEntries = null);
 
     internal static bool IsSqlCmdIncludeDirective(string text)
     {
@@ -2907,7 +2919,8 @@ internal sealed class SqlFormatService
             EndOffset: endOffset,
             FullMaskedSql: fullMask.MaskedSql,
             MaskedStartOffset: maskedStartOffset,
-            MaskedEndOffset: maskedEndOffset);
+            MaskedEndOffset: maskedEndOffset,
+            FullMaskEntries: fullMask.Entries);
     }
 
     private static int MapOriginalToMaskedOffset(int origOffset, IReadOnlyList<SentinelEntry> entries)

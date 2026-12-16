@@ -204,7 +204,7 @@ internal static class BqDmlDdlScriptFormatter
                     ?? FormatStatement(reCtx, reStmt, isFinalTopLevel, nextToken: null, nextTokenStartsWithProtectedSpan: nextTokenStartsWithProtectedSpan);
                 if (BqLayoutHelpers.HasLeadingComment(reScript.EndOfFile))
                 {
-                    var eofBlank = BqLayoutHelpers.CountLeadingBlankLines(reScript.EndOfFile) >= 2 && ctx.Options.MaxBlankLines > 0;
+                    var eofBlank = ctx.Options.MaxBlankLines > 0 && BqLayoutHelpers.HasBlankLineBeforeEofComment(reScript);
                     reDoc = Doc.Concat(
                         reDoc,
                         eofBlank ? Doc.BlankLines(1) : Doc.HardLine,

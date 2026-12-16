@@ -2259,8 +2259,9 @@ internal static class BqQueryFormatter
             anchor: anchor);
 
         // M3: Honor `shortWhereInline: false` by breaking the predicate onto an indented new line when not anchored;
-        // a comment on its own line above the predicate moves it there too, so the comment keeps its line.
-        if ((!ctx.Options.ShortWhereInline || BqLayoutHelpers.HasStandaloneLeadingComment(BqLayoutHelpers.FirstToken(anchor.EffectivePredicate)))
+        // a comment that starts its own line before the predicate moves it there too, so the comment keeps its line
+        // (a token's leading comments follow the line break that ended the line before, `/* c */ a = 1` included).
+        if ((!ctx.Options.ShortWhereInline || BqLayoutHelpers.FirstToken(anchor.EffectivePredicate) is { } predicateFirst && BqLayoutHelpers.HasLeadingComment(predicateFirst))
             && anchor.PrependAnchorText is null && !anchor.ForceLeadingBool)
         {
             return Doc.Concat(kwDoc, Doc.Concat(removedComments), Doc.Indent(Doc.Concat(Doc.HardLine, bodyDoc)));

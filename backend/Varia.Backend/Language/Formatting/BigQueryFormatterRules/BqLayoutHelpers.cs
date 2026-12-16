@@ -50,6 +50,16 @@ internal static class BqLayoutHelpers
         return newlines >= 1;
     }
 
+    /// <summary>
+    /// Whether a blank line separates a script's last statement from the comments that end the script. The line break
+    /// that ends the statement's line is its last token's trailing trivia, so counting only the end of file's own line
+    /// breaks saw one blank line fewer: two became one, then none, and the script failed the idempotence check.
+    /// </summary>
+    public static bool HasBlankLineBeforeEofComment(GoogleSqlScript script) =>
+        script.Statements.Count > 0 && LastToken(script.Statements[^1]) is { } last
+            ? HasBlankLineBetween(last, script.EndOfFile)
+            : CountLeadingBlankLines(script.EndOfFile) >= 2;
+
     /// <summary>Checks whether source had at least one blank line between <paramref name="prevLast"/> and <paramref name="nextFirst"/>.</summary>
     public static bool HasBlankLineBetween(GoogleSqlToken prevLast, GoogleSqlToken nextFirst)
     {
@@ -337,9 +347,12 @@ internal static class BqLayoutHelpers
             }
             else
             {
-                // Inline /* ... */ comment on same line before token
-                parts.Add(Doc.Text(formatted));
-                parts.Add(Doc.Text(" "));
+                // Inline /* ... */ comment on same line before token. One that began its own line (`/* label */ expr`)
+                // keeps doing so: printed after other text, the next pass read it as that text's trailing comment and
+                // laid the statement out differently, so a valid statement fell back.
+                parts.Add(Doc.Text(formatted, ownLine: !emittedAny || pendingNewlines > 0));
+                if (tok.Kind != GoogleSqlTokenKind.Semicolon)
+                    parts.Add(Doc.Text(" "));
             }
 
             pendingNewlines = 0;
@@ -369,21 +382,28 @@ internal static class BqLayoutHelpers
             var lastBreakIdx = -1;
             for (var i = c.Parts.Count - 1; i >= 0; i--)
             {
-                if (c.Parts[i].HasForcedBreak)
+                if (c.Parts[i].HasForcedBreak && !IsSameLineOwnLineBlockComment(c.Parts[i]))
                 {
                     lastBreakIdx = i;
                     break;
                 }
             }
-            if (lastBreakIdx >= 0 && lastBreakIdx < c.Parts.Count - 1)
+            if (lastBreakIdx < c.Parts.Count - 1)
             {
-                return (
-                    Doc.Concat(c.Parts.Take(lastBreakIdx + 1).ToList()),
-                    Doc.Concat(c.Parts.Skip(lastBreakIdx + 1).ToList()));
+                // The inline prefix starts row 0 at a line start, so its block comment needs no break of its own.
+                var inline = c.Parts.Skip(lastBreakIdx + 1)
+                    .Select(part => part is TextDoc { OwnLine: true } text && IsSameLineOwnLineBlockComment(text) ? text with { OwnLine = false } : part)
+                    .ToList();
+                return (lastBreakIdx >= 0 ? Doc.Concat(c.Parts.Take(lastBreakIdx + 1).ToList()) : Doc.Empty, Doc.Concat(inline));
             }
         }
         return (leadComments, Doc.Empty);
     }
+
+    // A single-line block comment that began its own line with code after it (`/* note */ SET a = 1;`): it breaks the line
+    // before it only when printed after other text, never after itself.
+    private static bool IsSameLineOwnLineBlockComment(Doc doc) =>
+        doc is TextDoc { OwnLine: true, IsLineComment: false } text && !text.Value.Contains('\n');
 
     private static bool HasNewlineBeforeNextNonWs(IReadOnlyList<GoogleSqlTrivia> trivia, int startIndex)
     {
@@ -903,7 +923,8 @@ internal static class BqLayoutHelpers
                     if (sawTrailingSuffix) return true;
                     break;
                 case TextDoc t:
-                    if (t.IsLineComment || t.Value.Contains('\n')) return true;
+                    // A comment that began its own line keeps it, so the clause or list it is in breaks.
+                    if (t.IsLineComment || t.OwnLine || t.Value.Contains('\n')) return true;
                     if (sawTrailingSuffix && !string.IsNullOrWhiteSpace(t.Value) && t.Value is not ("," or ";"))
                         return true;
                     break;

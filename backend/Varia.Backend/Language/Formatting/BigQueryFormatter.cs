@@ -152,7 +152,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             {
                 if (script.Statements.Count > 0)
                 {
-                    var eofBlank = BqLayoutHelpers.CountLeadingBlankLines(script.EndOfFile) >= 2 && options.MaxBlankLines > 0;
+                    var eofBlank = options.MaxBlankLines > 0 && BqLayoutHelpers.HasBlankLineBeforeEofComment(script);
                     parts.Add(eofBlank ? Doc.BlankLines(1) : Doc.HardLine);
                 }
                 var eofComments = EmitEofComments(ctx, script.EndOfFile);
@@ -1305,6 +1305,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         var listStack = new Stack<IReadOnlyList<GoogleSqlStatementNode>>();
         listStack.Push(script.Statements);
         var overlapsUnparsed = false;
+        var firstUnparsedStart = int.MaxValue;
 
         while (listStack.Count > 0)
         {
@@ -1352,11 +1353,16 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                         firstTok ??= tok;
                         lastTok = tok;
                     }
-                    if (firstTok is not null && lastTok is not null && firstTok.Start < codeEnd && lastTok.End > codeStart)
+                    if (firstTok is not null && lastTok is not null && firstTok.Start < codeEnd && lastTok.End > codeStart
+                        && (!overlapsUnparsed || firstTok.Start < firstUnparsedStart))
                     {
+                        // The first statement the range overlaps, and its own error: the script's first error can be
+                        // another statement's, outside the range.
                         overlapsUnparsed = true;
+                        firstUnparsedStart = firstTok.Start;
                         parseErrorLine = Math.Max(1, firstTok.Line);
-                        parseErrorMessage ??= "Syntax error prevents formatting this range.";
+                        parseErrorMessage = script.Diagnostics.FirstOrDefault(d => d.Start >= firstTok.Start && d.Start <= lastTok.End)?.Message
+                            ?? "Syntax error prevents formatting this range.";
                     }
                     if (matchedStartIdx >= 0)
                     {
@@ -1370,14 +1376,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         }
 
         if (overlapsUnparsed)
-        {
-            if (script.Diagnostics.Count > 0)
-            {
-                parseErrorLine = Math.Max(1, script.Diagnostics[0].Line);
-                parseErrorMessage = script.Diagnostics[0].Message;
-            }
             return StatementRangeStatus.ParseError;
-        }
         return StatementRangeStatus.Partial;
     }
 

@@ -2615,12 +2615,18 @@ internal static class GoogleSqlParser
                     if (colExtra is not null) toks.AddRange(colExtra);
                     clauses.Add(new GoogleSqlDdlTokenClause(toks));
                 }
+                else if (IsWithPartitionColumns())
+                {
+                    // An external table's Hive partitioning, `WITH PARTITION COLUMNS [(name type, ...)]`: the keywords form a
+                    // clause and their column list, when there is one, is read as a CREATE TABLE's is.
+                    clauses.Add(new GoogleSqlDdlTokenClause([Consume(GoogleSqlTokenRole.Keyword), Consume(GoogleSqlTokenRole.Keyword), Consume(GoogleSqlTokenRole.Keyword)]));
+                }
                 else if (Current.IsKeyword("CLONE") || Current.IsKeyword("COPY") || Current.IsKeyword("LIKE") || Current.IsKeyword("REMOTE") || Current.IsKeyword("WITH"))
                 {
                     var toks = new List<GoogleSqlToken> { Consume(GoogleSqlTokenRole.Keyword) };
                     while (!IsEof && Current.Kind != GoogleSqlTokenKind.Semicolon
                         && !Current.IsKeyword("OPTIONS") && !Current.IsKeyword("PARTITION")
-                        && !Current.IsKeyword("CLUSTER")
+                        && !Current.IsKeyword("CLUSTER") && !IsWithPartitionColumns()
                         && !(Current.IsKeyword("AS") && !Peek(1).IsKeyword("OF")))
                     {
                         toks.Add(Consume(Current.Role));
@@ -2639,6 +2645,9 @@ internal static class GoogleSqlParser
             var semi = TryConsumeKind(GoogleSqlTokenKind.Semicolon, GoogleSqlTokenRole.Punctuation);
             return new(createKw, modifiers, objKind, objKindTokens, ifNotExists, name, clauses, semi);
         }
+
+        bool IsWithPartitionColumns() =>
+            Current.IsKeyword("WITH") && Peek(1).IsKeyword("PARTITION") && Peek(2).IsKeyword("COLUMNS");
 
         GoogleSqlColumnDefinitionList ParseColumnDefinitionList(bool allowTypeless = false)
         {

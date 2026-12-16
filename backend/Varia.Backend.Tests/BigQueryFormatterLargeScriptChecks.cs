@@ -674,6 +674,79 @@ internal static class BigQueryFormatterLargeScriptChecks
                 $"A long MATCH_RECOGNIZE puts each clause on its own line and keeps its pattern as written (got:\n{match.FormattedSql})");
         }
 
+        // A block comment that starts its own line with code after it (`/* label */ expr`) printed after the text before it
+        // (`COALESCE(/* prefer new */ new_val, ...`), which the next pass read as that text's trailing comment, so a valid
+        // statement fell back with a warning; so did one alone on the line of the final `;` (`FROM t/* c */ ;`).
+        foreach (var (sql, comment, calm) in new[]
+        {
+            ("SELECT\n  COALESCE(\n    /* prefer new */ new_val,\n    old_val\n  ) AS v\nFROM t;", "/* prefer new */", "COALESCE(\n        /* prefer new */ new_val,\n        old_val\n    ) AS v\n"),
+            ("SELECT f(\n/* c */ a, b) FROM t;", "/* c */", "f(\n        /* c */ a,\n        b\n    )\n"),
+            ("SELECT\n  c.id,\n  /* name */ c.name\nFROM c;", "/* name */", "SELECT\n    c.id,\n    /* name */ c.name\nFROM c;"),
+            ("SELECT\n  /* id */ c.id,\n  /* name */ c.name\nFROM c;", "/* name */", "SELECT\n    /* id */ c.id,\n    /* name */ c.name\nFROM c;"),
+            ("SELECT a FROM t WHERE\n/* c */ a = 1;", "/* c */", "WHERE\n    /* c */ a = 1;"),
+            ("SELECT a FROM t ORDER BY\n/* c */ a;", "/* c */", "ORDER BY\n    /* c */ a;"),
+            ("SELECT a FROM t\n/* c */ WHERE a = 1;", "/* c */", "FROM t\n/* c */ WHERE a = 1;"),
+            ("SELECT a FROM t\n/* c */;", "/* c */", "FROM t\n/* c */;"),
+            ("SELECT a FROM t\n/* c */ ;", "/* c */", "FROM t\n/* c */;"),
+            ("INSERT INTO t (\n  a,\n  /* second */ b\n) VALUES (1, 2);", "/* second */", "(\n    a,\n    /* second */ b\n)")
+        })
+        {
+            foreach (var (name, options, classes) in Profiles)
+            {
+                var r = Fmt(sql, options, classes);
+                // Under leading commas the comment prints beside the comma, like an own-line line comment does.
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                    && (name == "casing-only" || r.FormattedSql.Split('\n').Any(l => l.TrimStart().TrimStart(',').TrimStart().StartsWith(comment, StringComparison.Ordinal)))
+                    && (name != "varia-calm" || r.FormattedSql.Contains(calm, StringComparison.Ordinal)),
+                    $"A block comment that starts its own line before code keeps its line under '{name}' with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+        {
+            // A same-line block comment before the first of aligned SET statements stays in the first row.
+            var r = Fmt("-- header\n/* note */ SET a = 1;\nSET longer_var_b = 2;", new { alignEquals = true });
+            check(!r.Aborted && r.Report.Verified && Fallbacks(r).Length == 0
+                && r.FormattedSql.StartsWith("-- header\n/* note */ SET a = 1;\nSET longer_var_b = 2;", StringComparison.Ordinal),
+                $"A block comment before an aligned SET stays on its line (got:\n{r.FormattedSql})");
+        }
+
+        // A script ending in a comment below two or more blank lines kept one blank line fewer on each pass (the last
+        // statement's line break was not counted), so the whole document failed the idempotence check and nothing formatted.
+        foreach (var (sql, expected) in new[]
+        {
+            ("SELECT 1;\n\n\n-- footer\n", "SELECT 1;\n\n-- footer"),
+            ("SELECT 1;\n\n\n/* footer */", "SELECT 1;\n\n/* footer */"),
+            ("SELECT 1\n\n\n\n-- footer", "SELECT 1;\n\n-- footer"),
+            ("SELECT 1;\n\n-- footer", "SELECT 1;\n\n-- footer"),
+            ("SELECT 1;\n-- footer", "SELECT 1;\n-- footer"),
+            ("SELECT 1; -- trailing\n\n\n-- footer", "SELECT 1;  -- trailing\n\n-- footer")
+        })
+        {
+            foreach (var (name, options, classes) in Profiles)
+            {
+                var r = Fmt(RollupScript + ";\n" + sql, options, classes);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                    && (name is not ("varia-calm" or "strict-sql-server") || r.FormattedSql.EndsWith(expected, StringComparison.Ordinal)),
+                    $"A script ending in a comment below blank lines formats under '{name}': {sql} (abort={r.AbortReason}, spans={Fallbacks(r)}, got:\n{r.FormattedSql[^Math.Min(r.FormattedSql.Length, 80)..]})");
+            }
+        }
+
+        // A Hive-partitioned external table is valid GoogleSQL: it used to raise a parse-error span.
+        foreach (var (sql, expected) in new[]
+        {
+            ("CREATE EXTERNAL TABLE `p.d.ext` WITH PARTITION COLUMNS (dt DATE) OPTIONS (format = 'PARQUET', uris = ['gs://b/x/*'], hive_partition_uri_prefix = 'gs://b/x');", "WITH PARTITION COLUMNS ("),
+            ("create or replace external table d.ext (a int64) with partition columns (dt date, region string) with connection `us.conn` options (format = 'PARQUET', uris = ['gs://b/x/*']);", "WITH CONNECTION `us.conn`"),
+            ("CREATE EXTERNAL TABLE d.ext WITH CONNECTION `us.conn` WITH PARTITION COLUMNS OPTIONS (format = 'CSV', uris = ['gs://b/x/*']);", "WITH PARTITION COLUMNS\nOPTIONS")
+        })
+        {
+            foreach (var (name, options, classes) in Profiles)
+            {
+                var r = Fmt("SELECT 1;\n" + sql + "\nSELECT 2;", options, classes);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                    && (name == "casing-only" || r.FormattedSql.Contains(expected, StringComparison.Ordinal)),
+                    $"An external table WITH PARTITION COLUMNS formats under '{name}' with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+
         // Set-operation modes and column matching are valid GoogleSQL: they used to raise a parse-error span.
         foreach (var (sql, op) in new[]
         {
@@ -868,6 +941,30 @@ internal static class BigQueryFormatterLargeScriptChecks
             var outLine = LineOf(r.FormattedSql, unsupported);
             check(!r.Aborted && spans.Count >= 1 && spans.All(s => s.StartLine == line && s.FormattedStartLine == outLine),
                 $"A range's skipped span names document line {line}, and line {outLine} of the formatted document (spans={Fallbacks(r)})");
+        }
+        // A selection over part of a statement the formatter cannot parse took the script's first parse error, which can be
+        // another statement's above it, in masked lines (a fmt: off region above shifted it up).
+        const string brokenTail = "select a,b from GRAPH_TABLE(g MATCH (x) COLUMNS (x.id));";
+        foreach (var (label, prefix) in new[]
+        {
+            ("below another unparsable statement", "SELECT 1;\nSELECT * FROM GRAPH_TABLE(g MATCH (a) COLUMNS (a.id));\n\n\n\n"),
+            ("below a fmt: off region", "-- fmt: off\nSELECT   1,\n   2,\n   3;\n-- fmt: on\n"),
+            ("below both", "-- fmt: off\nSELECT   1,\n   2;\n-- fmt: on\nSELECT * FROM GRAPH_TABLE(g MATCH (a) COLUMNS (a.id));\n\n")
+        })
+        {
+            var script = prefix + brokenTail + "\nSELECT 2;";
+            var line = LineOf(script, brokenTail);
+            var r = Fmt(script, range: new FormatSqlRange(line, 1, line, 11));
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == line && spans[0].EndLine == line,
+                $"A selection in a statement the formatter cannot parse reports that statement's line {line} {label} (spans={Fallbacks(r)})");
+        }
+        {
+            const string tsql = "-- fmt: off\nSELECT   1,\n   2,\n   3;\n-- fmt: on\nGO\nselect 1\nGO\nselect a,\n  b\nfrom t\nwhere x fromm 3\n  and y = 2\nGO\n";
+            var r = Fmt(tsql, range: new FormatSqlRange(9, 1, 13, 12), dialect: Providers.SqlServer);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 12 && spans[0].Reason.StartsWith("Line 12, column ", StringComparison.Ordinal),
+                $"A T-SQL selection's parse error below a fmt: off region names document line 12 (spans={Fallbacks(r)})");
         }
     }
 }
