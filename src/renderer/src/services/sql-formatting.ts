@@ -263,6 +263,8 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   private loading?: Promise<void>
   private formattingPaste = false
   private readonly noticeKeys = new WeakMap<editor.ITextModel, string>()
+  /** The sentence of each editor's notice that names lines, while it is on screen. */
+  private readonly lineNotices = new WeakMap<editor.ITextModel, string>()
   private noticeCount = 0
 
   constructor(
@@ -405,8 +407,10 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   }
 
   /**
-   * One formatter notice per editor: each run's outcome replaces the last one's, whose sentence names lines that may
-   * have moved since (Format Document on a large script reports skipped statements by line).
+   * A notice about an editor's skipped statements names their lines, which move as the script is formatted or edited, so
+   * it is that editor's own (keyed per editor) and the next run's outcome replaces or removes it. Every other formatter
+   * notice (unavailable, a backend error, read-only) reads the same in any editor and stays unkeyed, so repeats from
+   * several editors count up on one toast.
    */
   private formatNoticeKey(model: editor.ITextModel): string {
     let key = this.noticeKeys.get(model)
@@ -414,8 +418,23 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     return key
   }
 
+  /** Shows the editor's notice that names lines. An automatic (silent) run only refreshes one still on screen whose sentence changed. */
+  private showLineNotice(model: editor.ITextModel, input: ToastInput, silent = false): void {
+    const shown = this.lineNotices.get(model)
+    if (silent && (shown === undefined || shown === input.message)) return
+    this.lineNotices.set(model, input.message)
+    this.notifications?.notify({ ...input, key: this.formatNoticeKey(model), onDismiss: () => this.lineNotices.delete(model) })
+  }
+
+  /** Takes the editor's notice that names lines away, when a later run names none. */
+  private clearLineNotice(model: editor.ITextModel): void {
+    if (this.lineNotices.delete(model)) this.notifications?.dismissByKey?.(this.formatNoticeKey(model), { silent: true })
+  }
+
+  /** Any other formatter outcome: it replaces the editor's notice that names lines, and repeats count up on one toast. */
   private notifyFormat(model: editor.ITextModel, input: ToastInput): void {
-    this.notifications?.notify({ ...input, key: this.formatNoticeKey(model) })
+    this.clearLineNotice(model)
+    this.notifications?.notify(input)
   }
 
   private async runFormat(
@@ -597,11 +616,15 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
         : fallbackSpans.length > 0
           ? `Format lint (${resolved.name}): ${describeSkippedFallbackSpans(fallbackSpans)}.`
           : `Format lint (${resolved.name}): no formatting issues found.`
-      this.notifyFormat(model, {
-        severity: fallbackSpans.length > 0 && !wouldChange ? 'warning' : 'info',
-        message: msg,
-        ...fallbackSpans.length > 0 && this.onOpenStudio ? { actions: [{ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() }] } : {}
-      })
+      if (fallbackSpans.length > 0) {
+        this.showLineNotice(model, {
+          severity: wouldChange ? 'info' : 'warning',
+          message: msg,
+          ...this.onOpenStudio ? { actions: [{ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() }] } : {}
+        })
+      } else {
+        this.notifyFormat(model, { severity: 'info', message: msg })
+      }
       return { status: 'lint', message: msg, report: formatted.report }
     }
 
@@ -609,16 +632,17 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       const msg = fallbackSpans.length > 0
         ? `${describeSkippedFallbackSpans(fallbackSpans)} — source left unchanged.`
         : `Already formatted (${resolved.name}).`
-      if (!opts.silentNoChange) {
-        if (fallbackSpans.length > 0) {
-          this.notifyFormat(model, {
-            severity: 'warning',
-            message: msg,
-            ...this.onOpenStudio ? { actions: [{ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() }] } : {}
-          })
-        } else {
-          this.notifyFormat(model, { severity: 'info', message: msg })
-        }
+      if (fallbackSpans.length > 0) {
+        this.showLineNotice(model, {
+          severity: 'warning',
+          message: msg,
+          ...this.onOpenStudio ? { actions: [{ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() }] } : {}
+        }, opts.silentNoChange)
+      } else if (!opts.silentNoChange) {
+        this.notifyFormat(model, { severity: 'info', message: msg })
+      } else {
+        // A silent run (format on save, say) raises nothing, but an earlier warning about skipped lines no longer holds.
+        this.clearLineNotice(model)
       }
       return { status: 'unchanged', message: msg, report: formatted.report }
     }
@@ -812,15 +836,15 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     const appliedMsg = fallbackSpans.length > 0
       ? `Formatted SQL (${describeSkippedFallbackSpans(fallbackSpans)}).`
       : `Applied "${resolved.name}" to the active editor.`
-    if (!opts.silentNoChange && fallbackSpans.length > 0) {
-      this.notifyFormat(model, {
+    if (fallbackSpans.length > 0) {
+      this.showLineNotice(model, {
         severity: 'warning',
         message: appliedMsg,
         ...this.onOpenStudio ? { actions: [{ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() }] } : {}
-      })
+      }, opts.silentNoChange)
     } else {
-      // The text changed, so an earlier run's warning names lines that have moved; this run raised none in its place.
-      this.notifications?.dismissByKey?.(this.formatNoticeKey(model), { silent: true })
+      // The text changed, so an earlier run's warning names lines that have moved; this run skipped nothing.
+      this.clearLineNotice(model)
     }
     return { status: 'applied', message: appliedMsg, report: formatted.report }
   }

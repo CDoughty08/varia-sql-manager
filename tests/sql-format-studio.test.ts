@@ -4340,40 +4340,109 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
 describe('SqlFormattingService notices', () => {
   // A large script's skipped statements are reported by line, and the lines move as the script is formatted or edited:
   // each run's outcome replaces the last one's for that editor, and a clean run takes a stale warning away.
-  it('keeps one formatter notice per editor, the latest run\'s', async () => {
-    const spanResult = (formattedSql: string, startLine: number, changed: boolean) => makeFormatResult(formattedSql, {
-      changed,
-      report: {
-        verified: true, idempotent: true, changed, wouldChange: changed, lintOnly: false, aborted: false, linesOverWidth: 0,
-        changedTokensByClass: { layout: changed ? 1 : 0, casing: 0, normalize: 0, rewrite: 0 }, inactiveRules: [], conflicts: [],
-        skippedSpans: [{ kind: 'parseError', startLine, endLine: startLine + 12, reason: 'Unsupported syntax' }],
-        ambiguousColumns: [], directivesSeen: [], sentinelsMasked: 0
-      }
-    })
+  const spanResult = (formattedSql: string, startLine: number, changed: boolean) => makeFormatResult(formattedSql, {
+    changed,
+    report: {
+      verified: true, idempotent: true, changed, wouldChange: changed, lintOnly: false, aborted: false, linesOverWidth: 0,
+      changedTokensByClass: { layout: changed ? 1 : 0, casing: 0, normalize: 0, rewrite: 0 }, inactiveRules: [], conflicts: [],
+      skippedSpans: [{ kind: 'parseError', startLine, endLine: startLine + 12, reason: 'Unsupported syntax' }],
+      ambiguousColumns: [], directivesSeen: [], sentinelsMasked: 0
+    }
+  })
+  const setup = (settings: Record<string, unknown> = {}) => {
     const notifications = new NotificationService()
     const formatSql = vi.fn()
-    const svc = new SqlFormattingService({ formatSql } as unknown as SqlFormattingApi, makeSettings(), notifications, undefined, undefined, undefined, () => {})
+    const svc = new SqlFormattingService({ formatSql } as unknown as SqlFormattingApi, makeSettings(settings), notifications, undefined, undefined, undefined, () => {})
+    const shown = () => notifications.getSnapshot().visible.map(toast => toast.message)
+    return { notifications, formatSql, svc, shown }
+  }
+
+  it('keeps one formatter notice per editor, the latest run\'s', async () => {
+    const { notifications, formatSql, svc, shown } = setup()
     const m = createFakeModel('select 1')
     const ed = createFakeCodeEditor(m.model)
     const other = createFakeCodeEditor(createFakeModel('select 2').model)
-    const messages = () => notifications.getSnapshot().visible.map(toast => toast.message)
     try {
       // The first run formats and skips a statement; running again on the result reports it at its new lines.
       formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('SELECT 1', 40, true) })
       expect(await svc.formatDocument(ed.editor, undefined)).toBe(true)
-      expect(messages()).toEqual([expect.stringMatching(/^Formatted SQL \(Skipped 1 .*lines 40–52/)])
+      expect(shown()).toEqual([expect.stringMatching(/^Formatted SQL \(Skipped 1 .*lines 40–52/)])
       formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('SELECT 1', 38, false) })
       expect(await svc.formatDocument(ed.editor, undefined)).toBe(false)
-      expect(messages()).toEqual([expect.stringMatching(/lines 38–50.*source left unchanged\.$/)])
+      expect(shown()).toEqual([expect.stringMatching(/lines 38–50.*source left unchanged\.$/)])
       // Another editor's notice is its own.
       formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('select 2', 3, false) })
       await svc.formatDocument(other.editor, undefined)
-      expect(messages()).toHaveLength(2)
+      expect(shown()).toHaveLength(2)
       // A clean run on the first editor takes its stale warning away and leaves the other's.
       m.setValue('select 1 -- edited')
       formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult('SELECT 1 -- edited') })
       expect(await svc.formatDocument(ed.editor, undefined)).toBe(true)
-      expect(messages()).toEqual([expect.stringMatching(/lines 3–15/)])
+      expect(shown()).toEqual([expect.stringMatching(/lines 3–15/)])
+      // A failed run replaces the editor's warning too.
+      formatSql.mockResolvedValueOnce({ ok: false, error: 'The formatter is restarting.' })
+      await svc.formatDocument(other.editor, undefined)
+      expect(shown()).toEqual(['The formatter is restarting.'])
+    } finally {
+      svc.dispose()
+      notifications.dispose()
+    }
+  })
+
+  it('updates or removes a stale warning on a silent format-on-save run, and never raises a new one', async () => {
+    const { notifications, formatSql, svc, shown } = setup({ 'textEditor.sqlFormatting.formatOnSave': true })
+    const m = createFakeModel('select 1')
+    const ed = createFakeCodeEditor(m.model)
+    const doc: QueryDocument = { id: 'save-notice', name: 'Save.sql', dirty: true, savedVersionId: null, database: 'master' }
+    try {
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('select 1', 40, false) })
+      await svc.formatDocument(ed.editor, doc)
+      expect(shown()).toEqual([expect.stringMatching(/lines 40–52/)])
+      // Three lines inserted above it: the save-time run leaves the text alone, and the warning follows the lines.
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('select 1', 43, false) })
+      await svc.maybeFormatOnSave(doc, m.model, ed.editor)
+      expect(shown()).toEqual([expect.stringMatching(/lines 43–55/)])
+      const id = notifications.getSnapshot().visible[0].id
+      // The same outcome again: the toast stays as it is, not read out again.
+      const announced = notifications.getSnapshot().announcement?.id
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('select 1', 43, false) })
+      await svc.maybeFormatOnSave(doc, m.model, ed.editor)
+      expect(notifications.getSnapshot().visible.map(toast => toast.id)).toEqual([id])
+      expect(notifications.getSnapshot().announcement?.id).toBe(announced)
+      // The statement fixed: a clean save removes the warning.
+      formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult('select 1') })
+      await svc.maybeFormatOnSave(doc, m.model, ed.editor)
+      expect(shown()).toEqual([])
+      // With no warning on screen, a save that skips a statement stays silent.
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('select 1', 43, false) })
+      await svc.maybeFormatOnSave(doc, m.model, ed.editor)
+      expect(shown()).toEqual([])
+      // A warning the user dismissed does not come back on the next save either.
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('select 1', 40, false) })
+      await svc.formatDocument(ed.editor, doc)
+      notifications.dismiss(notifications.getSnapshot().visible[0].id)
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('select 1', 41, false) })
+      await svc.maybeFormatOnSave(doc, m.model, ed.editor)
+      expect(shown()).toEqual([])
+    } finally {
+      svc.dispose()
+      notifications.dispose()
+    }
+  })
+
+  it('counts the same formatter error from several editors up on one toast', async () => {
+    const { notifications, formatSql, svc } = setup()
+    try {
+      formatSql.mockResolvedValue({ ok: false, error: 'The formatter is restarting.' })
+      for (let index = 0; index < 4; index++) await svc.formatDocument(createFakeCodeEditor(createFakeModel(`select ${index}`).model).editor, undefined)
+      const readOnly = new SqlFormattingService({} as unknown as SqlFormattingApi, makeSettings(), notifications)
+      for (let index = 0; index < 2; index++) await readOnly.formatDocument(createFakeCodeEditor(createFakeModel(`select ${index}`).model).editor, undefined)
+      readOnly.dispose()
+      expect(notifications.getSnapshot().visible.map(toast => [toast.message, toast.count])).toEqual([
+        ['The formatter is restarting.', 4],
+        ['SQL formatting is unavailable.', 2]
+      ])
+      expect(notifications.getSnapshot().queued).toBe(0)
     } finally {
       svc.dispose()
       notifications.dispose()

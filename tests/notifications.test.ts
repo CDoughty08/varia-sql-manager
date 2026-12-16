@@ -212,21 +212,39 @@ describe('notification service', () => {
     notifications.clear()
     expect(notifications.getSnapshot().tucked).toBe(false)
   })
-  it('counts a repeated unkeyed notice up on one toast, keeping its id, place and hold and starting its time over', () => {
-    const { notifications, timers } = service()
-    const ran: string[] = []
-    const warn = (run = 'first') => notifications.notify({ severity: 'warning', message: 'Formatting skipped 2 regions.', actions: [{ label: 'Open Formatter Studio', run: () => ran.push(run) }] })
-    const first = warn()
+  it('counts a repeated unkeyed notice up on one toast, keeping its id and place', () => {
+    const { notifications } = service()
+    const fail = () => notifications.notify({ severity: 'error', message: 'SQL formatting is unavailable.' })
+    const first = fail()
     const other = notifications.notify({ severity: 'info', message: 'Other.' })
     notifications.hold(first, true)
-    expect(warn('second')).toBe(first)
-    expect(warn('third')).toBe(first)
-    const [repeated] = notifications.getSnapshot().visible
+    expect(fail()).toBe(first)
+    expect(fail()).toBe(first)
     expect(notifications.getSnapshot().visible.map(toast => [toast.id, toast.count])).toEqual([[first, 3], [other, undefined]])
-    // Each repeat is read again, and the newest actions run.
-    expect(notifications.getSnapshot().announcement).toMatchObject({ toastId: first, text: 'Formatting skipped 2 regions.' })
-    notifications.run(first, repeated.actions![0])
-    expect(ran).toEqual(['third'])
+    // Each repeat is read again.
+    expect(notifications.getSnapshot().announcement).toMatchObject({ toastId: first, text: 'SQL formatting is unavailable.', assertive: true })
+  })
+  it('never merges toasts with actions, whose callbacks may act on different things', () => {
+    const { notifications } = service()
+    const moved: string[] = []
+    // run-tab-placement offers Move beside with the same sentence and label for each run it opens.
+    const offer = (run: string) => notifications.notify({ severity: 'info', message: 'Show the run beside the source?', actions: [{ label: 'Move beside', run: () => moved.push(run) }] })
+    const a = offer('run A')
+    const b = offer('run B')
+    expect(b).not.toBe(a)
+    const shown = notifications.getSnapshot().visible
+    expect(shown.map(toast => [toast.id, toast.count])).toEqual([[a, undefined], [b, undefined]])
+    for (const toast of shown) notifications.run(toast.id, toast.actions![0])
+    expect(moved).toEqual(['run A', 'run B'])
+    expect(notifications.getSnapshot().visible).toEqual([])
+    // Neither does a plain repeat fold into one with actions, or the other way round.
+    notifications.notify({ severity: 'warning', message: 'Skipped.', actions: [{ label: 'Open Formatter Studio', run: () => {} }] })
+    notifications.notify({ severity: 'warning', message: 'Skipped.' })
+    notifications.notify({ severity: 'warning', message: 'Skipped.', actions: [{ label: 'Open Formatter Studio', run: () => {} }] })
+    expect(notifications.getSnapshot().visible.map(toast => toast.count)).toEqual([undefined, undefined, undefined])
+  })
+  it('restarts a repeated auto-hiding notice\'s time, and starts a dismissed notice at one again', () => {
+    const { notifications, timers } = service()
     // A repeat of an information toast that leaves by itself gets its full time again.
     const info = notifications.notify({ severity: 'info', message: 'Already formatted.' })
     timers.advance(notificationLimits.autoHideMs - 1)

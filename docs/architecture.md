@@ -1336,8 +1336,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   - **Tier 1 (Transient outcomes, one-shot errors & warnings):** Route through `NotificationService` (`src/renderer/src/core/notifications.ts`)
     into the floating `<Toasts />` overlay (`src/renderer/src/kit/Toasts.tsx`), styled with crisp 1 px semantic borders
     and mild soft outer glow (never thick left-edge accent stripes or `backdrop-filter: blur()`). Toasts are
-    key-deduplicated, count an unkeyed repeat (same severity, sentence, details and action labels, no `onDismiss` or
-    `onMount`) up on one toast (a count badge) in place, show a stack header with the count and Clear all once more than one is
+    key-deduplicated, count an unkeyed repeat (same severity, sentence and details; no actions, whose callbacks may act on
+    different things, and no `onDismiss` or `onMount`) up on one toast (a count badge) in place, show a stack header with the count and Clear all once more than one is
     open (Clear All Notifications in the palette does the same), support `priority: 'high'` preemption and explicit
     `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` (never
     mutating `document.documentElement.dataset`), render inline in the main window, and portal into an active popout

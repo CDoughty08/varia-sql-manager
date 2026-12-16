@@ -57,16 +57,17 @@ export const notificationLimits = { visible: 3, queued: 20, message: 500, action
 
 const bounded = (text: string) => text.length > notificationLimits.message ? text.slice(0, notificationLimits.message - 1) + '…' : text
 const sameReport = (a: ToastInput['report'], b: ToastInput['report']) => a === b || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b))
-const sameActions = (a: ToastInput['actions'], b: ToastInput['actions']) => (a?.length ?? 0) === (b?.length ?? 0) && (a ?? []).every((action, index) => action.label === b?.[index]?.label)
 /**
- * Whether an unkeyed toast repeats one already there (same severity, sentence, details and action labels), so a command
- * run again (Format Document on the same query, say) counts up one toast instead of stacking copies. Keyed toasts
- * already replace their own, and a toast with `onDismiss` or `onMount` keeps its own lifecycle, so neither is merged.
+ * Whether an unkeyed toast repeats one already there (same severity, sentence and details), so a notice raised again
+ * counts up one toast instead of stacking copies. Keyed toasts already replace their own. A toast with actions is never
+ * merged: two toasts can share a sentence and button labels yet act on different things (Move beside for two runs), and
+ * merging would keep only the newest callbacks. A toast with `onDismiss` or `onMount` keeps its own lifecycle.
  */
 const sameNotice = (toast: Toast, input: ToastInput, message: string) => toast.key === undefined && input.key === undefined
+  && !toast.actions?.length && !input.actions?.length
   && !toast.onDismiss && !input.onDismiss && !toast.onMount && !input.onMount
   && toast.severity === input.severity && toast.message === message && toast.priority === input.priority && toast.autoHide === input.autoHide
-  && sameReport(toast.report, input.report) && sameActions(toast.actions, input.actions?.slice(0, notificationLimits.actions))
+  && sameReport(toast.report, input.report)
 /** Whether a toast leaves by itself. */
 export const autoHides = (toast: ToastInput) => toast.autoHide !== undefined ? toast.autoHide : toast.severity !== 'error' && !toast.actions?.length
 
@@ -99,7 +100,7 @@ export class NotificationService extends SnapshotStore<NotificationSnapshot> imp
     const replaced = repeated >= 0 ? repeated : input.key === undefined ? -1 : this.toasts.findIndex(item => item.key === input.key)
     const id = replaced >= 0 ? this.toasts[replaced].id : this.nextId++
     const count = repeated >= 0 ? (this.toasts[repeated].count ?? 1) + 1 : undefined
-    // A repeat takes the newest actions (their callbacks may act on newer state) and keeps the toast's place, as a key does.
+    // A repeat keeps the toast's place, as a key does.
     const toast: Toast = { ...input, id, message, actions: input.actions?.slice(0, notificationLimits.actions), ...count ? { count } : {} }
     let dropped: Toast | undefined
     if (replaced >= 0) {
