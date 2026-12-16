@@ -5,6 +5,7 @@ import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { QuickInputService } from '../quickinput/QuickInputService'
 import type { QueryHintAction } from './query-hint-actions'
 import type { QueryHintLabel } from './query-hint-layout'
+import { stitchWildcardMappings, wildcardDetails } from './query-hint-wildcard-mappings'
 import type { QueryHintStar, SqlQuickFixService } from './sql-quick-fixes'
 import type { HintCacheBudget } from '../languages/HintCacheBudget'
 
@@ -16,6 +17,7 @@ interface Context {
   resolver: Pick<SqlQuickFixService, 'resolveQueryHintStars'>
   quickInput: QuickInputService
   current(): boolean
+  beforeRefresh?(): void
   repaint(): void
 }
 
@@ -29,6 +31,14 @@ const readable = (text: string, limit: number) => {
 
 /** One hot-only expansion per visible set. Never retain a result past a binding, settings or graph change. */
 export class WildcardHints {
+  private stitched?: QueryHintsResult
+  private pending = false
+  get resolving() { return this.pending }
+  get graph() { return this.stitched ?? this.context.facts }
+  current(graph: QueryHintsResult, owner: QueryHintsResult | undefined) {
+    return owner === this.context.facts && graph === this.graph
+  }
+
   private sites: readonly (Omit<QueryHintStar, 'invoke'> & { writable: boolean })[] = []
   private visible?: string
   private generation = 0
@@ -43,6 +53,8 @@ export class WildcardHints {
   dispose() {
     this.generation++
     this.context.budget.release(this)
+    this.stitched = undefined
+    this.pending = false
     this.sites = []
     this.closePicker()
   }
@@ -53,42 +65,61 @@ export class WildcardHints {
     this.picker = undefined
   }
 
-  refresh() {
+  refresh(mappingLimit?: number) {
     const { model, editor, facts, resolver, current, repaint } = this.context
     const ranges = editor.getVisibleRanges()
     const visible = new Set<number>()
     let range = 0
     const stars = facts.items.filter(node => node.kind === 'star').sort((a, b) => a.span.end - b.span.end)
     for (const node of stars) {
+      if (node.source === undefined && !node.sources) continue
       const line = model.getPositionAt(node.span.end).lineNumber
       while (ranges[range]?.endLineNumber < line) range++
       if (!ranges[range]) break
       if (line >= ranges[range].startLineNumber) visible.add(node.id)
     }
-    const key = [...visible].join(',')
+    const key = [mappingLimit, ...visible].join(',')
     if (key === this.visible) { this.context.budget.touch(this); return }
+    if (this.visible !== undefined) this.context.beforeRefresh?.()
     this.visible = key
     const generation = ++this.generation
     this.context.budget.release(this)
     this.sites = []
+    this.stitched = undefined
+    this.pending = !!visible.size
     this.closePicker()
     if (!visible.size) return
     const valid = () => generation === this.generation && current()
     void resolver.resolveQueryHintStars(model, facts, editor, valid, site => visible.has(site.id)).then(sites => {
       if (!valid()) return
-      // Never retain the edit closure. It captures the parsed block, model text and replacement.
-      // A click builds a fresh ticket after rechecking the visible site and binding.
-      const retained = sites.map(({ star, columns, qualified, invoke }) => ({ star, columns, qualified, writable: !!invoke }))
-      if (!retained.length || !this.context.budget.retain(this, retained, () => {
+      if (!sites.length) return
+      const graph = mappingLimit === undefined ? facts : stitchWildcardMappings(facts, sites, mappingLimit)
+      // Source paths and spans are inputs to stitching only. Keep just the preview
+      // fields and the replacement SQL for checking a fresh ticket on click.
+      const retained = sites.map(({ star, columns, qualified, invoke }) => ({
+        star, qualified, writable: !!invoke, columns: columns.map(({ name, type, sql }) => ({ name, type, sql }))
+      }))
+      // The scheduler already owns the input nodes. Charge the new outputs, their provenance
+      // and the extra routes with the expansion, so none outlive a workbench cache eviction.
+      const original = new Set(facts.items)
+      const additions = graph === facts ? undefined : {
+        items: graph.items.filter(item => !original.has(item)).map(item =>
+          item.kind === 'output' ? { ...item, wildcard: wildcardDetails(item) } : item),
+        edges: graph.edges.slice(facts.edges.length)
+      }
+      if (!this.context.budget.retain(this, { retained, additions }, () => {
         this.sites = []
+        this.stitched = undefined
         this.closePicker()
         repaint()
       })) return
       // The new entry may itself have retired the source graph.
       if (!valid()) { this.context.budget.release(this); return }
       this.sites = retained
-      repaint()
-    }).catch(() => { /* No passive retry or fallback to the foreground lookup path. */ })
+      this.stitched = graph
+    }).catch(() => { /* No passive retry or fallback to the foreground lookup path. */ }).finally(() => {
+      if (valid()) { this.pending = false; repaint() }
+    })
   }
 
   labels(settings: SettingsValues, view: HintView, caret: number, selections: readonly Span[], actions: QueryHintAction[]) {

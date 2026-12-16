@@ -211,6 +211,7 @@ internal sealed partial class TsqlQueryHints
         if (depth >= 16 || query.FromClause.TableReferences.Count > MaxJoinedSources) return null;
         var inputs = new List<Input>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var wildcard = stars && HasStar(query);
         var pending = new Stack<TableReference>(query.FromClause.TableReferences.Reverse());
         while (pending.TryPop(out var reference))
         {
@@ -219,9 +220,14 @@ internal sealed partial class TsqlQueryHints
             Input? item;
             switch (reference)
             {
-                case QualifiedJoin join:
+                // Positional mapping needs the same ordered star inputs with tracing switched off.
+                case JoinTableReference join when join is QualifiedJoin ||
+                    wildcard && join is UnqualifiedJoin { UnqualifiedJoinType: UnqualifiedJoinType.CrossJoin }:
                     pending.Push(join.SecondTableReference);
                     pending.Push(join.FirstTableReference);
+                    continue;
+                case JoinParenthesisTableReference parens when wildcard:
+                    pending.Push(parens.Join);
                     continue;
                 case NamedTableReference table:
                     var path = table.SchemaObject.Identifiers.Select(part => part?.Value ?? "").ToArray();
@@ -232,8 +238,8 @@ internal sealed partial class TsqlQueryHints
                     else if (path[^1].StartsWith('#'))
                     {
                         if (!Temp(table.SchemaObject)) return null;
-                        // A single undeclared session table leaves the explicit projection intact
-                        // in any scope. Never drop just one input of a join or infer a source.
+                        // Keep explicit expressions in every scope. An undeclared session table
+                        // cannot supply a column, resolve a star or stand in for part of a join.
                         if (query.FromClause.TableReferences is [NamedTableReference] &&
                             !temps.ContainsKey(key) && !droppedTemps.Contains(key) && (table.Alias is null || Safe(table.Alias.Value)))
                         {

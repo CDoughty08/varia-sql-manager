@@ -18,11 +18,11 @@ internal sealed partial class TsqlQueryHints
 
     // Assign identities from the parser, never from a lower-cased or dot-joined name. The Quick Fix
     // resolver owns the final visible list, qualifier rendering, quote style and expansion policy.
-    private void PlanStars(SelectStatement select, QuerySpecification query, int first)
+    private void PlanStars(WithCtesAndXmlNamespaces? clause, QuerySpecification query, int first)
     {
         if (query.FromClause is not { } from) return;
         var ctes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (select.WithCtesAndXmlNamespaces is { } clause)
+        if (clause is not null)
         {
             if (clause.XmlNamespaces is not null || clause.CommonTableExpressions.Count > QueryHintBuilder.MaxStarSources) return;
             foreach (var cte in clause.CommonTableExpressions)

@@ -32,12 +32,16 @@ internal static class GoogleSqlQueryHintChecks
         Fixtures(check);
         Expressions(check);
         ProjectionSites(check);
-        Stars(check);
-        PersistentStars(check, connection);
         Mappings(check);
         NameBasedSets(check);
         ScopedMappings(check);
         Scopes(check);
+        Stars(check);
+        NestedShapes(check);
+        OpaqueTables(check);
+        PersistentStars(check, connection);
+        WildcardMappings(check);
+        WildcardLineage(check);
         Limits(check);
         Metadata(check, connection);
     }
@@ -124,10 +128,26 @@ internal static class GoogleSqlQueryHintChecks
         foreach (var family in new[] { "starCount", "starPreview", "starAction" })
         {
             var result = Bind(sql, [family]);
-            check(result is { Projections: null, Reasons: ["unknownWidth"], Items: [_, { Kind: "source", Local: true, Name.Value: "s" },
-                    { Kind: "star", Source: 1, Type: null }, { Kind: "star", Source: 1 }] } &&
-                sql[result.Items[2].Span.Start..result.Items[2].Span.End] == "s.* EXCEPT (note) REPLACE (CAST(2 AS STRING) AS value_col)",
+            var slots = result.Items.Where(i => i.Kind == "star").ToArray();
+            check(result is { Projections: null, Reasons: ["unknownWidth"] } &&
+                result.Items.Single(i => i.Kind == "source") is { Local: true, Name.Value: "s", Id: var id } &&
+                slots is [{ Source: var first, Type: null }, { Source: var second }] && first == id && second == id &&
+                sql[slots[0].Span.Start..slots[0].Span.End] == "s.* EXCEPT (note) REPLACE (CAST(2 AS STRING) AS value_col)",
                 family + " keeps the exact GoogleSQL modifier span and one local source, without inferring replacement types");
+            const string quoted = "WITH `x+y` AS (SELECT 1 AS v) SELECT * FROM `x+y`";
+            var isolated = Bind(quoted, [family]);
+            check(isolated is { Projections: null, Reasons: ["unknownWidth"] } &&
+                isolated.Items.SingleOrDefault(i => i.Kind == "star")?.Source is { } read &&
+                isolated.Items[read] is { Local: true, Name.Value: "x+y", Path: null, DefinitionId: { } owner } cte &&
+                isolated.Items[owner].Declaration == "x+y" && quoted[cte.Span.Start..cte.Span.End] == "`x+y`",
+                family + " resolves an exact quoted CTE before checking physical table names");
+            var aliased = Bind("WITH `x+y` AS (SELECT 1 AS v) SELECT q.*, q.v AS copy FROM `x+y` q",
+                [family, "outputType", "trace", "lineage"]);
+            check(aliased.Projections is null && aliased.Items.SingleOrDefault(i => i.Kind == "star")?.Source is { } input &&
+                aliased.Items[input] is { Local: true, Name.Value: "q", DefinitionId: { } quotedScope } &&
+                aliased.Items[quotedScope].Declaration == "x+y" &&
+                aliased.Items.Any(i => i is { Name.Value: "copy", Origin: ["x+y", "v"], Type.Value.Base: "INT64" } &&
+                    i.Relation == input), family + " shares a quoted CTE read with explicit types and lineage");
         }
         const string mixedSql = "WITH c AS (SELECT 1 AS x) SELECT p.x AS before_star, p.*, p.x AS after_star FROM c p ORDER BY 1, 3";
         var mixed = Bind(mixedSql, ["starPreview", "lineage", "trace", "ordinal", "outputType"]);
@@ -141,32 +161,73 @@ internal static class GoogleSqlQueryHintChecks
             mixed.Edges.All(edge => edge.To != star.Id && edge.From != star.Id) &&
             mixed.Items.Single(i => i.Kind == "ordinal").Output == fields[0].Id,
             "local star IDs remain independent of explicit lineage and the proven ordinal prefix");
+        var inherited = Bind(mixedSql, ["starCount", "outputType"]);
+        check(inherited.Items.Where(i => i.Kind is "output" or "star").ToArray() is
+            [{ Type.Value.Base: "INT64" }, { Type.Value.Base: "INT64" }, { Kind: "star", Source: not null },
+                { Type.Value.Base: "INT64", Ordinal: null }] && inherited.Edges.Count == 0,
+            "a wildcard preserves explicit CTE types on both sides of the gap without enabling trace");
         var joined = Bind("SELECT *, r.* FROM (SELECT 1 AS id, 2 AS x) l JOIN (SELECT 3 AS id, 4 AS y) r USING (id)", ["starAction"]);
-        check(joined is { Projections: null, Items: [_, { Local: true, Name.Value: "l" }, { Local: true, Name.Value: "r" },
-                { Sources: [1, 2] }, { Source: 2 }] },
+        check(joined.Projections is null && joined.Items.Where(i => i.Kind == "source").ToArray() is
+                [{ Local: true, Name.Value: "l", Id: var left }, { Local: true, Name.Value: "r", Id: var right }] &&
+            joined.Items.Where(i => i.Kind == "star").ToArray() is [{ Sources: [var a, var b] }, { Source: var c }] &&
+            a == left && b == right && c == right,
             "local GoogleSQL USING preserves source order and resolves the exact qualifier separately");
+        check(Bind("SELECT * FROM (SELECT l.x AS x, r.y AS y FROM a l JOIN b r USING (id)) s", ["starCount"])
+            .Items.Any(i => i is { Kind: "star", Source: not null }),
+            "an explicitly named derived shape remains addressable over an inner join");
         const string projection = "SELECT l.x AS x, r.y AS y FROM a l JOIN b r USING (id)";
         foreach (var text in new[] { $"WITH c AS ({projection}) SELECT * FROM c", $"SELECT * FROM ({projection}) c" })
         foreach (var family in new[] { "outputType", "nullability", "ordinal" })
         {
             var combined = Bind(text, ["starAction", family]);
             check(combined.Items.Single(i => i.Kind == "star").Source is { } local &&
-                combined.Items[local] is { Local: true, Name.Value: "c" } && combined.Projections is null &&
+                combined.Items[local] is { Local: true, Name.Value: "c", DefinitionId: not null } && combined.Projections is null &&
                 combined.Items.Where(i => i.Kind == "output").Select(i => i.Name?.Value).SequenceEqual(["x", "y"]),
                 "adding " + family + " preserves the independently proven local wildcard over a joined projection");
         }
+        var mapping = Bind($"WITH c AS ({projection}) SELECT q.* FROM c q UNION ALL SELECT 1, 2", ["setMapping"]);
+        check(mapping.Items.Single(i => i.Kind == "star").Source is { } linked &&
+            mapping.Items[linked] is { Local: true, Name.Value: "q", DefinitionId: { } declared } &&
+            mapping.Items[declared].Declaration == "c" && mapping.Items.Count(i => i.WildcardMatch == "position") == 2 &&
+            mapping.Projections is null && mapping.Edges.Count == 0,
+            "set mapping alone keeps the exact aliased source and both arms over a joined CTE");
 
-        const string rewrite = "SELECT * REPLACE (7 AS id) FROM (SELECT 1 AS id, 2 AS lhs) l JOIN (SELECT 1 AS id, 3 AS rhs) r ";
+        const string tables = " FROM (SELECT 1 AS id, 2 AS lhs) l JOIN (SELECT 1 AS id, 3 AS rhs) r ";
+        const string rewrite = "SELECT * REPLACE (7 AS id)" + tables;
         foreach (var family in new[] { "starCount", "starAction", "starPreview" })
         {
-            check(Bind(rewrite + "USING (id)", [family]).Items is [_, { Local: true }, { Local: true }, { Sources: [1, 2] }],
+            var coalesced = Bind(rewrite + "USING (id)", [family]);
+            check(coalesced.Items.Single(i => i.Kind == "star") is { Sources: [var l, var r], Replacements: null } &&
+                coalesced.Items[l] is { Local: true, Name.Value: "l" } && coalesced.Items[r] is { Local: true, Name.Value: "r" },
                 family + " permits REPLACE on the one coalesced USING key");
-            check(Bind(rewrite + "ON l.id = r.id", [family]).Items is [_, { Kind: "star", Source: null, Sources: null }],
+            check(Bind(rewrite + "ON l.id = r.id", [family]).Items.Single(i => i.Kind == "star") is
+                { Source: null, Sources: null, Replacements: null },
                 family + " does not bind REPLACE to two independent output columns");
+        }
+        foreach (var family in new[] { "trace", "lineage" })
+        {
+            const string renamed = "SELECT * REPLACE (r.rhs AS id)" + tables + "USING (id)";
+            var traced = Bind(renamed, [family]);
+            check(traced.Items.Single(i => i.Kind == "star") is { Sources: [_, var second], Replacements: [var operand] } &&
+                traced.Items[operand] is { Name.Value: "id", Origin: ["r", "rhs"], Relation: var relation, Type: null } &&
+                relation == second && renamed[traced.Items[operand].Span.Start..traced.Items[operand].Span.End] == "r.rhs" &&
+                traced.Edges.Any(edge => edge.From == second && edge.To == operand),
+                family + " traces the replacement expression on a coalesced USING key");
+            var literal = Bind(rewrite + "USING (id)", [family]);
+            check(literal.Items.Single(i => i.Kind == "star").Replacements is [var constant] &&
+                literal.Items[constant] is { SourceFree: true, Origin: null, Type: null } && literal.Edges.Count == 0,
+                family + " preserves a source-free replacement for a coalesced key");
+            foreach (var invalid in new[] { rewrite + "ON l.id = r.id",
+                "SELECT l.* REPLACE (7 AS rhs)" + tables + "USING (id)",
+                "SELECT * REPLACE (7 AS id) FROM (SELECT 1 AS id) JOIN (SELECT 2 AS id) r USING (id)" })
+                check(Bind(invalid, [family]).Items.Single(i => i.Kind == "star") is
+                    { Source: null, Sources: null, Replacements: null },
+                    family + " rejects ambiguous, wrong-side or anonymously joined replacement targets");
         }
         foreach (var expression in new[] { "COUNT(*)", "2 * 3" })
             check(Bind($"SELECT * REPLACE ({expression} AS a) FROM (SELECT {expression} AS a) d", ["starAction"])
-                is { Items: [_, { Local: true }, { Source: 1 }] }, "valid GoogleSQL star operand in a local shape and REPLACE: " + expression);
+                is { Items: [_, { DeclarationKind: "derived" }, { Name.Value: "a" }, { Source: 4 }, { Local: true, DefinitionId: 1 }] },
+                "valid GoogleSQL star operand in a local shape and REPLACE: " + expression);
         foreach (var inner in new[] { "SELECT x AS v FROM UNNEST([1]) AS x", "SELECT COUNT(*) AS v FROM ds.T HAVING TRUE" })
         foreach (var text in new[]
         {
@@ -185,7 +246,7 @@ internal static class GoogleSqlQueryHintChecks
             check(result.Items.Count(i => i.ReturnsRows == true) == 1 && result.Projections is null &&
                 site.Source is { } id && result.Items[id] is { Local: true, Name.Value: "d" } &&
                 text[site.Span.Start..site.Span.End] == "d.*" && result.Edges.Count == 0 &&
-                result.Items.All(i => i.Origin is null && i.Usage is null) &&
+                result.Items.All(i => i.Origin is null && i.Usage is null && i.DefinitionId is null) &&
                 result.Items.Single(i => i.Name?.Value == "copied") is { Type: null, Ordinal: null } &&
                 (known.Type?.Value?.Base == "INT64") == request.Contains("outputType") &&
                 (!request.Contains("ordinal") || result.Items.Single(i => i.Kind == "ordinal").Output == known.Id),
@@ -198,10 +259,19 @@ internal static class GoogleSqlQueryHintChecks
             "SELECT * FROM (SELECT AS VALUE 1) s", "SELECT * FROM (SELECT AS STRUCT 1 AS x) s",
             "SELECT * FROM (SELECT 1 AS x) a JOIN (SELECT 2 AS y) b USING (missing)",
             "SELECT x.* FROM (SELECT STRUCT(1 AS y) AS x) src",
+            "SELECT src.* FROM (SELECT STRUCT(1 AS y) AS src) src",
+            "SELECT src.* FROM (SELECT 1 AS id) SRC",
+            "SELECT * FROM (SELECT 1 AS id) a JOIN (SELECT 2 AS id) b USING (id, ID)",
+            "SELECT * REPLACE (7 AS x) FROM (SELECT 1 AS x) a CROSS JOIN (SELECT 2 AS x) b",
+            "SELECT * REPLACE (7 AS x) FROM (SELECT 1 AS id, 2 AS x) a JOIN (SELECT 3 AS id, 4 AS x) b USING (id)",
+            "SELECT l.* REPLACE (7 AS rhs)" + tables + "USING (id)",
+            "SELECT * FROM (SELECT 1 AS id) JOIN (SELECT 2 AS id) r USING (id)",
             "SELECT * EXCEPT (missing) FROM (SELECT 1 AS id) s", "SELECT * REPLACE (2 AS missing) FROM (SELECT 1 AS id) s",
             "SELECT * FROM (SELECT 1 + * AS bogus) d", "SELECT * REPLACE (1 + * AS a) FROM (SELECT 1 AS a) d",
             "SELECT *, 1 + * AS bogus FROM (SELECT 1 AS a) d",
             "WITH src AS (SELECT 1 AS x) SELECT * FROM SRC",
+            "WITH `x+y` AS (SELECT 1 AS v) SELECT * FROM `X+y`",
+            "WITH `x\\x2by` AS (SELECT 1 AS v) SELECT * FROM `x\\x2by`",
             "WITH src AS (SELECT 1 AS x) SELECT * FROM src a CROSS JOIN src A",
             "SET @@dataset_id = 'other'; SELECT * FROM (SELECT 1 AS x) s",
             "SELECT * FROM " + string.Join(',', Enumerable.Range(0, QueryHintBuilder.MaxStarSources + 1)
@@ -210,6 +280,202 @@ internal static class GoogleSqlQueryHintChecks
             check(Bind(text, ["starCount", "starPreview", "starAction"]) is { Projections: null } result &&
                 result.Items.All(i => i.Source is null && i.Sources is null),
                 "no local GoogleSQL projection proof for an unsupported wildcard: " + text);
+    }
+
+    private static void NestedShapes(Action<bool, string> check)
+    {
+        foreach (var inner in new[]
+        {
+            "SELECT v AS x FROM (SELECT AS VALUE 1) AS v",
+            "SELECT v AS x FROM (WITH c AS (SELECT 1 AS a) SELECT AS VALUE a FROM c) AS v",
+            "SELECT v.n AS x FROM (SELECT AS STRUCT 1 AS n) AS v",
+            "SELECT e AS x FROM (SELECT [1] AS xs) d CROSS JOIN d.xs AS e",
+            "SELECT e AS x FROM (SELECT [1] AS xs) d, D.xs AS e"
+        })
+        foreach (var family in new[] { "starCount", "starPreview", "starAction" })
+        {
+            var isolated = Bind($"SELECT * FROM ({inner}) s", [family]);
+            var mixed = Bind($"WITH s AS ({inner}) SELECT s.*, s.x AS copied FROM s",
+                [family, "outputType", "trace", "lineage"]);
+            foreach (var result in new[] { isolated, mixed })
+                check(result.IsIncomplete && result.Projections is null && result.Edges.Count == 0 &&
+                    result.Items.Single(i => i.Kind == "star").Source is { } read &&
+                    result.Items.Single(i => i.Kind == "source") is { Id: var id, Local: true, Name.Value: "s", Path: null } &&
+                    id == read && result.Items.All(i => i.Origin is null && i.Type is null && i.Usage is null &&
+                        i.DefinitionId is null && i.DeclarationKind is null && i.Relation is null),
+                    family + " uses only the explicitly named local shape over " + inner);
+            check(mixed.Items.Single(i => i.Kind == "output") is { Name.Value: "copied", Ordinal: null, SourceFree: null },
+                "a local name alone cannot prove the origin or type of its value");
+        }
+        foreach (var sql in new[]
+        {
+            "SELECT * FROM (SELECT AS VALUE 1) v",
+            "SELECT * FROM (WITH c AS (SELECT 1 AS a) SELECT AS VALUE a FROM c) v",
+            "SELECT * FROM (SELECT [1] AS xs) d CROSS JOIN d.xs AS e",
+            "SELECT * FROM (SELECT * FROM (SELECT AS VALUE 1) v) s",
+            "SELECT * FROM (SELECT e AS x FROM (SELECT [1] AS xs) d CROSS JOIN d.xs AS e CROSS JOIN ds.T E) s"
+        })
+            check(Bind(sql, ["starAction", "outputType", "trace"]) is { Projections: null } denied &&
+                denied.Items.All(i => i.Source is null && i.Sources is null),
+                "no wildcard proof for a value table, a correlated path or duplicate input aliases: " + sql);
+
+        var nested = Bind("WITH c AS (SELECT CAST(1 AS INT64) AS x) SELECT s.*, s.x AS copied FROM (SELECT c.x FROM c) s",
+            ["starPreview", "trace", "outputType"]);
+        var via = nested.Items.Single(i => i.Origin is ["c", "x"]);
+        var copied = nested.Items.Single(i => i.Name?.Value == "copied");
+        check(copied is { Type.Value.Base: "INT64", Origin: ["s", "x"] } &&
+            nested.Edges.Any(e => e.Kind == "contributes" && e.From == via.Id && e.To == copied.Id) &&
+            nested.Items.Single(i => i.Kind == "star").Source is { } source && nested.Items[source].DefinitionId == via.Scope,
+            "an ordinary nested SELECT retains its cast, CTE lineage and declaration with wildcard hints enabled");
+    }
+
+    private static void OpaqueTables(Action<bool, string> check)
+    {
+        const string table = "`my-proj.ds.events_*`";
+        const string inner = "SELECT 1 AS v FROM " + table;
+        foreach (var extra in new string[][] { [], ["trace"], ["lineage"], ["trace", "lineage"] })
+        {
+            string[] families = ["starAction", "outputType", "ordinal", .. extra];
+            var flat = Bind($"SELECT 3 AS known, * FROM {table} ORDER BY 1", families);
+            check(flat is { Projections: null, Edges.Count: 0, Items: [_, { Name.Value: "known", Type.Value.Base: "INT64", Ordinal: 1 },
+                { Kind: "star", Source: null, Sources: null }, { Kind: "ordinal", Output: 1 }] },
+                "an opaque wildcard table keeps the literal and ordinal without publishing a source");
+            foreach (var text in new[]
+            {
+                $"SELECT 3 AS known, d.* FROM ({inner}) d ORDER BY 1",
+                $"WITH d AS ({inner}) SELECT 3 AS known, d.* FROM d ORDER BY 1"
+            })
+            {
+                var local = Bind(text, families);
+                var known = local.Items.Single(i => i.Name?.Value == "known");
+                check(local.Projections is null && local.Edges.Count == 0 &&
+                    local.Items.Single(i => i.Kind == "star").Source is { } read &&
+                    local.Items.Single(i => i.Kind == "source") is { Id: var id, Local: true, Name.Value: "d", Path: null,
+                        DefinitionId: { } scope } && read == id &&
+                    local.Items.Single(i => i.Scope == scope && i.Kind == "output") is
+                        { Name.Value: "v", Type.Value.Base: "INT64", Origin: null, Relation: null } &&
+                    known.Type?.Value?.Base == "INT64" && local.Items.Single(i => i.Kind == "ordinal").Output == known.Id,
+                    "an explicit local projection remains available over an opaque wildcard table: " + text);
+            }
+            var route = Bind("DECLARE n INT64 DEFAULT 5; INSERT dst(a,b) SELECT d.* FROM (SELECT 1 AS x, 2 AS y) d " +
+                $"UNION ALL SELECT n, s.* FROM {table} s", ["insertTarget", "setMapping", .. families]);
+            var arm = route.Items.Single(i => i.SetOperator == "union");
+            check(route.Items.Where(i => i.Scope == arm.Id).ToArray() is
+                    [{ Name.Value: "n", Type: null, SourceFree: null, Origin: null }, { Kind: "star", Source: null, Sources: null }] &&
+                route.Items.All(i => i.WildcardMatch is null) && route.Edges.Count == 0 && route.Projections is null,
+                "an opaque source cannot turn a column into a script variable or certify a route across a wildcard");
+        }
+        foreach (var sql in new[]
+        {
+            $"WITH {table} AS (SELECT 1 AS v) SELECT 3 AS known, * FROM {table} ORDER BY 1",
+            "SELECT 3 AS known, * FROM `my-proj.ds.events_\\x2a` ORDER BY 1",
+            $"SELECT 3 AS known, * FROM ds.A a JOIN {table} b ON TRUE ORDER BY 1"
+        })
+            check(Bind(sql, ["starAction", "outputType", "ordinal", "trace"]) is { IsIncomplete: true, Projections: null } result &&
+                result.Items.All(i => i.Name?.Value != "known" && i.Kind != "ordinal" && i.Source is null && i.Sources is null),
+                "a dotted shadow, escaped name or partial join cannot take the opaque table fallback: " + sql);
+    }
+
+    private static void WildcardMappings(Action<bool, string> check)
+    {
+        const string unrelated = "SELECT 1 UNION ALL SELECT 2; INSERT T (x) SELECT 3; " +
+            "WITH c AS (SELECT 4 AS n) SELECT COUNT(*), 7 * 2 FROM c; ";
+        const string eligible = "INSERT T (x) SELECT * FROM (SELECT 4 AS x) d";
+        foreach (var family in new[] { "starCount", "starPreview", "starAction" })
+        {
+            var result = Bind(unrelated + eligible, [family]);
+            check(result.Reasons.SequenceEqual(["unknownWidth"]) && result.Edges.Count == 0 &&
+                result.Items.All(i => i.Span.Start >= unrelated.Length) &&
+                result.Items.Single(i => i.Kind == "star").Source is { } source && result.Items[source].Local == true,
+                family + " skips star-free statements and still resolves the INSERT input");
+        }
+
+        const string insert = "INSERT Sales.Target (a, b, c) WITH src AS (SELECT 1 AS x, 2 AS y)\r\n" +
+            "SELECT /* 🧭 */ 7, s.* EXCEPT (y), 9 FROM src s";
+        foreach (var family in new[] { "insertTarget", "trace" })
+        {
+            var result = Bind(insert, [family]);
+            var arm = result.Items.Single(i => i.WildcardMatch == "position");
+            var slots = result.Items.Where(i => i.Scope == arm.Id).ToArray();
+            check(result.Reasons.SequenceEqual(["unknownWidth"]) && arm.Parent == 0 &&
+                slots is [{ Ordinal: 1 }, { Kind: "star", Source: var source }, { Kind: "output", Ordinal: null },
+                    { Kind: "source", Local: true, Name.Value: "s", DefinitionId: not null, Id: var id }] &&
+                source == id && slots[0].Id + 2 == slots[2].Id && result.Edges.Count == 0,
+                $"GoogleSQL {family} leaves consecutive projection IDs around an opaque local gap without pairing its prefix");
+        }
+
+        const string first = "SELECT s.* FROM (SELECT 1 AS a, 2 AS b) s ";
+        const string last = " SELECT 3 AS b, 4 AS a";
+        foreach (var op in new[] { "UNION ALL", "UNION ALL BY NAME", "INTERSECT DISTINCT STRICT CORRESPONDING" })
+        {
+            var result = Bind(first + op + last, ["setMapping"]);
+            var mode = op == "UNION ALL" ? "position" : "name";
+            check(result.Items.Where(i => i.Parent == 0).ToArray() is [{ WildcardMatch: var a }, { WildcardMatch: var b }] &&
+                a == mode && b == mode && result.Items.Any(i => i is { Kind: "star", Source: not null }) &&
+                result.Edges.Count == 0 && result.Reasons.SequenceEqual(["unknownWidth"]),
+                $"GoogleSQL {op} defers the entire route until the local projection is available");
+        }
+        foreach (var op in new[] { "UNION ALL BY NAME ON (b, a)", "UNION ALL CORRESPONDING",
+            "INNER UNION ALL BY NAME", "LEFT OUTER UNION ALL BY NAME", "FULL UNION ALL CORRESPONDING" })
+        {
+            var result = Bind(first + op + last, ["setMapping"]);
+            check(result.Items.Any(i => i is { Kind: "star", Source: not null }) &&
+                result.Items.All(i => i.WildcardMatch is null) && result.Edges.Count == 0,
+                $"GoogleSQL {op} cannot be stitched as a positional or strict-name wildcard route");
+        }
+        var mixed = Bind(first + "UNION ALL BY NAME" + last + " UNION ALL" + last, ["setMapping"]);
+        check(mixed.Items.All(i => i.WildcardMatch is null) && mixed.Edges.Count == 0,
+            "a mixed set never leaves a stitchable named prefix");
+        var unknown = Bind("INSERT T (x, y) SELECT *, 1 FROM Sales.Orders", ["insertTarget", "trace"]);
+        check(unknown.Reasons.Contains("unknownWidth") && unknown.Edges.Count == 0 &&
+            unknown.Items.Single(i => i.Kind == "star") is { Source: null, Sources: null, Replacements: null },
+            "an unverified persistent wildcard never supplies positions or source proofs");
+        var unsupported = Bind("INSERT T (x) WITH d AS (SELECT n AS v FROM UNNEST([1]) n) " +
+            "SELECT q.* REPLACE (q.v AS v) FROM d q", ["trace", "insertTarget"]);
+        check(unsupported.Items.Single(i => i.Kind == "star") is { Source: { } local, Replacements: [var replacement] } star &&
+            unsupported.Items[star.Scope!.Value].WildcardMatch == "position" &&
+            unsupported.Items[local] is { Local: true, Name.Value: "q", DefinitionId: null, Usage: null } &&
+            unsupported.Items[replacement] is { Name.Value: "v", Origin: null, Relation: null, SourceFree: null } &&
+            unsupported.Edges.Count == 0 && unsupported.Projections is null,
+            "a shape-only INSERT can stitch positions without claiming a source for its replacement");
+    }
+
+    private static void WildcardLineage(Action<bool, string> check)
+    {
+        const string sql = "SELECT /* 🧭 */ * EXCEPT (note) REPLACE (l.x + r.y AS x, '🌊' AS y),\r\n" +
+            "r.* REPLACE (CAST(l.x AS STRING) AS y), r.y AS tail " +
+            "FROM (SELECT 1 AS id, 2 AS x, 'a' AS note) l JOIN (SELECT 3 AS id, 4 AS y) r USING (id)";
+        foreach (var family in new[] { "trace", "lineage" })
+        {
+            var result = Bind(sql, [family]);
+            var slots = result.Items.Where(i => i.Kind == "star").ToArray();
+            check(result.Reasons.SequenceEqual(["unknownWidth"]) && slots is
+                [{ Sources: [var a, var b], Replacements: [var x, var y] }, { Source: var right, Replacements: [var cast] }] &&
+                b == right && result.Items[a] is { Name.Value: "l", Local: true, DefinitionId: not null } &&
+                result.Items[b] is { Name.Value: "r", Local: true, DefinitionId: not null } &&
+                result.Items[x] is { Kind: "expression", Name.Value: "x", Origin: null, Type: null } &&
+                sql[result.Items[x].Span.Start..result.Items[x].Span.End] == "l.x + r.y" &&
+                result.Items[y] is { Name.Value: "y", SourceFree: true, Origin: null, Type: null } &&
+                result.Items[cast] is { Name.Value: "y", SourceFree: null, Origin: null, Type: null } &&
+                sql[result.Items[cast].Span.Start..result.Items[cast].Span.End] == "CAST(l.x AS STRING)" &&
+                result.Edges.Where(e => e.To == x).Select(e => result.Items[e.From].Relation).SequenceEqual([a, b]) &&
+                result.Edges.Where(e => e.To == cast).Select(e => result.Items[e.From].Relation).SequenceEqual([a]) &&
+                result.Items.Single(i => i.Name?.Value == "tail") is { Ordinal: null, Relation: var tail } && tail == b,
+                $"GoogleSQL {family} keeps USING contributors and traces each replacement independently of the old column");
+        }
+        var direct = Bind("SELECT * REPLACE (s.y AS x) FROM (SELECT 1 AS x, 2 AS y) s", ["trace"]);
+        check(direct.Items.Single(i => i.Kind == "star").Replacements is [var id] &&
+            direct.Items[id] is { Origin: ["s", "y"], Name.Value: "x", Relation: not null } &&
+            direct.Edges.Any(e => e.To == id && direct.Items[e.From] is { Kind: "output", Name.Value: "y" }),
+            "a direct replacement links the new input to the destination name");
+        var unnamed = Bind("SELECT * FROM (SELECT 1 AS x)", ["lineage"]);
+        check(unnamed.Items is [_, { Parent: 0, Declaration: null } derived, { Name.Value: "x" }, { Source: 4 },
+            { Name: null, Local: true, DefinitionId: null, Usage: "read" } source] && derived.Span == source.Span,
+            "an anonymous wildcard keeps the exact declaring span without inventing a name or a declaration ID");
+        var missing = Bind("SELECT * REPLACE (s.x + s.missing AS y) FROM (SELECT 1 AS x, 2 AS y) s", ["lineage"]);
+        check(missing.Reasons.Contains("unresolved") && missing.Items.Single(i => i.Kind == "star").Replacements is [var orphan] &&
+            missing.Items[orphan] is { Origin: null, SourceFree: null } && missing.Edges.Count == 0,
+            "an unresolved replacement cannot report a partial origin or inherit the replaced column");
     }
 
     private static void ProjectionSites(Action<bool, string> check)
@@ -523,6 +789,11 @@ internal static class GoogleSqlQueryHintChecks
                 [{ Type.Value.Base: "INT64", SourceFree: true }],
                 "invalid scoped operands and duplicate set tails cannot leave links or suppress later statements: " + malformed);
         }
+        var nested = Bind("INSERT T(v) SELECT d.n FROM (SELECT 1 AS n) d UNION ALL SELECT s.n FROM ds.S s", ["trace"]);
+        check(nested.Edges.Where(e => e.Kind == "assigns").ToArray() is [{ From: var firstArm, To: 1 }] &&
+            nested.Items[firstArm].Origin is ["d", "n"] && nested.Edges.Any(e => e.Kind == "branch" &&
+                e.To == firstArm && nested.Items[e.From].Origin is ["ds", "S", "n"]),
+            "nested scopes cannot displace the first projected slot used as the assignment and set endpoint");
         var writes = Bind("CREATE TEMP TABLE t AS SELECT 1 AS v; INSERT t(v) SELECT 2; INSERT t(v) VALUES (3); SELECT v FROM t", ["lineage"]);
         check(!writes.IsIncomplete && writes.Items.Where(i => i.DefinitionId is not null).Select(i => i.Usage)
                 .SequenceEqual(["write", "write", "read"]) && writes.Items.Count(i => i.SourceFree == true) == 3 &&
@@ -552,6 +823,20 @@ internal static class GoogleSqlQueryHintChecks
             check(sessionInsert.Edges is [{ Kind: "assigns" }] && sessionSet.Edges is [{ Kind: "branch" }] &&
                 sessionInsert.Items.Concat(sessionSet.Items).All(i => i.Type is null && i.Kind != "source" && i.Origin is null),
                 "flat GoogleSQL INSERT and set arms keep positional routes independently of session metadata and tracing");
+            var child = Bind("DECLARE n INT64 DEFAULT 5; INSERT dst(a,b,c) SELECT 7, n, s.* FROM _SESSION.scratch s",
+                ["outputType", .. extra]);
+            check(child.Items.Where(i => i.Kind is "output" or "star").ToArray() is
+                    [{ Type.Value.Base: "INT64", Ordinal: 1 }, { Type: null, SourceFree: null }, { Kind: "star", Source: null, Sources: null }] &&
+                child.Items.All(i => i.Kind != "source" && i.Origin is null && i.Relation is null) && child.Projections is null,
+                "an INSERT session wildcard preserves the literal without promoting a possible column to a script variable");
+            var sessionStar = Bind("INSERT dst(a,b) SELECT d.* FROM (SELECT 1 AS x, 2 AS y) d " +
+                "UNION ALL SELECT 7, s.* FROM _SESSION.scratch s", ["outputType", "insertTarget", "setMapping", .. extra]);
+            var arm = sessionStar.Items.Single(i => i.SetOperator == "union");
+            check(sessionStar.IsIncomplete && sessionStar.Edges.All(e => e.Kind is not ("assigns" or "branch" or "branchByName")) &&
+                sessionStar.Items.Where(i => i.Scope == arm.Id).ToArray() is
+                    [{ Type.Value.Base: "INT64", Ordinal: 1 }, { Kind: "star", Source: null, Sources: null }] &&
+                sessionStar.Items.All(i => i.WildcardMatch is null),
+                "the explicit literal survives but an unresolved GoogleSQL session star cannot certify a set or INSERT width");
             var sessionCte = Bind("DECLARE n INT64 DEFAULT 5; WITH c AS (SELECT 7 AS k, n FROM _SESSION.scratch ORDER BY 1) " +
                 "SELECT c.k FROM c", ["outputType", "nullability", "ordinal", .. extra]);
             check(sessionCte.Items.Where(i => i.Kind == "output").ToArray() is [{ Type.Value.Base: "INT64" } literal,
@@ -802,6 +1087,13 @@ internal static class GoogleSqlQueryHintChecks
         var wide = "SELECT " + string.Join(',', Enumerable.Repeat("1", QueryHintBuilder.MaxItems));
         check(Bind(deep) is { IsIncomplete: true, Items.Count: 0 } && Bind(wide) is { Reasons: ["budget"], Items.Count: 0 },
             "GoogleSQL parser depth and graph limits fail closed");
+        // 99 whole-row stars over 40 inputs, 38 qualified stars, and two contributors to t0.x.
+        var columns = string.Join(',', Enumerable.Repeat("*", 99).Concat(Enumerable.Repeat("t0.*", 38)));
+        var sources = string.Join(" CROSS JOIN ", Enumerable.Range(0, 40).Select(i => $"c t{i}"));
+        var sql = $"WITH c AS (SELECT 1 AS x) SELECT t0.x, {columns}";
+        check(Bind($"{sql} FROM {sources}", ["trace"]) is { Reasons: ["unknownWidth"], Edges.Count: 2 } &&
+            Bind($"{sql} REPLACE (2 AS x) FROM {sources}", ["trace"]) is { Reasons: ["budget"], Items.Count: 0, Edges.Count: 0 },
+            "one REPLACE reference above the combined wildcard and trace limit retires the whole GoogleSQL graph");
         check(Bind("SELECT 1 AS `x\u202ey`") is { IsIncomplete: true, Items: [_, { Name: null, Type.Value.Base: "INT64" }] },
             "unsafe alias is never emitted as metadata");
         try { Bind("SELECT 1", token: new CancellationToken(true)); check(false, "cancelled GoogleSQL analysis returned"); }
@@ -821,8 +1113,8 @@ internal static class GoogleSqlQueryHintChecks
             new() { Name = "tags", Type = "STRING", Mode = "REPEATED" }, new() { Name = "note", Type = "STRING" });
         var other = Schema(Field("Id"), Field("number"));
         var read = new BigQueryReader(search.Limits, search.Pool, null).Read(Project, Dataset, [
-            Entry("Orders", complete), Entry("orders", other), Entry("Legacy", complete with { Metadata = null }),
-            Entry("té", complete),
+            Entry("Orders", complete), Entry("orders", other), Entry("Twin", other),
+            Entry("t\u00e9", other), Entry("Legacy", complete with { Metadata = null }),
             Entry("Unconfirmed", complete with { Unconfirmed = true }), Entry("PutBack", complete with { PutBack = true }),
             Entry("Prior", complete with { Carried = true, Stale = true }), Entry("Cut", complete with { ColumnsCut = true }),
             Entry("Bulk", complete with { Metadata = BigQueryMetadata.Bulk, Bulk = true }),
@@ -831,6 +1123,7 @@ internal static class GoogleSqlQueryHintChecks
             Entry("MissingPaths", Schema(Field("x"), Field("with.dot"))), Entry("Duplicates", Schema(Field("x"), Field("X"))),
             Entry("MissingFields", Schema(Field("x"), new() { Name = "s", Type = "RECORD" })),
             Entry("Pseudo", Schema(Field("x"), Field("_PartitionTime"))),
+            Entry("FullWidth", Schema([.. Enumerable.Range(0, QueryHintBuilder.MaxItems).Select(i => Field("c" + i))])),
             Entry("Wide", Schema([.. Enumerable.Range(0, QueryHintBuilder.MaxItems + 1).Select(i => Field("c" + i))]))
         ], children: true, definitions: true)!;
         index.Put(read);
@@ -847,39 +1140,42 @@ internal static class GoogleSqlQueryHintChecks
         {
             const string sql = "SELECT t.* FROM Sales.Orders AS t";
             var result = Stars(sql, family);
-            check(result is { Reasons: ["unknownWidth"], Items: [_, { Name.Value: "t", Local: null, Path: [Project, Dataset, "Orders"] },
-                    { Kind: "star", Source: 1 }], Projections: [{ Path: [Project, Dataset, "Orders"], Columns: ["Id", "items", "tags", "note"] } shape] }
-                && sql[result.Items[1].Span.Start..result.Items[1].Span.End] == "Sales.Orders"
-                && sql[result.Items[2].Span.Start..result.Items[2].Span.End] == "t.*"
+            check(result is { Reasons: ["unknownWidth"], Items: [_, { Kind: "star", Source: 2 },
+                    { Name.Value: "t", Local: null, Path: [Project, Dataset, "Orders"], DefinitionId: null }],
+                    Projections: [{ Path: [Project, Dataset, "Orders"], Columns: ["Id", "items", "tags", "note"] } shape] }
+                && sql[result.Items[2].Span.Start..result.Items[2].Span.End] == "Sales.Orders"
+                && sql[result.Items[1].Span.Start..result.Items[1].Span.End] == "t.*"
                 && (family == "starPreview" ? shape.Types is ["INT64", "ARRAY<STRUCT>", "ARRAY<STRING>", null] : shape.Types is null),
                 family + " projects only exact root fields in REST order and leaves the missing mode unknown");
         }
         var joined = Stars("SELECT *, r.* FROM Sales.Orders l JOIN Sales.orders r USING (Id)");
-        check(joined is { Items: [_, { Name.Value: "l" }, { Name.Value: "r" }, { Sources: [1, 2] }, { Source: 2 }],
+        check(joined is { Items: [_, { Sources: [3, 4] }, { Source: 4 }, { Name.Value: "l" }, { Name.Value: "r" }],
                 Projections: [{ Path: [Project, Dataset, "Orders"] }, { Path: [Project, Dataset, "orders"], Columns: ["Id", "number"] }] },
             "case-sensitive BigQuery table names retain separate projections in join order");
         check(Stars("SELECT l.*, r.* FROM Orders l JOIN `varia-emulator.Sales.Orders` r USING (Id); SELECT * FROM Sales.Orders")
-                is { Projections.Count: 1, Items: [_, { Id: 1 }, { Id: 2 }, { Source: 1 }, { Source: 2 }, _, { Id: 6 }, { Source: 6 }] },
+                is { Projections.Count: 1, Items: [_, { Source: 3 }, { Source: 4 }, { Id: 3 }, { Id: 4 }, _, { Source: 7 }, { Id: 7 }] },
             "resolved paths deduplicate across aliases, spellings and statements without reusing syntax IDs");
         check(Stars("WITH Orders AS (SELECT 1 AS Id) SELECT * FROM Orders l JOIN Sales.orders r USING (Id)")
-                is { Items: [_, { Local: true, Path: null }, { Path: [Project, Dataset, "orders"] }, { Sources: [1, 2] }], Projections.Count: 1 },
+                is { Items: [_, { Declaration: "Orders" }, _, _, { Sources: [5, 6] }, { Local: true, DefinitionId: 1, Path: null },
+                    { Path: [Project, Dataset, "orders"] }], Projections.Count: 1 },
             "a local CTE shadows the configured dataset while an independent explicit object stays available");
         check(Stars("SELECT t.* EXCEPT (note) REPLACE (4 AS Id) FROM Sales.Orders t") is
-                { Items: [_, { Name.Value: "t" }, { Source: 1 }], Projections: [{ Columns: ["Id", "items", "tags", "note"] }] },
+                { Items: [_, { Source: 2 }, { Name.Value: "t" }], Projections: [{ Columns: ["Id", "items", "tags", "note"] }] },
             "the helper receives the original shape before exclusions and replacements");
         var adjacent = Stars("SELECT t.Id, t.*, t.Id AS tail FROM Sales.Orders t ORDER BY 1", "starAction", "trace", "outputType", "ordinal");
-        check(adjacent is { Items: [_, { Name.Value: "t", Path: [Project, Dataset, "Orders"] },
-                { Type.Value.Base: "INT64", Ordinal: 1, Origin: [Dataset, "Orders", "Id"], Qualifier: "t", Relation: 5 },
-                { Source: 1 }, { Type.Value.Base: "INT64", Ordinal: null, Relation: 5 },
-                { Id: 5, Name.Value: "Orders", Usage: "read", Path: null }, { Kind: "ordinal", Output: 2 }],
-                Edges: [{ From: 5, To: 2 }, { From: 5, To: 4 }] },
-            "a wildcard alias does not replace the syntax relation for adjacent outputs, ordinal targets and trace IDs");
+        check(adjacent is { Items: [_,
+                { Type.Value.Base: "INT64", Ordinal: 1, Origin: [Dataset, "Orders", "Id"], Qualifier: "t", Relation: 4 },
+                { Source: 4 }, { Type.Value.Base: "INT64", Ordinal: null, Relation: 4 },
+                { Id: 4, Name.Value: "t", Usage: "read", Path: [Project, Dataset, "Orders"] }, { Kind: "ordinal", Output: 1 }],
+                Edges: [{ From: 4, To: 1 }, { From: 4, To: 3 }] },
+            "adjacent outputs and the wildcard share one verified source, without shifting ordinal targets");
         check(Stars("SELECT r.*, r.* FROM Sales.Orders l JOIN Sales.orders r USING (Id)") is
-            { Items: [_, { Name.Value: "r", Path: [Project, Dataset, "orders"] }, { Source: 1 }, { Source: 1 }],
+            { Items: [_, { Source: 4 }, { Source: 4 }, { Path: null }, { Name.Value: "r", Path: [Project, Dataset, "orders"] }],
                 Projections: [{ Path: [Project, Dataset, "orders"] }] },
             "repeated qualified stars share their selected source without sending the other table's projection");
         check(Stars("SELECT l.* EXCEPT (missing), r.* FROM Sales.Orders l JOIN Sales.orders r USING (Id)") is
-            { Items: [_, { Name.Value: "r" }, { Source: null }, { Source: 1 }], Projections: [{ Path: [Project, Dataset, "orders"] }] },
+            { Items: [_, { Source: null }, { Source: 4 }, { Path: null }, { Name.Value: "r" }],
+                Projections: [{ Path: [Project, Dataset, "orders"] }] },
             "an unsupported modifier cannot leave an unused projection or prevent an independent expansion");
         var mixed = Stars("WITH c AS (SELECT 1 AS Id) SELECT c.Id, o.*, c.* FROM c JOIN Sales.Orders o USING (Id)",
             "lineage", "starPreview", "outputType");
@@ -888,8 +1184,55 @@ internal static class GoogleSqlQueryHintChecks
             mixed.Items[persistent] is { Name.Value: "o", Path: [Project, Dataset, "Orders"] } &&
             mixed.Items[local] is { Local: true, Name.Value: "c" } &&
             mixed.Items.Single(i => i.Origin is not null) is { Origin: ["c", "Id"], Relation: { } relation } &&
-            mixed.Items[relation] is { Usage: "read", DefinitionId: { } declaration } && mixed.Items[declaration].Declaration == "c",
+            relation == local && mixed.Items[relation] is { Usage: "read", DefinitionId: { } declaration } && mixed.Items[declaration].Declaration == "c",
             "closing a CTE over an explicit name preserves local edges beside independent catalog and local stars");
+
+        const string insert = "INSERT Sales.Target (a, b, c) SELECT 7, r.* EXCEPT (Id) " +
+            "REPLACE (CAST(l.Id AS STRING) AS number), 9 FROM Sales.Orders l JOIN Sales.orders r USING (Id)";
+        foreach (var family in new[] { "insertTarget", "trace", "lineage" })
+        {
+            var route = Stars(insert, family);
+            var arm = route.Items.Single(i => i.WildcardMatch == "position");
+            check(arm.Parent == 0 && route.Items.Where(i => i.Scope == arm.Id).Take(5).ToArray() is
+                    [{ Ordinal: 1 }, { Id: 6, Source: 9 }, { Ordinal: null }, { Usage: "read", Path: null },
+                        { Name.Value: "r", Path: [Project, Dataset, "orders"] }] &&
+                route.Projections is [{ Columns: ["Id", "number"], Types: null }] &&
+                (family == "insertTarget" ? route.Items[6].Replacements is null && route.Edges.Count == 0 :
+                    route.Items[6].Replacements is [10] && route.Items[10] is { Name.Value: "number", Origin: null } replacement &&
+                    insert[replacement.Span.Start..replacement.Span.End] == "CAST(l.Id AS STRING)" &&
+                    route.Items[11] is { Origin: [Dataset, "Orders", "Id"], Relation: 8 } &&
+                    route.Edges is [{ From: 11, To: 10 }, { From: 8, To: 11 }]),
+                family + " uses the selected second input's original order and traces only the replacement expression");
+        }
+        var twins = Stars("SELECT a.* FROM Sales.orders a UNION ALL BY NAME SELECT b.* FROM Sales.Twin b", "setMapping");
+        check(twins.Items.Where(i => i.Parent == 0).ToArray() is [{ WildcardMatch: "name" }, { WildcardMatch: "name" }] &&
+            twins.Projections is [{ Path: [Project, Dataset, "orders"] }, { Path: [Project, Dataset, "Twin"] }] &&
+            twins.Edges.Count == 0, "identical field payloads never conflate named set inputs at distinct physical paths");
+        var rejectedArm = Stars("INSERT T (a,b) SELECT * FROM Sales.orders UNION ALL SELECT * FROM _SESSION.missing", "insertTarget");
+        check(rejectedArm.Projections is [{ Path: [Project, Dataset, "orders"] }] && rejectedArm.Edges.Count == 0 &&
+            rejectedArm.Items.All(i => i.WildcardMatch is null), "an unresolved later FROM cannot make a prefix look like a complete INSERT");
+        check(Stars("SELECT * FROM Sales.FullWidth; SELECT * FROM Sales.orders") is
+            { Reasons: ["budget"], Projections: null, Items.Count: 0, Edges.Count: 0 },
+            "a second projection exceeding the cumulative column budget retires the whole graph");
+        var unrelated = Stars("SELECT * FROM Sales.FullWidth; SELECT * FROM Sales.orders; " +
+            "INSERT Sales.Target (dest) SELECT 1 AS src", "outputType", "insertTarget");
+        check(unrelated is { Projections: null, Reasons: ["unknownWidth"], Edges: [{ Kind: "assigns", From: var src }] } &&
+            unrelated.Items[src] is { Name.Value: "src", Type.Value.Base: "INT64" } &&
+            unrelated.Items.Count(i => i.Kind == "star" && i.Source is null) == 2,
+            "unrelated GoogleSQL wildcards cannot spend the column budget of a later typed INSERT");
+        foreach (var (sql, family) in new[]
+        {
+            ("SELECT 1, * FROM Sales.orders UNION ALL SELECT 2, 3, 4", "insertTarget"),
+            ("INSERT Sales.Target (a, b, c) SELECT 1, * FROM Sales.orders", "setMapping"),
+            ("SELECT 1 AS x, * FROM Sales.orders UNION ALL CORRESPONDING SELECT 2 AS x", "setMapping")
+        })
+        {
+            var unmapped = Stars(sql, "outputType", family);
+            check(unmapped.Projections is null && unmapped.Items.Any(i => i.Type?.Value?.Base == "INT64") &&
+                unmapped.Items.Any(i => i is { Kind: "star", Source: null, Sources: null }) &&
+                unmapped.Items.All(i => i.WildcardMatch is null),
+                family + " leaves an ineligible wildcard opaque and preserves explicit output types");
+        }
 
         const string mixedTemp = "CREATE TEMP TABLE `Té` AS SELECT 'x' AS Id; ";
         foreach (var prefix in new[] { "WITH `Té` AS (SELECT 'x' AS Id) ", mixedTemp, mixedTemp + "DROP TABLE `Té`; " })
@@ -930,6 +1273,8 @@ internal static class GoogleSqlQueryHintChecks
                 "a partial, indirect or incorrectly cased schema never proves a wildcard on " + table);
         foreach (var sql in new[]
         {
+            "WITH `T\u00e9` AS (SELECT 1 AS x) SELECT * FROM `t\u00e9`",
+            "CREATE TEMP TABLE `T\u00e9` AS SELECT 1 AS x; DROP TABLE `T\u00e9`; SELECT * FROM `t\u00e9`",
             "WITH Orders AS (SELECT 1 AS x) SELECT * FROM orders", "SELECT * FROM Sales.orders Sales, Sales.Orders t",
             "WITH `Sales.Orders` AS (SELECT 1 AS x) SELECT * FROM `Sales.orders`",
             "SELECT * FROM _SESSION.Orders", "SELECT * FROM sales.Orders", "SELECT * FROM `varia-emulator.Sales.Orders*`",

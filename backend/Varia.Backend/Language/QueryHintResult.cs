@@ -15,7 +15,9 @@ internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, in
     string[]? Destination = null, string? SetOperator = null, int? ValuesRow = null,
     string[]? Origin = null, string? Qualifier = null, int? Relation = null, string? DeclarationKind = null,
     string? Declaration = null, QueryHintSpan? Identifier = null, int? DefinitionId = null, string? Usage = null,
-    bool? SourceFree = null, string[]? Path = null, bool? Local = null, int[]? Sources = null);
+    bool? SourceFree = null,
+    string[]? Path = null, bool? Local = null, int[]? Sources = null,
+    int[]? Replacements = null, string? WildcardMatch = null);
 internal sealed record QueryHintProjection(string[] Path, string[] Columns, string?[]? Types = null);
 internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
 internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
@@ -111,10 +113,14 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         if (item.Kind != "star" && (item.Source is not null || item.Sources is not null) ||
             item.Sources is { } ids && (item.Source is not null || ids.Length is < 2 or > MaxStarSources || ids.Distinct().Count() != ids.Length) ||
             item.Kind != "source" && (item.Path is not null || item.Local is not null) || item.Local is false ||
-            item.Path is { } path && (item.Local is not null || !ProjectionPath(path)) ||
+            item.Path is { } path && (item.Local is not null || item.DefinitionId is not null || !ProjectionPath(path)) ||
             item.Kind is not ("output" or "target") && item.Ordinal is not null ||
             item.Kind == "target" && item.Ordinal is null || item.Ordinal is <= 0 or > TsqlLanguageService.MaxTextCharacters) throw Invalid();
         var bytes = item.Name?.Value is { } name ? LabelBytes(name) : 0;
+        if (item.WildcardMatch is { } match && (item.Kind != "scope" || item.Parent is null ||
+            match is not ("position" or "name") || match == "name" && request.Context.ProviderId != Providers.BigQuery)) throw Invalid();
+        if (item.Replacements is { } replacements && (item.Kind != "star" || request.Context.ProviderId != Providers.BigQuery ||
+            replacements.Length is < 1 or > MaxItems || replacements.Distinct().Count() != replacements.Length)) throw Invalid();
         if (item.SourceFree is not null && (item.SourceFree != true || item.Kind is not ("expression" or "output") ||
             item.Origin is not null || item.Relation is not null)) throw Invalid();
         if (item.Origin is not null || item.Qualifier is not null || item.Relation is not null)
@@ -145,6 +151,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         }
         if (item.Path is not null) bytes += item.Path.Sum(LabelBytes);
         starReferences += item.Sources?.Length ?? (item.Source is null ? 0 : 1);
+        starReferences += item.Replacements?.Length ?? 0;
         if (starReferences > MaxEdges - edges.Count) { exhausted = true; return false; }
         if (!Fits(bytes)) return false;
         if (item.Kind == "star") Incomplete("unknownWidth");
@@ -167,6 +174,16 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             BqNames.IsProject(path[0]) && BqNames.IsDataset(path[1]) && BqNames.IsTable(path[2]) &&
             !path[1].Equals("_SESSION", StringComparison.OrdinalIgnoreCase) &&
             !path[1].Equals("INFORMATION_SCHEMA", StringComparison.OrdinalIgnoreCase));
+
+    // A partial set cannot prove a wildcard mapping. Publish a route only after its last arm binds.
+    internal void WildcardRoute(int scope, string match)
+    {
+        if (exhausted) return;
+        if (!items.TryGetValue(scope, out var item) || item.Kind != "scope" || item.Parent is null ||
+            item.WildcardMatch is not null || match is not ("position" or "name") ||
+            match == "name" && request.Context.ProviderId != Providers.BigQuery) throw Invalid();
+        items[scope] = item with { WildcardMatch = match };
+    }
 
     // One complete visible list per exact path. Nested calls never duplicate or split a projection.
     internal bool Project(QueryHintProjection projection)
@@ -195,14 +212,19 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         var unreferenced = projections.Count > 0 ? projections.Keys.ToHashSet() : null;
         foreach (var item in items.Values)
         {
-            if (item.Path is { } path && !projections.ContainsKey((path[0], path[1], path[2]))) throw Invalid();
-            if (item.Source is { } id) CheckSource(item, id);
-            if (item.Sources is not null)
-                foreach (var key in item.Sources) CheckSource(item, key);
             if (item.Relation is { } relation && (!items.TryGetValue(relation, out var input) || input.Kind != "source" || input.Scope != item.Scope))
                 throw Invalid();
             if (item.DefinitionId is { } definition && (!items.TryGetValue(definition, out var scope) ||
                 scope.Kind != "scope" || scope.DeclarationKind is null)) throw Invalid();
+            if (item.Path is { } path && !projections.ContainsKey((path[0], path[1], path[2]))) throw Invalid();
+            if (item.Source is { } id) CheckSource(item, id);
+            if (item.Sources is not null)
+                foreach (var key in item.Sources) CheckSource(item, key);
+            if (item.Replacements is not null)
+                foreach (var key in item.Replacements)
+                    if (!items.TryGetValue(key, out var expression) || expression.Kind != "expression" ||
+                        expression.Scope != item.Scope || expression.Name?.Value is null ||
+                        expression.Span.Start < item.Span.Start || expression.Span.End > item.Span.End) throw Invalid();
         }
         if (unreferenced is { Count: > 0 }) throw Invalid();
         return new(request.Version, request.Context.ProviderId, [.. items.Values], edges, reasons.Count != 0, [.. reasons],

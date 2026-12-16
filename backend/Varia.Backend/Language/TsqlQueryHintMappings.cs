@@ -10,7 +10,21 @@ internal sealed partial class TsqlQueryHints
         if (!inserts && !trace && !lineage)
         {
             if (insert.InsertSource is ValuesInsertSource && !types && !nullability) return;
-            if (insert.InsertSource is SelectInsertSource source && !Projections && (!sets || source.Select is QuerySpecification)) return;
+            if (insert.InsertSource is SelectInsertSource source && !Projections &&
+                (!sets || source.Select is QuerySpecification) &&
+                (!starLabels || source.Select is QuerySpecification query && !HasStar(query))) return;
+        }
+        // An omitted destination list proves no assignments. The SELECT's own star sources,
+        // local projection and set positions are independent of the destination order.
+        if (insert.Columns.Count == 0 && (Projections || sets || trace || lineage || starLabels) &&
+            insert.InsertSource is SelectInsertSource input && insert.OutputClause is null && insert.OutputIntoClause is null &&
+            insert.Target is NamedTableReference or VariableTableReference)
+        {
+            if (inserts || trace) facts.Incomplete("unsupported");
+            var before = slots.Count;
+            MapSelect(input.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
+            // Unsupported branches can return before Targets records a known local write.
+            if (slots.Count != before || OverBudget || !lineage && !trace) return;
         }
         if (insert.Columns.Count == 0 && (lineage || trace))
         {
@@ -96,7 +110,7 @@ internal sealed partial class TsqlQueryHints
         }
 
         var root = slots.Count;
-        slots.Add((new(root, "scope", span, Destination: path), null));
+        slots.Add((new(root, "scope", span, Destination: insert.Columns.Count > 0 ? path : null), null));
         foreach (var column in insert.Columns)
         {
             token.ThrowIfCancellationRequested();
@@ -117,7 +131,9 @@ internal sealed partial class TsqlQueryHints
             facts.Incomplete("unsupported");
             return;
         }
-        if (!Projections && !trace && !lineage && (insert is null || !inserts) && branches.Count == 1) return;
+        var known = !branches.Any(b => HasStar(b.Query));
+        if (!Projections && !trace && !lineage && (insert is null || !inserts) &&
+            (!sets || branches.Count == 1) && (!starLabels || known)) return;
         var root = slots.Count;
         if (insert is null) slots.Add((new(root, "scope", span, ReturnsRows: true), null));
         else if (!Targets(insert, span, clause)) return;
@@ -125,8 +141,9 @@ internal sealed partial class TsqlQueryHints
 
         // Prove the entire route before publishing even a matching prefix. Each nested output keeps
         // its own input facets. A set result or write conversion would require separate evidence.
-        var width = insert?.Columns.Count ?? branches[0].Query.SelectElements.Count;
-        var known = !branches.Any(b => b.Query.SelectElements.Any(element => element is SelectStarExpression));
+        var destination = insert?.Columns.Count ?? 0;
+        var width = destination > 0 ? destination : branches[0].Query.SelectElements.Count;
+        var route = destination > 0 && (inserts || trace) || branches.Count > 1 && (sets || trace || lineage);
         var matches = known && branches.All(b => b.Query.SelectElements.Count == width);
         if (known && !matches) facts.Incomplete("unsupported");
         var starts = new List<int>();
@@ -134,15 +151,18 @@ internal sealed partial class TsqlQueryHints
         {
             token.ThrowIfCancellationRequested();
             var scope = slots.Count;
-            slots.Add((new(scope, "scope", Span(query), Parent: root, SetOperator: operation), null));
+            slots.Add((new(scope, "scope", Span(query), Parent: root, SetOperator: operation,
+                WildcardMatch: route && !known ? "position" : null), null));
             var first = Project(query, scope, 0);
             if (OverBudget) return;
+            if ((route || starLabels || trace || lineage) && first >= 0 && HasStar(query))
+                PlanStars(clause, query, first);
             // A failed local binding leaves no output list for this branch. Never link a partial route.
             if (first < 0) matches = false;
             starts.Add(first);
         }
-        if (!matches || !(sets || trace || lineage || insert is not null && inserts)) return;
-        if (insert is not null && (inserts || trace)) Pair("assigns", starts[0], root + 1, width);
+        if (!matches || !route) return;
+        if (destination > 0 && (inserts || trace)) Pair("assigns", starts[0], root + 1, width);
         foreach (var other in starts.Skip(1)) Pair("branch", other, starts[0], width);
     }
 
@@ -154,7 +174,7 @@ internal sealed partial class TsqlQueryHints
         if (expression.ForClause is not null) return false;
         if (expression is QuerySpecification query)
         {
-            if (!Flat(query) && (!SimpleProjection(query) ||
+            if (!Flat(query) && (!SimpleProjection(query) || !(stars && HasStar(query)) &&
                 query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])) return false;
             branches.Add((query, operation));
             return true;

@@ -212,9 +212,11 @@ export class QueryHintController implements Disposable {
     }
     const slot: Slot = {
       editor: instance, page, dispose: release, visible: false, composing: false, held: false, reveal: false,
-      trace: new QueryHintTrace(instance, this.deps.quickInput, graph => !!slot.binding &&
+      trace: new QueryHintTrace(instance, this.deps.quickInput, (graph, ownerOnly) => !!slot.binding &&
         this.deps.documents.getSnapshot().activeId === slot.binding.id && this.target(slot.binding.id) === slot &&
-        slot.binding.model.getVersionId() === graph.version && this.service.get(slot.binding.model) === graph)
+        slot.binding.model.getVersionId() === graph.version && (slot.stars && !ownerOnly
+          ? slot.stars.current(graph, this.service.get(slot.binding.model))
+          : this.service.get(slot.binding.model) === graph))
     }
     this.slots.set(instance, slot)
     const refresh = () => {
@@ -337,6 +339,11 @@ export class QueryHintController implements Disposable {
       } else if ((reconfigure || repaint === slot) && previous?.families.includes('trace') && slot.demand.families.includes('trace')) {
         // Changing the requested families can evict this graph synchronously in demandChanged.
         if (familiesChanged) slot.trace.suspendPin()
+        else if (reconfigure && slot.stars && slot.facts) {
+          // Rebuilding the wildcard view also replaces its stitched graph. Save the
+          // route while it still owns the view and re-prove it after resolution.
+          slot.trace.suspendPin({ previous: slot.facts, next: slot.facts })
+        }
         if (reconfigure) {
           // A setting can revoke a pending expansion without changing the requested families.
           slot.stars?.dispose()
@@ -426,31 +433,35 @@ export class QueryHintController implements Disposable {
     const caret = model.getOffsetAt(position)
     const cursor = JSON.stringify([caret, selections])
     const view = this.view(slot, binding)
-    // A jump and a manual move can finish at the last painted position within one frame.
-    if (slot.demand.families.includes('trace')) slot.trace.update(facts, values, view)
-    if (slot.facts === facts && slot.cursor === cursor) return
-    slot.cursor = cursor
-    const actions: QueryHintAction[] = []
-    const items: QueryHintLabel[] = projectionLabels(facts, {
-      text: model.getValue(), caret, selections, settings: values, view
-    }).map(({ anchor, label, evidence, projection, priority }) => {
-      const { lineNumber, column } = model.getPositionAt(anchor)
-      return { line: lineNumber, column, label, evidence, projection, priority }
-    })
-    if (slot.demand.families.some(id => id === 'starPreview' || id === 'starCount' || id === 'starAction') &&
+    const mappings = slot.demand.families.some(id => id === 'insertTarget' || id === 'setMapping' || id === 'lineage' || id === 'trace')
+    if ((mappings || slot.demand.families.some(id => id === 'starPreview' || id === 'starCount' || id === 'starAction')) &&
       facts.items.length <= values['textEditor.queryHints.maxItems'] && facts.items.some(node => node.kind === 'star')) {
       if (!slot.stars) {
         const stars: WildcardHints = new WildcardHints({
           editor, model, facts, resolver: this.deps.sqlQuickFixes, quickInput, budget: this.hintBudget,
           current: () => slot.stars === stars && slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
             this.service.get(model) === facts && model.getVersionId() === facts.version,
+          beforeRefresh: () => slot.trace.suspendPin({ previous: facts, next: facts }),
           repaint: () => { slot.cursor = undefined; this.queue(slot) }
         })
         slot.stars = stars
       }
-      slot.stars.refresh()
-      items.push(...slot.stars.labels(values, this.view(slot, binding), caret, selections, actions))
+      slot.stars.refresh(mappings ? values['textEditor.queryHints.maxItems'] : undefined)
     }
+    const graph = slot.stars?.graph ?? facts
+    // Keep a command waiting for the same snapshot's visible wildcard resolutions.
+    if (slot.stars?.resolving) slot.trace.retire()
+    else if (slot.demand.families.includes('trace')) slot.trace.update(graph, values, view, facts)
+    if (slot.facts === facts && slot.cursor === cursor) return
+    slot.cursor = cursor
+    const actions: QueryHintAction[] = []
+    const items: QueryHintLabel[] = projectionLabels(graph, {
+      text: model.getValue(), caret, selections, settings: values, view
+    }).map(({ anchor, label, evidence, projection, priority }) => {
+      const { lineNumber, column } = model.getPositionAt(anchor)
+      return { line: lineNumber, column, label, evidence, projection, priority }
+    })
+    if (slot.stars) items.push(...slot.stars.labels(values, view, caret, selections, actions))
     limitHintLabels(items, actions, values['textEditor.queryHints.maxItems'])
     if (slot.facts === facts && sameLabels(items, slot.labels)) return
     this.clearLabels(slot)
@@ -560,6 +571,11 @@ export class QueryHintController implements Disposable {
     if (slot.binding !== binding) return false
     if (this.service.get(binding.model)) {
       this.paint(slot)
+      // A viewport change can defer even a cached command until its stars resolve.
+      if (slot.stars?.resolving) {
+        command.onMissing = onMissing
+        return true
+      }
       return slot.trace.visible
     }
     // Cached failures are reported by the caller. A pending command owns its deferred feedback.

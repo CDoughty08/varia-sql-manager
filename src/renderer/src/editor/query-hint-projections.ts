@@ -2,6 +2,7 @@ import { queryHintLimits, type QueryHintGraph, type QueryHintItem, type QueryHin
 import { showsHint, type HintView } from '../../../shared/query-hints/visibility'
 import { hintPrefix, type HintOverrides } from '../../../shared/settings/query-hints'
 import { mappingLabels } from './query-hint-mappings'
+import { wildcardDetails } from './query-hint-wildcard-mappings'
 import { lineageLabels } from './query-hint-lineage'
 import { hintEvidenceLimit } from './query-hint-layout'
 
@@ -147,15 +148,25 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     }
     if (item.kind !== 'output') continue
     const span = { start: item.aliasStart ?? item.span.start, end: item.aliasEnd ?? item.span.end }
+    // Keep room for the arrow and its destination, even with a long wildcard column name.
+    const limit = compact ? 64 : 384
+    const input = wildcardDetails(item) && item.name && 'value' in item.name ? item.name.value : undefined
+    const prefixed = (label: string) => {
+      if (!input) return short(label, limit)
+      const name = short(input, Math.max(limit / 2, limit - label.length - 1))
+      return short(name + ' ' + label, limit)
+    }
     if (accept('lineage', item, true, span)) {
       const source = lineage(item)
       if (source && accept('lineage', item, source.smart, span)) {
-        add('lineage', span, short(source.label, compact ? 64 : 384), short(source.evidence, hintEvidenceLimit), item.scope)
+        add('lineage', span, prefixed(source.label), short(source.evidence, hintEvidenceLimit), item.scope)
       }
     }
-    for (const mapping of mappings(item)) {
+    // Let qualification yield to the destination column before the combined label is shortened.
+    const available = input ? limit - Math.min(input.length, limit / 2) - 1 : limit
+    for (const mapping of mappings(item, available)) {
       if (!mapping || !accept(mapping.id, item, mapping.smart, span)) continue
-      add(mapping.id, span, short(mapping.label, compact ? 64 : 384), mapping.evidence, item.scope)
+      add(mapping.id, span, prefixed(mapping.label), mapping.evidence, item.scope)
     }
     const smart = item.form !== 'column' || item.aliasEnd !== undefined || item.aliasStart !== undefined ||
       caret >= span.start && caret <= span.end

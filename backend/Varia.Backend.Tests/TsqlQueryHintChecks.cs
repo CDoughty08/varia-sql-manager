@@ -214,6 +214,40 @@ internal static class TsqlQueryHintChecks
             families: ["starCount", "outputType"]);
         check(Outputs(nested) is [{ Type.Value.Base: "tinyint" }, { Kind: "star", Source: not null }],
             "enabling wildcard counts leaves CTE type hints available when the outer projection contains only a star");
+        foreach (var (family, sql) in new[]
+        {
+            ("insertTarget", "INSERT dst(a, b) SELECT * FROM (SELECT 1 x) a JOIN (SELECT 2 y) b ON 1=1"),
+            ("setMapping", "SELECT * FROM (SELECT 1 x) a CROSS JOIN (SELECT 2 y) b UNION ALL SELECT 3, 4"),
+            ("trace", "INSERT dst(a, b) SELECT * FROM ((SELECT 1 x) a CROSS JOIN (SELECT 2 y) b)")
+        })
+        {
+            var joined = await Bind(service, sql, families: [family]);
+            check(joined.Items.Any(i => i.WildcardMatch == "position") &&
+                joined.Items.SingleOrDefault(i => i.Kind == "star") is { Sources: [var left, var right] } &&
+                joined.Items[left] is { Local: true, Name.Value: "a" } &&
+                joined.Items[right] is { Local: true, Name.Value: "b" } &&
+                joined.Edges.All(e => e.Kind == "contributes"),
+                family + " alone identifies both local inputs but defers pairing until the complete wildcard resolves");
+        }
+
+        foreach (var family in new[] { "starCount", "starPreview", "starAction" })
+        {
+            var input = await Bind(service, "SELECT 1 UNION ALL SELECT 2; INSERT T SELECT d.* FROM (SELECT 3 x) d",
+                families: [family]);
+            check(input.Items.Count(i => i.Kind == "scope" && i.Parent is null) == 1 &&
+                input.Items[0] is { ReturnsRows: null, Destination: null } &&
+                input.Items.Single(i => i.Kind == "star").Source is { } localId && input.Items[localId].Local == true &&
+                input.Items.All(i => i.Kind != "target" && i.WildcardMatch is null) && input.Edges.Count == 0,
+                family + " alone resolves the INSERT input without inventing a destination list or binding the unrelated set");
+        }
+        const string ordered = "SELECT 4; INSERT T(a,b,c) SELECT TOP (1) CAST(1 AS tinyint) AS n, d.*, 3 " +
+            "FROM (SELECT 2 x) d ORDER BY 1,3; SELECT 5;";
+        var position = ordered.IndexOf("d.*", StringComparison.Ordinal);
+        var focused = await Bind(service, ordered, families: ["ordinal", "starCount", "outputType"], focus: new(position, position + 3));
+        check(Outputs(focused) is [{ Type.Value.Base: "int" }, { Type.Value.Base: "tinyint", Ordinal: 1 } initial,
+                { Kind: "star", Source: not null }, { Type.Value.Base: "int", Ordinal: null }] &&
+            focused.Items.Single(i => i.Kind == "ordinal").Output == initial.Id && focused.Edges.Count == 0,
+            "a focused INSERT keeps independent type, count and prefix ordinal evidence without enabling mappings");
 
         // 249 stars × 16 aliases plus 8 direct reads × 2 links (declaration and reference) = 4,000.
         var manyStars = "WITH c AS (SELECT 1 AS n) SELECT " + string.Join(',', Enumerable.Repeat("*", 249)) +
@@ -234,6 +268,7 @@ internal static class TsqlQueryHintChecks
             "SELECT COUNT(*), 2 * 3", "SELECT 1 WHERE EXISTS (SELECT * FROM t)", "SELECT * FROM dbo.T",
             "SELECT * FROM (SELECT *) x", "SELECT * FROM (SELECT 1, 2) x", "SELECT * FROM (SELECT 1 AS n, 2 AS n) x",
             "WITH x AS (SELECT 1 AS a) SELECT * FROM X", "SELECT x.* FROM (SELECT 1 AS code) X",
+            "WITH [r\u00e9sum\u00e9] AS (SELECT 1 AS a) SELECT * FROM [resume]", "SELECT [resume].* FROM (SELECT 1 AS code) [r\u00e9sum\u00e9]",
             "WITH x AS (SELECT * FROM dbo.T) SELECT * FROM x", "SELECT * FROM (SELECT 1 x) a CROSS JOIN (SELECT 2 y) A"
         })
             check((await Bind(service, sql, families: ["starAction"])).Items.All(i => i.Source is null && i.Sources is null),
@@ -264,6 +299,23 @@ internal static class TsqlQueryHintChecks
             "one exact segment path is shared across scopes without leaking a source id or adding preview types");
         check(await Bind(service, "SELECT * FROM T", id, ["outputType"]) is { Projections: null, Items: [_, { Source: null }] },
             "existing analysis never projects columns when all star hints are off");
+        foreach (var (sql, family, requested) in new[]
+        {
+            ("SELECT 1, * FROM app.T UNION ALL SELECT 2, 3, 4, 5", "insertTarget", "setMapping"),
+            ("INSERT dbo.dst (a, b, c, d) SELECT 1, * FROM app.T", "setMapping", "insertTarget")
+        })
+        {
+            var unmapped = await Bind(service, sql, id, ["outputType", family]);
+            check(unmapped.Projections is null && unmapped.Items.Any(i => i.Type?.Value?.Base == "int") &&
+                unmapped.Items.Any(i => i is { Kind: "star", Source: null, Sources: null }) &&
+                unmapped.Items.All(i => i.WildcardMatch is null),
+                family + " spends no SQL wildcard budget on an unrelated projection");
+            var mapped = await Bind(service, sql, id, ["outputType", requested]);
+            check(mapped.Projections is [{ Columns: ["id1", "id2", "id3"] }] &&
+                mapped.Items.Any(i => i is { Kind: "star", Source: not null }) &&
+                mapped.Items.Any(i => i.WildcardMatch == "position"),
+                requested + " alone still proves a hot SQL wildcard on the matching input");
+        }
         var cross = await Bind(service, "USE Two;\r\nGO\r\nSELECT * FROM app.T; SELECT * FROM T;", id, ["starAction"]);
         check(cross.Projections is [{ Path: ["Two", "app", "T"], Columns.Length: 201, Types: null }] &&
             Outputs(cross) is [{ Source: not null }, { Source: null }],
@@ -380,8 +432,8 @@ internal static class TsqlQueryHintChecks
         check(ordinal.Edges.Count == 0 && ordinal.Items.Last() is { Kind: "ordinal", Clause: "orderBy" },
             "ordinal labels need no INSERT mapping");
         check(await Bind(service, "SELECT 1 UNION ALL SELECT 2; INSERT T(a) VALUES (3)", families: ["insertTarget"]) is
-            { IsIncomplete: false, Edges: [{ Kind: "assigns" }] } &&
-            await Bind(service, "INSERT T VALUES (1); INSERT T(a) SELECT 2", families: ["setMapping"]) is
+            { IsIncomplete: false, Items.Count: 4, Edges: [{ Kind: "assigns" }] } &&
+            await Bind(service, "INSERT T VALUES (1); INSERT T(a) SELECT 2; SELECT * FROM (SELECT 1 x) d", families: ["setMapping"]) is
             { IsIncomplete: false, Items.Count: 0 }, "unrequested standalone statements add no slots or incomplete reasons");
         var mismatch = await Bind(service, "INSERT T(a) SELECT 1, 2 UNION ALL SELECT 3", families: ["outputType"]);
         check(mismatch.IsIncomplete && mismatch.Edges.Count == 0 && Outputs(mismatch).Length == 3 &&
@@ -494,6 +546,19 @@ internal static class TsqlQueryHintChecks
             check(sessionInsert.Edges is [{ Kind: "assigns" }] && sessionSet.Edges is [{ Kind: "branch" }] &&
                 sessionInsert.Items.Concat(sessionSet.Items).All(i => i.Type is null && i.Kind != "source" && i.Origin is null),
                 "flat T-SQL INSERT and set arms keep positional routes independently of session metadata and tracing");
+            const string sessionArm = "SELECT CAST(7 AS tinyint), s.* FROM #scratch s";
+            var child = await Bind(service, "INSERT dst(a,b) " + sessionArm, families: ["outputType", .. extra]);
+            check(Outputs(child) is [{ Type.Value.Base: "tinyint", Ordinal: 1 }, { Kind: "star", Source: null, Sources: null }] &&
+                child.Items.All(i => i.Kind != "source" && i.Origin is null && i.Relation is null) && child.Projections is null,
+                "a T-SQL cast survives an undeclared session wildcard inside an INSERT");
+            var sessionStar = await Bind(service, "INSERT dst(a,b) SELECT d.* FROM (SELECT 1 AS x, 2 AS y) d UNION ALL " +
+                sessionArm, families: ["outputType", "insertTarget", "setMapping", .. extra]);
+            var arm = sessionStar.Items.Single(i => i.SetOperator == "union");
+            check(sessionStar.IsIncomplete && sessionStar.Edges.All(e => e.Kind is not ("assigns" or "branch" or "branchByName")) &&
+                Outputs(sessionStar).Where(i => i.Scope == arm.Id).ToArray() is
+                    [{ Type.Value.Base: "tinyint", Ordinal: 1 }, { Kind: "star", Source: null, Sources: null }] &&
+                sessionStar.Items.All(i => i.Scope != arm.Id || i.Kind != "source"),
+                "the explicit cast survives but an unresolved T-SQL session star cannot certify a set or INSERT width");
             var sessionCte = await Bind(service, "WITH c AS (SELECT TOP (1) CAST(7 AS tinyint) AS k, s.n " +
                 "FROM #scratch AS s ORDER BY 1) SELECT c.k FROM c", families: ["outputType", "nullability", "ordinal", .. extra]);
             check(Outputs(sessionCte) is [{ Type.Value.Base: "tinyint" } cast, { Type: null, Origin: null, Relation: null },
@@ -661,6 +726,11 @@ internal static class TsqlQueryHintChecks
                     "discard the whole failed expression and its dependants without suppressing siblings: " + tail);
             }
         }
+        var distinct = await Bind(service, "DECLARE @n int = 4; WITH c AS (SELECT 1 AS [r\u00e9sum\u00e9]) " +
+            "SELECT [resume], @\u0144, [r\u00e9sum\u00e9], @n FROM c", families: ["lineage", "outputType"]);
+        check(Outputs(distinct) is [_, { Type: null, Origin: null }, { Type: null, SourceFree: null },
+                { Type.Value.Base: "int", Origin: ["c", "r\u00e9sum\u00e9"] }, { Type.Value.Base: "int", SourceFree: true }],
+            "a collation collision cannot prove a local column or a source-free variable without exact spelling");
         var free = await Bind(service, "DECLARE @n int = 4; SELECT @n, 5, t.a + @n + 1 FROM T t; " +
             "SET @n = (SELECT a FROM T); SELECT a + @n FROM T;", families: ["lineage"]);
         check(free.IsIncomplete && free.Items.Count(i => i.SourceFree == true) == 4 &&
@@ -729,6 +799,14 @@ internal static class TsqlQueryHintChecks
                 $"INSERT [#t]{columns} SELECT 1", families: ["lineage", "trace"]);
             check(shadow.Items.Any(i => i.DeclarationKind == "temp") && shadow.Items.All(i => i.Usage != "write"),
                 "an updatable CTE does not prove a write to the equally named temporary table");
+        }
+        foreach (var family in new[] { "lineage", "trace" })
+        foreach (var prefix in new[] { "CREATE TABLE #t(a int); INSERT #t", "DECLARE @v TABLE (a int); INSERT @v" })
+        foreach (var source in new[] { "SELECT COUNT(*) FROM dbo.T GROUP BY k", "SELECT * FROM dbo.T" })
+        {
+            var localWrite = await Bind(service, prefix + " " + source, families: [family]);
+            check(localWrite.Items.Count(i => i.Usage == "write") == 1 && !localWrite.Edges.Any(e => e.Kind == "assigns"),
+                "retain exactly one proven local write without guessing omitted column assignments: " + family + " " + prefix + " " + source);
         }
         var unmapped = await Bind(service, "CREATE TABLE #t(a int); INSERT #t(a) VALUES(1)", families: ["lineage"]);
         check(unmapped.Items.Any(i => i.Usage == "write") && unmapped.Edges.Count == 0,

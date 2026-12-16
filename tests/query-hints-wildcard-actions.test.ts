@@ -51,7 +51,7 @@ describe('actions from a query hint', () => {
 
 function fixture(budget = new HintCacheBudget(), provider: 'sqlserver' | 'bigquery' = 'sqlserver') {
   type Context = ConstructorParameters<typeof WildcardHints>[0]
-  const star: QueryHintStar['star'] = { id: 1, scope: 0, kind: 'star', span: { start: 7, end: 8 } }
+  const star: QueryHintStar['star'] = { id: 1, scope: 0, kind: 'star', source: 2, span: { start: 7, end: 8 } }
   const invoke = vi.fn(async () => {})
   const site = { star, qualified: false, columns: [{ name: 'a', sql: 't.a', type: 'int' }, { name: 'a', sql: 'u.a' }], invoke }
   const resolve = vi.fn(async () => [site])
@@ -63,8 +63,9 @@ function fixture(budget = new HintCacheBudget(), provider: 'sqlserver' | 'bigque
     editor: { getVisibleRanges: () => visible ? [{ startLineNumber: firstLine, endLineNumber: firstLine }] : [], focus: vi.fn() } as unknown as Context['editor'],
     model: { getPositionAt: (offset: number) => ({ column: offset + 1, lineNumber: offset > 9 ? 2 : 1 }), getValueLength: () => 16 } as Context['model'],
     facts: {
-      version: 1, provider, isIncomplete: false, reasons: [], edges: [],
-      items: [{ kind: 'scope', id: 0, span: { start: 0, end: 15 } }, star]
+      version: 1, provider, isIncomplete: true, reasons: ['unknownWidth'], edges: [],
+      items: [{ kind: 'scope', id: 0, span: { start: 0, end: 15 } }, star,
+        { kind: 'source', id: 2, scope: 0, span: { start: 14, end: 15 }, local: true }]
     },
     resolver: { resolveQueryHintStars: resolve }, quickInput, current: () => live, repaint
   })
@@ -80,6 +81,14 @@ function fixture(budget = new HintCacheBudget(), provider: 'sqlserver' | 'bigque
 }
 
 describe('wildcard hint lifetimes', () => {
+  it('does not suspend a trace for a wildcard without a source binding', () => {
+    const f = fixture()
+    delete f.site.star.source
+    f.owner.refresh(100)
+    expect(f.owner.resolving).toBe(false)
+    expect(f.resolve).not.toHaveBeenCalled()
+  })
+
   it('uses the final modifier line as the anchor and compares GoogleSQL column names without case', async () => {
     const f = fixture(undefined, 'bigquery')
     f.site.star.span.end = 14
@@ -150,6 +159,21 @@ describe('wildcard hint lifetimes', () => {
     expect(f.invoke).toHaveBeenCalledTimes(1)
   })
 
+  it('charges visible fields without duplicating the same input path for each column', async () => {
+    const f = fixture(new HintCacheBudget(512), 'bigquery')
+    const path = ['project1', 'd'.repeat(1000), 't']
+    f.site.columns = f.site.columns.map((column, index) => ({
+      ...column, inputs: [{ sourceKind: 'object' as const, sourceIndex: 0, ordinal: index + 1, name: column.name, path }]
+    }))
+    f.owner.refresh()
+    await Promise.resolve()
+    expect(f.labels().map(item => item.label)).toEqual(['2 columns · duplicate names', 'Preview columns', 'Expand *'])
+    const mapped = fixture(new HintCacheBudget(512))
+    mapped.owner.refresh(100)
+    await Promise.resolve()
+    expect(mapped.labels()).toEqual([])
+  })
+
   it('charges repeated columns to the workbench budget and retires stale actions on eviction', async () => {
     const budget = new HintCacheBudget(512)
     const f = fixture(budget)
@@ -166,6 +190,25 @@ describe('wildcard hint lifetimes', () => {
     tiny.owner.refresh()
     await Promise.resolve()
     expect(tiny.labels()).toEqual([])
+  })
+
+  it('releases derived mappings together with their visible columns and base graph', async () => {
+    const budget = new HintCacheBudget(2048)
+    const f = fixture(budget)
+    const original = f.owner.graph
+    f.owner.refresh(100)
+    expect(f.owner.resolving).toBe(true)
+    await Promise.resolve()
+    const derived = f.owner.graph
+    expect(derived.items.map(item => item.kind)).toEqual(['scope', 'output', 'output', 'source'])
+    expect(f.owner.current(derived, original)).toBe(true)
+    expect(f.owner.current(derived, undefined)).toBe(false)
+    expect(budget.retain({}, { text: 'x'.repeat(1950) }, () => {})).toBe(true)
+    expect(f.owner.current(derived, original)).toBe(false)
+    expect(f.owner.graph).toBe(original)
+    expect(f.labels()).toEqual([])
+    f.owner.refresh(100)
+    expect(f.resolve).toHaveBeenCalledTimes(1)
   })
 
   it('discards a late expansion after disposal', async () => {

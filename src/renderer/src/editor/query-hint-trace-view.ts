@@ -14,9 +14,9 @@ interface TraceRequest {
   inspect: boolean
   onMissing?: () => void
 }
-
 interface Active extends ColumnTrace {
   graph: QueryHintsResult
+  owner: QueryHintsResult
   origin: Selection
   cursor: Selection
   index: number
@@ -32,12 +32,12 @@ export class QueryHintTrace {
   private picker?: number
   private active?: Active
   private pending?: TraceRequest
-  private pin?: { version: number; origin: Selection; root: Span; hop: Span; refresh?: WeakRef<QueryHintsResult> }
+  private pin?: { version: number; origin: Selection; root: Span; hop: Span; refresh?: WeakRef<QueryHintsResult>; cursor?: Selection }
   private dismissed?: Selection
   private requested = false
 
   constructor(private readonly editor: Editor, private readonly quickInput: QuickInputService,
-    private readonly current: (graph: QueryHintsResult) => boolean) {}
+    private readonly current: (graph: QueryHintsResult, ownerOnly?: boolean) => boolean) {}
 
   get explicit() { return this.requested }
   get visible() { return this.valid(this.active) }
@@ -67,14 +67,17 @@ export class QueryHintTrace {
   /** Never retain the previous analysis. A direct refresh must still own the cache at the next paint. */
   suspendPin(refresh?: { previous: QueryHintsResult; next: QueryHintsResult }) {
     const trace = this.active
-    if (!trace?.pinned) return
+    // A viewport refresh only changes the visible wildcard set. Keep an unpinned
+    // command too, but only while its cursor is still at the same hop.
+    const viewport = !!refresh && refresh.previous === refresh.next
+    if (!trace || (viewport ? !this.valid(trace) : !trace.pinned)) return
     if (refresh) {
-      if (trace.graph !== refresh.previous || trace.graph.version !== refresh.next.version ||
-        this.editor.getSelections()?.length !== 1 || !this.current(refresh.next)) return
+      if (trace.owner !== refresh.previous || trace.graph.version !== refresh.next.version ||
+        this.editor.getSelections()?.length !== 1 || !this.current(refresh.next, true)) return
     } else if (!this.valid(trace)) return
     this.pin = {
       version: trace.graph.version, origin: trace.origin, root: trace.hops[0].span, hop: trace.hops[trace.index].span,
-      refresh: refresh && new WeakRef(refresh.next)
+      refresh: refresh && new WeakRef(refresh.next), cursor: !trace.pinned ? trace.cursor : undefined
     }
     this.retire()
   }
@@ -98,15 +101,16 @@ export class QueryHintTrace {
     this.retire()
   }
 
-  update(graph: QueryHintsResult, settings: SettingsValues, view: HintView) {
+  update(graph: QueryHintsResult, settings: SettingsValues, view: HintView, owner = graph) {
     const model = this.editor.getModel(), cursor = this.editor.getSelection()
     const pin = this.pin, command = this.pending
     this.pin = this.pending = undefined
     if (!model || !cursor || this.editor.getSelections()?.length !== 1) { this.retire(); return }
     if (this.active?.graph === graph && this.valid(this.active)) return
     this.retire()
-    if (pin && (!settings['textEditor.queryHints.trace.pin'] || graph.version !== pin.version ||
-      pin.refresh && pin.refresh.deref() !== graph || !this.current(graph))) return
+    if (pin && ((pin.cursor ? !pin.cursor.equalsSelection(cursor) : !settings['textEditor.queryHints.trace.pin']) ||
+      graph.version !== pin.version ||
+      pin.refresh && pin.refresh.deref() !== owner || !this.current(graph))) return
     const origin = pin?.origin ?? cursor
     if (this.dismissed?.equalsSelection(origin)) return
     this.dismissed = undefined
@@ -128,7 +132,7 @@ export class QueryHintTrace {
     })
     const style = settings['textEditor.queryHints.trace.style']
     this.active = {
-      ...trace, graph, origin, cursor, index, ranges,
+      ...trace, graph, owner, origin, cursor, index, ranges,
       pinned: settings['textEditor.queryHints.trace.pin'], navigation: settings['textEditor.queryHints.trace.navigation'],
       detailed: settings['textEditor.queryHints.trace.detail'] === 'detailed'
     }

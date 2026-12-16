@@ -27,6 +27,7 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
     </>,
     trace: <>
       <p>Choose <SettingRef id="textEditor.queryHints.lineage.mode" /> to follow an alias through a common table expression or derived table. For example, if <code>sales.amount</code> comes from <code>Orders.Total</code>, Nearest shows <code>sales.amount</code> and Base shows <code>Orders.Total</code>. Limit the number of steps or summarize multiple sources.</p>
+      <p>Beside a visible <code>*</code>, each source label starts with the output name. To trace one column through a wildcard in an INSERT, start at its destination column.</p>
       <p>GoogleSQL can also match branches by name. Use <SettingRef id="textEditor.queryHints.setMapping.byName" /> to see the matching position in the first branch when columns change order.</p>
       <p>In <code>INSERT INTO Orders (price, tax) SELECT tax, price FROM Incoming</code>, the first value goes into <code>price</code>. Use <SettingRef id="textEditor.queryHints.insertTarget.mode" /> to spot a swap like this. For VALUES, you can label the first row or all rows.</p>
       <p>Use <SettingRef id="textEditor.queryHints.setMapping.mode" /> to compare each branch with the first in a positional UNION, INTERSECT or EXCEPT. A type beside an expression describes that input. A missing target list, an unknown wildcard width or a different column count can leave positions unlabelled.</p>

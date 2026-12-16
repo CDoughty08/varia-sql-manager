@@ -1,6 +1,7 @@
 import { queryHintLimits, type QueryHintEdge, type QueryHintGraph, type QueryHintItem } from '../../../shared/query-hints/facts'
 import { showsHint, type HintView } from '../../../shared/query-hints/visibility'
 import type { SettingsValues } from '../../../shared/settings/catalog'
+import { wildcardDetails } from './query-hint-wildcard-mappings'
 
 type Span = QueryHintItem['span']
 type Node = Extract<QueryHintItem, { kind: 'source' | 'expression' | 'output' | 'target' }>
@@ -82,15 +83,21 @@ export function columnTrace(graph: QueryHintGraph, { settings, view, caret, sele
   const entries = vertices(graph)
   const site = hasSelection && (explicit || trigger === 'selection') ? selection : { start: caret, end: caret }
   let root: Vertex | undefined
+  let ambiguous = false
   let best = Infinity
   for (const vertex of entries.values()) {
     const { start, end } = vertex.span
     if (start > site.start || site.end > end || !(vertex.inputs.length || vertex.outputs.length)) continue
     // Prefer the innermost operand and the token starting at a shared boundary.
     const score = (site.start === end ? Number.MAX_SAFE_INTEGER / 2 : 0) + end - start
-    if (score < best || score === best && vertex.node.kind === 'output') { root = vertex; best = score }
+    if (score < best || score === best && vertex.node.kind === 'output') {
+      ambiguous = score === best && root?.node.kind === 'output' && root.span.start === start && root.span.end === end
+      root = vertex
+      best = score
+    }
   }
-  if (!root) return
+  // An unresolved replacement might be the only other slot. Its missing edges do not disambiguate the star.
+  if (!root || ambiguous || root.node.kind === 'output' && (wildcardDetails(root.node)?.width ?? 1) > 1) return
   // Top-level scopes are ordered and disjoint. A derived alias belongs to the outer read,
   // even though its token also lies within the nested declaration's span.
   let statement: Span | undefined
@@ -107,7 +114,7 @@ export function columnTrace(graph: QueryHintGraph, { settings, view, caret, sele
   const siblings = settings['textEditor.queryHints.trace.siblings']
   const limit = settings['textEditor.queryHints.trace.maxHops']
   const hops: TraceHop[] = []
-  const spans = new Set<string>()
+  const spans = new Map<string, { id: number, hop: TraceHop }>()
   type Walk = 'inputs' | 'outputs'
   const visited = { inputs: new Set<number>(), outputs: new Set<number>() }
   const routed = new Set<number>()
@@ -119,10 +126,15 @@ export function columnTrace(graph: QueryHintGraph, { settings, view, caret, sele
     if (depth > limit) { truncated = true; return }
     const { span, node } = vertex
     const key = span.start + ':' + span.end
-    if (!spans.has(key)) {
+    const existing = spans.get(key)
+    if (!existing) {
       if (hops.length >= maxSites) { truncated = true; return }
-      spans.add(key)
-      hops.push({ span, label: label(node), depth, evidence: edge?.evidence })
+      const hop = { span, label: label(node), depth, evidence: edge?.evidence }
+      spans.set(key, { id, hop })
+      hops.push(hop)
+    } else if (existing.id !== id && node.kind === 'output' && wildcardDetails(node)) {
+      // A source can reach several columns at one star, a destination only one.
+      existing.hop.label = 'Wildcard columns'
     }
     visited[walk].add(id)
     queue.push({ vertex, direction: walk, depth })

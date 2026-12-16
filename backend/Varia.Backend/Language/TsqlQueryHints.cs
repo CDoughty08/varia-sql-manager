@@ -12,6 +12,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     private readonly bool nullability = request.Families.Contains("nullability");
     private readonly bool ordinals = request.Families.Contains("ordinal");
     private readonly bool stars = request.WantsStars;
+    private readonly bool starLabels = request.Families.Any(QueryHintRequest.IsStar);
     private readonly bool inserts = request.Families.Contains("insertTarget");
     private readonly bool sets = request.Families.Contains("setMapping");
     private readonly bool trace = request.Families.Contains("trace");
@@ -138,7 +139,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                         break;
                     case SelectStatement { Into: null } select:
                         InvalidateAssignments(select.QueryExpression);
-                        if ((Projections || sets || trace || lineage || stars) && InFocus(select)) Select(select);
+                        if ((Projections || sets || trace || lineage || starLabels) && InFocus(select)) Select(select);
                         break;
                     case InsertStatement { InsertSpecification.InsertSource: SelectInsertSource or ValuesInsertSource } insert:
                         if (InFocus(insert)) Insert(insert);
@@ -174,7 +175,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         }
         if (select.QueryExpression is QuerySpecification query && SimpleProjection(query))
         {
-            var wildcard = stars && query.SelectElements.Any(element => element is SelectStarExpression);
+            var wildcard = (trace || lineage || starLabels) && HasStar(query);
             if (!Projections && !trace && !lineage && !wildcard) return;
             // A join leaves literal types and sort positions intact. Sources validates every
             // input, and Project cannot use single-table metadata for a multi-input SELECT.
@@ -191,11 +192,12 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             var standalone = wildcard && !Projections && !trace && !lineage;
             if (!standalone && !With(select.WithCtesAndXmlNamespaces, scope)) return;
             var first = Project(query, scope, 0, skipSources: standalone, wildcard: wildcard);
-            if (wildcard && first >= 0 && !OverBudget) PlanStars(select, query, first);
+            if (wildcard && first >= 0 && !OverBudget) PlanStars(select.WithCtesAndXmlNamespaces, query, first);
         }
-        else if (Projections || sets || trace || lineage) MapSelect(select.QueryExpression, Span(select), clause: select.WithCtesAndXmlNamespaces);
-        else facts.Incomplete("unsupported");
+        else MapSelect(select.QueryExpression, Span(select), clause: select.WithCtesAndXmlNamespaces);
     }
+
+    private static bool HasStar(QuerySpecification query) => query.SelectElements.Any(element => element is SelectStarExpression);
 
     private static bool SimpleProjection(QuerySpecification query) =>
         query.ForClause is null && query.GroupByClause is null && query.HavingClause is null &&

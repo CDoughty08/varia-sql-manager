@@ -6,6 +6,7 @@ export const hintSamples = {
 
 // The caret ends on FROM, outside the existing Quick Fix's automatic wildcard trigger.
 export const starSample = 'SELECT *\nFROM dbo.Orders o'
+export const starMappingSample = 'INSERT INTO Archive (OrderKey, BuyerKey)\nSELECT *\nFROM dbo.OrderKeys o'
 export const googleStarSample = 'SELECT *\nFROM `varia-fake.sales.orders` o'
 export const wideStarSample = 'SELECT *\nFROM dbo.DailyMetrics o'
 export const wideStarColumns = Array.from({ length: 201 }, (_, i) => 'Metric' + String(i + 1).padStart(3, '0'))
@@ -142,6 +143,21 @@ export function queryHintReply({ context, version, text, families }) {
   const items = []
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
   const sample = text.replaceAll('\r\n', '\n')
+  if (provider === 'sqlserver' && sample === starMappingSample && context.connectionId && context.database === 'AppData' &&
+    families.some(id => ['insertTarget', 'trace', 'lineage'].includes(id))) {
+    const path = ['AppData', 'dbo', 'OrderKeys']
+    const span = part => ({ start: text.indexOf(part), end: text.indexOf(part) + part.length })
+    const name = value => ({ value, evidence: 'syntax' })
+    items.push(
+      { id: 0, kind: 'scope', span: span(text), destination: ['Archive'] },
+      { id: 1, kind: 'target', scope: 0, ordinal: 1, name: name('OrderKey'), span: span('OrderKey') },
+      { id: 2, kind: 'target', scope: 0, ordinal: 2, name: name('BuyerKey'), span: span('BuyerKey') },
+      { id: 3, kind: 'scope', parent: 0, span: { start: span('SELECT').start, end: text.length }, wildcardMatch: 'position' },
+      { id: 4, kind: 'star', scope: 3, span: span('*'), source: 5 },
+      { id: 5, kind: 'source', scope: 3, path, span: span('dbo.OrderKeys'), name: name('o') }
+    )
+    return { ...result, isIncomplete: true, reasons: ['unknownWidth'], projections: [{ path, columns: ['OrderId', 'CustomerId'] }] }
+  }
   if (provider === 'bigquery' && sample === googleStarSample && context.connectionId &&
     families.some(id => ['starCount', 'starAction', 'starPreview'].includes(id))) {
     const path = ['varia-fake', 'sales', 'orders']

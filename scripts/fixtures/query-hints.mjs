@@ -1,5 +1,5 @@
 import { expect } from './smoke.mjs'
-import { googleStarSample, groupedSample, hintSamples, importSample, namedSample, scopeSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
+import { googleStarSample, groupedSample, hintSamples, importSample, namedSample, scopeSample, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus,
   queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
@@ -302,6 +302,22 @@ async function checkMappings(page, mod, application) {
   }
   await expect(labels(page)).toHaveText(['[→ CustomerId]', '[→ PostalCode]', '[→ CustomerId]', '[→ PostalCode]'])
   await capture('insert-target')
+  // The INSERT column list wraps at 40. Labels on the SELECT lines still
+  // correspond to the same four slots after the editor recomputes line offsets.
+  const wrap = enabled => page.evaluate(enabled => window.varia.updateSettings({
+    'textEditor.sql.wordWrap': enabled ? true : null,
+    'textEditor.monaco.wordWrapMode': enabled ? 'wordWrapColumn' : null,
+    'textEditor.monaco.wordWrapColumn': enabled ? 40 : null
+  }), enabled)
+  try {
+    expect(await wrap(true)).toMatchObject({ ok: true })
+    await expect.poll(() => editorLines(page).count()).toBeGreaterThan(importSample.split('\n').length)
+    await expect(labels(page)).toHaveText(['[→ CustomerId]', '[→ PostalCode]', '[→ CustomerId]', '[→ PostalCode]'])
+    await capture('wrap')
+    expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(importSample)
+  } finally {
+    expect(await wrap(false)).toMatchObject({ ok: true })
+  }
   await settings(page, { 'insertTarget.mode': 'off', 'setMapping.mode': 'always' })
   await expect(labels(page)).toHaveText(['[→ id]', '[→ code]'])
   await capture('set-mapping')
@@ -438,7 +454,23 @@ async function checkWildcards(page, mod, application, languageCalls) {
   await page.keyboard.press(`${mod}+Z`)
   await expect.poll(async () => (await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(starSample)
   await checkWideStar(page, mod, application)
-  await settings(page, { enabled: false, defaultMode: 'statement', 'starPreview.mode': null, 'starCount.mode': null, 'starAction.mode': null, 'starAction.detail': null })
+  await settings(page, { 'starAction.mode': 'off', 'insertTarget.mode': 'always' })
+  await pasteScript(page, mod, application, starMappingSample)
+  await page.keyboard.press('Escape')
+  const target = await editorWordPoint(page, 'BuyerKey')
+  await page.mouse.click(target.x, target.y)
+  await expect(labels(page)).toHaveText(['[OrderId → OrderKey]', '[CustomerId → BuyerKey]'])
+  await captureEditor(page, 'star-insert')
+  await settings(page, { 'insertTarget.mode': null, 'lineage.mode': 'always', 'lineage.qualification': 'alias' })
+  await expect(labels(page)).toHaveText(['[OrderId ← o.OrderId]', '[CustomerId ← o.CustomerId]'])
+  await captureEditor(page, 'star-lineage')
+  await settings(page, { 'lineage.mode': null, 'lineage.qualification': null, 'trace.mode': 'onDemand', 'trace.trigger': 'command' })
+  await palette(page, 'Trace Query Column')
+  await expect(queryTraceHighlights(page, 'background')).toHaveCount(3)
+  await captureEditor(page, 'star-trace')
+  await page.keyboard.press('Escape')
+  await settings(page, { enabled: false, defaultMode: 'statement', 'starPreview.mode': null, 'starCount.mode': null,
+    'starAction.mode': null, 'starAction.detail': null, 'trace.mode': null, 'trace.trigger': null })
   await expect(actions).toHaveCount(0)
 }
 

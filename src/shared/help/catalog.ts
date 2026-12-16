@@ -43,7 +43,7 @@ export const guideCatalog = {
   },
   'query-hints': {
     title: 'Read a query without running it',
-    summary: 'See output types, nullability and sort positions. Trace INSERT and set operations or inspect wildcard columns in SQL Server and BigQuery.',
+    summary: 'See output types, nullability and sort positions. Trace INSERT and set operations through wildcards in SQL Server and BigQuery.',
     keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION', 'wildcard', 'Expand *'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },

@@ -243,6 +243,13 @@ describe('expand-star helper (T-SQL & BigQuery)', () => {
     expect(dup.replacement).toBe('sales.Orders.Id, sales.Orders.Total, archive.Orders.Id, archive.Orders.ArchivedAt')
   })
 
+  it.each(['pivot', 'unpivot'])('resolves the implicit GoogleSQL alias %s before an outer CTE', async alias => {
+    const sql = `WITH ${alias} AS (SELECT 1 AS wrong) SELECT ${alias}.* FROM (SELECT 2 AS actual) ${alias}`
+    const result = await expandStarAtOffset(sql, sql.indexOf('*'), { dialect: 'bigquery', defaults: {} })
+    expect(result.status).toBe('ok')
+    expect(result.replacement).toBe(`${alias}.actual`)
+  })
+
   it('never sends a literal SQL Server schema named * as the omitted-schema sentinel', async () => {
     const { lookup, requests } = makeTableLookup({
       'AppData.dbo.Orders': makeAnswer(['AppData', 'dbo', 'Orders'], [sqlCol('Id')])

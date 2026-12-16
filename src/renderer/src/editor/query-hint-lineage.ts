@@ -1,5 +1,6 @@
 import { queryHintLimits, type QueryHintGraph, type QueryHintItem } from '../../../shared/query-hints/facts'
 import type { HintOverrides } from '../../../shared/settings/query-hints'
+import { wildcardDetails } from './query-hint-wildcard-mappings'
 
 type Operand = Extract<QueryHintItem, { kind: 'output' | 'expression' }>
 type Output = Extract<Operand, { kind: 'output' }>
@@ -32,7 +33,7 @@ export function lineageLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
     map.set(edge.to, list)
   }
   return (item: Output) => {
-    const alias = item.aliasStart !== undefined || item.aliasEnd !== undefined
+    const alias = item.aliasStart !== undefined || item.aliasEnd !== undefined || item.form === 'expression' && !!wildcardDetails(item)
     if (!item.form || !alias && prefs['textEditor.queryHints.lineage.aliasesOnly']) return
     const sources = new Map<string, { full: string, display: string }>()
     const path = new Set<number>()
@@ -48,12 +49,29 @@ export function lineageLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
         if (!complete) return false
       }
       const parents = inputs.get(node.id)
+      const expanded = node.kind === 'output' && wildcardDetails(node)
+      if (expanded && expanded.sources.length) {
+        // A mixed USING key can have both a physical contributor and a local output.
+        // Walk the exact contributors in input order, even when only one has a parent.
+        if (nearest) return expanded.sources.every(collect)
+        path.add(node.id)
+        const complete = expanded.sources.every(source => {
+          if (source.output === undefined) return collect(source)
+          const parent = nodes.get(source.output)
+          return parent?.kind === 'output' && visit(parent, depth + 1)
+        })
+        path.delete(node.id)
+        return complete
+      }
       if (parents && !(nearest && node.origin)) {
         path.add(node.id)
         const complete = parents.every(input => visit(input, depth + 1))
         path.delete(node.id)
         return complete
       }
+      return collect(node)
+    }
+    const collect = (node: Pick<Operand, 'origin' | 'qualifier' | 'relation' | 'sourceFree'>): boolean => {
       const parts = node.origin
       if (!parts?.length) return node.sourceFree === true
       const relation = node.relation === undefined ? undefined : nodes.get(node.relation)

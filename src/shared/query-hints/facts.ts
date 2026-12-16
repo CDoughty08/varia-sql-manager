@@ -50,6 +50,7 @@ const item = z.discriminatedUnion('kind', [
     ...anchor, kind: z.literal('scope'), parent: id.optional(), returnsRows: z.literal(true).optional(),
     destination: z.array(hintLabelSchema).min(1).max(4).optional(),
     setOperator: z.enum(['union', 'intersect', 'except']).optional(),
+    wildcardMatch: z.enum(['position', 'name']).optional(),
     valuesRow: z.int().positive().max(queryHintLimits.items).optional(),
     declarationKind: z.enum(['cte', 'derived', 'temp', 'tableVariable']).optional(),
     declaration: hintLabelSchema.optional(), identifier: hintSpanSchema.optional()
@@ -68,7 +69,8 @@ const item = z.discriminatedUnion('kind', [
   // A SQL Server declaration can give the output a different name outside its SELECT.
   z.strictObject({ ...named, kind: z.literal('ordinal'), output: id, clause: z.enum(['orderBy', 'groupBy']) }),
   // A star is a gap in the projection, never a one-column expression. Hints resolve it through Expand *.
-  z.strictObject({ ...site, kind: z.literal('star'), source: id.optional(), sources: z.array(id).min(2).max(64).optional() })
+  z.strictObject({ ...site, kind: z.literal('star'), source: id.optional(), sources: z.array(id).min(2).max(64).optional(),
+    replacements: z.array(id).min(1).max(queryHintLimits.items).optional() })
 ])
 const edge = z.strictObject({
   kind: z.enum(['contributes', 'assigns', 'branch', 'branchByName']),
@@ -106,7 +108,7 @@ interface ScopeState {
 }
 
 // Be conservative for non-ASCII identifiers until the binder can supply a proven comparison key.
-const nameKey = (name: string) => /^[\x20-\x7e]+$/.test(name) ? name.toLowerCase() : name
+export const queryHintNameKey = (name: string) => /^[\x20-\x7e]+$/.test(name) ? name.toLowerCase() : name
 
 // Only the dialect adapter can prove SQL semantics. Check all structural claims again at the graph boundary.
 function legalEdge(from: QueryHintItem, to: QueryHintItem, kind: QueryHintEdge['kind'], scopes: Map<number, ScopeState>, items: Map<number, QueryHintItem>): boolean {
@@ -131,7 +133,7 @@ function legalEdge(from: QueryHintItem, to: QueryHintItem, kind: QueryHintEdge['
     case 'branchByName': {
       if (from.kind !== 'output' || to.kind !== 'output' || from.scope === to.scope || !from.name || !('value' in from.name)) return false
       if (left.next === undefined || right.next === undefined || left.names.size !== left.next - 1 || right.names.size !== right.next - 1) return false
-      const key = nameKey(from.name.value)
+      const key = queryHintNameKey(from.name.value)
       return left.names.get(key) === from.id && right.names.get(key) === to.id
     }
     case 'contributes':
@@ -211,6 +213,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
         if (metadataBytes > queryHintLimits.metadataBytes) return false
       }
       if (node.setOperator && (!scope || node.valuesRow !== undefined)) return false
+      if (node.wildcardMatch && (!scope || node.wildcardMatch === 'name' && value.provider !== 'bigquery')) return false
       if (node.valuesRow !== undefined) {
         if (!scope || scope.returnsRows || node.valuesRow !== (scope.row ?? 0) + 1 || start < (scope.rowEnd ?? scope.targetEnd)) return false
         scope.row = node.valuesRow
@@ -267,7 +270,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
           if (node.ordinal !== scope.next) return false
           if (scope.next !== undefined) scope.next++
           if (node.name && 'value' in node.name && localEvidence(node.name.evidence)) {
-            const key = nameKey(node.name.value)
+            const key = queryHintNameKey(node.name.value)
             scope.names.set(key, scope.names.has(key) ? -1 : node.id)
           }
         }
@@ -306,6 +309,14 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
         (definition.span.end > node.span.start || !['temp', 'tableVariable'].includes(definition.declarationKind))) return false
     }
     if (node.kind !== 'star') continue
+    if (node.replacements) {
+      if (value.provider !== 'bigquery' || new Set(node.replacements).size !== node.replacements.length) return false
+      for (const id of node.replacements) {
+        const part = items.get(id)
+        if (++sourceRefs > queryHintLimits.edges || part?.kind !== 'expression' || !part.name || !('value' in part.name) ||
+          part.scope !== node.scope || part.span.start < node.span.start || part.span.end > node.span.end) return false
+      }
+    }
     if (node.sources && (node.source !== undefined || new Set(node.sources).size !== node.sources.length)) return false
     for (const id of node.sources ?? (node.source === undefined ? [] : [node.source])) {
       const source = items.get(id)

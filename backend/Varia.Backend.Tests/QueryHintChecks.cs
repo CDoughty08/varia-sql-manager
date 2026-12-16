@@ -330,6 +330,14 @@ internal static class QueryHintChecks
         orphan.Project(new(["db", "schema", "T"], ["x"]));
         try { orphan.Build(); check(false, "unreferenced projection escaped"); }
         catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "only a linked star may carry a complete projection"); }
+        var conflicting = new QueryHintBuilder(request with { Families = ["trace"] }, 0);
+        conflicting.Add(new QueryHintItem(0, "scope", new(0, 8), DeclarationKind: "cte", Declaration: "x", Identifier: new(7, 8)));
+        try
+        {
+            conflicting.Add(new QueryHintItem(1, "source", new(7, 8), Scope: 0, Path: ["db", "dbo", "x"], DefinitionId: 0));
+            check(false, "a local definition claimed an indexed wildcard path");
+        }
+        catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "local and indexed source identities are mutually exclusive"); }
         var links = NewFacts();
         int[] inputs = [.. Enumerable.Range(1, QueryHintBuilder.MaxStarSources)];
         foreach (var id in inputs) links.Add(new QueryHintItem(id, "source", new(7, 8), Scope: 0, Local: true));

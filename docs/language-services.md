@@ -70,6 +70,13 @@ of nested paths alone cannot establish that order. A missing hint leaves the
 existing Quick Fix available under its usual conditions. **Expand \*** invokes the same edit with the same
 formatting and confirmation limit. Cancel leaves the text untouched. Undo restores the original star.
 
+An INSERT or set mapping can cross a visible wildcard when every branch has a complete, matching shape.
+Start a trace at the destination to follow one particular column through a multi-column star.
+**Column source** prefixes each label with its output name, such as `price ← Orders.price`. Both source labels
+and mappings work with the three wildcard controls off. In GoogleSQL, `USING` can contribute more than
+one source. A `REPLACE` column follows the replacement expression. If any input is unresolved,
+the base source label stays hidden.
+
 ### Control what appears
 
 Right-click in the editor and open **Query Hints**. **Show Hints Now** temporarily reveals eligible hints

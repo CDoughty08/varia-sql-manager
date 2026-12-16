@@ -7,7 +7,7 @@ internal sealed partial class GoogleSqlQueryHints
     private sealed record Branch(GoogleSqlSelectExpression Query, GoogleSqlSetOperationExpression? Operator);
 
     private bool MapSelect(GoogleSqlQueryExpression query, QueryHintSpan span, GoogleSqlInsertStatement? insert = null,
-        int? parent = null, Definition? definition = null, List<StarInput>? starInputs = null)
+        int? parent = null, Definition? definition = null)
     {
         token.ThrowIfCancellationRequested();
         var enclosing = ctes;
@@ -15,7 +15,7 @@ internal sealed partial class GoogleSqlQueryHints
         {
             if (query is GoogleSqlWithQueryExpression with)
             {
-                if (!Follow && !sets && !inserts && !Projects || with.WithClause.RecursiveKeyword is not null)
+                if (!Follow && !sets && !inserts && !Projects && !stars || with.WithClause.RecursiveKeyword is not null)
                     return Reject("unsupported");
                 // Each WITH has a distinct namespace. Bind a definition before making its name
                 // visible, so a nested definition can still read an enclosing object of that name.
@@ -35,28 +35,32 @@ internal sealed partial class GoogleSqlQueryHints
                     if (Identifier(cte.Name) is not { } name) return Reject("unsupported");
                     if (!names.Add(Key(name))) return Reject("ambiguous");
                     var entry = new Definition("cte", name, new(cte.Name.Start, cte.Name.End));
-                    if (!MapSelect(cte.Query, Span(cte), parent: owner, definition: entry))
-                    {
-                        // A proven wildcard shape can survive a CTE whose inputs we cannot trace.
-                        // Keep the statement owner, without binding its body to a partial namespace.
-                        return !facts.Exhausted && starInputs is not null && with.Body is GoogleSqlSelectExpression body &&
-                            Project(body, Span(body), owner, null, null, out _, starInputs, skipRelations: true);
-                    }
+                    if (!MapSelect(cte.Query, Span(cte), parent: owner, definition: entry)) return false;
                     ctes[Key(name)] = entry;
                 }
                 query = with.Body;
             }
-            return MapBranches(query, span, insert, parent, definition, starInputs);
+            return MapBranches(query, span, insert, parent, definition);
         }
         finally { ctes = enclosing; }
     }
 
     private bool MapBranches(GoogleSqlQueryExpression query, QueryHintSpan span, GoogleSqlInsertStatement? insert,
-        int? parent, Definition? definition, List<StarInput>? starInputs)
+        int? parent, Definition? definition)
     {
+        // The outer projection may still use a direct, named list even when this body
+        // has no bindable inputs. Do not open a partial scope or give it a declaration ID.
+        if (request.WantsStars && definition is { Kind: "cte" or "derived" or null } &&
+            query is GoogleSqlSelectExpression local && NeedsShapeOnly(local) && Shape(local) is { } columns)
+        {
+            definition.Unknown = true;
+            definition.StarColumns = columns;
+            facts.Incomplete("unsupported");
+            return true;
+        }
         var branches = new List<Branch>();
         if (!Branches(query, branches, definition is not null, insert is not null && inserts)) return Reject("unsupported");
-        if (insert is not null && !Projects && !inserts && !Follow && branches.Count == 1) return true;
+        if (insert is not null && !Projects && !inserts && !Follow && !stars && branches.Count == 1) return true;
 
         // Never pair a prefix of a mismatched positional set. Named sets can have unmatched
         // columns, but their surviving pairs must each be proven by a unique explicit name.
@@ -101,18 +105,40 @@ internal sealed partial class GoogleSqlQueryHints
             definition.Unknown = !stable;
             // A set's result type is not necessarily the type of its first arm.
             if (types && stable && branches.Count == 1 && definition.Kind is "cte" or "derived") definition.Types = [];
+            if (request.WantsStars && stable && branches.Count == 1) definition.StarColumns = Shape(query);
+        }
+        // Let the renderer stitch only full shapes in the original first-arm order.
+        // A nested definition can share a parent with unrelated branches, so it is
+        // not a self-contained route. Never treat a named subset as positional.
+        string? wildcardMatch = null;
+        var demand = StarDemand.None;
+        if (!known && definition is null &&
+            (insert is not null && (inserts || Follow) || branches.Count > 1 && (sets || Follow)))
+        {
+            if (!named) wildcardMatch = "position";
+            else if (branches.Skip(1).All(b => b.Operator is
+                { MatchMode: null, MatchColumns: null, ColumnMatchKeywords: [var firstKeyword, _] } &&
+                (firstKeyword.IsKeyword("BY") || firstKeyword.IsKeyword("STRICT")))) wildcardMatch = "name";
+            // An unsupported name order can retain direct local sources without requesting a catalog shape.
+            demand = wildcardMatch is null ? StarDemand.LocalOnly : StarDemand.Full;
         }
         var starts = new int[branches.Count];
+        var armScopes = wildcardMatch is null ? null : new int[branches.Count];
         for (var index = 0; index < branches.Count; index++)
         {
             token.ThrowIfCancellationRequested();
             var (select, op) = branches[index];
             var declares = index == 0 ? definition : null;
             var site = declares is not null || root is null ? span : Span(select);
-            if (!Project(select, site, root, op, declares, out starts[index], starInputs)) return false;
+            if (armScopes is not null) armScopes[index] = next;
+            if (!Project(select, site, root, op, declares, out starts[index], out var detachedStar, demand)) return false;
+            // Keep projecting siblings, but a session star without a binding precludes the entire route.
+            if (detachedStar) wildcardMatch = null;
         }
-        if (!sets && !Follow && (insert is null || !inserts)) return true;
         // A later unsupported FROM expression must not leave an apparently valid route prefix.
+        if (wildcardMatch is not null && armScopes is not null)
+            foreach (var scope in armScopes) facts.WildcardRoute(scope, wildcardMatch);
+        if (!sets && !Follow && (insert is null || !inserts)) return true;
         var first = starts[0];
         if (stable && insert is not null && (inserts || trace) && !Pair("assigns", first - 1, root!.Value, width)) return false;
         for (var index = 1; index < branches.Count; index++)
@@ -190,8 +216,7 @@ internal sealed partial class GoogleSqlQueryHints
         foreach (var column in query.Items)
         {
             token.ThrowIfCancellationRequested();
-            if (column is not GoogleSqlExpressionSelectItem item ||
-                (item.Alias is { } alias ? Identifier(alias.Alias) : OperandName(item.Expression)) is not { } name ||
+            if (column is not GoogleSqlExpressionSelectItem item || OutputName(item) is not { } name ||
                 !names.TryAdd(Key(name), names.Count)) return null;
         }
         return names;
@@ -216,7 +241,7 @@ internal sealed partial class GoogleSqlQueryHints
                 case GoogleSqlSelectExpression select when Flat(select) || SimpleProjection(select) &&
                     (Follow || select.FromClause?.Source is GoogleSqlSubqueryTableExpression ||
                      select.FromClause?.Source is GoogleSqlJoinTableExpression && (mapsInput || Projects) ||
-                     stars && (local || select.Items.Any(Star))):
+                     request.WantsStars && (local || select.Items.Any(Star))):
                     if (!allowTail && (select.OrderByClause is not null || select.LimitClause is not null)) return false;
                     if (HasInvalidOperand(select)) return false;
                     branches.Add(new(select, operation));

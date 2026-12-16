@@ -41,6 +41,8 @@ export interface ExpandStarDefaults {
 
 /** One BigQuery `* REPLACE (expr AS alias)` substitution item. */
 export interface StarReplaceItem {
+  /** UTF-16 span in the original document, excluding AS and the alias. */
+  readonly expressionSpan?: TextSpan
   /** Expression text before `AS`, trimmed. */
   readonly expression: string
   /** Unquoted target column name after `AS`. */
@@ -183,8 +185,20 @@ export interface StarTarget {
   readonly inExists?: boolean
 }
 
-/** One resolved column emitted by `expandStar`. */
+/** One contributing column in the original projection. */
+export interface ExpandedColumnInput {
+  readonly sourceKind: StarFromSource['kind']
+  /** Zero-based index in selectedStarSources, one-based ordinal within that source. */
+  readonly sourceIndex: number
+  readonly ordinal: number
+  readonly name: string
+  readonly path?: readonly string[]
+  readonly span?: TextSpan
+}
+
 export interface ExpandedColumnEntry {
+  readonly inputs?: readonly ExpandedColumnInput[]
+  readonly replacementSpan?: TextSpan
   /** Unquoted column name. */
   readonly name: string
   /** Qualifier prefix applied (already formatted for the dialect), if any. */
@@ -713,8 +727,8 @@ function readOptionalAlias(tokens: readonly NormToken[], at: number, end: number
     const aliasTok = tokens[at + 1]
     return { alias: aliasTok.parts[0], next: at + 2 }
   }
-  // PIVOT and UNPIVOT can name outputs, but here they may start a table operator.
-  if (isAliasToken(tokens[at], dialect) && !(dialect === 'bigquery' && isWord(tokens[at], 'PIVOT', 'UNPIVOT')) &&
+  // A bare range alias named PIVOT or UNPIVOT must shadow a same-named CTE.
+  if (isAliasToken(tokens[at], dialect) && !(dialect === 'bigquery' && isPivotOperatorAt(tokens, at, end)) &&
     !joinHint(tokens, at, end, dialect) && !joinWord(tokens, at, dialect)) {
     return { alias: tokens[at].parts[0], next: at + 1 }
   }
@@ -1007,7 +1021,8 @@ function parseBigQueryStarModifiers(
       used.add(key)
       if (replace) {
         // Exclude comments before AS so a trailing line comment cannot swallow the new alias.
-        replaceItems.push({ expression: sql.slice(tokens[start].start, tokens[k - 3].end), alias: name })
+        const expressionSpan = { start: tokens[start].start, end: tokens[k - 3].end }
+        replaceItems.push({ expression: sql.slice(expressionSpan.start, expressionSpan.end), alias: name, expressionSpan })
       } else exceptColumns.push(name)
       start = k + 1
     }
@@ -3115,8 +3130,15 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
   }
 
   const entries: ExpandedColumnEntry[] = []
+  const input = (sourceIndex: number, index: number): ExpandedColumnInput => {
+    const { src, columns } = resolvedPerSource[sourceIndex]
+    return {
+      sourceKind: src.kind, sourceIndex, ordinal: index + 1, name: columns[index], span: src.span,
+      path: src.kind === 'object' ? src.parts : src.kind === 'cte' ? [src.cteName] : src.refName ? [src.refName] : undefined
+    }
+  }
   let estimatedReplacementLength = 0
-  const emitColumn = (colName: string, prefix: string | undefined): 'ok' | 'columns' | 'chars' => {
+  const emitColumn = (colName: string, prefix: string | undefined, inputs: ExpandedColumnInput[]): 'ok' | 'columns' | 'chars' => {
     const lower = colName.toLowerCase()
     if (exceptSet.has(lower)) { unmatchedExclusions.delete(lower); return 'ok' }
     const replacementItem = replaceMap.get(lower)
@@ -3124,12 +3146,14 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
       ? {
         name: replacementItem.alias,
         sql: `${replacementItem.expression} AS ${quoteSqlIdentifier(replacementItem.alias, options.dialect)}`,
-        replaced: true
+        replaced: true,
+        replacementSpan: replacementItem.expressionSpan
       }
       : (() => {
         const quoted = quoteSqlIdentifier(colName, options.dialect)
         return {
           name: colName,
+          inputs,
           ...prefix ? { qualifier: prefix } : {},
           sql: prefix ? `${prefix}.${quoted}` : quoted
         }
@@ -3142,9 +3166,23 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
     return 'ok'
   }
 
-  if (usingKeys) for (const column of usingKeys.values()) {
-    const emitStatus = emitColumn(column, undefined)
-    if (emitStatus !== 'ok') return budgetExceededResult(emitStatus, emitStatus === 'columns' ? entries.length + 1 : entries.length)
+  if (usingKeys) {
+    // The plan proved that every remaining occurrence of a key contributes to
+    // the same output. Keep source positions, including repeated aliases.
+    const contributors = new Map<string, ExpandedColumnInput[]>()
+    resolvedPerSource.forEach(({ columns }, index) => {
+      columns.forEach((name, column) => {
+        const key = name.toLowerCase()
+        if (!usingKeys.has(key)) return
+        let list = contributors.get(key)
+        if (!list) contributors.set(key, list = [])
+        list.push(input(index, column))
+      })
+    })
+    for (const [key, column] of usingKeys) {
+      const emitStatus = emitColumn(column, undefined, contributors.get(key) ?? [])
+      if (emitStatus !== 'ok') return budgetExceededResult(emitStatus, emitStatus === 'columns' ? entries.length + 1 : entries.length)
+    }
   }
 
   // Only emitted references must be addressable. EXCEPT can remove every
@@ -3155,7 +3193,7 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
     // In GoogleSQL, a bare reference to a range variable selects the whole row.
     const rangeName = options.dialect === 'bigquery' ? src.refName?.toLowerCase() : undefined
     const sourcePrefix = shouldPrefix || rangeName ? formatSourcePrefix(src, options.dialect, duplicateRefNames, target.qualifier) : undefined
-    for (const colName of columns) {
+    for (const [index, colName] of columns.entries()) {
       const lower = colName.toLowerCase()
       if (usingKeys?.has(lower)) continue
       const prefix = shouldPrefix || lower === rangeName ? sourcePrefix : undefined
@@ -3168,7 +3206,7 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
         }
         owners.set(key, prefix ? srcIdx : -1)
       }
-      const emitStatus = emitColumn(colName, prefix)
+      const emitStatus = emitColumn(colName, prefix, [input(srcIdx, index)])
       if (emitStatus !== 'ok') return budgetExceededResult(emitStatus, emitStatus === 'columns' ? entries.length + 1 : entries.length)
     }
   }

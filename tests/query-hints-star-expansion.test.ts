@@ -419,7 +419,7 @@ describe('passive stars and Quick Fix parity', () => {
   })
 
   it.each(['true', '[1, 2]', 'STRUCT<a INT64, b STRING>(1, "b")'])('preserves local GoogleSQL EXCEPT, REPLACE and USING with %s', async expression => {
-    const text = `WITH L AS (SELECT 1 AS id, 2 AS a), R AS (SELECT 1 AS id, 3 AS b) SELECT * EXCEPT (b) REPLACE (${expression} AS a) FROM L JOIN R USING (id)`
+    const text = `WITH L AS (SELECT 1 AS id, 2 AS a), R AS (SELECT 1 AS id, 3 AS b) SELECT * EXCEPT (b) REPLACE (${expression} -- keep AS outside this comment\r\n AS a) FROM L JOIN R USING (id)`
     const fx = setup([], text, true)
     const source = (name: string, id: number) => {
       const start = text.lastIndexOf(' ' + name + ' ') + 1
@@ -432,7 +432,9 @@ describe('passive stars and Quick Fix parity', () => {
         source('L', 2), source('R', 3)]
     })
     expect(entry.columns.map(c => c.sql)).toEqual(['id', `${expression} AS a`])
-    expect(entry.columns[1]).toMatchObject({ replaced: true })
+    const start = text.indexOf(expression, text.indexOf('REPLACE'))
+    expect(entry.columns[1]).toMatchObject({ replaced: true, replacementSpan: { start, end: start + expression.length } })
+    expect(entry.columns[1].inputs).toBeUndefined()
     expect(entry.columns[1].type).toBeUndefined()
     expect(fx.lookup).not.toHaveBeenCalled()
     await entry.invoke!()
