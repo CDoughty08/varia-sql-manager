@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using Varia.Backend.BigQuery;
 
@@ -9,7 +11,7 @@ internal sealed record QueryRunHints(string Session, bool Schema, string? Contex
     bool? Guarded = null, string? EstimateEpoch = null);
 internal sealed record QueryRunColumn(int Ordinal, string? Name, string? Type, bool? Nullable);
 internal sealed record QueryRunProof(string QueryId, string Session, string ContextEpoch, string Kind, int Start, int End,
-    uint? ResultId = null, QueryRunColumn[]? Schema = null, bool? JobVerified = null,
+    uint? ResultId = null, QueryRunColumn[]? Schema = null, bool? JobVerified = null, bool? TotalVerified = null,
     int? Batches = null, QueryRunPart[]? Parts = null);
 internal sealed record RunStatement(string Kind, int Start, int End, int? Width = null,
     int Batches = 1, RunProjection[]? Projections = null);
@@ -57,7 +59,8 @@ internal static partial class QueryRunEvidence
     }
 
     internal static QueryRunProof? Finish(QueryArgs args, string? epoch, RunStatement? statement, List<ResultDescriptor> sets,
-        int discarded, QueryRunColumn[]? columns, bool verifiedJob = false, RunObservations? observations = null)
+        int discarded, QueryRunColumn[]? columns, bool verifiedJob = false, RunObservations? observations = null,
+        long? reportedTotal = null)
     {
         if (args.RunHints is not { } hints || epoch is null || statement is null || statement.Start < 0
             || statement.End > args.Sql.Length || statement.End <= statement.Start) return null;
@@ -72,16 +75,33 @@ internal static partial class QueryRunEvidence
         }
         // DML can return rows through OUTPUT or a trigger. Its execution summary never implies a result link.
         if (statement.Kind != "select" || discarded != 0 || args.DiscardResults
-            || sets is not [{ Index: 0, Kind: "rows", State: "complete", Incomplete: false, BatchNumber: 1, Iteration: 1 } result]
+            || sets is not [{ Index: 0, ResultId: > 0, Kind: "rows", State: "complete", Incomplete: false, BatchNumber: 1, Iteration: 1 } result]
             || result.Columns.Count == 0 || statement.Width is { } width && result.Columns.Count != width) return proof;
         // Exactly one SELECT and one data set prove the grid. Require uninterrupted provider ordinals for each observed facet.
         var schema = hints.Schema && columns is { Length: > 0 and <= MaxColumns } && columns.Length == result.Columns.Count
             && !columns.Where((column, i) => column?.Ordinal != i + 1).Any() ? columns : null;
-        return proof with { ResultId = result.ResultId, Schema = schema };
+        return proof with { ResultId = result.ResultId, Schema = schema, TotalVerified = VerifiedTotal(result, reportedTotal) };
     }
 
-    private static string? Name(string? name) =>
-        name is { Length: > 0 and <= 128 } && !name.Any(ResultNames.IsRefused) ? name : null;
+    // The descriptor can fall back to the first page's length when BigQuery omits the total.
+    private static bool? VerifiedTotal(ResultDescriptor result, long? reportedTotal) =>
+        reportedTotal is >= 0 and <= BigQueryLimits.MaxSafeInteger && reportedTotal == result.RowsTotal
+        && reportedTotal == result.RowsRead && result.RowsStored <= result.RowsRead && result.RowsAvailable <= result.RowsRead
+            ? true : null;
+
+    // Match the receipt schema exactly. Unlike a hint label, a column name can consist entirely of spaces.
+    private static string? Name(string? name)
+    {
+        if (name is not { Length: > 0 and <= 128 }) return null;
+        for (int at = 0; at < name.Length;)
+        {
+            if (!Rune.TryGetRuneAt(name, at, out var rune) || Rune.GetUnicodeCategory(rune) is
+                UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
+                return null;
+            at += rune.Utf16SequenceLength;
+        }
+        return name;
+    }
 
     internal static QueryRunColumn SqlColumn(int ordinal, string name, string raw, int? size, bool isLong,
         int? precision, int? scale, bool? nullable)
@@ -141,7 +161,12 @@ internal static partial class QueryRunEvidence
                 "NUMERIC" or "BIGNUMERIC" or "STRING" or "BYTES" or "DATE" or "DATETIME" or "TIME" or "TIMESTAMP" or "JSON" or "GEOGRAPHY" => raw,
                 _ => null
             };
-            columns[index] = new(index + 1, Name(Read("name", 128)), type, nullable);
+            // An unpaired surrogate in a JSON escape fails during GetString, before Name can inspect it.
+            string? name;
+            try { name = Name(Read("name", 128)); }
+            catch (InvalidOperationException) { name = null; }
+            catch (JsonException) { name = null; }
+            columns[index] = new(index + 1, name, type, nullable);
             index++;
         }
         return columns;

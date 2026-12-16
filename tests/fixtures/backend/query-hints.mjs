@@ -61,11 +61,12 @@ export function runHintFixture(params, big, column) {
   const sql = params.sql.replaceAll('\r\n', '\n')
   if (sql === (big ? hintBatch.bigquery : hintBatch.sqlserver)) {
     const type = big ? 'INT64' : 'int', names = ['orders', 'returns']
-    const sets = names.map((name, index) => ({ columns: [column(name, type)], rows: [[String((index + 1) * 10)]] }))
+    const sets = names.map((name, index) => ({ columns: [column(name, type)], rows: [[String((index + 1) * 10)]],
+      ...big ? { rowsTotal: 1 } : {} }))
     const parts = names.map((name, index) => {
       const start = index === 0 ? params.sql.indexOf('SELECT') : params.sql.lastIndexOf('SELECT')
       return { start, end: params.sql.indexOf(';', start) + 1, index, batchNumber: 1, width: 1,
-        ...big ? { jobId: scriptJob.jobId + '_' + (index + 1) } : {},
+        ...big ? { jobId: scriptJob.jobId + '_' + (index + 1), totalVerified: true } : {},
         ...params.runHints.schema ? { schema: [{ ordinal: 1, name, type, nullable: false }] } : {} }
     })
     return {
@@ -89,7 +90,7 @@ export function runHintFixture(params, big, column) {
     : reviewed ? [big ? ['matched', 'INT64'] : ['answer', 'int']]
     : big ? [['id', 'INT64'], ['customer', 'STRING']] : [['a', 'int'], ['b', 'varchar(96)']]
   const row = cte ? ['24'] : reviewed ? [big ? '17' : '42'] : ['1', 'Example']
-  const sets = insert ? [] : [{ columns: shape.map(([name, type]) => column(name, type)), rows: [row] }]
+  const sets = insert ? [] : [{ columns: shape.map(([name, type]) => column(name, type)), rows: [row], ...big ? { rowsTotal: 1 } : {} }]
   const jobId = cte ? 'varia_smoke_cte_prices' : reviewed ? 'varia_smoke_run_statement' : hintJob.jobId
   const patch = {
     elapsedMs: 42, recordsAffected: insert ? 1 : -1,
@@ -98,7 +99,7 @@ export function runHintFixture(params, big, column) {
   }
   const proof = {
     queryId: params.queryId, session: params.runHints.session, contextEpoch: params.runHints.contextEpoch ?? crypto.randomUUID(),
-    kind: insert ? 'dml' : 'select', start: 0, end: params.sql.length, ...big ? { jobVerified: true } : {},
+    kind: insert ? 'dml' : 'select', start: 0, end: params.sql.length, ...big ? { jobVerified: true, totalVerified: true } : {},
     ...!insert && params.runHints.schema ? { schema: shape.map(([name, type], i) => ({ ordinal: i + 1, name, type, nullable: true })) } : {}
   }
   return { sets, patch, proof }
@@ -126,6 +127,7 @@ export function describeOutputReply({ text, version, database }, connection) {
 // The caret ends on FROM, outside the existing Quick Fix's automatic wildcard trigger.
 export const starSample = 'SELECT *\nFROM dbo.Orders o'
 export const starMappingSample = 'INSERT INTO Archive (OrderKey, BuyerKey)\nSELECT *\nFROM dbo.OrderKeys o'
+export const googleStarSample = 'SELECT *\nFROM `varia-fake.sales.orders` o'
 export const wideStarSample = 'SELECT *\nFROM dbo.DailyMetrics o'
 export const wideStarColumns = Array.from({ length: 201 }, (_, i) => 'Metric' + String(i + 1).padStart(3, '0'))
 export const inferenceSample = 'SELECT\n' +
@@ -355,7 +357,7 @@ function scopeReply(result, text, families) {
   const link = (from, to) => result.edges.push({ kind: named ? 'branchByName' : 'contributes', from, to, evidence: 'syntax' })
   result.items.push({ id: 0, kind: 'scope', span: span(text), returnsRows: true })
   if (named) {
-    const typed = families.includes('setMapping') || families.includes('outputType')
+    const typed = families.includes('outputType') || families.includes('setMapping')
     const int64 = { value: { base: 'INT64' }, evidence: 'inferred' }
     for (const [id, first, last] of [[1, '1', 'amount'], [4, '3', 'id']]) {
       result.items.push({ id, kind: 'scope', parent: 0,
@@ -364,7 +366,7 @@ function scopeReply(result, text, families) {
       for (let ordinal = 1; ordinal <= 2; ordinal++) {
         const column = (ordinal === 1) === (id === 1) ? 'id' : 'amount'
         result.items.push({ id: id + ordinal, scope: id, kind: 'output', ordinal, form: 'literal',
-          // Each arm has a local type. Only the first arm owns the combined result.
+          // Both arms have local types, but only the first owns the combined result.
           ...typed ? { type: int64 } : {}, ...typed && id === 1 ? { setType: int64 } : {},
           name: name(column), span: span(String(Number(first) + ordinal - 1)), aliasEnd: span(column, id === 4).end })
       }
@@ -543,6 +545,20 @@ export function queryHintReply({ context, version, text, families }) {
     return { ...result, isIncomplete: true, reasons: ['unknownWidth'], projections: [
       { path, columns: ['OrderId', 'CustomerId'], ...typed ? { dataTypes: [null, width(64)] } : {} }
     ] }
+  }
+  if (provider === 'bigquery' && sample === googleStarSample && context.connectionId &&
+    families.some(id => ['starCount', 'starAction', 'starPreview'].includes(id))) {
+    const path = ['varia-fake', 'sales', 'orders']
+    const start = text.indexOf('`'), end = text.lastIndexOf('`') + 1
+    items.push(
+      { id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true },
+      { id: 1, kind: 'source', scope: 0, path, span: { start, end }, name: { value: 'o', evidence: 'syntax' } },
+      { id: 2, kind: 'star', scope: 0, span: { start: 7, end: 8 }, source: 1 }
+    )
+    return { ...result, isIncomplete: true, reasons: ['unknownWidth'], projections: [{
+      path, columns: ['id', 'customer', 'tags', 'order_total'],
+      ...families.includes('starPreview') ? { types: ['INT64', 'STRING', 'ARRAY<STRING>', 'NUMERIC'] } : {}
+    }] }
   }
   if (provider === 'sqlserver' && (sample === starSample || sample === wideStarSample) && context.connectionId && context.database === 'AppData' &&
     families.some(id => ['starCount', 'starAction', 'starPreview'].includes(id))) {

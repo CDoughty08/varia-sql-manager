@@ -17,6 +17,8 @@ export const COST_HYGIENE_MAX_TABLES = 32
 export const COST_HYGIENE_MAX_HINTS = 200
 /** Maximum query blocks analyzed per pass to bound work on adversarial scripts. */
 export const COST_HYGIENE_MAX_BLOCKS = 8_192
+// Each wildcard can inspect every FROM input during qualification and column checks.
+const MAX_STAR_SOURCE_VISITS = 65_536
 /** Maximum subquery/CTE/parenthesis recursion depth before deeper ranges are treated as opaque. */
 export const COST_HYGIENE_MAX_DEPTH = 256
 
@@ -895,7 +897,11 @@ export async function analyzeBigQueryCostHygieneResult(
   const { blocks } = ctx
 
   // Reuse QOL-08's `findStarsInQuery` for accurate `SELECT *` / `alias.*` / `EXCEPT` / `REPLACE` detection.
-  const stars = findStarsInQuery(sql, 'bigquery')
+  const candidates = findStarsInQuery(sql, 'bigquery')
+  const visits = new Map<StarTarget['block'], number>()
+  for (const star of candidates) visits.set(star.block, (visits.get(star.block) ?? 0) + star.sources.length)
+  // Omit the entire over-budget block so an unrelated statement can still receive advice.
+  const stars = candidates.filter(star => visits.get(star.block)! <= MAX_STAR_SOURCE_VISITS)
 
   // Collect all unique 3-part table paths to resolve from the index (bounded).
   const uniquePaths = new Map<string, readonly [string, string, string]>()
@@ -1057,7 +1063,7 @@ export async function analyzeBigQueryCostHygieneResult(
   const nested = stars.length && toks.some(t => isPunct(t, '(')) ? nestedRangeNames(toks, metaByKey) : undefined
   for (const star of stars) {
     if (isStructWildcardStar(star, metaByKey, defaults)) continue
-    const targetSources = selectedStarSources(star)
+    const targetSources = selectedStarSources(star, 'bigquery')
     if (!targetSources) continue
     const usesDefaults = star.sources.some(src => src.kind === 'object' && src.parts.length < 3)
     // A wide table is enough for the warning, but an editor edit needs the whole selected shape.

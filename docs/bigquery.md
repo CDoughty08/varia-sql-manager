@@ -28,8 +28,10 @@ Choose **Peek** on a table, view or routine to open its metadata.
 After a script with several SELECTs, **Script · View job** opens the parent in My jobs. Enable
 **Include verified child jobs** under **View BigQuery job** to see a link for each matching SELECT.
 If BigQuery returns only the final page or omits a child or its source position, Varia skips the
-per-statement links and combined row count. See [query hints](language-services.md#query-hints)
-for result navigation and whole-run options.
+per-statement links and combined row count. A script total **in BigQuery** requires a reported total
+for every SELECT. If one is missing, Varia can still sum rows returned or retained locally when every
+grid supplies the same kind of count. Other verified counts and grid links remain available.
+See [query hints](language-services.md#query-hints) for result navigation and whole-run options.
 
 ## Connect dialog
 
@@ -730,7 +732,8 @@ Messages).
     row-level-security tables also report 0 bytes before they run), or an estimate BigQuery marks `LOWER_BOUND` or
     `UNKNOWN` (DDL that reads no table, such as DROP or TRUNCATE, never counts as 0-byte; DML and CREATE TABLE AS SELECT
     do). **Don't warn me about incomplete estimates
-    again** clears `queryExecution.bigQuery.incompleteEstimateWarning`.
+    again** clears `queryExecution.bigQuery.incompleteEstimateWarning`. The editor’s **Run** hint omits that
+    checkbox because a settings change would cancel the reviewed statement. You can still change the warning in Options.
 
   Every billed path asks through these same prompts with the same threshold: Execute, Job History's Re-run, a windowed
   result's sort, filter, value list and sample, Script As › CREATE and the on-demand definitions of Peek and Properties,
@@ -743,7 +746,8 @@ Messages).
   one that the answer before it made moot (Don't ask again) is not shown; the incomplete-estimate warning it was
   hiding still asks.
 
-  A dry run that fails (the network, a permission) does not block: the query runs and reports its own error. Cancel,
+  If the dry run fails due to a network or permission error, ordinary Execute runs the query and reports its own error.
+  The editor’s **Run** hint requires a verified estimate before it can submit the statement. Cancel,
   closing the tab or disconnecting while the estimate is worked out or a prompt is open or waiting stops the run at once,
   closes the prompt and sends nothing; its Don't ask again is not kept. An edit with the diagnostics setting off clears
   the chip and the marker for the old text. Emulator mode's faked estimates never ask.
