@@ -108,9 +108,10 @@ function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { e
   const thresholds = new Map<string, number>()
   let queries: Record<string, QueryState> = {}
   const notify = () => listeners.forEach(listener => listener())
+  const warning = vi.fn()
   const service = new BigQueryCostService({
     hintOptions, queries: {
-      executionVersion: () => 0, sessionLocation: () => undefined,
+      executionVersion: () => 0, sessionLocation: () => undefined, notify: warning,
       getSnapshot: () => queries, subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }
     },
     api, documents: docs.documents, connections, events: docs.events, monaco: { MarkerSeverity: { Error: 8 } as never, editor: { setModelMarkers: markers } },
@@ -126,7 +127,7 @@ function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { e
   const settle = () => new Promise(resolve => { setTimeout(resolve, 0) })
   const evidence = () => service.hintEvidence(tab.id, docs.documents.getModel(tab.id)!)
   const queryState = (state: QueryState) => { queries = { [tab.id]: state }; notify() }
-  return { connection, queryState, notify, evidence, docs, service, api, markers, timers, tick, settle, tab, model, replies, pending, asked, signals, values, declined, thresholds, setAnswer: (value: CostPromptAnswer | Promise<CostPromptAnswer>) => { answer = value }, setLive: (value: boolean) => { live = value } }
+  return { connection, queryState, notify, warning, evidence, docs, service, api, markers, timers, tick, settle, tab, model, replies, pending, asked, signals, values, declined, thresholds, setAnswer: (value: CostPromptAnswer | Promise<CostPromptAnswer>) => { answer = value }, setLive: (value: boolean) => { live = value } }
 }
 const estimate = (bytesProcessed: number, extra: Partial<BigQueryDryRunResult> = {}): ApiResult<BigQueryDryRunResult> => ({ ok: true, value: { bytesProcessed, ...extra } })
 
@@ -167,8 +168,46 @@ describe('matching BigQuery query hint evidence', () => {
     f.replies.push(ok({ incomplete: 'lowerBound', bytesPresent: false, bytesProcessed: 0 }))
     const incomplete = await f.service.approveStatement(f.tab.id, sql, 'select', true, false, new AbortController().signal, () => true, undefined, true)
     expect(f.asked).toHaveLength(1)
+    expect(receipt?.current()).toBe(false)
     expect(incomplete?.current()).toBe(true)
     expect(incomplete?.bytes).toBeUndefined()
+    f.service.dispose()
+  })
+
+  it.each(['refused', 'scheduled', 'checking'])('keeps %s source diagnostics independent of a generated CTE execution', async phase => {
+    const f = fixture({ 'textEditor.googleSql.dryRunDiagnostics': true })
+    const source = 'WITH c AS (SELECT 1 AS n) SELECT missing FROM c'
+    const generated = 'WITH\nc AS (SELECT 1 AS n)\nSELECT * FROM `c` LIMIT 7;'
+    const error = 'Unrecognized name: missing at [1:34]'
+    const refusal = { ok: false, code: 'SQL_ERROR', error } as ApiResult<BigQueryDryRunResult>
+    f.model.edit(source)
+    if (phase !== 'scheduled') f.tick()
+    if (phase === 'refused') {
+      f.pending[0].resolve(refusal)
+      await f.settle()
+    }
+    const state = () => f.service.getSnapshot().get(f.tab.id)
+    const prior = state(), markers = f.markers.mock.calls.length
+    expect(prior?.phase).toBe(phase === 'scheduled' ? undefined : phase)
+    f.replies.push(ok())
+    const receipt = await f.service.approveStatement(f.tab.id, generated, 'select', true, false, new AbortController().signal, () => true, undefined, true)
+    expect(receipt?.current()).toBe(true)
+    expect(state()).toBe(prior)
+    f.docs.events.emit({ type: 'query.finished', tabId: f.tab.id, queryId: 'preview',
+      summary: { job: { project: 'acme-analytics', jobId: 'j', bytesProcessed: 0 } } as never })
+    expect(state()).toBe(prior)
+    expect(f.markers).toHaveBeenCalledTimes(markers)
+    if (phase === 'scheduled') f.tick()
+    if (phase !== 'refused') {
+      expect(f.pending).toHaveLength(1)
+      f.pending[0].resolve(refusal)
+      await f.settle()
+    }
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledWith(expect.objectContaining({ sql: source }))
+    expect(state()).toEqual({ phase: 'refused', message: error })
+    expect(f.service.status(f.tab.id)?.label).toBe('BigQuery: 1 error')
+    expect(f.markers.mock.calls.at(-1)?.[2]).toEqual([expect.objectContaining({ startColumn: 34 })])
     f.service.dispose()
   })
 
@@ -180,12 +219,23 @@ describe('matching BigQuery query hint evidence', () => {
       ok({ faked: true }), ok({ inSession: true }), ok({ sessionFallback: true }), ok({ bytesPresent: false }), ok({ incomplete: 'script' })]) {
       f.replies.push(reply)
       expect(await approve()).toBeUndefined()
+      expect(f.warning.mock.calls).toEqual([['Varia could not verify the BigQuery estimate. The statement was not run.']])
+      f.warning.mockClear()
     }
     expect(f.asked).toEqual([])
+    f.api.bigQueryDryRun.mockRejectedValueOnce(new Error('private diagnostic'))
+    expect(await approve()).toBeUndefined()
+    expect(f.warning.mock.calls).toEqual([['Varia could not verify the BigQuery estimate. The statement was not run.']])
+    f.warning.mockClear()
+    const stale = approve()
+    f.model.edit('SELECT 2')
+    f.pending[0].resolve({ ok: false, error: 'private diagnostic' })
+    expect(await stale).toBeUndefined()
     const pending = approve()
     stop.abort()
-    f.pending[0].resolve(ok())
+    f.pending[1].resolve({ ok: false, error: 'private diagnostic' })
     expect(await pending).toBeUndefined()
+    expect(f.warning).not.toHaveBeenCalled()
     f.service.dispose()
   })
 
@@ -208,6 +258,7 @@ describe('matching BigQuery query hint evidence', () => {
     expect(await f.service.approveStatement(f.tab.id, 'SELECT 1', 'select', true, false,
       new AbortController().signal, () => true)).toBeUndefined()
     expect(f.asked).toHaveLength(2)
+    expect(f.warning).not.toHaveBeenCalled()
     f.service.dispose()
   })
   it('cannot turn repeated moot cost prompts into permission for a guarded statement', async () => {

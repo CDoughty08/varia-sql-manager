@@ -180,14 +180,14 @@ interface Entry {
   /** The dry run in flight (one per document); `again` asks for another once it settles, since the text changed. */
   running?: Promise<void>
   again?: boolean
-  /** Bumped by every edit, context change and execution: a dry run's answer for an older revision is dropped. */
+  /** Bumped by edits, context changes and source executions: a dry run's answer for an older revision is dropped. */
   revision: number
   /** The text, dataset and parameter signature the current estimate is for, so Execute reuses it instead of dry-running the same text again. */
   estimated?: { readonly sql: string; readonly dataset?: string; readonly paramSig?: string; readonly result: BigQueryDryRunResult }
   /** The incomplete-estimate prompt asks once per tab (docs/bigquery.md, Cost). */
   warnedIncomplete?: boolean
-  /** The revision Execute last ran: a run that finishes after an edit leaves the newer state alone. */
-  executed?: number
+  /** Source revision last executed, or a unique preview owner that can never match a source revision. */
+  executed?: number | symbol
   /** The connection (id and generation) whose saved prompt choice was read. */
   read?: string
   /** Temporary estimate override while holding Ctrl+Shift to preview a single resolved statement. */
@@ -216,7 +216,7 @@ export interface BigQueryCostDeps {
   /** Session-only BigQuery query parameter bindings (attached to dryRun when present; mixed/invalid blocks dryRun). */
   readonly parameters?: Pick<BigQueryParameterService, 'buildForSql' | 'onDidChangeParameters'>
   readonly hintOptions?: (tabId: string) => { readonly enabled: boolean; readonly schema: boolean }
-  readonly queries?: Pick<QueryService, 'getSnapshot' | 'subscribe' | 'executionVersion' | 'sessionLocation'>
+  readonly queries?: Pick<QueryService, 'getSnapshot' | 'subscribe' | 'executionVersion' | 'sessionLocation' | 'notify'>
 }
 
 /**
@@ -799,26 +799,35 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     if (!entry || !connection || !current() || signal.aborted || this.disposed || sql.length > dryRunLimits.hintCharacters ||
       (lineMap?.length ?? 0) > 1 || this.deps.documents.get(id)?.multiMode) return
     this.invalidateHintEvidence(id)
-    clearTimeout(entry.timer)
-    entry.timer = undefined
-    entry.again = false
-    entry.previewSeq = (entry.previewSeq ?? 0) + 1
-    entry.previewActive = false
-    entry.previewPrior = undefined
-    const revision = ++entry.revision
-    entry.executed = revision
+    // A generated CTE checks different SQL. Leave the source timer, in-flight diagnostics
+    // and Ctrl+Shift preview intact, and never publish its processed bytes as source success.
+    if (!generated) {
+      clearTimeout(entry.timer)
+      entry.timer = undefined
+      entry.again = false
+      entry.previewSeq = (entry.previewSeq ?? 0) + 1
+      entry.previewActive = false
+      entry.previewPrior = undefined
+      entry.revision++
+    }
+    const revision = entry.revision
+    const execution = generated ? Symbol() : revision
+    entry.executed = execution
     const owned = () => !signal.aborted && !this.disposed && this.entries.get(id) === entry &&
-      entry.revision === revision && this.connection(id)?.id === connection.id && this.dataset(id) === dataset && current()
+      entry.executed === execution && entry.revision === revision && this.connection(id)?.id === connection.id && this.dataset(id) === dataset && current()
     if (!owned()) return
     const answer = await this.deps.api.bigQueryDryRun({
       connectionId: connection.id, sql, ...dataset ? { dataset } : { noDefaultDataset: true },
       ...fresh ? {} : { sessionId: id }, ...lineMap?.length ? { lineMap: [...lineMap] } : {}, hintEvidence: 'execute'
-    })
-    if (!owned() || !answer.ok) return
-    const result = answer.value
-    if (!result.contextEpoch || result.inSession !== reuse || result.faked || result.fallback || result.sessionFallback ||
+    }).catch(() => undefined)
+    if (!owned()) return
+    const result = answer?.ok ? answer.value : undefined
+    if (!result?.contextEpoch || result.inSession !== reuse || result.faked || result.fallback || result.sessionFallback ||
       result.statementType !== kind.toUpperCase() || result.incomplete === 'script' ||
-      !result.bytesPresent && !result.incomplete) return
+      !result.bytesPresent && !result.incomplete) {
+      this.deps.queries?.notify?.('Varia could not verify the BigQuery estimate. The statement was not run.')
+      return
+    }
     if (!await this.prompts(connection, result, entry, signal, undefined, id, owned) || !owned()) return
     // Never place transient preview text into the editor's estimate cache.
     if (!generated) entry.estimated = { sql, dataset, paramSig: '', result: costOnly(result) }

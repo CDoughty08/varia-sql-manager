@@ -438,8 +438,9 @@ async function checkRunReview(page, mod, application, languageCalls, provider, c
   for (const [mode, kind, statement, line] of [['detailed', 'SELECT', 'SELECT 42', 2], ['compact', 'DELETE', hintWrite, 1]]) {
     await settings(page, { 'run.review': mode })
     await actions.filter({ hasText: 'Run ' + kind }).click()
-    const { dialog, sql } = queryRunReview(page, kind)
+    const { dialog, target, sql } = queryRunReview(page, kind)
     await expect(dialog).toBeVisible()
+    await expect(target).toHaveCSS('white-space', 'pre-wrap')
     await expect(sql).toHaveText(statement)
     expect((await languageCalls('language.resolveStatement')).at(-1).params).toMatchObject({ line, column: 1, mode: 'execute' })
     await dialog.screenshot({ path: imagePath(provider + '-review-' + mode) })

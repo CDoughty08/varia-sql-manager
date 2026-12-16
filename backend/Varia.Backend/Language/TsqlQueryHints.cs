@@ -53,7 +53,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             facts.Incomplete("unsupported");
             return;
         }
-        if (run) QueryRunAnchors.Plan(facts, script, token);
+        if (run) QueryRunAnchors.Plan(facts, script, request.Text, token);
         if (preview) QueryCtePreviews.Plan(request, script, facts, token);
         if (describe) describeCandidate = DescribeRead.Match(script, tokens, token)?.Statement;
         if (!local && describeCandidate is null) return;

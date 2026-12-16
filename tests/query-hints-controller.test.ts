@@ -615,6 +615,99 @@ describe('column trace in Monaco', () => {
 })
 
 describe('editor query hints', () => {
+  it('does not offer the previous statement at the start of an adjacent unsupported statement', async () => {
+    const first = 'SELECT 1;'
+    const local = { ...graph, items: [], executions: [{ kind: 'select', span: { start: 0, end: first.length }, verifiedRead: true }] }
+    const { slot, controller, quickInput, editor } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.run.mode': 'statement'
+    }, 1, { text: first + 'SET NOCOUNT ON', graph: local, connected: true })
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.hide('cancel')
+    editor.setPosition({ lineNumber: 1, column: first.length + 1 })
+    await tick()
+    expect(controller.inspect(tab)).toBe(false)
+  })
+
+  it('keeps approval through its own dispatch revision, then retires it on editor reuse', async () => {
+    const { slot, controller, quickInput, queries } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.run.mode': 'always',
+      'textEditor.queryHints.run.readsOnly': false
+    }, 1, { text, graph, connected: true })
+    slot.setVisible(true)
+    await tick()
+    const current = vi.fn()
+    queries.execute.mockImplementationOnce(async (_id, _preview, _rerun, args) => {
+      queries.version++
+      queries.notify()
+      current(args.lens.current())
+      slot.setVisible(false)
+      slot.setVisible(true)
+      current(args.lens.current())
+    })
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.accept(0)
+    await tick()
+    controller.runReview.answer(controller.runReview.getSnapshot()!, true)
+    await tick()
+    expect(current.mock.calls).toEqual([[true], [false]])
+  })
+
+  it.each(['park', 'tab', 'cursor', 'edit', 'settings'])('retires a stale Run review immediately on %s', async change => {
+    const { slot, controller, quickInput, group, documents, editor, model, settings, queries } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.run.mode': 'always',
+      'textEditor.queryHints.run.readsOnly': false
+    }, 1, { text, graph, connected: true })
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.accept(0)
+    await tick()
+    const review = controller.runReview.getSnapshot()!
+    expect(review?.sql).toBe(text)
+    if (change === 'park') { slot.setVisible(false); slot.setVisible(true) }
+    if (change === 'tab') { group.active = 'other'; documents.notify(); group.active = tab; documents.notify() }
+    if (change === 'cursor') editor.setPosition({ lineNumber: 1, column: 2 })
+    if (change === 'edit') model.setValue(text + ' ')
+    if (change === 'settings') settings.set({ 'textEditor.queryHints.run.readsOnly': true })
+    expect(controller.runReview.getSnapshot()).toBeUndefined()
+    controller.runReview.answer(review, true)
+    await tick()
+    expect(queries.execute).not.toHaveBeenCalled()
+  })
+
+  it.each(['same', 'sibling'])('does not reopen an older Run review after cancelling a newer gesture in the %s editor', async source => {
+    const { slot, controller, quickInput, resolvePositioned, queries, other, focus } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.run.mode': 'always',
+      'textEditor.queryHints.run.readsOnly': false
+    }, 1, { text, graph, connected: true })
+    slot.setVisible(true)
+    await tick()
+    const resolve = resolvePositioned.getMockImplementation()!
+    let resume!: () => void
+    const pending = new Promise<void>(done => { resume = done })
+    resolvePositioned.mockImplementationOnce(async () => { await pending; return resolve() })
+    for (let i = 0; i < 2; i++) {
+      if (i && source === 'sibling') {
+        controller.bindEditor(other).setVisible(true)
+        focus.mockReturnValue(false)
+        vi.mocked(other.hasTextFocus).mockReturnValue(true)
+        await tick()
+      }
+      expect(controller.inspect(tab)).toBe(true)
+      quickInput.accept(0)
+      await tick()
+    }
+    expect(resolvePositioned).toHaveBeenCalledTimes(2)
+    expect(controller.runReview.getSnapshot()?.sql).toBe(text)
+    controller.runReview.cancel()
+    resume()
+    await tick()
+    expect(controller.runReview.getSnapshot()).toBeUndefined()
+    expect(queries.execute).not.toHaveBeenCalled()
+  })
+
   it.each(['sqlserver', 'bigquery'] as const)('keeps %s Run review distinct from metadata actions and checks the live selection', async provider => {
     const { slot, controller, doc, documents, editor, quickInput, queryHints, send, queries, execute, resolvePositioned } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.run.mode': 'always',

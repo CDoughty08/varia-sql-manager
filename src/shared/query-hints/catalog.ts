@@ -46,7 +46,7 @@ export const queryHintCatalog = {
   cteColumns: { ...statement, topic: 'exploreSchema', label: 'CTE column count', sample: '4 columns' },
   cteReferences: { ...statement, topic: 'exploreSchema', label: 'CTE references', sample: '2 references' },
   cteSchema: { ...statement, topic: 'exploreSchema', label: 'CTE schema', sample: 'View CTE schema' },
-  ctePreview: { ...explicit, label: 'Preview CTE data', sample: 'Review CTE query' },
+  ctePreview: { ...explicit, label: 'Preview CTE data', sample: 'Preview CTE sales' },
   tempColumns: { ...statement, topic: 'exploreSchema', label: 'Temporary table column count', sample: '3 columns' },
   tempReads: { ...statement, topic: 'exploreSchema', label: 'Temporary table reads', sample: '3 reads' },
   tempWrites: { ...statement, topic: 'exploreSchema', label: 'Temporary table writes', sample: '1 write' },

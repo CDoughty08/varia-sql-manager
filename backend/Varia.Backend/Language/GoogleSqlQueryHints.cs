@@ -53,7 +53,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             return;
         }
 
-        if (run) QueryRunAnchors.Plan(facts, script.Statements, token);
+        if (run) QueryRunAnchors.Plan(facts, script.Statements, request.Text, token);
         if (preview) QueryCtePreviews.Plan(request, script.Statements, facts, token);
         if (!local) return;
 
