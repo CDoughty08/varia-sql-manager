@@ -13,7 +13,7 @@ import type { Workbench } from '../core/workbench'
 import { isQueryDocument } from '../documents'
 import { monacoEscapeContextKeys, peekCardContextKey } from '../languages/EditorPeekService'
 import { hasHintText, QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
-import type { QueryHintAppearance, QueryHintLabel } from './query-hint-layout'
+import { limitHintLabels, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
 import { queryHintActions, type QueryHintAction } from './query-hint-actions'
 import { WildcardHints } from './query-hint-wildcards'
 import { projectionLabels } from './query-hint-projections'
@@ -339,7 +339,12 @@ export class QueryHintController implements Disposable {
       } else if ((reconfigure || repaint === slot) && previous?.families.includes('trace') && slot.demand.families.includes('trace')) {
         // Changing the requested families can evict this graph synchronously in demandChanged.
         if (familiesChanged) slot.trace.suspendPin()
-        if (reconfigure) slot.labels = undefined
+        if (reconfigure) {
+          // A setting can revoke a pending expansion without changing the requested families.
+          slot.stars?.dispose()
+          slot.stars = undefined
+          slot.labels = undefined
+        }
         slot.cursor = undefined
         this.queue(slot)
       } else if (reconfigure || repaint === slot) this.clearView(slot)
@@ -452,6 +457,7 @@ export class QueryHintController implements Disposable {
       return { line: lineNumber, column, label, evidence, projection, priority }
     })
     if (slot.stars) items.push(...slot.stars.labels(values, view, caret, selections, actions))
+    limitHintLabels(items, actions, values['textEditor.queryHints.maxItems'])
     if (slot.facts === facts && sameLabels(items, slot.labels)) return
     this.clearLabels(slot)
     slot.labels = items
@@ -560,7 +566,12 @@ export class QueryHintController implements Disposable {
     if (slot.binding !== binding) return false
     if (this.service.get(binding.model)) {
       this.paint(slot)
-      return !!slot.stars?.resolving || slot.trace.visible
+      // A viewport change can defer even a cached command until its stars resolve.
+      if (slot.stars?.resolving) {
+        command.onMissing = onMissing
+        return true
+      }
+      return slot.trace.visible
     }
     // Cached failures are reported by the caller. A pending command owns its deferred feedback.
     command.onMissing = onMissing

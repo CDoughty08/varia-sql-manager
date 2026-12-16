@@ -54,8 +54,8 @@ const pageDescriptions: Partial<Record<keyof typeof pages, string>> = {
   general: 'Show information alongside SQL without changing the query. Hints use local analysis and available metadata.',
   inline: 'Choose what to show beside each expression. Complex expressions can have unknown types and receive no label.',
   appearance: 'Adjust label spacing, readability and visibility while you work.',
-  sqlserver: 'Override visibility for SQL Server. Inherit follows each inline setting, then the general default.',
-  bigquery: 'Override visibility for BigQuery. Inherit follows each inline setting, then the general default.'
+  sqlserver: 'Override visibility for SQL Server. Inherit follows each hint setting, then the general default.',
+  bigquery: 'Override visibility for BigQuery. Inherit follows each hint setting, then the general default.'
 }
 
 const help: Record<string, string> = {

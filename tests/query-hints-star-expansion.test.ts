@@ -40,7 +40,7 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
   const tab = { id: 'q', targetId: 'a', database: 'db', connectionId, kind: 'sql', provider: big ? 'bigquery' : 'sqlserver' }
   const conn = { id: connectionId, providerId: tab.provider, generation: 1, server: 'proj', database: 'db',
     options: { provider: tab.provider, project: 'proj' }, defaultSchema: 'dbo' }
-  const state = { text: initial, version: 1, readOnly: false, current: true, binding: 1, present: true, staleMark: 0 }
+  const state = { text: initial, version: 1, readOnly: false, current: true, binding: 0, present: true, staleMark: 0 }
   const noop = () => ({ dispose() {} })
   const attached = new Set<() => void>()
   const model = {
@@ -59,12 +59,30 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
     state.version++
     return true
   })
-  const editor = { getModel: () => active, getOption: () => state.readOnly, pushUndoStop: undo, executeEdits: edit } as unknown as Monaco.editor.ICodeEditor
+  const split = { enabled: false, focused: 0 }
+  const owner = (index: number) => {
+    const changing = new Set<() => void>()
+    let mounted = true
+    const editor = {
+      getModel: () => mounted ? active : null, hasTextFocus: () => split.focused === index,
+      onWillChangeModel: (fn: () => void) => { changing.add(fn); return { dispose: () => changing.delete(fn) } },
+      getOption: () => state.readOnly, pushUndoStop: undo, executeEdits: edit
+    } as unknown as Monaco.editor.ICodeEditor
+    const rebind = () => {
+      // The other view stays attached, so the model does not fire onDidChangeAttached.
+      for (const next of [false, true]) {
+        for (const fn of changing) fn()
+        mounted = next
+      }
+    }
+    return { editor, rebind, changing }
+  }
+  const first = owner(0), second = owner(1), editor = first.editor
   const listeners = new Set<() => void>()
   const subscribe = (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn) }
   const changed = () => { for (const fn of listeners) fn() }
   const monaco = { MarkerSeverity: { Hint: 1, Info: 2 }, editor: { EditorOption: { readOnly: 1 },
-    getEditors: () => state.present ? [editor] : [], setModelMarkers: vi.fn(), getModels: () => [active] } }
+    getEditors: () => !state.present ? [] : split.enabled ? [editor, second.editor] : [editor], setModelMarkers: vi.fn(), getModels: () => [active] } }
   const documents = {
     get: () => tab, getModel: () => active, getSnapshot: () => ({ documents: [tab] }), subscribe,
     languageContext: () => ({ documentId: tab.id, connectionId, provider: tab.provider, database: tab.database })
@@ -80,11 +98,14 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
   }
   const fixes = new SqlQuickFixService({ monaco, documents, connections, indexState, api, notify, confirmOverCap } as never)
   const hints = (value = graph(columns)) => fixes.resolveQueryHintStars(model, value, editor, () => state.current)
-  const quick = async () => {
+  const actions = () => {
     const star = state.text.indexOf('*')
-    const result = await fixes.provideCodeActions(model,
+    return fixes.provideCodeActions(model,
       { startLineNumber: 1, endLineNumber: 1, startColumn: star + 1, endColumn: star + 2 },
       {} as never, { isCancellationRequested: false, onCancellationRequested: noop } as never)
+  }
+  const quick = async () => {
+    const result = await actions()
     const action = result.actions[0]
     expect(action.edit).toBeUndefined()
     expect(action.command?.id).toBe(quickFixExpandStarConfirmCommand)
@@ -94,12 +115,56 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
     monaco, documents, connections, indexState, api, settings: { get: (key: keyof typeof defaultSettings) => defaultSettings[key], subscribe },
     confirmExpandStar: (args: object) => fixes.runExpandStarConfirm(args)
   } as never)
-  return { fixes, hints, quick, advisory, notify, model, editor, conn, state, tab, lookup, undo, edit, changed,
+  return { fixes, hints, actions, quick, advisory, notify, model, editor, conn, state, tab, lookup, undo, edit, changed, split, first,
     detach: () => { for (const fn of attached) fn() },
     replace: () => { active = { ...model } as Monaco.editor.ITextModel } }
 }
 
 describe('query hint wildcard contract', () => {
+  it('stops preferring the previous default schema after a database redirect', async () => {
+    const fx = setup(['id'], 'SELECT * FROM T')
+    fx.conn.defaultSchema = 'prior'
+    await fx.quick()
+    expect(fx.lookup.mock.calls[0][0].requests[0].path).toEqual(['db', 'prior', 'T'])
+    fx.tab.database = fx.conn.database = 'master'
+    fx.state.binding++
+    fx.changed()
+    fx.lookup.mockClear()
+    await fx.quick()
+    expect(fx.lookup.mock.calls[0][0].requests.map(r => r.path)).toEqual([['master', '*', 'T']])
+    fx.fixes.dispose()
+  })
+
+  it.each(['sqlserver', 'bigquery'] as const)('preserves token boundaries when expanding compact %s SQL', async provider => {
+    for (const [prefix, star, column] of [['SELECT', '*', 'id'], ['SELECT ', 'd.*', 'd.id']]) {
+      const text = prefix + star + 'FROM (SELECT 1 AS id) d'
+      for (const caller of ['hint', 'quick']) {
+        const fx = setup([], text, provider === 'bigquery')
+        if (caller === 'quick') await (await fx.quick())()
+        else {
+          const [site] = await fx.hints({
+            version: 1, provider, isIncomplete: true, reasons: ['unknownWidth'], edges: [],
+            items: [
+              { kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true },
+              { kind: 'source', id: 1, scope: 0, span: { start: text.indexOf('('), end: text.length },
+                name: { value: 'd', evidence: 'syntax' }, local: true },
+              { kind: 'star', id: 2, scope: 0, span: { start: prefix.length, end: prefix.length + star.length }, source: 1 }
+            ]
+          })
+          expect(site.columns.map(c => c.sql)).toEqual([column])
+          await site.invoke!()
+        }
+        expect(fx.state.text).toBe('SELECT ' + column + ' FROM (SELECT 1 AS id) d')
+        expect(fx.edit).toHaveBeenCalledOnce()
+        fx.fixes.dispose()
+      }
+    }
+    const [target] = findStarsInQuery('SELECT*FROM (SELECT 1 AS id) d', provider)
+    const options = { dialect: provider, defaults: {} }
+    expect((await expandStarTarget(target, { ...options, maxReplacementCharacters: 3 })).budgetExceeded).toBe(true)
+    expect((await expandStarTarget(target, { ...options, maxReplacementCharacters: 4 })).replacement).toBe(' id ')
+  })
+
   const accepts = (value: unknown, input: QueryHintsRequest = request) => {
     const result = queryHintsResultSchema.safeParse(value)
     return result.success && matchesQueryHintsRequest(result.data, input)
@@ -237,6 +302,80 @@ describe('query hint wildcard contract', () => {
 })
 
 describe('passive stars and Quick Fix parity', () => {
+  it.each([
+    ['(SELECT 1 AS d, 2 AS extra) AS d', 'd', 'd', 'd.d'],
+    ['(SELECT 1 AS `Order`, 2 AS extra) AS `order`', 'order', 'Order', '`order`.`Order`'],
+    ['db.D', 'D', 'd', 'D.d'],
+    ['db.D AS src', 'src', 'd', 'd']
+  ])('addresses a GoogleSQL field without selecting the entire row from %s', async (from, alias, field, expected) => {
+    const text = 'SELECT * FROM ' + from
+    const local = from.startsWith('(')
+    const path = ['proj', 'db', 'D'], columns = [field, 'extra']
+    const site: QueryHintsResult = {
+      provider: 'bigquery', version: 1, reasons: ['unknownWidth'], isIncomplete: true, edges: [],
+      ...!local && { attachSequence: 0, projections: [{ path, columns }] },
+      items: [
+        { kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true },
+        { kind: 'source', id: 1, scope: 0, name: { value: alias, evidence: 'syntax' },
+          span: { start: 14, end: local ? text.length : 18 }, ...local ? { local: true as const } : { path } },
+        { kind: 'star', id: 2, scope: 0, source: 1, span: { start: 7, end: 8 } }
+      ]
+    }
+    const hint = setup(columns, text, true)
+    const [entry] = await hint.hints(site)
+    expect(entry.columns.map(c => c.sql)).toEqual([expected, 'extra'])
+    await entry.invoke!()
+    expect(hint.state.text).toBe(text.replace('*', expected + ', extra'))
+    expect(hint.lookup).not.toHaveBeenCalled()
+    hint.fixes.dispose()
+    const quick = setup(columns, text, true)
+    await quick.quick()
+    await (await quick.quick())()
+    expect(quick.state.text).toBe(hint.state.text)
+    expect(quick.lookup).toHaveBeenCalledTimes(local ? 0 : 1)
+    quick.fixes.dispose()
+  })
+
+  it('charges the GoogleSQL range prefix and withholds shadowed fields of unnamed inputs', async () => {
+    const text = 'SELECT * FROM (SELECT 1 AS d) d'
+    const [target] = findStarsInQuery(text, 'bigquery')
+    expect((await expandStarTarget(target, { dialect: 'bigquery', defaults: {}, maxReplacementCharacters: 2 })).budgetExceeded).toBe(true)
+    const [tsql] = findStarsInQuery(text, 'sqlserver')
+    expect((await expandStarTarget(tsql, { dialect: 'sqlserver', defaults: {} })).replacement).toBe('d')
+    const [anonymous] = findStarsInQuery('SELECT * FROM (SELECT 1 AS d) CROSS JOIN (SELECT 2 AS x) d', 'bigquery')
+    expect(await expandStarTarget(anonymous, { dialect: 'bigquery', defaults: {} })).toMatchObject({ status: 'unresolvedSource', canRefresh: false })
+  })
+
+  it.each([['d', 'r'], ['l', 'D']])('keeps USING keys independent of the range variables %s and %s', async (left, right) => {
+    const a = '(SELECT 1 AS d, 2 AS x) ' + left, b = '(SELECT 1 AS d, 3 AS y) ' + right
+    for (const star of ['*', '* EXCEPT (d)', '* REPLACE (7 AS d)']) {
+      const text = 'SELECT ' + star + ' FROM ' + a + ' FULL JOIN ' + b + ' USING (d)'
+      const fx = setup([], text, true)
+      const source = (id: number, value: string, from: string) => {
+        const start = text.indexOf(from)
+        return { kind: 'source' as const, id, scope: 0, local: true as const, name: { value, evidence: 'syntax' as const },
+          span: { start, end: start + from.length } }
+      }
+      const sites = await fx.hints({
+        provider: 'bigquery', version: 1, reasons: ['unknownWidth'], isIncomplete: true, edges: [],
+        items: [{ kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true },
+          source(1, left, a), source(2, right, b),
+          { kind: 'star', id: 3, scope: 0, sources: [1, 2], span: { start: 7, end: 7 + star.length } }]
+      })
+      if (star === '*') {
+        expect(sites).toEqual([])
+        expect((await fx.actions()).actions.some(action => action.command?.id === quickFixExpandStarConfirmCommand)).toBe(false)
+      } else {
+        const expected = (star.includes('REPLACE') ? '7 AS d, ' : '') + left + '.x, ' + right + '.y'
+        expect(sites[0].columns.map(c => c.sql).join(', ')).toBe(expected)
+        await (await fx.quick())()
+        expect(fx.state.text).toBe(text.replace(star, expected))
+      }
+      expect(fx.lookup).not.toHaveBeenCalled()
+      fx.fixes.dispose()
+    }
+  })
+
   it('never populates a separate whole-document parse cache from passive hints', async () => {
     const parse = vi.spyOn(expandStar, 'findStarsInQuery')
     const fx = setup()
@@ -301,6 +440,142 @@ describe('passive stars and Quick Fix parity', () => {
     await entry.invoke!()
     expect(fx.state.text).toContain(`SELECT id, ${expression} AS a FROM L`)
     fx.fixes.dispose()
+  })
+
+  it.each([["'renamed'", 'renamed'], ["N'O''Brien'", "[O'Brien]"], ['[other name]', '[other name]']])(
+    'keeps the T-SQL assignment alias %s instead of expanding its source column', async (alias, expected) => {
+      const text = `SELECT * FROM (SELECT ${alias} = src.original FROM (SELECT 1 AS original) src) d`
+      for (const caller of ['hint', 'quick']) {
+        const fx = setup([], text)
+        if (caller === 'quick') await (await fx.quick())()
+        else {
+          const [site] = await fx.hints({
+            version: 1, provider: 'sqlserver', isIncomplete: true, reasons: ['unknownWidth'], edges: [],
+            items: [
+              { kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true },
+              { kind: 'source', id: 1, scope: 0, span: { start: text.indexOf('('), end: text.length },
+                name: { value: 'd', evidence: 'syntax' }, local: true },
+              { kind: 'star', id: 2, scope: 0, span: { start: 7, end: 8 }, source: 1 }
+            ]
+          })
+          expect(site.columns.map(c => c.sql)).toEqual([expected])
+          await site.invoke!()
+        }
+        expect(fx.state.text).toBe(text.replace('*', expected))
+        expect(fx.lookup).not.toHaveBeenCalled()
+        fx.fixes.dispose()
+      }
+    })
+
+  it('does not mistake a SQL Server collation for a projection alias', async () => {
+    for (const [tail, expected] of [
+      [' FROM dbo.T t) d', undefined], [' AS n FROM dbo.T t) d', 'n'], [' FROM dbo.T t) d(n)', 'n']
+    ] as const) {
+      const [target] = findStarsInQuery('SELECT * FROM (SELECT t.name COLLATE Latin1_General_CI_AS' + tail, 'sqlserver')
+      const lookup = vi.fn()
+      expect((await expandStarTarget(target, { dialect: 'sqlserver', defaults: {}, lookup })).replacement).toBe(expected)
+      expect(lookup).not.toHaveBeenCalled()
+    }
+  })
+
+  it.each(['sqlserver', 'bigquery'] as const)('rejects an unnamed expression ending in a dotted path for %s', async dialect => {
+    const [star] = findStarsInQuery('SELECT * FROM (SELECT 1 + s.value FROM (SELECT 1 AS value) s) d', dialect)
+    const lookup = vi.fn()
+    expect((await expandStarTarget(star, { dialect, defaults: {}, lookup })).replacement).toBeUndefined()
+    expect(lookup).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ...['option', 'offset', 'pivot', 'unpivot'].map(alias => ({ big: true, select: 'x ' + alias + ', 99 AS x, 100 AS y', expected: [alias, 'x', 'y'] })),
+    ...['limit', 'qualify', 'offset', 'window', 'throw'].map(alias =>
+      ({ big: false, select: 'x ' + alias + ', 99 AS x, 100 AS y', expected: [alias, 'x', 'y'] })),
+    { big: true, select: '7 AS `CURRENT_TIMESTAMP`, 8 AS `current_date`', expected: ['`CURRENT_TIMESTAMP`', '`current_date`'] },
+    { big: true, select: '7 AS `CURRENT_TIME`, 8 AS `CURRENT_DATETIME`', expected: ['`CURRENT_TIME`', '`CURRENT_DATETIME`'] }
+  ])('preserves the full projection of $select in both expansion paths', async ({ big, select, expected }) => {
+    const text = 'SELECT * FROM (SELECT ' + select + ' FROM (SELECT 1 AS x) src) d'
+    for (const caller of ['hint', 'quick']) {
+      const fx = setup([], text, big)
+      if (caller === 'quick') await (await fx.quick())()
+      else {
+        const [site] = await fx.hints({
+          version: 1, provider: big ? 'bigquery' : 'sqlserver', isIncomplete: true, reasons: ['unknownWidth'], edges: [],
+          items: [
+            { kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true },
+            { kind: 'source', id: 1, scope: 0, span: { start: text.indexOf('('), end: text.length },
+              name: { value: 'd', evidence: 'syntax' }, local: true },
+            { kind: 'star', id: 2, scope: 0, span: { start: 7, end: 8 }, source: 1 }
+          ]
+        })
+        expect(site.columns.map(c => c.sql)).toEqual(expected)
+        await site.invoke!()
+      }
+      expect(fx.state.text).toBe(text.replace('*', expected.join(', ')))
+      expect(fx.lookup).not.toHaveBeenCalled()
+      fx.fixes.dispose()
+    }
+  })
+
+  it.each(['recursive', 'offset', 'schemabinding', 'natural', 'using', 'apply', 'straight_join'])(
+    'keeps a local SQL Server name %s and both sides of MERGE JOIN', async name => {
+      const text = 'WITH ' + name + ' AS (SELECT 1 AS a) SELECT * FROM ' + name + ' x INNER MERGE JOIN (SELECT 2 AS b) y ON x.a = y.b'
+      const [star] = findStarsInQuery(text, 'sqlserver')
+      const lookup = vi.fn()
+      const result = await expandStarTarget(star, { dialect: 'sqlserver', defaults: {}, lookup })
+      expect(result.columns?.map(c => c.sql)).toEqual(['x.a', 'y.b'])
+      expect(lookup).not.toHaveBeenCalled()
+    })
+
+  it('shares a CTE between set arms but retires it at a new SQL Server statement', () => {
+    const text = 'WITH c AS (SELECT 1 AS a) SELECT * FROM c UNION ALL SELECT * FROM c\nSELECT * FROM c'
+    const stars = findStarsInQuery(text, 'sqlserver')
+    expect(stars.map(star => star.sources[0].kind)).toEqual(['cte', 'cte', 'object'])
+  })
+
+  it.each(['limit', 'window', 'offset', 'qualify', 'throw'])(
+    'does not end a SQL Server projection or FROM at a contextual identifier %s', async word => {
+      const text = 'SELECT * FROM (SELECT 1 AS a, ' + word + ' AS b, 3 AS c FROM (SELECT 2 AS [' + word + ']) s) AS ' +
+        word + ' CROSS JOIN (SELECT 4 AS d) y'
+      const [star] = findStarsInQuery(text, 'sqlserver')
+      const result = await expandStarTarget(star, { dialect: 'sqlserver', defaults: {}, lookup: vi.fn() })
+      expect(result.columns?.map(c => c.name)).toEqual(['a', 'b', 'c', 'd'])
+    })
+
+  it('keeps reserved path components inside GoogleSQL expressions', async () => {
+    const [star] = findStarsInQuery('SELECT * FROM (SELECT r.from AS a, r.case AS b, r.limit AS c FROM ds.t r) x', 'bigquery')
+    const result = await expandStarTarget(star, { dialect: 'bigquery', defaults: {}, lookup: vi.fn() })
+    expect(result.columns?.map(c => c.name)).toEqual(['a', 'b', 'c'])
+  })
+
+  it.each([
+    ['? AS b, ? AS a', false],
+    ['? + ? AS b, 7 * ? AS a', false],
+    ['? AS a, ? AS b', true],
+    ['@second AS b, @first AS a', true],
+    ['? AS b, "?" AS a', true],
+    ['? AS b, 2 /* ? */ + 1 AS a', true]
+  ] as const)('checks positional bindings before reordering REPLACE (%s)', async (list, safe) => {
+    const text = 'WITH t AS (SELECT 1 AS a, 2 AS b) SELECT * REPLACE (' + list + ') FROM t'
+    const [star] = findStarsInQuery(text, 'bigquery')
+    const expanded = await expandStarTarget(star, { dialect: 'bigquery', defaults: {}, lookup: vi.fn() })
+    expect(!!expanded.replacement).toBe(safe)
+    if (!safe) {
+      expect(expanded.message).toContain('positional parameters')
+      const fx = setup([], text, true)
+      const start = text.indexOf('*')
+      const from = text.indexOf(' FROM t')
+      expect(await fx.hints({
+        version: 1, provider: 'bigquery', isIncomplete: true, reasons: ['unknownWidth'], edges: [],
+        items: [
+          { kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true },
+          { kind: 'source', id: 1, scope: 0, span: { start: text.length - 1, end: text.length },
+            name: { value: 't', evidence: 'syntax' }, local: true },
+          { kind: 'star', id: 2, scope: 0, span: { start, end: from }, source: 1 }
+        ]
+      })).toEqual([])
+      expect(fx.state.text).toBe(text)
+      expect(fx.lookup).not.toHaveBeenCalled()
+      fx.fixes.dispose()
+    }
   })
 
   it('expands a named array as a single slot in both the local hint and the Quick Fix', async () => {
@@ -377,6 +652,44 @@ describe('passive stars and Quick Fix parity', () => {
     }
   })
 
+  it.each(['quick', 'advisory'])('drops an in-flight %s expansion if its editor leaves and returns to a shared model', async caller => {
+    const fx = setup(Array.from({ length: 201 }, (_, i) => 'c' + i), 'SELECT * FROM ds.Orders', true)
+    fx.split.enabled = true
+    const advisory = caller === 'advisory' ? fx.advisory() : undefined
+    const pending = advisory ? advisory.expandStarHint('q', (await advisory.refreshTab('q'))[0]) : fx.actions().then(result => result.actions.length > 0)
+    fx.first.rebind()
+    expect(await pending).toBe(false)
+    expect(fx.notify).not.toHaveBeenCalled()
+    expect(fx.edit).not.toHaveBeenCalled()
+    advisory?.dispose()
+    fx.fixes.dispose()
+  })
+
+  it.each(['quick', 'advisory'])('retires only the rebound editor’s pending %s confirmation on a shared model', async caller => {
+    const fx = setup(Array.from({ length: 201 }, (_, i) => 'c' + i), 'SELECT * FROM ds.Orders', true)
+    fx.split.enabled = true
+    const advisory = caller === 'advisory' ? fx.advisory() : undefined
+    const hint = (await advisory?.refreshTab('q'))?.[0]
+    for (const focused of [0, 1]) {
+      fx.split.focused = focused
+      if (advisory) await advisory.expandStarHint('q', hint!)
+      else await (await fx.quick())()
+    }
+    const [first, second] = fx.notify.mock.calls.map(([toast]) => toast.actions[0])
+    expect(fx.first.changing.size).toBe(1)
+    fx.first.rebind()
+    fx.split.focused = 0
+    expect(fx.first.changing.size).toBe(0)
+    first.run()
+    expect(fx.edit).not.toHaveBeenCalled()
+    expect(fx.undo).not.toHaveBeenCalled()
+    second.run()
+    expect(fx.edit).toHaveBeenCalledOnce()
+    expect(fx.undo).toHaveBeenCalledTimes(2)
+    advisory?.dispose()
+    fx.fixes.dispose()
+  })
+
   it.each(['quick', 'hint', 'advisory'])('invalidates a pending %s confirmation on a new stale mark alone', async caller => {
     const big = caller === 'advisory'
     const fx = setup(Array.from({ length: 201 }, (_, i) => 'c' + i), big ? 'SELECT * FROM ds.Orders' : sql, big)
@@ -443,6 +756,22 @@ describe('passive stars and Quick Fix parity', () => {
 })
 
 describe('lossless object paths', () => {
+  it('accepts a canonical SQL Server match only for its exact request and preserves distinct alias lookups', async () => {
+    const [star] = findStarsInQuery('SELECT * FROM dbo.orders a JOIN dbo.ORDERS b ON a.id = b.id', 'sqlserver')
+    const dialect = 'sqlserver' as const
+    const defaults = { database: 'db' }
+    const lookup = vi.fn(async (requests: readonly LanguageLookupPath[]) => requests.map(request => {
+      const canonical = answer(['DB', 'dbo', 'Orders'], ['id'])
+      return { ...canonical, object: { ...canonical.object!, requestPath: request.path } }
+    }))
+    expect((await expandStarTarget(star, { dialect, defaults, lookup })).replacement).toBe('a.id, b.id')
+    expect(lookup.mock.calls[0][0]).toHaveLength(2)
+    for (const invalid of [
+      async (requests: readonly LanguageLookupPath[]) => (await lookup(requests)).reverse(),
+      async (requests: readonly LanguageLookupPath[]) => requests.map(() => answer(['DB', 'dbo', 'Orders'], ['id']))
+    ]) expect((await expandStarTarget(star, { dialect, defaults, lookup: invalid })).replacement).toBeUndefined()
+  })
+
   it.each(['sqlserver', 'bigquery'] as const)('keeps case-distinct paths and rejects a reordered path for %s', async dialect => {
     const text = 'SELECT * FROM ds.Orders a JOIN ds.orders b ON 1 = 1'
     const [star] = findStarsInQuery(text, dialect)

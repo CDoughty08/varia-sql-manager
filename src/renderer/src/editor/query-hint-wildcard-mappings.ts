@@ -4,7 +4,7 @@ import type { QueryHintStar } from './query-hint-stars'
 
 type Item<K extends QueryHintItem['kind']> = Extract<QueryHintItem, { kind: K }>
 type Output = Item<'output'>
-type Origin = Pick<Output, 'origin' | 'qualifier' | 'relation'>
+type Origin = Pick<Output, 'origin' | 'qualifier' | 'relation'> & { output?: number }
 // A USING key can have several nearest relations, including two aliases of the same definition.
 const expandedNodes = new WeakMap<Output, { width: number, sources: Origin[] }>()
 export const wildcardDetails = (node: Output) => expandedNodes.get(node)
@@ -140,9 +140,16 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
         const origin = complete.get(definition.id)?.[input.ordinal - 1]
         if (!origin || value(origin) !== input.name) break
         contributors.add(origin.id)
-        if (definition.declarationKind === 'cte') contributors.add(source.id)
-        if (definition.declaration) paths.push({ origin: [definition.declaration, input.name], relation: source.id, qualifier: value(source) })
+        // A wildcard's syntax vertex can differ from the shared FROM read in ScriptDom.
+        // Keep the alias navigable alongside the defining column, as for explicit reads.
+        if (local && definition.declaration) {
+          contributors.add(local.id)
+          paths.push({ origin: [definition.declaration, input.name], relation: local.id, qualifier: value(source), output: origin.id })
+        }
       } else {
+        // A shape-only CTE read is a single token. A derived source spans its entire
+        // body, so linking it would trace every expression to every destination.
+        if (source.local && input.sourceKind !== 'cte') break
         // ScriptDom emits separate physical lookup and syntax IDs. Reuse the syntax
         // vertex for traversal so a click on FROM sees both explicit and star outputs.
         const read = reads.get(key)

@@ -50,8 +50,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         // SET can change the job's default dataset for the entire script, including preceding statements.
         // Only explicit, unconditional temporary DDL belongs in the lexical environment.
         if (script.Statements.Any(s => s is not (GoogleSqlEmptyStatement or GoogleSqlDeclareStatement or
-            GoogleSqlQueryStatement or GoogleSqlInsertStatement) && !(arguments && s is GoogleSqlCallStatement) &&
-            !((Projects || request.WantsStars || ReviewEnabled) && s is GoogleSqlCreateStatement or GoogleSqlUtilityStatement)))
+            GoogleSqlQueryStatement or GoogleSqlInsertStatement or GoogleSqlCreateStatement or GoogleSqlUtilityStatement)
+            && !(arguments && s is GoogleSqlCallStatement)))
         {
             facts.Incomplete("unsupported");
             return;
@@ -94,21 +94,14 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                         facts.Incomplete("unsupported");
                     else Project(select, Span(query), null, null, null, out _);
                     break;
-                // A single JOIN or grouped query can still have an independently provable key or call.
-                // Keep eligible star projections on the mapping path even with trace and lineage off.
-                case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression other } when ReviewEnabled &&
-                    (!SimpleProjection(other) || !Follow && other.FromClause?.Source is not GoogleSqlSubqueryTableExpression &&
-                        !(request.WantsStars && other.Items.Any(Star))):
-                    declarations = false;
-                    if (Projects || Follow) facts.Incomplete("unsupported");
-                    break;
                 case GoogleSqlQueryStatement query:
                     declarations = false;
-                    if (Projects || sets || Follow || stars) MapSelect(query.Query, Span(query));
+                    if (Projects || sets || Follow || stars && HasProjectionStar(query.Query)) MapSelect(query.Query, Span(query));
                     break;
                 case GoogleSqlInsertStatement insert:
                     declarations = false;
-                    if (Projects || inserts || sets || Follow || stars && insert.SourceQuery is not null) Insert(insert);
+                    if (Projects || inserts || sets || Follow || stars && insert.SourceQuery is { } input && HasProjectionStar(input))
+                        Insert(insert);
                     break;
                 default:
                     facts.Incomplete("unsupported");
@@ -195,6 +188,24 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         return expression is GoogleSqlStarExpression or GoogleSqlMemberAccessExpression { Member.Kind: GoogleSqlTokenKind.Star };
     }
 
+    // A wildcard-only request must not spend its graph on unrelated sets, CTEs or INSERTs.
+    // Look through nested FROM bodies, but not multiplication, COUNT(*) or scalar subqueries.
+    private bool HasProjectionStar(GoogleSqlQueryExpression query)
+    {
+        var span = query.Span;
+        if (!request.Text.AsSpan(span.Start, span.Length).Contains('*')) return false;
+        List<object> pending = [query];
+        while (pending.Count > 0)
+        {
+            token.ThrowIfCancellationRequested();
+            var current = pending[^1];
+            pending.RemoveAt(pending.Count - 1);
+            if (current is GoogleSqlSelectItem item && Star(item)) return true;
+            if (current is GoogleSqlNode node && current is not GoogleSqlExpressionNode) node.CollectChildren(pending);
+        }
+        return false;
+    }
+
     private bool HasInvalidOperand(GoogleSqlSelectExpression select) =>
         select.Items.Any(item => item is GoogleSqlExpressionSelectItem output &&
             !Star(output.Expression) && InvalidScalarStar(output.Expression));
@@ -249,13 +260,26 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         List<Relation> sources = [];
         var source = select.FromClause?.Source as GoogleSqlTableReference;
         var wildcard = request.WantsStars && select.Items.Any(Star);
-        if (Follow || wildcard || ctes.Count > 0 || temporary.Count > 0 ||
+        // Keep the projection of an undeclared session table without resolving its columns
+        // as script variables. The FROM clause still exists, even without a binding.
+        var detached = (parent is null && definition is null || !select.Items.Any(Star)) &&
+            source is { ForSystemTime: null, WithOffset: null, TableSample: null } &&
+            TablePath(source.Name) is { Length: 2 } sessionPath && TempPath(sessionPath) &&
+            !temporary.ContainsKey(Key(sessionPath[1])) && (source.Alias is null || Identifier(source.Alias.Alias) is not null);
+        if (detached)
+        {
+            if (Follow) facts.Incomplete("unresolved");
+            source = null;
+        }
+        else if (Follow || wildcard || ctes.Count > 0 || temporary.Count > 0 ||
+            (inserts || sets || Projects) && select.FromClause?.Source is GoogleSqlJoinTableExpression ||
             select.FromClause?.Source is GoogleSqlSubqueryTableExpression)
         {
             if (!ReadSources(select.FromClause?.Source, scope, sources)) return false;
             source = sources is [var single] ? single.Table : null;
         }
-        var inputs = wildcard && StarSources(select, sources) ? sources : null;
+        var follow = Follow && !detached;
+        var inputs = !detached && wildcard && StarSources(select, sources) ? sources : null;
         // Keep the projection contiguous for ordinal, branch and target IDs. A wildcard
         // references sources and replacement expressions emitted after all its siblings.
         List<GoogleSqlReplaceItem> replacements = [];
@@ -293,12 +317,12 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             if (ordinal.HasValue) outputs?.Add(next);
             definition?.Add(OutputName(output), next);
             var direct = types && select.GroupByClause is null && sources is [{ Definition.Types: not null }];
-            var origin = Follow || direct ? Resolve(output.Expression, sources) : null;
+            var origin = follow || direct ? Resolve(output.Expression, sources) : null;
             var inherited = direct && origin?.Output is { } from ? origin.Input.Definition?.Types?.GetValueOrDefault(from) : null;
             if (!Output(output.Expression, scope, ordinal++, infer, source, output.Alias?.Alias,
-                Follow ? origin : null, select.FromClause is not null, inherited, definition?.Types)) return false;
+                follow ? origin : null, select.FromClause is not null, inherited, definition?.Types)) return false;
         }
-        if (Follow || inputs is not null && inputs.Exists(input => input.Selected))
+        if (follow || inputs is not null && inputs.Exists(input => input.Selected))
         {
             foreach (var input in sources)
             {
@@ -309,10 +333,11 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                 if (!facts.Add(new QueryHintItem(next++, "source", input.Span, Scope: scope,
                     Name: name is null ? null : new(name, "syntax"), Path: projection?.Path,
                     Local: input.Selected && input.Definition is not null ? true : null,
-                    DefinitionId: input.Definition is { Kind: not null } local ? local.Scope : null, Usage: "read"))) return false;
+                    DefinitionId: input.Definition is { Kind: not null, ShapeOnly: false } local ? local.Scope : null,
+                    Usage: input.Definition?.ShapeOnly == true ? null : "read"))) return false;
             }
         }
-        if (Follow)
+        if (follow)
         {
             if (!Replacements(replacements, scope, sources)) return false;
             for (var i = 0; i < select.Items.Count; i++)
@@ -517,6 +542,38 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         return true;
     }
 
+    // These built-ins parse their date part or normalization mode as an identifier.
+    // Only skip the exact syntax slot, keeping real values such as the optional time zone.
+    private static bool SyntaxArgument(GoogleSqlFunctionCallExpression call, out int index)
+    {
+        var name = call.Name.Segments[0].Tokens[0].Text.ToUpperInvariant();
+        var normalize = name is "NORMALIZE" or "NORMALIZE_AND_CASEFOLD";
+        index = name switch
+        {
+            "DATE_DIFF" or "DATETIME_DIFF" or "TIME_DIFF" or "TIMESTAMP_DIFF" => 2,
+            "DATE_TRUNC" or "DATETIME_TRUNC" or "TIME_TRUNC" or "TIMESTAMP_TRUNC" => 1,
+            _ when (normalize || name == "LAST_DAY") && call.Arguments.Count > 1 => 1,
+            _ => -1
+        };
+        if (index < 0) return true;
+        if (call.Arguments.Count <= index || call.Arguments.Any(arg => arg.Name is not null || arg.Alias is not null)) return false;
+        var expression = call.Arguments[index].Expression;
+        if (expression is GoogleSqlIdentifierExpression { Identifier.Kind: GoogleSqlTokenKind.Word } id)
+        {
+            var word = id.Identifier.Text.ToUpperInvariant();
+            return normalize ? word is "NFC" or "NFD" or "NFKC" or "NFKD" :
+                word is "MICROSECOND" or "MILLISECOND" or "SECOND" or "MINUTE" or "HOUR" or
+                    "DAY" or "WEEK" or "ISOWEEK" or "MONTH" or "QUARTER" or "YEAR" or "ISOYEAR";
+        }
+        return !normalize && expression is GoogleSqlFunctionCallExpression
+        {
+            Name.Segments: [{ Tokens: [var week] }], DistinctKeyword: null, NullsHandlingKeyword: null,
+            HavingExtreme: null, InCallOrderBy: null, InCallLimit: null, OverClause: null,
+            Arguments: [{ Name: null, Alias: null, Expression: GoogleSqlIdentifierExpression { Identifier.Kind: GoogleSqlTokenKind.Word } day }]
+        } && week.IsKeyword("WEEK") && day.Identifier.Text.ToUpperInvariant() is
+            "SUNDAY" or "MONDAY" or "TUESDAY" or "WEDNESDAY" or "THURSDAY" or "FRIDAY" or "SATURDAY";
+    }
+
     // A simple operand is already an output. Calculations retain each leaf's own span.
     private bool Trace(GoogleSqlExpressionNode expression, int scope, int output, List<Relation>? sources = null)
     {
@@ -548,7 +605,9 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                 case GoogleSqlFunctionCallExpression { Name.Segments: [{ Tokens: [{ Kind: GoogleSqlTokenKind.Word }] }],
                     HavingExtreme: null, InCallOrderBy: null, InCallLimit: null, OverClause: null } call:
                     if (call.Arguments.Count > QueryHintBuilder.MaxItems) return Reject("budget");
-                    for (var i = call.Arguments.Count - 1; i >= 0; i--) pending.Push(call.Arguments[i].Expression);
+                    if (!SyntaxArgument(call, out var syntax)) { facts.Incomplete("unsupported"); return true; }
+                    for (var i = call.Arguments.Count - 1; i >= 0; i--)
+                        if (i != syntax) pending.Push(call.Arguments[i].Expression);
                     continue;
                 case GoogleSqlCaseExpression condition:
                     if (condition.WhenClauses.Count > QueryHintBuilder.MaxItems / 2) return Reject("budget");

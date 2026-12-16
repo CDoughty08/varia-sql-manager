@@ -35,6 +35,41 @@ const safe = (text: string, max: number) => typeof text === 'string' && text.len
 const order = (a: QueryHintLabel, b: QueryHintLabel) => (b.priority ?? 50) - (a.priority ?? 50)
 const byPosition = (a: QueryHintLabel, b: QueryHintLabel) => a.line - b.line || a.column - b.column || order(a, b)
 
+/** Apply the editor's limits once, including interactive entries. The action table belongs
+ * to this snapshot, so a compacted row must keep its original callback. */
+export function limitHintLabels<T>(items: QueryHintLabel[], actions: T[], configured: number) {
+  const limit = Math.min(configured, queryHintLimits.items)
+  const budget = queryHintLimits.metadataBytes
+  if (items.length <= limit && actions.length <= limit &&
+    items.reduce((size, item) => size + item.label.length + item.evidence.length, 0) * 3 <= budget) return
+
+  const encoder = new TextEncoder()
+  const keep: QueryHintLabel[] = []
+  const callbacks: T[] = []
+  const nextId = new Map<number, number>()
+  let remaining: number = budget
+  for (const item of items.sort(order)) {
+    if (keep.length === limit) break
+    if (!safe(item.label, quickInputLimits.label) || !safe(item.evidence, quickInputLimits.description - 40)) continue
+    const bytes = encoder.encode(item.label).length + encoder.encode(item.evidence).length
+    if (bytes > remaining) continue
+    const original = item.action
+    if (original === undefined) keep.push(item)
+    else {
+      if (!Number.isSafeInteger(original) || original < 0 || original >= actions.length) continue
+      let action = nextId.get(original)
+      if (action === undefined) {
+        action = callbacks.push(actions[original]) - 1
+        nextId.set(original, action)
+      }
+      keep.push({ ...item, action })
+    }
+    remaining -= bytes
+  }
+  items.splice(0, items.length, ...keep.sort(byPosition))
+  actions.splice(0, actions.length, ...callbacks)
+}
+
 /** Copy the values, never command IDs, URLs, HTML, or callbacks from the data source. */
 export function prepareHints(model: Pick<editor.ITextModel, 'getLineCount' | 'getLineContent'>, items: readonly QueryHintLabel[]): QueryHintLabel[] {
   if (!Array.isArray(items) || items.length > queryHintLimits.items) return []

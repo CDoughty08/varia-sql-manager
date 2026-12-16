@@ -98,7 +98,8 @@ internal sealed partial class TsqlQueryHints
             token.ThrowIfCancellationRequested();
             if (query.SelectElements[i] is not SelectScalarExpression scalar) return false;
             var name = columns.Count > 0 ? columns[i].Value : scalar.ColumnName?.Value ??
-                (scalar.Expression as ColumnReferenceExpression)?.MultiPartIdentifier?.Identifiers.LastOrDefault()?.Value;
+                (scalar.Expression is ColumnReferenceExpression { Collation: null } column
+                    ? column.MultiPartIdentifier?.Identifiers.LastOrDefault()?.Value : null);
             if (name is null || !QueryHintRequest.SafeLabel(name, 128) || !names.Add(name)) return false;
         }
         return true;

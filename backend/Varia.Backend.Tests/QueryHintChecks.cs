@@ -404,6 +404,16 @@ internal static class QueryHintChecks
             !replaced.Add(new QueryHintEdge("contributes", 1, expressions[remainder], "syntax")) &&
             replaced.Build() is { Items.Count: 0, Reasons: ["budget"] },
             "replacement expressions, source IDs and ordinary edges still share the limit with argument sites present");
+
+        const string ordered = "SELECT 7 AS a ORDER BY 1";
+        var orderedFacts = new QueryHintBuilder(request with { Text = ordered, Families = ["ordinal"] }, null);
+        orderedFacts.Add(new QueryHintItem(0, "scope", new(0, ordered.Length), ReturnsRows: true));
+        orderedFacts.Add(new QueryHintItem(1, "output", new(7, 8), Scope: 0, Ordinal: 1, Name: new("a", "syntax")));
+        var site = new QueryHintItem(2, "ordinal", new(ordered.Length - 1, ordered.Length), Scope: 0, Output: 1, Clause: "orderBy");
+        try { orderedFacts.Add(site with { Name = new("b", "syntax") }); check(false, "ordinary SELECT accepted a local rename"); }
+        catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "only renamed declarations have a separate ordinal name"); }
+        check(orderedFacts.Add(site), "the same ordinal is valid without a local rename");
+
         foreach (var invalid in new QueryHintItem[]
         {
             new(1, "source", new(7, 8), Scope: 0, Name: new("a\u202eb", "syntax")),

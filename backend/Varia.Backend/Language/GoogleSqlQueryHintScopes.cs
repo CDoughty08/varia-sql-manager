@@ -8,6 +8,7 @@ internal sealed partial class GoogleSqlQueryHints
     private bool Follow => lineage || trace;
     private Dictionary<string, Definition> ctes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Definition?> temporary = new(StringComparer.OrdinalIgnoreCase);
+    private int remainingPrivateColumns = QueryHintBuilder.MaxItems;
 
     // A declaration becomes visible only after its entire body. A null temporary entry is a tombstone:
     // a DROP does not prove the absence or shape of a permanent object or an earlier session table.
@@ -18,8 +19,9 @@ internal sealed partial class GoogleSqlQueryHints
         internal readonly Dictionary<string, int> Columns = new(StringComparer.Ordinal);
         internal Dictionary<int, string>? Types;
         internal int Scope;
-        internal bool Unknown, Written;
+        internal bool Unknown, Written, DeclaredColumns;
         internal HashSet<string>? StarColumns;
+        internal bool ShapeOnly => Unknown && StarColumns is not null;
         // Shadow-only declarations need no published scope. Keep write proof on the declaration itself.
         internal string[]? DeclaredTargets;
 
@@ -36,10 +38,13 @@ internal sealed partial class GoogleSqlQueryHints
     {
         internal string? KeyName { get; } = Path.Length == 0 ? null : Key(Alias ?? Path[^1]);
         internal GoogleSqlHintCatalog.Star? HotStar;
+        internal HashSet<string>? UsingKeys;
         internal bool Selected;
         internal int Id;
     }
     private sealed record Origin(Relation Input, string[] Path, int? Output);
+
+    private const int MaxJoinedSources = QueryHintBuilder.MaxStarSources;
 
     private bool ReadSources(GoogleSqlTableExpression? from, int scope, List<Relation> sources)
     {
@@ -50,6 +55,7 @@ internal sealed partial class GoogleSqlQueryHints
         while (pending.TryPop(out var node))
         {
             token.ThrowIfCancellationRequested();
+            if (sources.Count + pending.Count >= MaxJoinedSources) return Reject("budget");
             switch (node)
             {
                 case GoogleSqlJoinTableExpression join:
@@ -68,6 +74,8 @@ internal sealed partial class GoogleSqlQueryHints
                         if (ctes.TryGetValue(Key(path[0]), out definition) && Key(definition.Name!) != Key(path[0]))
                             return Reject("ambiguous");
                     }
+                    // A single quoted name can also spell a dotted table path. A local match
+                    // rules out proving the permanent object, even for a wildcard-only request.
                     else if (Single(table.Name) is { } quoted && ctes.ContainsKey(Key(quoted)))
                         return Reject("ambiguous");
                     if (definition is null && TempPath(path))
@@ -95,7 +103,6 @@ internal sealed partial class GoogleSqlQueryHints
                 default:
                     return Reject("unsupported");
             }
-            if (sources.Count > QueryHintBuilder.MaxStarSources) return Reject("budget");
             if (sources[^1].KeyName is { } key && !names.Add(key)) return Reject("ambiguous");
         }
         return true;
@@ -140,7 +147,9 @@ internal sealed partial class GoogleSqlQueryHints
         {
             if (def.Unknown || !def.Columns.TryGetValue(key, out var slot)) return Missing("unresolved");
             if (slot < 0) return Missing("ambiguous");
-            if (!def.Written) output = slot;
+            // A write retires the rows of a CTAS as the sole origin, but a declared
+            // column is still a valid navigation target regardless of its contents.
+            if (!def.Written || def.DeclaredColumns) output = slot;
         }
         return new(chosen, [.. chosen.Path, column], output);
 
@@ -171,13 +180,18 @@ internal sealed partial class GoogleSqlQueryHints
         if (temporary.GetValueOrDefault(key) is { } existing && (create.Modifiers.Count == 1 || existing.Name != path[^1]))
             return Reject("ambiguous");
         var temp = new Definition("temp", path[^1], new(id.Start, id.End));
-        if (!Follow && !Projects && !(inserts && create.Columns is not null))
+        var publish = Follow || Projects;
+        if (!publish)
         {
-            // Outside projection and mapping requests, only the shadow and its lifetime are needed.
+            // Keep shadows private. Only an INSERT can also need the declared column order.
             if (temporary.Count >= QueryHintBuilder.MaxItems && !temporary.ContainsKey(key)) return Reject("budget");
             temp.Unknown = true;
-            temporary[key] = temp;
-            return true;
+            if (!inserts || create.Columns is null)
+            {
+                temporary[key] = temp;
+                return true;
+            }
+            if ((remainingPrivateColumns -= create.Columns.Elements.Count) < 0) return Reject("budget");
         }
         if (create.AsQuery is { } body)
         {
@@ -185,16 +199,20 @@ internal sealed partial class GoogleSqlQueryHints
         }
         else
         {
-            temp.Scope = next++;
-            if (!facts.Add(new QueryHintItem(temp.Scope, "scope", Span(create), DeclarationKind: temp.Kind,
-                Declaration: temp.Name, Identifier: temp.Identifier))) return false;
+            temp.DeclaredColumns = true;
+            if (publish)
+            {
+                temp.Scope = next++;
+                if (!facts.Add(new QueryHintItem(temp.Scope, "scope", Span(create), DeclarationKind: temp.Kind,
+                    Declaration: temp.Name, Identifier: temp.Identifier))) return false;
+            }
             foreach (var element in create.Columns!.Elements)
             {
                 token.ThrowIfCancellationRequested();
                 if (element is not GoogleSqlColumnDefinition { Type: not null } column ||
                     Identifier(column.Name) is not { } name) return Reject("unsupported");
-                if (!temp.Columns.TryAdd(Key(name), next)) return Reject("ambiguous");
-                if (!facts.Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
+                if (!temp.Columns.TryAdd(Key(name), publish ? next : -1)) return Reject("ambiguous");
+                if (publish && !facts.Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
                     Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax")))) return false;
             }
             if ((inserts || trace) && create.Columns.Elements is [.., GoogleSqlColumnDefinition { TrailingComma: null }] &&

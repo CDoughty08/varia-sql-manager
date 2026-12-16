@@ -192,7 +192,7 @@ async function configure(page, application, failures) {
   const mode = ui.control('outputType.mode')
   await expect(mode).toHaveValue('inherit')
   await mode.selectOption('always')
-  await expect(mode).toHaveAttribute('aria-description', /SQL Server · Always \(inline setting\)/)
+  await expect(mode).toHaveAttribute('aria-description', /SQL Server · Always \(per-hint setting\)/)
   await capture('inline')
   for (const [control, name] of [['starCount.duplicates', 'star-count'], ['starPreview.maxColumns', 'star-preview'], ['starAction.qualified', 'star-action']]) {
     await ui.control(control).focus()
@@ -351,6 +351,22 @@ async function checkMappings(page, mod, application) {
   }
   await expect(labels(page)).toHaveText(['[→ CustomerId]', '[→ PostalCode]', '[→ CustomerId]', '[→ PostalCode]'])
   await capture('insert-target')
+  // The INSERT column list wraps at 40. Labels on the SELECT lines still
+  // correspond to the same four slots after the editor recomputes line offsets.
+  const wrap = enabled => page.evaluate(enabled => window.varia.updateSettings({
+    'textEditor.sql.wordWrap': enabled ? true : null,
+    'textEditor.monaco.wordWrapMode': enabled ? 'wordWrapColumn' : null,
+    'textEditor.monaco.wordWrapColumn': enabled ? 40 : null
+  }), enabled)
+  try {
+    expect(await wrap(true)).toMatchObject({ ok: true })
+    await expect.poll(() => editorLines(page).count()).toBeGreaterThan(importSample.split('\n').length)
+    await expect(labels(page)).toHaveText(['[→ CustomerId]', '[→ PostalCode]', '[→ CustomerId]', '[→ PostalCode]'])
+    await capture('wrap')
+    expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(importSample)
+  } finally {
+    expect(await wrap(false)).toMatchObject({ ok: true })
+  }
   await settings(page, { 'insertTarget.mode': 'off', 'setMapping.mode': 'always' })
   await expect(labels(page)).toHaveText(['[→ id]', '[→ code]'])
   await capture('set-mapping')
@@ -703,8 +719,11 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
 }
 
 export async function checkBigQueryHints(page, mod, application, languageCalls, connectionId) {
-  // Isolate hints from the existing independent dry-run diagnostics feature.
-  expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.dryRunDiagnostics': false }))).toMatchObject({ ok: true })
+  // Isolate hint activity before the first edit. Cost hygiene debounces its own
+  // language.lookup and could otherwise run between the two wildcard checks.
+  expect(await page.evaluate(() => window.varia.updateSettings({
+    'textEditor.googleSql.dryRunDiagnostics': false, 'textEditor.googleSql.costHygieneHints': false
+  }))).toMatchObject({ ok: true })
   const before = await activity(languageCalls)
   const disabled = (await languageCalls('language.queryHints')).length
   await pasteScript(page, mod, application, hintSamples.bigquery)
@@ -725,13 +744,15 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await expect(labels(page)).toHaveCount(0)
   await pasteScript(page, mod, application, namedSample)
   await page.keyboard.press('Escape')
-  await settings(page, { enabled: true, 'setMapping.mode': 'always', 'setMapping.positions': false })
+  // Isolate name-based mappings from the saved literal type override.
+  await settings(page, { enabled: true, 'outputType.bigquery.mode': 'off', 'setMapping.mode': 'always', 'setMapping.positions': false })
   await expect(labels(page)).toHaveText(['[→ #2 amount]', '[→ #1 id]'])
   await captureEditor(page, 'set-by-name')
   await settings(page, { 'setMapping.byName': false })
   await expect(labels(page)).toHaveCount(0)
   await settings(page, { enabled: false, 'setMapping.mode': null, 'setMapping.positions': null, 'setMapping.byName': null })
   await checkKeyHints(page, mod, application, true)
+  await settings(page, { 'outputType.bigquery.mode': 'always' })
   await pasteScript(page, mod, application, googleStarSample)
   await page.keyboard.press('Escape')
   const lookups = (await languageCalls('language.lookup')).length
@@ -742,7 +763,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await queryHintActions(page).click()
   await expect(quickInputRows(page)).toHaveCount(4)
   await expect(option(page, 'tags')).toContainText('ARRAY<STRING>')
-  await page.screenshot({ path: imagePath('bigquery-star-preview') })
+  await quickInput(page).screenshot({ path: imagePath('bigquery-star-preview') })
   await page.keyboard.press('Escape')
   await expect(quickInput(page)).toBeHidden()
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(googleStarSample)
@@ -751,6 +772,8 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await pasteScript(page, mod, application, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect(await activity(languageCalls)).toEqual(before)
-  expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.dryRunDiagnostics': null }))).toMatchObject({ ok: true })
+  expect(await page.evaluate(() => window.varia.updateSettings({
+    'textEditor.googleSql.dryRunDiagnostics': null, 'textEditor.googleSql.costHygieneHints': null
+  }))).toMatchObject({ ok: true })
   console.log('Query hints: the saved BigQuery override and GoogleSQL ordinals work in a second session.')
 }

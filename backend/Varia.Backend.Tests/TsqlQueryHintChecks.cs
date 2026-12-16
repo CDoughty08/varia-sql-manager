@@ -149,6 +149,19 @@ internal static partial class TsqlQueryHintChecks
             sites[0].Span == new QueryHintSpan(second, second + 1) && sites[1].Span == new QueryHintSpan(first, first + 1),
             "ORDER BY maps only the digits to prior output ids in sort order using UTF-16 offsets");
 
+        var renamed = await Bind(service,
+            "WITH c(x,y) AS (SELECT TOP (1) t.a AS y, [x] = t.b FROM dbo.T t ORDER BY 1, 2) SELECT c.x FROM c ORDER BY 1",
+            families: ["ordinal", "trace"]);
+        check(Outputs(renamed) is [{ Name.Value: "x" }, { Name.Value: "y" }, { Origin: ["c", "x"] }] &&
+            renamed.Items.Where(i => i.Kind == "ordinal").ToArray() is [
+                { Name: { Value: "y", Evidence: "syntax" } }, { Name.Value: "x" }, { Name: null }],
+            "inner ordinals keep trailing and prefix aliases while the consumer sees the public CTE names");
+        var anonymous = await Bind(service,
+            "SELECT d.x FROM (SELECT TOP (1) a + 1 FROM dbo.T ORDER BY 1) d(x)", families: ["ordinal"]);
+        check(Outputs(anonymous)[0].Name?.Value == "x" &&
+            anonymous.Items.Single(i => i.Kind == "ordinal").Name is { Unknown: "unresolved", Value: null },
+            "a derived table column list cannot invent an inner alias for an anonymous expression");
+
         var gap = await Bind(service, "SELECT 1; SELECT 1 AS x, *, 2 AS x FROM dbo.T ORDER BY 1, 2, 3");
         check(gap.Reasons.Contains("unknownWidth") &&
             gap.Items.Where(item => item.Kind == "ordinal").ToArray() is [{ Scope: 2, Output: 3 }],
@@ -173,6 +186,11 @@ internal static partial class TsqlQueryHintChecks
                 { Kind: "star", Source: 3 }, { Kind: "source", Local: true, Path: null, Name.Value: "p" }] } &&
                 local[shape.Items[1].Span.Start..shape.Items[1].Span.End] == "p.*",
                 family + " identifies a local T-SQL CTE once, leaving the expansion and width to Quick Fix");
+            const string unrelated = "CREATE TABLE #scratch (x int); DECLARE @scratch TABLE (y int); SELECT 1 AS z INTO #copy; ";
+            var compact = await Bind(service, unrelated + "SELECT d.* FROM (SELECT 1 AS x) d", families: [family]);
+            check(compact is { Reasons: ["unknownWidth"], Items: [_, { Kind: "star", Source: 2 }, { Kind: "source", Local: true }] } &&
+                compact.Items.All(item => item.Span.Start >= unrelated.Length),
+                family + " spends no graph slots on unrelated temporary declarations or SELECT INTO");
         }
         const string mixedSql = "WITH c AS (SELECT 1 AS x) SELECT p.x AS before_star, p.*, p.x AS after_star FROM c p ORDER BY 1, 3";
         var mixed = await Bind(service, mixedSql, families: ["starPreview", "lineage", "trace", "ordinal", "outputType"]);
@@ -241,11 +259,17 @@ internal static partial class TsqlQueryHintChecks
             await Bind(service, manyStars + ", c0.*" + from, families: ["trace", "starCount"]) is
                 { Items.Count: 0, Edges.Count: 0, Projections: null, Reasons: ["budget"] },
             "one more wildcard cannot exceed the combined limit alongside local read and declaration links");
+        const string collated = "SELECT * FROM (SELECT t.name COLLATE Latin1_General_CI_AS";
+        foreach (var tail in new[] { " AS n FROM dbo.T t) d", " FROM dbo.T t) d(n)" })
+            check((await Bind(service, collated + tail, families: ["starAction"])).Items.Any(i => i.Source is not null),
+                "an explicit alias or column list names a collated expression");
         foreach (var sql in new[]
         {
+            collated + " FROM dbo.T t) d",
             "SELECT COUNT(*), 2 * 3", "SELECT 1 WHERE EXISTS (SELECT * FROM t)", "SELECT * FROM dbo.T",
             "SELECT * FROM (SELECT *) x", "SELECT * FROM (SELECT 1, 2) x", "SELECT * FROM (SELECT 1 AS n, 2 AS n) x",
             "WITH x AS (SELECT 1 AS a) SELECT * FROM X", "SELECT x.* FROM (SELECT 1 AS code) X",
+            "WITH [r\u00e9sum\u00e9] AS (SELECT 1 AS a) SELECT * FROM [resume]", "SELECT [resume].* FROM (SELECT 1 AS code) [r\u00e9sum\u00e9]",
             "WITH x AS (SELECT * FROM dbo.T) SELECT * FROM x", "SELECT * FROM (SELECT 1 x) a CROSS JOIN (SELECT 2 y) A"
         })
             check((await Bind(service, sql, families: ["starAction"])).Items.All(i => i.Source is null && i.Sources is null),
@@ -492,6 +516,102 @@ internal static partial class TsqlQueryHintChecks
 
     private static async Task Scopes(SqlService service, Action<bool, string> check)
     {
+        const string sessionSql = "SELECT CAST(7 AS tinyint) AS k, s.n FROM #scratch AS s ORDER BY 1";
+        foreach (var extra in new string[][] { [], ["lineage"], ["trace"] })
+        {
+            var sessionProjection = await Bind(service, sessionSql, families: ["outputType", "ordinal", .. extra]);
+            check(Outputs(sessionProjection) is [{ Type.Value.Base: "tinyint" } known, { Type: null }] &&
+                sessionProjection.Items.Single(i => i.Kind == "ordinal").Output == known.Id &&
+                sessionProjection.Items.All(i => i.Kind != "source" && i.Origin is null && i.Relation is null),
+                "an undeclared session table keeps independent T-SQL casts and ordinals without claiming a source");
+
+            var sessionInsert = await Bind(service, "INSERT dbo.T(v) SELECT 7 FROM #scratch", families: ["insertTarget", .. extra]);
+            var sessionSet = await Bind(service, "SELECT 7 FROM #scratch UNION ALL SELECT 8", families: ["setMapping", .. extra]);
+            check(sessionInsert.Edges is [{ Kind: "assigns" }] && sessionSet.Edges is [{ Kind: "branch" }] &&
+                sessionInsert.Items.Concat(sessionSet.Items).All(i => i.Type is null && i.Kind != "source" && i.Origin is null),
+                "flat T-SQL INSERT and set arms keep positional routes independently of session metadata and tracing");
+            var sessionStar = await Bind(service, "INSERT dst(a,b) SELECT d.* FROM (SELECT 1 AS x, 2 AS y) d " +
+                "UNION ALL SELECT 7, s.* FROM #scratch s", families: ["insertTarget", "setMapping", .. extra]);
+            check(sessionStar.IsIncomplete && sessionStar.Edges.All(e => e.Kind is not ("assigns" or "branch" or "branchByName")) &&
+                sessionStar.Items.All(i => i.Kind != "source" || i.Name?.Value != "#scratch"),
+                "an unresolved T-SQL session star cannot certify the width of a set or an INSERT");
+            var sessionCte = await Bind(service, "WITH c AS (SELECT TOP (1) CAST(7 AS tinyint) AS k, s.n " +
+                "FROM #scratch AS s ORDER BY 1) SELECT c.k FROM c", families: ["outputType", "nullability", "ordinal", .. extra]);
+            check(Outputs(sessionCte) is [{ Type.Value.Base: "tinyint" } cast, { Type: null, Origin: null, Relation: null },
+                { Type.Value.Base: "tinyint", Nullable: null }] &&
+                sessionCte.Items.Single(i => i.Kind == "ordinal").Output == cast.Id &&
+                sessionCte.Items.All(i => i.Kind != "source" || i.DefinitionId is not null),
+                "a nested T-SQL cast and ordinal survive an unknown input without linking the session table");
+        }
+        var droppedSession = await Bind(service, "DROP TABLE IF EXISTS #scratch; " + sessionSql,
+            families: ["outputType", "ordinal", "lineage"]);
+        check(droppedSession.IsIncomplete && droppedSession.Items.All(i => i.Kind is not ("output" or "ordinal")),
+            "a dropped T-SQL table cannot use the undeclared session fallback");
+
+        foreach (var (prefix, source) in new[]
+        {
+            ("", "(SELECT 1 AS n)"), ("CREATE TABLE #local (n int); ", "#local"),
+            ("DECLARE @local TABLE (n int); ", "@local")
+        })
+        {
+            var sql = prefix + $"SELECT d.n FROM dbo.T AS t JOIN {source} AS d ON t.n=d.n ORDER BY 1";
+            foreach (var extra in new string[][] { [], ["lineage"], ["trace"] })
+            {
+                var result = await Bind(service, sql, families: ["outputType", "ordinal", .. extra]);
+                check(Outputs(result) is [{ Type.Value.Base: "int" }, { Type.Value.Base: "int" } field] &&
+                    result.Items.Single(i => i.Kind == "ordinal").Output == field.Id &&
+                    (field.Origin is not null) == (extra.Length != 0) && (extra.Length != 0 || result.Edges.Count == 0),
+                    "joined T-SQL local types and positions are independent of tracing and lineage: " + source);
+            }
+            var positions = await Bind(service, sql, families: ["ordinal"]);
+            check(positions.Items.Count(i => i.Kind == "ordinal") == 1 && positions.Items.All(i => i.Type is null),
+                "a joined T-SQL local keeps its ordinal without requesting types: " + source);
+        }
+        foreach (var extra in new string[][] { [], ["lineage"], ["trace"] })
+        {
+            var comma = await Bind(service, "WITH c AS (SELECT 1 AS n) SELECT c.n FROM c, dbo.T AS t ORDER BY 1",
+                families: ["outputType", "ordinal", .. extra]);
+            check(Outputs(comma) is [{ Type.Value.Base: "int" }, { Type.Value.Base: "int" } projected] &&
+                comma.Items.Single(i => i.Kind == "ordinal").Output == projected.Id,
+                "comma-joined CTE types and ordinals are independent of tracing");
+        }
+        const string plainJoin = "SELECT 1 AS x, b.n FROM dbo.A a LEFT JOIN dbo.B b ON a.n=b.n ORDER BY 1";
+        foreach (var prefix in new[] { "", "CREATE TABLE #spare (n int); " })
+        foreach (var extra in new string[][] { [], ["trace"], ["lineage"], ["insertTarget"], ["setMapping"] })
+        {
+            var ordinary = await Bind(service, prefix + plainJoin, families: ["outputType", "nullability", "ordinal", .. extra]);
+            check(Outputs(ordinary).TakeLast(2).ToArray() is
+                [{ Type.Value.Base: "int", Nullable.Value: false } literal, { Type: null, Nullable: null }] &&
+                ordinary.Items.Single(i => i.Kind == "ordinal").Output == literal.Id,
+                "a T-SQL join keeps independent literal and ordinal hints without guessing a column type or nullability");
+        }
+
+        const string joinedBody = "SELECT 1 AS x FROM dbo.A a JOIN dbo.B b ON a.id=b.id";
+        foreach (var body in new[] { joinedBody, $"SELECT d.x FROM ({joinedBody}) d" })
+        {
+            var prefix = $"WITH c AS ({body}) ";
+            foreach (var extra in new string[][] { [], ["ordinal"], ["lineage"] })
+            {
+                var insert = await Bind(service, prefix + "INSERT dbo.T(x) SELECT x FROM c", families: ["insertTarget", .. extra]);
+                var union = await Bind(service, prefix + "SELECT x FROM c UNION ALL SELECT 2", families: ["setMapping", .. extra]);
+                check(insert.Edges.Count(e => e.Kind == "assigns") == 1 && union.Edges.Count(e => e.Kind == "branch") == 1,
+                    "joined local inputs keep INSERT and set mappings independently of projection and tracing requests");
+            }
+        }
+        foreach (var sql in new[] { $"WITH c AS ({joinedBody}) SELECT c.x FROM c", $"SELECT c.x FROM ({joinedBody}) c" })
+        {
+            var joinedTypes = await Bind(service, sql, families: ["outputType"]);
+            check(joinedTypes.Edges.Count == 0 && Outputs(joinedTypes) is
+                [{ Type.Value.Base: "int" }, { Type.Value.Base: "int" }],
+                "a join inside a local projection keeps the literal and inherited type without lineage");
+        }
+        var outerJoin = await Bind(service, "WITH c AS (SELECT 1 AS x) SELECT c.x FROM dbo.A a LEFT JOIN c ON a.id=c.x ORDER BY 1",
+            families: ["outputType", "nullability", "ordinal"]);
+        check(outerJoin.Edges.Count == 0 && Outputs(outerJoin) is
+            [{ Type.Value.Base: "int", Nullable.Value: false }, { Type.Value.Base: "int", Nullable: null } joinedColumn] &&
+            outerJoin.Items.Single(i => i.Kind == "ordinal").Output == joinedColumn.Id,
+            "a joined CTE keeps the type and ordinal but cannot transfer the inner non-null guarantee");
+
         const string chain = "WITH c(gross, tax) AS (SELECT o.Amount, o.Tax FROM dbo.Orders o), n AS " +
             "(SELECT c.gross - c.tax AS net FROM c) SELECT n.net AS total FROM n ORDER BY 1";
         foreach (var family in new[] { "lineage", "trace" })
@@ -518,6 +638,30 @@ internal static partial class TsqlQueryHintChecks
         check(Outputs(derived) is [{ Name.Value: "code" }, { Origin: ["d", "code"], Type.Value.Base: "tinyint", Nullable: null }] &&
             derived.Items.Single(i => i.DeclarationKind == "derived").Declaration == "d",
             "a derived column list defines the public name and direct type without a nullable claim");
+        const string collated = "t.name COLLATE Latin1_General_CI_AS";
+        foreach (var sql in new[]
+        {
+            $"SELECT d.name FROM (SELECT {collated} FROM dbo.T t) d",
+            $"WITH d AS (SELECT {collated} FROM dbo.T t) SELECT d.name FROM d"
+        })
+        {
+            var unnamed = await Bind(service, sql, families: ["lineage"]);
+            check(unnamed.IsIncomplete && Outputs(unnamed) is [{ Name: null, Origin: ["dbo", "T", "name"] }] &&
+                unnamed.Items.All(i => i.DefinitionId is null),
+                "COLLATE preserves operand lineage without creating an implicit local column name");
+        }
+        foreach (var sql in new[]
+        {
+            $"SELECT d.n FROM (SELECT {collated} AS n FROM dbo.T t) d",
+            $"SELECT d.n FROM (SELECT {collated} FROM dbo.T t) d(n)",
+            $"WITH d(n) AS (SELECT {collated} FROM dbo.T t) SELECT d.n FROM d"
+        })
+        {
+            var named = await Bind(service, sql, families: ["trace"]);
+            check(Outputs(named) is [{ Name.Value: "n", Origin: ["dbo", "T", "name"] } inner, { Origin: ["d", "n"] } outer] &&
+                named.Edges.Contains(new("contributes", inner.Id, outer.Id, "syntax")),
+                "an explicit alias or local column list names a collated expression for downstream reads");
+        }
         var joined = await Bind(service, "WITH c AS (SELECT 1 AS x) SELECT a.x + b.x AS sum_x, x FROM c a JOIN c b ON a.x=b.x",
             families: ["lineage"]);
         var refs = joined.Items.Where(i => i.Usage == "read").ToArray();
@@ -558,12 +702,18 @@ internal static partial class TsqlQueryHintChecks
                     "discard the whole failed expression and its dependants without suppressing siblings: " + tail);
             }
         }
+        var distinct = await Bind(service, "DECLARE @n int = 4; WITH c AS (SELECT 1 AS [r\u00e9sum\u00e9]) " +
+            "SELECT [resume], @\u0144, [r\u00e9sum\u00e9], @n FROM c", families: ["lineage", "outputType"]);
+        check(Outputs(distinct) is [_, { Type: null, Origin: null }, { Type: null, SourceFree: null },
+                { Type.Value.Base: "int", Origin: ["c", "r\u00e9sum\u00e9"] }, { Type.Value.Base: "int", SourceFree: true }],
+            "a collation collision cannot prove a local column or a source-free variable without exact spelling");
         var free = await Bind(service, "DECLARE @n int = 4; SELECT @n, 5, t.a + @n + 1 FROM T t; " +
             "SET @n = (SELECT a FROM T); SELECT a + @n FROM T;", families: ["lineage"]);
         check(free.IsIncomplete && free.Items.Count(i => i.SourceFree == true) == 4 &&
             free.Items.Count(i => i.Kind == "expression") == 3 && free.Items.Where(i => i.SourceFree == true).All(i => i.Origin is null),
             "source-free literals and local leaves never survive an unknown assignment or a failed sibling");
-        foreach (var assignment in new[] { "SELECT @n=t.n FROM dbo.T t", "SELECT @N=t.n FROM dbo.T t", "SET @N=(SELECT n FROM dbo.T)" })
+        foreach (var assignment in new[] { "SELECT @n=t.n FROM dbo.T t", "SELECT @N=t.n FROM dbo.T t", "SET @N=(SELECT n FROM dbo.T)",
+            "SELECT @ń=t.n FROM dbo.T t", "SET @ｎ=(SELECT n FROM dbo.T)" })
         {
             var script = "DECLARE @n int=0; " + assignment + "; SELECT a.x+@n AS total, a.y FROM dbo.A a";
             var start = script.LastIndexOf("SELECT", StringComparison.Ordinal);
@@ -582,6 +732,25 @@ internal static partial class TsqlQueryHintChecks
             !changed.Edges.Any(e => e.From == values[0].Id && e.To == values[^1].Id) &&
             changed.Edges.Any(e => e.From == values[^1].Relation && e.To == values[^1].Id),
             "a later insert stops lineage at the temporary table rather than claiming only its original rows");
+        foreach (var writtenAs in new[] { "#resume", "#Ｒésumé", "#re\u0301sume\u0301" })
+        {
+            var changedName = await Bind(service, "SELECT a INTO [#Résumé] FROM dbo.Original; INSERT [" + writtenAs +
+                "](a) SELECT b FROM dbo.Added; SELECT a AS result FROM [#Résumé]", families: ["lineage"]);
+            var result = Outputs(changedName)[^1];
+            check(result.Name?.Value == "result" && changedName.Edges.Where(e => e.To == result.Id).ToArray() is [var read] &&
+                read.From == result.Relation && changedName.Items[read.From].Usage == "read",
+                "a possible write through a collation variant ends the original row lineage");
+        }
+        foreach (var kana in new[] { "#ア", "#ｱ" })
+        {
+            var sql = $"SELECT a INTO [#あ] FROM dbo.Original; INSERT [{kana}](a) SELECT b FROM dbo.Added; SELECT a AS x FROM [#あ]";
+            var last = sql.LastIndexOf("SELECT", StringComparison.Ordinal);
+            var update = await Bind(service, sql, families: ["lineage"], focus: new(last, last + 6));
+            var result = Outputs(update)[^1];
+            check(result.Name?.Value == "x" && update.Edges.Where(e => e.To == result.Id).ToArray() is [var read] &&
+                read.From == result.Relation && update.Items[read.From].Usage == "read",
+                "a write through a kana variant outside the focus can change the rows of the temporary table");
+        }
         foreach (var insert in new[] {
             "INSERT dbo.Dest(a) OUTPUT inserted.a INTO #t(a) SELECT b FROM dbo.Added",
             "WITH w AS (SELECT a FROM #t) INSERT w(a) SELECT b FROM dbo.Added",
@@ -599,6 +768,17 @@ internal static partial class TsqlQueryHintChecks
                     read.From == result.Relation && updated.Items[read.From].Usage == "read",
                     "even out-of-focus writes preserve the temp shape but stop prior row provenance: " + insert);
             }
+        }
+        foreach (var family in new[] { "insertTarget", "trace" })
+        foreach (var columns in new[] { "(a)", "" })
+        {
+            var shadow = await Bind(service, "CREATE TABLE #t(a int); WITH [#t] AS (SELECT a FROM dbo.Other) " +
+                $"INSERT [#t]{columns} SELECT 1", families: ["lineage", family]);
+            var expected = columns.Length == 0 ? 0 : 1;
+            check(shadow.Items.Any(i => i.DeclarationKind == "temp") && shadow.Items.Any(i => i.DeclarationKind == "cte") &&
+                shadow.Items.All(i => i.Usage != "write" && i.Implicit is null) &&
+                shadow.Items.Count(i => i.Kind == "target") == expected && shadow.Edges.Count(e => e.Kind == "assigns") == expected,
+                "a CTE shadowing a temporary table keeps only explicit target mappings with " + family);
         }
         var unmapped = await Bind(service, "CREATE TABLE #t(a int); INSERT #t(a) VALUES(1)", families: ["lineage"]);
         check(unmapped.Items.Any(i => i.Usage == "write") && unmapped.Edges.Count == 0,
@@ -705,6 +885,15 @@ internal static partial class TsqlQueryHintChecks
             Outputs(await Bind(service, "SELECT Thing.Id, t.Missing, t.Odd, t.Price FROM Thing AS t", id)) is
             [{ Type: null }, { Type: null, Nullable: null }, { Type: null }, { Type.Value: { Precision: 18, Scale: 2 } }],
             "respect case, alias shadowing, absent typed details and invalid Unicode widths");
+        foreach (var localName in new[] { "Thíng", "Ｔhing", "Thıng", "Thİng", "Thi\u0301ng" })
+        {
+            var local = $"WITH [{localName}] AS (SELECT CAST(1 AS tinyint) AS Id) SELECT Id FROM ";
+            var uncertain = await Bind(service, local + "Thing", id, ["lineage", "outputType"]);
+            check(!Outputs(uncertain).Any(o => o.Type?.Evidence == "index" || o.Origin is ["Thing", "Id"]),
+                "an uncertain CTE spelling never falls back to a catalog match");
+            var exact = await Bind(service, local + $"[{localName}]", id, ["lineage", "outputType"]);
+            check(Outputs(exact)[^1].Type is { Value.Base: "tinyint" }, "exact Unicode CTE spelling remains resolvable");
+        }
         var indexedSet = await Bind(service, "SELECT Id FROM Thing UNION SELECT Id FROM Thing", id, ["outputType"]);
         check(indexedSet.Edges.Count == 0 && Outputs(indexedSet) is
             [{ Type: { Evidence: "index", Value.Base: "int" } }, { Type: { Evidence: "index", Value.Base: "int" } }],
@@ -714,9 +903,23 @@ internal static partial class TsqlQueryHintChecks
             check(Outputs(await Bind(service, sql, id, ["outputType"])) is
                 [{ Type: { Evidence: "index", Value.Base: "int" } }, { Type: { Evidence: "inferred", Value.Base: "int" } }],
                 "local projections keep the indexed type with tracing and mappings turned off");
+        var selfJoin = await Bind(service, "SELECT t.Id FROM Thing t LEFT JOIN Thing u ON t.Id=u.Id", id);
+        check(selfJoin.IsIncomplete && Outputs(selfJoin) is [{ Type: null, Nullable: null, Origin: null }],
+            "an indexed self-join cannot borrow metadata from either input");
+        index.Put(RelationshipCatalog());
+        foreach (var family in new[] { "relationship", "partialKey" })
+        {
+            var condition = "o.CustomerId=c.Id" + (family == "relationship" ? " AND o.Tenant=c.Tenant" : "");
+            var sql = "SELECT 1 AS n, c.Id, SUBSTRING('abc', 1, 2) FROM app.Orders o LEFT JOIN app.Customers c ON " +
+                condition + " ORDER BY 1";
+            var reviewed = await Bind(service, sql, id, ["outputType", "nullability", "ordinal", "argument", family], database: "Keys");
+            check(Outputs(reviewed) is [{ Type.Value.Base: "int", Nullable.Value: false } literal, { Type: null, Nullable: null }, _] &&
+                reviewed.Items.Single(i => i.Kind == "ordinal").Output == literal.Id &&
+                reviewed.Items.Single(i => i.Key is not null).Kind == family && reviewed.Items.Count(i => i.Argument is not null) == 3 &&
+                reviewed.Edges.Count == 0, "key and argument hints preserve independent join projections without borrowing nullability");
+        }
         foreach (var text in new[]
         {
-            "SELECT t.Id FROM Thing t LEFT JOIN Thing u ON t.Id=u.Id",
             "SELECT t.Id FROM Thing t OUTER APPLY (SELECT 1 AS a) u",
             "SELECT Id FROM Thing GROUP BY Id",
             "SELECT Id INTO dbo.Permanent FROM Thing", "SELECT Id FROM Thing FOR JSON AUTO",
