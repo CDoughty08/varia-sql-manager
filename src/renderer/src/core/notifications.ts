@@ -58,10 +58,11 @@ export const notificationLimits = { visible: 3, queued: 20, message: 500, action
 const bounded = (text: string) => text.length > notificationLimits.message ? text.slice(0, notificationLimits.message - 1) + '…' : text
 const sameReport = (a: ToastInput['report'], b: ToastInput['report']) => a === b || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b))
 /**
- * Whether an unkeyed toast repeats one already there (same severity, sentence and details), so a notice raised again
+ * Whether an unkeyed toast repeats one already there (same severity, sentence, details, priority and autoHide), so a notice raised again
  * counts up one toast instead of stacking copies. Keyed toasts already replace their own. A toast with actions is never
  * merged: two toasts can share a sentence and button labels yet act on different things (Move beside for two runs), and
- * merging would keep only the newest callbacks. A toast with `onDismiss` or `onMount` keeps its own lifecycle.
+ * merging would keep only the newest callbacks; a report's Copy details is not an action, so a repeated error with the same
+ * report counts up. A toast with `onDismiss` or `onMount` keeps its own lifecycle.
  */
 const sameNotice = (toast: Toast, input: ToastInput, message: string) => toast.key === undefined && input.key === undefined
   && !toast.actions?.length && !input.actions?.length

@@ -1,5 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { autoHides, NotificationService, notificationLimits } from '../src/renderer/src/core/notifications'
 import Toasts, { ToastAnnouncements } from '../src/renderer/src/kit/Toasts'
@@ -367,6 +369,19 @@ describe('toast stack', () => {
     notifications.setTucked(true)
     expect(renderToStaticMarkup(createElement(Toasts, { snapshot: notifications.getSnapshot(), notifications: noop }))).not.toContain('toast-stack-header')
   })
+  it('counts a repeated error up with its Copy details button, and keeps errors with different details apart', () => {
+    const { notifications } = service()
+    const fail = (number: number) => notifications.notify({ severity: 'error', message: 'Invalid object name.', report: { code: 'SQL_ERROR', details: { number } } })
+    const first = fail(208)
+    expect(fail(208)).toBe(first)
+    const markup = renderToStaticMarkup(createElement(Toasts, { snapshot: notifications.getSnapshot(), notifications: noop }))
+    // Copy details is no action: the counted error keeps it and shows its count.
+    expect(markup).toContain('<button type="button">Copy details</button>')
+    expect(markup).toContain('<span aria-hidden="true">2</span>')
+    // The same sentence with another error number is another notice.
+    expect(fail(207)).not.toBe(first)
+    expect(notifications.getSnapshot().visible.map(toast => toast.count)).toEqual([2, undefined])
+  })
   it('counts the toasts waiting, and keeps the live regions, empty, when nothing shows', () => {
     const { notifications } = service()
     for (let index = 0; index < 5; index++) notifications.notify({ severity: 'warning', message: `W${index}.` })
@@ -587,5 +602,20 @@ describe('Connect fixes', () => {
     expect(connectFix({ encrypt: 'mandatory', trustServerCertificate: false, hostNameInCertificate: ' ', advanced: advancedDefaults }, certificate)).toBe('trust')
     expect(connectFix({ encrypt: 'strict', trustServerCertificate: false, hostNameInCertificate: 'sql01.contoso.com' }, certificate)).toBe('strict')
     expect(connectFix({ encrypt: 'mandatory', trustServerCertificate: false }, undefined)).toBeUndefined()
+  })
+})
+
+describe('notification docs', () => {
+  const read = (path: string) => readFileSync(join(__dirname, '..', path), 'utf8')
+  it('name every condition for counting a repeat up that sameNotice checks', () => {
+    // sameNotice compares severity, sentence, report, priority and autoHide, and refuses actions but not Copy details.
+    const architecture = read('docs/architecture.md').replace(/\s+/g, ' ')
+    const rule = /count an unkeyed repeat \(([^)]*\))/.exec(architecture)?.[1] ?? ''
+    for (const term of ['severity', 'sentence', 'details', '`priority`', '`autoHide`', 'no actions', 'Copy details is not one', '`onDismiss`', '`onMount`']) expect(rule).toContain(term)
+    const changelog = read('CHANGELOG.md')
+    const unreleased = changelog.slice(0, changelog.indexOf('\n## [', changelog.indexOf('## [Unreleased]') + 1))
+    const stacked = unreleased.split('\n').find(line => line.startsWith('- **Stacked notifications:**')) ?? ''
+    expect(stacked).not.toMatch(/no buttons/)
+    for (const term of ['severity, text and details', 'urgency and time on screen', 'keeps its Copy details button', 'action buttons']) expect(stacked).toContain(term)
   })
 })
