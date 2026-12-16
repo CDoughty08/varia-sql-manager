@@ -15,6 +15,7 @@ export interface QueryHintView extends Disposable {
 
 export interface QueryHintOwner {
   activate?(index: number): void
+  holdInspection?(): (() => void) | undefined
   current(): boolean
   subscribe(listener: () => void): () => void
   cancelHover(): void
@@ -67,6 +68,7 @@ export function renderQueryHints(
     if (!eligible.length) return false
     editor.focus()
     if (!current()) return false
+    const release = owner.holdInspection?.()
     quickInput.show({
       purpose: 'queryHints',
       ariaLabel: pickerName, title: pickerName, placeholder: 'Filter by label or source', noun: 'hints', sort: 'none',
@@ -80,7 +82,12 @@ export function renderQueryHints(
         editor.revealPositionInCenterIfOutsideViewport(position)
         editor.focus()
       },
-      onDidHide: () => { picker = undefined }
+      onDidHide: reason => {
+        picker = undefined
+        // Accept closes this picker just before its chosen action opens the details.
+        if (release && reason === 'accept') queueMicrotask(release)
+        else release?.()
+      }
     })
     picker = quickInput.getSnapshot().session
     return true
