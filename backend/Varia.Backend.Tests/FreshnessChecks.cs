@@ -36,6 +36,7 @@ internal static class FreshnessChecks
         await BigQueryRetryWhileBuilding(check);
         await ActionMarks(check);
         await SweepGone(check);
+        await SweepGoneRuns(check);
         await DetailsRead(check);
         await Sweep(check);
         await CutUnitRetryRoomChecksAsync(check);
@@ -793,6 +794,67 @@ internal static class FreshnessChecks
         check(swept && due is [var only] && only == Billing + "ops" && search.IndexStatus(new(id), bigQuery: true).Status.Stale == 3,
             "an object gone makes an unmarked dataset due, and leaves a dataset marked by DDL, or in a project marked whole, marked only: three counted ("
             + string.Join(", ", visited.Keys.Order(StringComparer.Ordinal)) + "; due " + string.Join(", ", due) + ")");
+        search.Forget(id);
+    }
+
+    /// <summary>An object gone is no failed get: it neither counts toward the pass giving up after three failed gets in a row nor
+    /// breaks such a run, three gone in a row stop the pass quietly, and the next pass goes on after the gone objects.</summary>
+    private static async Task SweepGoneRuns(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var source = new Source();
+        // Each dataset's tables in the order the pass gets them, with each get's answer: o answers, g is gone (NOT_FOUND), f fails.
+        var scripts = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["mixed"] = "oggfoo",
+            ["failing"] = "fgfgfff",
+            ["gonerun"] = "gfgggo",
+            ["resets"] = "ggfggoggo",
+            ["paged"] = "oggooo",
+        };
+        foreach (var (dataset, script) in scripts)
+            source.Add(Billing, dataset, [.. script.Select((_, at) => new Item("TABLE", dataset + "_" + at, 1_700_000_000_000))]);
+        using var search = Session(folder);
+        search.SweepPace = TimeSpan.Zero;
+        var id = Guid.NewGuid().ToString();
+        await Build(search, source, id);
+        await search.Store.Idle();
+        static int At(string name) => int.Parse(name[(name.LastIndexOf('_') + 1)..], CultureInfo.InvariantCulture);
+        var gets = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        search.SweepGetting = (_, _, name) => { gets.Enqueue(name); return Task.CompletedTask; };
+        source.OnTable = (_, dataset, table, _) => scripts[dataset][At(table)] switch
+        {
+            'g' => Task.FromException(new RequestException("NOT_FOUND", "Not found.")),
+            'f' => Task.FromException(new RequestException("BACKEND_ERROR", "Failed.")),
+            _ => Task.CompletedTask,
+        };
+        async Task<string> Pass(string dataset)
+        {
+            gets.Clear();
+            await search.SweepDatasetForTestsAsync(id, Billing, dataset, source, CancellationToken.None);
+            await search.Store.Idle();
+            return string.Concat(gets.Select(name => At(name).ToString(CultureInfo.InvariantCulture)));
+        }
+
+        var mixed = await Pass("mixed");
+        check(mixed == "012345" && search.DueOf(id).Contains(Billing + "\u0001mixed") && Hits(search, id, "mixed_1") == 1 && Hits(search, id, "mixed_2") == 1,
+            "objects gone among answered ones do not end the pass: it gets the rest, makes the dataset due and leaves the gone objects held (" + mixed + ")");
+        var failing = await Pass("failing");
+        check(failing == "01234", "three failed gets in a row still end the pass, and gone objects between them neither count nor break the run (" + failing + ")");
+        var goneRun = await Pass("gonerun");
+        check(goneRun == "01234", "three objects gone in a row stop the pass, and a failed get before them breaks such a run (" + goneRun + ")");
+        var resets = await Pass("resets");
+        check(resets == "012345678", "an answered or failed get breaks a run of gone objects (" + resets + ")");
+        search.SweepObjects = 3;
+        try
+        {
+            var first = await Pass("paged");
+            var next = await Pass("paged");
+            check(first == "012" && next == "345", "the next pass goes on after the objects found gone, without getting them again (" + first + ", " + next + ")");
+        }
+        finally { search.SweepObjects = 1000; }
+        source.OnTable = null;
+        search.SweepGetting = null;
         search.Forget(id);
     }
 

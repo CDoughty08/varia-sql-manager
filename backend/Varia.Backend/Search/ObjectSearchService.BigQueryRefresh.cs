@@ -24,7 +24,8 @@ internal sealed partial class ObjectSearchService
     /// <summary>The most objects one pass over a dataset gets; the next pass goes on from there, and the dataset's details count
     /// as re-read once a pass reaches its end.</summary>
     internal int SweepObjects { get; set; } = 1000;
-    /// <summary>A pass over a dataset gives up after this many failed gets in a row (and tries the dataset again later).</summary>
+    /// <summary>A pass over a dataset gives up after this many failed gets in a row (and tries the dataset again later), or stops
+    /// after this many objects found gone in a row (the dataset, already marked, may be gone). A gone object is no failed get.</summary>
     internal const int SweepFailures = 3;
 
     private long objectsRefreshed, sweepGets, sweepRewrites, tableReadCalls;
@@ -285,6 +286,8 @@ internal sealed partial class ObjectSearchService
         var fresh = new Dictionary<(string Kind, string Name), BigQueryDetail>();
         HashSet<(string Kind, string Name)>? failedObjects = null;
         var failures = 0;
+        var goneRun = 0;
+        var goneCount = 0;
         var anyFailed = false;
         var anyChanged = false;
         var complete = true;
@@ -315,6 +318,7 @@ internal sealed partial class ObjectSearchService
                     && BigQueryEntries.DigestUnchanged(held, target.Fact, digest, definitions);
                 if (!unchanged) anyChanged = true;
                 failures = 0;
+                goneRun = 0;
                 answeredCount++;
             }
             catch (Exception error) when (!stop.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
@@ -328,14 +332,19 @@ internal sealed partial class ObjectSearchService
                         if (!state.Due.ContainsKey(key) && !state.Stale.ContainsKey((project, dataset))
                             && !state.Relist.ContainsKey((project, dataset)) && !state.StaleProjects.ContainsKey(project))
                             state.Due[key] = ++state.StaleMarks;
+                    // A gone object is no failure of the pass, so it does not count toward giving up; a run of them (the dataset
+                    // itself may be gone) ends the pass quietly, as the dataset is already marked.
+                    goneCount++;
+                    if (++goneRun >= SweepFailures) break;
                 }
                 else
                 {
                     // Failed non-NOT_FOUND get marks the object Unconfirmed so no digest match passes it.
                     (failedObjects ??= []).Add((target.Kind, target.Name));
                     if (!target.Fact.Unconfirmed) anyChanged = true;
+                    goneRun = 0;
+                    if (++failures >= SweepFailures) break;
                 }
-                if (++failures >= SweepFailures) break;
             }
             if (SweepPace > TimeSpan.Zero) await Task.Delay(SweepPace, stop);
         }
@@ -395,7 +404,8 @@ internal sealed partial class ObjectSearchService
             lock (state.Gate)
             {
                 if (end) { state.SweepFrom.Remove(key); state.SweepPassState.Remove(key); state.DetailsAt[key] = UtcNow().Ticks; }
-                else state.SweepFrom[key] = from + Math.Max(answeredCount, 1);
+                // Gone objects count toward the resume point too, so the next pass does not get them again.
+                else state.SweepFrom[key] = from + Math.Max(answeredCount + goneCount, 1);
             }
     }
 

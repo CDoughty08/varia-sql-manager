@@ -757,7 +757,8 @@ and BigQuery's background re-read is scheduled by the backend.
   dataset a pass (a larger dataset's passes go on from where the last stopped, and its details count as re-read once
   they reach its end), giving up a pass after 3 failed calls in a row. It pauses while any build or check of the connection
   runs, and stops when the connection closes. A dataset whose objects changed is held and saved again; an object gone
-  marks its dataset due.
+  (expired or dropped since the listing) is no failed call: it marks its dataset due, whose next search lists it again,
+  and the pass goes on past it, stopping only after 3 gone in a row (the dataset itself may be gone).
 - **What is missed until a check.** DDL run outside Varia (another tool, a job, a deployment) is seen at the next due
   search (one of every database, for the server's own objects and Agent's) or Refresh; so is DDL a Varia script runs
   where its scan cannot see it (inside dynamic SQL's text, or a procedure that changes another database). On BigQuery an in-place change is seen at the next background pass over its dataset, or when its
