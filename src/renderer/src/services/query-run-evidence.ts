@@ -171,13 +171,6 @@ export class QueryRunEvidenceService implements Disposable {
     if (o.value?.grid && !this.gridLive(o)) this.releaseGrid(o)
   }
 
-  executionStarted(id: string) {
-    // Execution version is part of the editor binding even when there is no previous result.
-    const visible = this.captures.get(id)?.value
-    this.invalidate(id)
-    if (!visible) this.emit(id)
-  }
-
   invalidate(id: string) {
     const origin = this.captures.get(id)
     if (!origin) return

@@ -99,7 +99,7 @@ describe('exact run evidence', () => {
     expect(changed).toHaveBeenCalled()
   })
 
-  it.each(['execute', 'parse', 'estimate'] as const)('retires evidence synchronously on %s of whitespace without a query publication', async command => {
+  it.each(['execute', 'parse', 'estimate'] as const)('retires evidence synchronously on %s of whitespace without changing the query snapshot', async command => {
     const f = fixture()
     const editor = new TestEditor()
     f.documents.bindEditor(editor.asEditor())
@@ -108,6 +108,7 @@ describe('exact run evidence', () => {
     const version = f.queries.executionVersion(f.id)
     editor.selection = { startLineNumber: 1, startColumn: 7, endLineNumber: 1, endColumn: 8,
       selectionStartLineNumber: 1, selectionStartColumn: 7, positionLineNumber: 1, positionColumn: 8 }
+    const before = f.queries.getSnapshot()
     const changed = vi.fn(), published = vi.fn()
     f.service.subscribe(changed)
     f.queries.subscribe(published)
@@ -118,25 +119,27 @@ describe('exact run evidence', () => {
     expect(f.queries.executionVersion(f.id)).toBe(version + 1)
     expect(f.evidence()).toBeUndefined()
     await pending
-    expect(published).not.toHaveBeenCalled()
+    expect(published).toHaveBeenCalledOnce()
+    expect(f.queries.getSnapshot()).toBe(before)
     expect(f.api.execute).toHaveBeenCalledOnce()
     expect(f.api.parseQuery).not.toHaveBeenCalled()
     expect(f.api.estimatePlan).not.toHaveBeenCalled()
     f.release()
     expect(changed).toHaveBeenCalledOnce()
     await f.queries[command](f.id)
-    expect(changed).toHaveBeenCalledTimes(2)
-    expect(published).not.toHaveBeenCalled()
+    expect(changed).toHaveBeenCalledOnce()
+    expect(published).toHaveBeenCalledTimes(2)
+    expect(f.queries.getSnapshot()).toBe(before)
   })
 
-  it('does not supersede a newer execution started by an invalidation listener', async () => {
+  it.each(['parse', 'execute'] as const)('stops %s if an invalidation listener starts a newer execution', async command => {
     const f = fixture()
     await f.queries.execute(f.id)
     expect(f.evidence()?.grid).toBeDefined()
     let newer: Promise<void> | undefined
     f.service.subscribe(vi.fn().mockImplementationOnce(() => { newer = f.queries.execute(f.id) }))
     f.api.parseQuery = vi.fn()
-    await f.queries.parse(f.id)
+    await f.queries[command](f.id)
     await newer
     expect(f.api.parseQuery).not.toHaveBeenCalled()
     expect(f.api.execute).toHaveBeenCalledTimes(2)
