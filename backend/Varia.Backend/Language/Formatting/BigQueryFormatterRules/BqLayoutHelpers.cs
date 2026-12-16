@@ -173,7 +173,12 @@ internal static class BqLayoutHelpers
         return sb.ToString().Trim();
     }
 
-    public static GoogleSqlToken? LastToken(GoogleSqlNode node)
+    public static GoogleSqlToken? LastToken(GoogleSqlNode node) => LastToken(node, skip: 0);
+
+    /// <summary>The token before <paramref name="node"/>'s last one: the code before a statement's <c>;</c>.</summary>
+    public static GoogleSqlToken? TokenBeforeLast(GoogleSqlNode node) => LastToken(node, skip: 1);
+
+    private static GoogleSqlToken? LastToken(GoogleSqlNode node, int skip)
     {
         // Walk right-to-left iteratively so deep left-leaning spines find their rightmost token in O(right-edge depth)!
         var stack = new Stack<object>();
@@ -184,7 +189,7 @@ internal static class BqLayoutHelpers
             var cur = stack.Pop();
             if (cur is GoogleSqlToken tok)
             {
-                if (tok.Kind != GoogleSqlTokenKind.EndOfFile)
+                if (tok.Kind != GoogleSqlTokenKind.EndOfFile && skip-- == 0)
                     return tok;
                 continue;
             }
@@ -535,6 +540,33 @@ internal static class BqLayoutHelpers
             : Doc.Text(formattedText);
         var trail = EmitTrailingComments(ctx, tok);
         return Doc.Concat(lead, core, trail);
+    }
+
+    /// <summary>
+    /// A separator (a statement's <c>;</c>, a CTE's <c>,</c>) that carries its own trailing comment stays on its own line
+    /// after code ending in a line comment. Pulled up beside that code, its comment would go to the line after, where the
+    /// next pass reads it as the next statement's or CTE's leading comment and puts the blank line between them above it.
+    /// </summary>
+    public static Doc EmitSeparatorToken(BqFormatContext ctx, GoogleSqlToken separator, string text, GoogleSqlToken? codeBefore)
+    {
+        var doc = EmitToken(ctx, separator, text);
+        return codeBefore is not null && HasCommentOnlyAfter(separator) && EndsWithLineComment(codeBefore)
+            ? Doc.Concat(Doc.HardLine, doc)
+            : doc;
+    }
+
+    /// <summary>A comment after <paramref name="tok"/> and none before it.</summary>
+    public static bool HasCommentOnlyAfter(GoogleSqlToken tok) => HasTrailingComment(tok) && !HasLeadingComment(tok);
+
+    private static bool EndsWithLineComment(GoogleSqlToken tok)
+    {
+        for (var i = tok.TrailingTrivia.Count - 1; i >= 0; i--)
+        {
+            var tr = tok.TrailingTrivia[i];
+            if (tr.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment) return true;
+            if (IsCommentTrivia(tr)) return false;
+        }
+        return false;
     }
 
     /// <summary>Emits comments attached to an omitted token (e.g. removed AS / INNER / OUTER / ASC / semicolon) so no comment is ever dropped.</summary>

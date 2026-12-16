@@ -357,6 +357,16 @@ internal static class BigQueryFormatterLargeScriptChecks
         ("bigquery-standard", new { indentSize = 2, bqTrailingComma = "add", bqTypeAliases = "canonical", bqHashComments = "toDash", semicolons = "finalOptional", tableAliasAs = "always" }, null)
     ];
 
+    // The built-in profiles, plus the comma and comment-alignment choices that move trailing comments.
+    private static readonly (string Name, object? Options, object? Classes)[] TrailingCommentProfiles =
+    [
+        .. Profiles,
+        ("leading-commas", new { commaPos = "leading" }, null),
+        ("aligned-comments", new { alignTrailComments = true, maxBlankLines = 0 }, null),
+        ("river-aligned-comments", new { clauseAlign = "river", commaPos = "leading", alignAs = true, alignTrailComments = true, trailCommentGap = 4, nlAfterSelect = false }, null),
+        ("inline-fit-aligned-comments", new { colLayout = "inlineIfFits", commaPos = "leading", alignTrailComments = true, semicolons = "finalOptional", kwCase = "lower" }, null)
+    ];
+
     public static void Run(Action<bool, string> check)
     {
         var service = new SqlFormatService();
@@ -728,6 +738,112 @@ internal static class BigQueryFormatterLargeScriptChecks
             }
         }
 
+        // A line comment after a window's `)` (`OVER (...)`, `WINDOW w AS (...)`) broke its parentheses on the first pass
+        // only: the next pass reads it after the `,` or `;` printed before it. So did one above CASE that a leading-comma
+        // source kept before the `,` (the next pass reads it as CASE's), and the last aligned comment of a list that ends
+        // the statement lined the others up with it on the first pass only (river printed it before the `;`: `-- d;`).
+        foreach (var (sql, calm) in new[]
+        {
+            ("SELECT a\nFROM t\nWINDOW w AS (ORDER BY a) -- c", "WINDOW w AS (ORDER BY a);  -- c"),
+            ("SELECT a FROM t\nWINDOW\n  w AS (PARTITION BY a), -- c\n  w2 AS (w ORDER BY b) -- d\n;", "w2 AS (w ORDER BY b);  -- d"),
+            ("SELECT ROW_NUMBER() OVER (ORDER BY a) -- c\n  , b\nFROM t;", "ROW_NUMBER() OVER (ORDER BY a),  -- c"),
+            ("SELECT SUM(x) OVER (PARTITION BY a ORDER BY b ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) -- c\n, c FROM t;", "CURRENT ROW),  -- c"),
+            ("SELECT IF(a, b, c)\n-- c\n, CASE WHEN a THEN (b) ELSE (c) END, 1 FROM t;", "    -- c\n    CASE WHEN a THEN (b) ELSE (c) END,"),
+            ("SELECT IF(a, b, c) -- c\n, -- d\nCASE WHEN a THEN (b) ELSE (c) END, 1 FROM t;", "    -- d\n    CASE WHEN a THEN (b) ELSE (c) END,"),
+            ("SELECT CURRENT_DATE AS d -- c\n, CURRENT_TIMESTAMP -- d\n;", "CURRENT_TIMESTAMP;  -- d"),
+            ("SELECT DATE '2024-01-01', BIGNUMERIC '1' -- c\n, JSON '{}' -- d\n;", "JSON '{}';  -- d")
+        })
+        {
+            foreach (var (name, options, classes) in TrailingCommentProfiles)
+            {
+                foreach (var script in new[] { sql, "SELECT 1;\n" + sql + (sql.EndsWith(';') ? "\nSELECT 2;" : "") })
+                {
+                    var r = Fmt(script, options, classes);
+                    check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                        && (name != "varia-calm" || r.FormattedSql.Contains(calm, StringComparison.Ordinal))
+                        && !r.FormattedSql.Contains("-- d;", StringComparison.Ordinal),
+                        $"A comment beside a window, CASE or aligned list formats under '{name}' with no skipped span: {script} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                }
+            }
+        }
+
+        // A `;` (or a CTE's `,`) with its own comment, after code ending in a line comment, printed beside that code, and
+        // its comment on the next line: the next pass read that comment as the next statement's and put the blank line
+        // between statements above it, so Format Document aborted on the idempotence check. The separator now keeps its
+        // own line.
+        foreach (var (sql, calm) in new[]
+        {
+            ("SELECT 1 -- c\n; -- d\nSELECT 2;", "SELECT 1  -- c\n;  -- d\n\nSELECT 2;"),
+            ("SELECT a\nFROM t\nJOIN u\n  -- why\n  ON u.id = t.id -- c\n; -- d\nSELECT 2;", "ON u.id = t.id  -- c\n;  -- d\n\nSELECT 2;"),
+            ("SELECT\n  a,\n  -- note\n  b\nFROM t -- c\n; -- d\nSELECT 2;", "FROM t  -- c\n;  -- d\n\nSELECT 2;"),
+            ("SET x = 1 -- c\n; -- d\nSELECT 2;", "SET x = 1  -- c\n;  -- d\n\nSELECT 2;"),
+            ("BEGIN\n  SELECT 1 -- c\n  ; -- d\n  SELECT 2;\nEND;", "    SELECT 1  -- c\n    ;  -- d\n    SELECT 2;"),
+            ("WITH x AS (SELECT 1 AS a) -- c\n, -- d\ny AS (SELECT * FROM x) SELECT * FROM y;", ")  -- c\n,  -- d\n\ny AS ("),
+            ("SELECT 1 -- c\n; /* d */\nSELECT 2;", "SELECT 1  -- c\n; /* d */\n\nSELECT 2;")
+        })
+        {
+            foreach (var (name, options, classes) in TrailingCommentProfiles)
+            {
+                foreach (var script in new[] { sql, sql.Replace("\n", "\r\n", StringComparison.Ordinal) })
+                {
+                    var r = Fmt(script, options, classes);
+                    check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                        && (name != "varia-calm" || r.FormattedSql.Replace("\r\n", "\n", StringComparison.Ordinal).Contains(calm, StringComparison.Ordinal)),
+                        $"A separator with its own comment after a line comment formats under '{name}': {script} (abort={r.AbortReason}, spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                }
+            }
+        }
+
+        // The bug class behind both: a comment that the next pass reads somewhere else (after a `,` or `;` printed before
+        // it, or as the next item's or statement's) must not change the layout. A line comment goes after every token of
+        // statements made of grouped constructs, also with a leading-comma source, a second comment on the separator, or
+        // one at the end, before a `;` that ends another statement, on its own line before the next statement, or in a block.
+        {
+            string[] statements =
+            [
+                "SELECT ROW_NUMBER() OVER (ORDER BY a), SUM(x) OVER (PARTITION BY a ORDER BY b ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), b FROM t WINDOW w AS (PARTITION BY a), w2 AS (w ORDER BY b)",
+                "SELECT IF(a, b, c), CASE WHEN a THEN (b) ELSE (c) END, CAST(a AS INT64), [1, 2], STRUCT(1 AS x), (SELECT 1) FROM t WHERE a IN (1, 2) AND EXISTS (SELECT 1)",
+                "WITH x AS (SELECT 1 AS a), y AS (SELECT * FROM x) SELECT * FROM y",
+                "SELECT * FROM t PIVOT (SUM(v) FOR k IN (1, 2)) JOIN u USING (id) GROUP BY ROLLUP (a, b) QUALIFY RANK() OVER (ORDER BY a) < 3",
+                "INSERT INTO t (a, b) VALUES (1, f(2)), (3, 4)",
+                "CREATE TABLE t (a INT64, b STRUCT<x INT64>) PARTITION BY DATE(ts) OPTIONS (description = 'x')",
+                "SELECT CURRENT_DATE AS d, CURRENT_TIMESTAMP, a"
+            ];
+            foreach (var stmt in statements)
+            {
+                var code = SqlFormatLexer.Tokenize(stmt, SqlFormatDialect.BigQuery).Where(t => !t.IsTrivia && !t.IsComment).ToList();
+                var mutated = new List<string>();
+                for (var k = 0; k < code.Count; k++)
+                {
+                    var at = code[k].Start + code[k].Length;
+                    var rest = stmt[at..].TrimStart(' ');
+                    mutated.Add(stmt[..at] + " -- c\n" + rest);
+                    if (k + 1 < code.Count - 1)
+                        mutated.Add(stmt[..at] + " -- c\n" + rest + " -- d\n");
+                    if (k + 1 < code.Count && rest.StartsWith(',')
+                    {
+                        mutated.Add(stmt[..at] + " -- c\n  , " + rest[1..].TrimStart(' '));
+                        mutated.Add(stmt[..at] + " -- c\n, -- d\n" + rest[1..].TrimStart(' '));
+                    }
+                }
+                var failures = new List<string>();
+                foreach (var m in mutated)
+                {
+                    foreach (var script in new[] { "SELECT 1;\n" + m + ";\nSELECT 2;", "SELECT 1;\n" + m + "\n; -- d\nSELECT 2;", "BEGIN\n" + m + "\n; -- d\nSELECT 2;\nEND;" })
+                    {
+                        foreach (var (name, options, classes) in TrailingCommentProfiles)
+                        {
+                            var r = Fmt(script, options, classes);
+                            if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
+                                failures.Add($"[{name}] {script} (abort={r.AbortReason}, spans={Fallbacks(r)})");
+                        }
+                    }
+                }
+                check(failures.Count == 0,
+                    $"A line comment after any token formats under every profile, without a skipped span or abort: {stmt} ({failures.Count} failed, first: {failures.FirstOrDefault()})");
+            }
+        }
+
         // A block comment that starts its own line with code after it (`/* label */ expr`) printed after the text before it
         // (`COALESCE(/* prefer new */ new_val, ...`), which the next pass read as that text's trailing comment, so a valid
         // statement fell back with a warning; so did one alone on the line of the final `;` (`FROM t/* c */ ;`).
@@ -1072,6 +1188,29 @@ internal static class BigQueryFormatterLargeScriptChecks
             var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
             check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == line && spans[0].EndLine == line,
                 $"A selection in a statement the formatter cannot parse reports that statement's line {line} {label} (spans={Fallbacks(r)})");
+        }
+        // Inside a multi-line statement the formatter cannot parse, a selection that does not parse on its own reported its
+        // own error at its own line (`line 6: Unsupported or unrecognized statement starter`), not the statement's.
+        {
+            const string script = "SELECT 1;\nSELECT *\nFROM GRAPH_TABLE(\n  g\n  MATCH (n:Person)\n  WHERE n.age > 1\n  COLUMNS (n.x AS y)\n) AS gt;\nSELECT 2;";
+            var whole = Fmt(script).Report.SkippedSpans.Single(s => s.Kind == "parseError");
+            foreach (var (label, range) in new[]
+            {
+                ("its WHERE line", new FormatSqlRange(6, 3, 6, 10)),
+                ("its first lines", new FormatSqlRange(2, 1, 6, 5)),
+                ("its tail and the statement after it", new FormatSqlRange(6, 3, 9, 10))
+            })
+            {
+                var r = Fmt(script, range: range);
+                var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+                check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 2 && spans[0].Reason == whole.Reason,
+                    $"A selection of {label} in a multi-line statement the formatter cannot parse reports that statement's line 2 and error '{whole.Reason}' (spans={Fallbacks(r)})");
+            }
+            // A selection that covers the statement whole keeps laying out the statements beside it.
+            var all = Fmt("select 1;\n" + script[10..], range: new FormatSqlRange(1, 1, 9, 10));
+            var allSpans = all.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!all.Aborted && allSpans.Count == 1 && allSpans[0].StartLine == 2 && allSpans[0].EndLine == 8 && all.FormattedSql.StartsWith("SELECT 1;\n\nSELECT *", StringComparison.Ordinal),
+                $"A selection over the whole statement the formatter cannot parse still lays out the statements beside it (spans={Fallbacks(all)}, got:\n{all.FormattedSql})");
         }
         // A selection of part of a valid statement that does not parse on its own (`a, b, c` of a SELECT list, or its WHERE
         // line) was formatted as a script of its own: it warned that the formatter could not parse valid SQL. It now gets

@@ -1276,10 +1276,25 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         int endOffset,
         CancellationToken cancellationToken,
         out int parseErrorLine,
-        out string? parseErrorMessage)
+        out string? parseErrorMessage) =>
+        CheckCompleteStatementRange(fullSql, startOffset, endOffset, cancellationToken, out parseErrorLine, out parseErrorMessage, out _);
+
+    /// <param name="cutsUnparsedStatement">
+    /// Set with <see cref="StatementRangeStatus.ParseError"/> when the range starts or ends inside the statement the parser
+    /// could not read: the range's own text is a fragment, whose parse error is not that statement's.
+    /// </param>
+    internal static StatementRangeStatus CheckCompleteStatementRange(
+        string fullSql,
+        int startOffset,
+        int endOffset,
+        CancellationToken cancellationToken,
+        out int parseErrorLine,
+        out string? parseErrorMessage,
+        out bool cutsUnparsedStatement)
     {
         parseErrorLine = 1;
         parseErrorMessage = null;
+        cutsUnparsedStatement = false;
         cancellationToken.ThrowIfCancellationRequested();
         var fullTokens = SqlFormatLexer.Tokenize(fullSql, SqlFormatDialect.BigQuery, cancellationToken);
         var codeStart = -1;
@@ -1347,11 +1362,13 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                 {
                     GoogleSqlToken? firstTok = null;
                     GoogleSqlToken? lastTok = null;
+                    GoogleSqlToken? lastCodeTok = null;
                     foreach (var tok in stmt.DescendantTokens())
                     {
                         if (tok.Kind == GoogleSqlTokenKind.EndOfFile) continue;
                         firstTok ??= tok;
                         lastTok = tok;
+                        if (tok.Kind != GoogleSqlTokenKind.Semicolon) lastCodeTok = tok;
                     }
                     if (firstTok is not null && lastTok is not null && firstTok.Start < codeEnd && lastTok.End > codeStart
                         && (!overlapsUnparsed || firstTok.Start < firstUnparsedStart))
@@ -1361,6 +1378,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                         overlapsUnparsed = true;
                         firstUnparsedStart = firstTok.Start;
                         parseErrorLine = Math.Max(1, firstTok.Line);
+                        cutsUnparsedStatement = firstTok.Start < codeStart || (lastCodeTok ?? lastTok).End > codeEnd;
                         parseErrorMessage = script.Diagnostics.FirstOrDefault(d => d.Start >= firstTok.Start && d.Start <= lastTok.End)?.Message
                             ?? "Syntax error prevents formatting this range.";
                     }

@@ -195,6 +195,7 @@ internal sealed class SqlFormatService
         var rangeStatus = StatementRangeStatus.Complete;
         var rangeParseErrorLine = 1;
         string? rangeParseErrorMessage = null;
+        var rangeCutsUnparsedStatement = false;
         if (isRange && astFormatter is TsqlFormatter)
         {
             rangeStatus = TsqlFormatter.CheckCompleteStatementRange(
@@ -216,7 +217,8 @@ internal sealed class SqlFormatService
                 rangeSlice.FullMaskedSql is not null ? rangeSlice.MaskedEndOffset : rangeSlice.EndOffset,
                 cancellationToken,
                 out rangeParseErrorLine,
-                out rangeParseErrorMessage);
+                out rangeParseErrorMessage,
+                out rangeCutsUnparsedStatement);
         }
         var isCompleteStatementRange = rangeStatus == StatementRangeStatus.Complete;
 
@@ -248,7 +250,11 @@ internal sealed class SqlFormatService
         // A BigQuery selection inside a statement formats through the AST when it parses on its own (a subquery, a clause
         // body). One that does not (`a, b, c` of a SELECT list) is valid SQL cut mid-statement, not a statement the
         // formatter failed on: it gets the token pass and the partial-range conflict, as in T-SQL, not a parseError span.
-        if (rangeStatus == StatementRangeStatus.Partial && effectiveAstFormatter is BigQueryFormatter
+        // Inside a statement the formatter cannot parse, the fragment's own error is not the statement's: it gets the token
+        // pass too, and the span below names the statement's line and error, as in T-SQL. A selection that covers that
+        // statement whole keeps the AST pass, which formats the statements beside it and reports the statement's error.
+        if ((rangeStatus == StatementRangeStatus.Partial || (rangeStatus == StatementRangeStatus.ParseError && rangeCutsUnparsedStatement))
+            && effectiveAstFormatter is BigQueryFormatter
             && (run.HadParseErrors || run.SkippedSpans.Any(s => s.Kind == "parseError")))
         {
             effectiveAstFormatter = null;

@@ -739,8 +739,18 @@ internal static class BqExpressionFormatter
 
     private static Doc FormatCase(BqFormatContext ctx, GoogleSqlCaseExpression cs, ExprContext ectx)
     {
+        // Comments above CASE stay outside it, so they do not decide whether it fits on one line: the next pass reads a
+        // comment kept before a `,` it moved past as CASE's own.
+        var caseLead = BqLayoutHelpers.EmitLeadingComments(ctx, cs.CaseKeyword);
+        return Doc.Concat(caseLead, FormatCaseBody(ctx, cs, ectx));
+    }
+
+    private static Doc FormatCaseBody(BqFormatContext ctx, GoogleSqlCaseExpression cs, ExprContext ectx)
+    {
         var innerCtx = ectx with { IsUnaliasedSelectOutput = false };
-        var caseDoc = BqLayoutHelpers.EmitToken(ctx, cs.CaseKeyword, BqTokenRules.FormatKeyword(ctx, cs.CaseKeyword));
+        var caseDoc = Doc.Concat(
+            Doc.Text(BqTokenRules.FormatKeyword(ctx, cs.CaseKeyword)),
+            BqLayoutHelpers.EmitTrailingComments(ctx, cs.CaseKeyword));
         var inputDoc = cs.InputExpression is not null ? FormatExpression(ctx, cs.InputExpression, innerCtx) : null;
         var canTryInline = ctx.Options.InlineShortCase && cs.WhenClauses.Count <= 16 && !ContainsNestedCase(ctx, cs);
 
@@ -1231,7 +1241,16 @@ internal static class BqExpressionFormatter
             if (i > 0) groupBody.Add(Doc.Line);
             groupBody.Add(clauses[i].Doc);
         }
-        return Doc.Group(Doc.Concat(openDoc, Doc.Indent(Doc.Concat(groupBody)), Doc.SoftLine, closeDoc));
+        // A comment after the `)` stays outside the group, as in BqQueryFormatter.OperatorParens: the next pass may read it
+        // after a `,` or `;` that moved before it, so it must not break the parentheses on one pass only.
+        return Doc.Concat(
+            Doc.Group(Doc.Concat(
+                openDoc,
+                Doc.Indent(Doc.Concat(groupBody)),
+                Doc.SoftLine,
+                BqLayoutHelpers.EmitLeadingComments(ctx, spec.CloseParen),
+                Doc.Text(")"))),
+            BqLayoutHelpers.EmitTrailingComments(ctx, spec.CloseParen));
     }
 
     private static Doc JoinWithSpace(List<(Doc Doc, GoogleSqlToken? First, GoogleSqlToken? Last)> clauses)

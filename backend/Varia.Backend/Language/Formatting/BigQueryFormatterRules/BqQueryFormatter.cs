@@ -82,7 +82,7 @@ internal static class BqQueryFormatter
 
             if (cte.TrailingComma is not null)
             {
-                parts.Add(BqLayoutHelpers.EmitToken(ctx, cte.TrailingComma, ","));
+                parts.Add(BqLayoutHelpers.EmitSeparatorToken(ctx, cte.TrailingComma, ",", cte.CloseParen));
             }
 
             // Register CTE output columns for downstream CTEs and main query
@@ -1196,7 +1196,7 @@ internal static class BqQueryFormatter
 
         // Optional `alignTrailComments` on multi-line SELECT lists when alignAs is off
         if (!riverHeaderHasTrail && isMultiLine && ctx.Options.AlignTrailComments && !ctx.Options.AlignAs && builtItems.Count > 1
-            && TryBuildTrailCommentAlignedSelectList(ctx, builtItems, commaPos, out var trailAlignedSelect))
+            && TryBuildTrailCommentAlignedSelectList(ctx, builtItems, commaPos, EndsWithSelectList(sel), out var trailAlignedSelect))
         {
             return Doc.Concat(firstRowBreak, trailAlignedSelect);
         }
@@ -1246,6 +1246,7 @@ internal static class BqQueryFormatter
         var pendingBlockEdits = new List<(string Rule, string Before, string After)>();
         var rows = new List<AlignRow>(items.Count * 2);
         var leadingPrefix = BqLayoutHelpers.LeadingCommaPrefix(ctx);
+        (string Comment, int Gap)? lastTrail = null;
         var lastEndsWithProtected = BqLayoutHelpers.EndsWithProtectedSpan(ctx, items[^1].LastToken)
             || ctx.IsAtUnclosedRangeEnd(items[^1].LastToken);
         var lastCommaProtected = items[^1].TrailingComma is { } ltc
@@ -1289,6 +1290,11 @@ internal static class BqQueryFormatter
                     }
                     gap = ctx.Options.TrailCommentGap;
                 }
+                if (isLast && trail is not null)
+                {
+                    lastTrail = (trail, gap);
+                    trail = null;
+                }
                 rows.Add(new AlignBreakRow(IsBlankLine: false, CommentText: prefix + flat + (needTrailingComma ? "," : "") + (trail is not null ? new string(' ', gap) + trail : "")));
             }
             else
@@ -1310,6 +1316,11 @@ internal static class BqQueryFormatter
                     gap = ctx.Options.TrailCommentGap;
                 }
                 var rightText = aliasFlat + (needTrailingComma ? "," : "");
+                if (isLast && trail is not null)
+                {
+                    lastTrail = (trail, gap);
+                    trail = null;
+                }
                 rows.Add(new AlignDataRow(prefix + exprFlat, it.AliasSeparator ?? "", rightText, trail, gap));
             }
         }
@@ -1330,13 +1341,21 @@ internal static class BqQueryFormatter
             ctx.RecordEdit("normalize", "bqTrailingComma", ",", null);
 
         result = Doc.AlignTable(rows, ctx.Options.MaxAlignmentPadding, ctx.Options.AlignOutlierPolicy);
+        // The last row's comment waits for the end of the line, after a `;` that follows the list, as any trailing comment.
+        if (lastTrail is var (lastComment, lastGap))
+            result = Doc.Concat(result, Doc.LineSuffix(lastComment, lastGap, isLineComment: !lastComment.StartsWith("/*", StringComparison.Ordinal)));
         return true;
     }
+
+    /// <summary>No clause follows the SELECT list: its last item's comment can end up after the statement's <c>;</c>.</summary>
+    private static bool EndsWithSelectList(GoogleSqlSelectExpression sel) =>
+        sel is { FromClause: null, WhereClause: null, GroupByClause: null, HavingClause: null, QualifyClause: null, WindowClause: null, OrderByClause: null, LimitClause: null };
 
     private static bool TryBuildTrailCommentAlignedSelectList(
         BqFormatContext ctx,
         List<BuiltSelectItem> items,
         string commaPos,
+        bool endsStatement,
         out Doc result)
     {
         result = Doc.Empty;
@@ -1359,6 +1378,10 @@ internal static class BqQueryFormatter
         for (var i = 0; i < items.Count; i++)
         {
             var it = items[i];
+            // The comment after a list that ends the statement follows the `;` printed before it, where the next pass reads
+            // it as the `;`'s: it is not lined up with the others on either pass.
+            if (endsStatement && i == items.Count - 1)
+                continue;
             if (it.TrailingComma is { } tc && BqLayoutHelpers.HasLeadingComment(tc))
                 continue;
             if (commaPos == "leading" && i > 0 && items[i - 1].TrailingComma is { } prevTc && BqLayoutHelpers.HasAnyComment(prevTc))

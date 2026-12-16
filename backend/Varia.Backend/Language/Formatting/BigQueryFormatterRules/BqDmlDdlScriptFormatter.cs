@@ -514,7 +514,10 @@ internal static class BqDmlDdlScriptFormatter
         };
 
         var bodyLastToken = stmt.Semicolon is null ? BqLayoutHelpers.LastToken(stmt) : null;
-        var semi = EmitStatementSemicolon(ctx, stmt.Semicolon, isFinalTopLevel, bodyLastToken, nextToken, nextTokenStartsWithProtectedSpan);
+        var codeBeforeSemi = stmt.Semicolon is { } sc && BqLayoutHelpers.HasCommentOnlyAfter(sc) && ReferenceEquals(BqLayoutHelpers.LastToken(stmt), sc)
+            ? BqLayoutHelpers.TokenBeforeLast(stmt)
+            : null;
+        var semi = EmitStatementSemicolon(ctx, stmt.Semicolon, isFinalTopLevel, bodyLastToken, nextToken, nextTokenStartsWithProtectedSpan, codeBeforeSemi);
         return Doc.Concat(body, semi);
     }
 
@@ -564,9 +567,11 @@ internal static class BqDmlDdlScriptFormatter
         bool isFinalTopLevel,
         GoogleSqlToken? stmtLastToken = null,
         GoogleSqlToken? nextToken = null,
-        bool nextTokenStartsWithProtectedSpan = false)
+        bool nextTokenStartsWithProtectedSpan = false,
+        GoogleSqlToken? codeBeforeSemi = null)
     {
         var mode = ctx.CanNormalize("semicolons") ? ctx.Options.Semicolons : "preserve";
+        codeBeforeSemi ??= stmtLastToken;
         var nextHasProtected = nextTokenStartsWithProtectedSpan || BqLayoutHelpers.StartsWithProtectedSpan(ctx, nextToken);
         var adjacentProtectedSpan = BqLayoutHelpers.EndsWithProtectedSpan(ctx, stmtLastToken)
             || nextHasProtected;
@@ -579,7 +584,7 @@ internal static class BqDmlDdlScriptFormatter
         if (mode == "always")
         {
             if (sourceSemi is not null)
-                return BqLayoutHelpers.EmitToken(ctx, sourceSemi, ";");
+                return BqLayoutHelpers.EmitSeparatorToken(ctx, sourceSemi, ";", codeBeforeSemi);
             if (adjacentProtectedSpan)
                 return Doc.Empty;
             // MF1: Never append a final `;` to a dbt/Jinja/Dataform templated model (wrapped in CREATE ... AS (...)).
@@ -610,12 +615,12 @@ internal static class BqDmlDdlScriptFormatter
             }
             // Inter-statement, inside block, or range ending before document end: NEVER drop!
             if (sourceSemi is not null)
-                return BqLayoutHelpers.EmitToken(ctx, sourceSemi, ";");
+                return BqLayoutHelpers.EmitSeparatorToken(ctx, sourceSemi, ";", codeBeforeSemi);
             return Doc.Empty;
         }
 
         // preserve / onlyWhereRequired (no-op on BigQuery)
-        return sourceSemi is not null ? BqLayoutHelpers.EmitToken(ctx, sourceSemi, ";") : Doc.Empty;
+        return sourceSemi is not null ? BqLayoutHelpers.EmitSeparatorToken(ctx, sourceSemi, ";", codeBeforeSemi) : Doc.Empty;
     }
 
     // ── DML ──
