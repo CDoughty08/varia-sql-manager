@@ -734,7 +734,7 @@ internal static class BqTokenRules
     /// <summary>
     /// Formats a comment trivia piece honoring <c>bqHashComments</c>, <c>normCommentSpace</c>,
     /// and <c>commentStyle</c>, exempting sentinels, Varia magic comments, dialect prefixes, and banner lines.
-    /// Emits AT MOST ONE net <see cref="DeclaredTokenEdit"/> per mutated comment.
+    /// Emits AT MOST ONE net <see cref="DeclaredTokenEdit"/> per mutated comment, however often it is called for it.
     /// </summary>
     public static string FormatComment(BqFormatContext ctx, GoogleSqlTrivia trivia, bool canConvertToLineComment)
     {
@@ -813,9 +813,7 @@ internal static class BqTokenRules
             }
         }
 
-        if (!string.Equals(orig, updated, StringComparison.Ordinal))
-            ctx.RecordEdit("normalize", string.Join("+", applied), orig, updated);
-
+        ctx.RecordCommentEdit(trivia, string.Join("+", applied), orig, updated);
         return updated;
     }
 

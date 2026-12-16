@@ -69,6 +69,8 @@ internal sealed class BqFormatContext
     public int NextOutputAnchorId() => ++_outputAnchorIds;
     public List<string> AmbiguousColumns { get; } = [];
     private readonly HashSet<string> _ambiguousSet = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<GoogleSqlTrivia> _editedComments = new(ReferenceEqualityComparer.Instance);
+    private readonly List<GoogleSqlTrivia> _editedCommentOrder = [];
 
     /// <summary>Declared script variables mapped case-insensitively to their declared casing (colliding declarations excluded).</summary>
     public Dictionary<string, string> DeclaredVariables { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -233,18 +235,27 @@ internal sealed class BqFormatContext
         int DeclaredEditsCount,
         int ConflictsCount,
         int SkippedSpansCount,
-        int AmbiguousColumnsCount);
+        int AmbiguousColumnsCount,
+        int EditedCommentsCount);
 
     public CheckpointState Checkpoint() => new(
         DeclaredEdits.Count,
         Conflicts.Count,
         SkippedSpans.Count,
-        AmbiguousColumns.Count);
+        AmbiguousColumns.Count,
+        _editedCommentOrder.Count);
 
     public void Rollback(CheckpointState cp)
     {
         if (DeclaredEdits.Count > cp.DeclaredEditsCount)
             DeclaredEdits.RemoveRange(cp.DeclaredEditsCount, DeclaredEdits.Count - cp.DeclaredEditsCount);
+
+        if (_editedCommentOrder.Count > cp.EditedCommentsCount)
+        {
+            for (var i = cp.EditedCommentsCount; i < _editedCommentOrder.Count; i++)
+                _editedComments.Remove(_editedCommentOrder[i]);
+            _editedCommentOrder.RemoveRange(cp.EditedCommentsCount, _editedCommentOrder.Count - cp.EditedCommentsCount);
+        }
 
         if (Conflicts.Count > cp.ConflictsCount)
         {
@@ -268,6 +279,18 @@ internal sealed class BqFormatContext
     {
         if (string.Equals(originalText, newText, StringComparison.Ordinal)) return;
         DeclaredEdits.Add(new DeclaredTokenEdit(changeClass, rule, originalText, newText));
+    }
+
+    /// <summary>
+    /// Declares the rewrite of one source comment at most once, however many times a layout emits it: a layout that
+    /// builds a token's comments for more than one candidate (a group and its fallback) prints only one of them, and a
+    /// second declaration would fail verification on a statement with nothing wrong.
+    /// </summary>
+    public void RecordCommentEdit(GoogleSqlTrivia comment, string rule, string originalText, string newText)
+    {
+        if (string.Equals(originalText, newText, StringComparison.Ordinal) || !_editedComments.Add(comment)) return;
+        _editedCommentOrder.Add(comment);
+        DeclaredEdits.Add(new DeclaredTokenEdit("normalize", rule, originalText, newText));
     }
 
     public void RecordConflict(string rule, string message)

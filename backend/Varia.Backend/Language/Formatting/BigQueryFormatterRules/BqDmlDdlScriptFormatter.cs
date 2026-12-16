@@ -604,10 +604,10 @@ internal static class BqDmlDdlScriptFormatter
                 if (sourceSemi is not null)
                 {
                     ctx.RecordEdit("normalize", "semicolons", ";", null);
-                    // Nothing follows the dropped `;`, so the line break after a comment above it would end the text
-                    // with a blank line that the next pass trims.
+                    // Nothing follows the dropped `;`, so the line break (or blank lines) after a comment above it
+                    // would end the text with a blank line that the next pass trims.
                     var comments = BqLayoutHelpers.EmitOmittedTokenComments(ctx, sourceSemi);
-                    return comments is ConcatDoc { Parts: [.., LineDoc { Hard: true }] } c && !BqLayoutHelpers.HasTrailingComment(sourceSemi)
+                    return comments is ConcatDoc { Parts: [.., LineDoc { Hard: true } or BlankLinesDoc] } c && !BqLayoutHelpers.HasTrailingComment(sourceSemi)
                         ? Doc.Concat(c.Parts.Take(c.Parts.Count - 1).ToList())
                         : comments;
                 }

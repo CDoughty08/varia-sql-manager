@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Varia.Backend.BigQuery;
 using Varia.Backend.Language.Formatting;
+using Varia.Backend.Language.Formatting.BigQueryFormatterRules;
 
 namespace Varia.Backend.Tests;
 
@@ -711,9 +712,11 @@ internal static class BigQueryFormatterLargeScriptChecks
 
         // A line comment after an operator's `)` broke its parentheses on the first pass only (the next pass reads it after
         // the `;`), and so did an own-line comment above a final `;` that `finalOptional` drops (the next pass reads it as
-        // end-of-script trivia), so a valid statement fell back with a warning.
+        // end-of-script trivia), so a valid statement fell back with a warning; so did one with a blank line before that `;`.
         foreach (var (sql, calm) in new[]
         {
+            ("SELECT a FROM t\n-- h\n\n;", "FROM t\n-- h\n\n;"),
+            ("SELECT a FROM t\n/* h */\n\n\n;", "FROM t\n/* h */\n\n;"),
             ("SELECT * FROM t PIVOT (SUM(v) FOR k IN (1)) -- h\n;", "FROM t PIVOT (SUM(v) FOR k IN (1));  -- h"),
             ("SELECT * FROM t UNPIVOT (v FOR k IN (a, b)) -- h\n;", "FROM t UNPIVOT (v FOR k IN (a, b));  -- h"),
             ("SELECT * FROM t MATCH_RECOGNIZE (ORDER BY ts PATTERN (a) DEFINE a AS TRUE) -- h\n;", "MATCH_RECOGNIZE (ORDER BY ts PATTERN (a) DEFINE a AS TRUE);  -- h"),
@@ -733,7 +736,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                     var r = Fmt(script, options, classes);
                     check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
                         && (name != "varia-calm" || r.FormattedSql.Contains(calm, StringComparison.Ordinal)),
-                        $"A comment after a PIVOT, UNPIVOT or MATCH_RECOGNIZE formats under '{name}' with no skipped span: {script} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                        $"A comment after a PIVOT, UNPIVOT or MATCH_RECOGNIZE, or above a final `;`, formats under '{name}' with no skipped span: {script} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
                 }
             }
         }
@@ -798,10 +801,16 @@ internal static class BigQueryFormatterLargeScriptChecks
         // it, or as the next item's or statement's) must not change the layout. A line comment goes after every token of
         // statements made of grouped constructs, also with a leading-comma source, a second comment on the separator, or
         // one at the end, before a `;` that ends another statement, on its own line before the next statement, or in a block.
+        // The comments are ones the formatter rewrites (`#c` and `--d` to `-- c`/`-- d`, `/*c*/` to `/* c */`): a rewrite
+        // declares an edit each time its comment is emitted, so a layout that emits a token's comments twice (a window's
+        // `)` once for its group and once for the other layouts) failed verification, which a comment left as written
+        // cannot show.
         {
             string[] statements =
             [
                 "SELECT ROW_NUMBER() OVER (ORDER BY a), SUM(x) OVER (PARTITION BY a ORDER BY b ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), b FROM t WINDOW w AS (PARTITION BY a), w2 AS (w ORDER BY b)",
+                "CREATE TABLE d AS SELECT SUM(x) OVER (PARTITION BY a) AS s, rn FROM t WINDOW w AS (PARTITION BY a ORDER BY b) ORDER BY rn",
+                "SELECT (SELECT AS STRUCT 1 AS a) AS s, ARRAY(SELECT x FROM UNNEST(arr) AS x) AS xs FROM t",
                 "SELECT IF(a, b, c), CASE WHEN a THEN (b) ELSE (c) END, CAST(a AS INT64), [1, 2], STRUCT(1 AS x), (SELECT 1) FROM t WHERE a IN (1, 2) AND EXISTS (SELECT 1)",
                 "WITH x AS (SELECT 1 AS a), y AS (SELECT * FROM x) SELECT * FROM y",
                 "SELECT * FROM t PIVOT (SUM(v) FOR k IN (1, 2)) JOIN u USING (id) GROUP BY ROLLUP (a, b) QUALIFY RANK() OVER (ORDER BY a) < 3",
@@ -813,17 +822,20 @@ internal static class BigQueryFormatterLargeScriptChecks
             {
                 var code = SqlFormatLexer.Tokenize(stmt, SqlFormatDialect.BigQuery).Where(t => !t.IsTrivia && !t.IsComment).ToList();
                 var mutated = new List<string>();
-                for (var k = 0; k < code.Count; k++)
+                foreach (var (c, d) in new[] { (" #c\n", " --d\n"), (" /*c*/ ", " /*d*/ ") })
                 {
-                    var at = code[k].Start + code[k].Length;
-                    var rest = stmt[at..].TrimStart(' ');
-                    mutated.Add(stmt[..at] + " -- c\n" + rest);
-                    if (k + 1 < code.Count - 1)
-                        mutated.Add(stmt[..at] + " -- c\n" + rest + " -- d\n");
-                    if (k + 1 < code.Count && rest.StartsWith(','))
+                    for (var k = 0; k < code.Count; k++)
                     {
-                        mutated.Add(stmt[..at] + " -- c\n  , " + rest[1..].TrimStart(' '));
-                        mutated.Add(stmt[..at] + " -- c\n, -- d\n" + rest[1..].TrimStart(' '));
+                        var at = code[k].Start + code[k].Length;
+                        var rest = stmt[at..].TrimStart(' ');
+                        mutated.Add(stmt[..at] + c + rest);
+                        if (k + 1 < code.Count - 1)
+                            mutated.Add(stmt[..at] + c + rest + d);
+                        if (k + 1 < code.Count && rest.StartsWith(','))
+                        {
+                            mutated.Add(stmt[..at] + c + "  , " + rest[1..].TrimStart(' '));
+                            mutated.Add(stmt[..at] + c + "," + d + rest[1..].TrimStart(' '));
+                        }
                     }
                 }
                 var failures = new List<string>();
@@ -840,8 +852,25 @@ internal static class BigQueryFormatterLargeScriptChecks
                     }
                 }
                 check(failures.Count == 0,
-                    $"A line comment after any token formats under every profile, without a skipped span or abort: {stmt} ({failures.Count} failed, first: {failures.FirstOrDefault()})");
+                    $"A comment the formatter rewrites after any token formats under every profile, without a skipped span or abort: {stmt} ({failures.Count} failed, first: {failures.FirstOrDefault()})");
             }
+        }
+
+        // However often a layout emits a source comment, its rewrite is declared once, and a rolled-back attempt forgets it.
+        {
+            var script = GoogleSqlParser.Parse("SELECT --h\n  a /*b*/ FROM t;");
+            var ctx = new BqFormatContext(script, "", SqlFormatResolvedOptions.Defaults(SqlFormatDialect.BigQuery), new FormatEnabledClasses(),
+                new FormatBehaviorOptions(), new HashSet<string>(), new DocPrintConfig(), CancellationToken.None);
+            var select = BqLayoutHelpers.FirstToken(script.Statements[0])!;
+            var cp = ctx.Checkpoint();
+            BqLayoutHelpers.EmitTrailingComments(ctx, select);
+            BqLayoutHelpers.EmitToken(ctx, select, "SELECT");
+            var once = ctx.DeclaredEdits.Count;
+            ctx.Rollback(cp);
+            var rolledBack = ctx.DeclaredEdits.Count;
+            BqLayoutHelpers.EmitTrailingComments(ctx, select);
+            check(once == 1 && rolledBack == 0 && ctx.DeclaredEdits is [{ OriginalText: "--h", NewText: "-- h" }],
+                $"A comment emitted twice declares its rewrite once, and again after a rollback (once={once}, rolledBack={rolledBack}, now={ctx.DeclaredEdits.Count})");
         }
 
         // A block comment that starts its own line with code after it (`/* label */ expr`) printed after the text before it

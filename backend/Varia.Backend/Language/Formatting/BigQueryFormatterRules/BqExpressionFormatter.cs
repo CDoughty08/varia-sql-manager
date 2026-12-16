@@ -1161,7 +1161,11 @@ internal static class BqExpressionFormatter
     public static Doc FormatWindowSpec(BqFormatContext ctx, GoogleSqlWindowSpec spec, ExprContext ectx)
     {
         var openDoc = BqLayoutHelpers.EmitToken(ctx, spec.OpenParen, "(");
-        var closeDoc = BqLayoutHelpers.EmitToken(ctx, spec.CloseParen, ")");
+        // The `)` and its comments are emitted once and shared by every layout below: emitting a comment declares its
+        // normalization edit, so a second emission would declare it twice and fail verification.
+        var closeLead = BqLayoutHelpers.EmitLeadingComments(ctx, spec.CloseParen);
+        var closeTrail = BqLayoutHelpers.EmitTrailingComments(ctx, spec.CloseParen);
+        var closeDoc = Doc.Concat(closeLead, Doc.Text(")"), closeTrail);
 
         var clauses = new List<(Doc Doc, GoogleSqlToken? First, GoogleSqlToken? Last)>(4);
         if (spec.BaseWindowName is not null)
@@ -1248,9 +1252,9 @@ internal static class BqExpressionFormatter
                 openDoc,
                 Doc.Indent(Doc.Concat(groupBody)),
                 Doc.SoftLine,
-                BqLayoutHelpers.EmitLeadingComments(ctx, spec.CloseParen),
+                closeLead,
                 Doc.Text(")"))),
-            BqLayoutHelpers.EmitTrailingComments(ctx, spec.CloseParen));
+            closeTrail);
     }
 
     private static Doc JoinWithSpace(List<(Doc Doc, GoogleSqlToken? First, GoogleSqlToken? Last)> clauses)
