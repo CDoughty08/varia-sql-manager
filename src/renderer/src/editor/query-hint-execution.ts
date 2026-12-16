@@ -6,7 +6,7 @@ import type { ProviderId } from '../../../shared/providers'
 import type { ResolveStatementResult } from '../../../shared/statement-scope'
 import type { Workbench } from '../core/workbench'
 import type { QueryRunEvidenceService } from '../services/query-run-evidence'
-import type { StatementReview } from './QueryRunReview'
+import type { Review, StatementReview } from './QueryRunReview'
 
 export interface RunTools {
   readonly api: Pick<VariaApi, 'classifySafety'>
@@ -44,7 +44,7 @@ export function exactEnvelope(result: ResolveStatementResult | undefined, provid
 
 export async function reviewAndRun(owner: Owner, tools: RunTools, review: StatementReview,
   runs: Pick<QueryRunEvidenceService, 'executionContext'>, id: string, provider: ProviderId,
-  editor: editor.IStandaloneCodeEditor, model: Model, anchor: QueryRunAnchor, owned: (version: number) => boolean) {
+  editor: editor.IStandaloneCodeEditor, model: Model, anchor: QueryRunAnchor, owned: () => boolean, signal?: AbortSignal) {
   const { documents, queries, connections, settings, notifications } = owner
   const session = runs.executionContext(id), doc = documents.get(id), connectionId = doc?.connectionId
   const live = connectionId && connections.get(connectionId)
@@ -54,29 +54,39 @@ export async function reviewAndRun(owner: Owner, tools: RunTools, review: Statem
   if (readsOnly && (!anchor.verifiedRead || anchor.kind !== 'select')) return
   const execution = queries.executionVersion(id), version = model.getVersionId()
   const start = model.getPositionAt(anchor.span.start)
-  let invalid = false
-  const changed = () => { invalid = true }
-  // A transient switch away and back must not restore an earlier click's permission.
-  const reconcile = () => {
-    if (!invalid && (documents.getSnapshot().activeId !== id || !session.current())) changed()
+  let invalid = false, pending: Review | undefined
+  const changed = () => {
+    invalid = true
+    // Dismiss only this request, never a subsequent review sharing the same dialog.
+    if (pending) review.answer(pending, false)
   }
-  const watch = editor.onDidChangeCursorSelection(changed)
-  const swap = editor.onWillChangeModel(changed)
-  const stops = [documents, connections, queries].map(store => store.subscribe(reconcile))
   const current = (dispatch = false) => {
-    if (invalid || model.isDisposed() || editor.getModel() !== model) return false
+    if (invalid || signal?.aborted || model.isDisposed() || editor.getModel() !== model) return false
     const selections = editor.getSelections()
     return selections?.length === 1 && selections[0].isEmpty() && version === model.getVersionId() &&
       settings.getSnapshot().revision === revision &&
-      documents.getSnapshot().activeId === id && session.current() && owned(execution) &&
+      documents.getSnapshot().activeId === id && session.current() && owned() &&
       queries.executionVersion(id) === execution + Number(dispatch)
   }
+  // Latch even transient changes. During dispatch the query service advances its own version.
+  const reconcile = () => {
+    if (!invalid && (documents.getSnapshot().activeId !== id || !session.current() ||
+      settings.getSnapshot().revision !== revision || pending && !current())) changed()
+  }
+  const watch = editor.onDidChangeCursorSelection(changed)
+  const swap = editor.onWillChangeModel(changed)
+  const edit = model.onDidChangeContent(changed)
+  signal?.addEventListener('abort', changed)
+  const stops = [documents, connections, queries, settings].map(store => store.subscribe(reconcile))
   const refuse = () => notifications.notify({ severity: 'info',
     message: 'The statement or its execution context could not be verified. Review the SQL and try again.' })
   try {
     if (!current()) return
     const text = model.getValue()
-    const resolved = await tools.statementPreview().resolvePositioned(text, start.lineNumber, start.column, provider, connectionId)
+    // With no space after a semicolon the next keyword also shares a caret with the
+    // preceding statement. Probe inside the keyword but check and submit the original span.
+    const adjacent = text[anchor.span.start - 1] === ';' && anchor.span.end > anchor.span.start + 1
+    const resolved = await tools.statementPreview().resolvePositioned(text, start.lineNumber, start.column + Number(adjacent), provider, connectionId)
     if (!current()) return
     const scope = exactEnvelope(resolved, provider, anchor, model, text)
     if (!scope) { refuse(); return }
@@ -98,12 +108,14 @@ export async function reviewAndRun(owner: Owner, tools: RunTools, review: Statem
     const server = provider === 'bigquery' ? ('project' in live.options ? live.options.project : undefined) : live.server
     const destination = [server, doc.database].filter(Boolean).join(' / ')
     if (!server?.trim() || /[\p{Cc}\p{Bidi_Control}\p{Cs}\u2028\u2029]/u.test(destination)) { refuse(); return }
-    const accepted = await review.ask({
+    pending = {
       title: 'Review ' + kind, action: 'Run statement', target: (provider === 'bigquery' ? 'BigQuery' : 'SQL Server') + ' · ' + destination,
       detail: 'Line ' + start.lineNumber + ', column ' + start.column +
         (expanded ? ' · ' + (anchor.verifiedRead ? 'Verified read' : 'This statement may change data or call external resources.') : ''),
       sql: scope.sql, expanded
-    })
+    }
+    const accepted = await review.ask(pending)
+    pending = undefined
     if (!accepted || !current() || !queries.canExecute(id)) return
     await queries.execute(id, undefined, undefined, { ...override,
       lens: { kind: anchor.kind, request: session.request, current: () => current(true) } })
@@ -112,6 +124,8 @@ export async function reviewAndRun(owner: Owner, tools: RunTools, review: Statem
   } finally {
     watch.dispose()
     swap.dispose()
+    edit.dispose()
+    signal?.removeEventListener('abort', changed)
     for (const stop of stops) stop()
   }
 }

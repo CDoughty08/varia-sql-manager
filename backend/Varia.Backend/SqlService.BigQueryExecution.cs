@@ -224,10 +224,12 @@ internal sealed partial class SqlService
         string? observedEpoch = null, observedSession = null;
         RunStatement? observedStatement = null;
         QueryRunColumn[]? observedColumns = null;
+        long? observedTotal = null;
         var verifiedJob = false;
         var requestedSession = false;
         bool KnownDefaults() => !session.DefaultsStale && !session.DefaultProjectSet && session.DefaultDataset is null
-            && session.TempTables.Count == 0 && session.UnnamedTempTables == 0 && session.Tail is null;
+            && session.TempTables.Count == 0 && session.UnnamedTempTables == 0 && session.Tail is null
+            && session.Transaction == BigQueryTransaction.None;
         using var cancelled = context?.Token.Register(() => { if (context.Reason == CancelReason.Deadline) TryCancel(cancellation); else running.Cancel(); });
         using var events = new QueryEventSink(context is null ? null : context.SendEvent);
         var messages = new QueryMessages(events.Message);
@@ -404,6 +406,7 @@ internal sealed partial class SqlService
             queued = true;
             observedSession = session.Id;
             if (attach is null && args.RunHints is not null && !defaultsUse.Mentions && KnownDefaults()
+                && (observedSession is null || session.HasKnownDefaults)
                 && dataset == args.Dataset && (dataset is not null || args.NoDefaultDataset))
                 observedEpoch = QueryRunEvidence.Begin(args, observedSession is not null, session.ObservedEpoch);
             if (guarded && (observedEpoch is null || executionEpoch is null || estimateEpoch is null ||
@@ -704,6 +707,7 @@ internal sealed partial class SqlService
                 var script = statement == "SCRIPT" || readChildren.Count > 0 || finished.Statistics?.NumChildJobs > 0;
                 isScript = script;
                 if (observedEpoch is not null && !script && finished.Statistics?.ParentJobId is null
+                    && summary.UseLegacySql is not true
                     && finished.JobReference?.ProjectId == project && finished.JobReference.JobId == jobId
                     && (location is null || finished.JobReference.Location is null || finished.JobReference.Location == location)
                     && page is { JobComplete: true } && QueryRunEvidence.MatchesPage(page.Root, project, jobId, location)
@@ -784,7 +788,9 @@ internal sealed partial class SqlService
                     plan = BigQueryColumnPlan.From(page!.Schema, cellCaps);
                     if (observedStatement?.Kind == "select" && args.RunHints?.Schema == true && plan is { TruncatedColumns: false })
                         observedColumns = QueryRunEvidence.GoogleColumns(page.Schema);
-                    var totalRows = page.TotalRows ?? 0;
+                    var reportedTotal = page.TotalRows;
+                    if (observedStatement?.Kind == "select" && reportedTotal >= page.RowCount) observedTotal = reportedTotal;
+                    var totalRows = reportedTotal ?? 0;
                     if (page.NumDmlAffectedRows is { } affected) recordsAffected = affected;
                     if (plan is not null && args.DiscardResults)
                     {
@@ -959,7 +965,8 @@ internal sealed partial class SqlService
                     if (requestedSession && observedSession is null && session.Id is not null && verifiedJob
                         && !session.HasKnownDefaults && !defaultsUse.Mentions)
                         session.SetDefaults(null, null, false);
-                    session.ObservedEpoch = observedEpoch;
+                    if (outside || session.HasKnownDefaults) session.ObservedEpoch = observedEpoch;
+                    else observedStatement = null;
                 }
                 else observedStatement = null;
                 session.StopActive = null;
@@ -1007,7 +1014,7 @@ internal sealed partial class SqlService
             XactState: hasTabSession ? bqTxn.XactState : null,
             TranOpenedAt: hasTabSession ? bqTxn.TranOpenedAt : null,
             RunProof: outside || hasTabSession ? QueryRunEvidence.Finish(args, observedEpoch, observedStatement, descriptors,
-                discarded, observedColumns, verifiedJob) : null);
+                discarded, observedColumns, verifiedJob, observedTotal) : null);
     }
 
     /// <summary>Polls a top-level BigQuery job for completion and its first page of rows.</summary>

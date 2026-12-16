@@ -6,8 +6,17 @@ import type { QuickInputService } from '../quickinput/QuickInputService'
 import { columnTrace, type ColumnTrace } from './query-hint-trace'
 
 type Editor = editor.IStandaloneCodeEditor
+type Span = ColumnTrace['hops'][number]['span']
+const sameSpan = (a: Span, b: Span) => a.start === b.start && a.end === b.end
+
+interface TraceRequest {
+  origin: Selection
+  inspect: boolean
+  onMissing?: () => void
+}
 interface Active extends ColumnTrace {
   graph: QueryHintsResult
+  owner: QueryHintsResult
   origin: Selection
   cursor: Selection
   index: number
@@ -22,15 +31,17 @@ export class QueryHintTrace {
   private decorations?: editor.IEditorDecorationsCollection
   private picker?: number
   private active?: Active
-  private pending?: { origin: Selection; inspect: boolean }
+  private pending?: TraceRequest
+  private pin?: { version: number; origin: Selection; root: Span; hop: Span; refresh?: WeakRef<QueryHintsResult>; cursor?: Selection }
   private dismissed?: Selection
   private requested = false
 
   constructor(private readonly editor: Editor, private readonly quickInput: QuickInputService,
-    private readonly current: (graph: QueryHintsResult) => boolean) {}
+    private readonly current: (graph: QueryHintsResult, ownerOnly?: boolean) => boolean) {}
 
   get explicit() { return this.requested }
   get visible() { return this.valid(this.active) }
+  get canClear() { return this.visible || this.explicit || !!this.pin }
   get navigable() { return this.visible && !!this.active?.navigation }
 
   private valid(trace?: Active): trace is Active {
@@ -39,16 +50,38 @@ export class QueryHintTrace {
       && (trace.pinned || trace.cursor.equalsSelection(selections[0]))
   }
 
-  request(inspect: boolean) {
+  request(inspect: boolean): TraceRequest | undefined {
     const origin = this.editor.getSelection()
-    if (!origin || this.editor.getSelections()?.length !== 1) return false
+    if (!origin || this.editor.getSelections()?.length !== 1) return
     this.reset()
     this.requested = true
     this.pending = { origin, inspect }
-    return true
+    return this.pending
   }
 
-  /** Retire a graph, but preserve a command waiting for its first analysis. */
+  // An intermediate move can disappear before the next animation frame or analysis result.
+  selectionChanged(selection: Selection, multiple: boolean) {
+    if (this.pending && (multiple || !this.pending.origin.equalsSelection(selection))) this.pending = undefined
+  }
+
+  /** Never retain the previous analysis. A direct refresh must still own the cache at the next paint. */
+  suspendPin(refresh?: { previous: QueryHintsResult; next: QueryHintsResult }) {
+    const trace = this.active
+    // A viewport refresh only changes the visible wildcard set. Keep an unpinned
+    // command too, but only while its cursor is still at the same hop.
+    const viewport = !!refresh && refresh.previous === refresh.next
+    if (!trace || (viewport ? !this.valid(trace) : !trace.pinned)) return
+    if (refresh) {
+      if (trace.owner !== refresh.previous || trace.graph.version !== refresh.next.version ||
+        this.editor.getSelections()?.length !== 1 || !this.current(refresh.next, true)) return
+    } else if (!this.valid(trace)) return
+    this.pin = {
+      version: trace.graph.version, origin: trace.origin, root: trace.hops[0].span, hop: trace.hops[trace.index].span,
+      refresh: refresh && new WeakRef(refresh.next), cursor: !trace.pinned ? trace.cursor : undefined
+    }
+    this.retire()
+  }
+
   retire() {
     this.active = undefined
     this.decorations?.clear()
@@ -63,33 +96,43 @@ export class QueryHintTrace {
 
   reset(dismiss = false) {
     this.requested = false
-    this.pending = undefined
+    this.pending = this.pin = undefined
     this.dismissed = dismiss ? this.editor.getSelection() ?? undefined : undefined
     this.retire()
   }
 
-  update(graph: QueryHintsResult, settings: SettingsValues, view: HintView) {
-    const model = this.editor.getModel(), origin = this.editor.getSelection()
-    if (!model || !origin || this.editor.getSelections()?.length !== 1) { this.retire(); return }
+  update(graph: QueryHintsResult, settings: SettingsValues, view: HintView, owner = graph) {
+    const model = this.editor.getModel(), cursor = this.editor.getSelection()
+    const pin = this.pin, command = this.pending
+    this.pin = this.pending = undefined
+    if (!model || !cursor || this.editor.getSelections()?.length !== 1) { this.retire(); return }
     if (this.active?.graph === graph && this.valid(this.active)) return
     this.retire()
+    if (pin && ((pin.cursor ? !pin.cursor.equalsSelection(cursor) : !settings['textEditor.queryHints.trace.pin']) ||
+      graph.version !== pin.version ||
+      pin.refresh && pin.refresh.deref() !== owner || !this.current(graph))) return
+    const origin = pin?.origin ?? cursor
     if (this.dismissed?.equalsSelection(origin)) return
     this.dismissed = undefined
-    const command = this.pending
-    this.pending = undefined
-    if (command && !command.origin.equalsSelection(origin)) return
+    if (command && (!command.origin.equalsSelection(origin) || !this.current(graph))) return
     const trace = columnTrace(graph, {
-      settings, view, explicit: !!command, caret: model.getOffsetAt(origin.getPosition()),
+      settings, view, explicit: !!command || !!pin && this.requested, caret: model.getOffsetAt(origin.getPosition()),
       selection: { start: model.getOffsetAt(origin.getStartPosition()), end: model.getOffsetAt(origin.getEndPosition()) }
     })
-    if (!trace) return
+    if (!trace) {
+      if (command?.onMissing && this.editor.hasTextFocus() && !this.quickInput.visible) command.onMissing()
+      return
+    }
+    if (pin && !sameSpan(trace.hops[0].span, pin.root)) return
+    const index = pin ? trace.hops.findIndex(hop => sameSpan(hop.span, pin.hop)) : 0
+    if (index < 0) return
     const ranges = trace.hops.map(({ span }) => {
       const start = model.getPositionAt(span.start), end = model.getPositionAt(span.end)
       return { startLineNumber: start.lineNumber, startColumn: start.column, endLineNumber: end.lineNumber, endColumn: end.column }
     })
     const style = settings['textEditor.queryHints.trace.style']
     this.active = {
-      ...trace, graph, origin, cursor: origin, index: 0, ranges,
+      ...trace, graph, owner, origin, cursor, index, ranges,
       pinned: settings['textEditor.queryHints.trace.pin'], navigation: settings['textEditor.queryHints.trace.navigation'],
       detailed: settings['textEditor.queryHints.trace.detail'] === 'detailed'
     }

@@ -135,9 +135,15 @@ describe('conversion and narrowing hints', () => {
     const amount = { ...small, to: decimal(4, 2) }
     expect(accepts('99', amount)).toBe(true)
     expect(accepts('100', amount)).toBe(false)
+    const money = { ...small, to: { base: 'smallmoney' } }
+    for (const value of ['214748', '-214748']) expect(accepts(value, money)).toBe(true)
+    for (const value of ['214749', '-214749']) expect(accepts(value, money)).toBe(false)
     const float = { ...small, ...types({ base: 'INT64' }, { base: 'FLOAT64' }) }
     expect(accepts('9007199254740992', float, true)).toBe(true)
     expect(accepts('9007199254740993', float, true)).toBe(false)
+    expect(accepts('18014398509481984', float, true)).toBe(true)
+    expect(accepts('9223372036854775807', float, true)).toBe(false)
+    expect(accepts('-9223372036854775808', float, true)).toBe(true)
     const limit = { literalLength: 3, ...types({ base: 'STRING' }, sized('STRING', 3, 'characters')) }
     expect(accepts("'😃ab'", limit, true)).toBe(true)
     for (const literal of ["'😃abc'", "'ab'", "'ab\\n'", "b'abc'", 'other']) expect(accepts(literal, limit, true)).toBe(false)

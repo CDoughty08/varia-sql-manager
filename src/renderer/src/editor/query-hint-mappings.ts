@@ -29,7 +29,7 @@ export function mappingLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
     if (!(named ? prefs['textEditor.queryHints.setMapping.byName'] : prefs['textEditor.queryHints.setMapping.positions'])) continue
     if (prefs[`textEditor.queryHints.setMapping.${operation}`] && (different || !firsts.has(to.id))) firsts.set(to.id, link)
   }
-  function assignment(item: Output, target: Target): Mapping | undefined {
+  function assignment(item: Output, target: Target, limit: number): Mapping | undefined {
     if (target.implicit && !prefs['textEditor.queryHints.insertTarget.implicit']) return
     const name = nameOf(target)
     if (!name || prefs['textEditor.queryHints.insertTarget.skipIdentical'] && nameOf(item) === name) return
@@ -40,7 +40,7 @@ export function mappingLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
     const path = owner.destination ?? []
     const parts = qualification === 'full' ? path : qualification === 'alias' ? path.slice(-1) : []
     // Keep dots inside quoted identifiers distinct from qualification.
-    const targetName = [...parts, name].map(part => /[."\s]/.test(part) ? '"' + part.replaceAll('"', '""') + '"' : part).join('.')
+    const pathLabels = [...parts, name].map(part => /[."\s]/.test(part) ? '"' + part.replaceAll('"', '""') + '"' : part)
     const position = prefs['textEditor.queryHints.insertTarget.ordinal'] ? `#${target.ordinal} ` : ''
     const detail = prefs['textEditor.queryHints.insertTarget.detail'] === 'detailed'
     const row = scope.valuesRow ? ` · VALUES row ${scope.valuesRow}` : ''
@@ -48,7 +48,11 @@ export function mappingLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
       ? target.name && 'evidence' in target.name && target.name.evidence === 'index' ? 'Indexed column order' : 'Declared column order'
       : 'Explicit target list'
     const evidence = `INSERT column ${target.ordinal}${row} · ${basis}`
-    return { id: 'insertTarget', label: `→ ${detail ? 'INSERT ' : ''}${position}${targetName}`, smart: true, evidence }
+    // When qualification exceeds the label budget, retain the distinguishing column.
+    const prefix = `→ ${detail ? 'INSERT ' : ''}${position}`
+    const qualified = pathLabels.join('.')
+    const targetName = parts.length && prefix.length + qualified.length > limit ? '….' + pathLabels.at(-1) : qualified
+    return { id: 'insertTarget', label: prefix + targetName, smart: true, evidence }
   }
   function set(item: Output, link: SetLink): Mapping | undefined {
     const { operation, first, different } = link
@@ -68,10 +72,10 @@ export function mappingLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
     return { id: 'setMapping', label: initial ? `${kind} #${first.ordinal}` : `${position}→ ${label}`, evidence,
       smart: initial || !nameOf(item) || !nameOf(first) || different }
   }
-  return (item: Output): (Mapping | undefined)[] => {
+  return (item: Output, limit: number): (Mapping | undefined)[] => {
     const link = branches.get(item.id) ?? firsts.get(item.id)
     const target = targets.get(link?.first.id ?? item.id)
-    const assignmentLabel = target && assignment(item, target)
+    const assignmentLabel = target && assignment(item, target, limit)
     const branchLabel = link && set(item, link)
     if (assignmentLabel && target && prefs['textEditor.queryHints.insertTarget.targetType']) assignmentLabel.type = target.type
     if (branchLabel && prefs['textEditor.queryHints.setMapping.typeDetail']) branchLabel.type = link?.first.setType

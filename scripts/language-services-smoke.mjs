@@ -132,7 +132,7 @@ try {
   await editorTextbox(page).focus()
   await page.keyboard.press('Control+Space')
   expect(await languageCalls('language.complete')).toHaveLength(0)
-  await checkQueryHintEditor(page, mod, application)
+  await checkQueryHintEditor(page, mod)
   expect(await languageCalls('language.queryHints')).toHaveLength(0)
   await close()
 
@@ -548,7 +548,7 @@ try {
   await launch({ VARIA_TEST_BIGQUERY_ENDPOINT: 'http://127.0.0.1:9/' })
   const bigQueryId = await connectBigQuery()
   await expect(page.getByLabel('SQL IntelliSense', { exact: true })).toHaveText('IntelliSense')
-  await checkBigQueryHints(page, mod, application, languageCalls, bigQueryId)
+  await checkBigQueryHints(page, mod, languageCalls, bigQueryId)
   await setText(page, page, 'SELECT * FROM ord')
   await page.keyboard.press('Control+Space')
   await expect(suggestionOption(page, 'orders')).toBeVisible()
