@@ -486,15 +486,28 @@ describe('run-only editor lifetime', () => {
     expect(allowed()).toBe(true)
     await tick(61_000)
     expect(allowed()).toBe(true)
+    const original = editor.getPosition()!
     editor.setPosition({ lineNumber: 2, column: 2 })
+    expect(allowed()).toBe(false)
+    editor.setPosition(original)
     expect(allowed()).toBe(false)
     await tick()
     quickInput.accept(inspect().indexOf('Check plan'))
     controller.toggleMute(tab)
     expect(openJobPlan.mock.calls[5][2]()).toBe(false)
 
-    // An earlier details or history reply must not switch tabs and cancel a later plan click.
     controller.toggleMute(tab)
+    await tick()
+    // An independent run hint keeps the receipt. Restoring this hint must still require a new click.
+    quickInput.accept(inspect().indexOf('Check plan'))
+    const beforeOverride = openJobPlan.mock.calls.at(-1)![2]
+    controller.setMode(tab, 'viewJob', 'always')
+    expect(beforeOverride()).toBe(true)
+    controller.setMode(tab, 'viewPlan', 'off')
+    controller.setMode(tab, 'viewPlan', 'always')
+    expect(beforeOverride()).toBe(false)
+
+    // An earlier details or history reply must not switch tabs and cancel a later plan click.
     values = settings({ ...off, 'environment.queryHistory.enabled': true, 'textEditor.queryHints.viewHistory.mode': 'always' })
     controller.setMode(tab, 'viewJob', 'always')
     publish({ ...run, provider: 'bigquery', job, planStatement: 'SELECT', historyId: 'stored' })
