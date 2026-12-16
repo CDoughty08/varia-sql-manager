@@ -125,7 +125,7 @@ internal sealed partial class GoogleSqlQueryHints
             demand = wildcardMatch is null ? StarDemand.LocalOnly : StarDemand.Full;
         }
         // A later correlated UNNEST needs the shape of a local array even without type labels.
-        var inferShape = definition is not null && (inserts || Follow || ordinals || stars || request.Schema);
+        var inferShape = definition is not null && (inserts || Track || ordinals || stars);
         var starts = new int[branches.Count];
         for (var index = 0; index < branches.Count; index++)
         {

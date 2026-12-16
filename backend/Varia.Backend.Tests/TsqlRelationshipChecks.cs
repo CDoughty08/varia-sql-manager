@@ -97,6 +97,23 @@ internal static partial class TsqlQueryHintChecks
         check(Outputs(independent) is [{ Type.Value.Base: "int" }] && independent.Edges.Count == 0 &&
             independent.Items.All(i => i.Kind != "target" && i.Destination is null),
             "projection hints remain available when omitted target mapping is disabled");
+        const string rowSql = "DECLARE @t TABLE (id int); INSERT @t VALUES (CAST(7 AS tinyint)), (CAST(NULL AS tinyint))";
+        var rowTypes = await Bind(service, rowSql, families: ["outputType"]);
+        var rowStates = await Bind(service, rowSql, families: ["nullability"]);
+        check(!rowTypes.IsIncomplete && !rowStates.IsIncomplete &&
+            rowTypes.Items.Where(i => i.Form is not null).ToArray() is
+                [{ Type.Value.Base: "tinyint", Nullable: null }, { Type.Value.Base: "tinyint", Nullable: null }] &&
+            rowStates.Items.Where(i => i.Form is not null).ToArray() is
+                [{ Type: null, Nullable.Value: false }, { Type: null, Nullable.Value: true }] &&
+            rowTypes.Items.Concat(rowStates.Items).All(i => i.Kind != "target" && i.Destination is null) &&
+            rowTypes.Edges.Count == 0 && rowStates.Edges.Count == 0,
+            "SQL Server VALUES inputs retain independent type and nullability without requesting implicit targets");
+        var unknownRows = await Run("INSERT app.IdentityTable VALUES (CAST(7 AS tinyint))", "outputType", "insertTarget");
+        check(unknownRows.IsIncomplete && Outputs(unknownRows) is [{ Type.Value.Base: "tinyint" }] &&
+            unknownRows.Items.All(i => i.Kind != "target" && i.Destination is null) && unknownRows.Edges.Count == 0,
+            "an unproved SQL Server destination cannot hide a VALUES input or authorize a positional link");
+        check(await Bind(service, "INSERT T VALUES (1), (2,3)", families: ["outputType"]) is
+            { IsIncomplete: true, Edges.Count: 0 }, "SQL Server still detects uneven VALUES rows without a destination list");
         foreach (var unpaired in new[] { await Run(projected, "starCount"),
             await Run(projected.Replace("app.Plain", "app.IdentityTable"), "insertTarget", "starCount") })
             check(unpaired.Projections is [{ Columns: ["CustomerId", "Tenant"] }] &&

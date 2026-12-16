@@ -1215,6 +1215,18 @@ internal static partial class GoogleSqlQueryHintChecks
                 result.Items.Count(i => i.DefinitionId == owner.Id && i.Usage == "read" && cte[i.Span.Start..i.Span.End] == "c") == 2,
                 $"GoogleSQL {family} separately proves the ordered schema and complete reference list");
         }
+        const string correlated = "WITH c AS (SELECT [1] AS vals) SELECT i FROM c d CROSS JOIN d.vals i";
+        foreach (var modes in new string[][] { ["cteReferences"], ["cteReferences", "cteSchema"] })
+        {
+            var correlatedRead = Bind(correlated, modes);
+            var owner = correlatedRead.Items.Single(i => i.DeclarationKind == "cte");
+            check(owner.ReferencesComplete == true &&
+                correlatedRead.Items.Count(i => i.Usage == "read" && i.DefinitionId == owner.Id) == 1 &&
+                (correlatedRead.Items.Any(i => i.Type?.Value?.Base == "ARRAY<INT64>") == (modes.Length == 2)),
+                "an implicit UNNEST uses a private array shape to verify references independently of schema labels");
+            check(Bind(correlated.Replace("[1]", "@items"), modes).Items.All(i => i.ReferencesComplete != true),
+                "an unverified implicit array cannot prove all CTE references");
+        }
         const string union = "WITH c AS (SELECT 1 AS x) SELECT x FROM c UNION ALL SELECT 2";
         var schemaOnly = Bind(union, ["cteSchema"]);
         check(schemaOnly.Items.Any(i => i is { DeclarationKind: "cte", ColumnsComplete: true }) &&

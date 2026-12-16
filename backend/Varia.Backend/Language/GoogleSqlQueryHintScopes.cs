@@ -183,7 +183,8 @@ internal sealed partial class GoogleSqlQueryHints
         }
         else
         {
-            if (locals.ContainsKey(key) || sources.Exists(r => r.KeyName == key)) return Missing("ambiguous");
+            if (locals.ContainsKey(key) || sources.Exists(r => StringComparer.OrdinalIgnoreCase.Equals(r.KeyName, key)))
+                return Missing("ambiguous");
             // Without a qualifier all competing relations must rule the column out. A partial or
             // absent catalog can never prove this for an ordinary table in a multi-source query.
             foreach (var input in sources)
@@ -237,7 +238,8 @@ internal sealed partial class GoogleSqlQueryHints
         if (temporary.GetValueOrDefault(key) is { } existing && (create.Modifiers.Count == 1 || existing.Name != path[^1]))
             return Reject("ambiguous");
         var temp = new Definition("temp", path[^1], new(id.Start, id.End));
-        var publish = Track || Projects || Conversions;
+        var publish = Track || Projects || Conversions ||
+            create.AsQuery is { } requested && HasRequestedShape(requested.Query);
         if (!publish)
         {
             // Keep declaration-only evidence private for mapping-only requests.

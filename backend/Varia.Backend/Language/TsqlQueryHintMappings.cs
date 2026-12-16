@@ -30,9 +30,11 @@ internal sealed partial class TsqlQueryHints
             // Unsupported branches can return before Targets records a known local write.
             if (slots.Count != before || OverBudget || !Track) return;
         }
-        // Inspection can still visit ordinary VALUES inputs without a known destination width.
-        if (Track && (omittedSource is not null || Width(insert) == 0 &&
-            (!inspect || insert.InsertSource is ValuesInsertSource { IsDefaultValues: true })))
+        // A VALUES expression can have its own type even when no target order was requested or proved.
+        var projectRows = (EvaluateTypes || inspect) && insert.OutputClause is null && insert.OutputIntoClause is null &&
+            insert.InsertSource is ValuesInsertSource { IsDefaultValues: false, RowValues.Count: > 0 };
+        var missingTargets = Width(insert) == 0 && !projectRows;
+        if (Track && (omittedSource is not null || missingTargets))
         {
             // A known local write is useful even without a proven destination list. Never pair by table order.
             var id = slots.Count;
@@ -42,7 +44,7 @@ internal sealed partial class TsqlQueryHints
             facts.Incomplete("unsupported");
             return;
         }
-        if (insert.OutputClause is not null || insert.OutputIntoClause is not null || Width(insert) == 0 && !inspect ||
+        if (insert.OutputClause is not null || insert.OutputIntoClause is not null || missingTargets ||
             insert.Target is not (NamedTableReference or VariableTableReference))
         {
             facts.Incomplete("unsupported");
@@ -64,8 +66,10 @@ internal sealed partial class TsqlQueryHints
         if (!Targets(insert, Span(statement))) return;
         if (inspect && !inserts && !trace && !lineage && !EvaluateTypes) return;
         var width = Width(insert);
-        var matches = width > 0 && values.RowValues.All(row => row.ColumnValues.Count == width);
-        if (!matches && (width > 0 || inserts || trace || conversions)) facts.Incomplete("unsupported");
+        var expected = width > 0 ? width : values.RowValues[0].ColumnValues.Count;
+        var uniform = values.RowValues.All(row => row.ColumnValues.Count == expected);
+        if (!uniform || width == 0 && (inserts || trace || conversions)) facts.Incomplete("unsupported");
+        var matches = width > 0 && uniform;
         var starts = new List<int>();
         for (var i = 0; i < values.RowValues.Count && !OverBudget; i++)
         {

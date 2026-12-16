@@ -351,8 +351,9 @@ export class QueryHintController implements Disposable {
           // A setting can revoke a pending expansion without changing the requested families.
           slot.stars?.dispose()
           slot.stars = undefined
-          slot.labels = undefined
         }
+        // Reveal can hide an action without changing the graph. Retire its grant before the next frame.
+        slot.labels = undefined
         slot.cursor = undefined
         this.queue(slot)
       } else if (reconfigure || repaint === slot) this.clearView(slot)
@@ -554,7 +555,7 @@ export class QueryHintController implements Disposable {
     return true
   }
 
-  inspect(id: string) {
+  inspect(id: string, onMissing?: (reason?: string) => void) {
     const slot = this.target(id)
     if (!slot || this.isMuted(id)) return false
     if (slot.frame !== undefined) {
@@ -563,9 +564,14 @@ export class QueryHintController implements Disposable {
       this.paint(slot)
     }
     const view = slot.view
-    if (!view?.inspect()) return false
+    const { binding, facts } = slot
+    const reason = binding && facts && facts === this.service.get(binding.model) && facts.version === binding.model.getVersionId()
+      ? facts.reasons[0] : undefined
+    if (!view?.inspect()) {
+      onMissing?.(reason && inspectionReason[reason])
+      return false
+    }
     const { quickInput } = this.deps
-    const reason = slot.facts?.reasons[0]
     if (reason && view === slot.view && quickInput.purpose === 'queryHints')
       quickInput.setMessage({ severity: 'info', text: inspectionReason[reason] })
     return true

@@ -182,6 +182,34 @@ describe('inspecting query hints in Monaco', () => {
     expect(execute).toHaveBeenCalledOnce()
   })
 
+  it.each(['label', 'reference'])('retires the %s before repaint when trace stays active and reveal ends', async step => {
+    const sql = cte + ';\r\nSELECT 1'
+    const combined = queryHintGraphSchema(sql).parse({ ...cteGraph, items: [...cteGraph.items,
+      { kind: 'scope', id: 5, span: { start: sql.lastIndexOf('SELECT'), end: sql.length }, returnsRows: true }
+    ] })
+    const { slot, controller, editor, quickInput, execute, queryHints } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteReferences.mode': 'statement',
+      'textEditor.queryHints.trace.mode': 'always', 'textEditor.queryHints.trace.trigger': 'caret'
+    }, 1, { text: sql, graph: combined })
+    const origin = { lineNumber: 3, column: 1 }
+    editor.setPosition(origin)
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(false)
+    controller.toggleReveal(tab)
+    expect(controller.inspect(tab)).toBe(true)
+    if (step === 'reference') quickInput.accept(0)
+    expect(quickInput.getSnapshot().rows).toHaveLength(step === 'label' ? 1 : 2)
+    const { session } = quickInput.getSnapshot()
+    controller.toggleReveal(tab)
+    quickInput.accept(0, session)
+    expect(execute).toHaveBeenCalledTimes(step === 'label' ? 0 : 1)
+    expect(editor.getPosition()).toEqual(origin)
+    await tick()
+    expect(controller.inspect(tab)).toBe(false)
+    expect(queryHints).toHaveBeenCalledOnce()
+  })
+
   it('reveals the chosen UTF-16 reference, retires the list on edit and never requests another lookup', async () => {
     const { editor, slot, controller, quickInput, model, queryHints, execute } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteReferences.mode': 'always'
@@ -208,11 +236,29 @@ describe('inspecting query hints in Monaco', () => {
     expect(queryHints).toHaveBeenCalledOnce()
   })
 
+  const partial = queryHintGraphSchema(cte).parse({
+    ...cteGraph, isIncomplete: true, reasons: ['unresolved'],
+    items: cteGraph.items.map(item => item.kind === 'scope' ? { ...item, referencesComplete: undefined } : item)
+  })
+
+  it('explains an empty inspector without carrying the reason across an edit', async () => {
+    const f = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteReferences.mode': 'always'
+    }, 1, { text: cte, graph: partial })
+    const { command, reportWarning } = hintCommands(f)
+    const { run } = command('editor.inspectQueryHints')
+    f.slot.setVisible(true)
+    await tick()
+    run()
+    expect(reportWarning).toHaveBeenCalledExactlyOnceWith('Some hints are hidden because the editor could not resolve every reference.')
+    expect(f.quickInput.visible).toBe(false)
+    f.model.setValue('SELECT 1')
+    run()
+    expect(reportWarning).toHaveBeenLastCalledWith('There are no visible hints to inspect. Try Show Query Hints Now or check Query Hints in Options.')
+    expect(f.queryHints).toHaveBeenCalledOnce()
+  })
+
   it('explains an incomplete reference list without hiding a proven schema or exposing source text', async () => {
-    const partial = queryHintGraphSchema(cte).parse({
-      ...cteGraph, isIncomplete: true, reasons: ['unresolved'],
-      items: cteGraph.items.map(item => item.kind === 'scope' ? { ...item, referencesComplete: undefined } : item)
-    })
     const { slot, controller, quickInput } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteSchema.mode': 'always',
       'textEditor.queryHints.cteReferences.mode': 'always'

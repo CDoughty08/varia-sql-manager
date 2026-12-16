@@ -575,8 +575,13 @@ function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, sc
     const route = routes.get(from.scope)
     if (route && (route.kind !== link.kind || route.destination !== to.scope)) return false
     routes.set(from.scope, { kind: link.kind, destination: to.scope })
-    if (link.kind === 'assigns') mapped.add(siteKey('write', from))
-    else if (to.kind === 'output') {
+    if (link.kind === 'assigns') {
+      // Only a direct VALUES row or the first SELECT can prove a SQL Server
+      // write conversion. A trace from a CTE or a later arm is insufficient.
+      const source = items.get(from.scope)
+      if (value.provider !== 'sqlserver' || (source?.kind === 'scope' && source.parent === to.scope &&
+        !source.declarationKind && !source.setOperator)) mapped.add(siteKey('write', from))
+    } else if (to.kind === 'output') {
       // A positional link can support tracing without proving a common type. Both
       // dialects need sibling arms. GoogleSQL can put the enclosing declaration
       // and its full span on the first arm, including in a BY NAME set.

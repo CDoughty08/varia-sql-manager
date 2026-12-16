@@ -71,13 +71,16 @@ internal sealed partial class GoogleSqlQueryHints
                     var declared = Declared(specified, parameters: false);
                     if (declared.Element?.Type is not { } inner || inner == "STRUCT") return Unsupported;
                     bool? nullable = false;
-                    foreach (var member in members)
+                    var supplied = Conversions ? new Value[members.Length] : null;
+                    for (var i = 0; i < members.Length; i++)
                     {
-                        var value = Read(member);
+                        var value = Read(members[i]);
                         if (!CanAssign(value, inner)) return Unsupported;
                         nullable = MayBeNull(nullable, value.Nullable);
-                        Convert(scope, member, value, inner);
+                        if (supplied is not null) supplied[i] = value;
                     }
+                    if (supplied is not null)
+                        for (var i = 0; i < members.Length; i++) Convert(scope, members[i], supplied[i], inner);
                     return ArrayOf(declared.Element with { Nullable = nullable }, false);
                 }
                 if (members.Length == 1)
@@ -90,8 +93,9 @@ internal sealed partial class GoogleSqlQueryHints
                 return ArrayOf(entry, false);
             case GoogleSqlStructConstructorExpression record when record.Fields.Count <= QueryHintBuilder.MaxItems &&
                 record.Fields is not [.., { TrailingComma: not null }] && record.Fields.All(f => f.Name is null):
-                return Struct(record, record.Fields.Select(f => Read(f.Expression)).ToArray());
+                return Struct(record, record.Fields.Select(f => Read(f.Expression)).ToArray(), scope);
             case GoogleSqlIsExpression test when test.TargetKeyword.IsKeyword("NULL"):
+                if (Conversions) Infer(test.Expression, sources, scope, depth + 1, context);
                 return new("BOOL", false);
             case GoogleSqlBinaryExpression { Operators: [var op] } binary:
                 if (op.IsKeyword("AND") || op.IsKeyword("OR"))
@@ -160,7 +164,7 @@ internal sealed partial class GoogleSqlQueryHints
         call.Name.Segments is [{ Tokens: [var name] }] && name.Kind == GoogleSqlTokenKind.Word && name.Length <= 32
             ? name.Text.ToUpperInvariant() : null;
 
-    private Value Struct(GoogleSqlStructConstructorExpression node, Value[] supplied)
+    private Value Struct(GoogleSqlStructConstructorExpression node, Value[] supplied, int scope)
     {
         Dictionary<string, Value> fields = new(StringComparer.Ordinal);
         if (node.ExplicitType is { } type)
@@ -174,6 +178,16 @@ internal sealed partial class GoogleSqlQueryHints
                 if (node.Fields[index++].Alias is not null || field.Type is null || !Comparable(field.Type) ||
                     !CanAssign(source, field.Type)) return Unsupported;
                 fields.Add(key, field with { Nullable = source.Nullable });
+            }
+            // Publish the field conversions only after the whole constructor validates.
+            if (Conversions)
+            {
+                index = 0;
+                foreach (var field in names.Values)
+                {
+                    Convert(scope, node.Fields[index].Expression, supplied[index], field.Type!);
+                    index++;
+                }
             }
         }
         else

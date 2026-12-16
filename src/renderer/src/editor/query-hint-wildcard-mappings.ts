@@ -272,7 +272,8 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
       route.forEach(([, to], i) => other.set(to, second[i]))
     }
     const sourceType = (node: Output) => types.get(node.id) ??
-      (node.form === 'column' ? projectedType(facts.provider, typeOf(node)) : undefined)
+      (node.form === 'column' || node.form === 'cast' && node.type && 'value' in node.type && node.type.evidence === 'syntax'
+        ? projectedType(facts.provider, typeOf(node)) : undefined)
     if (arms.length <= 2) first.forEach((slot, i) => {
       const left = sourceType(slot)
       if (!left) return
@@ -300,7 +301,7 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
   const items = facts.items.flatMap(item => replacements.get(item.id) ?? [item]).map(item => {
     const evidence = changes.get(item.id)
     if (item.kind !== 'output' || !evidence) return item
-    // Explicit columns opposite a wildcard can also be converted. Keep the shared input immutable.
+    // Explicit outputs opposite a wildcard can also be converted. Keep the shared input immutable.
     const output = nodes.get(item.id) === item ? { ...item } : item
     conversions.set(output, evidence)
     return output
