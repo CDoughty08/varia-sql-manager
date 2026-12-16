@@ -224,8 +224,8 @@ internal sealed partial class GoogleSqlQueryHints
             {
                 token.ThrowIfCancellationRequested();
                 if (element is not GoogleSqlColumnDefinition { Type: not null } column ||
-                    Identifier(column.Name) is not { } name) return Reject("unsupported");
-                if (!temp.Columns.TryAdd(Key(name), publish ? next : -1)) return Reject("ambiguous");
+                    Identifier(column.Name) is not { } name) return UnknownDeclaration("unsupported");
+                if (!temp.Columns.TryAdd(Key(name), publish ? next : -1)) return UnknownDeclaration("ambiguous");
                 if (publish && !facts.Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
                     Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax")))) return false;
             }
@@ -238,6 +238,16 @@ internal sealed partial class GoogleSqlQueryHints
         }
         temporary[key] = temp;
         return true;
+
+        bool UnknownDeclaration(string reason)
+        {
+            if (publish) return Reject(reason);
+            // Keep the exact shadow without retaining a partial column order. A later
+            // explicit INSERT or function call can still be understood independently.
+            temp.Columns.Clear();
+            temporary[key] = temp;
+            return true;
+        }
     }
 
     private bool DropTemp(GoogleSqlUtilityStatement drop)

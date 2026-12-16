@@ -99,6 +99,12 @@ internal static partial class GoogleSqlQueryHintChecks
         check(args is [{ Argument.SameName: true }, { Argument.SameName: true }, { Argument.Literal: true }] &&
             wrapped[args[0].Span.Start..args[0].Span.End] == "(t.value)",
             "argument filters see through parentheses without changing the argument site");
+        const string bound = "SELECT SUBSTR(@value, (@position), @other)";
+        var parameterRoles = Bind(bound, ["argument"]).Items.Where(i => i.Argument is not null).ToArray();
+        check(parameterRoles is [{ Argument.SameName: true }, { Argument.SameName: true }, { Argument.SameName: false }] &&
+            bound[parameterRoles[1].Span.Start..parameterRoles[1].Span.End] == "(@position)" &&
+            Bind("SELECT SUBSTR(?, ?)", ["argument"]).Items.Count(i => i.Argument?.SameName == false) == 2,
+            "named query parameters can match a role without treating positional parameters as identifiers");
         check(Bind("SELECT SUBSTR('abc', 1 + *)", ["argument"]).Items.All(i => i.Argument is null) &&
             Bind("SELECT SUBSTR('abc', COUNT(*), 2 * 3)", ["argument"]).Items.Count(i => i.Argument is not null) == 3,
             "malformed scalar stars cannot supply arguments, but count and multiplication remain eligible");
@@ -188,6 +194,14 @@ internal static partial class GoogleSqlQueryHintChecks
             { Name.Value: "b", Implicit: true }] && write.Edges.Count(e => e.Kind == "assigns") == 4,
             "GoogleSQL plain script-local target order applies independently to each VALUES row");
         const string declared = "CREATE TEMP TABLE a(n INT64); ";
+        foreach (var columns in new[] { @"`C\x6fde` INT64", "a INT64, PRIMARY KEY (a) NOT ENFORCED", "a INT64, A INT64" })
+        {
+            var privateOrder = Bind($"CREATE TEMP TABLE t ({columns}); INSERT t VALUES(1); " +
+                "INSERT ds.other(n) VALUES(1); SELECT SUBSTR('abc', 1)", ["insertTarget", "argument"]);
+            check(privateOrder.Items.Where(i => i.Kind == "target").ToArray() is [{ Name.Value: "n" }] &&
+                privateOrder.Edges.Count(e => e.Kind == "assigns") == 1 && privateOrder.Items.Count(i => i.Argument is not null) == 2,
+                "an opaque private declaration hides only the omitted column list, preserving explicit targets and arguments");
+        }
         foreach (var tail in new[] { "VALUES (1)", "SELECT 1" })
         {
             var separate = Bind(declared + "CREATE TEMP TABLE b AS SELECT 1 AS x; INSERT b " + tail + "; INSERT a " + tail,
