@@ -102,7 +102,10 @@ describe('exact execution labels', () => {
     const prefs = { ...off, 'textEditor.queryHints.rowCount.mode': 'always', 'textEditor.queryHints.viewResults.mode': 'always' } as const
     const dml = { ...run, kind: 'dml', affectedRows: 0 } as const
     expect(show(dml, prefs).names).toEqual(['0 rows affected'])
-    expect(show(dml, prefs).labels[0].evidence).toMatch(/triggers/)
+    expect(show(dml, prefs).labels[0].evidence).toMatch(/SQL Server.*triggers/)
+    const big = show({ ...dml, provider: 'bigquery' }, prefs)
+    expect(big.names).toEqual(['0 rows affected'])
+    expect(big.labels[0].evidence).toBe('BigQuery reported this many rows affected by the statement.')
     expect(show({ ...dml, affectedRows: -1 }, prefs).names).toEqual([])
     expect(show(dml, { ...prefs, 'textEditor.queryHints.rowCount.affected': false }).names).toEqual([])
     const cut = { ...run, truncated: true, retainedRows: 70 }

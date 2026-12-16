@@ -274,7 +274,7 @@ visibility, level of detail and priority separately. The **Appearance** page lim
 | --- | --- |
 | Last run | Switch between relative time and the completion date and time. |
 | Duration | Show elapsed time in milliseconds or seconds, or let Varia choose the unit. |
-| Row count | Choose returned rows, affected rows or both. For truncated results, the detailed label shows how many rows Varia kept in memory. It can also show rows read from SQL Server or the total BigQuery reported. Windowed results use the BigQuery total without fetching pages. Changes made by triggers can contribute to the affected count. An unknown count stays blank. |
+| Row count | Choose returned rows, affected rows or both. For truncated results, the detailed label shows how many rows Varia kept in memory. It can also show rows read from SQL Server or the total BigQuery reported. Windowed results use the BigQuery total without fetching pages. On SQL Server, the affected count can include changes made by triggers. An unknown count stays blank. |
 | View results | Return to the [retained grid](results-tools.md#output-travels-with-the-query), even after hiding output. Closing the grid removes the link. Timing and counts can remain. Choose separately whether to include truncated grids and counts. |
 | View BigQuery job | Choose **View job** to fetch that job's details and open [Job History](bigquery.md#job-history) in My jobs. You can include the job ID in the label. |
 

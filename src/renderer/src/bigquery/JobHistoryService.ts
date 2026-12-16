@@ -292,7 +292,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const grid = this.grids.get(id)
     if (grid) grid.read++
     this.bump(id, 'details')
-    this.patch(id, { runPin: { ...job, statement: detail.statement }, selected: {
+    this.patch(id, { notice: undefined, runPin: { ...job, statement: detail.statement }, selected: {
       jobId, location, state: detail.state, type: detail.type, mine: true, hidden: false, children: 0,
       statement: detail.statement }, detailsOpen: true, details: { jobId, loading: false, value: result.value } })
     // Recheck the active row under this pin. A paused grid may not send another selection event.
