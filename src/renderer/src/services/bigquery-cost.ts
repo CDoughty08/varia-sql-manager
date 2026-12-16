@@ -59,6 +59,8 @@ export interface CostPromptRequest {
   readonly ownThreshold?: true
   /** The prompt is for a query tab: Don't ask again offers "in this tab" beside "for" the connection. */
   readonly tabScope?: true
+  /** A guarded action cannot change a global setting without invalidating its own review. */
+  readonly hideOptOut?: true
 }
 /** Where Don't ask again applies: the query tab alone (until it closes or changes connection), or the saved connection. */
 export type CostOptOutScope = 'tab' | 'connection'
@@ -203,7 +205,7 @@ interface Entry {
 export interface BigQueryCostDeps {
   readonly api: Pick<VariaApi, 'bigQueryDryRun'>
   readonly documents: Pick<DocumentService, 'get' | 'getModel' | 'getSnapshot' | 'subscribe'> & Partial<Pick<DocumentService, 'modelFor' | 'getCrossEngineScripts' | 'languageContext'>>
-  readonly connections: Pick<ConnectionService, 'get' | 'isLive' | 'subscribe'>
+  readonly connections: Pick<ConnectionService, 'get' | 'isLive' | 'subscribe'> & Partial<Pick<ConnectionService, 'bindingRevision'>>
   readonly settings: Settings
   readonly events: Pick<EventBus, 'subscribe'>
   readonly monaco: MarkerMonaco
@@ -343,8 +345,9 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     const { id, model } = entry
     if (this.disposed || model.isDisposed() || !this.deps.hintOptions || !this.deps.settings.get('textEditor.googleSql.dryRunDiagnostics')) return
     const doc = this.deps.documents.get(id), connection = this.connection(id)
-    if (!doc || doc.multiMode || doc.provider !== 'bigquery' || !connection || connection.options.provider !== 'bigquery' ||
-        doc.database && !this.dataset(id)) return
+    if (!doc || doc.multiMode || doc.provider !== 'bigquery' || this.deps.documents.getModel(id) !== model ||
+        !connection || connection.providerId !== 'bigquery' || connection.options.provider !== 'bigquery' ||
+        doc.targetId && doc.targetId !== connection.targetId || doc.database && !this.dataset(id)) return
     const options = this.deps.hintOptions(id)
     if (!options.enabled) return
     const state = this.deps.queries?.getSnapshot()[id]
@@ -355,7 +358,8 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     if (session && session.connectionId !== connection.id) return
     return {
       request: options.schema ? 'schema' : 'estimate', fresh, session,
-      key: JSON.stringify([entry.revision, model.getVersionId(), connection.id, connection.generation, connection.targetId,
+      key: JSON.stringify([entry.revision, model.getVersionId(), doc.connectionId, connection.id, connection.generation, connection.targetId,
+        connection.bindingRevision, connection.targetId ? this.deps.connections.bindingRevision?.(connection) : undefined,
         connection.options.project, connection.options.location, connection.options.dataset, doc.database, doc.targetId,
         doc.sessionNotice, state?.running?.queryId, this.deps.queries?.executionVersion(id), this.deps.queries?.sessionLocation(id)])
     }
@@ -676,14 +680,17 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
           this.put(entry.id, undefined)
         }
       }
-      return response.ok ? response.value : undefined
+      return response.ok ? costOnly(response.value) : undefined
     }
     if (response.ok) {
-      entry.estimated = { sql, dataset, paramSig, result: costOnly(response.value) }
+      // A prompt may stay open after the editor's evidence was evicted or disabled. It must
+      // retain only cost fields, exactly like a prompt opened from the approval cache.
+      const estimate = costOnly(response.value)
+      entry.estimated = { sql, dataset, paramSig, result: estimate }
       if (!signal?.aborted) this.publishHints(entry, ticket, response.value)
       this.clearMarkers(entry)
       this.putDocumentState(entry, { phase: 'estimate', bytes: response.value.bytesProcessed, ...response.value.incomplete ? { incomplete: response.value.incomplete } : {}, ...response.value.faked ? { faked: true } : {} })
-      return response.value
+      return estimate
     }
     if (response.code === 'SQL_ERROR') {
       // Backend already mapped [line:column] through lineMap (and startColumn when provided); avoid double-offsetting origin.
@@ -799,6 +806,11 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     if (!entry || !connection || !current() || signal.aborted || this.disposed || sql.length > dryRunLimits.hintCharacters ||
       (lineMap?.length ?? 0) > 1 || this.deps.documents.get(id)?.multiMode) return
     this.invalidateHintEvidence(id)
+    // Taking over a pending edit also retires the previous text's marker and chip. A
+    // statement within a script cannot clear a current error elsewhere in that script.
+    const prior = entry.previewActive ? entry.previewPrior : this.getSnapshot().get(id)
+    const retire = entry.timer !== undefined || entry.again || prior?.phase === 'checking' ||
+      prior?.phase === 'refused' && entry.model.getValue().trim() === sql.trim()
     clearTimeout(entry.timer)
     entry.timer = undefined
     entry.again = false
@@ -806,9 +818,11 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     entry.previewActive = false
     entry.previewPrior = undefined
     const revision = ++entry.revision
-    entry.executed = revision
+    entry.executed = !retire && prior?.phase === 'refused' ? undefined : revision
     const owned = () => !signal.aborted && !this.disposed && this.entries.get(id) === entry &&
       entry.revision === revision && this.connection(id)?.id === connection.id && this.dataset(id) === dataset && current()
+    if (retire) this.clearMarkers(entry)
+    this.put(id, retire ? undefined : prior)
     if (!owned()) return
     const answer = await this.deps.api.bigQueryDryRun({
       connectionId: connection.id, sql, ...dataset ? { dataset } : { noDefaultDataset: true },
@@ -962,14 +976,16 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     // makes; the bound is a guard, not a limit anyone reaches.
     for (let prompt = current(), turns = 0; prompt && turns < 16; turns++) {
       const kind = prompt.kind
+      const hideOptOut = !!owned && kind === 'incomplete'
       let applied: Promise<unknown> | undefined
       const answer = await this.deps.ask({
+        ...hideOptOut && { hideOptOut: true as const },
         prompt, connection: connection.displayName ?? connection.server, connectionId: connection.id, thresholdBytes: threshold(), ...this.deps.optOut.threshold(connection) ? { ownThreshold: true as const } : {}, prices: settings.get('queryExecution.bigQuery.showCost') !== 'bytes',
         ...this.cap(connection) ? { cap: this.cap(connection) } : {}, ...rerunOf ? { rerunOf } : {}, ...tab ? { tabScope: true as const } : {}
       }, signal, () => (!owned || owned()) && current()?.kind === kind,
       // Applied as the answer is given, before another tab's waiting prompt is checked: Don't ask again stops it too.
       given => {
-        if (signal?.aborted || !given.dontAskAgain || owned && !owned()) return
+        if (hideOptOut || signal?.aborted || !given.dontAskAgain || owned && !owned()) return
         if (kind === 'threshold') {
           if (given.scope === 'tab' && tab) this.dontAskInTab(tab, [connection.id])
           else applied = this.deps.optOut.dontAsk(connection)

@@ -47,7 +47,15 @@ internal sealed record QueryHintRequest(string RequestId, string DocumentId, int
     internal bool Inspect => Families.Any(IsInspection);
     internal bool Objects => Families.Any(IsObject);
     internal bool Schema => Families.Any(id => id is "cteSchema" or "tempSchema");
+    // Schema inspection can infer column types privately but cannot publish a common set type.
+    internal bool WantsSetType => Families.Any(id => id is "outputType" or "setMapping");
     internal bool References => Families.Any(id => id is "cteReferences" or "tempReads" or "tempWrites");
+    internal bool SchemaFor(string? declaration) => declaration switch
+    {
+        "cte" => Families.Contains("cteSchema"),
+        "temp" or "tableVariable" => Families.Contains("tempSchema"),
+        _ => false
+    };
     internal bool ColumnsFor(string? declaration) => declaration switch
     {
         "cte" => Families.Any(id => id is "cteColumns" or "cteSchema"),

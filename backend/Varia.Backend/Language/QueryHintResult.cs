@@ -25,7 +25,10 @@ internal sealed record QueryHintConversion(QueryHintType From, QueryHintType To,
         {
             "tinyint" => value is >= 0 and <= byte.MaxValue,
             "smallint" => value is >= short.MinValue and <= short.MaxValue,
-            "FLOAT64" => value is >= -9_007_199_254_740_992 and <= 9_007_199_254_740_992,
+            "smallmoney" => value is >= -214_748 and <= 214_748,
+            // Some larger integers are still exact. Use a wider integer for the round trip
+            // because long.MaxValue rounds up to 2^63 in binary64.
+            "FLOAT64" => (Int128)(double)value == value,
             "numeric" or "decimal" or "NUMERIC" or "BIGNUMERIC" when to.Precision is { } p && to.Scale is { } s =>
                 value == 0 || p - s >= value.ToString(System.Globalization.CultureInfo.InvariantCulture).TrimStart('-').Length,
             _ => false
@@ -107,7 +110,9 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         // counts only when every syntactic table use was accounted for.
         foreach (var item in items.Values)
             if (item.Usage is not null) expected.Remove(item.Span);
-        completeReferences = expected.Count == 0;
+        completeReferences = request.Focus is null && expected.Count == 0;
+        if (!completeReferences && items.Values.Any(item => request.ReferencesFor(item.DeclarationKind)))
+            Incomplete("unresolved");
     }
 
     internal void Incomplete(string reason)
@@ -155,8 +160,12 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             item.Parent is not null || item.ReturnsRows is not null || item.Scope is null ||
             item.SetOperator is not null || item.Destination is not null || item.ValuesRow is not null ||
             item.Kind is "source" or "star" or "ordinal" && (item.Type is not null || item.Nullable is not null) ||
-            item.Kind is "star" or "ordinal" && item.Name is not null) throw Invalid();
-        if (item.Kind != "output" && (item.Form is not null || item.AliasEnd is not null || item.AliasStart is not null) ||
+            item.Kind == "star" && item.Name is not null) throw Invalid();
+        if (item.Kind != "output" && (item.AliasEnd is not null || item.AliasStart is not null || item.NullExtended is not null) ||
+            item.Kind != "output" && item.Form is not null && (item is not
+                { Kind: "expression", Form: "column", Type.Value: not null, Name.Evidence: "syntax", SourceFree: null } ||
+                request.Context.ProviderId != Providers.BigQuery ||
+                !request.Families.Any(f => f is "implicitConversion" or "narrowing")) ||
             item.AliasStart is { } aliasStart && (request.Context.ProviderId != Providers.SqlServer ||
                 item.AliasEnd is not null || aliasStart < items[item.Scope!.Value].Span.Start ||
                 !new QueryHintSpan(aliasStart, item.Span.Start).Valid(request.Text)) ||
@@ -171,13 +180,15 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                 item.Clause == "groupBy" && request.Context.ProviderId != Providers.BigQuery ||
                 !request.Text.AsSpan(item.Span.Start, item.Span.End - item.Span.Start)
                     .SequenceEqual(number.ToString(System.Globalization.CultureInfo.InvariantCulture))) throw Invalid();
+            if (item.Name is { } local && (request.Context.ProviderId != Providers.SqlServer ||
+                items[item.Scope!.Value].DeclarationKind is not ("cte" or "derived") || output.Name?.Evidence != "syntax" ||
+                local.Evidence != "syntax" && local.Unknown != "unresolved")) throw Invalid();
         }
         else if (item.Output is not null || item.Clause is not null) throw Invalid();
         if (item.Kind != "star" && (item.Source is not null || item.Sources is not null) ||
             item.Sources is { } ids && (item.Source is not null || ids.Length is < 2 or > MaxStarSources || ids.Distinct().Count() != ids.Length) ||
             item.Kind != "source" && (item.Path is not null || item.Local is not null) || item.Local is false ||
-            item.Path is { } path && (item.Local is not null || item.DefinitionId is not null || path.Length != 3 ||
-                sequence is null || request.Context.ProviderId != Providers.SqlServer) ||
+            item.Path is { } path && (item.Local is not null || item.DefinitionId is not null || !ProjectionPath(path)) ||
             item.Kind is not ("output" or "target") && item.Ordinal is not null ||
             item.Kind == "target" && item.Ordinal is null || item.Ordinal is <= 0 or > TsqlLanguageService.MaxTextCharacters) throw Invalid();
         var bytes = item.Name?.Value is { } name ? LabelBytes(name) : 0;
@@ -190,13 +201,15 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                 item.Local is not null || item.Path is not null || item.Usage is null ||
                 obj.Path.Length != 3 || item.Name?.Value != obj.Path[2] ||
                 obj.Kind is not ("table" or "view" or "procedure" or "function" or "routine") ||
+                item.Usage == "write" && obj.Kind is not ("table" or "view") ||
                 obj.Columns is < 0 || obj.Indexes is < 0 ||
                 obj.Columns is not null && (!request.Families.Contains("objectColumns") || obj.Kind is "routine" or "procedure") ||
                 obj.Indexes is not null && (!request.Families.Contains("objectIndexes") || obj.Kind is not ("table" or "view")) ||
                 (bq ? obj.Kind is "function" or "procedure" || !BqNames.IsProject(obj.Path[0]) ||
                     !BqNames.IsDataset(obj.Path[1]) || obj.Path[1].Equals("_SESSION", StringComparison.OrdinalIgnoreCase) ||
+                    obj.Path[1].Equals("INFORMATION_SCHEMA", StringComparison.OrdinalIgnoreCase) ||
                     !(obj.Kind == "routine" ? BqNames.IsRoutine(obj.Path[2]) : BqNames.IsTable(obj.Path[2]))
-                    : obj.Kind == "routine" || obj.Path.Any(s => !QueryHintRequest.SafeLabel(s, 128)) ||
+                    : obj.Kind == "routine" || obj.Alias is { Length: > 128 } || obj.Path.Any(s => !QueryHintRequest.SafeLabel(s, 128)) ||
                         obj.Path[2].StartsWith('#') || obj.Path[2].StartsWith('@'))) throw Invalid();
             bytes += obj.Path.Sum(LabelBytes) + (obj.Alias is null ? 0 : LabelBytes(obj.Alias));
         }
@@ -268,7 +281,8 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             item.NullExtended is not null && (item.NullExtended != true || item.Form != "column" ||
                 item.Nullable is not { Value: true, Evidence: "inferred" })) throw Invalid();
         if (item.SetType is null) return 0;
-        if (item.Kind != "output" || item.Ordinal is null || item.SetType is not { Value: { } common, Evidence: "inferred", Unknown: null } ||
+        if (!request.WantsSetType || item.Kind != "output" || item.Ordinal is null ||
+            item.SetType is not { Value: { } common, Evidence: "inferred", Unknown: null } ||
             items[item.Scope!.Value] is not { Parent: not null, SetOperator: null, ValuesRow: null }) throw Invalid();
         return TypeBytes(common);
     }
@@ -283,17 +297,25 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         return true;
     }
 
+    private bool ProjectionPath(string[] path) => sequence is not null && request.WantsStars && path.Length == 3 &&
+        (request.Context.ProviderId == Providers.SqlServer || request.Context.ProviderId == Providers.BigQuery &&
+            BqNames.IsProject(path[0]) && BqNames.IsDataset(path[1]) && BqNames.IsTable(path[2]) &&
+            !path[1].Equals("_SESSION", StringComparison.OrdinalIgnoreCase) &&
+            !path[1].Equals("INFORMATION_SCHEMA", StringComparison.OrdinalIgnoreCase));
+
     // One complete visible list per exact path. Nested calls never duplicate or split a projection.
     internal bool Project(QueryHintProjection projection)
     {
         var (path, columns, types, dataTypes) = projection;
-        if (sequence is null || request.Context.ProviderId != Providers.SqlServer || !request.WantsStars || path.Length != 3 ||
-            columns.Length == 0 || types is not null && (types.Length != columns.Length || !request.Families.Contains("starPreview")) ||
+        if (!ProjectionPath(path) || columns.Length == 0 ||
+            types is not null && (types.Length != columns.Length || !request.Families.Contains("starPreview")) ||
             dataTypes is not null && (dataTypes.Length != columns.Length || !request.WantsConversions))
             throw Invalid();
         var key = (path[0], path[1], path[2]);
         if (exhausted || columns.Length > MaxItems - projectedColumns) { exhausted = true; return false; }
-        if (projections.ContainsKey(key) || columns.Distinct(StringComparer.Ordinal).Count() != columns.Length) throw Invalid();
+        var bigQuery = request.Context.ProviderId == Providers.BigQuery;
+        if (projections.ContainsKey(key) || bigQuery && !columns.All(GoogleSqlHintCatalog.VisibleColumn) ||
+            columns.Distinct(bigQuery ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).Count() != columns.Length) throw Invalid();
         projectedColumns += columns.Length;
         var bytes = path.Sum(LabelBytes) + columns.Sum(LabelBytes);
         if (types is not null)
@@ -301,12 +323,15 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                 if (type is not null) bytes += LabelBytes(type);
         if (dataTypes is not null)
         {
-            // Match JSON.stringify in main, including null placeholders and punctuation. Only
-            // SQL Server built-in names, units and collation identifiers enter this array.
+            // Match JSON.stringify in main, including null placeholders and punctuation.
+            // BigQuery drops parameterized facets from expressions read from a table.
             foreach (var type in dataTypes)
             {
                 if (type is null) continue;
-                if (!TsqlQueryHintTypes.ValidProjection(type)) throw Invalid();
+                if (bigQuery
+                    ? type.Base is not ("INT64" or "NUMERIC" or "BIGNUMERIC" or "FLOAT64" or "STRING" or "BYTES") ||
+                        type != new QueryHintType(type.Base)
+                    : !TsqlQueryHintTypes.ValidProjection(type)) throw Invalid();
             }
             bytes += JsonSerializer.SerializeToUtf8Bytes(dataTypes, ProjectionJson).Length;
         }
@@ -320,6 +345,8 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         if (exhausted || items.Count + executions.Count > MaxItems)
             return QueryHintResult.Budget(request.Version, request.Context.ProviderId, sequence);
         var unreferenced = projections.Count > 0 ? projections.Keys.ToHashSet() : null;
+        var replacementColumns = items.Values.Where(i => i is { Kind: "expression", Form: "column" })
+            .Select(i => i.Id).ToHashSet();
         foreach (var item in items.Values)
         {
             if (item.Relation is { } relation && (!items.TryGetValue(relation, out var input) || input.Kind != "source" || input.Scope != item.Scope))
@@ -334,9 +361,10 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                 foreach (var key in item.Replacements)
                     if (!items.TryGetValue(key, out var expression) || expression.Kind != "expression" ||
                         expression.Scope != item.Scope || expression.Name?.Value is null ||
-                        expression.Span.Start < item.Span.Start || expression.Span.End > item.Span.End) throw Invalid();
+                        expression.Span.Start < item.Span.Start || expression.Span.End > item.Span.End ||
+                        expression.Form == "column" && !replacementColumns.Remove(key)) throw Invalid();
         }
-        if (unreferenced is { Count: > 0 }) throw Invalid();
+        if (unreferenced is { Count: > 0 } || replacementColumns.Count != 0) throw Invalid();
         QueryHintItem Inspect(QueryHintItem item)
         {
             if (item.DeclarationKind is null) return item;

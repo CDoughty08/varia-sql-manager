@@ -177,7 +177,8 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
       if (!settings[`${hintPrefix}.ordinal.${item.clause}`] || !accept('ordinal', item, true, item.span)) continue
       const output = byId.get(item.output)
       if (output?.kind !== 'output' || output.ordinal === undefined || output.scope !== item.scope) continue
-      const name = output.name && 'value' in output.name ? output.name.value : undefined
+      const local = item.name ?? output.name
+      const name = local && 'value' in local ? local.value : undefined
       const expression = settings['textEditor.queryHints.ordinal.expression'] === 'expression'
       // Don't duplicate a long expression when multiple ORDER BY sites refer to the same output.
       const sourceText = () => short(text.slice(output.span.start, Math.min(output.span.end, output.span.start + 257)),
@@ -190,30 +191,40 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     }
     if (item.kind !== 'output') continue
     const span = { start: item.aliasStart ?? item.span.start, end: item.aliasEnd ?? item.span.end }
-    const input = wildcardDetails(item) && item.name && 'value' in item.name ? item.name.value + ' ' : ''
+    // Keep room for the arrow and its destination, even with a long wildcard column name.
+    const limit = compact ? 64 : 384
+    const input = wildcardDetails(item) && item.name && 'value' in item.name ? item.name.value : undefined
+    const prefixed = (label: string) => {
+      if (!input) return short(label, limit)
+      const name = short(input, Math.max(limit / 2, limit - label.length - 1))
+      return short(name + ' ' + label, limit)
+    }
     if (settings['textEditor.queryHints.localInference']) {
       for (const change of mappedConversions(item) ?? []) {
         const prefix = change.context === 'write' && combinedScopes.has(item.scope) ? 'Combined set result · ' : ''
-        const column = input ? '#' + item.ordinal + ' ' + short(input.trim(), compact ? 24 : 96) + ' · ' : ''
-        for (const entry of conversionLabels(change, graph.provider, settings, (id, smart) => accept(id, item, smart, span))) {
-          add(entry.id, span, short(column + entry.label, compact ? 96 : 384),
-            short(column + prefix + entry.evidence, hintEvidenceLimit), item.scope)
+        const column = input ? '#' + item.ordinal + ' ' + short(input, compact ? 24 : 96) + ' · ' : ''
+        // Anchor and select conversions on the exact operand, even when its projection has an alias.
+        for (const entry of conversionLabels(change, graph.provider, settings, (id, smart) => accept(id, item, smart, item.span))) {
+          add(entry.id, item.span, short(column + entry.label, compact ? 96 : 384),
+            short(column + prefix + entry.evidence, hintEvidenceLimit), input ? item.scope : undefined)
         }
       }
     }
     if (accept('lineage', item, true, span)) {
       const source = lineage(item)
       if (source && accept('lineage', item, source.smart, span)) {
-        add('lineage', span, short(input + source.label, compact ? 64 : 384), short(source.evidence, hintEvidenceLimit), item.scope)
+        add('lineage', span, prefixed(source.label), short(source.evidence, hintEvidenceLimit), item.scope)
       }
     }
-    for (const mapping of mappings(item)) {
+    // Let qualification yield to the destination column before the combined label is shortened.
+    const available = input ? limit - Math.min(input.length, limit / 2) - 1 : limit
+    for (const mapping of mappings(item, available)) {
       if (!mapping || !accept(mapping.id, item, mapping.smart, span)) continue
       const facet = mapping.type
       const typeLabel = facet && 'value' in facet && (facet.evidence !== 'inferred' || settings['textEditor.queryHints.localInference'])
         ? formatType(facet.value, settings, graph.provider) : undefined
       const type = typeLabel ? (mapping.id === 'setMapping' ? ' · result ' : ' · ') + typeLabel : ''
-      add(mapping.id, span, short(input + mapping.label + type, compact ? 64 : 384), short(mapping.evidence + type, hintEvidenceLimit), item.scope)
+      add(mapping.id, span, prefixed(mapping.label + type), short(mapping.evidence + type, hintEvidenceLimit), item.scope)
     }
     const smart = item.form !== 'column' || item.aliasEnd !== undefined || item.aliasStart !== undefined ||
       caret >= span.start && caret <= span.end
@@ -242,11 +253,6 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     const evidence = source[nullable.evidence] + (changed ? ' · Replaces a conflicting local nullability' : '')
     add('nullability', span, detailed('nullability') ? `${label} · ${source[nullable.evidence]}` : label,
       `${words}${origin} · ${evidence}`, item.scope)
-  }
-  if (labels.length > limit) {
-    labels.sort((a, b) => b.priority - a.priority)
-    labels.length = limit
-    labels.sort((a, b) => a.anchor - b.anchor)
   }
   return labels
 }

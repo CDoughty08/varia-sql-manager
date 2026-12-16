@@ -493,6 +493,14 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   isRunning(id: string): boolean { return !!this.getSnapshot()[id]?.running }
   /** Monotonic per-tab counter incremented on every execution start (stays constant across cancel and completion). */
   executionVersion(id: string): number { return this.executionVersions.get(id) ?? 0 }
+  private bumpExecutionVersion(tabId: string): boolean {
+    const version = this.executionVersion(tabId) + 1
+    this.executionVersions.set(tabId, version)
+    // An empty selection or a blocked parameter can return without publishing a query snapshot.
+    this.runEvidence?.executionStarted(tabId)
+    // A synchronous observer may have closed the tab or started a newer run.
+    return this.executionVersion(tabId) === version
+  }
   /** The tab's job key, given now when it has none: main records its BigQuery jobs under it. */
   private jobKeyOf(tabId: string): string {
     const key = this.documents.get(tabId)?.jobKey ?? crypto.randomUUID()
@@ -569,7 +577,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       }
       tried.set(this.attachKey(job, connection), job.createdAt)
       this.attachTried.set(tabId, tried)
-      this.executionVersions.set(tabId, (this.executionVersions.get(tabId) ?? 0) + 1)
+      if (!this.bumpExecutionVersion(tabId)) continue
       const attachOrigin: 'jobHistory' | 'recover' | 'restore' = requested === this.attachKey(job, connection)
         ? 'jobHistory'
         : this.startedBigQueryJobs.has(`${job.project.toLowerCase()}:${job.jobId}`)
@@ -1196,7 +1204,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     // Consume any active pre-dispatch gate right as the real execution commits.
     this.gated.delete(tabId)
     // Bump executionVersion once the run commits to starting (stays constant across cancel and completion).
-    this.executionVersions.set(tabId, (this.executionVersions.get(tabId) ?? 0) + 1)
+    if (!this.bumpExecutionVersion(tabId)) return
     // Fresh ephemeral jobKey per execution — never persisted on QueryDocument or stored in this.jobKeys.
     const jobKey = hasBigQuery ? crypto.randomUUID() : undefined
     const revision = this.documents.revision(tabId)
@@ -1408,7 +1416,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
    *  BigQuery job Job History's Re-run runs again, which the cost prompts name. */
   execute(tabId = this.documents.getSnapshot().activeId, preview?: BigQueryPreviewTarget, rerunOf?: string, override?: StatementExecuteOverride): Promise<void> {
     if (!this.canExecute(tabId) || this.documents.get(tabId)?.multiMode) return Promise.resolve()
-    this.executionVersions.set(tabId, (this.executionVersions.get(tabId) ?? 0) + 1)
+    if (!this.bumpExecutionVersion(tabId)) return Promise.resolve()
     const run = this.run(tabId, preview, undefined, undefined, rerunOf, override)
     this.runs.set(tabId, run)
     return run.finally(() => { if (this.runs.get(tabId) === run) this.runs.delete(tabId) })
@@ -1419,7 +1427,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (!this.canExecute(tabId) || !document || !isQueryDocument(document) || document.multiMode || !document.connectionId) return Promise.resolve()
     const connection = this.getConnection(document.connectionId)
     if (!connection || connection.providerId === 'bigquery') return Promise.resolve()
-    this.executionVersions.set(tabId, (this.executionVersions.get(tabId) ?? 0) + 1)
+    if (!this.bumpExecutionVersion(tabId)) return Promise.resolve()
     const run = this.runParse(tabId)
     this.runs.set(tabId, run)
     return run.finally(() => { if (this.runs.get(tabId) === run) this.runs.delete(tabId) })
@@ -1462,7 +1470,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   estimate(tabId = this.documents.getSnapshot().activeId, mode: EstimatedPlanMode = 'isolated'): Promise<void> {
     const document = this.documents.get(tabId)
     if (!this.canExecute(tabId) || !document || !isQueryDocument(document) || document.multiMode) return Promise.resolve()
-    this.executionVersions.set(tabId, (this.executionVersions.get(tabId) ?? 0) + 1)
+    if (!this.bumpExecutionVersion(tabId)) return Promise.resolve()
     const run = this.runEstimate(tabId, mode)
     this.runs.set(tabId, run)
     return run.finally(() => { if (this.runs.get(tabId) === run) this.runs.delete(tabId) })

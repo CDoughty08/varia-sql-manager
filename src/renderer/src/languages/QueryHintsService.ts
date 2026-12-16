@@ -15,6 +15,14 @@ import type { HintBinding, SqlLanguageService } from './SqlLanguageService'
 
 type Model = editor.ITextModel
 type Attach = Extract<IndexChangedEvent, { reason: 'attached' }>
+
+/** Read the bounded document only at dispatch or explicit invocation, never for menu enablement. */
+export function hasHintText(model: Model): boolean {
+  if (model.getValueLength() > languageLimits.documentCharacters) return false
+  const text = model.getValue()
+  return !!text.trim() && !isWelcomeQuery(text)
+}
+
 /** The editor integration supplies demand only after main has returned validated settings. Presentation stays out of the key. */
 export interface QueryHintDemand {
   subscribe(listener: () => void): () => void
@@ -118,6 +126,13 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
     return entry.result
   }
 
+  /** A new command may retry a failed analysis without resetting the automatic retry budget. */
+  requestMissing(model: Model): void {
+    const entry = this.entries.get(model)
+    if (!entry?.plan || entry.active || entry.timer !== undefined || this.ready.has(entry) || entry.result) return
+    this.schedule(entry, true)
+  }
+
   /** The existing, generation-checked index event fanout calls this once for each change. */
   indexChanged(event: IndexChangedEvent): void {
     for (const entry of this.entries.values()) {
@@ -186,7 +201,8 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
     const index = connection && this.indexes ? this.indexes.getSnapshot().indexes[connection] : undefined
     const status = index?.status
     const key = JSON.stringify([binding.documentId, model.getVersionId(), binding.key, binding.epoch, backend.generation,
-      doc?.targetId, doc?.bigQueryMode, demand.analysisKey, families, index?.requestId, status?.state, status?.builtAt, status?.indexed, status?.objects])
+      doc?.targetId, doc?.bigQueryMode, demand.analysisKey, families, index?.requestId, status?.state, status?.builtAt,
+      status?.indexed, status?.objects, status?.stale, status?.staleMark])
     const pause = demand.typingPause
     const typingPause = pause !== undefined && Number.isSafeInteger(pause) ? Math.max(100, Math.min(pause, 5000)) : hintAnalysisLimits.editMs
     return { key, binding, families, typingPause }
@@ -246,8 +262,7 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
       if (!plan || entry.active || this.running.has(plan.binding.documentId) || this.language.isForegroundBusy(plan.binding.documentId)) continue
       this.ready.delete(entry)
       if (this.plan(entry.model)?.key !== plan.key) { this.reconcile(entry); continue }
-      const text = entry.model.getValue()
-      if (!text.trim() || isWelcomeQuery(text)) continue
+      if (!hasHintText(entry.model)) continue
       const controller = entry.active = new AbortController()
       // Attachments are buffered while active. A failed pass must not block later cold units.
       entry.rechecked.pending = false

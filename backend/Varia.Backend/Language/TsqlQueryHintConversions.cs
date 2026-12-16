@@ -39,7 +39,7 @@ internal sealed partial class TsqlQueryHints
                 if (indexes.Length > 2 && local.Any(v => v.Type != local[0].Type)) continue;
                 var common = Merge(local).Type;
                 if (common is null) continue;
-                if (types || sets) slots[first.Id] = (first with { SetType = new(common, "inferred") }, null);
+                if (request.WantsSetType) slots[first.Id] = (first with { SetType = new(common, "inferred") }, null);
                 foreach (var index in indexes)
                     Conversion(slots[index].Item, values[index].Type, common, "set");
             }

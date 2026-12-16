@@ -69,6 +69,8 @@ internal static class DescribeOutputChecks
         var sql = command.CommandText;
         check(new TSql180Parser(true).Parse(new StringReader(sql), out var errors) is TSqlScript && errors.Count == 0,
             "constant describe batch parses");
+        check(sql.StartsWith(SqlService.SessionPrologue, StringComparison.Ordinal),
+            "describe metadata under the same SET options as a new query session");
         check(command is { CommandType: CommandType.Text, CommandTimeout: 8 } && sql == DescribeOutputSql.Batch &&
             !sql.Contains("DROP", StringComparison.OrdinalIgnoreCase) && command.Parameters.Count == 4 &&
             command.Parameters["@text"].Value.Equals(request.Text) && command.Parameters["@object"].Value.Equals("T]; DROP TABLE x;--") &&
@@ -107,6 +109,17 @@ internal static class DescribeOutputChecks
             { Ordinal: 2, Span.Start: 9, Nullable: true, Type.Capacity: { Size: 64, Unit: "utf16" } }] },
             "read exact visible ordinals, lengths, evidence and nullability");
         check(await Read(extra: true) is { Status: "unavailable" }, "extra schemas cannot attach to this read");
+        foreach (var key in new[] { "is_hidden", "column_ordinal", "system_type_id", "max_length", "precision", "scale" })
+        {
+            var old = table.Rows[1][key];
+            table.Rows[1][key] = DBNull.Value;
+            check(await Read() is { Status: "unavailable", Columns: null }, "reject partial metadata with no " + key);
+            table.Rows[1][key] = old;
+        }
+        table.Rows[1]["is_nullable"] = DBNull.Value;
+        check(await Read() is { Status: "available", Columns: [_, { Nullable: null }] },
+            "an unknown nullable facet carries no claim about the column");
+        table.Rows[1]["is_nullable"] = true;
         foreach (var (key, value) in new (string, object)[] { ("column_ordinal", 1), ("name", "unsafe\nlabel"), ("name", new string('x', 129)), ("user_type_id", 500),
             ("system_type_id", 240), ("max_length", 3), ("is_hidden", true) })
         {

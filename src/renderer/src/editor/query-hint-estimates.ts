@@ -46,17 +46,31 @@ export function estimateStatement(facts: QueryHintsResult, span: Span, sql: stri
   return trivia(sql.slice(span.start, root.span.start), false) && trivia(sql.slice(root.span.end, span.end), true) ? root : undefined
 }
 
-function fieldType(field: BigQueryEstimateField, depth: number): string {
-  const children = field.fields
-  let rendered = field.type
-  if (field.type === 'STRUCT' && children?.length) {
-    // The schema is already bounded. Keep nested names out of the type text and preserve field order.
-    rendered += depth > 0 ? '<' + children.map(child => fieldType(child, depth - 1)).join(', ') + '>' : '<…>'
+// Mirror GoogleSqlQueryHintTypes.Display. Compare types before applying the user's display depth
+// in projectionLabels. Never pass a partially expanded record off as the complete type.
+function fieldType(field: BigQueryEstimateField): string {
+  let count = 0, label = ''
+  function append(item: BigQueryEstimateField, depth: number): boolean {
+    const repeated = item.mode === 'REPEATED'
+    if (repeated) { depth++; count++; label += 'ARRAY<' }
+    if (++count > 48 || depth > 8 || label.length > 192) return false
+    label += item.type
+    if (item.fields) {
+      label += '<'
+      for (const [index, child] of item.fields.entries()) {
+        if (index) label += ', '
+        if (!append(child, depth + 1)) return false
+      }
+      label += '>'
+    }
+    if (repeated) label += '>'
+    return true
   }
-  return field.mode === 'REPEATED' ? `ARRAY<${rendered}>` : rendered
+  if (append(field, 0) && label.length <= 192) return label
+  return field.mode === 'REPEATED' ? `ARRAY<${field.type}>` : field.type
 }
 
-export function estimateOverlay(facts: QueryHintsResult, scope: number, evidence: BigQueryEstimateEvidence, depth: number) {
+export function estimateOverlay(facts: QueryHintsResult, scope: number, evidence: BigQueryEstimateEvidence) {
   const fields = evidence.schema
   if (!fields?.length || evidence.faked || evidence.incomplete === 'script') return
   const roots = facts.items.filter(item => item.kind === 'scope' && item.parent === undefined &&
@@ -67,7 +81,7 @@ export function estimateOverlay(facts: QueryHintsResult, scope: number, evidence
     if (item.kind !== 'output' || item.scope !== scope || !item.ordinal) return []
     const field = fields[item.ordinal - 1]
     if (!field) return []
-    return [{ ordinal: item.ordinal, span: item.span, name: field.name, type: { base: fieldType(field, depth) },
+    return [{ ordinal: item.ordinal, span: item.span, name: field.name, type: { base: fieldType(field) },
       nullable: field.mode === 'REPEATED' ? undefined : field.mode === 'NULLABLE' }]
   })
   if (columns.length !== fields.length) return
@@ -101,12 +115,14 @@ export function estimateLabels(evidence: BigQueryEstimateEvidence, context: Esti
     (!settings[`textEditor.queryHints.${id}.thresholdOnly`] || above) && showsHint(settings, id, view, site)
   const detail = (id: CostHint) => settings[`textEditor.queryHints.${id}.detail`] === 'detailed'
   const full = settings['textEditor.queryHints.appearance.statementDensity'] === 'full'
+  // Rounding to two decimals can increase the displayed minimum. Never promise a rounded-up
+  // number of bytes or a minimum bill at the illustrative on-demand rate.
   const qualify = (value: string) => (evidence.incomplete === 'lowerBound'
-    ? value.startsWith('<') ? 'Lower bound · ' : 'At least '
+    ? value.startsWith('<') ? 'Lower bound · ' : 'Lower bound ≈ '
     : partial ? 'Incomplete · ' : 'Estimated ') + value
   const source = evidence.kind === 'document' ? 'Document dry run' : evidence.kind === 'statement' ? 'Statement dry run' : 'Execution estimate'
-  const explanation = evidence.faked ? 'The emulator did not provide a real estimate.' : evidence.incomplete
-    ? reason[evidence.incomplete] : bytes === undefined ? 'No scan estimate was reported.' : 'The amount processed can change before execution.'
+  const explanation = evidence.faked ? 'The emulator did not provide a real estimate.' : bytes === undefined
+    ? 'No scan estimate was reported.' : evidence.incomplete ? reason[evidence.incomplete] : 'The amount processed can change before execution.'
   const add = (id: CostHint, label: string, note: string, action?: number) => {
     labels.push({ statement: true, line: anchor.lineNumber, column: anchor.column, label, evidence: note, action,
       icon: action !== undefined && settings['textEditor.queryHints.appearance.icons'] ? 'info' : undefined,
