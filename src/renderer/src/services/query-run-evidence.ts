@@ -180,7 +180,11 @@ function sourceOffsets(model: Model, provider: Provider, sql: string, line: numb
       if (at < end || !source.startsWith(text, at)) return
       if (n === 0) start = delta = at
       else {
-        if (source.slice(end, at).trim() || (j === 0 && !source.slice(end, at).includes('\n') && source[end - 1] !== ';')) return
+        const gap = source.slice(end, at)
+        if (gap.trim()) return
+        // SQL Server can separate same-line statements with horizontal whitespace alone.
+        if (j === 0 && !gap.includes('\n') && source[end - 1] !== ';' &&
+          !(provider === 'sqlserver' && /^[ \t]+$/.test(gap))) return
         if (at - effective !== delta) {
           if (shifts.length >= maxLineMapSegments) return
           shifts.push({ effective, delta: at - effective })

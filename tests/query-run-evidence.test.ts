@@ -843,12 +843,12 @@ describe('exact run evidence', () => {
     expect(f.evidence()?.parts?.map(part => part.schema)).toEqual([undefined, undefined])
   })
 
-  it('maps an exact preamble, including a same-line primary, without treating omitted SQL as whitespace', async () => {
-    const declare = "DECLARE @x nvarchar(2) = N'😀';"
-    const effective = declare + '\n' + select
-    for (const gap of ['  ', '\n', ' SELECT 0; ', ' -- comment\n', ' DELETE FROM t; ']) {
-      const raw = declare + gap + select
-      const column = raw.lastIndexOf(select) - raw.lastIndexOf('\n'), line = raw.split('\n').length
+  it.each(["DECLARE @x nvarchar(2) = N'😀';", 'DECLARE @x int = 1'])('maps an exact preamble including a same-line primary after %s', async declare => {
+    const primary = 'SELECT @x AS a'
+    const effective = declare + '\n' + primary
+    for (const gap of ['  ', '\t', '\n', ' SELECT 0; ', ' -- comment\n', ' DELETE FROM t; ']) {
+      const raw = declare + gap + primary
+      const column = raw.lastIndexOf(primary) - raw.lastIndexOf('\n'), line = raw.split('\n').length
       const f = fixture(raw)
       f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
         runProof: { ...batch(request), end: effective.length,
@@ -860,7 +860,7 @@ describe('exact run evidence', () => {
       if (gap.trim()) {
         expect(f.api.execute.mock.calls[0][0].runHints).toBeUndefined()
         expect(f.evidence()).toBeUndefined()
-      } else expect(f.evidence()?.parts?.[0].span).toEqual({ start: raw.lastIndexOf(select), end: raw.length })
+      } else expect(f.evidence()?.parts?.[0].span).toEqual({ start: raw.lastIndexOf(primary), end: raw.length })
     }
   })
 
@@ -939,6 +939,17 @@ describe('exact run evidence', () => {
       for (const field of ['parts', 'grid', 'returnedRows', 'schema']) expect(f.evidence()).not.toHaveProperty(field)
     }
   })
+
+  it.each([['DECLARE @x int', '', false], ['DECLARE @x int -- hidden', '  ', false], ['DECLARE x INT64', ' ', true]] as const)(
+    'rejects unsafe same-line preambles after %s', async (prefix, gap, big) => {
+      const raw = prefix + gap + select, column = prefix.length + gap.length + 1
+      const f = fixture(raw, big)
+      await f.queries.execute(f.id, undefined, undefined, { sql: prefix + '\n' + select, startLine: 1, startColumn: column,
+        lineMap: [{ effectiveStartLine: 1, sourceStartLine: 1, lineCount: 1 },
+          { effectiveStartLine: 2, sourceStartLine: 1, sourceStartColumn: column, lineCount: 1 }] })
+      expect(f.api.execute.mock.calls[0][0].runHints).toBeUndefined()
+      expect(f.evidence()).toBeUndefined()
+    })
 
   it('rejects whitespace maps that change a quoted value or expose commented SQL', async () => {
     for (const [prefix, suffix] of [["DECLARE @x nvarchar(9) = N'abc;", "d'; SELECT @x;"], ['SELECT 1; -- ;', 'SELECT 2;']]) {
