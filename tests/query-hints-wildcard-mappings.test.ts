@@ -32,7 +32,7 @@ function trace(graph: QueryHintsResult, caret: number) {
   })
 }
 
-function fixture(named = false) {
+function fixture(named = false, firstName = 'a', matchedName = firstName) {
   const wildcardMatch = named ? 'name' as const : 'position' as const
   const star = { kind: 'star' as const, span: span(25), scope: 3, id: 4, source: 5 }
   const items: QueryHintItem[] = [
@@ -44,10 +44,10 @@ function fixture(named = false) {
     { kind: 'source', span: span(35), id: 5, scope: 3, name: name('s'), local: true },
     { kind: 'scope', span: span(50, 39), id: 6, parent: 0, wildcardMatch, setOperator: 'union' },
     { kind: 'output', span: span(60), id: 7, scope: 6, name: name('b'), ordinal: 1 },
-    { kind: 'output', span: span(75), id: 8, scope: 6, name: name('a'), ordinal: 2 }
+    { kind: 'output', span: span(75), id: 8, scope: 6, name: name(matchedName), ordinal: 2 }
   ]
   const facts: QueryHintsResult = { provider: 'bigquery', version: 3, items, edges: [], reasons: ['unknownWidth'], isIncomplete: true }
-  const columns = ['a', 'b'].map((name, i) => ({
+  const columns = [firstName, 'b'].map((name, i) => ({
     name, sql: 'opaque', inputs: [{ sourceKind: 'cte' as const, sourceIndex: 0, name, ordinal: i + 1, span: span(35) }]
   }))
   return { items, facts, site: { star, columns, qualified: false } }
@@ -72,6 +72,8 @@ describe('wildcard mappings', () => {
     const graph = stitchWildcardMappings(facts, [site], 100)
     expect(facts.edges).toEqual([])
     expect(facts.items[4]).toBe(site.star)
+    expect(graph.edges.every(edge => edge.evidence === 'syntax')).toBe(true)
+    expect(graph.items[4]).toMatchObject({ name: name('a') })
     expect(graph.edges.map(e => [e.kind, e.from, e.to])).toEqual([
       ['contributes', 5, 9], ['contributes', 5, 10],
       [named ? 'branchByName' : 'branch', 7, named ? 10 : 9],
@@ -80,6 +82,19 @@ describe('wildcard mappings', () => {
     ])
     expect(trace(graph, 25)).toBeUndefined()
     expect(trace(graph, 10)?.hops.map(h => h.span.start)).toEqual(expect.arrayContaining([10, 25, 35, named ? 60 : 75]))
+  })
+
+  it('matches exact non-ASCII output names across a reordered wildcard set', () => {
+    const routes = (spelling: string) => {
+      const { facts, site } = fixture(true, 'Café', spelling)
+      return stitchWildcardMappings(facts, [site], 100).edges.filter(e => e.kind !== 'contributes')
+        .map(e => [e.kind, e.from, e.to])
+    }
+    expect(routes('Café')).toEqual([
+      ['branchByName', 7, 10], ['branchByName', 8, 9], ['assigns', 9, 1], ['assigns', 10, 2]
+    ])
+    expect(routes('CAFÉ')).toEqual([])
+    expect(routes('B')).toEqual([])
   })
 
   it('keeps assignments without tracing through an unbound GoogleSQL derived body', async () => {
@@ -199,6 +214,47 @@ describe('wildcard mappings', () => {
       'Destination 3 · c', 'Destination 1 · a', 'Destination 2 · b'])
     expect(labels('b')).toEqual(['Destination 2 · b', 'Output 2 · Name', 'Source · Orders'])
     expect(labels('o.Id')).toEqual(['Output 3 · Id', 'Source · Orders', 'Destination 3 · c'])
+    expect(trace(graph, at('b').start)?.hops.map(h => h.evidence)).toEqual([undefined, 'index', 'index'])
+    expect(trace(graph, at('o.Id').start)?.hops.map(h => h.evidence)).toEqual([undefined, 'syntax', 'index'])
+    expect(graph.items.filter(item => item.kind === 'output').map(item => item.name)).toEqual([
+      { value: 'Id', evidence: 'index' }, { value: 'Name', evidence: 'index' }, name('Id')
+    ])
+  })
+
+  it.each([false, true])('distinguishes written names from indexed GoogleSQL positions (named %s)', async named => {
+    const table = 'project1.ds.Orders'
+    const first = 'SELECT 1 AS p, o.* REPLACE (7 AS z), 9 AS q FROM ' + table + ' o'
+    const second = 'SELECT 2 AS p, 3 AS z, 4 AS v, 5 AS q'
+    const sql = 'INSERT dst(head,x,y,tail) ' + first + (named ? ' UNION ALL BY NAME ' : ' UNION ALL ') + second
+    const at = locate(sql)
+    const path = table.split('.')
+    const wildcardMatch = named ? 'name' : 'position'
+    const graph = await resolve(sql, { provider: 'bigquery', version: 1, reasons: ['unknownWidth'], isIncomplete: true,
+      projections: [{ path, columns: ['z', 'v'] }], edges: [], items: [
+        { id: 0, kind: 'scope', span: at(sql), destination: ['dst'] },
+        ...['head', 'x', 'y', 'tail'].map((column, i) => ({
+          id: i + 1, kind: 'target' as const, span: at(column), scope: 0, name: name(column), ordinal: i + 1
+        })),
+        { id: 5, kind: 'scope', span: at(first), parent: 0, wildcardMatch },
+        { id: 6, kind: 'output', scope: 5, span: at('1'), ordinal: 1, name: name('p') },
+        { id: 7, kind: 'star', scope: 5, span: at('o.* REPLACE (7 AS z)'), source: 9, replacements: [10] },
+        { id: 8, kind: 'output', scope: 5, span: at('9'), name: name('q') },
+        { id: 9, kind: 'source', scope: 5, span: at(table), name: name('o'), path, usage: 'read' },
+        { id: 10, kind: 'expression', scope: 5, span: at('7'), name: name('z'), sourceFree: true },
+        { id: 11, kind: 'scope', span: at(second), parent: 0, wildcardMatch, setOperator: 'union' },
+        ...['p', 'z', 'v', 'q'].map((column, i) => ({
+          id: i + 12, kind: 'output' as const, span: span(sql.indexOf(second) + second.indexOf(String(i + 2))),
+          scope: 11, ordinal: i + 1, name: name(column)
+        }))
+      ] })
+    expect(graph.items.filter(item => item.kind === 'output' && item.scope === 5)).toMatchObject([
+      { name: name('p') }, { name: name('z') }, { name: { value: 'v', evidence: 'index' } }, { name: name('q') }
+    ])
+    const evidence = (kind: string) => graph.edges.filter(edge => edge.kind === kind).map(edge => edge.evidence)
+    expect(evidence('contributes')).toEqual(['syntax', 'index'])
+    expect(evidence('assigns')).toEqual(['syntax', 'index', 'index', 'index'])
+    if (named) expect(evidence('branchByName')).toEqual(['syntax', 'syntax', 'index', 'syntax'])
+    else expect(evidence('branch')).toEqual(['syntax', 'index', 'index', 'index'])
   })
 
   it('uses the unique unaliased GoogleSQL subquery at the exact span for base and trace evidence', async () => {
@@ -269,6 +325,10 @@ describe('wildcard mappings', () => {
     const render = () => resolve(sql, { provider: 'bigquery', version: 1, items, edges: [], reasons: ['unknownWidth'],
       isIncomplete: true, projections: [{ path, columns: ['id'] }] })
     const graph = await render()
+    expect(graph.edges.filter(edge => edge.from === 5)).toMatchObject([{ evidence: 'index' }])
+    expect(graph.edges.filter(edge => edge.from !== 5).map(edge => edge.evidence)).toEqual(['syntax', 'syntax'])
+    expect(graph.items.find(item => item.kind === 'output' && item.scope === 0))
+      .toMatchObject({ name: { value: 'id', evidence: first ? 'index' : 'syntax' } })
     expect(lineage(graph, star)).toEqual([first ? 'id ← B.id, A.id' : 'id ← A.id, B.id'])
     expect(lineage(graph, star, { 'textEditor.queryHints.lineage.source': 'nearest' }))
       .toEqual([first ? 'id ← B.id, l.id' : 'id ← l.id, B.id'])

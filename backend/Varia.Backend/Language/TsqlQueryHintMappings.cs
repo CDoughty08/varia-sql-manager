@@ -18,15 +18,18 @@ internal sealed partial class TsqlQueryHints
             ? OmittedList(statement) : null;
         // An unproved destination list cannot authorize assignments. The SELECT's own star sources,
         // local projection and set positions are independent of the destination order.
-        if (Width(insert) == 0 && (Projections || sets || trace || lineage || starLabels) &&
-            insert.InsertSource is SelectInsertSource input && insert.OutputClause is null && insert.OutputIntoClause is null &&
+        var omittedSource = insert.Columns.Count == 0 ? insert.InsertSource as SelectInsertSource : null;
+        if (omittedSource is not null && (implicitList is not null || Projections || sets || trace || lineage || starLabels) &&
+            insert.OutputClause is null && insert.OutputIntoClause is null &&
             insert.Target is NamedTableReference or VariableTableReference)
         {
-            if (inserts || trace) facts.Incomplete("unsupported");
-            MapSelect(input.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
-            return;
+            if (implicitList is null && (inserts || trace)) facts.Incomplete("unsupported");
+            var before = slots.Count;
+            MapSelect(omittedSource.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
+            // Unsupported branches can return before Targets records a known local write.
+            if (slots.Count != before || OverBudget || !lineage && !trace) return;
         }
-        if (Width(insert) == 0 && (lineage || trace))
+        if ((omittedSource is not null || Width(insert) == 0) && (lineage || trace))
         {
             // A known local write is useful even without a proven destination list. Never pair by table order.
             var id = slots.Count;

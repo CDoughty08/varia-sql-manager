@@ -240,10 +240,9 @@ internal sealed partial class TsqlQueryHints
                     else if (path[^1].StartsWith('#'))
                     {
                         if (!Temp(table.SchemaObject)) return null;
-                        // An undeclared session table cannot prove a nested wildcard's width.
-                        // Keep explicit projections without inventing a source or dropping part of a join.
-                        if ((slots[scope].Item.ReturnsRows == true || !HasStar(query)) &&
-                            query.FromClause.TableReferences is [NamedTableReference] &&
+                        // Keep explicit expressions in every scope. An undeclared session table
+                        // cannot supply a column, resolve a star or stand in for part of a join.
+                        if (query.FromClause.TableReferences is [NamedTableReference] &&
                             !temps.ContainsKey(key) && !droppedTemps.Contains(key) && (table.Alias is null || Safe(table.Alias.Value)))
                         {
                             facts.Incomplete("unresolved");

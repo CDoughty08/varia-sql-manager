@@ -122,7 +122,7 @@ interface ScopeState {
 }
 
 // Be conservative for non-ASCII identifiers until the binder can supply a proven comparison key.
-const nameKey = (name: string) => /^[\x20-\x7e]+$/.test(name) ? name.toLowerCase() : name
+export const queryHintNameKey = (name: string) => /^[\x20-\x7e]+$/.test(name) ? name.toLowerCase() : name
 
 // Only the dialect adapter can prove SQL semantics. Check all structural claims again at the graph boundary.
 function legalEdge(from: QueryHintItem, to: QueryHintItem, kind: QueryHintEdge['kind'], scopes: Map<number, ScopeState>, items: Map<number, QueryHintItem>): boolean {
@@ -147,7 +147,7 @@ function legalEdge(from: QueryHintItem, to: QueryHintItem, kind: QueryHintEdge['
     case 'branchByName': {
       if (from.kind !== 'output' || to.kind !== 'output' || from.scope === to.scope || !from.name || !('value' in from.name)) return false
       if (left.next === undefined || right.next === undefined || left.names.size !== left.next - 1 || right.names.size !== right.next - 1) return false
-      const key = nameKey(from.name.value)
+      const key = queryHintNameKey(from.name.value)
       return left.names.get(key) === from.id && right.names.get(key) === to.id
     }
     case 'contributes':
@@ -251,11 +251,11 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
       if (node.kind === 'relationship' || node.kind === 'partialKey') {
         const { child, parent, name, enforcement, unique, pairs } = node.key
         if (passive && (!passive.connected || !passive.families.includes(node.kind)) ||
-          nameKey(child) === nameKey(parent) || (value.provider === 'bigquery') !== (enforcement === 'unenforced') ||
+          queryHintNameKey(child) === queryHintNameKey(parent) || (value.provider === 'bigquery') !== (enforcement === 'unenforced') ||
           unique && (enforcement !== 'enforced' || node.kind === 'partialKey') ||
           !pairs.some(pair => pair.matched) || (node.kind === 'partialKey') !== pairs.some(pair => !pair.matched) ||
-          new Set(pairs.map(pair => nameKey(pair.child))).size !== pairs.length ||
-          new Set(pairs.map(pair => nameKey(pair.parent))).size !== pairs.length) return false
+          new Set(pairs.map(pair => queryHintNameKey(pair.child))).size !== pairs.length ||
+          new Set(pairs.map(pair => queryHintNameKey(pair.parent))).size !== pairs.length) return false
         for (const part of [child, parent, name ?? '']) metadataBytes += encoder.encode(part).length
         for (const pair of pairs) metadataBytes += encoder.encode(pair.child).length + encoder.encode(pair.parent).length
       }
@@ -274,7 +274,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
           if (node.ordinal === 1) scope.implicit = { start, evidence: node.name.evidence, names: new Set() }
           else if (!scope.implicit || start !== scope.implicit.start || end !== scope.targetEnd ||
             node.name.evidence !== scope.implicit.evidence) return false
-          const column = nameKey(node.name.value)
+          const column = queryHintNameKey(node.name.value)
           if (scope.implicit.names.has(column)) return false
           scope.implicit.names.add(column)
         } else if (scope.implicit || start < scope.targetEnd) return false
@@ -313,7 +313,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
           if (node.ordinal !== scope.next) return false
           if (scope.next !== undefined) scope.next++
           if (node.name && 'value' in node.name && localEvidence(node.name.evidence)) {
-            const key = nameKey(node.name.value)
+            const key = queryHintNameKey(node.name.value)
             scope.names.set(key, scope.names.has(key) ? -1 : node.id)
           }
         }

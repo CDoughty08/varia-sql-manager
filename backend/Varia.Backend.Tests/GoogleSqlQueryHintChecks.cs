@@ -132,6 +132,20 @@ internal static partial class GoogleSqlQueryHintChecks
                 slots is [{ Source: var first, Type: null }, { Source: var second }] && first == id && second == id &&
                 sql[slots[0].Span.Start..slots[0].Span.End] == "s.* EXCEPT (note) REPLACE (CAST(2 AS STRING) AS value_col)",
                 family + " keeps the exact GoogleSQL modifier span and one local source, without inferring replacement types");
+            const string quoted = "WITH `x+y` AS (SELECT 1 AS v) SELECT * FROM `x+y`";
+            var isolated = Bind(quoted, [family]);
+            check(isolated is { Projections: null, Reasons: ["unknownWidth"] } &&
+                isolated.Items.SingleOrDefault(i => i.Kind == "star")?.Source is { } read &&
+                isolated.Items[read] is { Local: true, Name.Value: "x+y", Path: null, DefinitionId: { } owner } cte &&
+                isolated.Items[owner].Declaration == "x+y" && quoted[cte.Span.Start..cte.Span.End] == "`x+y`",
+                family + " resolves an exact quoted CTE before checking physical table names");
+            var aliased = Bind("WITH `x+y` AS (SELECT 1 AS v) SELECT q.*, q.v AS copy FROM `x+y` q",
+                [family, "outputType", "trace", "lineage"]);
+            check(aliased.Projections is null && aliased.Items.SingleOrDefault(i => i.Kind == "star")?.Source is { } input &&
+                aliased.Items[input] is { Local: true, Name.Value: "q", DefinitionId: { } quotedScope } &&
+                aliased.Items[quotedScope].Declaration == "x+y" &&
+                aliased.Items.Any(i => i is { Name.Value: "copy", Origin: ["x+y", "v"], Type.Value.Base: "INT64" } &&
+                    i.Relation == input), family + " shares a quoted CTE read with explicit types and lineage");
         }
         const string mixedSql = "WITH c AS (SELECT 1 AS x) SELECT p.x AS before_star, p.*, p.x AS after_star FROM c p ORDER BY 1, 3";
         var mixed = Bind(mixedSql, ["starPreview", "lineage", "trace", "ordinal", "outputType"]);
@@ -254,6 +268,8 @@ internal static partial class GoogleSqlQueryHintChecks
             "SELECT * FROM (SELECT 1 + * AS bogus) d", "SELECT * REPLACE (1 + * AS a) FROM (SELECT 1 AS a) d",
             "SELECT *, 1 + * AS bogus FROM (SELECT 1 AS a) d",
             "WITH src AS (SELECT 1 AS x) SELECT * FROM SRC",
+            "WITH `x+y` AS (SELECT 1 AS v) SELECT * FROM `X+y`",
+            "WITH `x\\x2by` AS (SELECT 1 AS v) SELECT * FROM `x\\x2by`",
             "WITH src AS (SELECT 1 AS x) SELECT * FROM src a CROSS JOIN src A",
             "SET @@dataset_id = 'other'; SELECT * FROM (SELECT 1 AS x) s",
             "SELECT * FROM " + string.Join(',', Enumerable.Range(0, QueryHintBuilder.MaxStarSources + 1)
@@ -711,11 +727,20 @@ internal static partial class GoogleSqlQueryHintChecks
             check(sessionInsert.Edges is [{ Kind: "assigns" }] && sessionSet.Edges is [{ Kind: "branch" }] &&
                 sessionInsert.Items.Concat(sessionSet.Items).All(i => i.Type is null && i.Kind != "source" && i.Origin is null),
                 "flat GoogleSQL INSERT and set arms keep positional routes independently of session metadata and tracing");
+            var child = Bind("DECLARE n INT64 DEFAULT 5; INSERT dst(a,b,c) SELECT 7, n, s.* FROM _SESSION.scratch s",
+                ["outputType", .. extra]);
+            check(child.Items.Where(i => i.Kind is "output" or "star").ToArray() is
+                    [{ Type.Value.Base: "INT64", Ordinal: 1 }, { Type: null, SourceFree: null }, { Kind: "star", Source: null, Sources: null }] &&
+                child.Items.All(i => i.Kind != "source" && i.Origin is null && i.Relation is null) && child.Projections is null,
+                "an INSERT session wildcard preserves the literal without promoting a possible column to a script variable");
             var sessionStar = Bind("INSERT dst(a,b) SELECT d.* FROM (SELECT 1 AS x, 2 AS y) d " +
-                "UNION ALL SELECT 7, s.* FROM _SESSION.scratch s", ["insertTarget", "setMapping", .. extra]);
+                "UNION ALL SELECT 7, s.* FROM _SESSION.scratch s", ["outputType", "insertTarget", "setMapping", .. extra]);
+            var arm = sessionStar.Items.Single(i => i.SetOperator == "union");
             check(sessionStar.IsIncomplete && sessionStar.Edges.All(e => e.Kind is not ("assigns" or "branch" or "branchByName")) &&
-                sessionStar.Items.All(i => i.Kind != "source" || i.Name?.Value != "scratch"),
-                "an unresolved GoogleSQL session star cannot certify the width of a set or an INSERT");
+                sessionStar.Items.Where(i => i.Scope == arm.Id).ToArray() is
+                    [{ Type.Value.Base: "INT64", Ordinal: 1 }, { Kind: "star", Source: null, Sources: null }] &&
+                sessionStar.Items.All(i => i.WildcardMatch is null),
+                "the explicit literal survives but an unresolved GoogleSQL session star cannot certify a set or INSERT width");
             var sessionCte = Bind("DECLARE n INT64 DEFAULT 5; WITH c AS (SELECT 7 AS k, n FROM _SESSION.scratch ORDER BY 1) " +
                 "SELECT c.k FROM c", ["outputType", "nullability", "ordinal", .. extra]);
             check(sessionCte.Items.Where(i => i.Kind == "output").ToArray() is [{ Type.Value.Base: "INT64" } literal,

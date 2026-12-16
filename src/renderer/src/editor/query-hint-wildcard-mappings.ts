@@ -1,4 +1,4 @@
-import { hintLabelSchema, queryHintLimits, type QueryHintEdge, type QueryHintItem } from '../../../shared/query-hints/facts'
+import { hintLabelSchema, queryHintLimits, queryHintNameKey, type QueryHintEdge, type QueryHintItem } from '../../../shared/query-hints/facts'
 import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
 import type { QueryHintStar } from './query-hint-stars'
 
@@ -16,10 +16,6 @@ const append = <T>(map: Map<number, T[]>, key: number, item: T) => {
   let list = map.get(key)
   if (!list) map.set(key, list = [])
   list.push(item)
-}
-const nameKey = (node: Output) => {
-  const name = value(node)
-  return name && /^[\x20-\x7e]+$/.test(name) ? name.toLowerCase() : undefined
 }
 
 /** A render-only view. The validated broker graph remains the owner and the only source of permissions.
@@ -57,6 +53,9 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
   }
   const complete = new Map<number, Output[]>()
   const replacements = new Map<number, Output[]>()
+  // A written name can still occupy a position that depends on an earlier indexed wildcard.
+  const indexedPositions = new Set<number>()
+  const indexedNames = new Set<number>()
   const edges = [...facts.edges]
   let edgeLimit: number = queryHintLimits.edges
   const origins: { node: Output, star: QueryHintStar['star'], column: QueryHintStar['columns'][number] }[] = []
@@ -65,10 +64,13 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
   for (const [scope, slots] of projections) {
     const row: Output[] = []
     let knownWidth = true
+    let indexedWidth = false
     for (const slot of slots) {
       const ordinal = knownWidth ? row.length + 1 : undefined
       if (slot.kind === 'output') {
         const item = slot.ordinal === ordinal ? slot : { ...slot, ordinal }
+        if (indexedWidth) indexedPositions.add(item.id)
+        if (item.name && 'evidence' in item.name && item.name.evidence === 'index') indexedNames.add(item.id)
         row.push(item)
         if (item !== slot) replacements.set(item.id, [item])
         continue
@@ -83,23 +85,34 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
       }
       size += site.columns.length - 1
       if (size > cap) return facts
+      const indexed = (slot.sources ?? [slot.source]).map(id => {
+        const input = id === undefined ? undefined : nodes.get(id)
+        return input?.kind === 'source' && !!input.path
+      })
+      const firstIndexed = indexed.indexOf(true)
       const expanded: Output[] = []
       for (const column of site.columns) {
         if (!hintLabelSchema.safeParse(column.name).success) return facts
+        // USING keeps the first input's spelling. REPLACE writes a new alias, but retains the old position.
+        const source = column.inputs?.[0]?.sourceIndex
+        const indexedName = !column.replaced && source !== undefined && indexed[source]
         const node: Output = { id: next++, kind: 'output', span: slot.span, scope, ordinal: knownWidth ? row.length + 1 : undefined,
-          name: { value: column.name, evidence: 'syntax' } }
+          name: { value: column.name, evidence: indexedName ? 'index' : 'syntax' } }
+        if (indexedName) indexedNames.add(node.id)
+        if (indexedWidth || firstIndexed >= 0 && (source === undefined || source >= firstIndexed)) indexedPositions.add(node.id)
         expandedNodes.set(node, { width: site.columns.length, sources: [] })
         row.push(node)
         expanded.push(node)
         origins.push({ node, star: slot, column })
       }
+      indexedWidth ||= firstIndexed >= 0
       replacements.set(slot.id, expanded)
     }
     if (row.length && knownWidth) complete.set(scope, row)
   }
   if (!origins.length) return facts
   let work = queryHintLimits.edges * 4
-  const link = (from: number, to: number, kind: QueryHintEdge['kind'] = 'contributes', evidence: QueryHintEdge['evidence'] = 'syntax') => {
+  const link = (from: number, to: number, kind: QueryHintEdge['kind'], evidence: QueryHintEdge['evidence']) => {
     edges.push({ from, to, kind, evidence })
   }
   for (const { node, star, column } of origins) {
@@ -112,7 +125,7 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
         if (expr?.kind === 'expression' && expr.span.start === span.start && expr.span.end === span.end &&
           expr.scope === node.scope && value(expr) === column.name) {
           node.form = 'expression'
-          link(id, node.id)
+          link(id, node.id, 'contributes', 'syntax')
           break
         }
       }
@@ -121,7 +134,7 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
     const ids = star.sources ?? [star.source]
     const inputs = column.inputs ?? []
     const seen = new Set<number>()
-    const contributors = new Set<number>()
+    const contributors = new Map<number, QueryHintEdge['evidence']>()
     const paths: Origin[] = []
     let unaliased = false
     for (const input of inputs) {
@@ -139,11 +152,11 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
       if (definition?.kind === 'scope') {
         const origin = complete.get(definition.id)?.[input.ordinal - 1]
         if (!origin || value(origin) !== input.name) break
-        contributors.add(origin.id)
+        contributors.set(origin.id, 'syntax')
         // A wildcard's syntax vertex can differ from the shared FROM read in ScriptDom.
         // Keep the alias navigable alongside the defining column, as for explicit reads.
         if (local && definition.declaration) {
-          contributors.add(local.id)
+          contributors.set(local.id, 'syntax')
           paths.push({ origin: [definition.declaration, input.name], relation: local.id, qualifier: value(source), output: origin.id })
         }
       } else {
@@ -154,14 +167,14 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
         // vertex for traversal so a click on FROM sees both explicit and star outputs.
         const read = reads.get(key)
         if (source.path && reads.has(key) && (!read || value(read) !== source.path[2])) break
-        contributors.add(source.path && read ? read.id : source.id)
+        contributors.set(source.path && read ? read.id : source.id, source.path ? 'index' : 'syntax')
         if (source.path) paths.push({ origin: [...source.path, input.name], relation: source.id, qualifier: value(source) })
       }
       seen.add(source.id)
     }
     // A USING column can have multiple contributors. Do not imply a unique source when one is missing.
     if (contributors.size && seen.size === inputs.length) {
-      for (const from of contributors) link(from, node.id)
+      for (const [from, evidence] of contributors) link(from, node.id, 'contributes', evidence)
       if (paths.length === inputs.length || unaliased) {
         node.form = 'column'
         expandedNodes.get(node)!.sources = paths
@@ -185,7 +198,8 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
       for (const [j, slot] of row.entries()) {
         let to = first[j].id
         if (named) {
-          const name = nameKey(slot)
+          const label = value(slot)
+          const name = label && queryHintNameKey(label)
           if (!name || seen.has(name)) { valid = false; break }
           seen.add(name)
           if (!i) index.set(name, slot.id)
@@ -198,10 +212,12 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
       if (!valid) break
     }
     if (!valid) continue
-    for (const [from, to] of route) link(from, to, named ? 'branchByName' : 'branch')
+    const indexed = named ? indexedNames : indexedPositions
+    for (const [from, to] of route)
+      link(from, to, named ? 'branchByName' : 'branch', indexed.has(from) || indexed.has(to) ? 'index' : 'syntax')
     destination?.forEach((target, i) => {
-      const indexed = target.implicit && target.name && 'value' in target.name && target.name.evidence === 'index'
-      link(first[i].id, target.id, 'assigns', indexed ? 'index' : 'syntax')
+      const indexedTarget = target.implicit && target.name && 'value' in target.name && target.name.evidence === 'index'
+      link(first[i].id, target.id, 'assigns', indexedTarget || indexedPositions.has(first[i].id) ? 'index' : 'syntax')
     })
     if (edges.length > edgeLimit) return facts
   }
