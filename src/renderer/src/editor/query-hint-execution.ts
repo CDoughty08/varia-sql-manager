@@ -10,6 +10,7 @@ import type { Review, StatementReview } from './QueryRunReview'
 
 export interface RunTools {
   readonly api: Pick<VariaApi, 'classifySafety'>
+  readonly parameters?: Pick<Workbench['bigQueryParameters'], 'onDidChangeParameters'>
   readonly sqlFormatting: Pick<Workbench['sqlFormatting'], 'maybeFormatOnExecute'>
   statementPreview(): Pick<Workbench['statementPreview'], 'resolvePositioned'>
 }

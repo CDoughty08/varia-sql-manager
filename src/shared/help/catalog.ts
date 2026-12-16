@@ -43,8 +43,8 @@ export const guideCatalog = {
   },
   'query-hints': {
     title: 'Read query hints and revisit results',
-    summary: 'Inspect SQL Server and BigQuery types, trace columns, inspect database objects, check row counts and reopen results.',
-    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION', 'wildcard', 'Expand *', 'foreign key', 'composite key', 'EXEC', 'CALL', 'arguments', 'decimal', 'outer join', 'window functions', 'ARRAY', 'STRUCT', 'UNNEST', 'implicit conversion', 'narrowing', 'overflow', 'CTE', 'temporary table', 'Peek', 'last run', 'duration', 'view results', 'view job', 'result metadata', 'describe output schema', 'dry run', 'scan cost', 'scan size'],
+    summary: 'Inspect SQL Server and BigQuery types, trace columns, preview CTEs, inspect database objects, check row counts and reopen results.',
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION', 'wildcard', 'Expand *', 'foreign key', 'composite key', 'EXEC', 'CALL', 'arguments', 'decimal', 'outer join', 'window functions', 'ARRAY', 'STRUCT', 'UNNEST', 'implicit conversion', 'narrowing', 'overflow', 'CTE', 'CTE preview', 'temporary table', 'Peek', 'last run', 'duration', 'view results', 'view job', 'result metadata', 'describe output schema', 'dry run', 'scan cost', 'scan size'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
@@ -52,7 +52,8 @@ export const guideCatalog = {
       { id: 'revisit', title: 'Revisit a completed statement' },
       { id: 'inspect', title: 'Inspect labels from the keyboard' },
       { id: 'schema', title: 'Explore schemas and references' },
-      { id: 'trace', title: 'Check the order of imported columns' }
+      { id: 'trace', title: 'Check the order of imported columns' },
+      { id: 'preview', title: 'Preview a common table expression' }
     ],
     related: ['run-query', 'query-output', 'bigquery'],
     commands: [
@@ -62,6 +63,7 @@ export const guideCatalog = {
       { id: 'editor.toggleQueryHints', context: 'queryEditor' },
       { id: 'editor.describeOutputSchema', context: 'queryEditor' },
       { id: 'editor.inspectQueryHints', context: 'queryEditor' },
+      { id: 'editor.previewQueryCte', context: 'queryEditor' },
       { id: 'editor.traceQueryColumn', context: 'queryEditor' },
       { id: 'editor.inspectQueryTrace', context: 'queryEditor' },
       { id: 'editor.nextQueryTrace', context: 'queryEditor' },
@@ -92,7 +94,8 @@ export const guideCatalog = {
       'textEditor.queryHints.viewResults.mode', 'textEditor.queryHints.viewJob.mode',
       'textEditor.queryHints.describeSchema.mode', 'textEditor.queryHints.describeSchema.inline', 'textEditor.queryHints.describedSchema',
       'textEditor.queryHints.scanBytes.mode', 'textEditor.queryHints.scanCost.mode', 'textEditor.queryHints.estimateDetails.mode',
-      'textEditor.queryHints.estimatedSchema'],
+      'textEditor.queryHints.estimatedSchema',
+      'textEditor.queryHints.ctePreview.mode', 'textEditor.queryHints.ctePreview.rows', 'textEditor.queryHints.ctePreview.review'],
     gestures: [],
     sourceAreas: ['backend/Varia.Backend/Language/TsqlQueryHintInference.cs', 'backend/Varia.Backend/Language/GoogleSqlQueryHintExpressions.cs',
       'src/renderer/src/editor/query-hint-conversions.ts', 'backend/Varia.Backend/Language/TsqlQueryHintConversions.cs',
@@ -103,6 +106,7 @@ export const guideCatalog = {
       'src/renderer/src/editor/query-hint-inspection.ts', 'src/renderer/src/editor/query-hint-inspection-actions.ts',
       'src/renderer/src/languages/DescribeOutputService.ts', 'src/renderer/src/editor/query-hint-estimates.ts',
       'src/renderer/src/editor/query-hint-runs.ts', 'src/renderer/src/services/query-run-evidence.ts', 'backend/Varia.Backend/QueryRunEvidence.cs',
+      'src/renderer/src/editor/query-hint-cte.ts', 'src/shared/query-hints/cte-preview.ts',
       'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']
   },
   'query-output': {

@@ -68,6 +68,12 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
       <p>Use <SettingRef id="textEditor.queryHints.setMapping.mode" /> to compare each branch with the first in a positional UNION, INTERSECT or EXCEPT. A type beside an expression describes that input. <SettingRef id="textEditor.queryHints.setMapping.typeDetail" /> adds the combined result type to the mapping, even with output types hidden. A missing target list, an unknown wildcard width or a different column count can leave positions unlabelled.</p>
       <p>Choose <SettingRef id="textEditor.queryHints.trace.mode" /> and <SettingRef id="textEditor.queryHints.trace.trigger" /> independently of the labels. To start manually, place the caret on a column and choose <CommandRef id="editor.traceQueryColumn" context="queryEditor" />. Use <CommandRef id="editor.inspectQueryTrace" context="queryEditor" /> to list the linked locations.</p>
       <p>Move with <CommandRef id="editor.nextQueryTrace" context="queryEditor" /> and <CommandRef id="editor.previousQueryTrace" context="queryEditor" />. Use <CommandRef id="editor.returnQueryTrace" context="queryEditor" /> to return to your original selection. Press Escape or choose <CommandRef id="editor.clearQueryTrace" context="queryEditor" /> to clear highlights. Editing the SQL also clears a pinned trace.</p>
+    </>,
+    preview: <>
+      <p>Try <code>WITH prices AS (SELECT 5 AS price) SELECT * FROM prices</code>. Use <CommandRef id="editor.showQueryHints" context="queryEditor" /> and choose the preview beside <code>prices</code>. With the caret in that definition, you can also use <CommandRef id="editor.previewQueryCte" context="queryEditor" />.</p>
+      <p>Check the destination and the generated SELECT. The review includes only the definitions needed by the selected CTE. Opening it runs no SQL. A disconnected tab, a join or an unresolved column can limit you to inspection.</p>
+      <p>Choose <SettingRef id="textEditor.queryHints.ctePreview.mode" />, <SettingRef id="textEditor.queryHints.ctePreview.rows" /> and <SettingRef id="textEditor.queryHints.ctePreview.review" /> independently. A row limit does not cap BigQuery charges.</p>
+      <p>Choose <strong>Run preview</strong> for a verified read. It replaces the source tab’s results and uses its usual safety, cost and history settings. Error lines open the generated SQL.</p>
     </>
   }} />
 }

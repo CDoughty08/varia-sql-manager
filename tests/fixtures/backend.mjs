@@ -87,7 +87,7 @@ import { decodeControl, encodeControl } from '../../src/shared/ipc/wire/msgpack.
 import { decodePage, encodePage } from '../../src/shared/ipc/wire/pages.ts'
 import { copyText, exportText, isHidden, validTurn } from '../../src/shared/results/text-writer.ts'
 import { parseDirective, shapes } from './backend/shapes.mjs'
-import { describeOutputReply, hintJob, hintJobDetails, hintRead, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
+import { cteOutput, describeOutputReply, hintJob, hintJobDetails, hintRead, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
 import { backendMethods } from '../../src/shared/ipc/methods.ts'
 import { nameKey } from '../../src/shared/ordinal-casing.ts'
 import { gunzipSync } from 'node:zlib'
@@ -324,6 +324,8 @@ const waitingScripts = new Map()
 // Each tab's session: its SPID, open transaction count and compile-only options, until query.session.close or its
 // connection's disconnect.
 const sessions = new Map()
+// Only a completed hint run proves reuse. A BigQuery dry run carries the tab ID even before the first job.
+const hintSessions = new Map()
 let nextSpid = controlDirectory && existsSync(join(controlDirectory, 'wide-session-ids')) ? 10000 : 51
 /** Applies a script's BEGIN TRAN, COMMIT and ROLLBACK to its session, as SQL Server would count them in @@TRANCOUNT. */
 function runInSession({ sessionId, connectionId, sql }) {
@@ -2979,16 +2981,20 @@ async function workbench(id, method, params, credit) {
   switch (method) {
     case 'system.health': return respond(id, { protocolVersion: 2, runtime: 'fake', platform: process.platform, smoVersion: 'fake', sqlClientVersion: 'fake', sqliteVersion: '3.0.0' })
     case 'bigquery.dryRun': {
-      if (params.hintEvidence === 'execute' && params.sql === hintRead.bigquery && workbenchConnections.get(params.connectionId)?.bigQuery) {
+      if (!workbenchConnections.get(params.connectionId)?.bigQuery) return respond(id, { faked: true, bytesProcessed: 0 })
+      const inSession = !!params.sessionId && hintSessions.get(params.sessionId)?.connectionId === params.connectionId
+      const sql = params.sql?.replaceAll('\r\n', '\n')
+      if (params.hintEvidence === 'execute' && (sql === cteOutput('bigquery') || sql === cteOutput('bigquery', 'basis')))
+        return respond(id, { bytesProcessed: 1024, bytesPresent: true, statementType: 'SELECT', inSession,
+          contextEpoch: 'c'.repeat(params.sessionId ? 64 : 32) })
+      if (params.hintEvidence === 'execute' && sql === hintRead.bigquery) {
         return respond(id, { bytesProcessed: 5 * 2 ** 30, statementType: 'SELECT', bytesPresent: true,
-          inSession: false, contextEpoch: 'b'.repeat(params.sessionId ? 64 : 32) })
+          inSession, contextEpoch: 'b'.repeat(params.sessionId ? 64 : 32) })
       }
-      if (!workbenchConnections.get(params.connectionId)?.bigQuery || params.sql?.replaceAll('\r\n', '\n') !== hintSamples.bigquery) {
-        return respond(id, { faked: true, bytesProcessed: 0 })
-      }
+      if (sql !== hintSamples.bigquery) return respond(id, { faked: true, bytesProcessed: 0 })
       if (!params.hintEvidence) return respond(id, { bytesProcessed: 1024, statementType: 'SELECT' })
       return respond(id, {
-        bytesProcessed: 5 * 2 ** 30, statementType: 'SELECT', bytesPresent: true, inSession: false,
+        bytesProcessed: 5 * 2 ** 30, statementType: 'SELECT', bytesPresent: true, inSession,
         contextEpoch: 'a'.repeat(params.sessionId ? 64 : 32),
         ...params.hintEvidence === 'schema' ? { schemaComplete: true, schema: [
           { name: 'id', type: 'INT64', mode: 'REQUIRED' }, { name: 'customer', type: 'STRING', mode: 'NULLABLE' }
@@ -3135,6 +3141,13 @@ async function workbench(id, method, params, credit) {
     case 'language.classifySafety': {
       const sql = String(params?.sql ?? '')
       const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
+      const generated = sql.replaceAll('\r\n', '\n')
+      if (params.ctePreviewRows === 7 && (generated === cteOutput(dialect) || generated === cteOutput(dialect, 'basis')))
+        return respond(id, { dialect, readOnlySafe: true, hasSyntaxErrors: false, verifiedCteRead: true, statements: [
+          { kind: dialect === 'bigquery' ? 'WITH ... SELECT' : 'SELECT', category: 'readOnly', readOnlyAllowed: true, tempOnly: false,
+            startLine: 1, endLine: generated.split('\n').length, startColumn: 1, endColumn: generated.split('\n').at(-1).length + 1,
+            batchNumber: 1, summary: 'CTE SELECT query' }
+        ] })
       const baseLine = Math.max(1, Number(params?.startLine) || 1)
       const allowDeclare = !!params?.allowDeclareInReadOnly
       const statements = []
@@ -3494,6 +3507,7 @@ async function workbench(id, method, params, credit) {
     case 'connections.preview': return respond(id, { connectionString: 'Data Source=' + params.server })
     case 'connections.disconnect':
       for (const [sessionId, session] of sessions) if (session.connectionId === params.connectionId) sessions.delete(sessionId)
+      for (const [sessionId, session] of hintSessions) if (session.connectionId === params.connectionId) hintSessions.delete(sessionId)
       for (const live of [...lives.values()]) if (live.connectionId === params.connectionId) endLive(live, 'disconnected')
       if (indexedConnections.delete(params.connectionId)) reportIndexMemory()
       return respond(id, { disconnected: workbenchConnections.delete(params.connectionId) })
@@ -3501,6 +3515,7 @@ async function workbench(id, method, params, credit) {
       if (params.transaction === 'commit' && sessions.get(params.sessionId)?.transactions && await controlled('fail-commit')) {
         return fail(id, 'SQL_ERROR', 'The transaction was not committed, and the query stays open. Msg 3930, Level 16, State 1\nThe current transaction cannot be committed.')
       }
+      hintSessions.delete(params.sessionId)
       return respond(id, { closed: sessions.delete(params.sessionId) })
     }
     case 'query.session.state': {
@@ -3915,11 +3930,17 @@ GO
       beginQuery(params.sessionId)
       const hint = runHintFixture(params, connection.bigQuery, column)
       if (hint) {
+        const previous = hintSessions.get(params.sessionId)
+        if (params.runHints.session === 'reuse' &&
+            (previous?.connectionId !== params.connectionId || previous.epoch !== params.runHints.contextEpoch))
+          return fail(id, 'STALE', 'The query hint session changed.')
         if (!connection.bigQuery) {
           runInSession(params)
           write(FrameKind.EVENT, id, 0, { type: 'session.opened', ...probe(params.sessionId) })
         }
         const result = summary(id, params.database ?? params.dataset ?? '', hint.sets, { ...hint.patch, ...connection.bigQuery ? {} : probe(params.sessionId) })
+        if (!hint.proof) return respond(id, result)
+        if (!params.noSession) hintSessions.set(params.sessionId, { connectionId: params.connectionId, epoch: hint.proof.contextEpoch })
         return respond(id, { ...result, runProof: { ...hint.proof, resultId: result.resultSets[0]?.resultId } })
       }
       runInSession(params)

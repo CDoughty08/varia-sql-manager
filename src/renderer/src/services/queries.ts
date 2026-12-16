@@ -5,6 +5,7 @@ import { estimatedPlanCacheCharacters, type EstimatedPlanMode, type EstimatedPla
 import type { QueryParseResult } from '../../../shared/query-parse'
 import { limits as wire, type ErrorCode } from '../../../shared/ipc/wire/protocol'
 import type { ProviderId } from '../../../shared/providers'
+import { buildCtePreview, verifiedCteRead, type QueryCteAnchor } from '../../../shared/query-hints/cte-preview'
 import { cancelNotesText, sessionCloseNoteText, sessionPromptLimits, type SessionAction, type SessionCloseNote, type SessionJob, type SessionLocationSwitch, type SessionPlanEntry } from '../../../shared/sessions'
 import { defaultSettings, type SettingsValues } from '../../../shared/settings/catalog'
 import type { ClassifiedStatement } from '../../../shared/safety/guardrails'
@@ -102,7 +103,7 @@ export interface TransactionIndicatorState {
   readonly actionError?: string
 }
 /** Retained output belongs to the execution's original transport, even when its tab later reconnects elsewhere. */
-export interface QueryProvenance { readonly queryId: string; readonly connectionId: string; readonly generation: number; readonly database: string; readonly targetId?: string }
+export interface QueryProvenance { readonly queryId: string; readonly connectionId: string; readonly generation: number; readonly database: string; readonly targetId?: string; readonly ctePreview?: true }
 /** A tab's last run: its summary (the rows stay in the backend; ResultsService shows them) or main's failure. */
 export interface QueryState {
   /** The tab's BigQuery jobs it holds without following them, newest last: re-attached once its connection is live. */
@@ -118,7 +119,7 @@ export interface QueryState {
   readonly resettingBigQuery?: true
   readonly reset?: never
   readonly running?: RunningQuery; readonly summary?: QueryResult; readonly multiSummary?: QueryMultiResult; readonly multiTargets?: readonly MultiTargetLiveState[]; readonly error?: string; readonly session?: QuerySession; readonly provenance?: QueryProvenance; readonly estimated?: EstimatedPlanState; readonly livePlan?: { queryId: string; connectionId: string }; readonly readOnlyBlocked?: ReadOnlyBlockedState }
-export type QueryApi = Pick<VariaApi, 'execute' | 'cancel' | 'confirmSessions' | 'querySessionState'> & Partial<Pick<VariaApi, 'executeMulti' | 'parseQuery' | 'estimatePlan' | 'attach' | 'dropJobRecords' | 'cancelRestoredJobs' | 'confirmRunningJob' | 'bigQueryResetSessionDefaults' | 'transactionAction'>>
+export type QueryApi = Pick<VariaApi, 'execute' | 'cancel' | 'confirmSessions' | 'querySessionState'> & Partial<Pick<VariaApi, 'classifySafety' | 'executeMulti' | 'parseQuery' | 'estimatePlan' | 'attach' | 'dropJobRecords' | 'cancelRestoredJobs' | 'confirmRunningJob' | 'bigQueryResetSessionDefaults' | 'transactionAction'>>
 // A prompt keeps the estimate in the published state. Cancellation must use its latest view and never restore evicted XML.
 function withoutEstimate(state: QueryState | undefined): QueryState | undefined {
   if (!state?.estimated) return state
@@ -233,11 +234,19 @@ export const restoredJobRunning = (ids: readonly string[]) => `${ids.length === 
 export const failedAbortsText = (count: number, retried = true) => `Varia could not end ${count === 1 ? 'an idle BigQuery session' : `${count} idle BigQuery sessions`}. Any transaction in ${count === 1 ? 'it' : 'them'} stays open until ${count === 1 ? 'it expires' : 'they expire'}, other transactions on ${count === 1 ? 'its' : 'their'} tables fail meanwhile, and ${count === 1 ? 'its' : 'their'} temporary tables are billed as storage.${retried ? ' Varia tries again the next time the connection reaches BigQuery.' : ''}`
 /** BigQuery's estimate and prompts before a run: the text, where it starts in the document (a selection's line and
  *  column, for dry-run markers), and a signal Cancel aborts. Resolves whether to run. */
+interface CteOrigin {
+  readonly provider: ProviderId
+  readonly anchor: QueryCteAnchor
+  readonly rows: number
+  readonly target: string
+}
+
 /** Explicit SQL slice & bounded line-map override for Execute Current Statement (`query.executeStatementAtCaret`). */
 export interface StatementExecuteOverride {
   readonly lens?: {
     readonly kind: import('../../../shared/query-hints/ipc').QueryRunAnchor['kind']
     readonly request: import('../../../shared/query-hints/run-evidence').QueryRunHints
+    readonly cte?: CteOrigin
     current(): boolean
   }
   readonly sql: string
@@ -275,7 +284,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   private readonly heldHere = new Map<string, Set<string>>()
   private readonly executionVersions = new Map<string, number>()
   /** Source versions, without SQL text, so an old error never points into a query edited or re-executed since. */
-  private readonly sources = new Map<string, { readonly queryId: string; readonly revision: number }>()
+  private readonly sources = new Map<string, { readonly queryId: string; readonly revision: number; readonly generated?: CteOrigin & { lines: number } }>()
+  showGeneratedLine?: (data: { sql: string; title: string; target: string; line: number }) => void
   private readonly subscription: Disposable
   /** Each BigQuery query's session location, from its last job: a dataset in another location ends the session. */
   private readonly locations = new Map<string, string>()
@@ -745,11 +755,32 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   isConnectionRunning(id: string): boolean {
     return Object.values(this.getSnapshot()).some(state => state.running?.connectionId === id || !!state.running?.connectionIds?.includes(id))
   }
+  /** Never map a generated line into a source editor. Keep only the bounded dependency spans while
+   * results live, then reconstruct on explicit navigation against the unchanged source revision. */
+  revealGeneratedLine(tabId: string, queryId: string, line: number): boolean {
+    const source = this.sources.get(tabId), generated = source?.generated
+    if (!generated || source.queryId !== queryId) return false
+    const model = this.documents.getModel(tabId)
+    if (model && !model.isDisposed() && this.sourceLine(tabId, queryId, line) === line) {
+      const preview = buildCtePreview(generated.provider, model.getValue(), generated.anchor, generated.rows)
+      if (preview) this.showGeneratedLine?.({ line, sql: preview.sql, title: 'Preview CTE ' + generated.anchor.name, target: generated.target })
+    }
+    return true
+  }
+
   /** A location from this exact execution while the submitted document is still unchanged. */
   sourceLine(tabId: string, queryId: string, line: number | undefined, dialect?: ProviderId): number | undefined {
     const source = this.sources.get(tabId), model = this.documents.modelFor(tabId, dialect)
-    return source?.queryId === queryId && model && source.revision === this.documents.revision(tabId) && Number.isSafeInteger(line) && line! > 0 && line! <= model.getLineCount() ? line : undefined
+    return source?.queryId === queryId && model && source.revision === this.documents.revision(tabId) && Number.isSafeInteger(line) && line! > 0 && line! <= (source.generated?.lines ?? model.getLineCount()) ? line : undefined
   }
+  canRunCte(id: string): boolean {
+    if (!this.canExecute(id) || !this.safetyGate || !this.api.classifySafety) return false
+    const doc = this.documents.get(id), state = this.getSnapshot()[id]
+    // An unknown transaction can have a reported count of zero.
+    return !!doc?.connectionId && !doc.multiMode && !state?.transaction &&
+      (doc.provider !== 'bigquery' || !!(this.costGate && this.statementEstimate && this.bigQueryParametersForSql))
+  }
+
   canExecute(id = this.documents.getSnapshot().activeId): boolean {
     if (this.disposed || this.documents.getSnapshot().busy || this.isRunning(id)) return false
     const document = this.documents.get(id)
@@ -1541,8 +1572,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
    *  and results, without the text, its cost gate or plans. */
   private async run(tabId: string, preview?: BigQueryPreviewTarget, attach?: TabJob, origin?: 'restore' | 'recover' | 'jobHistory', rerunOf?: string, override?: StatementExecuteOverride): Promise<void> {
     const lens = override?.lens
+    const cte = lens?.cte
     if (lens && (preview || attach || rerunOf || !this.safetyGate || !lens.current())) return
-    let approved: { epoch: string, current(): boolean } | undefined
+    let approved: { epoch: string, current(): boolean, bytes?: number } | undefined
     const document = this.documents.get(tabId)
     if (!document || document.multiMode || !document.connectionId) return
     const connection = this.getConnection(document.connectionId)
@@ -1557,6 +1589,12 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const lineMap = !attach && override?.lineMap?.length ? [...override.lineMap] : undefined
     if (!attach && !sql.trim()) return
     const bigQuery = connection.providerId === 'bigquery'
+    if (cte) {
+      const model = this.documents.getModel(tabId)
+      if (!model || model.isDisposed() || lens?.kind !== 'select' || !cte.anchor.verifiedDependencies ||
+        (connection.providerId ?? 'sqlserver') !== cte.provider || startLine !== 1 || startColumn !== 1 || lineMap ||
+        buildCtePreview(cte.provider, model.getValue(), cte.anchor, cte.rows)?.sql !== sql) return
+    }
     if (lens && bigQuery && (!this.costGate || !this.statementEstimate || !this.bigQueryParametersForSql)) return
     // Validate and build session-only BigQuery query parameters ONCE before safety/cost gates so the approved
     // estimate covers the exact parameter payload sent to query.execute (blocks unset, mixed-mode, or invalid values).
@@ -1579,16 +1617,16 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (this.executionVersion(tabId) !== version) return
     const queryId = crypto.randomUUID(), before = withoutEstimate(this.getSnapshot()[tabId]), previous = before?.session, previousBigQuery = before?.bigQuerySession
     // The hint observer takes only an immutable origin and revision. It cannot alter the query or either prompt.
-    const observer = !attach && !preview && !rerunOf && !queryParameters?.length ? this.runEvidence : undefined
+    const observer = !cte && !attach && !preview && !rerunOf && !queryParameters?.length ? this.runEvidence : undefined
     observer?.capture(tabId, queryId, sql, startLine, startColumn, lineMap, lens?.request)
-    const provenance: QueryProvenance = Object.freeze({ queryId, connectionId: connection.id, generation: connection.generation, database: document.database, ...connection.targetId ? { targetId: connection.targetId } : {} })
+    const provenance: QueryProvenance = Object.freeze({ queryId, connectionId: connection.id, generation: connection.generation, database: document.database, ...cte ? { ctePreview: true as const } : {}, ...connection.targetId ? { targetId: connection.targetId } : {} })
     // A BigQuery query has no SQL Server options (plans, client statistics) and takes the tab's dataset, not a database.
     // Fresh each run: the query runs outside any session and opens none, Preview Rows included (a re-attach takes no session
     // choice; neither stamps the tab's mode).
     // The setting names how new tabs run: a tab keeps the mode of its first run, so changing it later never leaves a session
     // behind a tab that has started running fresh (or the reverse).
     if (bigQuery && !attach && !preview && !document.bigQueryMode) this.documents.update(tabId, { bigQueryMode: runsFresh(document, this.settings()['queryExecution.bigQuery.queryMode']) ? 'fresh' : 'session' })
-    const sqlServerOnly: { includeActualPlan?: boolean; includeLivePlan?: boolean; includeClientStatistics?: boolean } = bigQuery ? {} : document
+    const sqlServerOnly: { includeActualPlan?: boolean; includeLivePlan?: boolean; includeClientStatistics?: boolean } = bigQuery || cte ? {} : document
     // Reserve before the first await so repeated commands cannot start a second script.
     const livePlan = sqlServerOnly.includeLivePlan ? { queryId, connectionId: connection.id } : undefined
     // A BigQuery query's job key, given at its first execution: main records its jobs under it (Re-attaching to jobs).
@@ -1606,7 +1644,16 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     // Publishing running may synchronously trigger Cancel before the safety gate starts.
     const reservation = lens ? new AbortController() : undefined
     if (reservation) this.gated.set(tabId, { queryId, stop: reservation, before })
-    this.update(tabId, { ...willGate ? estimateDuringGate(this.getSnapshot()[tabId]) : {}, running: { queryId, connectionId: connection.id, startedAt: attach ? Math.min(this.now(), attach.createdAt) : this.now(), ...attach ? { kind: 'attach' as const, jobId: attach.jobId, jobProject: attach.project, ...attach.detached ? { detached: true as const } : {}, ...attach.state === 'running' ? {} : { finished: true as const } } : preview ? { kind: 'preview' as const } : {} }, session: previous, ...previousBigQuery ? { bigQuerySession: previousBigQuery } : {}, ...previousTxn ? { transaction: previousTxn } : {}, ...this.getSnapshot()[tabId]?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...held?.length ? { jobs: held } : {} })
+    const atGate = this.getSnapshot()[tabId]
+    this.update(tabId, {
+      ...willGate ? estimateDuringGate(atGate) : {},
+      // A CTE preview checks generated SQL. Leave source markers under the edit and unlock watchers.
+      ...cte && atGate?.readOnlyBlocked && { readOnlyBlocked: atGate.readOnlyBlocked },
+      running: { queryId, connectionId: connection.id, startedAt: attach ? Math.min(this.now(), attach.createdAt) : this.now(),
+        ...attach ? { kind: 'attach' as const, jobId: attach.jobId, jobProject: attach.project, ...attach.detached ? { detached: true as const } : {}, ...attach.state === 'running' ? {} : { finished: true as const } } : preview ? { kind: 'preview' as const } : {} },
+      session: previous, ...previousBigQuery ? { bigQuerySession: previousBigQuery } : {}, ...previousTxn ? { transaction: previousTxn } : {},
+      ...atGate?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...held?.length ? { jobs: held } : {}
+    })
     if (reservation && (reservation.signal.aborted || this.disposed || this.getSnapshot()[tabId]?.running?.queryId !== queryId)) return
     // The text's version and scope as sent, read before the gate: an edit while it waits must not make the run's error
     // locations point into the edited text.
@@ -1619,14 +1666,24 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (this.safetyGate && !preview && !attach) {
       const stop = reservation ?? new AbortController()
       if (!reservation) this.gated.set(tabId, { queryId, stop, before })
-      const stopped = new Promise<SafetyGateResult>(resolve => { stop.signal.addEventListener('abort', () => resolve({ allowed: false }), { once: true }) })
+      const stopped = new Promise<undefined>(resolve => { stop.signal.addEventListener('abort', () => resolve(undefined), { once: true }) })
       let safetyResult: SafetyGateResult = { allowed: true }
       try {
-        const origin = { line: startLine, column: startColumn }
-        const gate = lens ? this.safetyGate(tabId, sql, origin, stop.signal, lineMap, lens)
-          : lineMap ? this.safetyGate(tabId, sql, origin, stop.signal, lineMap)
-          : this.safetyGate(tabId, sql, origin, stop.signal)
-        safetyResult = await Promise.race([gate, stopped])
+        // Reserve before either preview check so Cancel can retire the approved action immediately.
+        // SafetyGuardService independently verifies the bounded read again before dispatch.
+        if (cte && lens) {
+          const params = { sql, dialect: cte.provider, connectionId: connection.id, startLine, allowDeclareInReadOnly: false, ctePreviewRows: cte.rows }
+          const answer = this.api.classifySafety && await Promise.race([this.api.classifySafety(params), stopped])
+          if (stop.signal.aborted || !lens.current()) safetyResult = { allowed: false }
+          else if (!answer?.ok || !verifiedCteRead(params, answer.value)) safetyResult = { allowed: false, unverified: true }
+        }
+        if (safetyResult.allowed) {
+          const origin = { line: startLine, column: startColumn }
+          const gate = lens ? this.safetyGate(tabId, sql, origin, stop.signal, lineMap, lens)
+            : lineMap ? this.safetyGate(tabId, sql, origin, stop.signal, lineMap)
+            : this.safetyGate(tabId, sql, origin, stop.signal)
+          safetyResult = await Promise.race([gate, stopped]) ?? { allowed: false }
+        }
       } catch { safetyResult = { allowed: false, unverified: true } }
       if (stop.signal.aborted || this.disposed || this.getSnapshot()[tabId]?.running?.queryId !== queryId) {
         if (this.gated.get(tabId)?.queryId === queryId) this.gated.delete(tabId)
@@ -1635,7 +1692,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       if (lens && !lens.current()) { this.stopGated(tabId, queryId); return }
       if (!safetyResult.allowed) {
         this.stopGated(tabId, queryId)
-        if (safetyResult.blocked?.length) {
+        if (!cte && safetyResult.blocked?.length) {
           this.setReadOnlyBlocked(tabId, safetyResult.blocked, safetyResult.summary ?? 'Blocked in Read-Only mode.')
           this.documents.revealLine(tabId, safetyResult.blocked[0]!.startLine, revision, bigQuery ? 'bigquery' : 'sqlserver')
         } else if (lens && safetyResult.unverified) {
@@ -1654,7 +1711,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       try {
         const gateCall = lens
           ? this.statementEstimate!(tabId, sql, lens.kind, lens.request.session === 'fresh', lens.request.session === 'reuse',
-            stop.signal, lens.current, lineMap).then(receipt => { approved = receipt; return !!receipt?.current() })
+            stop.signal, lens.current, lineMap, !!cte).then(receipt => { approved = receipt; return !!receipt?.current() })
           : builtParams !== undefined
           ? this.costGate(tabId, sql, { line: startLine, column: startColumn }, stop.signal, rerunOf, lineMap, builtParams)
           : lineMap !== undefined
@@ -1675,14 +1732,15 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     // earlier text's.
     // The mode as it is now: the user may have switched it while the cost prompt waited (the switch ended the session then).
     const fresh = bigQuery && !attach && runsFresh(this.documents.get(tabId), this.settings()['queryExecution.bigQuery.queryMode'])
-    const estimateBytes = bigQuery && !attach && !preview ? this.estimateOf?.(tabId, sql, paramSlice, builtParams) : undefined
+    const estimateBytes = cte ? approved?.bytes : bigQuery && !attach && !preview ? this.estimateOf?.(tabId, sql, paramSlice, builtParams) : undefined
     if (estimateBytes !== undefined || this.getSnapshot()[tabId]?.estimated) {
       const current = this.getSnapshot()[tabId]
       if (current?.running?.queryId === queryId)
         this.update(tabId, { ...withoutEstimate(current), running: estimateBytes === undefined ? current.running : { ...current.running, estimateBytes } })
     }
-    if (!attach) this.sources.set(tabId, { queryId, revision })
-    const planContext = this.retainedPlans && !attach ? this.planContext(tabId, queryId, sql, startLine, this.now(), undefined, sqlScope) : undefined
+    if (!attach) this.sources.set(tabId, { queryId, revision,
+      ...cte && { generated: { ...cte, lines: sql.split(/\r\n?|\n/).length } } })
+    const planContext = this.retainedPlans && !attach && !cte ? this.planContext(tabId, queryId, sql, startLine, this.now(), undefined, sqlScope) : undefined
     if (sqlServerOnly.includeClientStatistics) this.statistics.begin(tabId, queryId, connection.id, document.database, !!(document.includeActualPlan || document.includeLivePlan), connection.server, !!document.includeLivePlan)
     let summary: QueryResult | undefined, error: string | undefined, code: ErrorCode | undefined
     let submitted = false
@@ -1692,6 +1750,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     try {
       // The options are read once, so the Results view's discard notice and cell-cap labels describe what this run was asked.
       const options = this.executionOptions(connection)
+      if (cte) options.maxRows = Math.min(options.maxRows || cte.rows, cte.rows)
       const cellCaps = customCellCaps(options.maxTextChars, options.maxDocumentChars, options.maxBinaryBytes)
       // The run's events are followed before the script is sent, so no early result set is missed.
       this.results.begin(tabId, queryId, ({ spid, login }) => {
@@ -1706,8 +1765,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       this.events.emit({ type: 'query.started', tabId, queryId, ...attach && origin !== 'jobHistory' ? { passive: true } : {} })
       const target = !bigQuery ? { database: document.database } : /^\w{1,1024}$/.test(document.database) ? { dataset: document.database } : { noDefaultDataset: true as const }
       // A BigQuery error names a column too, so a selection's first column maps it back to the editor.
-      const readOnly = !!this.documents.get(tabId)?.readOnlyLock
-      const allowDeclareInReadOnly = readOnly && this.settings()['queryExecution.safety.allowDeclareInReadOnly']
+      const readOnly = !!cte || !!this.documents.get(tabId)?.readOnlyLock
+      const allowDeclareInReadOnly = readOnly && !cte && this.settings()['queryExecution.safety.allowDeclareInReadOnly']
       const observation = observer?.dispatch(tabId, queryId, fresh)
       if (lens && (!lens.current() || bigQuery && !approved?.current() || (lens.request.session === 'fresh') !== fresh))
         throw new Error('The statement context changed. Review the query and try again.')
@@ -1735,13 +1794,13 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
           runProof = evidence
           summary = rest
         } else summary = response.value
-        if (summary.status === 'failed' && summary.error?.code === 'READ_ONLY_VIOLATION' && readOnly) {
+        if (summary.status === 'failed' && summary.error?.code === 'READ_ONLY_VIOLATION' && readOnly && !cte) {
           this.setReadOnlyBlocked(tabId, [], summary.error.message)
         }
       }
       else {
         error = response.error; code = response.code
-        if (code === 'READ_ONLY_VIOLATION' && readOnly) this.setReadOnlyBlocked(tabId, [], error)
+        if (code === 'READ_ONLY_VIOLATION' && readOnly && !cte) this.setReadOnlyBlocked(tabId, [], error)
       }
     } catch (failure) {
       if (reservation) this.dispatchingStatements.delete(queryId)
@@ -1948,6 +2007,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     }
     if (jobs.length) this.reattach()
     observer?.complete(tabId, queryId, summary, runProof)
+    if (cte && lens) this.runEvidence?.completePreview(tabId, queryId, lens.request, sql.length, summary, runProof)
     this.events.emit({ type: 'query.finished', tabId, queryId, summary, ...attach ? { attach: { adopt: attach.adopt !== false, origin } } : {}, error })
     recordSingleHistory()
   }

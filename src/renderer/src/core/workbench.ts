@@ -1159,7 +1159,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     openJob: (job, current) => jobHistory.openOwnJob(job, current)
   })
   const queryHints = new QueryHintController({
-    execution: { api, sqlFormatting, statementPreview: () => statementPreview },
+    execution: { api, sqlFormatting, parameters: bigQueryParameters, statementPreview: () => statementPreview },
     bigQueryCost, sqlQuickFixes,
     commands: () => commands, runs, notifications,
     describeOutput: new DescribeOutputService({
@@ -1167,6 +1167,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     }, hintBudget),
     monaco, documents, connections, backend, sqlLanguage, objectSearch, settings, quickInput, editorPeek, editorGroups, panes, workspace, queries, events
   })
+  queries.showGeneratedLine = data => { void queryHints.runReview.ask({ ...data, expanded: true, detail: 'Generated preview · line ' + data.line }) }
   costHints = queryHints
   const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, sqlDiagnostics, sqlQuickFixes, bigQueryCostHygiene, queryHints, search: objectSearch })
   // A dependency is shown as Search Objects' Reveal shows a hit; a failed walk says why in the command banner.

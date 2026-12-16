@@ -89,7 +89,8 @@ internal static partial class GoogleSqlQueryHintChecks
             Bind("SELECT NULL", ["nullability"]) is { IsIncomplete: false, Items: [_, { Type: null, Nullable.Value: true }] } &&
             Bind("SELECT mystery FROM Orders", ["ordinal"]) is { IsIncomplete: false, Items: [_, { Ordinal: 1, Type: null, Nullable: null }] } &&
             Bind("SELECT 1", ["lineage"]) is { Items.Count: 2, IsIncomplete: false } &&
-            Bind("SELECT 1", ["outputType", "lineage", "ctePreview"]) is { Reasons: ["unsupported"], Items: [_, { Type.Value.Base: "INT64" }] },
+            Bind("SELECT 1", ["outputType", "lineage", "ctePreview"]) is { IsIncomplete: false, Items: [_, { Type.Value.Base: "INT64" }] } &&
+            Bind("SELECT 1", ["outputType", "lineage", "duration"]) is { Reasons: ["unsupported"], Items: [_, { Type.Value.Base: "INT64" }] },
             "GoogleSQL supports independent families and marks partial family coverage");
         const string focused = "DECLARE x INT64; SELECT 1; SELECT x; SELECT 2;";
         var at = focused.IndexOf("SELECT x", StringComparison.Ordinal);

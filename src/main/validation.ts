@@ -1,6 +1,7 @@
 import { z } from 'zod'
+import { maxSafetyScriptCharacters, safetyCategories, type ClassifySafetyResult } from '../shared/safety/guardrails'
+import { ctePreviewLimits, verifiedCteRead } from '../shared/query-hints/cte-preview'
 import { queryRunHintsSchema, validateRunResult } from '../shared/query-hints/run-evidence'
-import { maxSafetyScriptCharacters, safetyCategories } from '../shared/safety/guardrails'
 import { lineMapSchema, resolveStatementResultSchema } from '../shared/statement-scope'
 import { deleteProfileRequestSchema, formatSqlRequestSchema, formatSqlResultSchema, setScopedDefaultRequestSchema, sqlFormatProfileSchema } from '../shared/formatting'
 import { planParseSchema, planDocumentSchema } from '../shared/plans'
@@ -238,8 +239,12 @@ export const requestSchemas = {
     dialect: z.enum(['sqlserver', 'bigquery']).optional(),
     connectionId: connectionId.optional(),
     startLine: lineNumber.optional(),
-    allowDeclareInReadOnly: z.boolean().optional()
-  }).strict(),
+    allowDeclareInReadOnly: z.boolean().optional(),
+    ctePreviewRows: z.int().min(1).max(ctePreviewLimits.rows).optional()
+  }).strict().refine(p => p.ctePreviewRows === undefined || (
+    !!p.dialect && !!p.connectionId && !p.allowDeclareInReadOnly && (p.startLine ?? 1) === 1 &&
+    p.sql.length > 0 && p.sql.length <= ctePreviewLimits.characters
+  )),
   'language.resolveStatement': z.object({
     sql: z.string().max(maxScriptCharacters, tooLargeScript),
     line: lineNumber,
@@ -334,7 +339,8 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
       readOnlyReason: z.string().max(1024).optional()
     }).strict()).max(100_000),
     hasSyntaxErrors: z.boolean(),
-    readOnlySafe: z.boolean()
+    readOnlySafe: z.boolean(),
+    verifiedCteRead: z.literal(true).optional()
   }).strict(),
   'language.resolveStatement': resolveStatementResultSchema,
   'language.formatSql': formatSqlResultSchema,
@@ -368,6 +374,10 @@ export function validateResult(method: RpcMethod, value: unknown, params?: unkno
   if (!schema) return value
   const parsed = schema.safeParse(value)
   if (!parsed.success) throw new Error('The backend sent an invalid answer.')
+  if (method === 'language.classifySafety' && (parsed.data as ClassifySafetyResult).verifiedCteRead) {
+    const request = requestSchemas[method].safeParse(params)
+    if (!request.success || !verifiedCteRead(request.data, parsed.data as ClassifySafetyResult)) throw new Error('The backend sent an invalid answer.')
+  }
   if (method === 'language.describeOutput') {
     const request = describeOutputRequestSchema.safeParse(params)
     if (!request.success || !matchesDescribeRequest(parsed.data as DescribeOutputResult, request.data)) throw new Error('The backend sent an invalid answer.')

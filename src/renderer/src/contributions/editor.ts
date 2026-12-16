@@ -123,6 +123,7 @@ export function editorContribution({ commands, documents, editorOptions, editorG
       queryHints?.inspect(id, reason => commands.reportWarning(reason ?? 'There are no visible hints to inspect. Try Show Query Hints Now or check Query Hints in Options.'))
     })),
     commands.register('editor.showQueryHints', hintCommand(id => { queryHints?.toggleReveal(id) })),
+    commands.register('editor.previewQueryCte', hintCommand(id => { queryHints?.previewCte(id) }, false, id => !!queryHints?.canPreviewCte(id))),
     commands.register('editor.traceQueryColumn', hintCommand(id => {
       const missing = () => commands.reportWarning('Place the caret on a column with a known source or destination.')
       if (!queryHints?.trace(id, missing)) missing()

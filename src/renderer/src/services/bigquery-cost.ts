@@ -182,14 +182,14 @@ interface Entry {
   /** The dry run in flight (one per document); `again` asks for another once it settles, since the text changed. */
   running?: Promise<void>
   again?: boolean
-  /** Bumped by every edit, context change and execution: a dry run's answer for an older revision is dropped. */
+  /** Bumped by edits, context changes and source executions: a dry run's answer for an older revision is dropped. */
   revision: number
   /** The text, dataset and parameter signature the current estimate is for, so Execute reuses it instead of dry-running the same text again. */
   estimated?: { readonly sql: string; readonly dataset?: string; readonly paramSig?: string; readonly result: BigQueryDryRunResult }
   /** The incomplete-estimate prompt asks once per tab (docs/bigquery.md, Cost). */
   warnedIncomplete?: boolean
-  /** The revision Execute last ran: a run that finishes after an edit leaves the newer state alone. */
-  executed?: number
+  /** Source revision last executed, or a unique preview owner that can never match a source revision. */
+  executed?: number | symbol
   /** The connection (id and generation) whose saved prompt choice was read. */
   read?: string
   /** Temporary estimate override while holding Ctrl+Shift to preview a single resolved statement. */
@@ -820,29 +820,32 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   /** Approval is returned only to the owner of this invocation. No cached boolean, skipped
    * check or background estimate can approve an editor action. */
   async approveStatement(id: string, sql: string, kind: string, fresh: boolean, reuse: boolean,
-    signal: AbortSignal, current: () => boolean, lineMap?: readonly LineMapSegment[]) {
+    signal: AbortSignal, current: () => boolean, lineMap?: readonly LineMapSegment[], generated = false) {
     const entry = this.entries.get(id), connection = this.connection(id), dataset = this.dataset(id)
     if (!entry || !connection || !current() || signal.aborted || this.disposed || sql.length > dryRunLimits.hintCharacters ||
       (lineMap?.length ?? 0) > 1 || this.deps.documents.get(id)?.multiMode) return
     this.invalidateHintEvidence(id)
-    // Taking over a pending edit also retires the previous text's marker and chip. A
-    // statement within a script cannot clear a current error elsewhere in that script.
-    const prior = entry.previewActive ? entry.previewPrior : this.getSnapshot().get(id)
+    // A generated CTE checks different SQL. Preserve the source diagnostics, Ctrl+Shift
+    // preview and cost chip. A partial run cannot replace a current error elsewhere in a script.
+    const prior = generated ? undefined : entry.previewActive ? entry.previewPrior : this.getSnapshot().get(id)
     const diagnostic = prior?.phase === 'refused' || prior?.phase === 'parameters' || prior?.phase === 'unavailable'
-    const retire = entry.timer !== undefined || entry.again || prior?.phase === 'checking' ||
-      diagnostic && entry.model.getValue().trim() === sql.trim()
-    clearTimeout(entry.timer)
-    entry.timer = undefined
-    entry.again = false
-    entry.previewSeq = (entry.previewSeq ?? 0) + 1
-    entry.previewActive = false
-    entry.previewPrior = undefined
-    const revision = ++entry.revision
-    entry.executed = !retire && diagnostic ? undefined : revision
+    const retire = !generated && (entry.timer !== undefined || entry.again || prior?.phase === 'checking' ||
+      diagnostic && entry.model.getValue().trim() === sql.trim())
+    const revision = generated ? entry.revision : ++entry.revision
+    const execution = generated || !retire && diagnostic ? Symbol() : revision
+    entry.executed = execution
+    if (!generated) {
+      clearTimeout(entry.timer)
+      entry.timer = undefined
+      entry.again = false
+      entry.previewSeq = (entry.previewSeq ?? 0) + 1
+      entry.previewActive = false
+      entry.previewPrior = undefined
+      if (retire) this.clearMarkers(entry)
+      this.put(id, retire ? undefined : prior)
+    }
     const owned = () => !signal.aborted && !this.disposed && this.entries.get(id) === entry &&
-      entry.revision === revision && this.connection(id)?.id === connection.id && this.dataset(id) === dataset && current()
-    if (retire) this.clearMarkers(entry)
-    this.put(id, retire ? undefined : prior)
+      entry.executed === execution && entry.revision === revision && this.connection(id)?.id === connection.id && this.dataset(id) === dataset && current()
     if (!owned()) return
     const answer = await this.deps.api.bigQueryDryRun({
       connectionId: connection.id, sql, ...dataset ? { dataset } : { noDefaultDataset: true },
@@ -857,8 +860,9 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       return
     }
     if (!await this.prompts(connection, result, entry, signal, undefined, id, owned) || !owned()) return
-    entry.estimated = { sql, dataset, paramSig: '', result: costOnly(result) }
-    return { epoch: result.contextEpoch, current: owned }
+    // Never place transient preview text into the editor's estimate cache.
+    if (!generated) entry.estimated = { sql, dataset, paramSig: '', result: costOnly(result) }
+    return { epoch: result.contextEpoch, current: owned, ...generated && result.bytesPresent && { bytes: result.bytesProcessed } }
   }
 
   /** Free dry-run estimate for a resolved statement-at-caret slice while holding Ctrl+Shift (restored on release). */

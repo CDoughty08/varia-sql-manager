@@ -111,6 +111,7 @@ export function selectionState(selections: readonly Span[]) {
 export function activeScope(scopes: Scope[], caret: number) {
   let current: Scope | undefined, boundary: Scope | undefined
   for (const scope of scopes) {
+    if (scope.parent !== undefined) continue
     const { start, end } = scope.span
     if (start <= caret && caret < end && (!current || end - start <= current.span.end - current.span.start)) current = scope
     if (caret === end && (!boundary || start > boundary.span.start)) boundary = scope
@@ -130,7 +131,7 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
   const roots = new Map<number, number>()
   const scopes = graph.items.filter((node): node is Scope => node.kind === 'scope')
   for (const node of scopes) roots.set(node.id, node.parent === undefined ? node.id : roots.get(node.parent) ?? node.id)
-  const current = activeScope(scopes.filter(node => node.parent === undefined), caret)
+  const current = activeScope(scopes, caret)
   const hiddenTypes = new Set<number>()
   if (!settings['textEditor.queryHints.outputType.ctes'] && scopes.some(node => node.declarationKind === 'cte')) {
     // A declaration spans the whole CTE. Later set arms can be siblings of its first arm,

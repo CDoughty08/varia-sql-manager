@@ -25,13 +25,12 @@ const size = 'textEditor.sql.tabSize'
 it('registers the working projection and inspection controls and no future settings', () => {
   expectTypeOf<Extract<SettingKey, `textEditor.queryHints.${string}`>>().toEqualTypeOf<ActiveHintKey>()
   expectTypeOf<SettingsValues[typeof output]>().toEqualTypeOf<'inherit' | 'off' | 'smart' | 'onDemand' | 'statement' | 'always'>()
-  expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.ctePreview.mode'>>().toBeNever()
   expect(settingsPatchSchema.safeParse({ 'textEditor.queryHints.nullability.states': 'changed' }).success).toBe(true)
   expect(defaultSettings['textEditor.queryHints.nullability.states']).toBe('nullable')
   expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage', 'starCount', 'starPreview', 'starAction', 'argument', 'relationship', 'partialKey', 'implicitConversion', 'narrowing',
     'cteColumns', 'cteReferences', 'cteSchema', 'tempColumns', 'tempReads', 'tempWrites', 'tempSchema',
     'objectKind', 'objectColumns', 'objectIndexes', 'objectPeek', 'describeSchema', 'scanBytes', 'scanCost', 'estimateDetails',
-    'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob'])
+    'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob', 'ctePreview'])
   expect(settingKeys.filter(key => key.startsWith('textEditor.queryHints.'))).toEqual(activeHintSettings.definitions.map(def => def.key))
   for (const key of ['outputType.computed', 'outputType.aggregates', 'outputType.windows', 'nullability.origin',
     'setMapping.typeDetail', 'insertTarget.targetType', 'implicitConversion.writes', 'narrowing.encoding', 'narrowing.certain']) {
@@ -43,7 +42,7 @@ it('registers the working projection and inspection controls and no future setti
   for (const value of [-1, 0, 1, 8, 9, 1.5]) {
     expect(settingsPatchSchema.safeParse({ [depth]: value }).success).toBe(Number.isInteger(value) && value >= 0 && value <= 8)
   }
-  for (const key of ['ctePreview.mode', 'objectIndexes.bigquery.mode']) {
+  for (const key of ['viewPlan.mode', 'objectIndexes.bigquery.mode']) {
     expect(settingsPatchSchema.safeParse({ ['textEditor.queryHints.' + key]: true }).success).toBe(false)
     expect(Object.hasOwn(defaultSettings, 'textEditor.queryHints.' + key)).toBe(false)
   }

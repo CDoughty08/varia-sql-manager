@@ -1065,6 +1065,11 @@ export const commandCatalog = {
     precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
     menus: [{ menu: 'editor.queryHints', group: '1_inspect', order: 2, title: 'Show Hints Now', mnemonic: 's' }]
   },
+  'editor.previewQueryCte': {
+    title: 'Preview CTE at Caret', category: 'View', keywords: ['query', 'hints', 'common', 'table', 'expression', 'review'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Show query hints and place the caret in a supported CTE definition.',
+    menus: [{ menu: 'editor.queryHints', group: '1_inspect', order: 3, title: 'Preview CTE at Caret', mnemonic: 'e' }]
+  },
   'editor.traceQueryColumn': {
     title: 'Trace Query Column', category: 'View', keywords: ['codelens', 'query', 'hints', 'lineage', 'insert', 'union'], providers: both,
     precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Select a column in a single-target query and enable tracing in Query Hints.',

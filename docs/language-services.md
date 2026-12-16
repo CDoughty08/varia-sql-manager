@@ -135,7 +135,6 @@ When a wildcard feeds an INSERT, the editor can label a specific expanded column
 This works with **Expand** and **Preview columns** turned off. The editor needs the complete column
 order and both types. A GoogleSQL `REPLACE` uses the replacement expression’s type. A missing
 source or an uncertain match leaves the warning hidden.
-
 ### Find the source of an output
 
 Turn on **Column source** for aliases or all supported outputs. If a common table expression (CTE) named
@@ -201,7 +200,6 @@ to see more. **Appearance** controls icons, density and the number of items per 
 The schema and reference lists use local facts. Unknown types stay blank. Opening **Peek** explicitly
 asks the existing object inspector for that object's metadata. It uses the captured object even when
 the caret is elsewhere. Editing the text or changing the target retires pending actions.
-
 ### Ask SQL Server for the output schema
 
 Open a new connected SQL Server tab with a simple SELECT and clear any selection. Choose **Describe Output
@@ -291,6 +289,28 @@ Run hints last only in memory. Editing the text, changing targets or sessions, o
 clear them. Undoing an edit cannot restore them. A selection must match a complete statement in the editor.
 Scripts, parameterized BigQuery jobs, previews and sessions with uncertain defaults can have no run hints.
 If an earlier run changed the session in ways Varia cannot verify, use a new query tab for your next run.
+
+### Preview one common table expression
+
+Use **Show Query Hints Now** to reveal **Preview CTE** beside a supported definition. Place the caret in
+the definition and choose **Preview CTE at Caret** or use **Inspect Query Hints** to choose a label.
+The review shows the target, the required earlier definitions and a generated SELECT with TOP in SQL
+Server or LIMIT in BigQuery. It leaves out the consuming statement, even when it writes data. Inspection
+creates no tab, runs no query or dry run and records no history.
+
+Set **Preview CTE data** separately under **Text Editor › Query Hints › Statements**. Choose a compact or
+expanded SQL review and a row limit from 1 to 1,000. A row limit does not cap BigQuery bytes scanned.
+A disconnected tab, an uncertain session, an open or unconfirmed transaction, a selection or an unverified
+table, view or function can limit a preview to inspection. Execution requires each referenced column to
+resolve to a single local input.
+Joins, set operations, duplicate output names and unresolved columns stay inspection-only. Recursive
+definitions, parameters and ambiguous table references can hide the preview entirely.
+
+For a verified, self-contained read, choose **Run preview** to submit the displayed SQL in Read-Only mode.
+It uses the source tab’s connection and replaces that tab’s output. Safety checks, BigQuery estimates,
+billing limits and query history settings apply as for other executions. Cancel in the source tab or close
+its results as usual. Error lines refer to the generated SQL. Review again if you switch away from the editor,
+change the target or open another review while approval is pending.
 
 ### Control what appears
 

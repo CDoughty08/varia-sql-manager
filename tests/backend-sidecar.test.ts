@@ -21,6 +21,7 @@ import { planDocumentSchema } from '../src/shared/plans'
 import { liveEndSchema, liveEventSchema, liveUpdateResultSchema, type BackendLiveEvent } from '../src/shared/live/schema'
 import { languageStatusSchema } from '../src/shared/language-service'
 import { validateRequest, validateResult } from '../src/main/validation'
+import { buildCtePreview } from '../src/shared/query-hints/cte-preview'
 
 // The Release build, as CI checks it: npm run check builds it before vitest runs.
 const dll = resolve('backend/Varia.Backend/bin/Release/net11.0/Varia.Backend.dll')
@@ -111,6 +112,35 @@ function header(kind: number, length: number, id = 1, arg = 0, flags = 0, magic 
 const requestFrame = (id: number, value: unknown) => encodeFrame(FrameKind.REQUEST, id, 0, encodeControl(value))
 
 describe('real .NET sidecar over protocol v2', () => {
+  it.each(['sqlserver', 'bigquery'] as const)('checks %s CTE preview offsets, bounded SQL and disconnected proof over the wire', async providerId => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    const bq = providerId === 'bigquery'
+    const alias = bq ? '`chosen`' : '[chosen]'
+    const first = "base_cte AS (\r\n SELECT '🍐' AS fruit\r\n)"
+    const chosen = alias + ' AS (SELECT (SELECT fruit FROM base_cte) AS fruit)'
+    const clause = 'WITH ' + first + ', unused AS (SELECT 999 AS x), ' + chosen
+    const text = (bq ? 'INSERT INTO changes ' : '') + clause + (bq ? ' ' : ' INSERT INTO changes ') + 'SELECT * FROM ' + alias
+    const params: BackendMethods['language.queryHints']['params'] = {
+      documentId, requestId: crypto.randomUUID(), context: { providerId }, version: 1, text, families: ['ctePreview']
+    }
+    try {
+      const result = await call(connection, 'language.queryHints', params)
+      expect(validateResult('language.queryHints', result, params)).toEqual(result)
+      expect(result.ctePreviews?.map(anchor => anchor.name)).toEqual(['base_cte', 'unused', 'chosen'])
+      const preview = buildCtePreview(providerId, text, result.ctePreviews![2], 37)!
+      expect(preview.verifiedDependencies).toBe(false)
+      expect(preview.sql).toBe('WITH\n' + first + ',\n' + chosen + '\n' +
+        (bq ? 'SELECT * FROM `chosen` LIMIT 37;' : 'SELECT TOP (37) * FROM [chosen];'))
+      const safety = { dialect: providerId, sql: preview.sql }
+      const answer = await call(connection, 'language.classifySafety', safety)
+      expect(validateResult('language.classifySafety', answer, safety)).toEqual(answer)
+      expect(answer.verifiedCteRead).toBeUndefined()
+      await expect(call(connection, 'language.classifySafety', { ...safety, ctePreviewRows: 37 })).rejects.toMatchObject({ code: 'INVALID_PARAMS' })
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
+
   it.each(['sqlserver', 'bigquery'] as const)('proves %s conversion direction and length evidence with other families hidden', async providerId => {
     const connection = sharedBackend(), documentId = crypto.randomUUID()
     let version = 0

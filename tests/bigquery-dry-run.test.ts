@@ -247,6 +247,59 @@ describe('matching BigQuery query hint evidence', () => {
     f.service.dispose()
   })
 
+  it('returns preview bytes without caching generated SQL for normal execution', async () => {
+    const f = fixture()
+    const sql = 'WITH c AS (SELECT 1 AS n) SELECT * FROM c LIMIT 7'
+    f.replies.push(ok())
+    const receipt = await f.service.approveStatement(f.tab.id, sql, 'select', true, false, new AbortController().signal, () => true, undefined, true)
+    expect(receipt?.bytes).toBe(GiB)
+    expect(f.service.estimateFor(f.tab.id, sql)).toBeUndefined()
+    f.replies.push(ok({ incomplete: 'lowerBound', bytesPresent: false, bytesProcessed: 0 }))
+    const incomplete = await f.service.approveStatement(f.tab.id, sql, 'select', true, false, new AbortController().signal, () => true, undefined, true)
+    expect(f.asked).toHaveLength(1)
+    expect(receipt?.current()).toBe(false)
+    expect(incomplete?.current()).toBe(true)
+    expect(incomplete?.bytes).toBeUndefined()
+    f.service.dispose()
+  })
+
+  it.each(['refused', 'scheduled', 'checking'])('keeps %s source diagnostics independent of a generated CTE execution', async phase => {
+    const f = fixture({ 'textEditor.googleSql.dryRunDiagnostics': true })
+    const source = 'WITH c AS (SELECT 1 AS n) SELECT missing FROM c'
+    const generated = 'WITH\nc AS (SELECT 1 AS n)\nSELECT * FROM `c` LIMIT 7;'
+    const error = 'Unrecognized name: missing at [1:34]'
+    const refusal = { ok: false, code: 'SQL_ERROR', error } as ApiResult<BigQueryDryRunResult>
+    f.model.edit(source)
+    if (phase !== 'scheduled') f.tick()
+    if (phase === 'refused') {
+      f.pending[0].resolve(refusal)
+      await f.settle()
+    }
+    const state = () => f.service.getSnapshot().get(f.tab.id)
+    const prior = state(), markers = f.markers.mock.calls.length
+    expect(prior?.phase).toBe(phase === 'scheduled' ? undefined : phase)
+    f.replies.push(ok())
+    const receipt = await f.service.approveStatement(f.tab.id, generated, 'select', true, false, new AbortController().signal, () => true, undefined, true)
+    expect(receipt?.current()).toBe(true)
+    expect(state()).toBe(prior)
+    f.docs.events.emit({ type: 'query.finished', tabId: f.tab.id, queryId: 'preview',
+      summary: { job: { project: 'acme-analytics', jobId: 'j', bytesProcessed: 0 } } as never })
+    expect(state()).toBe(prior)
+    expect(f.markers).toHaveBeenCalledTimes(markers)
+    if (phase === 'scheduled') f.tick()
+    if (phase !== 'refused') {
+      expect(f.pending).toHaveLength(1)
+      f.pending[0].resolve(refusal)
+      await f.settle()
+    }
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledWith(expect.objectContaining({ sql: source }))
+    expect(state()).toEqual({ phase: 'refused', message: error })
+    expect(f.service.status(f.tab.id)?.label).toBe('BigQuery: 1 error')
+    expect(f.markers.mock.calls.at(-1)?.[2]).toEqual([expect.objectContaining({ startColumn: 34 })])
+    f.service.dispose()
+  })
+
   it('rejects failed, stale, incompatible or incomplete execution evidence without an approval', async () => {
     const f = fixture()
     const stop = new AbortController()

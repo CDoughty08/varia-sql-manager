@@ -7,6 +7,7 @@ import type { CommandArgs } from '../src/renderer/src/core/types'
 import type { EditorPeekService } from '../src/renderer/src/languages/EditorPeekService'
 import { editorContribution } from '../src/renderer/src/contributions/editor'
 import { QueryHintController } from '../src/renderer/src/editor/QueryHintController'
+import * as previewActions from '../src/renderer/src/editor/query-hint-cte'
 import { queryHintActions } from '../src/renderer/src/editor/query-hint-actions'
 import type { QueryRunEvidence } from '../src/renderer/src/services/query-run-evidence'
 import type { BigQueryEstimateEvidence } from '../src/renderer/src/services/bigquery-estimate-evidence'
@@ -148,7 +149,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: { te
   }
   const backend = { ...signal(), getSnapshot: () => ({ state: { status: 'ready', generation: 1 } }) }
   const connections = {
-    ...signal(), isLiveSqlServer: () => connected,
+    ...signal(), isLive: () => connected, isLiveSqlServer: () => connected,
     get: () => ({ id: connectionId, database: 'Sales', server: 'Example', generation: 1, options: { project: 'sales-demo' } })
   }
   const send = vi.fn<VariaApi['languageDescribeOutput']>(async request => ({ ok: true, value: {
@@ -268,7 +269,8 @@ describe('inspecting query hints in Monaco', () => {
     ] })
     const { slot, controller, editor, quickInput, execute, queryHints } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteReferences.mode': 'statement',
-      'textEditor.queryHints.trace.mode': 'always', 'textEditor.queryHints.trace.trigger': 'caret'
+      'textEditor.queryHints.trace.mode': 'always', 'textEditor.queryHints.trace.trigger': 'caret',
+      'textEditor.queryHints.ctePreview.mode': 'off'
     }, 1, { text: sql, graph: combined })
     const origin = { lineNumber: 3, column: 1 }
     editor.setPosition(origin)
@@ -484,7 +486,8 @@ const traceGraph = queryHintGraphSchema(insert).parse({
 
 function traceFixture(prefs: Partial<SettingsValues> = {}) {
   const setup = fixture({
-    'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.trace.mode': 'always', ...prefs
+    'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.trace.mode': 'always',
+    'textEditor.queryHints.ctePreview.mode': 'off', ...prefs
   }, 1, { text: insert, graph: traceGraph })
   setup.editor.setPosition({ lineNumber: 1, column: 15 })
   setup.slot.setVisible(true)
@@ -492,6 +495,215 @@ function traceFixture(prefs: Partial<SettingsValues> = {}) {
     owner.getLineDecorations(1)?.filter(d => d.options.className?.includes('query-hint-trace-'))
   return { ...setup, highlights }
 }
+
+function cteSample(extraSources = '') {
+  const text = 'WITH c AS (SELECT 1 AS n) SELECT n FROM c' + extraSources
+  const span = { start: 5, end: text.indexOf(')') + 1 }
+  return { text, graph: { ...graph, items: [], ctePreviews: [{
+    name: 'c', identifier: { start: 5, end: 6 }, span, statement: { start: 0, end: text.length },
+    definitions: [span], verifiedDependencies: false
+  }] } }
+}
+
+it.each([' ', '\t', ''])('keeps the CTE preview at a statement boundary only before whitespace (separator %j)', async separator => {
+  const first = cteSample(';')
+  const { slot, editor, controller, quickInput } = fixture({
+    'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.ctePreview.mode': 'statement'
+  }, 1, { ...first, text: first.text + separator + 'SELECT 2' })
+  slot.setVisible(true)
+  await tick()
+  expect(controller.inspect(tab)).toBe(true)
+  expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['Preview CTE c'])
+  quickInput.hide('cancel')
+  editor.setPosition({ lineNumber: 1, column: first.text.length + 1 })
+  await tick()
+  expect(controller.inspect(tab)).toBe(separator !== '')
+})
+
+async function runAndPreviewFixture() {
+  const sample = cteSample()
+  sample.graph.ctePreviews[0].verifiedDependencies = true
+  const setup = fixture({
+    'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.ctePreview.mode': 'always',
+    'textEditor.queryHints.run.mode': 'always', 'textEditor.queryHints.run.readsOnly': false
+  }, 1, { ...sample, connected: true })
+  const { slot, controller, editor, doc, queries, quickInput } = setup
+  Object.assign(doc, { database: 'Sales' })
+  Object.assign(queries, { canRunCte: () => true })
+  editor.setPosition({ lineNumber: 1, column: 12 })
+  slot.setVisible(true)
+  await tick()
+  const chooseRun = () => {
+    expect(controller.inspect(tab)).toBe(true)
+    const run = quickInput.getSnapshot().rows.findIndex(row => row.item.label === 'Run this statement')
+    expect(run).toBeGreaterThanOrEqual(0)
+    quickInput.accept(run)
+  }
+  return { ...setup, chooseRun }
+}
+
+it('retires a resolving Run even when a newer Preview CTE is cancelled at the same caret', async () => {
+  const { controller, queries, resolvePositioned, chooseRun } = await runAndPreviewFixture()
+  const resolve = resolvePositioned.getMockImplementation()!
+  const pending = deferred<void>()
+  resolvePositioned.mockImplementationOnce(async () => { await pending.promise; return resolve() })
+  chooseRun()
+  await tick()
+  expect(resolvePositioned).toHaveBeenCalledOnce()
+  const preview = controller.previewCte(tab)
+  expect(controller.runReview.getSnapshot()?.title).toBe('Preview CTE c')
+  controller.runReview.cancel()
+  await preview
+  pending.resolve()
+  await tick()
+  expect(controller.runReview.getSnapshot()).toBeUndefined()
+  expect(queries.execute).not.toHaveBeenCalled()
+})
+
+it.each(['Run', 'Preview CTE'])('retires the %s dispatch grant as soon as the other action starts', async first => {
+  const { controller, queries, chooseRun } = await runAndPreviewFixture()
+  const pending = deferred<void>(), current = vi.fn()
+  queries.execute.mockImplementationOnce(async (_id, _preview, _rerun, args) => {
+    queries.version++
+    queries.notify()
+    current(args.lens.current())
+    await pending.promise
+    current(args.lens.current())
+  })
+  const preview = () => controller.previewCte(tab)
+  const runFirst = first === 'Run'
+  const firstReview = runFirst ? chooseRun() : preview()
+  await tick()
+  const request = controller.runReview.getSnapshot()!
+  expect(request.action).toBe(runFirst ? 'Run statement' : 'Run preview')
+  controller.runReview.answer(request, true)
+  await tick()
+  expect(current.mock.calls).toEqual([[true]])
+  const secondReview = runFirst ? preview() : chooseRun()
+  await tick()
+  expect(controller.runReview.getSnapshot()?.action).toBe(runFirst ? 'Run preview' : 'Run statement')
+  controller.runReview.cancel()
+  pending.resolve()
+  await tick()
+  await Promise.all([firstReview, secondReview])
+  expect(current.mock.calls).toEqual([[true], [false]])
+  expect(queries.execute).toHaveBeenCalledOnce()
+})
+
+it('offers CTE inspection only at a visible definition and revokes its keyboard command on change', async () => {
+  const sample = cteSample()
+  const { slot, controller, editor, model, queryHints, settings } = fixture({
+    'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.ctePreview.rows': 13
+  }, 1, sample)
+  slot.setVisible(true)
+  editor.setPosition({ lineNumber: 1, column: 12 })
+  await tick()
+  expect(queryHints).not.toHaveBeenCalled()
+  expect(controller.canPreviewCte(tab)).toBe(false)
+  controller.toggleReveal(tab)
+  await tick()
+  expect(queryHints.mock.calls[0][1]).toEqual(['ctePreview'])
+  expect(controller.canPreviewCte(tab)).toBe(true)
+  const preview = vi.spyOn(previewActions, 'reviewCte')
+  const ask = vi.spyOn(controller.runReview, 'ask').mockResolvedValue(false)
+  await controller.previewCte(tab)
+  expect(ask).toHaveBeenCalledWith(expect.objectContaining({ title: 'Preview CTE c', sql: 'WITH\nc AS (SELECT 1 AS n)\nSELECT TOP (13) * FROM [c];' }))
+  expect(ask.mock.calls[0][0].action).toBeUndefined()
+  const owns = preview.mock.calls[0][9]
+  expect(owns(0)).toBe(true)
+  controller.setMode(tab, 'ctePreview', 'off')
+  controller.restoreModes(tab)
+  await tick()
+  expect(owns(0)).toBe(false)
+  editor.setPosition({ lineNumber: 1, column: sample.text.length })
+  await tick()
+  expect(controller.canPreviewCte(tab)).toBe(false)
+  editor.setPosition({ lineNumber: 1, column: 12 })
+  await tick()
+  expect(controller.canPreviewCte(tab)).toBe(true)
+  settings.set({ 'textEditor.queryHints.ctePreview.mode': 'off' })
+  expect(controller.canPreviewCte(tab)).toBe(false)
+  model.setValue('SELECT 2')
+  await controller.previewCte(tab)
+  expect(ask).toHaveBeenCalledOnce()
+})
+
+it('checks the live CTE selection before the next paint without blocking on a pending Describe refresh', async () => {
+  const sample = cteSample()
+  const { slot, controller, editor, documents, queries } = fixture({
+    'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.ctePreview.mode': 'always',
+    'textEditor.queryHints.describeSchema.mode': 'always'
+  }, 1, { ...sample, connected: true })
+  editor.setPosition({ lineNumber: 1, column: 12 })
+  slot.setVisible(true)
+  await tick()
+  const ask = vi.spyOn(controller.runReview, 'ask').mockResolvedValue(false)
+  documents.notify()
+  expect(controller.canPreviewCte(tab)).toBe(true)
+  await controller.previewCte(tab)
+  editor.setPosition({ lineNumber: 1, column: sample.text.length })
+  expect(controller.canPreviewCte(tab)).toBe(false)
+  await controller.previewCte(tab)
+  expect(ask).toHaveBeenCalledOnce()
+  expect(queries.execute).not.toHaveBeenCalled()
+})
+
+it('releases a transient CTE review with its editor and cannot cancel a later review', async () => {
+  const { slot, controller, editor, queries } = fixture({
+    'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.ctePreview.mode': 'always'
+  }, 1, cteSample())
+  editor.setPosition({ lineNumber: 1, column: 12 })
+  slot.setVisible(true)
+  await tick()
+  const first = controller.previewCte(tab)
+  const old = controller.runReview.getSnapshot()!
+  expect(old.title).toBe('Preview CTE c')
+  slot.setVisible(false)
+  expect(controller.runReview.getSnapshot()).toBeUndefined()
+  slot.setVisible(true)
+  await tick()
+  const second = controller.previewCte(tab)
+  const live = controller.runReview.getSnapshot()!
+  expect(live).toBeDefined()
+  controller.runReview.answer(old, true)
+  expect(controller.runReview.getSnapshot()).toBe(live)
+  controller.runReview.cancel()
+  await Promise.all([first, second])
+  expect(queries.execute).not.toHaveBeenCalled()
+})
+
+it('keeps the keyboard preview tied to its retained action when Peek and CTE labels compete for space', async () => {
+  const names = Array.from({ length: 50 }, (_, i) => 't' + i)
+  const sample = cteSample(names.map(name => ', dbo.' + name).join(''))
+  const sql = sample.text
+  const objects = queryHintGraphSchema(sql).parse({ ...graph, items: [
+    { kind: 'scope', id: 0, span: { start: 0, end: sql.length }, returnsRows: true },
+    ...names.map((name, i) => {
+      const start = sql.indexOf('dbo.' + name)
+      return { kind: 'source', id: i + 1, scope: 0, usage: 'read', name: { value: name, evidence: 'syntax' },
+        span: { start, end: start + 4 + name.length }, object: { path: ['Sales', 'dbo', name], kind: 'table' } }
+    })
+  ] })
+  const { slot, controller, editor, settings, peek, queries } = fixture({
+    'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.maxItems': 100,
+    'textEditor.queryHints.objectKind.mode': 'always', 'textEditor.queryHints.objectPeek.mode': 'always',
+    'textEditor.queryHints.ctePreview.mode': 'always', 'textEditor.queryHints.ctePreview.priority': 100
+  }, 1, { text: sql, graph: { ...sample.graph, ...objects } })
+  editor.setPosition({ lineNumber: 1, column: 12 })
+  slot.setVisible(true)
+  await tick()
+  const ask = vi.spyOn(controller.runReview, 'ask').mockResolvedValue(false)
+  expect(controller.canPreviewCte(tab)).toBe(true)
+  await controller.previewCte(tab)
+  expect(ask).toHaveBeenCalledWith(expect.objectContaining({ title: 'Preview CTE c' }))
+  settings.set({ 'textEditor.queryHints.ctePreview.priority': 0 })
+  await tick()
+  expect(controller.canPreviewCte(tab)).toBe(false)
+  await controller.previewCte(tab)
+  expect(ask).toHaveBeenCalledOnce()
+  expect(peek).not.toHaveBeenCalled()
+  expect(queries.execute).not.toHaveBeenCalled()
+})
 
 function hintCommands({ controller, documents }: Pick<ReturnType<typeof fixture>, 'controller' | 'documents'>) {
   const reportWarning = vi.fn()
@@ -1894,7 +2106,7 @@ describe('editor query hints', () => {
     expect(controller.configure(tab, 'outputType')).toBe(true)
     expect(settings.openDialog).toHaveBeenCalledWith(undefined, 'textEditor.queryHints.outputType.mode')
     controller.toggleMute(tab)
-    settings.set({ 'textEditor.queryHints.defaultMode': 'off' })
+    settings.set({ 'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.ctePreview.mode': 'off' })
     controller.toggleReveal(tab)
     await tick()
     expect(queryHints).toHaveBeenCalledOnce()
@@ -1955,7 +2167,7 @@ describe('editor query hints', () => {
     expect(queryHints.mock.calls[0][1]).toEqual(['ordinal'])
     controller.toggleReveal(tab)
     await tick(100)
-    expect(queryHints.mock.calls[1][1]).toEqual(['nullability', 'ordinal', 'outputType'])
+    expect(queryHints.mock.calls[1][1]).toEqual(['ctePreview', 'nullability', 'ordinal', 'outputType'])
     controller.toggleReveal(tab)
     await tick(100)
     expect(queryHints.mock.calls[2][1]).toEqual(['ordinal'])
@@ -2052,7 +2264,8 @@ describe('editor query hints', () => {
   })
 
   it('shares one analysis while retaining editor-specific reveal, ownership and retirement', async () => {
-    const { controller, slot, editor, other, queryHints } = fixture()
+    // Keep both editors on the same analysis even after the revealing editor goes away.
+    const { controller, slot, editor, other, queryHints } = fixture({ 'textEditor.queryHints.ctePreview.mode': 'off' })
     const sibling = controller.bindEditor(other)
     slot.setVisible(true)
     sibling.setVisible(true)

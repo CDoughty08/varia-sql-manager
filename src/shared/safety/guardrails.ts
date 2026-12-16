@@ -46,6 +46,7 @@ export interface ClassifySafetyParams {
   readonly connectionId?: string
   readonly startLine?: number
   readonly allowDeclareInReadOnly?: boolean
+  readonly ctePreviewRows?: number
 }
 
 export interface ClassifySafetyResult {
@@ -53,6 +54,7 @@ export interface ClassifySafetyResult {
   readonly statements: readonly ClassifiedStatement[]
   readonly hasSyntaxErrors: boolean
   readonly readOnlySafe: boolean
+  readonly verifiedCteRead?: true
 }
 
 /** A positioned action must agree with the independently classified executable slice.

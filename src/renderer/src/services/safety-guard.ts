@@ -1,5 +1,6 @@
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { VariaApi } from '../../../shared/contracts'
+import { verifiedCteRead } from '../../../shared/query-hints/cte-preview'
 import {
   filterFlaggedStatements,
   matchesRunClassification,
@@ -138,7 +139,7 @@ export class SafetyGuardService implements Disposable {
     if (guard && !this.deps.api.classifySafety) return { allowed: false, unverified: true }
 
     const safety = safetySettingsOf(this.deps.settings.getSnapshot().values)
-    const allowDeclareInReadOnly = safety['queryExecution.safety.allowDeclareInReadOnly']
+    const allowDeclareInReadOnly = !guard?.cte && safety['queryExecution.safety.allowDeclareInReadOnly']
     const classifySafety = this.deps.api.classifySafety
     const classifyStartLine = lineMap?.length ? 1 : origin.line
     const provider = connection!.providerId ?? 'sqlserver'
@@ -155,18 +156,24 @@ export class SafetyGuardService implements Disposable {
       })
     }
 
-    if (doc.readOnlyLock) {
-      if (!classifySafety) return { allowed: true }
-      const classified = await classifySafety({
+    // Generated previews require a second verified read even on an unlocked tab with prompts off.
+    if (doc.readOnlyLock || guard?.cte) {
+      if (!classifySafety) return { allowed: !guard }
+      const request = {
         sql,
         connectionId: connection!.id,
         ...guard && { dialect: provider },
         startLine: classifyStartLine,
-        allowDeclareInReadOnly
-      })
+        allowDeclareInReadOnly,
+        ...guard?.cte && { ctePreviewRows: guard.cte.rows }
+      }
+      const classified = await classifySafety(request)
       if (this.disposed || signal.aborted || guard && !guard.current()) return { allowed: false }
       if (guard && (!classified.ok || !matchesRunClassification(classified.value, provider, guard.kind, classifyStartLine)))
         return { allowed: false, unverified: true }
+      // Preview coordinates cannot create or clear markers on the source document.
+      if (guard?.cte) return classified.ok && verifiedCteRead(request, classified.value)
+        ? { allowed: true } : { allowed: false, unverified: true }
       if (!classified.ok) {
         const fallback: ClassifiedStatement = {
           category: 'unparsed',

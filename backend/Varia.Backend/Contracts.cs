@@ -918,7 +918,8 @@ internal sealed record LanguageHydrateResult(List<LanguageHydrateOutcome> Outcom
 internal sealed record LanguageParseError(int Line, int Column, int Number, string Message);
 internal sealed record LanguageParseResult(IReadOnlyList<LanguageParseError> Errors, bool Truncated);
 /// <summary>language.classifySafety (QOL-02): static safety &amp; read-only classification for T-SQL and GoogleSQL scripts.</summary>
-internal sealed record ClassifySafetyArgs(string Sql, string? Dialect = null, string? ConnectionId = null, int StartLine = 1, bool AllowDeclareInReadOnly = false);
+internal sealed record ClassifySafetyArgs(string Sql, string? Dialect = null, string? ConnectionId = null, int StartLine = 1,
+    bool AllowDeclareInReadOnly = false, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? CtePreviewRows = null);
 internal sealed record ClassifiedStatement(
     string Category,
     string Kind,
@@ -932,7 +933,8 @@ internal sealed record ClassifiedStatement(
     string Summary,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetName = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReadOnlyReason = null);
-internal sealed record ClassifySafetyResult(string Dialect, IReadOnlyList<ClassifiedStatement> Statements, bool HasSyntaxErrors, bool ReadOnlySafe);
+internal sealed record ClassifySafetyResult(string Dialect, IReadOnlyList<ClassifiedStatement> Statements, bool HasSyntaxErrors, bool ReadOnlySafe,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? VerifiedCteRead = null);
 /// <summary>Compact line-mapping segment translating effective (synthesized) SQL lines back to 1-based source editor lines.
 /// Bounded to <see cref="QueryMessages.MaxLineMapSegments"/> (256) segments in both Zod and C#.</summary>
 internal sealed record LineMapSegment(

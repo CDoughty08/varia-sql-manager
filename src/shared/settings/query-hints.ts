@@ -226,7 +226,7 @@ export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTar
   'starCount', 'starPreview', 'starAction', 'argument', 'relationship', 'partialKey', 'implicitConversion', 'narrowing',
   'cteColumns', 'cteReferences', 'cteSchema', 'tempColumns', 'tempReads', 'tempWrites', 'tempSchema',
   'objectKind', 'objectColumns', 'objectIndexes', 'objectPeek', 'describeSchema', 'scanBytes', 'scanCost', 'estimateDetails',
-  'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob'] as const
+  'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob', 'ctePreview'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.describeSchema.scope',

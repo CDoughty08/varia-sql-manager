@@ -21,6 +21,7 @@ import { queryHintActions, type QueryHintAction } from './query-hint-actions'
 import { isRunHint, runLabels, runOptions, runOverlay } from './query-hint-runs'
 import { StatementReview } from './QueryRunReview'
 import { reviewAndRun, type RunTools } from './query-hint-execution'
+import { reviewCte } from './query-hint-cte'
 import { activeScope, projectionLabels } from './query-hint-projections'
 import { estimateLabels, estimateOverlay, estimateStatement } from './query-hint-estimates'
 import { mergeOutputSchema, withObservedSchema } from './query-hint-output-schema'
@@ -49,6 +50,7 @@ interface Tab {
   readonly provider: ProviderId
   readonly modes: Partial<Record<ActiveHintId, HintMode>>
   muted: boolean
+  cteRevision?: number
   runRevision: number
 }
 
@@ -84,6 +86,7 @@ interface Slot {
   picker?: number
   inspection?: { session: number, local: boolean }
   labels?: readonly QueryHintLabel[]
+  cteAtCaret?: { current(): boolean, run: QueryHintAction }
   stars?: WildcardHints
 }
 
@@ -390,6 +393,7 @@ export class QueryHintController implements Disposable {
       if ((id === 'implicitConversion' || id === 'narrowing') && !values['textEditor.queryHints.localInference']) return false
       const { mode } = resolveHintMode(values, id, view)
       if (id === 'run') return requestsHint(mode, view.reveal) && !!this.deps.execution && !!this.deps.runs?.executionContext(binding.id)
+      if (id === 'ctePreview') return requestsHint(mode, view.reveal) && !!this.deps.execution && !!this.deps.runs
       if (id !== 'trace') return requestsHint(mode, view.reveal)
       if (slot.trace.explicit) return requestsHint(mode, true)
       return values['textEditor.queryHints.trace.trigger'] !== 'command' && requestsHint(mode, view.reveal)
@@ -497,7 +501,22 @@ export class QueryHintController implements Disposable {
     slot.watch = undefined
   }
 
+  // Run and Preview CTE share the same review. A newer gesture also retires a pending
+  // resolution or dispatch approval, even if the new review is cancelled.
+  private async reviewExecution(slot: Slot, current: () => boolean, review: (signal: AbortSignal) => Promise<void>) {
+    const previous = this.runIntent
+    const intent = { slot, current, stop: new AbortController() }
+    this.runIntent = intent
+    previous?.stop.abort()
+    try {
+      if (!intent.stop.signal.aborted) await review(intent.stop.signal)
+    } finally {
+      if (this.runIntent === intent) this.runIntent = undefined
+    }
+  }
+
   private edited(slot: Slot) {
+    if (this.runIntent?.slot === slot) this.runIntent.stop.abort()
     const model = slot.editor.getModel()
     if (model) this.service.noteEdit(model)
     if (!slot.binding) { this.sync(); return }
@@ -524,6 +543,7 @@ export class QueryHintController implements Disposable {
     slot.clock = undefined
     slot.view?.dispose()
     slot.view = slot.facts = slot.labels = slot.run = undefined
+    slot.cteAtCaret = undefined
   }
 
   private present(slot: Slot) {
@@ -719,19 +739,45 @@ export class QueryHintController implements Disposable {
           priority: values['textEditor.queryHints.run.priority'],
           action: actions.push(() => {
             const revision = this.tabs.get(id)?.runRevision ?? 0, execution = this.deps.queries.executionVersion(id)
-            // Only a new click may replace a pending resolution. Parking an editor retires the
-            // old gesture, even if it returns with the same model and connection.
-            this.runIntent?.stop.abort()
-            const intent = { slot, stop: new AbortController(),
-              current: () => this.slots.get(editor) === slot && sameBinding(binding, this.binding(slot, execution)) &&
-                (this.tabs.get(id)?.runRevision ?? 0) === revision &&
-                resolveHintMode(this.deps.settings.getSnapshot().values, 'run', this.view(slot, binding)).mode !== 'off' }
-            this.runIntent = intent
-            return reviewAndRun(this.deps, tools, this.runReview, runs, id, binding.provider, editor, model,
-              anchor, intent.current, intent.stop.signal).finally(() => {
-              if (this.runIntent === intent) this.runIntent = undefined
-            })
+            const owned = () => this.slots.get(editor) === slot && sameBinding(binding, this.binding(slot, execution)) &&
+              (this.tabs.get(id)?.runRevision ?? 0) === revision &&
+              resolveHintMode(this.deps.settings.getSnapshot().values, 'run', this.view(slot, binding)).mode !== 'off'
+            return this.reviewExecution(slot, owned, signal => reviewAndRun(this.deps, tools, this.runReview,
+              runs, id, binding.provider, editor, model, anchor, owned, signal))
           }) - 1 })
+      }
+    }
+    let atCaret: QueryHintAction | undefined
+    if (tools && runs && facts?.ctePreviews && facts.items.length <= limit) {
+      const mode = this.mode(id, 'ctePreview'), revision = this.tabs.get(id)?.cteRevision
+      const hasSelection = selections.some(s => s.start !== s.end)
+      for (const anchor of facts.ctePreviews) {
+        const { start, end } = anchor.span
+        const inside = caret >= start && caret < end
+        const selected = selections.some(s => s.start !== s.end && s.start < end && s.end > start)
+        const current = anchor.statement.start <= caret && (caret < anchor.statement.end ||
+          caret === anchor.statement.end && (caret === text.length || /[\s;]/.test(text[caret])))
+        if (!showsHint(values, 'ctePreview', view, { smart: inside, current, hasSelection, selected })) continue
+        const { lineNumber: line, column } = model.getPositionAt(start)
+        const rows = values['textEditor.queryHints.ctePreview.rows']
+        const detail = values['textEditor.queryHints.ctePreview.detail'] === 'detailed'
+        const label: QueryHintLabel = {
+          line, column, statement: true, label: 'Preview CTE ' + anchor.name + (detail ? ' · up to ' + rows + (rows === 1 ? ' row' : ' rows') : ''),
+          evidence: 'Review the generated SQL for ' + anchor.name + ' without running it',
+          priority: values['textEditor.queryHints.ctePreview.priority'],
+          icon: values['textEditor.queryHints.appearance.icons'] ? 'eye' : undefined,
+          action: actions.push(() => {
+            const owned = (execution: number) => this.slots.get(editor) === slot && sameBinding(binding, this.binding(slot, execution)) &&
+              this.mode(id, 'ctePreview') === mode && this.tabs.get(id)?.cteRevision === revision &&
+              this.deps.documents.getSnapshot().activeId === id && !this.disposed && !this.isMuted(id)
+            const execution = this.deps.queries.executionVersion(id)
+            return this.reviewExecution(slot, () => owned(execution), signal => reviewCte(this.deps, tools, this.runReview,
+              runs, id, binding.provider, editor, model, anchor, owned, signal))
+          }) - 1
+        }
+        // Trimming the combined list below recreates action labels with new indices.
+        if (inside && label.action !== undefined) atCaret = actions[label.action]
+        items.push(label)
       }
     }
     limitHintLabels(items, actions, limit)
@@ -747,6 +793,7 @@ export class QueryHintController implements Disposable {
     slot.labels = items
     slot.facts = facts
     slot.run = run
+    if (atCaret && actions.includes(atCaret)) slot.cteAtCaret = { current: authorized, run: atCaret }
     slot.view = renderQueryHints(monaco, editor, quickInput, {
       current, holdInspection,
       activate: index => {
@@ -758,6 +805,7 @@ export class QueryHintController implements Disposable {
           stop()
           clearTimeout(slot.clock)
           slot.view = slot.facts = slot.labels = slot.run = slot.clock = undefined
+          slot.cteAtCaret = undefined
         }
       },
       cancelHover: () => editorPeek.cancelHover()
@@ -814,6 +862,7 @@ export class QueryHintController implements Disposable {
     if (!slot?.binding) return false
     const tab = this.tab(slot.binding)
     tab.muted = !tab.muted
+    tab.cteRevision = (tab.cteRevision ?? 0) + 1
     tab.runRevision++
     for (const other of this.slots.values()) if (other.binding?.id === id) {
       this.release(other)
@@ -855,6 +904,14 @@ export class QueryHintController implements Disposable {
       quickInput.setMessage({ severity: 'info', text: inspectionReason[reason] })
     return true
   }
+
+  private caretPreview(id: string) {
+    const action = this.target(id)?.cteAtCaret
+    if (action?.current() && !this.isMuted(id)) return action.run
+  }
+
+  canPreviewCte(id: string) { return !!this.caretPreview(id) }
+  previewCte(id: string) { return this.caretPreview(id)?.() }
 
   canTrace(id: string) {
     const slot = this.target(id)
@@ -909,6 +966,7 @@ export class QueryHintController implements Disposable {
     const slot = this.target(id)
     if (!slot?.binding || !activeHintIds.includes(hint) || !supportsHint(hint, slot.binding.provider) || !Object.hasOwn(hintModeLabels, mode)) return false
     const tab = this.tab(slot.binding)
+    if (hint === 'ctePreview' && mode !== this.mode(id, hint)) tab.cteRevision = (tab.cteRevision ?? 0) + 1
     if (hint === 'run' && this.mode(id, hint) !== mode) tab.runRevision++
     if (mode === 'inherit') delete tab.modes[hint]
     else tab.modes[hint] = mode
@@ -921,6 +979,7 @@ export class QueryHintController implements Disposable {
     const slot = this.target(id)
     if (!slot?.binding) return false
     const tab = this.tab(slot.binding)
+    if (tab.modes.ctePreview) tab.cteRevision = (tab.cteRevision ?? 0) + 1
     if (tab.modes.run) tab.runRevision++
     for (const hint of activeHintIds) delete tab.modes[hint]
     this.deps.runs?.optionsChanged(id)

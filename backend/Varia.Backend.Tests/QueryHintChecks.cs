@@ -54,6 +54,7 @@ internal static class QueryHintChecks
             credential = new { source = "anonymous" } }, "connections.connect");
         var seen = fake.Seen.Count;
         GoogleSqlQueryHintChecks.Run(check, service.BigQuery.Find(bq.Id)!);
+        await QueryCtePreviewChecks.Run(check, service, sqlId, bq.Id, Wire);
         check(service.Methods.Contains("language.queryHints") && service.LaneOf("language.queryHints") == RequestLane.Metadata &&
             ((LanguageStatus)await Invoke(new { }, "language.status")).Providers is [{ Id: Providers.SqlServer }],
             "HELLO advertises background hints for both providers without advertising GoogleSQL IntelliSense");
@@ -445,19 +446,24 @@ internal static class QueryHintChecks
         }
         var items = NewFacts();
         for (int i = 1; i <= 2_000; i++) items.Add(new QueryHintItem(i, "expression", new(7, 8), Scope: 0));
+        const string sqlWithCte = "WITH c AS (SELECT 1 AS x) SELECT t.* FROM c CROSS JOIN t";
+        var statement = new QueryHintSpan(0, sqlWithCte.Length);
+        var definition = new QueryHintSpan(5, sqlWithCte.IndexOf(')') + 1);
+        var star = new QueryHintSpan(sqlWithCte.IndexOf("t.*", StringComparison.Ordinal), sqlWithCte.IndexOf('*') + 1);
         var withRun = new QueryHintBuilder(Request(Providers.SqlServer, Id()) with
-            { Families = ["run", "starCount"], Focus = null, Text = "SELECT * FROM t" }, 0);
-        withRun.RunAnchor(new(new(0, 15), "select", false));
+            { Families = ["run", "starCount", "ctePreview"], Focus = null, Text = sqlWithCte }, 0);
+        withRun.RunAnchor(new(statement, "select", false));
+        withRun.Preview(new("c", new(5, 6), definition, statement, [definition], false));
         withRun.Project(new(["d", "dbo", "t"], ["x"]));
-        withRun.Add(new QueryHintItem(0, "scope", new(0, 15)));
-        withRun.Add(new QueryHintItem(1, "star", new(7, 8), Scope: 0, Source: 2));
-        withRun.Add(new QueryHintItem(2, "source", new(14, 15), Scope: 0, Path: ["d", "dbo", "t"]));
-        for (int i = 3; i < QueryHintBuilder.MaxItems - 1; i++)
+        withRun.Add(new QueryHintItem(0, "scope", statement));
+        withRun.Add(new QueryHintItem(1, "star", star, Scope: 0, Source: 2));
+        withRun.Add(new QueryHintItem(2, "source", new(statement.End - 1, statement.End), Scope: 0, Path: ["d", "dbo", "t"]));
+        for (int i = 3; i < QueryHintBuilder.MaxItems - 2; i++)
             withRun.Add(new QueryHintItem(i, "expression", new(7, 8), Scope: 0));
-        check(withRun.Build() is { Executions.Count: 1, Projections.Count: 1 } &&
-            withRun.Add(new QueryHintItem(QueryHintBuilder.MaxItems - 1, "expression", new(7, 8), Scope: 0)) &&
-            withRun.Build() is { Items.Count: 0, Executions: null, Projections: null, Reasons: ["budget"] },
-            "Run and local facts share the item limit and discard all actions and wildcard metadata together");
+        check(withRun.Build() is { Executions.Count: 1, CtePreviews.Count: 1, Projections.Count: 1 } &&
+            withRun.Add(new QueryHintItem(QueryHintBuilder.MaxItems - 2, "expression", new(7, 8), Scope: 0)) &&
+            withRun.Build() is { Items.Count: 0, Executions: null, CtePreviews: null, Projections: null, Reasons: ["budget"] },
+            "Run, CTE previews and local facts share the item limit and discard all actions and wildcard metadata together");
         var edges = NewFacts();
         for (int i = 1; i <= 65; i++) edges.Add(new QueryHintItem(i, "expression", new(7, 8), Scope: 0));
         for (int i = 1; i <= 65; i++)
@@ -619,6 +625,8 @@ internal static class QueryHintChecks
             new(1, "source", new(7, 8), Scope: 0, Name: new("a\u202eb", "syntax")),
             new(1, "source", new(7, 8), Scope: 0, Name: new("x", "index")),
             new(1, "output", new(7, 8), Scope: 0, Ordinal: 1, Type: new(new("int"), "observed")),
+            new(1, "scope", new(0, 8), ReturnsRows: true, DescribeCandidate: true),
+            new(1, "output", new(7, 8), Scope: 0, DescribeCandidate: true),
             new(1, "output", new(7, 8), Scope: 0, Form: "unknown"),
             new(1, "output", new(7, 8), Scope: 0, Form: "column", Computation: "window"),
             new(1, "output", new(7, 8), Scope: 0, Form: "column", NullExtended: true),

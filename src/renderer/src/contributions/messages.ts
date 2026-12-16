@@ -9,10 +9,15 @@ export function messagesContribution({ commands, documents, queries, results }: 
     const tab = results.getSnapshot()[tabId], entry = tab?.messages[selected.index]
     if (tab?.queryId !== selected.queryId || entry?.kind !== 'error' || entry.line !== selected.line) return undefined
     const line = queries.sourceLine(tabId, selected.queryId, entry.line, entry.dialect)
-    return line === undefined ? undefined : { tabId, line, revision: documents.revision(tabId), ...entry.dialect ? { dialect: entry.dialect } : {} }
+    return line === undefined ? undefined : { tabId, queryId: selected.queryId, line, revision: documents.revision(tabId), ...entry.dialect ? { dialect: entry.dialect } : {} }
   }
   return commands.register('output.revealError', {
     when: args => !!location(args),
-    run: args => { const at = location(args); if (at) { if (at.dialect) documents.revealLine(at.tabId, at.line, at.revision, at.dialect); else documents.revealLine(at.tabId, at.line, at.revision) } }
+    run: args => {
+      const at = location(args)
+      if (!at || queries.revealGeneratedLine?.(at.tabId, at.queryId, at.line)) return
+      if (at.dialect) documents.revealLine(at.tabId, at.line, at.revision, at.dialect)
+      else documents.revealLine(at.tabId, at.line, at.revision)
+    }
   })
 }

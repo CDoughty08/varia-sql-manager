@@ -5,6 +5,29 @@ export const hintSamples = {
   bigquery: 'SELECT\n    id,\n    customer\nFROM `varia-fake.sales.orders`\nORDER BY 2'
 }
 
+const basis = 'basis AS (\n    SELECT 24 AS price\n)'
+const prices = 'prices AS (\n    SELECT price FROM basis\n)'
+const remote = 'remote_prices AS (\n    SELECT * FROM store_prices\n)'
+export const cteInput = provider => {
+  const clause = 'WITH ' + [basis, remote, prices].join(',\n')
+  const insert = 'INSERT INTO Orders (price)'
+  return (provider === 'bigquery' ? insert + '\n' + clause : clause + '\n' + insert) + '\nSELECT price FROM prices;'
+}
+export const cteOutput = (provider, name = 'prices') => 'WITH\n' + basis + (name === 'prices' ? ',\n' + prices : '') + '\n' +
+  (provider === 'bigquery' ? 'SELECT * FROM `' + name + '` LIMIT 7;' : 'SELECT TOP (7) * FROM [' + name + '];')
+
+function cteAnchors(text, context) {
+  const statement = { start: 0, end: text.length }
+  const known = !!(context.connectionId && (context.database || context.project))
+  const anchor = (name, def) => {
+    const start = text.lastIndexOf(name + ' AS')
+    const span = { start, end: start + (text.includes('\r\n') ? def.replaceAll('\n', '\r\n') : def).length }
+    return { name, identifier: { start, end: start + name.length }, span, statement, definitions: [span], verifiedDependencies: known && def !== remote }
+  }
+  const first = anchor('basis', basis), last = anchor('prices', prices)
+  last.definitions.unshift(first.span)
+  return [first, anchor('remote_prices', remote), last]
+}
 export const hintInsert = "INSERT INTO dbo.SampleColumns (a, b)\nVALUES (1, 'Example')"
 export const hintWrite = 'DELETE FROM Orders WHERE id = 1;'
 export const hintRead = {
@@ -24,15 +47,23 @@ export function runHintFixture(params, big, column) {
   const sql = params.sql.replaceAll('\r\n', '\n')
   const insert = !big && sql === hintInsert
   const provider = big ? 'bigquery' : 'sqlserver'
+  if (params.runHints.guarded && params.readOnly && sql === cteOutput(provider, 'basis')) {
+    // Located error in the generated SELECT, with no result or proof of a successful run.
+    return { sets: [], patch: { status: 'completedWithErrors',
+      messages: [{ kind: 'error', line: 5, text: 'Line 5: Unable to return the preview rows.' }] } }
+  }
+  const cte = params.runHints.guarded && params.readOnly && sql === cteOutput(provider)
   const reviewed = params.runHints.guarded && sql === hintRead[provider]
-  if (!reviewed && !insert && sql !== hintSamples[provider]) return
-  const shape = reviewed ? [big ? ['matched', 'INT64'] : ['answer', 'int']]
+  if (!reviewed && !cte && !insert && sql !== hintSamples[provider]) return
+  const shape = cte ? [['price', big ? 'INT64' : 'int']]
+    : reviewed ? [big ? ['matched', 'INT64'] : ['answer', 'int']]
     : big ? [['id', 'INT64'], ['customer', 'STRING']] : [['a', 'int'], ['b', 'varchar(96)']]
-  const row = reviewed ? [big ? '17' : '42'] : ['1', 'Example']
+  const row = cte ? ['24'] : reviewed ? [big ? '17' : '42'] : ['1', 'Example']
   const sets = insert ? [] : [{ columns: shape.map(([name, type]) => column(name, type)), rows: [row] }]
+  const jobId = cte ? 'varia_smoke_cte_prices' : reviewed ? 'varia_smoke_run_statement' : hintJob.jobId
   const patch = {
     elapsedMs: 42, recordsAffected: insert ? 1 : -1,
-    ...big ? { job: { ...hintJob, ...reviewed ? { jobId: 'varia_smoke_run_statement' } : {}, statementType: 'SELECT' } } : {},
+    ...big ? { job: { ...hintJob, jobId, statementType: 'SELECT' } } : {},
     ...big && !params.noSession ? { bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'none' } } : {}
   }
   const proof = {
@@ -428,6 +459,8 @@ export function queryHintReply({ context, version, text, families }) {
   const items = []
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
   const sample = text.replaceAll('\r\n', '\n')
+  if (families.includes('ctePreview') && sample === cteInput(provider))
+    return { ...result, ctePreviews: cteAnchors(text, context) }
   if (context.connectionId && families.includes('run') &&
     (sample === hintWrite + '\nSELECT 42' || sample === hintWrite + '\n' + hintRead[provider])) {
     result.executions = [

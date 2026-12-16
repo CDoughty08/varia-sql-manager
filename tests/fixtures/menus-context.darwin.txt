@@ -27,6 +27,7 @@ editor.context, for the query editor
   Query &Hints >
     &Inspect Query Hints  ----
     &Show Hints Now  ----
+    Pr&eview CTE at Caret  ----
     ---
     Tr&ace Query Column  ----
     Inspect C&olumn Trace…  ----

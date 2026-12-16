@@ -294,6 +294,34 @@ export class QueryRunEvidenceService implements Disposable {
     return o.request
   }
 
+  /** Carry forward only the opaque session proof. Generated SQL has no source statement to annotate. */
+  completePreview(id: string, queryId: string, request: QueryRunHints, length: number, summary?: QueryResult, raw?: QueryRunProof) {
+    if (request.session === 'fresh' || request.schema) return
+    const state = this.deps.queries.getSnapshot()[id], provenance = state?.provenance
+    const doc = this.deps.documents.get(id)
+    const proof = raw && validatedRunProof(raw, { queryId, length, runHints: request, provider: doc?.provider ?? 'sqlserver' })
+    if (!provenance?.ctePreview || provenance.queryId !== queryId || state.running || state.transaction || !knownSession(state) ||
+      proof?.kind !== 'select' || proof.start !== 0 || proof.end !== length || !summary || summary.status !== 'completed' || summary.error ||
+      summary.completedBatches !== 1 || summary.totalBatches !== 1 || summary.database !== provenance.database || state.summary !== summary) return
+    const { connectionId } = provenance
+    const live = this.deps.connections.get(connectionId)
+    if (!doc || doc.connectionId !== connectionId || doc.database !== provenance.database || doc.multiMode ||
+      (doc.targetId && doc.targetId !== provenance.targetId) || !live || live.id !== connectionId || !this.deps.connections.isLive(connectionId) ||
+      live.generation !== provenance.generation || live.targetId !== provenance.targetId ||
+      (live.providerId ?? 'sqlserver') !== (doc.provider ?? 'sqlserver')) return
+    if (doc.provider !== 'bigquery') {
+      if (state.session?.connectionId === connectionId && summary.spid && state.session.spid === summary.spid &&
+        !proof.jobVerified && !summary.job && !summary.bigQuerySession) this.epochs.set(state.session, proof.contextEpoch)
+      return
+    }
+    const job = summary.job
+    if (proof.jobVerified && state.bigQuerySession?.connectionId === connectionId && summary.bigQuerySession === state.bigQuerySession.info &&
+      job?.statementType === 'SELECT' && !job.parentJobId && !job.childTables?.length && !job.useLegacySql && job.session !== false &&
+      'project' in live.options && job.project === live.options.project && job.location === this.deps.queries.sessionLocation(id) &&
+      jobLocationSchema.safeParse(job.location).success && jobIdSchema.safeParse(job.jobId).success)
+      this.epochs.set(state.bigQuerySession, proof.contextEpoch)
+  }
+
   complete(id: string, queryId: string, summary?: QueryResult, raw?: QueryRunProof) {
     const o = this.captures.get(id)
     if (!o || queryId !== o.queryId || o.value) return

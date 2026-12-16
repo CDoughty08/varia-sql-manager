@@ -3,7 +3,9 @@ import { bigQueryNameRules, isBigQueryName } from '../bigquery/names'
 import { languageLimits, languageRefreshRequestSchema } from '../language-service'
 import { queryHintCatalog, queryHintIds } from './catalog'
 import { describeLimits } from './describe'
+import { ctePreviewLimits, queryCteAnchorSchema, validCteAnchors } from './cte-preview'
 import { hintBoundary, hintGraphShape, hintLabelSchema, hintSpanSchema, queryHintLimits, validHintGraph } from './facts'
+export type { QueryCteAnchor } from './cte-preview'
 
 export const hintAnalysisLimits = { concurrent: 2, editMs: 500, cacheBytes: 16 * 1024 * 1024 } as const
 
@@ -43,6 +45,7 @@ export const queryHintsResultSchema = hintGraphShape.extend({
   executions: z.array(execution).min(1).max(100).optional(),
   version: languageRefreshRequestSchema.shape.version,
   attachSequence: z.int().nonnegative().optional(),
+  ctePreviews: z.array(queryCteAnchorSchema).min(1).max(ctePreviewLimits.definitions).optional(),
   coldDatabases: z.array(coldKey).min(1).max(languageLimits.coldDatabases).optional(),
   coldTruncated: z.literal(true).optional(),
   coldCount: z.int().positive().max(queryHintLimits.items).optional()
@@ -93,6 +96,15 @@ export function matchesQueryHintsRequest(result: QueryHintsResult, request: Quer
     }
   }
   const encoder = new TextEncoder()
-  const metadataBytes = result.coldDatabases?.reduce((size, key) => size + encoder.encode(key).length, 0) ?? 0
+  let metadataBytes = result.coldDatabases?.reduce((size, key) => size + encoder.encode(key).length, 0) ?? 0
+  const anchors = result.ctePreviews
+  if (anchors) {
+    const namespace = request.context.providerId === 'sqlserver' ? request.context.database : request.context.project
+    if (!request.families.includes('ctePreview') || result.items.length + anchors.length + (result.executions?.length ?? 0) > queryHintLimits.items ||
+      (!connected || !namespace || result.attachSequence === undefined) && anchors.some(a => a.verifiedDependencies) ||
+      !validCteAnchors(result.provider, request.text, anchors, request.focus)) return false
+    for (const anchor of anchors) metadataBytes += anchor.name.length + 8 * anchor.definitions.length
+    if (metadataBytes > queryHintLimits.metadataBytes) return false
+  }
   return validHintGraph(result, request.text, { connected, metadataBytes, families: request.families })
 }
