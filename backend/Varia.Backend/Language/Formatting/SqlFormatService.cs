@@ -642,7 +642,8 @@ internal sealed class SqlFormatService
                 RangeEndsAtClauseOrStatementBoundary: endsAtClauseOrStatementBoundary,
                 MaxOutputCharacters: MaxOutputCharacters,
                 DocumentHasTemplateSentinels: boundary.DocumentHasTemplateSentinels,
-                IsCompleteStatementRange: isCompleteStatementRange);
+                IsCompleteStatementRange: isCompleteStatementRange,
+                TrailCommentGap: options.TrailCommentGap);
 
             HashSet<string>? sqlCmdIncludeSentinels = null;
             if (astFormatter is TsqlFormatter && mask.Entries.Count > 0)

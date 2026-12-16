@@ -1011,6 +1011,95 @@ internal static class BigQueryFormatterLargeScriptChecks
                 }
             }
         }
+        // The same comment anywhere in an aligned row: flattened into a cell after other text (an alias, `x AS\n/* c */ y`; a
+        // right-hand side, `b =\n/* c */ 2`; a column type; an ON equality) or into a later SELECT item after its leading
+        // comma (`, /* bc */ b` under River), it aligned the rows on the first pass while the next pass read it as that
+        // text's comment and did not. A multi-line comment beside AND or OR inside a condition counted the break printed
+        // after it as the source's on the next pass. A dropped word (`OUTER`, `INNER`, `ASC`, `AS`) left its comment two
+        // spaces from the next word or at the end of its item, an implicit `INNER` printed ` JOIN`, a keyword's trailing
+        // `/* a */ -- t` split onto two lines under River, and the next item's `/* c */ -- t` beside a leading comma was
+        // spaced unlike the comma's own comments. Each fell back with a warning in a valid statement.
+        {
+            var river = Profiles.Single(p => p.Name == "river").Options!;
+            foreach (var (sql, options, expected) in new (string, object, string)[]
+            {
+                ("SELECT\n  a,\n  /* b, */ c,\n  d AS dd,\n  eeee AS e\nFROM t;", river, ", /* b, */ c\n"),
+                ("SELECT\n  a,\n  /* bc */ b,\n  ccc AS c1,\n  d AS dddd\nFROM t;", new { commaPos = "leading", alignAs = true }, "    , /* bc */ b\n"),
+                ("SELECT\n  a,\n  ccc AS\n/* own */ c1,\n  d AS dddd\nFROM t;", river, ", ccc AS\n       /* own */ c1\n"),
+                ("UPDATE t SET\n  a =\n/* c */ 1,\n  bbb = 2\nWHERE id = 1;", new { alignEquals = true }, "    a =\n    /* c */ 1,\n    bbb = 2\n"),
+                ("CREATE TABLE t (\n  a\n/* c */ INT64,\n  bbbb STRING\n);", new { alignDdl = true }, "    a\n    /* c */ INT64,\n    bbbb STRING\n"),
+                ("CREATE TABLE t (a INT64)\nOPTIONS (\n  description =\n/* c */ 'x',\n  friendly_name = 'y'\n);", new { alignEquals = true }, "    description =\n    /* c */ 'x',\n"),
+                ("SELECT 1 FROM t JOIN u\n  ON t.id =\n/* c */ u.id\n  AND t.kk = u.kkkk;", new { alignOnEquals = true }, "    ON t.id =\n    /* c */ u.id\n"),
+                ("SELECT CASE\n  WHEN a = 1 THEN\n/* c */ 'x'\n  WHEN bbbb = 2 THEN 'yy'\nEND AS k FROM t;", new { alignCaseThen = true }, "/* c */ 'x'"),
+                ("SELECT 1 FROM t WHERE a = 1\n  AND /* x\n y */ b = 2\n  OR c = 3;", new { }, "WHERE a = 1 AND /* x\n y */\n    b = 2\n    OR c = 3;"),
+                ("SELECT 1 FROM t WHERE a = 1\n  OR c = 3 AND /* x\n y */ d IN (1, 2);", new { }, "    OR c = 3 AND /* x\n y */\n        d IN (1, 2);"),
+                ("SELECT 1 FROM t WHERE a = 1\n  OR c = 3 /* x\n y */ AND d IN (1, 2);", new { }, "    OR c = 3 /* x\n y */\n        AND d IN (1, 2);"),
+                ("SELECT * FROM t1 JOIN t2 USING (id) FULL\n/* c */ OUTER JOIN t3 ON t2.id = t3.id;", new { }, "FULL\n/* c */ JOIN t3 ON t2.id = t3.id;"),
+                ("SELECT * FROM a INNER JOIN b ON a.id = b.id;", new { joinInner = "implicit" }, "FROM a\nJOIN b ON a.id = b.id;"),
+                ("SELECT * FROM a LEFT JOIN b ON a.id = b.id INNER /* a */ -- t\nJOIN c ON c.id = a.id;", new { joinInner = "implicit" }, "\n/* a */ -- t\nJOIN c ON c.id = a.id;"),
+                ("SELECT a FROM t ORDER BY\n  x\n/* c */ ASC,\n  z ASC;", new { explicitAsc = "omit" }, "    x\n    /* c */ ASC,\n    z;"),
+                ("CREATE TABLE t (a INT64)\nOPTIONS (\n  description = 'x' /* a */ -- t\n,\n  friendly_name = 'y'\n);", new { alignEquals = true, bqDdlOptionsLayout = "inlineIfFits" }, "    description   = 'x' /* a */,  -- t\n    friendly_name = 'y'\n"),
+                ("UPDATE t SET a = 1 /* a */ -- t\n, bbb = 2 WHERE id = 1;", new { updateSetLayout = "inlineIfFits" }, "    a = 1 /* a */,  -- t\n    bbb = 2\n"),
+                ("SELECT x AS /* c */ y, z AS w FROM t;", new { colAliasAs = "omit", alignAs = true, commaPos = "leading" }, "    x /* c */ y\n    , z w\n"),
+                ("SELECT a\nFROM t\nORDER /* a */ -- t\nBY a;", new { clauseAlign = "river" }, "ORDER BY /* a */  -- t\n"),
+                ("SELECT\n  a,\n/* c */ -- t\n  b\nFROM t;", new { commaPos = "leading" }, "    , /* c */  -- t\n    b\n")
+            })
+            {
+                foreach (var script in new[] { sql, "SELECT 1;\n" + sql + "\nSELECT 2;" })
+                {
+                    foreach (var eol in new[] { "\n", "\r\n" })
+                    {
+                        var r = Fmt(script.Replace("\n", eol, StringComparison.Ordinal), options);
+                        check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                            && r.FormattedSql.Replace("\r\n", "\n", StringComparison.Ordinal).Contains(expected, StringComparison.Ordinal),
+                            $"A comment the next pass reads beside other code keeps the layout ({JsonSerializer.Serialize(options)}, {JsonSerializer.Serialize(eol)}): {script} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                    }
+                }
+            }
+
+            // The bug class: a comment at every token boundary of aligned lists, conditions and dropped words, under the
+            // profiles and every alignment and dropped-word option. The comments are ones that began their own line, a
+            // multi-line one, and a block and a line comment that share a line, alone on it or after the code.
+            var classProfiles = TrailingCommentProfiles.Concat(new (string, object?, object?)[]
+            {
+                ("align-all-leading", new { commaPos = "leading", alignAs = true, alignEquals = true, alignDdl = true, alignOnEquals = true, alignCaseThen = true }, null),
+                ("align-all", new { alignAs = true, alignEquals = true, alignDdl = true, alignOnEquals = true, alignCaseThen = true }, null),
+                ("drop-words", new { colAliasAs = "omit", tableAliasAs = "omit", joinInner = "implicit", explicitAsc = "omit", bqTrailingComma = "remove", commaPos = "leading", alignAs = true }, null)
+            }).ToArray();
+            string[] statements =
+            [
+                "SELECT\n  a,\n  b,\n  ccc AS c1,\n  d AS dddd\nFROM t AS x\nLEFT OUTER JOIN u AS y\n  ON x.id = y.id\n  AND x.kk = y.kkkk\nINNER JOIN v ON v.id = x.id\nORDER BY a ASC, b DESC",
+                "SELECT 1 FROM t WHERE a = 1\n  AND b = 2\n  OR c = 3 AND d IN (1, 2)\nGROUP BY a\nHAVING SUM(c) > 1 OR COUNT(*) = 2 AND MAX(a) < 3",
+                "UPDATE t SET\n  a = 1,\n  bbb = 2\nWHERE id = 1",
+                "CREATE TABLE ds.t (\n  a INT64,\n  bbbb STRING\n)\nOPTIONS (\n  description = 'x',\n  friendly_name = 'y'\n)",
+                "SELECT CASE\n  WHEN a = 1 THEN 'x'\n  WHEN bbbb = 22 THEN 'yy'\nEND AS k\nFROM t",
+                "WITH a AS (\n  SELECT x, y FROM t WHERE x > 1\n),\nb AS (SELECT y, COUNT(*) AS n FROM a GROUP BY y)\nSELECT a.x, b.n FROM a JOIN b USING (y) ORDER BY a.x DESC LIMIT 10",
+                "SELECT\n  id,\n  SUM(v) OVER (PARTITION BY g ORDER BY ts ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS s,\n  STRUCT(a AS p, b AS q) AS st\nFROM t\nQUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY ts) = 1",
+                "MERGE ds.t AS tgt\nUSING ds.s AS src\nON tgt.id = src.id\nWHEN MATCHED THEN UPDATE SET v = src.v, w = src.w\nWHEN NOT MATCHED THEN INSERT (id, v) VALUES (src.id, src.v)",
+                "IF x > 1 THEN\n  SET y = (SELECT MAX(a) FROM t WHERE b = 1 AND c = 2 OR d = 3);\nELSE\n  SELECT 2;\nEND IF"
+            ];
+            foreach (var stmt in statements)
+            {
+                var code = SqlFormatLexer.Tokenize(stmt, SqlFormatDialect.BigQuery).Where(t => !t.IsTrivia && !t.IsComment).ToList();
+                var failures = new List<string>();
+                for (var k = 1; k < code.Count; k++)
+                {
+                    var end = code[k - 1].Start + code[k - 1].Length;
+                    foreach (var comment in new[] { "\n/* c */ ", " /* x\n y */ ", "\n/* c */ -- t\n", " /* a */ -- t\n" })
+                    {
+                        var script = "SELECT 0;\n" + stmt[..end] + comment + stmt[code[k].Start..] + ";\nSELECT 9;";
+                        foreach (var (name, options, classes) in classProfiles)
+                        {
+                            var r = Fmt(script, options, classes);
+                            if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
+                                failures.Add($"[{name}] {script} (abort={r.AbortReason}, spans={Fallbacks(r)})");
+                        }
+                    }
+                }
+                check(failures.Count == 0,
+                    $"A comment at any token boundary of aligned lists, conditions and dropped words formats under every profile, without a skipped span or abort: {stmt} ({failures.Count} failed, first: {failures.FirstOrDefault()})");
+            }
+        }
         {
             // A same-line block comment before the first of aligned SET statements stays in the first row.
             var r = Fmt("-- header\n/* note */ SET a = 1;\nSET longer_var_b = 2;", new { alignEquals = true });

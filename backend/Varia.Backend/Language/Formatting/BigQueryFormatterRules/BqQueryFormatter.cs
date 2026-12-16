@@ -377,7 +377,7 @@ internal static class BqQueryFormatter
         GoogleSqlToken? LastToken,
         GoogleSqlToken? TrailingComma,
         bool HasLeadingBlankLine,
-        bool AliasAsHasComments = false);
+        bool AliasGapHasComments = false); // a comment between the expression and its alias
 
     private static BuiltSelectItem BuildSelectItem(
         BqFormatContext ctx,
@@ -416,7 +416,12 @@ internal static class BqQueryFormatter
 
         var (aliasSep, aliasDoc, fullAliasPart) = FormatAliasClause(ctx, exprItem.Alias, isColumnAlias: true);
         var fullDoc = Doc.Concat(exprDoc, fullAliasPart);
-        var asHasComments = exprItem.Alias.AsKeyword is not null && BqLayoutHelpers.HasAnyComment(exprItem.Alias.AsKeyword);
+        // A comment between the expression and its alias moves between the tokens around it on the next pass (`x AS /* c */ y`
+        // under colAliasAs omit prints `x /* c */ y`; `x AS\n/* c */ y` prints `x AS /* c */ y`): wherever it sits, the
+        // aligned list does not take it, on either pass.
+        var aliasGapHasComments = (exprItem.Alias.AsKeyword is not null && BqLayoutHelpers.HasAnyComment(exprItem.Alias.AsKeyword))
+            || BqLayoutHelpers.HasLeadingComment(exprItem.Alias.Alias)
+            || (BqLayoutHelpers.LastToken(exprItem.Expression) is { } exprEnd && BqLayoutHelpers.HasTrailingComment(exprEnd));
         return new BuiltSelectItem(
             fullDoc,
             exprDoc,
@@ -426,7 +431,7 @@ internal static class BqQueryFormatter
             exprItem.Alias.Alias,
             exprItem.TrailingComma,
             hasLeadingBlankLine,
-            asHasComments);
+            aliasGapHasComments);
     }
 
     private static (string Separator, Doc AliasDoc, Doc CombinedWithLeadingSpace) FormatAliasClause(
@@ -465,7 +470,7 @@ internal static class BqQueryFormatter
             {
                 ctx.RecordEdit("normalize", ruleName, alias.AsKeyword.Text, null);
                 var omittedComments = BqLayoutHelpers.EmitOmittedTokenComments(ctx, alias.AsKeyword);
-                return ("", aliasDoc, Doc.Concat(omittedComments, Doc.Text(" "), aliasDoc));
+                return ("", aliasDoc, Doc.Concat(omittedComments, omittedComments is EmptyDoc ? Doc.Text(" ") : BqLayoutHelpers.SpaceAfter(omittedComments), aliasDoc));
             }
             return ("", aliasDoc, Doc.Concat(Doc.Text(" "), aliasDoc));
         }
@@ -939,11 +944,14 @@ internal static class BqQueryFormatter
         {
             var tr = tok.TrailingTrivia[i];
             if (!BqLayoutHelpers.IsCommentTrivia(tr)) continue;
-            if (emitted) parts.Add(Doc.HardLine);
             var isSentinel = ctx.IsSentinelText(tr.Text);
-            // Output always emits a HardLine right after this comment, so single-line block comments convert cleanly!
-            var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: true);
+            // Output always emits a HardLine after the last comment, so a single-line block comment there converts cleanly.
+            var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: !BqLayoutHelpers.HasCommentAfter(tok.TrailingTrivia, i + 1));
             var isLine = formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#');
+            // Trailing comments share the keyword's line: split onto lines of their own (`BY /* a */` then `-- t`), the next
+            // pass read the second as the next word's comment and laid the clause out differently. They are spaced as
+            // EmitTrailingComments spaces them.
+            if (emitted) parts.Add(Doc.Text(isLine ? new string(' ', ctx.Options.TrailCommentGap) : " "));
             parts.Add(isSentinel || formatted.Contains('\n')
                 ? Doc.Verbatim(formatted)
                 : Doc.Text(formatted, isLineComment: isLine));
@@ -1239,8 +1247,8 @@ internal static class BqQueryFormatter
         }
         var hasAnyAlias = items.Any(it => it.AliasDoc is not null);
         if (!hasAnyAlias) return false;
-        // H7: Bail cleanly if any AS keyword carries comments so no comment is ever dropped
-        if (items.Any(it => it.AliasAsHasComments)) return false;
+        // H7: Bail cleanly if a comment sits between any expression and its alias (see BuildSelectItem)
+        if (items.Any(it => it.AliasGapHasComments)) return false;
 
         var cp = ctx.Checkpoint();
         var pendingBlockEdits = new List<(string Rule, string Before, string After)>();
@@ -1257,7 +1265,10 @@ internal static class BqQueryFormatter
         for (var i = 0; i < items.Count; i++)
         {
             var it = items[i];
-            if (commaPos != "trailing" && it.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead))
+            // A comment before a later item prints after its leading comma, where the next pass reads it as the comma's
+            // comment and does not align: it does not align here either.
+            if ((commaPos != "trailing" && it.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead))
+                || (commaPos == "leading" && i > 0 && it.FirstToken is { } itemFirst && BqLayoutHelpers.HasLeadingComment(itemFirst)))
             {
                 ctx.Rollback(cp);
                 return false;
@@ -1276,7 +1287,7 @@ internal static class BqQueryFormatter
 
             if (it.AliasDoc is null)
             {
-                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.FullDoc, out var flat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx))
+                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.FullDoc, out var flat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx, ownLine: prefix.Length > 0 ? BqLayoutHelpers.OwnLineComments.Reject : BqLayoutHelpers.OwnLineComments.AtRowStart))
                 {
                     ctx.Rollback(cp);
                     return false;
@@ -1300,7 +1311,7 @@ internal static class BqQueryFormatter
             else
             {
                 if (!BqLayoutHelpers.TryRenderDocFlat(it.ExprDoc, out var exprFlat, pendingBlockEdits, allowFill: false, ctx: ctx)
-                    || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.AliasDoc, out var aliasFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx))
+                    || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.AliasDoc, out var aliasFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx, ownLine: BqLayoutHelpers.OwnLineComments.Reject))
                 {
                     ctx.Rollback(cp);
                     return false;
@@ -1386,11 +1397,13 @@ internal static class BqQueryFormatter
                 continue;
             if (commaPos == "leading" && i > 0 && items[i - 1].TrailingComma is { } prevTc && BqLayoutHelpers.HasAnyComment(prevTc))
                 continue;
+            if (commaPos == "leading" && i > 0 && it.FirstToken is { } itemFirst && BqLayoutHelpers.HasLeadingComment(itemFirst))
+                continue;
             if (commaPos == "leading" && it.TrailingComma is { } curTc && BqLayoutHelpers.HasAnyComment(curTc))
                 continue;
             var allowConvertEnd = i < items.Count - 1 || ctx.PrintConfig.AllowEofLineComment;
             var localEdits = new List<(string Rule, string Before, string After)>();
-            if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.FullDoc, out var flat, out var trail, out _, localEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx))
+            if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.FullDoc, out var flat, out var trail, out _, localEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx, ownLine: BqLayoutHelpers.OwnLineComments.AtRowStart))
                 continue;
 
             var commaHasTrail = it.TrailingComma is { } tc2 && BqLayoutHelpers.HasTrailingComment(tc2);
@@ -1763,6 +1776,9 @@ internal static class BqQueryFormatter
             return Doc.Concat(parts);
         }
 
+        // A space separates each word from what was printed before it: nothing for a dropped word without comments (an
+        // implicit `INNER` printed ` JOIN`, which the next pass trimmed), and none after a dropped word's own-line comment.
+        void AddSpace() => parts.Add(BqLayoutHelpers.SpaceAfter(Doc.Concat(parts)));
         for (var i = 0; i < modifiers.Count; i++)
         {
             var m = modifiers[i];
@@ -1778,7 +1794,7 @@ internal static class BqQueryFormatter
                 parts.Add(BqLayoutHelpers.EmitOmittedTokenComments(ctx, m));
                 continue;
             }
-            if (parts.Count > 0 && !EndsWithHardLine(parts[^1])) parts.Add(Doc.Text(" "));
+            AddSpace();
             parts.Add(BqLayoutHelpers.EmitToken(ctx, m, BqTokenRules.FormatKeyword(ctx, m)));
 
             if ((m.IsKeyword("LEFT") || m.IsKeyword("RIGHT") || m.IsKeyword("FULL"))
@@ -1793,19 +1809,11 @@ internal static class BqQueryFormatter
             }
         }
 
-        if (parts.Count > 0 && !EndsWithHardLine(parts[^1])) parts.Add(Doc.Text(" "));
+        AddSpace();
         parts.Add(BqLayoutHelpers.EmitToken(ctx, joinKw, BqTokenRules.FormatKeyword(ctx, joinKw)));
         _ = hasInner;
         return Doc.Concat(parts);
     }
-
-    // A dropped INNER/OUTER leaves its own-line comment and the line break after it; a space there would indent the next word.
-    private static bool EndsWithHardLine(Doc doc) => doc switch
-    {
-        LineDoc { Hard: true } or BlankLinesDoc => true,
-        ConcatDoc c => c.Parts.Count > 0 && EndsWithHardLine(c.Parts[^1]),
-        _ => false
-    };
 
     /// <summary>
     /// C3: Builds the exact River JOIN keyword phrase directly (never falling back to bare <c>JOIN</c> when comments exist)
@@ -2531,7 +2539,9 @@ internal static class BqQueryFormatter
         var exprLast = BqLayoutHelpers.LastToken(item.Expression);
         if (item.DirectionKeyword is not null)
         {
-            if (item.DirectionKeyword.IsKeyword("ASC") && ascMode == "omit")
+            // An `ASC` with a comment before it stays: dropped, its comment ended the item, where the next pass read it as
+            // the `,` or `;` after it and laid the list out differently.
+            if (item.DirectionKeyword.IsKeyword("ASC") && ascMode == "omit" && !BqLayoutHelpers.HasLeadingComment(item.DirectionKeyword))
             {
                 ctx.RecordEdit("normalize", "explicitAsc", item.DirectionKeyword.Text, null);
                 parts.Add(BqLayoutHelpers.EmitOmittedTokenComments(ctx, item.DirectionKeyword));

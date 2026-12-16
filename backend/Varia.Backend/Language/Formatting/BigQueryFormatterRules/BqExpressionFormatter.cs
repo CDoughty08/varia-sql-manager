@@ -458,10 +458,12 @@ internal static class BqExpressionFormatter
                         {
                             if (op.IsKeyword("AND") || op.IsKeyword("OR"))
                             {
+                                // The break a multi-line comment prints after itself does not count: the source had it
+                                // only on the next pass, which then broke beside the operator where this pass did not.
                                 var breakBeforeOp = BqLayoutHelpers.HasTrailingCommentFollowedByNewline(prevLast)
-                                    || (BqLayoutHelpers.HasLeadingComment(op) && prevLast is not null && BqLayoutHelpers.HasNewlineBetween(prevLast, op));
+                                    || (BqLayoutHelpers.HasLeadingComment(op) && prevLast is not null && BqLayoutHelpers.HasNewlineBetweenBesideComments(prevLast, op));
                                 var breakAfterOp = BqLayoutHelpers.HasTrailingCommentFollowedByNewline(op)
-                                    || (rightFirst is not null && BqLayoutHelpers.HasLeadingComment(rightFirst) && BqLayoutHelpers.HasNewlineBetween(op, rightFirst));
+                                    || (rightFirst is not null && BqLayoutHelpers.HasLeadingComment(rightFirst) && BqLayoutHelpers.HasNewlineBetweenBesideComments(op, rightFirst));
                                 if (breakBeforeOp)
                                 {
                                     parts.Add(Doc.Indent(Doc.Concat(
@@ -478,10 +480,16 @@ internal static class BqExpressionFormatter
                                 }
                                 else
                                 {
-                                    parts.Add(Doc.Text(" "));
-                                    parts.Add(BqLayoutHelpers.EmitToken(ctx, op, BqTokenRules.FormatKeyword(ctx, op)));
-                                    parts.Add(Doc.Text(" "));
-                                    parts.Add(rightDoc);
+                                    var opAndRight = Doc.Concat(
+                                        Doc.Text(" "),
+                                        BqLayoutHelpers.EmitToken(ctx, op, BqTokenRules.FormatKeyword(ctx, op)),
+                                        Doc.Text(" "),
+                                        rightDoc);
+                                    // A multi-line comment beside the operator breaks the line after itself: the operand
+                                    // continues indented rather than at the start of the condition.
+                                    parts.Add(BqLayoutHelpers.HasLeadingMultiLineComment(op) || (rightFirst is not null && BqLayoutHelpers.HasLeadingMultiLineComment(rightFirst))
+                                        ? Doc.Indent(opAndRight)
+                                        : opAndRight);
                                 }
                             }
                             else
@@ -846,7 +854,7 @@ internal static class BqExpressionFormatter
             if (!BqLayoutHelpers.TryRenderDocFlat(wk, out var wStr, pendingBlockEdits, allowFill: false, ctx: ctx)
                 || !BqLayoutHelpers.TryRenderDocFlat(cond, out var cStr, pendingBlockEdits, allowFill: false, ctx: ctx)
                 || !BqLayoutHelpers.TryRenderDocFlat(tk, out var tStr, pendingBlockEdits, allowFill: false, ctx: ctx)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(res, out var rStr, out var trail, out var gap, pendingBlockEdits, allowFill: false, ctx: ctx))
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(res, out var rStr, out var trail, out var gap, pendingBlockEdits, allowFill: false, ctx: ctx, ownLine: BqLayoutHelpers.OwnLineComments.Reject))
             {
                 result = Doc.Empty;
                 return false;
@@ -1796,7 +1804,7 @@ internal static class BqExpressionFormatter
             }
             var allowConvertEnd = i < segments.Count - 1 || ctx.PrintConfig.AllowEofLineComment;
             if (!BqLayoutHelpers.TryRenderDocFlat(s.EqLhsDoc, out var lhsFlat, pendingBlockEdits, allowFill: false)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(s.EqRhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false))
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(s.EqRhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ownLine: BqLayoutHelpers.OwnLineComments.Reject))
             {
                 alignedDoc = Doc.Empty;
                 return false;

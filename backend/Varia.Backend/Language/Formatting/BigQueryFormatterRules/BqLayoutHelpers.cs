@@ -140,6 +140,38 @@ internal static class BqLayoutHelpers
     public static bool HasNewlineBetween(GoogleSqlToken prevLast, GoogleSqlToken nextFirst) =>
         HasNewline(prevLast.TrailingTrivia) || HasNewline(nextFirst.LeadingTrivia);
 
+    /// <summary>
+    /// <see cref="HasNewlineBetween"/> without the line break that follows a multi-line block comment before
+    /// <paramref name="nextFirst"/>: <see cref="EmitLeadingComments"/> prints one there whether or not the source had it, so
+    /// counting it would lay the next pass out differently from this one.
+    /// </summary>
+    public static bool HasNewlineBetweenBesideComments(GoogleSqlToken prevLast, GoogleSqlToken nextFirst)
+    {
+        if (HasNewline(prevLast.TrailingTrivia)) return true;
+        var afterMultiLineComment = false;
+        foreach (var t in nextFirst.LeadingTrivia)
+        {
+            if (t.Kind == GoogleSqlTriviaKind.NewLine)
+            {
+                if (!afterMultiLineComment) return true;
+                afterMultiLineComment = false;
+            }
+            else if (IsCommentTrivia(t))
+            {
+                afterMultiLineComment = t.Kind == GoogleSqlTriviaKind.BlockComment && t.Text.AsSpan().IndexOfAny('\r', '\n') >= 0;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Whether a multi-line block comment leads <paramref name="tok"/>: it prints a line break after itself.</summary>
+    public static bool HasLeadingMultiLineComment(GoogleSqlToken tok)
+    {
+        foreach (var t in tok.LeadingTrivia)
+            if (t.Kind == GoogleSqlTriviaKind.BlockComment && t.Text.AsSpan().IndexOfAny('\r', '\n') >= 0) return true;
+        return false;
+    }
+
     /// <summary>Checks whether source had any line break between <paramref name="prevLast"/> and <paramref name="nextFirst"/>, including trivia on an intervening separator token (comma, AND, OR, etc.).</summary>
     public static bool HasNewlineBetweenWithSeparator(GoogleSqlToken? prevLast, GoogleSqlToken? sepToken, GoogleSqlToken? nextFirst) =>
         (prevLast is not null && HasNewline(prevLast.TrailingTrivia))
@@ -371,7 +403,7 @@ internal static class BqLayoutHelpers
             else if (nowLine || hasNewlineAfter)
             {
                 // Beside an earlier comment on its line, one space apart: before a `;` nothing else separates them.
-                if (!ownLine) parts.Add(Doc.CommentGap);
+                if (!ownLine) parts.Add(nowLine ? Doc.CommentGapBeforeLineComment : Doc.CommentGap);
                 parts.Add(Doc.Text(formatted, isLineComment: nowLine, ownLine: ownLine));
                 parts.Add(Doc.HardLine);
             }
@@ -474,6 +506,21 @@ internal static class BqLayoutHelpers
     /// (<see cref="StartsWithOwnLineComment"/>): none at a line start, else one, as the comment itself breaks before it.
     /// </summary>
     public static readonly Doc OwnLineBreak = new TextDoc("", OwnLine: true);
+
+    /// <summary>
+    /// What a comment that began its own line (<c>/* note */ x</c>) does to a cell rendered flat for an aligned row.
+    /// Flattened after other text it lost its line, and the next pass, reading it as that text's comment, laid the list out
+    /// differently, so a valid statement fell back.
+    /// </summary>
+    public enum OwnLineComments
+    {
+        /// <summary>Measured as text: the caller only estimates a width.</summary>
+        Flatten,
+        /// <summary>The cell follows other text on its row (a right-hand side, an alias, a row after a leading comma): it does not align.</summary>
+        Reject,
+        /// <summary>The cell starts its row on a line of its own: the comment may open it, and nowhere else.</summary>
+        AtRowStart
+    }
 
     public static bool HasNewlineBeforeNextNonWs(IReadOnlyList<GoogleSqlTrivia> trivia, int startIndex)
     {
@@ -595,14 +642,39 @@ internal static class BqLayoutHelpers
         return false;
     }
 
-    /// <summary>Emits comments attached to an omitted token (e.g. removed AS / INNER / OUTER / ASC / semicolon) so no comment is ever dropped.</summary>
+    /// <summary>
+    /// The comments of a token the formatter drops so none is lost (<c>OUTER</c>, <c>AS</c>, <c>ASC</c>, a <c>,</c>), without the space
+    /// <see cref="EmitLeadingComments"/> leaves before the token: the caller spaces what follows (<see cref="SpaceAfter"/>),
+    /// or a comment that began its own line printed two spaces before the next word, and the next pass one.
+    /// </summary>
     public static Doc EmitOmittedTokenComments(BqFormatContext ctx, GoogleSqlToken? omitted)
     {
         if (omitted is null) return Doc.Empty;
         var lead = EmitLeadingComments(ctx, omitted);
         var trail = EmitTrailingComments(ctx, omitted);
-        return Doc.Concat(lead, trail);
+        return trail is EmptyDoc ? WithoutTrailingSpace(lead) : Doc.Concat(lead, trail);
     }
+
+    private static Doc WithoutTrailingSpace(Doc doc) => doc switch
+    {
+        TextDoc { Value: " " } => Doc.Empty,
+        ConcatDoc { Parts.Count: > 0 } c => Doc.Concat(c.Parts.Take(c.Parts.Count - 1).Append(WithoutTrailingSpace(c.Parts[^1])).ToList()),
+        _ => doc
+    };
+
+    /// <summary>
+    /// The space before the next word after <paramref name="printed"/>: none after nothing (a dropped token without
+    /// comments) or after a line break (a dropped token's own-line comment), where a space would indent the word.
+    /// </summary>
+    public static Doc SpaceAfter(Doc printed) => printed is EmptyDoc || EndsWithHardLine(printed) ? Doc.Empty : Doc.Text(" ");
+
+    /// <summary>Whether <paramref name="doc"/> ends with a line break.</summary>
+    public static bool EndsWithHardLine(Doc doc) => doc switch
+    {
+        LineDoc { Hard: true } or BlankLinesDoc => true,
+        ConcatDoc c => c.Parts.Count > 0 && EndsWithHardLine(c.Parts[^1]),
+        _ => false
+    };
 
     public static bool HasStandaloneLeadingComment(GoogleSqlToken? tok)
     {
@@ -1153,6 +1225,7 @@ internal static class BqLayoutHelpers
     /// when <paramref name="allowConvertEndBlock"/> is <see langword="true"/>) from a doc if the rest renders flat,
     /// enabling alignment tables and inline-width checks to preserve trailing comments cleanly.
     /// Runs in strict O(N) time with zero stack copying and ticks cancellation via <paramref name="ctx"/>.
+    /// <paramref name="ownLine"/> says what a comment that began its own line does to an aligned cell (<see cref="OwnLineComments"/>).
     /// </summary>
     public static bool TryRenderDocFlatWithSuffix(
         Doc doc,
@@ -1164,7 +1237,8 @@ internal static class BqLayoutHelpers
         bool allowFill = true,
         bool excludeEndBlockComment = false,
         BqFormatContext? ctx = null,
-        int maxLength = int.MaxValue)
+        int maxLength = int.MaxValue,
+        OwnLineComments ownLine = OwnLineComments.Flatten)
     {
         trailingComment = null;
         trailingGap = 2;
@@ -1211,6 +1285,11 @@ internal static class BqLayoutHelpers
                     break;
                 case TextDoc t:
                     if (t.IsLineComment || t.Value.Contains('\n')) { flatText = ""; return false; }
+                    if (t.OwnLine && (ownLine == OwnLineComments.Reject || (ownLine == OwnLineComments.AtRowStart && (sb.Length > 0 || pendingBlocks is { Count: > 0 }))))
+                    {
+                        flatText = "";
+                        return false;
+                    }
                     if (trailingComment is not null)
                     {
                         if (string.IsNullOrWhiteSpace(t.Value)) break;

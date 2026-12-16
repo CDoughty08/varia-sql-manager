@@ -302,7 +302,7 @@ internal static class BqDmlDdlScriptFormatter
             var (lhsDoc, rhsDoc, _) = built[i];
             var allowConvertEnd = i < built.Count - 1 || ctx.PrintConfig.AllowEofLineComment;
             if (!BqLayoutHelpers.TryRenderDocFlat(lhsDoc, out var lhsFlat, pendingBlockEdits, allowFill: false, ctx: ctx)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(rhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx))
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(rhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx, ownLine: BqLayoutHelpers.OwnLineComments.Reject))
             {
                 allFlat = false;
                 break;
@@ -418,7 +418,7 @@ internal static class BqDmlDdlScriptFormatter
             var (lhsDoc, defaultKw, rhsDoc, _) = built[i];
             var allowConvertEnd = i < built.Count - 1 || ctx.PrintConfig.AllowEofLineComment;
             if (!BqLayoutHelpers.TryRenderDocFlat(lhsDoc, out var lhsFlat, pendingBlockEdits, allowFill: false, ctx: ctx)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(rhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx))
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(rhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx, ownLine: BqLayoutHelpers.OwnLineComments.Reject))
             {
                 allFlat = false;
                 break;
@@ -917,13 +917,14 @@ internal static class BqDmlDdlScriptFormatter
             var isLast = i == built.Count - 1;
             var allowConvertEnd = !isLast || ctx.PrintConfig.AllowEofLineComment;
             if (BqLayoutHelpers.HasAnyComment(b.Item.EqualsToken)
-                || (commaPos != "trailing" && b.Item.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead)))
+                || (commaPos != "trailing" && b.Item.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead))
+                || (commaPos == "leading" && i > 0 && BqLayoutHelpers.FirstToken(b.Item.Target) is { } targetFirst && BqLayoutHelpers.HasLeadingComment(targetFirst)))
             {
                 ctx.Rollback(cp);
                 return false;
             }
             if (!BqLayoutHelpers.TryRenderDocFlat(b.LhsDoc, out var lhsFlat, pendingBlockEdits, allowFill: false)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.RhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false))
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.RhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ownLine: BqLayoutHelpers.OwnLineComments.Reject))
             {
                 ctx.Rollback(cp);
                 return false;
@@ -1447,7 +1448,7 @@ internal static class BqDmlDdlScriptFormatter
 
             if (b.TypedColName is not null && b.TypedRightDoc is not null)
             {
-                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.TypedRightDoc, out var rightFlat, out var trail, out var gap, pendingBlockEdits, allowFill: false, ctx: ctx))
+                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.TypedRightDoc, out var rightFlat, out var trail, out var gap, pendingBlockEdits, allowFill: false, ctx: ctx, ownLine: BqLayoutHelpers.OwnLineComments.Reject))
                 {
                     ctx.Rollback(cp);
                     return false;
@@ -1465,7 +1466,7 @@ internal static class BqDmlDdlScriptFormatter
             }
             else
             {
-                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.FullDoc, out var flat, out var trail, out var gap, pendingBlockEdits, allowFill: false, ctx: ctx))
+                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.FullDoc, out var flat, out var trail, out var gap, pendingBlockEdits, allowFill: false, ctx: ctx, ownLine: BqLayoutHelpers.OwnLineComments.AtRowStart))
                 {
                     ctx.Rollback(cp);
                     return false;
@@ -1607,7 +1608,9 @@ internal static class BqDmlDdlScriptFormatter
 
         // Check if OPTIONS should break (H5: use HasNewlineBetweenWithSeparator across adjacent items!)
         var mode = ctx.Options.BqDdlOptionsLayout;
-        var anyForced = built.Any(b => b.FullDoc.HasForcedBreak);
+        // A comment on an option's comma breaks the list as one ending the option does: the next pass reads
+        // `'x' /* a */ -- t\n,` as `'x' /* a */,  -- t`, and laid the list out inline where this pass broke it.
+        var anyForced = built.Any(b => b.FullDoc.HasForcedBreak || (b.Item.TrailingComma is { } optComma && BqLayoutHelpers.HasAnyComment(optComma)));
         var sourceFirstBroken = BqLayoutHelpers.HasNewlineBetween(opt.OpenParen, opt.Items[0].Name)
             || (opt.Items.Count > 1 && BqLayoutHelpers.HasNewlineBetweenWithSeparator(
                 BqLayoutHelpers.LastToken(opt.Items[0].Value),
@@ -1704,13 +1707,14 @@ internal static class BqDmlDdlScriptFormatter
         {
             var b = built[i];
             if (BqLayoutHelpers.HasAnyComment(b.Item.EqualsToken)
-                || (commaPos != "trailing" && b.Item.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead)))
+                || (commaPos != "trailing" && b.Item.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead))
+                || (commaPos == "leading" && i > 0 && BqLayoutHelpers.HasLeadingComment(b.Item.Name)))
             {
                 ctx.Rollback(cp);
                 return false;
             }
             if (!BqLayoutHelpers.TryRenderDocFlat(b.LeftDoc, out var lhsFlat, pendingBlockEdits, allowFill: false, ctx: ctx)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.RightDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowFill: false, ctx: ctx))
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(b.RightDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowFill: false, ctx: ctx, ownLine: BqLayoutHelpers.OwnLineComments.Reject))
             {
                 ctx.Rollback(cp);
                 return false;
@@ -2155,7 +2159,8 @@ internal static class BqDmlDdlScriptFormatter
             if (alias.AsKeyword is not null)
             {
                 ctx.RecordEdit("normalize", "tableAliasAs", alias.AsKeyword.Text, null);
-                return Doc.Concat(BqLayoutHelpers.EmitOmittedTokenComments(ctx, alias.AsKeyword), Doc.Text(" "), aliasDoc);
+                var omittedComments = BqLayoutHelpers.EmitOmittedTokenComments(ctx, alias.AsKeyword);
+                return Doc.Concat(omittedComments, omittedComments is EmptyDoc ? Doc.Text(" ") : BqLayoutHelpers.SpaceAfter(omittedComments), aliasDoc);
             }
             return Doc.Concat(Doc.Text(" "), aliasDoc);
         }

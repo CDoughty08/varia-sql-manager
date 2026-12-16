@@ -26,6 +26,13 @@ internal abstract record Doc
     /// </summary>
     public static readonly Doc CommentGap = new TextDoc(" ");
 
+    /// <summary>
+    /// <see cref="CommentGap"/> before a line comment that follows another comment on its line. Beside a leading comma (the
+    /// next item's own-line comments stay there, <see cref="SqlFormatCore.Print"/>) it is <see cref="DocPrintConfig.TrailCommentGap"/>
+    /// wide, as the next pass, reading both comments as the comma's trailing comments, spaces it.
+    /// </summary>
+    public static readonly Doc CommentGapBeforeLineComment = new TextDoc(" ");
+
     public static Doc Text(string value, bool isLineComment = false, bool ownLine = false) =>
         string.IsNullOrEmpty(value) ? Empty : new TextDoc(value, isLineComment, ownLine);
 
@@ -289,7 +296,8 @@ internal sealed record DocPrintConfig(
     bool RangeEndsAtClauseOrStatementBoundary = true,
     int MaxOutputCharacters = 0,
     bool DocumentHasTemplateSentinels = false,
-    bool IsCompleteStatementRange = true);
+    bool IsCompleteStatementRange = true,
+    int TrailCommentGap = 2);
 
 /// <summary>
 /// The printed text. <paramref name="Anchors"/> maps each printed <see cref="Doc.AnchoredVerbatim"/> anchor to the
@@ -448,7 +456,18 @@ internal static class SqlFormatCore
                 case EmptyDoc:
                     break;
 
-                case TextDoc text when ReferenceEquals(text, Doc.CommentGap):
+                case TextDoc text when ReferenceEquals(text, Doc.CommentGapBeforeLineComment) && !HasPendingLineComment(pendingSuffixes) && CurrentLineStartsWithComma(sb):
+                    while (sb.Length > 0 && sb[^1] == ' ')
+                    {
+                        sb.Length--;
+                        currentCol--;
+                    }
+                    sb.Append(' ', config.TrailCommentGap);
+                    currentCol += config.TrailCommentGap;
+                    lastWasVerbatim = false;
+                    break;
+
+                case TextDoc text when ReferenceEquals(text, Doc.CommentGap) || ReferenceEquals(text, Doc.CommentGapBeforeLineComment):
                     // A pending trailing line comment breaks the line before the comment that follows.
                     if (HasPendingLineComment(pendingSuffixes)) break;
                     CommitPendingBlockAsBlock();
@@ -1442,6 +1461,32 @@ internal static class SqlFormatCore
     }
 
     // True when the line being written holds nothing but a single leading comma (and whitespace).
+    private static bool CurrentLineIsOnlyBlockComments(StringBuilder sb)
+    {
+        var start = sb.Length;
+        while (start > 0 && sb[start - 1] is not ('\n' or '\r')) start--;
+        var line = sb.ToString(start, sb.Length - start).AsSpan().Trim();
+        if (line.IsEmpty) return false;
+        while (!line.IsEmpty)
+        {
+            if (!line.StartsWith("/*")) return false;
+            var close = line[2..].IndexOf("*/");
+            if (close < 0) return false;
+            line = line[(close + 4)..].TrimStart();
+        }
+        return true;
+    }
+
+    private static bool CurrentLineStartsWithComma(StringBuilder sb)
+    {
+        var first = '\0';
+        for (var i = sb.Length - 1; i >= 0 && sb[i] is not ('\n' or '\r'); i--)
+        {
+            if (sb[i] is not (' ' or '\t')) first = sb[i];
+        }
+        return first == ',';
+    }
+
     private static bool CurrentLineIsLeadingComma(StringBuilder sb)
     {
         var sawComma = false;
@@ -1516,8 +1561,11 @@ internal static class SqlFormatCore
             }
             if (!atLineStart)
             {
-                sb.Append(' ', suffix.MinGap + suffix.AlignPad);
-                currentCol += suffix.MinGap + suffix.AlignPad;
+                // After block comments that start the line, one space, as the next pass spaces them as the next token's
+                // leading comments (a dropped `INNER`'s `/* a */ -- t` left at the start of the `JOIN` line).
+                var gap = suffix.AlignPad == 0 && suffix.IsLineComment && CurrentLineIsOnlyBlockComments(sb) ? 1 : suffix.MinGap + suffix.AlignPad;
+                sb.Append(' ', gap);
+                currentCol += gap;
             }
             sb.Append(suffix.Value);
             currentCol = AdvanceVisualColumn(currentCol, suffix.Value, config.TabWidth);
