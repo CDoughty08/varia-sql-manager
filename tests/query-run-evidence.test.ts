@@ -159,9 +159,12 @@ describe('exact run evidence', () => {
     const f = fixture(select, true)
     const gate = vi.fn(async () => true)
     f.queries.setCostGate(gate)
-    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
-      resultSets: [{ ...set, residence: 'remote', rowsTotal: 100, rowsStored: 0, rowsRead: 0, truncated: undefined }]
-    }) }))
+    f.api.execute.mockImplementationOnce(async request => {
+      const result = f.reply(request, {
+        resultSets: [{ ...set, residence: 'remote', rowsTotal: 100, rowsStored: 0, rowsRead: 100, rowsAvailable: 100, truncated: undefined }]
+      })
+      return { ok: true, value: { ...result, runProof: { ...result.runProof!, totalVerified: true } } }
+    })
     await f.queries.execute(f.id)
     expect(gate).toHaveBeenCalledOnce()
     expect(f.api.execute).toHaveBeenCalledOnce()
@@ -175,6 +178,27 @@ describe('exact run evidence', () => {
     f.connection.generation++
     f.publish()
     expect(f.evidence()).toBeUndefined()
+  })
+
+  it('never confuses a truncated BigQuery count or an unverified first page with rows actually read', async () => {
+    for (const residence of ['memory', 'remote'] as const) {
+      const f = fixture(select, true)
+      for (const known of [true, false]) {
+        f.api.execute.mockImplementationOnce(async request => {
+          const total = known ? 100 : 5
+          const result = f.reply(request, {
+            resultSets: [{ ...set, residence, rowsTotal: total, rowsRead: total, rowsStored: residence === 'memory' ? 5 : 0 }]
+          })
+          if (known) result.runProof = { ...result.runProof!, totalVerified: true }
+          return { ok: true, value: result }
+        })
+        await f.queries.execute(f.id)
+        expect(f.evidence()?.returnedRows).toBeUndefined()
+        expect(f.evidence()?.remoteRows).toBe(known ? 100 : undefined)
+        expect(f.evidence()?.retainedRows).toBe(residence === 'memory' ? 5 : undefined)
+        expect(f.evidence()?.grid?.resultId).toBe(set.resultId)
+      }
+    }
   })
 
   it('requires a matching target, backend binding revision and region even when the handle stays live', async () => {
@@ -327,7 +351,7 @@ describe('exact run evidence', () => {
     expect(validateResult('query.execute', result, req)).toEqual(result)
     for (const patch of [{ queryId: crypto.randomUUID() }, { session: 'reuse' }, { end: 1000 }, { sql: select },
       { schema: [{ ordinal: 2 }] }, { schema: [{ ordinal: 1, type: 'decimal(2,6)' }] }, { schema: [{ ordinal: 1, type: '<img>' }] }, { schema: [{ ordinal: 1, name: 'a\nb' }] },
-      { jobVerified: true }, { schema: [{ ordinal: 1, type: 'INT64' }] }, { schema: Array(257).fill({ ordinal: 1 }) }]) {
+      { jobVerified: true }, { totalVerified: true }, { schema: [{ ordinal: 1, type: 'INT64' }] }, { schema: Array(257).fill({ ordinal: 1 }) }]) {
       const validated = validateResult('query.execute', { ...result, runProof: { ...result.runProof, ...patch } }, req)
       expect(validated).not.toHaveProperty('runProof')
       expect(validated).toHaveProperty('resultSets')
@@ -338,6 +362,9 @@ describe('exact run evidence', () => {
     const request = big.api.execute.mock.calls[0][0]
     const response = big.reply(request)
     expect(validateResult('query.execute', response, request)).toEqual(response)
+    expect(validateResult('query.execute', { ...response, runProof: {
+      ...response.runProof, resultId: undefined, schema: undefined, totalVerified: true
+    } }, request)).not.toHaveProperty('runProof')
     expect(validateResult('query.execute', { ...response, runProof: {
       ...response.runProof, schema: [{ ordinal: 1, type: 'varchar(50)' }]
     } }, request)).not.toHaveProperty('runProof')

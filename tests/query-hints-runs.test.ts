@@ -113,6 +113,12 @@ describe('exact execution labels', () => {
     const remote = { ...run, provider: 'bigquery', remoteRows: 1, returnedRows: undefined, retainedRows: undefined, grid: undefined } as const
     expect(show(remote, prefs).names).toEqual(['1 row in BigQuery'])
     expect(show(remote, { ...prefs, 'textEditor.queryHints.rowCount.returned': false }).names).toEqual([])
+    const capped = { ...remote, remoteRows: 1203, retainedRows: 100, truncated: true }
+    expect(show(capped, prefs).names).toEqual(['1,203 rows in BigQuery · truncated'])
+    expect(show(capped, { ...prefs, 'textEditor.queryHints.rowCount.detail': 'detailed' }).names)
+      .toEqual(['1,203 rows in BigQuery · 100 rows retained at completion · truncated'])
+    expect(show({ ...capped, remoteRows: undefined }, prefs).names).toEqual(['100 rows retained at completion · truncated'])
+    expect(show({ ...remote, remoteRows: undefined }, prefs).names).toEqual([])
   })
 
   it('only offers a job on BigQuery, without exposing identity when hidden', () => {

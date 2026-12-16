@@ -285,6 +285,29 @@ describe('Job History documents', () => {
     expect(api.bigQueryJob).toHaveBeenCalledTimes(1)
   })
 
+  it('refreshes a script pinned from Messages and follows its selected child despite a verified reference', async () => {
+    const { service, grid, api } = history()
+    const script = { jobId: 'job_1', location: 'US' }
+    const id = service.open('bq1', [script])
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select(cells({ state: 'Running', statement: 'SCRIPT' }))
+    await settled()
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, state: 'running', statement: 'SCRIPT' }) })
+    await service.toggleDetails(id)
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, statement: 'SCRIPT', childCount: 1 }) })
+    grid.select(cells({ statement: 'SCRIPT', children: '1' }))
+    await settled()
+    expect(service.get(id)?.selected).toMatchObject({ jobId: script.jobId, state: 'done', children: 1 })
+    expect(service.get(id)?.details?.value?.job.childCount).toBe(1)
+    service.toggleExpanded(id, script)
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, jobId: 'child', parentJobId: script.jobId }) })
+    grid.select(cells({ job: 'child', parent: script.jobId }))
+    await settled()
+    expect(service.get(id)?.selected).toMatchObject({ jobId: 'child', parentJobId: script.jobId })
+    expect(service.get(id)?.details?.value?.job.jobId).toBe('child')
+    expect(api.bigQueryJob).toHaveBeenCalledTimes(3)
+  })
+
   it('drops stale, unverified, child and mismatched job links before opening a history tab', async () => {
     const { service, api, live } = history()
     expect(await service.openOwnJob({ ...own, project: 'other' }, () => true)).toBe(false)

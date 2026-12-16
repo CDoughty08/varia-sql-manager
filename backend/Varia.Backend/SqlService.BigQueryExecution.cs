@@ -220,6 +220,7 @@ internal sealed partial class SqlService
         string? observedEpoch = null, observedSession = null;
         RunStatement? observedStatement = null;
         QueryRunColumn[]? observedColumns = null;
+        long? observedTotal = null;
         var verifiedJob = false;
         var requestedSession = false;
         bool KnownDefaults() => !session.DefaultsStale && !session.DefaultProjectSet && session.DefaultDataset is null
@@ -775,7 +776,9 @@ internal sealed partial class SqlService
                     plan = BigQueryColumnPlan.From(page!.Schema, cellCaps);
                     if (observedStatement?.Kind == "select" && args.RunHints?.Schema == true && plan is { TruncatedColumns: false })
                         observedColumns = QueryRunEvidence.GoogleColumns(page.Schema);
-                    var totalRows = page.TotalRows ?? 0;
+                    var reportedTotal = page.TotalRows;
+                    if (observedStatement?.Kind == "select" && reportedTotal >= page.RowCount) observedTotal = reportedTotal;
+                    var totalRows = reportedTotal ?? 0;
                     if (page.NumDmlAffectedRows is { } affected) recordsAffected = affected;
                     if (plan is not null && args.DiscardResults)
                     {
@@ -999,7 +1002,7 @@ internal sealed partial class SqlService
             XactState: hasTabSession ? bqTxn.XactState : null,
             TranOpenedAt: hasTabSession ? bqTxn.TranOpenedAt : null,
             RunProof: outside || hasTabSession ? QueryRunEvidence.Finish(args, observedEpoch, observedStatement, descriptors,
-                discarded, observedColumns, verifiedJob) : null);
+                discarded, observedColumns, verifiedJob, observedTotal) : null);
     }
 
     /// <summary>Polls a top-level BigQuery job for completion and its first page of rows.</summary>

@@ -265,6 +265,11 @@ export class QueryRunEvidenceService implements Disposable {
       : undefined
     const grid = entry && set && entry.handle.getSnapshot().state === 'complete'
       ? { entryKey: entry.key, resultId: set.resultId, generation: o.generation } : undefined
+    // Both BigQuery readers count unrequested pages towards rowsRead when a limit stops the read.
+    // A windowed result has no local rows. Neither path can prove a remote total from rowsRead alone.
+    const local = set && set.residence !== 'remote'
+    const total = big && set && proof.totalVerified && count(set.rowsTotal) && set.rowsTotal === set.rowsRead
+      && set.rowsTotal >= set.rowsStored && set.rowsTotal >= set.rowsAvailable ? set.rowsTotal : undefined
     const value: QueryRunEvidence = {
       queryId, provider: o.provider, kind: proof.kind, span: { start: o.start + proof.start, end: o.start + proof.end },
       completedAt: Date.parse(summary.completedAt), elapsedMs: summary.elapsedMs,
@@ -272,9 +277,9 @@ export class QueryRunEvidenceService implements Disposable {
       ...grid ? { grid } : {},
       ...big && job && proof.jobVerified && job.location && jobLocationSchema.safeParse(job.location).success
         ? { job: { connectionId: o.connectionId, project: job.project, location: job.location, jobId: job.jobId } } : {},
-      ...set && set.residence !== 'remote' && count(set.rowsRead) ? { returnedRows: set.rowsRead } : {},
-      ...set && set.residence !== 'remote' && count(set.rowsStored) ? { retainedRows: set.rowsStored } : {},
-      ...big && set && count(set.rowsTotal) ? { remoteRows: set.rowsTotal } : {},
+      ...local && count(set.rowsRead) && (!big || !set.truncated && set.rowsRead === set.rowsStored) ? { returnedRows: set.rowsRead } : {},
+      ...local && count(set.rowsStored) ? { retainedRows: set.rowsStored } : {},
+      ...total !== undefined ? { remoteRows: total } : {},
       ...proof.kind === 'dml' && count(summary.recordsAffected) ? { affectedRows: summary.recordsAffected } : {},
       ...!o.omitSchema && set && proof.schema?.length === set.columns.length
         ? { schema: proof.schema.map(({ ordinal: _ordinal, ...facets }) => facets) } : {}

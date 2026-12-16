@@ -9,7 +9,7 @@ namespace Varia.Backend;
 internal sealed record QueryRunHints(string Session, bool Schema, string? ContextEpoch = null);
 internal sealed record QueryRunColumn(int Ordinal, string? Name, string? Type, bool? Nullable);
 internal sealed record QueryRunProof(string QueryId, string Session, string ContextEpoch, string Kind, int Start, int End,
-    uint? ResultId = null, QueryRunColumn[]? Schema = null, bool? JobVerified = null);
+    uint? ResultId = null, QueryRunColumn[]? Schema = null, bool? JobVerified = null, bool? TotalVerified = null);
 internal sealed record RunStatement(string Kind, int Start, int End, int? Width = null);
 
 /// <summary>The completed run is authoritative. No description calls, probes, row reads or text matching across runs.</summary>
@@ -69,7 +69,7 @@ internal static class QueryRunEvidence
     }
 
     internal static QueryRunProof? Finish(QueryArgs args, string? epoch, RunStatement? statement, List<ResultDescriptor> sets,
-        int discarded, QueryRunColumn[]? columns, bool verifiedJob = false)
+        int discarded, QueryRunColumn[]? columns, bool verifiedJob = false, long? reportedTotal = null)
     {
         if (args.RunHints is not { } hints || epoch is null || statement is null || statement.Start < 0
             || statement.End > args.Sql.Length || statement.End <= statement.Start) return null;
@@ -82,7 +82,10 @@ internal static class QueryRunEvidence
         // Exactly one SELECT and one data set prove the grid. Require uninterrupted provider ordinals for each observed facet.
         var schema = hints.Schema && columns is { Length: > 0 and <= MaxColumns } && columns.Length == result.Columns.Count
             && !columns.Where((column, i) => column?.Ordinal != i + 1).Any() ? columns : null;
-        return proof with { ResultId = result.ResultId, Schema = schema };
+        // The descriptor can fall back to the first page's length when BigQuery omits the total.
+        var totalVerified = reportedTotal is >= 0 and <= BigQueryLimits.MaxSafeInteger && reportedTotal == result.RowsTotal
+            && reportedTotal == result.RowsRead && result.RowsStored <= result.RowsRead && result.RowsAvailable <= result.RowsRead;
+        return proof with { ResultId = result.ResultId, Schema = schema, TotalVerified = totalVerified ? true : null };
     }
 
     private static string? Name(string? name) =>

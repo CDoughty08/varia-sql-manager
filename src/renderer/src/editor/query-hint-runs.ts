@@ -101,11 +101,11 @@ export function runLabels(run: QueryRunEvidence, context: RunPresentation): Quer
     } else if (run.kind === 'select' && settings['textEditor.queryHints.rowCount.returned']) {
       const details: string[] = []
       if (valid(run.returnedRows)) details.push(rows(run.returnedRows) + (run.truncated ? ' read' : ' returned'))
-      if (valid(run.retainedRows) && (run.truncated || run.retainedRows !== run.returnedRows || detailed('rowCount'))) {
-        details.push(rows(run.retainedRows) + ' retained at completion')
-      }
       if (run.provider === 'bigquery' && valid(run.remoteRows) && (run.remoteRows !== run.returnedRows || detailed('rowCount'))) {
         details.push(rows(run.remoteRows) + ' in BigQuery')
+      }
+      if (valid(run.retainedRows) && (run.truncated || run.retainedRows !== run.returnedRows || detailed('rowCount'))) {
+        details.push(rows(run.retainedRows) + ' retained at completion')
       }
       if (details.length) {
         const suffix = run.truncated ? ' · truncated' : ''

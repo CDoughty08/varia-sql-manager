@@ -1037,7 +1037,9 @@ server changes, or it is lost.
   one-based ordinals with independently optional `name`, `type` and `nullable`. The metadata fits 256 KiB
   even with escaped names. Missing facets remain unknown. Main drops invalid or unsolicited proof, and
   the renderer separates it from ordinary result events and query history.
-  BigQuery can mark a verified top-level run with `jobVerified: true`. Following its link calls
+  BigQuery marks a reported first-page total matching the result descriptor with `totalVerified: true`.
+  A fallback page length cannot establish that total. BigQuery can mark a verified top-level run with
+  `jobVerified: true`. Following its link calls
   `bigquery.jobs.get` and requires `job.referenceVerified: true` plus the same project, location and job ID.
 - **Actual execution plans.** With `includeActualPlan`, an observer connection runs a lightweight Extended Events session
   scoped to the query's physical connection and SPID; the query gets its batches verbatim. The summary's optional
