@@ -134,7 +134,8 @@ export class SafetyGuardService implements Disposable {
     if (!doc || doc.multiMode || !doc.connectionId) return { allowed: !guard }
     const connection = this.deps.connections.get(doc.connectionId)
     if (!isLiveConnection(connection as ConnectionAvailability | undefined)) return { allowed: !guard }
-    if (guard && (!guard.current() || !this.deps.api.classifySafety)) return { allowed: false }
+    if (guard && !guard.current()) return { allowed: false }
+    if (guard && !this.deps.api.classifySafety) return { allowed: false, unverified: true }
 
     const safety = safetySettingsOf(this.deps.settings.getSnapshot().values)
     const allowDeclareInReadOnly = safety['queryExecution.safety.allowDeclareInReadOnly']
@@ -163,9 +164,9 @@ export class SafetyGuardService implements Disposable {
         startLine: classifyStartLine,
         allowDeclareInReadOnly
       })
-      if (this.disposed || signal.aborted) return { allowed: false }
-      if (guard && (!guard.current() || !classified.ok ||
-        !matchesRunClassification(classified.value, provider, guard.kind, classifyStartLine))) return { allowed: false }
+      if (this.disposed || signal.aborted || guard && !guard.current()) return { allowed: false }
+      if (guard && (!classified.ok || !matchesRunClassification(classified.value, provider, guard.kind, classifyStartLine)))
+        return { allowed: false, unverified: true }
       if (!classified.ok) {
         const fallback: ClassifiedStatement = {
           category: 'unparsed',
@@ -220,10 +221,9 @@ export class SafetyGuardService implements Disposable {
       startLine: classifyStartLine,
       allowDeclareInReadOnly
     })
-    if (this.disposed || signal.aborted) return { allowed: false }
-
-    if (guard && (!guard.current() || !classified.ok ||
-      !matchesRunClassification(classified.value, provider, guard.kind, classifyStartLine))) return { allowed: false }
+    if (this.disposed || signal.aborted || guard && !guard.current()) return { allowed: false }
+    if (guard && (!classified.ok || !matchesRunClassification(classified.value, provider, guard.kind, classifyStartLine)))
+      return { allowed: false, unverified: true }
     let flagged: ClassifiedStatement[] = []
     if (!classified.ok) {
       if (!policy.unparsed) return { allowed: true }

@@ -251,6 +251,8 @@ review what a `WITH` clause feeds. The action shows the statement that consumes 
 
 Run stays hidden when the session or statement scope is uncertain. A script with multiple SQL Server
 batches, a selection, an earlier context change or a required declaration can prevent an exact match.
+The action also skips statements with an attached `#Name` result marker or a direct reference to
+BigQuery's `@@dataset_id` or `@@dataset_project_id`. Use the regular execution command for those.
 If format on execute changes the text, choose the action again to review the new version.
 
 ### Revisit a completed statement

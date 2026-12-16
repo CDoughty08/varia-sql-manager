@@ -250,7 +250,7 @@ export interface StatementExecuteOverride {
 export type CostGate = (tabId: string, sql: string, origin: { readonly line: number; readonly column: number }, signal: AbortSignal, rerunOf?: string, lineMap?: readonly LineMapSegment[], prebuiltParams?: Extract<import('../bigquery/BigQueryParameterService').BuiltParametersResult, { readonly ok: true }>) => Promise<boolean>
 export type SafetyGateResult =
   | { readonly allowed: true }
-  | { readonly allowed: false; readonly blocked?: readonly ClassifiedStatement[]; readonly summary?: string }
+  | { readonly allowed: false; readonly blocked?: readonly ClassifiedStatement[]; readonly summary?: string; readonly unverified?: true }
 export type SafetyGate = (tabId: string, sql: string, origin: { readonly line: number; readonly column: number }, signal: AbortSignal, lineMap?: readonly LineMapSegment[], guard?: StatementExecuteOverride['lens']) => Promise<SafetyGateResult>
 export class QueryService extends SnapshotStore<QuerySnapshot> implements Disposable {
   runEvidence?: import('./query-run-evidence').QueryRunEvidenceService
@@ -1607,7 +1607,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
           : lineMap ? this.safetyGate(tabId, sql, origin, stop.signal, lineMap)
           : this.safetyGate(tabId, sql, origin, stop.signal)
         safetyResult = await Promise.race([gate, stopped])
-      } catch { safetyResult = { allowed: false } }
+      } catch { safetyResult = { allowed: false, unverified: true } }
       if (stop.signal.aborted || this.disposed || this.getSnapshot()[tabId]?.running?.queryId !== queryId) {
         if (this.gated.get(tabId)?.queryId === queryId) this.gated.delete(tabId)
         return
@@ -1618,6 +1618,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         if (safetyResult.blocked?.length) {
           this.setReadOnlyBlocked(tabId, safetyResult.blocked, safetyResult.summary ?? 'Blocked in Read-Only mode.')
           this.documents.revealLine(tabId, safetyResult.blocked[0]!.startLine, revision, bigQuery ? 'bigquery' : 'sqlserver')
+        } else if (lens && safetyResult.unverified) {
+          this.notify?.('Varia could not verify statement safety. The statement was not run.')
         }
         return
       }

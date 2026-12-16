@@ -108,9 +108,10 @@ function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { e
   const thresholds = new Map<string, number>()
   let queries: Record<string, QueryState> = {}
   const notify = () => listeners.forEach(listener => listener())
+  const warning = vi.fn()
   const service = new BigQueryCostService({
     hintOptions, queries: {
-      executionVersion: () => 0, sessionLocation: () => undefined,
+      executionVersion: () => 0, sessionLocation: () => undefined, notify: warning,
       getSnapshot: () => queries, subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }
     },
     api, documents: docs.documents, connections, events: docs.events, monaco: { MarkerSeverity: { Error: 8 } as never, editor: { setModelMarkers: markers } },
@@ -126,7 +127,7 @@ function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { e
   const settle = () => new Promise(resolve => { setTimeout(resolve, 0) })
   const evidence = () => service.hintEvidence(tab.id, docs.documents.getModel(tab.id)!)
   const queryState = (state: QueryState) => { queries = { [tab.id]: state }; notify() }
-  return { connection, queryState, notify, evidence, docs, service, api, markers, timers, tick, settle, tab, model, replies, pending, asked, signals, values, declined, thresholds, setAnswer: (value: CostPromptAnswer | Promise<CostPromptAnswer>) => { answer = value }, setLive: (value: boolean) => { live = value } }
+  return { connection, queryState, notify, warning, evidence, docs, service, api, markers, timers, tick, settle, tab, model, replies, pending, asked, signals, values, declined, thresholds, setAnswer: (value: CostPromptAnswer | Promise<CostPromptAnswer>) => { answer = value }, setLive: (value: boolean) => { live = value } }
 }
 const estimate = (bytesProcessed: number, extra: Partial<BigQueryDryRunResult> = {}): ApiResult<BigQueryDryRunResult> => ({ ok: true, value: { bytesProcessed, ...extra } })
 
@@ -165,12 +166,23 @@ describe('matching BigQuery query hint evidence', () => {
       ok({ faked: true }), ok({ inSession: true }), ok({ sessionFallback: true }), ok({ bytesPresent: false }), ok({ incomplete: 'script' })]) {
       f.replies.push(reply)
       expect(await approve()).toBeUndefined()
+      expect(f.warning.mock.calls).toEqual([['Varia could not verify the BigQuery estimate. The statement was not run.']])
+      f.warning.mockClear()
     }
     expect(f.asked).toEqual([])
+    f.api.bigQueryDryRun.mockRejectedValueOnce(new Error('private diagnostic'))
+    expect(await approve()).toBeUndefined()
+    expect(f.warning.mock.calls).toEqual([['Varia could not verify the BigQuery estimate. The statement was not run.']])
+    f.warning.mockClear()
+    const stale = approve()
+    f.model.edit('SELECT 2')
+    f.pending[0].resolve({ ok: false, error: 'private diagnostic' })
+    expect(await stale).toBeUndefined()
     const pending = approve()
     stop.abort()
-    f.pending[0].resolve(ok())
+    f.pending[1].resolve({ ok: false, error: 'private diagnostic' })
     expect(await pending).toBeUndefined()
+    expect(f.warning).not.toHaveBeenCalled()
     f.service.dispose()
   })
 
@@ -193,6 +205,7 @@ describe('matching BigQuery query hint evidence', () => {
     expect(await f.service.approveStatement(f.tab.id, 'SELECT 1', 'select', true, false,
       new AbortController().signal, () => true)).toBeUndefined()
     expect(f.asked).toHaveLength(2)
+    expect(f.warning).not.toHaveBeenCalled()
     f.service.dispose()
   })
   it('cannot turn repeated moot cost prompts into permission for a guarded statement', async () => {

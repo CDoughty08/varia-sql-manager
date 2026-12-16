@@ -216,7 +216,7 @@ export interface BigQueryCostDeps {
   /** Session-only BigQuery query parameter bindings (attached to dryRun when present; mixed/invalid blocks dryRun). */
   readonly parameters?: Pick<BigQueryParameterService, 'buildForSql' | 'onDidChangeParameters'>
   readonly hintOptions?: (tabId: string) => { readonly enabled: boolean; readonly schema: boolean }
-  readonly queries?: Pick<QueryService, 'getSnapshot' | 'subscribe' | 'executionVersion' | 'sessionLocation'>
+  readonly queries?: Pick<QueryService, 'getSnapshot' | 'subscribe' | 'executionVersion' | 'sessionLocation' | 'notify'>
 }
 
 /**
@@ -813,12 +813,15 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     const answer = await this.deps.api.bigQueryDryRun({
       connectionId: connection.id, sql, ...dataset ? { dataset } : { noDefaultDataset: true },
       ...fresh ? {} : { sessionId: id }, ...lineMap?.length ? { lineMap: [...lineMap] } : {}, hintEvidence: 'execute'
-    })
-    if (!owned() || !answer.ok) return
-    const result = answer.value
-    if (!result.contextEpoch || result.inSession !== reuse || result.faked || result.fallback || result.sessionFallback ||
+    }).catch(() => undefined)
+    if (!owned()) return
+    const result = answer?.ok ? answer.value : undefined
+    if (!result?.contextEpoch || result.inSession !== reuse || result.faked || result.fallback || result.sessionFallback ||
       result.statementType !== kind.toUpperCase() || result.incomplete === 'script' ||
-      !result.bytesPresent && !result.incomplete) return
+      !result.bytesPresent && !result.incomplete) {
+      this.deps.queries?.notify?.('Varia could not verify the BigQuery estimate. The statement was not run.')
+      return
+    }
     if (!await this.prompts(connection, result, entry, signal, undefined, id, owned) || !owned()) return
     entry.estimated = { sql, dataset, paramSig: '', result: costOnly(result) }
     return { epoch: result.contextEpoch, current: owned }

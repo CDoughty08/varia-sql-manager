@@ -52,7 +52,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             return;
         }
 
-        if (run) QueryRunAnchors.Plan(facts, script.Statements, token);
+        if (run) QueryRunAnchors.Plan(facts, script.Statements, request.Text, token);
         if (!local) return;
 
         // SET can change the job's default dataset for the entire script, including preceding statements.

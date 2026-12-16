@@ -107,6 +107,17 @@ internal static class QueryHintChecks
                 await Anchors("SELECT a FROM v") is [{ Kind: "select", VerifiedRead: false }] &&
                 await Anchors("WITH x AS (SELECT 1 AS a) SELECT a FROM x") is [{ Kind: "select", VerifiedRead: false, Span.Start: 0 }],
                 "one top-level action per statement and no unverified source is a proved read");
+            check(await Anchors("SELECT 1;SELECT 2;") is
+                [{ Span.Start: 0, Span.End: 9, VerifiedRead: true }, { Span.Start: 9, Span.End: 18, VerifiedRead: true }],
+                "ordinary Run actions preserve adjacent statement and trailing semicolon boundaries");
+            const string marked = "SELECT 1;\n-- #Name=\"Example\"\nSELECT 2;\nSELECT 3";
+            check(await Anchors(marked) is [{ Span.Start: 0 }, { Span.Start: var unmarkedStart }] &&
+                unmarkedStart == marked.LastIndexOf("SELECT", StringComparison.Ordinal) &&
+                await Anchors("/* #Name=\"One\" */ SELECT 42") is null &&
+                await Anchors("-- #Name=\"Detached\"\n\nSELECT 42") is [{ VerifiedRead: true }] &&
+                await Anchors("SELECT 1; -- #Name=\"Trailing\"\nSELECT 2") is [_, _] &&
+                await Anchors("SELECT '#Name=\"Text\"'") is [{ VerifiedRead: true }],
+                "skip only a statement whose executable range includes an attached result name");
             const string withStar = "WITH c AS (SELECT 1 AS x) SELECT p.x, p.* FROM c p";
             var combined = await Actions(withStar, ["run", "starPreview", "outputType", "lineage", "trace"]);
             check(combined.Executions is [{ Kind: "select", VerifiedRead: false, Span.Start: 0 }] &&
@@ -139,6 +150,9 @@ internal static class QueryHintChecks
                     await Anchors("SELECT * FROM EXTERNAL_QUERY('c', 'SELECT 1')") is not [{ VerifiedRead: true }] &&
                     await Anchors("DECLARE a INT64 DEFAULT 1; SELECT a") is null,
                     "do not auto-approve remote or user functions or infer the effects of a DECLARE preamble");
+                check(await Anchors("#Name=\"First\"\nSELECT 1") is null &&
+                    await Anchors("SELECT @@dataset_id; SELECT @@dataset_project_id; SELECT '@@dataset_id'") is [{ VerifiedRead: true }],
+                    "skip GoogleSQL result markers and direct dataset-default references without blocking literals");
             }
             var connected = Request(provider, id);
             check(await Invoke(connected) is QueryHintResult { AttachSequence: 0 } &&
