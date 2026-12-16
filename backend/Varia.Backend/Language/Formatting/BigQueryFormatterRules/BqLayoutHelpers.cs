@@ -612,7 +612,16 @@ internal static class BqLayoutHelpers
         }
 
         var lead = EmitLeadingComments(ctx, commaTok);
+        // A comment above the comma does not change how one leading the next item prints beside it (see above).
+        if (!HasTrailingComment(commaTok) && nextTok is not null && StartsWithLineComment(ctx, nextTok))
+            return Doc.Concat(lead, Doc.Text("," + new string(' ', ctx.Options.TrailCommentGap)));
         var trail = EmitTrailingComments(ctx, commaTok);
+        // A comma that starts its line (a comment above it) printed the comment below it beside it while that comment still
+        // led the next item, then the item on the following line, after a blank line if one followed the comment: keep both.
+        if (HasStandaloneLeadingComment(commaTok) && HasTrailingCommentFollowedByNewline(commaTok))
+        {
+            return Doc.Concat(lead, Doc.Text(","), trail, BlankLineAfterCommaComment(ctx, nextTok) ? Doc.BlankLines(1) : Doc.HardLine);
+        }
         var hasLineSuffix = ContainsLineSuffix(trail);
         if (hasLineSuffix)
             return Doc.Concat(lead, Doc.Text(","), trail, Doc.HardLine);
@@ -705,7 +714,8 @@ internal static class BqLayoutHelpers
 
         if (!HasTrailingComment(prevComma))
         {
-            parts.Add(Doc.Text(LeadingCommaPrefix(ctx)));
+            // A comment above the comma does not change how one below it prints beside the comma (CommaBeforeItem).
+            parts.Add(Doc.Text(CommaBeforeItem(ctx, nextFirst, LeadingCommaPrefix(ctx))));
             return Doc.Concat(parts);
         }
 
@@ -798,7 +808,7 @@ internal static class BqLayoutHelpers
             var before = allowBlank && NewlinesBeforeComment(prevComma.LeadingTrivia) > 0;
             // A blank line between leading comments is kept whatever the list's own blank-line policy (EmitLeadingComments),
             // so the one after this comment, which led the item on the first pass, is kept the same way.
-            var after = ctx.Options.MaxBlankLines > 0 && nextFirst is not null && NewlinesBeforeContent(nextFirst.LeadingTrivia) > 0;
+            var after = BlankLineAfterCommaComment(ctx, nextFirst);
             return Doc.Concat(before ? Doc.BlankLines(1) : Doc.HardLine, EmitLeadingComma(ctx, prevComma, nextFirst, blankAfterOwnLineComment: after));
         }
         return Doc.Concat(allowBlank && hasLeadingBlankLine ? Doc.BlankLines(1) : Doc.HardLine, EmitLeadingComma(ctx, prevComma, nextFirst));
@@ -814,6 +824,13 @@ internal static class BqLayoutHelpers
         }
         return count;
     }
+
+    /// <summary>
+    /// Whether a blank line separates a comma's line-ending comment from <paramref name="next"/>, the item after it. On the
+    /// first pass that comment led the item and kept the blank line below it (EmitLeadingComments), so the comma keeps it too.
+    /// </summary>
+    public static bool BlankLineAfterCommaComment(BqFormatContext ctx, GoogleSqlToken? next) =>
+        ctx.Options.MaxBlankLines > 0 && next is not null && NewlinesBeforeContent(next.LeadingTrivia) > 0;
 
     private static int NewlinesBeforeContent(IReadOnlyList<GoogleSqlTrivia> trivia)
     {

@@ -559,6 +559,8 @@ internal sealed class SqlFormatService
         var hadParseErrors = false;
         // Layout OFF and the casing-only fallback keep every line break, so a span's formatted lines are its source lines.
         var linesPreserved = !classes.Layout;
+        // Line breaks put before the dialect formatter's output (a range's preserved leading newlines).
+        var linesBeforeOutput = 0;
         var forcedLineEnding = behavior.LineEndings switch
         {
             "lf" => "\n",
@@ -809,6 +811,7 @@ internal sealed class SqlFormatService
                 if (leadingNl.Length > 0 && !formattedMasked.StartsWith('\n') && !formattedMasked.StartsWith('\r'))
                 {
                     formattedMasked = leadingNl + formattedMasked;
+                    linesBeforeOutput = CountLineBreaks(leadingNl);
                 }
                 // Preserve whole-line (or partial-indent trailing-line) range trailing newline(s) so selecting
                 // lines (2,1)-(3,1) or (2,1)-(3,3) keeps its line break (and any partial line-3 indent) and
@@ -958,9 +961,9 @@ internal sealed class SqlFormatService
             }
         }
 
-        ResolveFormattedSpanLines(skippedSpans, formattedMasked, mask, dialect, boundary.LineOffset, linesPreserved, cancellationToken);
+        ResolveFormattedSpanLines(skippedSpans, formattedMasked, mask, linesBeforeOutput, boundary.LineOffset, linesPreserved);
         for (var i = 0; i < skippedSpans.Count; i++)
-            skippedSpans[i] = skippedSpans[i] with { Reason = PlaceParseErrorLocation(skippedSpans[i].Reason, linesPreserved, maskLines, boundary.LineOffset) };
+            skippedSpans[i] = skippedSpans[i] with { Reason = PlaceParseErrorLocation(skippedSpans[i].Reason, maskLines, boundary.LineOffset) };
         var restored = SqlFormatSentinels.Restore(formattedMasked, mask, cancellationToken);
         if (!restored.AllRestored)
         {
@@ -1053,139 +1056,59 @@ internal sealed class SqlFormatService
     }
 
     /// <summary>
-    /// Sets each span's lines in the formatted text. A statement a dialect formatter kept verbatim is found by the code
-    /// tokens it emitted, searching in source order so a repeated statement matches its own copy. Comments and whitespace
-    /// are skipped and a string literal is one token, so a commented-out or quoted copy of the statement never matches.
-    /// A match must also start and end at a statement boundary: a statement kept without its `;` (the script's last, or
-    /// one before END) is often a prefix of an earlier statement, and a kept statement may be the tail of a longer one.
-    /// Sentinels that hide lines in the masked output are then expanded.
+    /// Sets each span's lines in the formatted text. Layout OFF and the casing-only fallback keep every line break, so they
+    /// are the span's source lines. Otherwise a dialect formatter reports where its printer put a statement it kept as
+    /// written (<see cref="FormatSqlSkippedSpan.OutputStartLine"/>, lines of its own output): searching the output for the
+    /// statement's text instead can land on an earlier statement with the same text. Those lines move down by the line
+    /// breaks put before that output, then past sentinels that hide lines in it. A span with neither keeps no formatted lines.
     /// </summary>
     private static void ResolveFormattedSpanLines(
         List<FormatSqlSkippedSpan> spans,
         string formattedMasked,
         SentinelMaskResult mask,
-        SqlFormatDialect dialect,
+        int linesBeforeOutput,
         int lineOffset,
-        bool linesPreserved,
-        CancellationToken cancellationToken)
+        bool linesPreserved)
     {
-        if (spans.Count == 0) return;
-        if (linesPreserved)
+        MaskedLineMap? outputLines = null;
+        for (var i = 0; i < spans.Count; i++)
         {
-            for (var i = 0; i < spans.Count; i++)
-                spans[i] = spans[i] with { FormattedStartLine = spans[i].StartLine, FormattedEndLine = spans[i].EndLine, OutputAnchor = null };
-            return;
-        }
-
-        var anchored = Enumerable.Range(0, spans.Count)
-            .Where(i => !string.IsNullOrEmpty(spans[i].OutputAnchor))
-            .OrderBy(i => spans[i].StartLine)
-            .ToList();
-        if (anchored.Count == 0) return;
-
-        var haystack = CodeTokens(formattedMasked, dialect, cancellationToken);
-        var sentinels = mask.Entries.Count == 0 ? null : mask.Entries.Select(e => e.Token).ToHashSet(StringComparer.Ordinal);
-        var outputLines = MaskedLineMap.Build(formattedMasked, mask.Entries);
-        var searchFrom = 0;
-        foreach (var index in anchored)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var span = spans[index];
-            var needle = CodeTokens(span.OutputAnchor!, dialect, cancellationToken);
-            var at = needle.Count == 0 ? -1 : FindTokenRun(haystack, needle, searchFrom, sentinels, cancellationToken);
-            if (at < 0)
+            var span = spans[i] with { OutputAnchorId = 0, OutputStartLine = null, OutputEndLine = null };
+            if (linesPreserved)
             {
-                spans[index] = span with { OutputAnchor = null };
-                continue;
+                span = span with { FormattedStartLine = span.StartLine, FormattedEndLine = span.EndLine };
             }
-            searchFrom = at + needle.Count;
-            var first = haystack[at];
-            var last = haystack[at + needle.Count - 1];
-            var endLine = last.Line + CountLineBreaks(last.Text);
-            spans[index] = span with
+            else if (spans[i] is { OutputStartLine: { } start, OutputEndLine: { } end })
             {
-                FormattedStartLine = outputLines.ToSliceStartLine(first.Line) + lineOffset,
-                FormattedEndLine = outputLines.ToSliceEndLine(endLine) + lineOffset,
-                OutputAnchor = null
-            };
+                outputLines ??= MaskedLineMap.Build(formattedMasked, mask.Entries);
+                span = span with
+                {
+                    FormattedStartLine = outputLines.ToSliceStartLine(start + linesBeforeOutput) + lineOffset,
+                    FormattedEndLine = outputLines.ToSliceEndLine(Math.Max(start, end) + linesBeforeOutput) + lineOffset
+                };
+            }
+            spans[i] = span;
         }
     }
 
     private static readonly Regex ParseErrorLocation = new(@"^Line (\d{1,9}), column (\d{1,9}): ", RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// A T-SQL parse error's reason starts <c>Line N, column M: </c>, N counted in the masked text, where a sentinel takes
-    /// one line for an original of several. When the formatted text keeps every line break, N is moved onto the
-    /// document's lines, which are also the formatted text's; otherwise the location is dropped, since no source line
-    /// matches the formatted text the warning and report point into, and the span already names the statement's lines.
+    /// A T-SQL parse error's reason starts <c>Line N, column M: </c>, N counted in the masked slice, where a sentinel takes
+    /// one line for an original of several. N is moved onto the document's lines, those of the span's
+    /// <see cref="FormatSqlSkippedSpan.StartLine"/>: the statement is kept as written, so the editor moves N with the span
+    /// when it moves the span onto the formatted text's lines.
     /// </summary>
-    private static string PlaceParseErrorLocation(string reason, bool linesPreserved, MaskedLineMap maskLines, int lineOffset)
+    private static string PlaceParseErrorLocation(string reason, MaskedLineMap maskLines, int lineOffset)
     {
         var match = ParseErrorLocation.Match(reason);
         if (!match.Success || match.Length == reason.Length) return reason;
         var line = int.Parse(match.Groups[1].ValueSpan, CultureInfo.InvariantCulture);
-        if (!linesPreserved || line <= lineOffset) return reason[match.Length..];
-        var documentLine = maskLines.ToSliceStartLine(line - lineOffset) + lineOffset;
+        var documentLine = maskLines.ToSliceStartLine(line) + lineOffset;
         return documentLine == line
             ? reason
             : TruncateSurrogateSafe($"Line {documentLine.ToString(CultureInfo.InvariantCulture)}, column {match.Groups[2].Value}: {reason[match.Length..]}", MaxReasonChars);
     }
-
-    private static List<SqlFormatToken> CodeTokens(string sql, SqlFormatDialect dialect, CancellationToken cancellationToken) =>
-        SqlFormatLexer.Tokenize(sql, dialect, cancellationToken).Where(t => !t.IsTrivia && !t.IsComment).ToList();
-
-    private static int FindTokenRun(List<SqlFormatToken> haystack, List<SqlFormatToken> needle, int from, HashSet<string>? sentinels, CancellationToken cancellationToken)
-    {
-        var endsWithSemicolon = IsSemicolon(needle[^1]);
-        for (var at = from; at + needle.Count <= haystack.Count; at++)
-        {
-            if ((at & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
-            var k = 0;
-            while (k < needle.Count && SameTokenText(haystack[at + k].Text, needle[k].Text)) k++;
-            if (k < needle.Count) continue;
-            if (!StartsStatement(haystack, at, sentinels)) continue;
-            if (!endsWithSemicolon && !EndsStatement(haystack, at + needle.Count, sentinels)) continue;
-            return at;
-        }
-        return -1;
-    }
-
-    // Words a statement follows inside a script block: `BEGIN`, `IF ... THEN`, `ELSE`, `WHILE ... DO`, `LOOP`, `REPEAT`.
-    private static readonly HashSet<string> StatementOpenerWords = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "BEGIN", "THEN", "ELSE", "DO", "LOOP", "REPEAT"
-    };
-
-    // Words that end a statement without a `;` (the GoogleSQL parser's block stop words).
-    private static readonly HashSet<string> StatementCloserWords = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "END", "ELSE", "ELSEIF", "EXCEPTION", "UNTIL", "WHEN"
-    };
-
-    private static bool StartsStatement(List<SqlFormatToken> tokens, int at, HashSet<string>? sentinels)
-    {
-        if (at == 0) return true;
-        var prev = tokens[at - 1];
-        return IsSemicolon(prev)
-            || (prev.Kind == SqlTokenKind.Word && StatementOpenerWords.Contains(prev.Text))
-            || sentinels?.Contains(prev.Text) == true;
-    }
-
-    private static bool EndsStatement(List<SqlFormatToken> tokens, int next, HashSet<string>? sentinels)
-    {
-        if (next >= tokens.Count) return true;
-        var tok = tokens[next];
-        return IsSemicolon(tok)
-            || (tok.Kind == SqlTokenKind.Word && StatementCloserWords.Contains(tok.Text))
-            || sentinels?.Contains(tok.Text) == true;
-    }
-
-    private static bool IsSemicolon(SqlFormatToken token) => token.Kind == SqlTokenKind.Punctuation && token.Text == ";";
-
-    // A multi-line literal may have had its line endings rewritten by the lineEndings setting.
-    private static bool SameTokenText(string a, string b) =>
-        string.Equals(a, b, StringComparison.Ordinal)
-        || ((a.Contains('\r') || b.Contains('\r')) && string.Equals(a.Replace("\r\n", "\n"), b.Replace("\r\n", "\n"), StringComparison.Ordinal));
 
     private static int CountLineBreaks(string text)
     {

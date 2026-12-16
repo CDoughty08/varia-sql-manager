@@ -166,6 +166,14 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                 foreach (var (rule, before, after) in printed.CommentEdits)
                     ctx.RecordEdit("normalize", rule, before, after);
             }
+            // Where the printer put each statement kept as written: a search of the output for its text can land on an
+            // earlier statement with the same text.
+            for (var i = 0; i < ctx.SkippedSpans.Count; i++)
+            {
+                var span = ctx.SkippedSpans[i];
+                if (span.OutputAnchorId > 0 && printed.Anchors?.TryGetValue(span.OutputAnchorId, out var lines) == true)
+                    ctx.SkippedSpans[i] = span with { OutputStartLine = lines.StartLine, OutputEndLine = lines.EndLine };
+            }
             ctx.FlushMetrics();
 
             return new DialectFormatOutput(

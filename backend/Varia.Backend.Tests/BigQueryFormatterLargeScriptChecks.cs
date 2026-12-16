@@ -510,6 +510,35 @@ internal static class BigQueryFormatterLargeScriptChecks
                     $"A comment after a comma formats idempotently: {sql} {JsonSerializer.Serialize(options)} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
             }
         }
+        // A comma alone on its line with a comment above it and one below: the comma starts a line on the first pass, so the
+        // comment below prints beside it, `, -- c2`, which the next pass reads as the comma's own and pads by trailCommentGap
+        // (and a block comment then pulled the next item onto its line, and a blank line after it was dropped), so a valid
+        // statement fell back verbatim. Lists that print their commas inline (window PARTITION BY, ROLLUP, PIVOT IN,
+        // DECLARE) did it under every profile.
+        foreach (var template in new[]
+        {
+            "SELECT a{S}b FROM t;", "SELECT f(a{S}b) FROM t;", "INSERT INTO t (a{S}b) VALUES (1{S}2);", "SELECT a FROM t WHERE a LIKE ANY ('x'{S}'y');",
+            "SELECT * FROM a{S}b;", "SELECT a FROM t ORDER BY a{S}b;", "SELECT ROW_NUMBER() OVER (PARTITION BY a{S}b ORDER BY c) AS rn FROM t;",
+            "SELECT a FROM t GROUP BY ROLLUP (a{S}b);", "SELECT * FROM t PIVOT (SUM(v) FOR q IN ('a'{S}'b'));", "DECLARE x{S}y INT64;"
+        })
+        {
+            foreach (var separator in new[] { "\n-- c1\n,\n-- c2\n", "\n\n-- c1\n,\n-- c2\n\n", "\n/* c1 */\n,\n# c2\n", "\n-- c1\n,\n/* c2 */\n", "\n-- c1\n,\n/* c2 */\n\n", ",\n-- c2\n\n" })
+            {
+                var sql = template.Replace("{S}", separator, StringComparison.Ordinal);
+                foreach (var options in new object[] { new { commaPos = "leading" }, new { clauseAlign = "river", commaPos = "leading", alignAs = true }, new { }, new { clauseAlign = "river" }, new { commaPos = "leading", trailCommentGap = 4 } })
+                {
+                    var r = Fmt(sql, options);
+                    check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                        && r.FormattedSql.Contains("c2", StringComparison.Ordinal) && (!separator.Contains("c1", StringComparison.Ordinal) || r.FormattedSql.Contains("c1", StringComparison.Ordinal)),
+                        $"A comma between comments formats in place: {sql} {JsonSerializer.Serialize(options)} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                }
+            }
+        }
+        {
+            var r = Fmt("SELECT a\n-- c1\n,\n-- c2\nb FROM t;", new { commaPos = "leading" });
+            check(r.FormattedSql.Contains("    -- c1\n    ,  -- c2\n    b\n", StringComparison.Ordinal),
+                $"A comma between comments keeps each comment on its side, the one below spaced by trailCommentGap (got:\n{r.FormattedSql})");
+        }
         foreach (var (sql, options) in new (string, object)[]
         {
             ("INSERT INTO t (\n  a, -- a\n  b -- b\n)\nSELECT\n  1, -- x\n  2 -- y\n;", new { alignTrailComments = true }),
@@ -752,6 +781,29 @@ internal static class BigQueryFormatterLargeScriptChecks
             check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 3 && outLine > 3 && spans[0].FormattedStartLine == outLine && spans[0].FormattedEndLine == outLine,
                 $"A statement that fell back after verification is reported at formatted line {outLine} (spans={Fallbacks(r)}, formatted={spans.FirstOrDefault()?.FormattedStartLine}, got:\n{r.FormattedSql})");
         }
+        // The kept statement was found by searching the output for its code tokens, from the top: a statement kept as
+        // written whose tokens equal an earlier formatted statement's (the same query again, or one already formatted under
+        // kwCase preserve) took that earlier statement's lines, so Go to statement landed on a valid statement.
+        foreach (var (label, script, failing, keptText) in new[]
+        {
+            ("the same query earlier", "SELECT a, b FROM t;\nSELECT 1;\nSELECT a, b FROM t;", 2, "SELECT a, b FROM t;"),
+            ("an earlier formatted copy, comments inside", "SELECT\n    a\n    , b\nFROM t;\n\nSELECT 1;\n\nSELECT a\n-- c1\n,\n-- c2\nb FROM t;", 2, "SELECT a\n-- c1\n,\n-- c2\nb FROM t;"),
+            ("the same query earlier, without a semicolon", "SELECT a, b FROM t;\nSELECT 1;\nSELECT a, b FROM t", 2, "SELECT a, b FROM t")
+        })
+        {
+            var fallback = new SqlFormatService([new BigQueryFormatter((stmt, idx) => idx == failing ? Doc.Text("SELECT x FROM u;") : null)]);
+            var r = fallback.Format(new FormatSqlArgs(script, Dialect: Providers.BigQuery,
+                Options: JsonSerializer.SerializeToElement(new { commaPos = "leading", kwCase = "preserve" }, WireJson),
+                Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson)), null, CancellationToken.None);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "unsupportedConstruct").ToList();
+            var outLine = r.FormattedSql.LastIndexOf(keptText, StringComparison.Ordinal) is var at and >= 0 ? LineOf(r.FormattedSql[..at] + "\u0001", "\u0001") : -1;
+            var keptLines = keptText.Split('\n').Length;
+            check(!r.Aborted && spans.Count == 1 && outLine > 1 && spans[0].FormattedStartLine == outLine && spans[0].FormattedEndLine == outLine + keptLines - 1,
+                $"A statement kept as written after {label} is reported at its own formatted lines {outLine}-{outLine + keptLines - 1} (spans={Fallbacks(r)}, formatted={spans.FirstOrDefault()?.FormattedStartLine}-{spans.FirstOrDefault()?.FormattedEndLine}, got:\n{r.FormattedSql})");
+            var wire = JsonSerializer.Serialize(r.Report.SkippedSpans, WireJson);
+            check(!wire.Contains("output", StringComparison.OrdinalIgnoreCase) && wire.Contains("\"formattedStartLine\"", StringComparison.Ordinal),
+                $"A skipped span's printer anchor never reaches the wire: {wire}");
+        }
         {
             // Layout OFF keeps every line break, so the formatted lines are the source lines.
             var script = "select a from t;\n" + unsupported + "\nselect 1;";
@@ -783,20 +835,28 @@ internal static class BigQueryFormatterLargeScriptChecks
             check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 9,
                 $"A T-SQL skipped span below a -- fmt: off region names line 9 (spans={Fallbacks(r)})");
         }
-        // A T-SQL parse error's reason started `Line N, column M:` with N counted in the masked text: a second, different
-        // line number beside the span's formatted lines, and off by a fmt: off region's hidden lines.
+        // A T-SQL parse error's reason starts `Line N, column M:` with N counted in the masked text, off by a fmt: off region's
+        // hidden lines. N names a document line like the span's StartLine (the editor moves both onto the formatted lines),
+        // also with Layout ON, where dropping it lost which line of a multi-line batch holds the error.
         foreach (var prefix in new[] { "", "-- fmt: off\nSELECT   1,\n   2,\n   3,\n     4;\n-- fmt: on\nGO\n" })
         {
             var tsql = prefix + "select a, b, c from t where x = 1\nselect b from u\nGO\nselect c fromm where where\nGO\n";
             var errorLine = LineOf(tsql, "select c fromm");
             var laidOut = Fmt(tsql, dialect: Providers.SqlServer);
             var spans = laidOut.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
-            check(!laidOut.Aborted && spans.Count == 1 && spans[0].StartLine == errorLine && !spans[0].Reason.StartsWith("Line ", StringComparison.Ordinal) && spans[0].Reason.Length > 0,
-                $"A laid-out T-SQL skipped span's reason names no line of its own (spans={Fallbacks(laidOut)})");
+            check(!laidOut.Aborted && spans.Count == 1 && spans[0].StartLine == errorLine && spans[0].Reason.StartsWith($"Line {errorLine}, column ", StringComparison.Ordinal),
+                $"A laid-out T-SQL skipped span's reason names its document line {errorLine} (spans={Fallbacks(laidOut)})");
             var kept = Fmt(tsql, classes: new { layout = false, casing = true, normalize = true, rewrite = false }, dialect: Providers.SqlServer);
             spans = kept.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
             check(!kept.Aborted && spans.Count == 1 && spans[0].StartLine == errorLine && spans[0].Reason.StartsWith($"Line {errorLine}, column ", StringComparison.Ordinal),
                 $"With Layout OFF a T-SQL skipped span's reason names its document line {errorLine} (spans={Fallbacks(kept)})");
+        }
+        {
+            const string tsql = "select a,b from t\nGO\nselect a,\n  b,\n  c\nfrom t\nwhere x = 1\n  and y = 2\n  and z fromm 3\nGO\n";
+            var r = Fmt(tsql, dialect: Providers.SqlServer);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 3 && spans[0].EndLine == 10 && spans[0].Reason.StartsWith("Line 9, column 9: ", StringComparison.Ordinal),
+                $"A laid-out T-SQL batch's parse error keeps the line and column inside the batch (spans={Fallbacks(r)})");
         }
 
         // 5. In a range, the span still names document lines.

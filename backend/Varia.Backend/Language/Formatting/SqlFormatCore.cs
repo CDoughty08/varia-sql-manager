@@ -26,6 +26,13 @@ internal abstract record Doc
     public static Doc Verbatim(string value) =>
         string.IsNullOrEmpty(value) ? Empty : new VerbatimDoc(value);
 
+    /// <summary>
+    /// Verbatim text whose output lines <see cref="SqlFormatCore.Print"/> reports under <paramref name="anchorId"/>
+    /// (<see cref="DocPrintResult.Anchors"/>): the first is the line of <paramref name="anchorOffset"/> in the text.
+    /// </summary>
+    public static Doc AnchoredVerbatim(string value, int anchorId, int anchorOffset = 0) =>
+        string.IsNullOrEmpty(value) ? Empty : new VerbatimDoc(value, anchorId, Math.Clamp(anchorOffset, 0, value.Length));
+
     public static Doc BlankLines(int count) => new BlankLinesDoc(Math.Clamp(count, 0, 5));
 
     public static Doc Group(Doc content, bool forceBreak = false) => new GroupDoc(content, forceBreak);
@@ -112,7 +119,8 @@ internal sealed record TextDoc(string Value, bool IsLineComment = false, bool Ow
     public override bool HasForcedBreak { get; } = IsLineComment || OwnLine || Value.Contains('\n');
 }
 
-internal sealed record VerbatimDoc(string Value) : Doc
+/// <summary>Verbatim text; a positive <paramref name="AnchorId"/> asks the printer where it landed (<see cref="Doc.AnchoredVerbatim"/>).</summary>
+internal sealed record VerbatimDoc(string Value, int AnchorId = 0, int AnchorOffset = 0) : Doc
 {
     public override bool HasForcedBreak { get; } = Value.Contains('\n');
 }
@@ -257,10 +265,15 @@ internal sealed record DocPrintConfig(
     bool DocumentHasTemplateSentinels = false,
     bool IsCompleteStatementRange = true);
 
+/// <summary>
+/// The printed text. <paramref name="Anchors"/> maps each printed <see cref="Doc.AnchoredVerbatim"/> anchor to the
+/// 1-based lines of <paramref name="Text"/> it occupies.
+/// </summary>
 internal sealed record DocPrintResult(
     string Text,
     int LinesOverWidth,
-    IReadOnlyList<(string Rule, string Before, string After)>? CommentEdits = null);
+    IReadOnlyList<(string Rule, string Before, string After)>? CommentEdits = null,
+    IReadOnlyDictionary<int, (int StartLine, int EndLine)>? Anchors = null);
 
 internal static class SqlFormatCore
 {
@@ -326,6 +339,25 @@ internal static class SqlFormatCore
         var atLineStart = true;
         var lastWasVerbatim = false;
         var steps = 0;
+        Dictionary<int, (int StartLine, int EndLine)>? anchors = null;
+        // Line breaks before lineScanPos, which is always a line start: later edits only touch the line being written.
+        var lineScanPos = 0;
+        var lineBreaksBefore = 0;
+
+        int CurrentLine()
+        {
+            for (var k = lineScanPos; k < sb.Length; k++)
+            {
+                var c = sb[k];
+                // A `\r` at the end may be the first half of a `\r\n` still to come.
+                if (c == '\n' || (c == '\r' && k + 1 < sb.Length && sb[k + 1] != '\n'))
+                {
+                    lineBreaksBefore++;
+                    lineScanPos = k + 1;
+                }
+            }
+            return lineBreaksBefore + 1;
+        }
 
         void CommitPendingBlockAsBlock()
         {
@@ -492,6 +524,14 @@ internal static class SqlFormatCore
                         FlushSuffixes(sb, pendingSuffixes, cmd.Indent, config, baseVisualWidth, ref currentCol, ref atLineStart, ref lastWasVerbatim);
                         EmitNewLine(sb, cmd.Indent, config, baseVisualWidth, trimLine: !lastWasVerbatim, ref currentCol, ref atLineStart);
                     }
+                    if (verbatim.AnchorId > 0)
+                    {
+                        var line = CurrentLine();
+                        anchors ??= [];
+                        anchors.TryAdd(verbatim.AnchorId, (
+                            line + CountLineBreaks(verbatim.Value, verbatim.AnchorOffset),
+                            line + CountLineBreaks(verbatim.Value, verbatim.Value.Length)));
+                    }
                     EmitVerbatim(sb, verbatim.Value, config.TabWidth, ref currentCol, ref atLineStart);
                     lastWasVerbatim = true;
                     break;
@@ -624,7 +664,17 @@ internal static class SqlFormatCore
         }
 
         var overWidth = CountLinesOverWidth(finalText, config.MaxLineWidth, config.TabWidth);
-        return new DocPrintResult(finalText, overWidth, commentEdits);
+        return new DocPrintResult(finalText, overWidth, commentEdits, anchors);
+    }
+
+    private static int CountLineBreaks(string text, int end)
+    {
+        var count = 0;
+        for (var i = 0; i < end; i++)
+        {
+            if (text[i] == '\n' || (text[i] == '\r' && (i + 1 >= text.Length || text[i + 1] != '\n'))) count++;
+        }
+        return count;
     }
 
     private static void RenderFillSlice(IReadOnlyList<Doc> parts, int offset, Command cmd, List<Command> stack, DocPrintConfig config, int currentCol)

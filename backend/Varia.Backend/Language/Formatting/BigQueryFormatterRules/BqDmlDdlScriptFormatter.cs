@@ -89,13 +89,17 @@ internal static class BqDmlDdlScriptFormatter
                 if (!VerifySingleFormattedStatement(ctx, stmt, i, stmtDoc, stmtCp, isFinalTopLevel, nextStartsWithProtected))
                 {
                     ctx.Rollback(stmtCp);
-                    stmtDoc = Doc.Verbatim(stmt.ToFullText().Trim());
+                    // The kept text starts with the statement's leading comments; the span's line is its first token's.
+                    var kept = stmt.ToFullText().Trim();
+                    var fromFirstToken = BqLayoutHelpers.TextFromFirstToken(stmt);
+                    var anchorId = ctx.NextOutputAnchorId();
+                    stmtDoc = Doc.AnchoredVerbatim(kept, anchorId, kept.EndsWith(fromFirstToken, StringComparison.Ordinal) ? kept.Length - fromFirstToken.Length : 0);
                     ctx.SkippedSpans.Add(new FormatSqlSkippedSpan(
                         "unsupportedConstruct",
                         stmt.Span.StartLine,
                         stmt.Span.EndLine,
                         "Statement fell back to token-preserving formatting after verification mismatch.",
-                        OutputAnchor: BqLayoutHelpers.TextFromFirstToken(stmt)));
+                        OutputAnchorId: anchorId));
                 }
                 parts.Add(stmtDoc);
             }
@@ -468,14 +472,14 @@ internal static class BqDmlDdlScriptFormatter
         if (stmt is GoogleSqlUnparsedStatement unparsed)
         {
             // Emit unparsed statement verbatim (preserve exact tokens and interior trivia!)
-            var verbatim = FormatUnparsedVerbatim(ctx, unparsed, out var anchor);
+            var anchorId = ctx.NextOutputAnchorId();
             ctx.SkippedSpans.Add(new FormatSqlSkippedSpan(
                 "parseError",
                 unparsed.Span.StartLine,
                 unparsed.Span.EndLine,
                 unparsed.Reason.Message,
-                OutputAnchor: anchor));
-            return verbatim;
+                OutputAnchorId: anchorId));
+            return FormatUnparsedVerbatim(ctx, unparsed, anchorId);
         }
 
         if (stmt is GoogleSqlEmptyStatement empty)
@@ -514,7 +518,7 @@ internal static class BqDmlDdlScriptFormatter
         return Doc.Concat(body, semi);
     }
 
-    private static Doc FormatUnparsedVerbatim(BqFormatContext ctx, GoogleSqlUnparsedStatement unparsed, out string anchor)
+    private static Doc FormatUnparsedVerbatim(BqFormatContext ctx, GoogleSqlUnparsedStatement unparsed, int anchorId)
     {
         // Keep leading comments before the unparsed statement cleanly formatted/preserved,
         // and emit the unparsed token span verbatim so nothing inside is mutated!
@@ -539,11 +543,9 @@ internal static class BqDmlDdlScriptFormatter
         {
             foreach (var tr in semi.LeadingTrivia) sb.Append(tr.Text);
             sb.Append(semi.Text);
-            anchor = sb.ToString().TrimEnd();
-            return Doc.Concat(lead, Doc.Verbatim(anchor), BqLayoutHelpers.EmitTrailingComments(ctx, semi));
+            return Doc.Concat(lead, Doc.AnchoredVerbatim(sb.ToString().TrimEnd(), anchorId), BqLayoutHelpers.EmitTrailingComments(ctx, semi));
         }
-        anchor = sb.ToString().TrimEnd();
-        return Doc.Concat(lead, Doc.Verbatim(anchor));
+        return Doc.Concat(lead, Doc.AnchoredVerbatim(sb.ToString().TrimEnd(), anchorId));
     }
 
     /// <summary>

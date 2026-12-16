@@ -37,6 +37,23 @@ internal static class SqlFormatCoreChecks
         check(broken.Text == "SELECT\n    alpha,\n    beta",
             "Doc.Group breaks and indents when exceeding MaxLineWidth");
 
+        // An anchored verbatim reports the lines it was printed on (its first line is that of its anchor offset, past a
+        // leading comment), counted across CRLF output and earlier verbatim text that holds line breaks.
+        foreach (var eol in new[] { "\n", "\r\n" })
+        {
+            var anchored = SqlFormatCore.Print(Doc.Concat(
+                Doc.Group(Doc.Concat(Doc.Text("SELECT"), Doc.Indent(Doc.Concat(Doc.Line, Doc.Text("alpha,"), Doc.Line, Doc.Text("beta;"))))),
+                Doc.HardLine,
+                Doc.Verbatim("SELECT 'a" + eol + "b';"),
+                Doc.BlankLines(1),
+                Doc.AnchoredVerbatim("-- keep" + eol + "KEEP x" + eol + "  y;", 7, ("-- keep" + eol).Length),
+                Doc.HardLine,
+                Doc.AnchoredVerbatim("KEEP z;", 8)), new DocPrintConfig(MaxLineWidth: 12, IndentSize: 4, LineEnding: eol));
+            var lines = anchored.Text.Split(eol);
+            check(anchored.Anchors is { Count: 2 } a && a[7] == (8, 9) && a[8] == (10, 10) && lines[7] == "KEEP x" && lines[9] == "KEEP z;",
+                $"Doc.AnchoredVerbatim reports its printed lines ({JsonSerializer.Serialize(eol)}): {string.Join(",", anchored.Anchors?.Select(p => $"{p.Key}={p.Value}") ?? [])} in\n{anchored.Text}");
+        }
+
         // 2. Greedy width-driven Fill (IN-list packing)
         var fillParts = new List<Doc>
         {

@@ -1555,11 +1555,11 @@ internal static class BqQueryFormatter
                 var right = chain[i].Table;
                 if (join.CommaToken is not null)
                 {
-                    var commaDoc = BqLayoutHelpers.TryEmitCommaBesideOwnLineComment(ctx, join.CommaToken, out var besideComment)
+                    var commaDoc = BqLayoutHelpers.TryEmitCommaBesideOwnLineComment(ctx, join.CommaToken, out var besideComment, BqLayoutHelpers.BlankLineAfterCommaComment(ctx, BqLayoutHelpers.FirstToken(right)))
                         ? Doc.Concat(BqLayoutHelpers.EmitLeadingComments(ctx, join.CommaToken), besideComment)
-                        : BqLayoutHelpers.HasAnyComment(join.CommaToken)
+                        : BqLayoutHelpers.HasTrailingComment(join.CommaToken)
                             ? Doc.Concat(BqLayoutHelpers.EmitToken(ctx, join.CommaToken, ","), Doc.Text(" "))
-                            : Doc.Text(BqLayoutHelpers.CommaBeforeItem(ctx, BqLayoutHelpers.FirstToken(right), ", "));
+                            : Doc.Concat(BqLayoutHelpers.EmitLeadingComments(ctx, join.CommaToken), Doc.Text(BqLayoutHelpers.CommaBeforeItem(ctx, BqLayoutHelpers.FirstToken(right), ", ")));
                     var commaBody = Doc.Concat(commaDoc, FormatTablePrimary(ctx, right, scope, join.CommaToken));
                     RegisterSingleTableRangeVariable(right, fromRangeVars);
                     entries.Add(new RiverEntry("", commaBody));

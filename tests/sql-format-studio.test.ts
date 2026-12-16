@@ -35,6 +35,7 @@ import {
   describeSkippedFallbackSpans,
   mapSkippedSpansThroughFormat,
   MAX_SCOPED_LAST_REPORTS,
+  revealFormattedDocumentLine,
   selectRewriteConfirmationHunks,
   SqlFormattingService,
   skippedSpansOnShownLines,
@@ -4381,6 +4382,19 @@ describe('Skipped spans name the lines the user sees (large GoogleSQL scripts)',
     expect(mixed).toEqual([span(6, 7), span(4, 4)])
   })
 
+  it('moves a T-SQL parse error\'s line inside its kept batch with the span', () => {
+    const before = 'select a,b from t\nGO\nselect a,\n  b,\n  c\nfrom t\nwhere x = 1\n  and y = 2\n  and z fromm 3\nGO\n'
+    const after = 'SELECT\n    a,\n    b\nFROM t;\n\nGO\n\nselect a,\n  b,\n  c\nfrom t\nwhere x = 1\n  and y = 2\n  and z fromm 3\n\nGO\n'
+    const [moved] = mapSkippedSpansThroughFormat(before, after, [span(3, 10, 'Line 9, column 9: Incorrect syntax near \'fromm\'.')])
+    expect(moved!.startLine).toBe(8)
+    expect(moved!.reason).toBe('Line 14, column 9: Incorrect syntax near \'fromm\'.')
+    expect(after.split('\n')[13]).toBe('  and z fromm 3')
+    // Placed by the backend, unmoved, or naming a line outside its span.
+    expect(mapSkippedSpansThroughFormat(before, after, [{ ...span(3, 10, 'Line 4, column 3: X.'), formattedStartLine: 8, formattedEndLine: 15 }])[0]!.reason).toBe('Line 9, column 3: X.')
+    expect(mapSkippedSpansThroughFormat(before, before, [span(3, 10, 'Line 9, column 9: X.')])[0]!.reason).toBe('Line 9, column 9: X.')
+    expect(mapSkippedSpansThroughFormat(before, after, [{ ...span(3, 10, 'Line 12, column 1: X.'), formattedStartLine: 8, formattedEndLine: 15 }])[0]!.reason).toBe('X.')
+  })
+
   it('Formatter Studio\'s preview report names the lines of the preview it sits beside', () => {
     const statements = Array.from({ length: 60 }, (_, i) => `select a, b from ds.t${i};`)
     const source = [...statements, 'SELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);'].join('\r\n') + '\r\n'
@@ -4440,6 +4454,61 @@ describe('Skipped spans name the lines the user sees (large GoogleSQL scripts)',
     const fakeEditor = ed.editor as unknown as { setPosition: ReturnType<typeof vi.fn>; revealLineInCenter: ReturnType<typeof vi.fn> }
     expect(fakeEditor.setPosition).toHaveBeenCalledWith({ lineNumber: formattedLine, column: 1 })
     expect(fakeEditor.revealLineInCenter).toHaveBeenCalledWith(formattedLine)
+  })
+
+  it('Go to statement shows its document when another tab of the group took the editor', async () => {
+    const source = 'select a, b from t;\nKEEP x;\nselect 1;\n'
+    const formatted = 'SELECT\n    a,\n    b\nFROM t;\n\nKEEP x;\n\nSELECT 1;\n'
+    const notifications = { notify: vi.fn() }
+    const m = createFakeModel(source, googleSqlLanguageId)
+    const other = createFakeModel('select 2;\n', googleSqlLanguageId)
+    const ed = createFakeCodeEditor(m.model)
+    const doc: QueryDocument = { id: 'bq-a', name: 'A.sql', dirty: false, savedVersionId: null, database: '' }
+    const reveal = vi.fn()
+    const svc = new SqlFormattingService(
+      {
+        formatSql: vi.fn(async () => ({
+          ok: true as const,
+          value: makeFormatResult(formatted, {
+            dialect: 'bigquery',
+            report: { skippedSpans: [{ ...span(2, 2), formattedStartLine: 6, formattedEndLine: 6 }] } as unknown as FormatSqlResult['report']
+          })
+        }))
+      },
+      makeSettings(),
+      notifications,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      reveal
+    )
+
+    expect(await svc.formatDocument(ed.editor, doc)).toBe(true)
+    const goTo = notifications.notify.mock.calls.at(-1)![0].actions.find((a: { label: string }) => a.label === 'Go to statement')
+    ed.setModel(other.model) // query B now shows in the group's editor
+    goTo.run()
+    expect(reveal).toHaveBeenCalledWith('bq-a', m.model, 6)
+    const fakeEditor = ed.editor as unknown as { setPosition: ReturnType<typeof vi.fn> }
+    expect(fakeEditor.setPosition).not.toHaveBeenCalled()
+
+    // The workbench activates the document in the SQL workspace and reveals the line in the pane holding the model.
+    const primary = m.model, secondary = other.model
+    const calls: unknown[][] = []
+    const deps = (poppedOut: boolean) => ({
+      documents: {
+        ownsModel: (id: string, model: unknown) => id === 'bq-a' && (model === primary || model === secondary),
+        getSecondaryModel: () => secondary,
+        revision: () => 7,
+        revealLine: (...args: unknown[]) => { calls.push(['reveal', ...args]); return true }
+      },
+      editorGroups: { isPoppedOut: () => poppedOut },
+      workspace: { switchTo: (id: string) => { calls.push(['switch', id]); return true } }
+    }) as unknown as Parameters<typeof revealFormattedDocumentLine>[0]
+    expect(revealFormattedDocumentLine(deps(false), 'bq-a', primary, 6)).toBe(true)
+    expect(revealFormattedDocumentLine(deps(true), 'bq-a', secondary, 3)).toBe(true)
+    expect(revealFormattedDocumentLine(deps(false), 'closed', primary, 6)).toBe(false)
+    expect(calls).toEqual([['switch', 'sql'], ['reveal', 'bq-a', 6, 7, 'sqlserver'], ['reveal', 'bq-a', 3, 7, 'bigquery']])
   })
 
   it('retires the warning when a later format finds nothing to skip, and Go to statement follows edits', async () => {

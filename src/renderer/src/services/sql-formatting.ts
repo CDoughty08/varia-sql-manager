@@ -39,6 +39,9 @@ import { googleSqlLanguageId } from '../languages/googlesql'
 import type { NotificationService, ToastAction, ToastInput } from '../core/notifications'
 import type { QuickInputService, QuickPickItem } from '../quickinput/QuickInputService'
 import type { SettingsService } from '../settings/SettingsService'
+import type { DocumentService } from './documents'
+import type { EditorGroupService } from './editor-groups'
+import type { WorkspaceService } from './workspace'
 
 export type SqlFormattingApi = Partial<Pick<VariaApi, 'formatSql' | 'formattingProfiles' | 'resolveStatement'>>
 
@@ -145,7 +148,7 @@ export function describeSkippedFallbackSpans(spans: readonly SkippedSpan[]): str
 export function mapSkippedSpansThroughFormat<T extends SkippedSpan>(before: string, after: string, spans: readonly T[]): T[] {
   const withLines = (span: T, startLine: number, endLine: number): T => {
     const { formattedStartLine: _start, formattedEndLine: _end, ...rest } = span
-    return { ...rest, startLine, endLine: Math.max(startLine, endLine) } as T
+    return { ...rest, reason: moveParseErrorLocation(span, startLine), startLine, endLine: Math.max(startLine, endLine) } as T
   }
   const unplaced = spans.filter(span => span.formattedStartLine === undefined)
   let mapped: ReturnType<typeof mapSelectionsThroughTextEdits> = []
@@ -169,6 +172,23 @@ export function mapSkippedSpansThroughFormat<T extends SkippedSpan>(before: stri
   })
 }
 
+const PARSE_ERROR_LOCATION = /^Line (\d+), column (\d+): /
+
+/**
+ * A T-SQL parse error's reason names the line inside its statement where the error is (`Line N, column M: `), on the
+ * span's own lines. The statement is kept as written, so N moves with the span; a line outside the span cannot be placed
+ * and is dropped rather than left pointing at another statement.
+ */
+function moveParseErrorLocation(span: SkippedSpan, startLine: number): string {
+  const match = PARSE_ERROR_LOCATION.exec(span.reason)
+  if (!match || startLine === span.startLine) return span.reason
+  const line = Number(match[1])
+  const rest = span.reason.slice(match[0].length)
+  if (rest.length === 0) return span.reason
+  if (line < span.startLine || line > span.endLine) return rest
+  return `Line ${line - span.startLine + startLine}, column ${match[2]}: ${rest}`
+}
+
 /**
  * A preview result's skipped spans on the lines of the text the preview shows: the formatted output, or the source when
  * the run aborted and the preview falls back to it.
@@ -182,6 +202,27 @@ export function skippedSpansOnShownLines<T extends SkippedSpan>(sourceSql: strin
   }
   const lf = (text: string) => text.replace(/\r\n|\r/g, '\n')
   return mapSkippedSpansThroughFormat(lf(sourceSql), lf(shownSql), spans)
+}
+
+/**
+ * Go to statement for a document no longer in the editor it was formatted in: query tabs of a group share one editor that
+ * swaps models, so the document is activated and revealed at the line, in the pane that holds its model (a Cross-Engine
+ * Split tab's BigQuery script is its secondary one).
+ */
+export function revealFormattedDocumentLine(
+  deps: {
+    readonly documents: Pick<DocumentService, 'ownsModel' | 'getSecondaryModel' | 'revealLine' | 'revision'>
+    readonly editorGroups: Pick<EditorGroupService, 'isPoppedOut'>
+    readonly workspace: Pick<WorkspaceService, 'switchTo'>
+  },
+  docId: string,
+  model: editor.ITextModel,
+  lineNumber: number
+): boolean {
+  const { documents, editorGroups, workspace } = deps
+  if (!documents.ownsModel(docId, model)) return false
+  if (!editorGroups.isPoppedOut(docId)) workspace.switchTo('sql')
+  return documents.revealLine(docId, lineNumber, documents.revision(docId), documents.getSecondaryModel(docId) === model ? 'bigquery' : 'sqlserver')
 }
 
 /** Where a skipped-span warning's Go to statement lands: a decoration, so it follows edits made after the format. */
@@ -338,7 +379,9 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     private readonly quickInput?: Pick<QuickInputService, 'pick'>,
     private readonly connectionOf?: (connectionId: string | undefined) => (ConnectionInfo & ConnectionAvailability) | undefined,
     private readonly readOnlyOptionId?: number,
-    private readonly onOpenStudio?: () => void
+    private readonly onOpenStudio?: () => void,
+    /** Shows a document whose model is not in the formatting editor (another tab of its group took the editor) at a line. */
+    private readonly revealDocumentLine?: (docId: string, model: editor.ITextModel, lineNumber: number) => void
   ) {
     super({
       state: {
@@ -930,9 +973,14 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       actions.push({
         label: 'Go to statement',
         run: () => {
-          if (model.isDisposed() || target.getModel() !== model) return
+          if (model.isDisposed()) return
           const tracked = placed.decorationIds[0] !== undefined ? model.getDecorationRange?.(placed.decorationIds[0]) : null
           const lineNumber = Math.min(Math.max(1, tracked?.startLineNumber ?? firstLine), model.getLineCount())
+          // Query tabs of a group share one editor that swaps models: the formatted document may no longer be in it.
+          if (target.getModel() !== model) {
+            if (doc?.id) this.revealDocumentLine?.(doc.id, model, lineNumber)
+            return
+          }
           target.setPosition({ lineNumber, column: 1 })
           target.revealLineInCenter(lineNumber)
           target.focus()
