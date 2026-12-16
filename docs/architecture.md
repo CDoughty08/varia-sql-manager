@@ -272,7 +272,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     SQL. Pass the approved text only as a parameter to `sys.sp_describe_first_result_set`. Fail closed on
     unsupported source shapes, metadata permission, context or evidence. Never fall back to execution.
     `mergeOutputSchema` verifies every ordinal, span and known name without mutating local analysis. Charge
-    descriptions, BigQuery estimates, execution observations and local graphs to one `HintCacheBudget`.
+    descriptions, BigQuery estimates, execution observations, wildcard mappings and local graphs to one `HintCacheBudget`.
+    Reserve the estimated size of the retained label text, hover text and measured positions once per editor.
+    A layout can use free space without evicting its own evidence. Release its reservation when the view retires.
     Discard a description on a target index rebuild or binding change. Keep SQL Server’s backend binding
     revision distinct from main’s event sequence.
   - `BigQueryParameterService` verifies effective SQL against the full model and maps each positional occurrence

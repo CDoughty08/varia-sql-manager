@@ -384,6 +384,10 @@ font size and text opacity for inline hints and statement actions. **Soft fill**
 behind the text by default. Other styles show **Middle dot** (`· tinyint`), **Angle marks** (`⟨tinyint⟩`),
 **Plain text** (`tinyint`) or **Brackets** (`[tinyint]`).
 
+**Show action icons** includes **Preview columns** and **Expand \***. Turning the icons off keeps
+the same actions available. If the inspector reports a full hint cache, close an editor you no longer
+need and choose **Inspect Query Hints** again.
+
 Under **Customize a hint**, select one kind to override any of those choices. **Inherit** follows the
 shared setting. Pick separate dark and light colors or enter a six-digit hex value such as `#265584`.
 Clear either field to follow that theme again. The previews show the requested font size and contrast

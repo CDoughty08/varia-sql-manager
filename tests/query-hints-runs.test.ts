@@ -6,6 +6,7 @@ import { queryHintActions } from '../src/renderer/src/editor/query-hint-actions'
 import { projectionLabels } from '../src/renderer/src/editor/query-hint-projections'
 import { withObservedSchema } from '../src/renderer/src/editor/query-hint-output-schema'
 import { runLabels, runOptions, runOverlay, runLinks } from '../src/renderer/src/editor/query-hint-runs'
+import { HintCacheBudget } from '../src/renderer/src/languages/HintCacheBudget'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
 import type { QueryRunEvidence } from '../src/renderer/src/services/query-run-evidence'
 import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
@@ -379,7 +380,7 @@ describe('run-only editor lifetime', () => {
     let observer: (() => void) | undefined
     const execute = vi.fn(async (_command, args) => { observer?.(); await queryHintActions.accept(args) })
     const controller = new QueryHintController({
-      describeOutput: { ...listen, invalidate: vi.fn(), available: () => false, evidence: () => undefined, dispose: vi.fn() },
+      describeOutput: { ...listen, hintBudget: new HintCacheBudget(), invalidate: vi.fn(), available: () => false, evidence: () => undefined, dispose: vi.fn() },
       monaco, events, quickInput, runs, commands: () => ({ execute }), connections: listen, objectSearch: listen,
       notifications: { notify }, editorPeek: { cancelHover: vi.fn() },
       sqlLanguage: { ...listen, queryHints, onForegroundChange: () => () => {}, isForegroundBusy: () => false,

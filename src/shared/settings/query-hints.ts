@@ -131,8 +131,10 @@ const help: Record<string, string> = {
 }
 
 type HintSpec = typeof queryHintCatalog
+const actionKinds = ['starAction', 'starPreview',
+  ...Object.keys(queryHintCatalog).filter(id => queryHintCatalog[id as QueryHintId].surface === 'statement') as StatementId[]] as const
 const dependencies = {
-  actionCap: ['starAction', 'starPreview', ...Object.keys(queryHintCatalog).filter(id => queryHintCatalog[id as QueryHintId].surface === 'statement') as StatementId[]],
+  actionCap: actionKinds, icons: actionKinds,
   describedSchema: ['describeSchema'], estimatedSchema: ['estimateDetails'], resultSchema: ['viewResults'],
   objectSite: ['objectKind', 'objectColumns', 'objectIndexes', 'objectPeek']
 } as const satisfies Record<string, readonly QueryHintId[]>

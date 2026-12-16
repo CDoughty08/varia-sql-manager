@@ -64,6 +64,7 @@ export function wideStarActions(hygiene: Hygiene, context: Context & {
     labels.push({
       kind: 'starAction', line: at.lineNumber, column: at.column, statement: true, priority: settings['textEditor.queryHints.starAction.priority'],
       label: settings['textEditor.queryHints.starAction.detail'] === 'detailed' ? 'Expand * · wide table' : 'Expand *',
+      icon: settings['textEditor.queryHints.appearance.icons'] ? 'replace' : undefined,
       evidence: 'Choose columns using the BigQuery cost advisory’s Expand SELECT * action',
       action: context.actions.push(async () => {
         // Cursor changes paint on the next frame. Recheck scope here and again at confirmation.

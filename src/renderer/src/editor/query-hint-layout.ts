@@ -46,6 +46,19 @@ const safe = (text: string, max: number) => typeof text === 'string' && text.len
 const order = (a: QueryHintLabel, b: QueryHintLabel) => (b.priority ?? 50) - (a.priority ?? 50)
 const byPosition = (a: QueryHintLabel, b: QueryHintLabel) => a.line - b.line || a.column - b.column || order(a, b)
 
+/** Reserve the per-editor payload once, after clipping. Include both numeric records
+ * (slot and validated copy), position text, width/leading and a line offset pair.
+ * Count UTF-16 text and hover copies plus the longest possible formatted inline text.
+ * This charges even offscreen measurements without metering scroll or font changes. */
+export function hintLayoutBytes(items: readonly QueryHintLabel[]): number {
+  let bytes = 0
+  for (const item of items) {
+    bytes += 256 + 4 * (item.label.length + item.evidence.length)
+    if (!item.statement) bytes += 2 * (item.label.length + 4)
+  }
+  return bytes
+}
+
 /** Apply the editor's limits once, including interactive entries. The action table belongs
  * to this snapshot, so a compacted row must keep its original callback. */
 export function limitHintLabels<T>(items: QueryHintLabel[], actions: T[], configured: number) {

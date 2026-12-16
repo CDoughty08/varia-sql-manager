@@ -75,6 +75,11 @@ describe('independent query hint settings', () => {
   })
 
   it('omits inline controls from statement-only catalogs, including their literal keys', () => {
+    for (const id of ['starPreview', 'starAction'] as const) {
+      const wildcard = makeHintSettings([id])
+      expect(wildcard.defaults['textEditor.queryHints.appearance.icons']).toBe(true)
+      expect(wildcard.defaults['textEditor.queryHints.appearance.actionCap']).toBe(4)
+    }
     const statements = makeHintSettings(['viewPlan'])
     type InlineSetting = `textEditor.queryHints.appearance.${'inlineDensity' | 'align' | 'maxGap' | 'labels'}`
     expectTypeOf<Extract<typeof statements.definitions[number]['key'], InlineSetting>>().toEqualTypeOf<never>()

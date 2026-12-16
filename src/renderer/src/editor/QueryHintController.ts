@@ -16,7 +16,7 @@ import type { QueryRunEvidence, QueryRunEvidenceService } from '../services/quer
 import type { DescribeOutputService, DescribeOwner } from '../languages/DescribeOutputService'
 import { monacoEscapeContextKeys, peekCardContextKey } from '../languages/EditorPeekService'
 import { hasHintText, QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
-import { limitHintLabels, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
+import { hintLayoutBytes, limitHintLabels, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
 import { queryHintActions, type QueryHintAction } from './query-hint-actions'
 import { batchResults, isRunHint, runLabels, runOptions, runLinks, runOverlay } from './query-hint-runs'
 import { StatementReview } from './QueryRunReview'
@@ -95,6 +95,7 @@ interface Slot {
   batchPicker?: { run: QueryRunEvidence, current(): boolean }
   inspection?: { session: number, local: boolean }
   labels?: readonly QueryHintLabel[]
+  layoutLimited?: boolean
   cteAtCaret?: { current(): boolean, run: QueryHintAction }
   cteReview?: { current(): boolean, stop(): void }
   stars?: WildcardHints
@@ -438,7 +439,7 @@ export class QueryHintController implements Disposable {
    * Keep the graph identity so a subsequent eviction still retires the trace before paint. */
   private refreshEvidence(slot: Slot, run: QueryRunEvidence | undefined) {
     const facts = slot.facts
-    this.clearLabels(slot, true)
+    this.clearLabels(slot, 'localInspection')
     slot.facts = facts
     slot.run = run
     this.queue(slot)
@@ -613,25 +614,36 @@ export class QueryHintController implements Disposable {
     this.clearLabels(slot)
   }
 
-  private clearLabels(slot: Slot, keepLocal = false) {
-    if (!keepLocal || !slot.inspection?.local) this.closeInspection(slot)
-    if (slot.frame !== undefined) slot.page.defaultView?.cancelAnimationFrame(slot.frame)
-    slot.frame = undefined
+  private clearLabels(slot: Slot, keep?: 'localInspection' | 'pendingFrame') {
+    if (keep !== 'localInspection' || !slot.inspection?.local) this.closeInspection(slot)
+    if (keep !== 'pendingFrame' && slot.frame !== undefined) {
+      slot.page.defaultView?.cancelAnimationFrame(slot.frame)
+      slot.frame = undefined
+    }
     clearTimeout(slot.clock)
     slot.clock = undefined
     slot.view?.dispose()
     slot.view = slot.facts = slot.labels = slot.run = undefined
+    slot.layoutLimited = false
     slot.cteAtCaret = undefined
   }
 
   // Expire old actions immediately, keeping the graph identity so that a subsequent
   // eviction still retires any trace and wildcard mappings before paint.
-  private refreshLabels(slot: Slot) {
+  private refreshLabels(slot: Slot, evicted = false) {
     const { facts, run } = slot
-    this.clearLabels(slot)
+    // A pending frame also reconciles the trace after a caret move or wildcard eviction.
+    this.clearLabels(slot, evicted ? 'pendingFrame' : undefined)
     slot.facts = facts
     slot.run = run
     slot.cursor = undefined
+    if (evicted) {
+      // Keep independently charged facts and mappings, but never retry in the eviction loop.
+      slot.wideApproval = undefined
+      slot.layoutLimited = true
+      slot.stars?.closePicker()
+      return
+    }
     this.queue(slot)
   }
 
@@ -701,7 +713,10 @@ export class QueryHintController implements Disposable {
     if (slot.stars?.resolving) slot.trace.retire()
     else if (graph && slot.demand?.families.includes('trace')) slot.trace.update(graph, values, view, facts)
     const unchanged = slot.facts === facts && slot.run === run && slot.cursor === cursor
-    if (unchanged && slot.labels) return
+    if (unchanged && slot.labels) {
+      describe.hintBudget.touch(slot.labels)
+      return
+    }
     slot.cursor = cursor
     const actions: QueryHintAction[] = []
     const text = model.getValue()
@@ -940,19 +955,31 @@ export class QueryHintController implements Disposable {
     }
     limitHintLabels(items, actions, limit)
     const same = !actions.length && slot.facts === facts && slot.run === run && sameLabels(items, slot.labels)
-    if (!same) this.clearLabels(slot, unchanged)
+    if (!same) {
+      this.clearLabels(slot, unchanged ? 'localInspection' : undefined)
+      slot.facts = facts
+      slot.run = run
+      // The array is unique to this paint, even for split editors on the same model.
+      if (items.length && !describe.hintBudget.reserveLayout(items, hintLayoutBytes(items), () => this.refreshLabels(slot, true))) {
+        slot.wideApproval = undefined
+        slot.layoutLimited = true
+        return
+      }
+    }
     // Repaint only at the next relative-time boundary. Do not close a picker while it owns focus.
     if (refresh !== undefined && !slot.clock && items.length) slot.clock = setTimeout(() => {
       slot.clock = undefined
       slot.cursor = undefined
       if (!quickInput.visible) this.queue(slot)
     }, refresh)
-    if (same) return
+    if (same) {
+      if (slot.labels) describe.hintBudget.touch(slot.labels)
+      return
+    }
     slot.labels = items
-    slot.facts = facts
-    slot.run = run
+    if (!items.length) return
     if (atCaret && actions.includes(atCaret)) slot.cteAtCaret = { current: authorized, run: atCaret }
-    slot.view = renderQueryHints(monaco, editor, quickInput, {
+    const render = () => renderQueryHints(monaco, editor, quickInput, {
       current, holdInspection,
       activate: index => {
         if (actions[index]) void queryHintActions.execute(this.deps.commands(), id, authorized, actions[index])
@@ -961,6 +988,7 @@ export class QueryHintController implements Disposable {
         const stop = this.service.subscribe(listener)
         return () => {
           stop()
+          describe.hintBudget.release(items)
           clearTimeout(slot.clock)
           slot.view = slot.facts = slot.labels = slot.run = slot.clock = undefined
           slot.cteAtCaret = undefined
@@ -968,6 +996,18 @@ export class QueryHintController implements Disposable {
       },
       cancelHover: () => editorPeek.cancelHover()
     }, items, appearance(values))
+    try {
+      const view = render()
+      if (slot.labels === items) slot.view = view
+      else view?.dispose()
+    } finally {
+      // A detached, composing or invalid editor may have refused the view before subscribing.
+      if (!slot.view || slot.labels !== items) describe.hintBudget.release(items)
+      if (!slot.view && slot.labels === items) {
+        clearTimeout(slot.clock)
+        slot.clock = slot.labels = slot.cteAtCaret = undefined
+      }
+    }
   }
 
   private target(id: string) {
@@ -1048,13 +1088,13 @@ export class QueryHintController implements Disposable {
       slot.page.defaultView?.cancelAnimationFrame(slot.frame)
       slot.frame = undefined
       this.paint(slot)
-    }
+    } else if (slot.layoutLimited) this.paint(slot)
     const view = slot.view
     const { binding, facts } = slot
     const reason = binding && facts && facts === this.service.get(binding.model) && facts.version === binding.model.getVersionId()
       ? facts.reasons[0] : undefined
     if (!view?.inspect()) {
-      onMissing?.(reason && inspectionReason[reason])
+      onMissing?.(slot.layoutLimited ? 'The query hint cache is full. Close another editor and try again.' : reason && inspectionReason[reason])
       return false
     }
     const { quickInput } = this.deps

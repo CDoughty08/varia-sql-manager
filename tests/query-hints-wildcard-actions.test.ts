@@ -82,6 +82,19 @@ function fixture(budget = new HintCacheBudget(), provider: 'sqlserver' | 'bigque
 }
 
 describe('wildcard hint lifetimes', () => {
+  it.each(['sqlserver', 'bigquery'] as const)('shows optional action icons without decorating the %s wildcard count', async provider => {
+    const f = fixture(undefined, provider)
+    f.owner.refresh()
+    await Promise.resolve()
+    expect(f.labels().map(({ kind, icon }) => [kind, icon])).toEqual([
+      ['starCount', undefined], ['starPreview', 'eye'], ['starAction', 'replace']
+    ])
+    const plain = f.labels({ 'textEditor.queryHints.appearance.icons': false })
+    expect(plain.map(label => label.icon)).toEqual([undefined, undefined, undefined])
+    expect(plain.filter(label => label.action !== undefined).map(label => label.kind)).toEqual(['starPreview', 'starAction'])
+    f.owner.dispose()
+  })
+
   it('groups a nested count with its output list and statement while leaving both actions unaligned', async () => {
     const f = fixture(undefined, 'sqlserver', true)
     f.owner.refresh()

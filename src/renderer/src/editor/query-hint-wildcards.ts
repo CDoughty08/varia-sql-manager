@@ -152,6 +152,7 @@ export class WildcardHints {
       const add = (id: Family, label: string, evidence: string, run?: QueryHintAction) => {
         const action = run ? actions.push(() => { if (current() && this.sites.includes(site)) return run() }) - 1 : undefined
         result.push({ kind: id, line: at.lineNumber, column: at.column, label, evidence, action, statement: !!run,
+          icon: action !== undefined && settings['textEditor.queryHints.appearance.icons'] ? id === 'starPreview' ? 'eye' : 'replace' : undefined,
           ...(id === 'starCount' && { projection: star.scope, statementScope: scope.id }),
           priority: settings[`textEditor.queryHints.${id}.priority`] })
       }
