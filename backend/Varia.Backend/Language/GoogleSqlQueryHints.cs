@@ -238,8 +238,10 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         return false;
     }
 
+    private enum StarDemand { None, LocalOnly, Full }
+
     private bool Project(GoogleSqlSelectExpression select, QueryHintSpan span, int? parent, GoogleSqlSetOperationExpression? operation,
-        Definition? definition, out int start)
+        Definition? definition, out int start, StarDemand demand = StarDemand.None)
     {
         start = 0;
         var scope = next++;
@@ -251,7 +253,9 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         if (definition is not null) definition.Scope = scope;
         List<Relation> sources = [];
         var source = select.FromClause?.Source as GoogleSqlTableReference;
-        var wildcard = request.WantsStars && select.Items.Any(Star);
+        // A mapping elsewhere in the script must not spend the projection budget here.
+        if (stars || Follow) demand = StarDemand.Full;
+        var wildcard = demand != StarDemand.None && select.Items.Any(Star);
         // Keep the projection of an undeclared session table without resolving its columns
         // as script variables. The FROM clause still exists, even without a binding.
         var detached = (parent is null && definition is null || !select.Items.Any(Star)) &&
@@ -271,7 +275,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             source = sources is [var single] ? single.Table : null;
         }
         var follow = Follow && !detached;
-        var inputs = !detached && wildcard && StarSources(select, sources) ? sources : null;
+        var inputs = !detached && wildcard && (demand == StarDemand.Full || sources.TrueForAll(s => s.Definition is not null)) &&
+            StarSources(select, sources) ? sources : null;
         // Keep the projection contiguous for ordinal, branch and target IDs. A wildcard
         // references sources and replacement expressions emitted after all its siblings.
         List<GoogleSqlReplaceItem> replacements = [];

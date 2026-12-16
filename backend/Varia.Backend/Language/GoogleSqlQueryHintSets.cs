@@ -111,12 +111,16 @@ internal sealed partial class GoogleSqlQueryHints
         // A nested definition can share a parent with unrelated branches, so it is
         // not a self-contained route. Never treat a named subset as positional.
         string? wildcardMatch = null;
-        if (!known && definition is null && (sets || inserts || Follow) && (branches.Count > 1 || insert is not null))
+        var demand = StarDemand.None;
+        if (!known && definition is null &&
+            (insert is not null && (inserts || Follow) || branches.Count > 1 && (sets || Follow)))
         {
             if (!named) wildcardMatch = "position";
             else if (branches.Skip(1).All(b => b.Operator is
                 { MatchMode: null, MatchColumns: null, ColumnMatchKeywords: [var firstKeyword, _] } &&
                 (firstKeyword.IsKeyword("BY") || firstKeyword.IsKeyword("STRICT")))) wildcardMatch = "name";
+            // An unsupported name order can retain direct local sources without requesting a catalog shape.
+            demand = wildcardMatch is null ? StarDemand.LocalOnly : StarDemand.Full;
         }
         var starts = new int[branches.Count];
         var armScopes = wildcardMatch is null ? null : new int[branches.Count];
@@ -127,7 +131,7 @@ internal sealed partial class GoogleSqlQueryHints
             var declares = index == 0 ? definition : null;
             var site = declares is not null || root is null ? span : Span(select);
             if (armScopes is not null) armScopes[index] = next;
-            if (!Project(select, site, root, op, declares, out starts[index])) return false;
+            if (!Project(select, site, root, op, declares, out starts[index], demand)) return false;
         }
         // A later unsupported FROM expression must not leave an apparently valid route prefix.
         if (wildcardMatch is not null && armScopes is not null)
