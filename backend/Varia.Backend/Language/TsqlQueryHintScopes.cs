@@ -218,7 +218,7 @@ internal sealed partial class TsqlQueryHints
             switch (reference)
             {
                 // Positional mapping needs the same ordered star inputs with tracing switched off.
-                case JoinTableReference join when join is QualifiedJoin && (trace || lineage || wildcard) ||
+                case JoinTableReference join when join is QualifiedJoin ||
                     wildcard && join is UnqualifiedJoin { UnqualifiedJoinType: UnqualifiedJoinType.CrossJoin }:
                     pending.Push(join.SecondTableReference);
                     pending.Push(join.FirstTableReference);

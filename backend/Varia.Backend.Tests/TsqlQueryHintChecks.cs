@@ -510,6 +510,21 @@ internal static class TsqlQueryHintChecks
 
     private static async Task Scopes(SqlService service, Action<bool, string> check)
     {
+        const string joinedBody = "SELECT 1 AS x FROM dbo.A a JOIN dbo.B b ON a.id=b.id";
+        foreach (var sql in new[] { $"WITH c AS ({joinedBody}) SELECT c.x FROM c", $"SELECT c.x FROM ({joinedBody}) c" })
+        {
+            var joinedTypes = await Bind(service, sql, families: ["outputType"]);
+            check(joinedTypes.Edges.Count == 0 && Outputs(joinedTypes) is
+                [{ Type.Value.Base: "int" }, { Type.Value.Base: "int" }],
+                "a join inside a local projection keeps the literal and inherited type without lineage");
+        }
+        var outerJoin = await Bind(service, "WITH c AS (SELECT 1 AS x) SELECT c.x FROM dbo.A a LEFT JOIN c ON a.id=c.x ORDER BY 1",
+            families: ["outputType", "nullability", "ordinal"]);
+        check(outerJoin.Edges.Count == 0 && Outputs(outerJoin) is
+            [{ Type.Value.Base: "int", Nullable.Value: false }, { Type.Value.Base: "int", Nullable: null } joinedColumn] &&
+            outerJoin.Items.Single(i => i.Kind == "ordinal").Output == joinedColumn.Id,
+            "a joined CTE keeps the type and ordinal but cannot transfer the inner non-null guarantee");
+
         const string chain = "WITH c(gross, tax) AS (SELECT o.Amount, o.Tax FROM dbo.Orders o), n AS " +
             "(SELECT c.gross - c.tax AS net FROM c) SELECT n.net AS total FROM n ORDER BY 1";
         foreach (var family in new[] { "lineage", "trace" })
