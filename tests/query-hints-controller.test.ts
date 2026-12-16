@@ -421,6 +421,30 @@ it('checks the live CTE selection before the next paint without blocking on a pe
   expect(queries.execute).not.toHaveBeenCalled()
 })
 
+it('releases a transient CTE review with its editor and cannot cancel a later review', async () => {
+  const { slot, controller, editor, queries } = fixture({
+    'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.ctePreview.mode': 'always'
+  }, 1, cteSample())
+  editor.setPosition({ lineNumber: 1, column: 12 })
+  slot.setVisible(true)
+  await tick()
+  const first = controller.previewCte(tab)
+  const old = controller.runReview.getSnapshot()!
+  expect(old.title).toBe('Preview CTE c')
+  slot.setVisible(false)
+  expect(controller.runReview.getSnapshot()).toBeUndefined()
+  slot.setVisible(true)
+  await tick()
+  const second = controller.previewCte(tab)
+  const live = controller.runReview.getSnapshot()!
+  expect(live).toBeDefined()
+  controller.runReview.answer(old, true)
+  expect(controller.runReview.getSnapshot()).toBe(live)
+  controller.runReview.cancel()
+  await Promise.all([first, second])
+  expect(queries.execute).not.toHaveBeenCalled()
+})
+
 it('keeps the keyboard preview tied to its retained action when Peek and CTE labels compete for space', async () => {
   const names = Array.from({ length: 50 }, (_, i) => 't' + i)
   const sample = cteSample(names.map(name => ', dbo.' + name).join(''))

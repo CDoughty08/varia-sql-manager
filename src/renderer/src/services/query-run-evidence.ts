@@ -265,14 +265,28 @@ export class QueryRunEvidenceService implements Disposable {
 
   /** Carry forward only the opaque session proof. Generated SQL has no source statement to annotate. */
   completePreview(id: string, queryId: string, request: QueryRunHints, length: number, summary?: QueryResult, raw?: QueryRunProof) {
+    if (request.session === 'fresh' || request.schema) return
     const state = this.deps.queries.getSnapshot()[id], provenance = state?.provenance
     const proof = raw && validatedRunProof(raw, { queryId, length, runHints: request })
-    if (!provenance?.ctePreview || provenance.queryId !== queryId || state.running || !knownSession(state) ||
-      proof?.kind !== 'select' || !summary || summary.status !== 'completed' || summary.error ||
-      summary.database !== provenance.database || state.summary !== summary) return
-    if (state.session && summary.spid && state.session.spid === summary.spid && !summary.job)
-      this.epochs.set(state.session, proof.contextEpoch)
-    if (state.bigQuerySession && summary.bigQuerySession === state.bigQuerySession.info && proof.jobVerified)
+    if (!provenance?.ctePreview || provenance.queryId !== queryId || state.running || state.transaction || !knownSession(state) ||
+      proof?.kind !== 'select' || proof.start !== 0 || proof.end !== length || !summary || summary.status !== 'completed' || summary.error ||
+      summary.completedBatches !== 1 || summary.totalBatches !== 1 || summary.database !== provenance.database || state.summary !== summary) return
+    const { connectionId } = provenance
+    const doc = this.deps.documents.get(id), live = this.deps.connections.get(connectionId)
+    if (!doc || doc.connectionId !== connectionId || doc.database !== provenance.database || doc.multiMode ||
+      (doc.targetId && doc.targetId !== provenance.targetId) || !live || live.id !== connectionId || !this.deps.connections.isLive(connectionId) ||
+      live.generation !== provenance.generation || live.targetId !== provenance.targetId ||
+      (live.providerId ?? 'sqlserver') !== (doc.provider ?? 'sqlserver')) return
+    if (doc.provider !== 'bigquery') {
+      if (state.session?.connectionId === connectionId && summary.spid && state.session.spid === summary.spid &&
+        !proof.jobVerified && !summary.job && !summary.bigQuerySession) this.epochs.set(state.session, proof.contextEpoch)
+      return
+    }
+    const job = summary.job
+    if (proof.jobVerified && state.bigQuerySession?.connectionId === connectionId && summary.bigQuerySession === state.bigQuerySession.info &&
+      job?.statementType === 'SELECT' && !job.parentJobId && !job.childTables?.length && !job.useLegacySql && job.session !== false &&
+      'project' in live.options && job.project === live.options.project && job.location === this.deps.queries.sessionLocation(id) &&
+      jobLocationSchema.safeParse(job.location).success && jobIdSchema.safeParse(job.jobId).success)
       this.epochs.set(state.bigQuerySession, proof.contextEpoch)
   }
 

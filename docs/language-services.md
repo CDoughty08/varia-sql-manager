@@ -285,15 +285,17 @@ creates no tab, runs no query or dry run and records no history.
 
 Set **Preview CTE data** separately under **Text Editor › Query Hints › Statements**. Choose a compact or
 expanded SQL review and a row limit from 1 to 1,000. A row limit does not cap BigQuery bytes scanned.
-A disconnected tab, an uncertain session, a selection or an unverified table, view or function can limit
-a preview to inspection. Execution requires each referenced column to resolve to a single local input.
+A disconnected tab, an uncertain session, an open or unconfirmed transaction, a selection or an unverified
+table, view or function can limit a preview to inspection. Execution requires each referenced column to
+resolve to a single local input.
 Joins, set operations, duplicate output names and unresolved columns stay inspection-only. Recursive
 definitions, parameters and ambiguous table references can hide the preview entirely.
 
 For a verified, self-contained read, choose **Run preview** to submit the displayed SQL in Read-Only mode.
 It uses the source tab’s connection and replaces that tab’s output. Safety checks, BigQuery estimates,
 billing limits and query history settings apply as for other executions. Cancel in the source tab or close
-its results as usual. Error lines refer to the generated SQL. A changed editor or target requires a fresh review.
+its results as usual. Error lines refer to the generated SQL. Review again if you switch away from the editor,
+change the target or open another review while approval is pending.
 
 ### Control what appears
 

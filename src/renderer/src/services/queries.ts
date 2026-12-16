@@ -758,7 +758,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   canRunCte(id: string): boolean {
     if (!this.canExecute(id) || !this.safetyGate) return false
     const doc = this.documents.get(id), state = this.getSnapshot()[id]
-    return !!doc?.connectionId && !doc.multiMode && !state?.transaction?.tranCount &&
+    // An unknown transaction can have a reported count of zero.
+    return !!doc?.connectionId && !doc.multiMode && !state?.transaction &&
       (doc.provider !== 'bigquery' || !!(this.costGate && this.statementEstimate && this.bigQueryParametersForSql))
   }
 

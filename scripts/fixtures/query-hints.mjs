@@ -345,13 +345,15 @@ async function checkCtePreview(page, mod, application, languageCalls, provider, 
   await dialog.screenshot({ path: imagePath(provider + '-cte-compact') })
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
-  await settings(page, { 'ctePreview.review': 'detailed', 'ctePreview.detail': 'brief' })
-  await expect(chosen).toHaveText('Preview CTE prices')
+  await settings(page, { 'ctePreview.review': 'detailed', 'ctePreview.detail': 'brief', 'ctePreview.mode': 'smart' })
   await editorTextbox(page).focus()
   await page.keyboard.press(`${mod}+Home`)
   // Inside the SELECT, away from the clickable hint.
   const line = source.split('\n').findIndex(value => value.includes('FROM basis'))
   for (let i = 0; i < line; i++) await page.keyboard.press('ArrowDown')
+  // Smart visibility proves the caret has reached this definition before the
+  // command palette takes its snapshot of enabled commands.
+  await expect(chosen).toHaveText('Preview CTE prices')
   await palette(page, 'Preview CTE at Caret')
   await expect(dialog.getByLabel('SQL to execute')).toHaveText(cteOutput(provider))
   await expect(dialog).toContainText('2 definitions')
@@ -387,6 +389,7 @@ async function checkCtePreview(page, mod, application, languageCalls, provider, 
   // A second explicit preview has a located error on its generated wrapper. Line 5 in
   // the editor belongs to a different definition and must never become its target.
   const generated = cteOutput(provider, 'basis')
+  await settings(page, { 'ctePreview.mode': 'always' })
   await actions.filter({ hasText: 'Preview CTE basis' }).click()
   const failure = modal('basis')
   await expect(failure.getByLabel('SQL to execute')).toHaveText(generated)
@@ -1080,7 +1083,9 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
 
   await settings(page, {
     defaultMode: 'always', 'outputType.mode': null, 'nullability.mode': null, 'ordinal.mode': null, 'appearance.labels': null,
-    'describeSchema.mode': 'off',
+    // A temporary reveal of an on-demand statement action legitimately needs new
+    // graph facts. Keep this check scoped to style changes on the same projections.
+    'describeSchema.mode': 'off', 'run.mode': 'off', 'ctePreview.mode': 'off',
     'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null, 'lineage.mode': null,
     'implicitConversion.mode': null, 'narrowing.mode': null,
     'starCount.mode': null, 'starPreview.mode': null, 'starAction.mode': null,
@@ -1135,6 +1140,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await settings(page, { defaultMode: 'statement', 'outputType.scope': null, 'nullability.scope': null, 'ordinal.scope': null })
   await expect(labels(page)).toHaveText(complete)
   expect(await requests()).toHaveLength(analyzed)
+  await settings(page, { 'run.mode': null, 'ctePreview.mode': null })
   await palette(page, 'Toggle Query Hints for This Tab')
   await expect(labels(page)).toHaveCount(0)
   await palette(page, 'Toggle Query Hints for This Tab')

@@ -164,6 +164,11 @@ describe('matching BigQuery query hint evidence', () => {
     const receipt = await f.service.approveStatement(f.tab.id, sql, 'select', true, false, new AbortController().signal, () => true, undefined, true)
     expect(receipt?.bytes).toBe(GiB)
     expect(f.service.estimateFor(f.tab.id, sql)).toBeUndefined()
+    f.replies.push(ok({ incomplete: 'lowerBound', bytesPresent: false, bytesProcessed: 0 }))
+    const incomplete = await f.service.approveStatement(f.tab.id, sql, 'select', true, false, new AbortController().signal, () => true, undefined, true)
+    expect(f.asked).toHaveLength(1)
+    expect(incomplete?.current()).toBe(true)
+    expect(incomplete?.bytes).toBeUndefined()
     f.service.dispose()
   })
 

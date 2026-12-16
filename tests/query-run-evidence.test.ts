@@ -210,6 +210,9 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
   function arrange(change = '', maxRows = 0) {
     const f = fixture(change === 'bidi' ? source.replace('5 AS price', '5 AS pr\u202Ece') : source, big, undefined, maxRows)
     const { queries, documents, id } = f
+    if (change === 'wrong-target') documents.update(id, { targetId: crypto.randomUUID() })
+    const ownerLost = new AbortController()
+    let generation = 0
     let revision = 1, select = () => {}, swap = () => {}, parameters = (_id: string) => {}, current = true, connected = true
     const changed = new Set<() => void>()
     const next = (phase: string) => {
@@ -225,6 +228,10 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
       if (change === 'target-' + phase) documents.update(id, { database: 'other' })
       if (change === 'parameters-' + phase) parameters(id)
       if (change === 'owner-' + phase) current = false
+      if (change === 'retired-' + phase) ownerLost.abort()
+      if (change === 'replaced-' + phase) generation++
+      if (change === 'revision-' + phase) f.connection.bindingRevision = 2
+      if (change === 'region-' + phase) Object.assign(f.connection.options, { location: 'EU' })
     }
     const dispose = vi.fn(), history = vi.fn(), show = vi.fn()
     queries.onQueryRecorded = history
@@ -262,8 +269,8 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
       getSelections: () => [{ isEmpty: () => change !== 'selected' }], getModel: () => f.model.asModel()
     }
     const ask = vi.fn(async (_request: unknown) => { next('review'); return change !== 'cancel' })
-    const args = [owner, tools, { ask }, f.service, id, provider, editor, f.model.asModel(),
-      { ...anchor, verifiedDependencies: change !== 'unverified' }, () => current] as unknown as Parameters<typeof reviewCte>
+    const args = [owner, tools, { ask, get generation() { return generation } }, f.service, id, provider, editor, f.model.asModel(),
+      { ...anchor, verifiedDependencies: change !== 'unverified' }, () => current, ownerLost.signal] as unknown as Parameters<typeof reviewCte>
     return { ...f, run: () => reviewCte(...args), proof: tools.api.classifySafety, safety, history, show, ask, estimate, dispose, changed }
   }
 
@@ -313,6 +320,50 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
     expect(f.api.execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sql, maxRows: 3 }))
   })
 
+  it('preserves an exact session across consecutive approved previews without source annotations', async () => {
+    const f = arrange()
+    if (big) f.documents.update(f.id, { bigQueryMode: 'session' })
+    f.api.execute.mockImplementation(async request => ({
+      ok: true, value: f.reply(request, big ? { bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'none' } } : {})
+    }))
+    await f.run()
+    expect(f.service.executionContext(f.id)?.request).toEqual({ session: 'reuse', contextEpoch: epoch, schema: false })
+    await f.run()
+    expect(f.api.execute).toHaveBeenCalledTimes(2)
+    expect(f.api.execute.mock.calls[1][0]).toMatchObject({
+      sql, connectionId: f.connection.id, sessionId: f.id, readOnly: true,
+      runHints: { guarded: true, session: 'reuse', contextEpoch: epoch, schema: false }
+    })
+    expect(f.evidence()).toBeUndefined()
+  })
+
+  it('does not carry a preview session forward on a partial or inconsistent proof', async () => {
+    for (const incomplete of [false, true]) {
+      const f = arrange()
+      if (big) f.documents.update(f.id, { bigQueryMode: 'session' })
+      f.api.execute.mockImplementationOnce(async request => {
+        const value = f.reply(request, big ? { bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'none' } } : {})
+        const extra = incomplete ? { runProof: { ...value.runProof!, end: request.sql.length - 1 } }
+          : big ? { job: { ...value.job!, parentJobId: 'parent_job' } } : { totalBatches: 2 }
+        return { ok: true, value: { ...value, ...extra } }
+      })
+      await f.run()
+      expect(f.api.execute).toHaveBeenCalledOnce()
+      expect(f.queries.getSnapshot()[f.id].summary?.status).toBe('completed')
+      expect(f.service.executionContext(f.id)).toBeUndefined()
+    }
+  })
+
+  it('does not offer execution while transaction state is unknown at count zero', async () => {
+    const f = arrange()
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, { tranState: 'unknown', tranCount: 0 }) }))
+    await f.queries.execute(f.id)
+    expect(f.queries.canRunCte(f.id)).toBe(false)
+    await f.run()
+    expect(f.ask.mock.calls[0][0]).not.toHaveProperty('action')
+    expect(f.api.execute).toHaveBeenCalledOnce()
+  })
+
   it.each([false, true])('requires another verified bounded read even with prompts disabled (lock %s)', async readOnlyLock => {
     const f = arrange()
     f.documents.update(f.id, { readOnlyLock })
@@ -342,7 +393,7 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
     expect(f.api.execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sql, readOnly: true, maxRows: 7 }))
   })
 
-  it.each(['cancel', 'selected', 'unverified', 'bidi', 'target-bidi', 'no-gate', ...big ? ['no-estimate'] : []])('inspection has no side effects (%s)', async change => {
+  it.each(['cancel', 'selected', 'unverified', 'bidi', 'target-bidi', 'wrong-target', 'no-gate', ...big ? ['no-estimate'] : []])('inspection has no side effects (%s)', async change => {
     const f = arrange(change)
     await f.run()
     expect(f.ask).toHaveBeenCalledOnce()
@@ -351,7 +402,8 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
   })
 
   it.each(['no-proof', 'blocked', 'swap-review', 'reconnect-proof', 'swap-safety', 'reconnect-safety', 'selection-review', 'settings-review', 'target-review', 'edit-proof', 'owner-proof',
-    'selection-safety', 'settings-safety', 'edit-safety', 'target-safety', ...big ? ['parameters-review', 'parameters-estimate',
+    'retired-proof', 'replaced-proof', 'replaced-safety', 'revision-review', 'revision-safety',
+    'selection-safety', 'settings-safety', 'edit-safety', 'target-safety', ...big ? ['parameters-review', 'parameters-estimate', 'region-estimate',
       'no-estimate', 'stale', 'denied', 'target-estimate', 'edit-estimate'] : []])('never dispatches after %s', async change => {
     const f = arrange(change)
     await f.run()

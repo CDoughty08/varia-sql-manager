@@ -822,7 +822,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     if (!await this.prompts(connection, result, entry, signal, undefined, id, owned) || !owned()) return
     // Never place transient preview text into the editor's estimate cache.
     if (!generated) entry.estimated = { sql, dataset, paramSig: '', result: costOnly(result) }
-    return { epoch: result.contextEpoch, current: owned, ...generated && { bytes: result.bytesProcessed } }
+    return { epoch: result.contextEpoch, current: owned, ...generated && result.bytesPresent && { bytes: result.bytesProcessed } }
   }
 
   /** Free dry-run estimate for a resolved statement-at-caret slice while holding Ctrl+Shift (restored on release). */

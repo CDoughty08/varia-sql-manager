@@ -84,6 +84,7 @@ interface Slot {
   inspection?: number
   labels?: readonly QueryHintLabel[]
   cteAtCaret?: { current(): boolean, run: QueryHintAction }
+  cteReview?: { current(): boolean, stop(): void }
   stars?: WildcardHints
 }
 
@@ -256,6 +257,7 @@ export class QueryHintController implements Disposable {
     const release = () => {
       if (this.slots.get(instance) !== slot) return
       this.slots.delete(instance)
+      slot.cteReview?.stop()
       if (this.focused === slot) this.focused = undefined
       page.removeEventListener('visibilitychange', sync)
       for (const item of subscriptions) item.dispose()
@@ -393,6 +395,7 @@ export class QueryHintController implements Disposable {
     let changed = false
     for (const slot of this.slots.values()) {
       const next = this.binding(slot)
+      if (slot.cteReview && !slot.cteReview.current()) slot.cteReview.stop()
       if (next?.id !== this.deps.documents.getSnapshot().activeId) {
         this.closePicker(slot)
         slot.trace.closePicker()
@@ -445,6 +448,7 @@ export class QueryHintController implements Disposable {
   }
 
   private edited(slot: Slot) {
+    slot.cteReview?.stop()
     const model = slot.editor.getModel()
     if (model) this.service.noteEdit(model)
     if (!slot.binding) { this.sync(); return }
@@ -671,10 +675,21 @@ export class QueryHintController implements Disposable {
           evidence: 'Review the generated SQL for ' + anchor.name + ' without running it',
           priority: values['textEditor.queryHints.ctePreview.priority'],
           icon: values['textEditor.queryHints.appearance.icons'] ? 'eye' : undefined,
-          action: actions.push(() => reviewCte(this.deps, tools, this.runReview, runs, id, binding.provider, editor, model,
-            anchor, execution => this.slots.get(editor) === slot && sameBinding(binding, this.binding(slot, execution)) &&
+          action: actions.push(async () => {
+            const owned = (execution: number) => this.slots.get(editor) === slot && sameBinding(binding, this.binding(slot, execution)) &&
               this.mode(id, 'ctePreview') === mode && this.tabs.get(id)?.cteRevision === revision &&
-              !this.disposed && !this.isMuted(id))) - 1
+              this.deps.documents.getSnapshot().activeId === id && !this.disposed && !this.isMuted(id)
+            const execution = this.deps.queries.executionVersion(id)
+            const abort = new AbortController()
+            slot.cteReview?.stop()
+            const owner = { current: () => owned(execution), stop: () => abort.abort() }
+            slot.cteReview = owner
+            try {
+              await reviewCte(this.deps, tools, this.runReview, runs, id, binding.provider, editor, model, anchor, owned, abort.signal)
+            } finally {
+              if (slot.cteReview === owner) slot.cteReview = undefined
+            }
+          }) - 1
         }
         // Trimming the combined list below recreates action labels with new indices.
         if (inside && label.action !== undefined) atCaret = actions[label.action]
