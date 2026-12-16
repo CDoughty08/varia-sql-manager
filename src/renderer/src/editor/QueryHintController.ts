@@ -15,7 +15,7 @@ import { isQueryDocument } from '../documents'
 import type { DescribeOutputService, DescribeOwner } from '../languages/DescribeOutputService'
 import { monacoEscapeContextKeys, peekCardContextKey } from '../languages/EditorPeekService'
 import { hasHintText, QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
-import type { QueryHintAppearance, QueryHintLabel } from './query-hint-layout'
+import { limitHintLabels, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
 import { queryHintActions, type QueryHintAction } from './query-hint-actions'
 import { mergeOutputSchema } from './query-hint-output-schema'
 import { inspectionLabels, inspectionReason } from './query-hint-inspection'
@@ -362,7 +362,18 @@ export class QueryHintController implements Disposable {
       } else if ((reconfigure || repaint === slot) && previous?.families.includes('trace') && slot.demand.families.includes('trace')) {
         // Changing the requested families can evict this graph synchronously in demandChanged.
         if (familiesChanged) slot.trace.suspendPin()
-        if (reconfigure) slot.labels = undefined
+        else if (reconfigure && slot.stars && slot.facts) {
+          // Rebuilding the wildcard view also replaces its stitched graph. Save the
+          // route while it still owns the view and re-prove it after resolution.
+          slot.trace.suspendPin({ previous: slot.facts, next: slot.facts })
+        }
+        if (reconfigure) {
+          // A setting can revoke a pending expansion without changing the requested families.
+          slot.stars?.dispose()
+          slot.stars = undefined
+        }
+        // Reveal can hide an action without changing the graph. Retire its grant before the next frame.
+        slot.labels = undefined
         slot.cursor = undefined
         this.queue(slot)
       } else if (reconfigure || repaint === slot) this.clearView(slot)
@@ -495,7 +506,6 @@ export class QueryHintController implements Disposable {
         model.getOffsetAt(range.getStartPosition()) === selections[i].start && model.getOffsetAt(range.getEndPosition()) === selections[i].end)
     }
     if (slot.stars) items.push(...slot.stars.labels(values, view, caret, selections, actions))
-    const cap = values['textEditor.queryHints.maxItems']
     for (const { anchor, label, evidence, priority, action, icon } of inspectionLabels(facts, context)) {
       const { lineNumber, column } = model.getPositionAt(anchor)
       const index = action && actions.push(() => activateInspection(action, {
@@ -503,7 +513,7 @@ export class QueryHintController implements Disposable {
       }, this.deps)) - 1
       items.push({ line: lineNumber, column, statement: true, label, evidence, priority, action: index, icon })
     }
-    if (canDescribe && facts.items.length <= cap) {
+    if (canDescribe && facts.items.length <= values['textEditor.queryHints.maxItems']) {
       const statement = facts.items.find(item => item.kind === 'scope' && item.describeCandidate && item.returnsRows && item.parent === undefined)
       if (statement) {
         const { start, end } = statement.span
@@ -523,15 +533,8 @@ export class QueryHintController implements Disposable {
         }
       }
     }
-    if (items.length > cap) {
-      items.sort((a, b) => (b.priority ?? 50) - (a.priority ?? 50))
-      items.length = cap
-      const all = actions.splice(0)
-      for (let i = 0; i < items.length; i++) {
-        const label = items[i]
-        if (label.action !== undefined) items[i] = { ...label, action: actions.push(all[label.action]) - 1 }
-      }
-    }
+    limitHintLabels(items, actions, values['textEditor.queryHints.maxItems'])
+    // Actions capture caret and selection ownership, even when their labels stay identical.
     if (!actions.length && slot.facts === facts && sameLabels(items, slot.labels)) return
     this.clearLabels(slot)
     slot.labels = items
@@ -617,7 +620,7 @@ export class QueryHintController implements Disposable {
     return true
   }
 
-  inspect(id: string) {
+  inspect(id: string, onMissing?: (reason?: string) => void) {
     const slot = this.target(id)
     if (!slot || this.isMuted(id)) return false
     if (slot.frame !== undefined) {
@@ -626,9 +629,14 @@ export class QueryHintController implements Disposable {
       this.paint(slot)
     }
     const view = slot.view
-    if (!view?.inspect()) return false
+    const { binding, facts } = slot
+    const reason = binding && facts && facts === this.service.get(binding.model) && facts.version === binding.model.getVersionId()
+      ? facts.reasons[0] : undefined
+    if (!view?.inspect()) {
+      onMissing?.(reason && inspectionReason[reason])
+      return false
+    }
     const { quickInput } = this.deps
-    const reason = slot.facts?.reasons[0]
     if (reason && view === slot.view && quickInput.purpose === 'queryHints')
       quickInput.setMessage({ severity: 'info', text: inspectionReason[reason] })
     return true
@@ -662,7 +670,12 @@ export class QueryHintController implements Disposable {
     if (slot.binding !== binding) return false
     if (this.service.get(binding.model)) {
       this.paint(slot)
-      return !!slot.stars?.resolving || slot.trace.visible
+      // A viewport change can defer even a cached command until its stars resolve.
+      if (slot.stars?.resolving) {
+        command.onMissing = onMissing
+        return true
+      }
+      return slot.trace.visible
     }
     // Cached failures are reported by the caller. A pending command owns its deferred feedback.
     command.onMissing = onMissing

@@ -48,6 +48,16 @@ internal sealed partial class GoogleSqlQueryHints
     private bool MapBranches(GoogleSqlQueryExpression query, QueryHintSpan span, GoogleSqlInsertStatement? insert,
         int? parent, Definition? definition)
     {
+        // The outer projection may still use a direct, named list even when this body
+        // has no bindable inputs. Do not open a partial scope or give it a declaration ID.
+        if (request.WantsStars && definition is { Kind: "cte" or "derived" or null } &&
+            query is GoogleSqlSelectExpression local && NeedsShapeOnly(local) && Shape(local) is { } columns)
+        {
+            definition.Unknown = true;
+            definition.StarColumns = columns;
+            facts.Incomplete("unsupported");
+            return true;
+        }
         var branches = new List<Branch>();
         if (!Branches(query, branches)) return Reject("unsupported");
         if (insert is not null && !Projects && !Conversions && !inserts && !Track && !stars && branches.Count == 1) return true;
@@ -94,21 +104,28 @@ internal sealed partial class GoogleSqlQueryHints
         if (definition is not null)
         {
             definition.Unknown = !stable;
-            if (request.WantsStars && stable && branches.Count == 1) definition.StarColumns = Shape(query);
+            // A named projection over an unknown array can still prove its own
+            // expressions, even when no wildcard or mapping family is active.
+            if (stable && branches.Count == 1 && (request.WantsStars || Projects || inspect))
+                definition.StarColumns = Shape(query);
         }
         // Let the renderer stitch only full shapes in the original first-arm order.
         // A nested definition can share a parent with unrelated branches, so it is
         // not a self-contained route. Never treat a named subset as positional.
         string? wildcardMatch = null;
-        if (!known && definition is null && (sets || inserts || Follow || Conversions) && (branches.Count > 1 || destination > 0))
+        var demand = StarDemand.None;
+        if (!known && definition is null &&
+            (destination > 0 && (inserts || Follow || Conversions) || branches.Count > 1 && (sets || Follow || Conversions)))
         {
             if (!named) wildcardMatch = "position";
             else if (branches.Skip(1).All(b => b.Operator is
                 { MatchMode: null, MatchColumns: null, ColumnMatchKeywords: [var firstKeyword, _] } &&
                 (firstKeyword.IsKeyword("BY") || firstKeyword.IsKeyword("STRICT")))) wildcardMatch = "name";
+            // An unsupported name order can retain direct local sources without requesting a catalog shape.
+            demand = wildcardMatch is null ? StarDemand.LocalOnly : StarDemand.Full;
         }
         // A later correlated UNNEST needs the shape of a local array even without type labels.
-        var inferShape = definition is not null && (inserts || Follow || ordinals || request.Schema);
+        var inferShape = definition is not null && (inserts || Track || ordinals || stars);
         var starts = new int[branches.Count];
         for (var index = 0; index < branches.Count; index++)
         {
@@ -116,10 +133,14 @@ internal sealed partial class GoogleSqlQueryHints
             var (select, op) = branches[index];
             var declares = index == 0 ? definition : null;
             var site = declares is not null || root is null ? span : Span(select);
-            if (!Project(select, site, root, op, declares, out starts[index], inferShape)) return false;
+            if (!Project(select, site, root, op, declares, out starts[index], out var detachedStar, demand, inferShape)) return false;
+            if (declares?.ShapeOnly == true) return true;
+            // Keep projecting siblings, but a session star without a binding precludes the entire route.
+            if (detachedStar) wildcardMatch = null;
         }
-        if (inspect && branches.Count == 1 && definition is { Unknown: false, Columns.Count: > 0 } &&
-            definition.Columns.Values.All(id => id >= 0)) facts.CompleteColumns(definition.Scope);
+        if (branches.Count == 1 && definition is { Unknown: false, Columns.Count: > 0 } &&
+            request.ColumnsFor(definition.Kind) && definition.Columns.Values.All(id => id >= 0))
+            inspectedColumns.Add(definition.Scope);
         if (wildcardMatch is not null) WildcardRoute(wildcardMatch, root, starts, branches);
         var first = starts[0];
         if (stable && destination > 0 && (inserts || trace || Conversions) && !Pair("assigns", first - 1, root!.Value, width)) return false;

@@ -74,6 +74,12 @@ internal static partial class TsqlQueryHintChecks
     private static async Task Inference(SqlService service, Action<bool, string> check)
     {
         async Task<QueryHintItem[]> Types(string text) => Outputs(await Bind(service, text, families: ["outputType"]));
+        const string signedLiterals = "SELECT 1, -1, (+2.5), -(3), -(1 + 2)";
+        var signedOutputs = await Types(signedLiterals);
+        check(signedOutputs.Select(i => i.Form).SequenceEqual(["literal", "literal", "literal", "literal", "expression"]) &&
+            signedOutputs.All(i => i.Type is not null) &&
+            signedLiterals[signedOutputs[2].Span.Start..signedOutputs[2].Span.End] == "(+2.5)",
+            "signed numbers obey the literal visibility setting and retain the entire expression span");
         check(DescribedOutputs(await Bind(service, WidthGolden)) is [
                 { Type.Value.Capacity.Size: 8000 }, { Type.Value.Capacity.Size: 4000 }, { Type.Value.Capacity.Size: "max" },
                 { Type.Value.Base: "bigint" }, { Type.Value.Collation: "Latin1_General_100_BIN2" }] &&
@@ -145,6 +151,14 @@ internal static partial class TsqlQueryHintChecks
         var id = service.Register("Server=unused", profile, "Inference");
         service.Search.Held(id).Put(Catalog("Inference", "app", "Thing"));
         async Task<QueryHintItem[]> Fields(string sql) => Outputs(await Bind(service, sql, id));
+        foreach (var declaration in new[] { "DECLARE @t TABLE", "CREATE TABLE #t" })
+        {
+            var table = declaration.StartsWith("DECLARE", StringComparison.Ordinal) ? "@t" : "#t";
+            var fields = await Fields($"{declaration}(id int NOT NULL, price money NULL); SELECT id,price FROM {table}");
+            check(fields is [{ Form: null, Nullable: null }, { Form: null, Nullable: null },
+                { Form: "column", Nullable.Value: false }, { Form: "column", Nullable.Value: true }],
+                "declared nullability informs later reads without adding inferred labels to the declaration");
+        }
         foreach (var (op, left, right) in new[] { ("LEFT", false, true), ("RIGHT", true, false), ("FULL", true, true), ("INNER", false, false) })
         {
             var joined = await Fields($"SELECT a.Id,b.Id,b.Code,Id FROM Thing a {op} JOIN Thing b ON a.Id=b.Id");
@@ -171,6 +185,13 @@ internal static partial class TsqlQueryHintChecks
         check(await Fields("SELECT (b.Id), b.Code FROM Thing a LEFT JOIN Thing b ON a.Id=b.Id") is
             [{ Form: "column", NullExtended: true }, { Nullable: { Value: true, Evidence: "index" }, NullExtended: null }],
             "a nullable source keeps its indexed provenance when a join can also produce nulls");
+        foreach (var sql in new[] { "DECLARE @n int; SELECT @n", "SELECT TRY_CAST('x' AS int)", "SELECT app.TotalPrice(Id) FROM Thing" })
+        {
+            var partial = await Bind(service, sql, id, ["outputType", "nullability"]);
+            check(partial is { IsIncomplete: true, Reasons: ["unsupported"] } && Outputs(partial) is [{ Type: not null, Nullable: null }] &&
+                await Bind(service, sql, id, ["outputType"]) is { IsIncomplete: false },
+                "known syntax and function return types do not prove requested nullability");
+        }
         check(await Fields("SELECT app.AggregateOnly(Id) FROM Thing") is [{ Type: null }],
             "a non-scalar return is not proof of a scalar function type");
         check(await Fields("SELECT a.Uncertain, b.Uncertain FROM Thing a LEFT JOIN Thing b ON a.Id=b.Id") is
@@ -298,6 +319,19 @@ internal static partial class TsqlQueryHintChecks
                 [{ Type.Value.Base: "int" }, { Type.Value.Capacity.Size: 32 }],
             "assignment uses target metadata even when the target has lower precedence and output types are off");
 
+        foreach (var definition in new[]
+        {
+            "SELECT CAST(1 AS tinyint) AS n INTO #dst;",
+            "WITH c AS (SELECT CAST(1 AS tinyint) AS n) SELECT d.n INTO #dst FROM (SELECT n FROM c) AS d;"
+        })
+        {
+            var sql = definition + " INSERT #dst(n) VALUES (2)";
+            var local = await Bind(service, sql, families: ["insertTarget"], focus: new(definition.Length, sql.Length));
+            check(!local.IsIncomplete && local.Items.Any(i => i is { Kind: "target", Type: { Value.Base: "tinyint", Evidence: "inferred" } }) &&
+                Outputs(local).All(i => i.Type is null) && local.Edges is [{ Kind: "assigns" }],
+                "a focused INSERT inherits SELECT INTO types through nested scopes even with output type disabled");
+        }
+
         const string shadow = "WITH Thing AS (SELECT Price AS Id FROM app.Thing) INSERT Thing(Id) SELECT CAST(1 AS bigint)";
         var shadowed = await Bind(service, shadow, id, ["insertTarget", "narrowing"]);
         check(shadowed.Items.Any(i => i is { Kind: "target", Type: null }) && shadowed.Edges.Any(e => e.Kind == "assigns") &&
@@ -335,6 +369,18 @@ internal static partial class TsqlQueryHintChecks
         }
 
         const string narrow = "SELECT CAST('private' AS varchar(3)), CAST(N'abc ' AS nvarchar(3)), ISNULL(CAST(NULL AS varchar(3)), 'abcdef')";
+        foreach (var (family, sql) in new[]
+        {
+            ("narrowing", "INSERT dbo.Unknown VALUES (CAST('abcdef' AS varchar(3)))"),
+            ("implicitConversion", "DECLARE @n smallint, @b bigint; INSERT dbo.Unknown VALUES (@n + @b)")
+        })
+        {
+            var unboundRow = await Bind(service, sql, families: [family]);
+            check(unboundRow.Edges.Count == 0 && unboundRow.Items.All(i => i.Kind != "target" && i.Destination is null) &&
+                unboundRow.Items.Single(i => i.Kind == "conversion").Conversion is { Context: "expression" } inside &&
+                inside.Explicit == (family == "narrowing"),
+                "a VALUES expression proves its own conversions even when the destination columns are unknown");
+        }
         var explicitResult = await Bind(service, narrow, families: ["narrowing"]);
         var evidence = explicitResult.Items.Where(i => i.Conversion is not null).Select(i => i.Conversion).ToArray();
         check(evidence is [

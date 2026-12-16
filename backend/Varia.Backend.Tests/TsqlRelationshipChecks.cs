@@ -46,6 +46,11 @@ internal static partial class TsqlQueryHintChecks
         check(built.Items is [_, { Argument: { Routine: "builtIn", Parameter: "expression", Literal: true } },
             { Argument.Parameter: "start" }, { Argument.Parameter: "length" }] &&
             builtin[built.Items[1].Span.Start..built.Items[1].Span.End] == "'abc'", "SQL Server built-in roles match positional operands");
+        const string wrapped = "SELECT SUBSTRING(('abc'), (@start), (2))";
+        var args = await Bind(service, wrapped, families: ["argument"]);
+        check(args.Items is [_, { Argument.Literal: true }, { Argument.SameName: true }, { Argument.Literal: true }] &&
+            wrapped[args.Items[1].Span.Start..args.Items[1].Span.End] == "('abc')",
+            "SQL Server filters use the parenthesized value and retain the entire argument span");
         foreach (var (name, arity) in new[] { ("SUBSTRING", 3), ("DATEFROMPARTS", 3), ("REPLACE", 3),
             ("CHARINDEX", 2), ("CHARINDEX", 3), ("REPLICATE", 2) })
         {
@@ -92,6 +97,23 @@ internal static partial class TsqlQueryHintChecks
         check(Outputs(independent) is [{ Type.Value.Base: "int" }] && independent.Edges.Count == 0 &&
             independent.Items.All(i => i.Kind != "target" && i.Destination is null),
             "projection hints remain available when omitted target mapping is disabled");
+        const string rowSql = "DECLARE @t TABLE (id int); INSERT @t VALUES (CAST(7 AS tinyint)), (CAST(NULL AS tinyint))";
+        var rowTypes = await Bind(service, rowSql, families: ["outputType"]);
+        var rowStates = await Bind(service, rowSql, families: ["nullability"]);
+        check(!rowTypes.IsIncomplete && !rowStates.IsIncomplete &&
+            rowTypes.Items.Where(i => i.Form is not null).ToArray() is
+                [{ Type.Value.Base: "tinyint", Nullable: null }, { Type.Value.Base: "tinyint", Nullable: null }] &&
+            rowStates.Items.Where(i => i.Form is not null).ToArray() is
+                [{ Type: null, Nullable.Value: false }, { Type: null, Nullable.Value: true }] &&
+            rowTypes.Items.Concat(rowStates.Items).All(i => i.Kind != "target" && i.Destination is null) &&
+            rowTypes.Edges.Count == 0 && rowStates.Edges.Count == 0,
+            "SQL Server VALUES inputs retain independent type and nullability without requesting implicit targets");
+        var unknownRows = await Run("INSERT app.IdentityTable VALUES (CAST(7 AS tinyint))", "outputType", "insertTarget");
+        check(unknownRows.IsIncomplete && Outputs(unknownRows) is [{ Type.Value.Base: "tinyint" }] &&
+            unknownRows.Items.All(i => i.Kind != "target" && i.Destination is null) && unknownRows.Edges.Count == 0,
+            "an unproved SQL Server destination cannot hide a VALUES input or authorize a positional link");
+        check(await Bind(service, "INSERT T VALUES (1), (2,3)", families: ["outputType"]) is
+            { IsIncomplete: true, Edges.Count: 0 }, "SQL Server still detects uneven VALUES rows without a destination list");
         foreach (var unpaired in new[] { await Run(projected, "starCount"),
             await Run(projected.Replace("app.Plain", "app.IdentityTable"), "insertTarget", "starCount") })
             check(unpaired.Projections is [{ Columns: ["CustomerId", "Tenant"] }] &&
@@ -161,6 +183,14 @@ internal static partial class TsqlQueryHintChecks
         foreach (var name in new[] { "Generated", "IdentityTable", "HiddenTable", "UnknownShape", "ComputedTable", "RowVersionTable" })
             check((await Run("INSERT app." + name + " VALUES (1)", "insertTarget")).Edges.Count == 0,
                 "uncertain write eligibility or generated columns suppress implicit targets");
+        foreach (var special in new[] { "OrderHistory", "RemoteTable", "GraphEdges", "SystemOwner" })
+        {
+            var omitted = await Run($"INSERT app.{special} VALUES (1)", "insertTarget");
+            var specified = await Run($"INSERT app.{special}(v) VALUES (1)", "insertTarget");
+            check(omitted.Items.All(i => i.Implicit is null) && omitted.Edges.Count == 0 &&
+                specified.Edges is [{ Kind: "assigns", Evidence: "syntax" }],
+                "only the explicit list proves a destination on a special owner: " + special);
+        }
         check((await Run("CREATE TABLE #tmp (k int IDENTITY, v int); INSERT #tmp VALUES (3)", "insertTarget")).Edges.Count == 0 &&
             (await Run("DECLARE @t TABLE (a int, b int); INSERT @t SELECT 1,2", "insertTarget")).Edges.Count == 2,
             "only plain temporary column declarations prove a target list");
@@ -198,11 +228,11 @@ internal static partial class TsqlQueryHintChecks
         var b = new ObjectTable.Builder();
         var d = b.Details;
         d.IncludeSqlMetadata = true;
-        int Add(string kind, string name, int parent = -1, string? subtype = null)
+        int Add(string kind, string name, int parent = -1, string? subtype = null, bool system = false)
         {
             b.Text("app");
             b.Text(name);
-            var at = b.Add(kind, kind + "s", subtype, parent == -1 ? "app" : null, name, null, false);
+            var at = b.Add(kind, kind + "s", subtype, parent == -1 ? "app" : null, name, null, system);
             if (parent != -1) b.Attach(at, parent, false);
             return at;
         }
@@ -245,6 +275,10 @@ internal static partial class TsqlQueryHintChecks
         Field(duplicate, "x", 1);
         Field(duplicate, "y", 1);
         Field(Add("table", "Generated"), "v", 1, generated: 1);
+        Field(Add("table", "OrderHistory", subtype: "history"), "v", 1);
+        Field(Add("table", "RemoteTable", subtype: "external"), "v", 1);
+        Field(Add("table", "GraphEdges", subtype: "graphEdge"), "v", 1);
+        Field(Add("table", "SystemOwner", system: true), "v", 1);
         Field(Add("table", "IdentityTable"), "v", 1, TypedFlags.Identity);
         Field(Add("table", "ComputedTable"), "v", 1, TypedFlags.Computed);
         Field(Add("table", "HiddenTable"), "v", 1, TypedFlags.Hidden);

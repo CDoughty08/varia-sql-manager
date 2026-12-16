@@ -25,7 +25,7 @@ import type { LanguageLookupPath } from '../../../shared/language-lookup'
 import { maxScriptCharacters } from '../../../shared/files/session'
 import type { ToastInput } from '../core/notifications'
 import type { Disposable } from '../core/types'
-import { documentProvider, isQueryDocument } from '../documents'
+import { documentProvider, isQueryDocument, type BigQueryMode } from '../documents'
 import { peekModelContext } from '../explorer/peek-editor'
 import { googleSqlLanguageId } from '../languages/googlesql'
 import type { IndexStateStore } from '../languages/IndexCompletionService'
@@ -33,6 +33,8 @@ import type { ConnectionService } from '../services/connections'
 import { isLiveConnection } from '../services/connection-availability'
 import type { DocumentService } from '../services/documents'
 import type { SqlFormattingService } from '../services/sql-formatting'
+import type { QueryService } from '../services/queries'
+import type { SettingsService } from '../settings/SettingsService'
 
 /** Scoped Monaco command IDs registered by `SqlQuickFixService`. */
 export const quickFixExpandStarConfirmCommand = 'varia.sqlQuickFix.expandStarConfirm'
@@ -55,7 +57,27 @@ export interface QuickFixMonaco {
   readonly editor: QuickFixMonacoEditorApi
 }
 
+export type BigQueryStarQueries = Pick<QueryService, 'getSnapshot' | 'executionVersion' | 'sessionLocation' | 'subscribe'>
+
+const sessionEpochs = new WeakMap<object, number>()
+let nextSessionEpoch = 0
+
+/** A session snapshot does not certify complete defaults or temporary-table history. Only
+ * an unused tab or a fresh run can rely on its tab defaults without a backend proof. */
+export function bigQueryStarSession(queries: BigQueryStarQueries | undefined, id: string, mode: BigQueryMode) {
+  const state = queries?.getSnapshot()[id], session = state?.bigQuerySession
+  const version = queries?.executionVersion(id) ?? 0
+  if (session && !sessionEpochs.has(session)) sessionEpochs.set(session, ++nextSessionEpoch)
+  const busy = !!(state?.running || state?.resettingBigQuery || state?.jobs?.length || state?.transaction?.actionInFlight)
+  return {
+    key: JSON.stringify([mode, version, busy, session && sessionEpochs.get(session), queries?.sessionLocation(id)]),
+    implicit: !busy && !session && (mode === 'fresh' || version === 0)
+  }
+}
+
 export interface SqlQuickFixDeps {
+  readonly queries?: BigQueryStarQueries
+  readonly settings?: Pick<SettingsService, 'get' | 'subscribe'>
   readonly monaco: QuickFixMonaco
   readonly api: QuickFixApi
   readonly documents: Pick<DocumentService, 'get' | 'getModel'> & Partial<Pick<DocumentService, 'languageContext' | 'ownsModel' | 'subscribe' | 'activeEditors'>>
@@ -78,6 +100,7 @@ interface ModelTargetContext {
   readonly targetId?: string
   readonly rawConnectionId?: string
   readonly defaults: ExpandStarDefaults
+  readonly starSession?: ReturnType<typeof bigQueryStarSession>
   readonly indexState: ExpandStarIndexState
   readonly hasStaleUnits: boolean
 }
@@ -105,6 +128,24 @@ export const starEditLifetimeMs = 120_000
 export function starEditor(monaco: QuickFixMonaco, model: Monaco.editor.ITextModel): Monaco.editor.ICodeEditor | undefined {
   const owners = monaco.editor.getEditors?.().filter(editor => editor.getModel() === model) ?? []
   return owners.find(editor => editor.hasTextFocus?.() || editor.hasWidgetFocus?.()) ?? (owners.length === 1 ? owners[0] : undefined)
+}
+
+// Monaco's model attachment event misses a rebind while a second editor keeps the model attached.
+// Share one guard per editor binding across pending lookups, commands and confirmations.
+const starEditorOwners = new WeakMap<Monaco.editor.ICodeEditor, () => boolean>()
+export function captureStarEditor(editor: Monaco.editor.ICodeEditor): () => boolean {
+  const existing = starEditorOwners.get(editor)
+  if (existing) return existing
+  const current = (): boolean => starEditorOwners.get(editor) === current
+  const retire = () => {
+    starEditorOwners.delete(editor)
+    changing?.dispose()
+    closing?.dispose()
+  }
+  const changing = editor.onWillChangeModel?.(retire)
+  const closing = editor.onDidDispose?.(retire)
+  starEditorOwners.set(editor, current)
+  return current
 }
 
 export function prepareStarEdit(
@@ -255,6 +296,7 @@ function sameTargetContext(a: ModelTargetContext, b: ModelTargetContext): boolea
     && a.targetId === b.targetId
     && a.rawConnectionId === b.rawConnectionId
     && a.connectionKey === b.connectionKey
+    && a.starSession?.key === b.starSession?.key
     && a.defaults.database === b.defaults.database
     && a.defaults.defaultSchema === b.defaults.defaultSchema
     && a.defaults.project === b.defaults.project
@@ -767,6 +809,8 @@ export class SqlQuickFixService implements Disposable {
 
     this.disposables.push({ dispose: deps.connections.subscribe(() => { this.pruneLookupCaches(); this.invalidateBindings() }) })
     if (deps.documents.subscribe) this.disposables.push({ dispose: deps.documents.subscribe(() => this.invalidateBindings()) })
+    if (deps.queries) this.disposables.push({ dispose: deps.queries.subscribe(() => this.invalidateBindings()) })
+    if (deps.settings) this.disposables.push({ dispose: deps.settings.subscribe(() => this.invalidateBindings()) })
     if (deps.indexState) {
       this.syncIndexState()
       this.disposables.push({ dispose: deps.indexState.subscribe(() => this.syncIndexState()) })
@@ -857,7 +901,7 @@ export class SqlQuickFixService implements Disposable {
         )
         const expanded = await expandStarTarget(starTarget, {
           dialect: targetCtx.dialect,
-          defaults: targetCtx.defaults,
+          defaults: targetCtx.starSession?.implicit === false ? {} : targetCtx.defaults,
           lookup: lookup && (requests => current() && !isModelReadOnly(this.deps.monaco, model)
             ? lookup(requests) : Promise.resolve(undefined)),
           indexState: targetCtx.indexState,
@@ -1359,13 +1403,14 @@ export class SqlQuickFixService implements Disposable {
 
   private captureBinding(model: Monaco.editor.ITextModel, context: ModelTargetContext, editor?: Monaco.editor.ICodeEditor) {
     this.trackModel(model)
+    const sameEditor = editor && captureStarEditor(editor)
     const previous = this.starBindings.get(model)
     const binding = previous && sameTargetContext(context, previous) ? previous : context
     const version = model.getVersionId(), created = Date.now()
     this.starBindings.set(model, binding)
     return () => Date.now() >= created && Date.now() - created <= starEditLifetimeMs &&
       this.starBindings.get(model) === binding && this.matchesBinding(model, binding) &&
-      model.getVersionId() === version && (!editor || editor.getModel() === model && !!this.deps.monaco.editor.getEditors?.().includes(editor) &&
+      model.getVersionId() === version && (!editor || !!sameEditor?.() && editor.getModel() === model && !!this.deps.monaco.editor.getEditors?.().includes(editor) &&
         (!binding.documentId || !this.deps.documents.activeEditors ||
           this.deps.documents.activeEditors(binding.documentId).some(owner => owner === editor)))
   }
@@ -1388,7 +1433,10 @@ export class SqlQuickFixService implements Disposable {
       if (!valid()) return
       await this.runExpandStarConfirm(prepareStarEdit(this.deps.monaco, model, editor, target, text.slice(target.span.start, target.span.end), result, valid))
     }
-    return resolveHotStars(graph, targets, ctx.defaults, model.getValueLength(), this.deps.maxExpandColumns ?? DEFAULT_EXPAND_STAR_CAP,
+    // The hot path also requires the backend's exact project proof. A one-part name
+    // cannot rule out a temporary shadow after an unverified session execution.
+    const defaults = ctx.starSession?.implicit === false ? { project: ctx.defaults.project } : ctx.defaults
+    return resolveHotStars(graph, targets, defaults, model.getValueLength(), this.deps.maxExpandColumns ?? DEFAULT_EXPAND_STAR_CAP,
       valid, invoke, eligible)
   }
 
@@ -1458,6 +1506,8 @@ export class SqlQuickFixService implements Disposable {
 
     const trustedDefaultSchema = dialect === 'sqlserver'
       && live?.defaultSchema
+      // Redirects can change the home database without probing its default schema.
+      && (this.deps.connections.bindingRevision?.(live) ?? 0) === 0
       && (!rawDatabase || !live.database || rawDatabase === live.database)
       ? live.defaultSchema
       : undefined
@@ -1472,6 +1522,9 @@ export class SqlQuickFixService implements Disposable {
         ...trustedDefaultSchema ? { defaultSchema: trustedDefaultSchema } : {}
       }
 
+    const starSession = dialect === 'bigquery' && documentId
+      ? bigQueryStarSession(this.deps.queries, documentId, doc?.bigQueryMode ?? this.deps.settings?.get('queryExecution.bigQuery.queryMode') ?? 'session')
+      : undefined
     const { indexState, hasStaleUnits } = this.indexStateFor(live?.id)
     return {
       dialect,
@@ -1481,6 +1534,7 @@ export class SqlQuickFixService implements Disposable {
       targetId: doc?.targetId,
       connectionKey: live ? this.connectionKey(live) : undefined,
       defaults,
+      starSession,
       indexState,
       hasStaleUnits
     }

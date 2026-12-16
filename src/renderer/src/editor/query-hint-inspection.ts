@@ -2,6 +2,8 @@ import type { CodiconId } from '../../../shared/icons'
 import { queryHintLimits, type QueryHintGraph, type QueryHintItem } from '../../../shared/query-hints/facts'
 import { showsHint } from '../../../shared/query-hints/visibility'
 import { hintPrefix, type ActiveHintId } from '../../../shared/settings/query-hints'
+import { quickInputLimits } from '../quickinput/QuickInputService'
+import { hintEvidenceLimit } from './query-hint-layout'
 import { quoteHintName } from './query-hint-lineage'
 import { activeScope, selectionState, short, type ProjectionContext } from './query-hint-projections'
 
@@ -85,7 +87,7 @@ export function inspectionLabels(graph: QueryHintGraph, context: ProjectionConte
   const add = (id: InspectionId, anchor: number, label: string, evidence: string, action?: InspectionAction) => {
     const icon = !action || !settings['textEditor.queryHints.appearance.icons'] ? undefined :
       action.kind === 'peek' ? 'eye' : action.kind === 'schema' ? 'list-ordered' : 'references'
-    labels.push({ id, anchor, label: short(label, 512), evidence: short(evidence, 216),
+    labels.push({ id, anchor, label: short(label, quickInputLimits.label), evidence: short(evidence, hintEvidenceLimit),
       priority: settings[`${hintPrefix}.${id}.priority`] ?? 50, action, icon })
   }
   const byStart = (a: Source, b: Source) => a.span.start - b.span.start

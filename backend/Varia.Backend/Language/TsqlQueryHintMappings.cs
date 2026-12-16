@@ -14,29 +14,37 @@ internal sealed partial class TsqlQueryHints
                 (!sets || source.Select is QuerySpecification) &&
                 (!starLabels || source.Select is QuerySpecification query && !HasStar(query))) return;
         }
-        implicitList = insert.Columns.Count == 0 && insert.OutputClause is null && insert.OutputIntoClause is null
+        implicitList = insert.Columns.Count == 0 && insert.OutputClause is null && insert.OutputIntoClause is null &&
+            insert.InsertSource is SelectInsertSource or ValuesInsertSource { IsDefaultValues: false, RowValues.Count: > 0 }
             ? OmittedList(statement) : null;
         // An unproved destination list cannot authorize assignments. The SELECT's own star sources,
         // local projection and set positions are independent of the destination order.
-        if (Width(insert) == 0 && (Projections || sets || Track || starLabels) &&
-            insert.InsertSource is SelectInsertSource input && insert.OutputClause is null && insert.OutputIntoClause is null &&
+        var omittedSource = insert.Columns.Count == 0 ? insert.InsertSource as SelectInsertSource : null;
+        if (omittedSource is not null && (implicitList is not null || Projections || sets || Track || starLabels) &&
+            insert.OutputClause is null && insert.OutputIntoClause is null &&
             insert.Target is NamedTableReference or VariableTableReference)
         {
-            if (inserts || trace || conversions) facts.Incomplete("unsupported");
-            MapSelect(input.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
-            return;
+            if (implicitList is null && (inserts || trace || conversions)) facts.Incomplete("unsupported");
+            var before = slots.Count;
+            MapSelect(omittedSource.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
+            // Unsupported branches can return before Targets records a known local write.
+            if (slots.Count != before || OverBudget || !Track) return;
         }
-        if (Width(insert) == 0 && !inspect && (lineage || trace))
+        // A VALUES expression can have its own type even when no target order was requested or proved.
+        var projectRows = (EvaluateTypes || inspect) && insert.OutputClause is null && insert.OutputIntoClause is null &&
+            insert.InsertSource is ValuesInsertSource { IsDefaultValues: false, RowValues.Count: > 0 };
+        var missingTargets = Width(insert) == 0 && !projectRows;
+        if (Track && (omittedSource is not null || missingTargets))
         {
             // A known local write is useful even without a proven destination list. Never pair by table order.
             var id = slots.Count;
             slots.Add((new(id, "scope", Span(statement)), null));
-            WriteUse(insert, id);
+            WriteUse(insert, id, statement.WithCtesAndXmlNamespaces);
             if (slots.Count == id + 1) slots.RemoveAt(id);
             facts.Incomplete("unsupported");
             return;
         }
-        if (insert.OutputClause is not null || insert.OutputIntoClause is not null || Width(insert) == 0 && !inspect ||
+        if (insert.OutputClause is not null || insert.OutputIntoClause is not null || missingTargets ||
             insert.Target is not (NamedTableReference or VariableTableReference))
         {
             facts.Incomplete("unsupported");
@@ -58,8 +66,10 @@ internal sealed partial class TsqlQueryHints
         if (!Targets(insert, Span(statement))) return;
         if (inspect && !inserts && !trace && !lineage && !EvaluateTypes) return;
         var width = Width(insert);
-        var matches = width > 0 && values.RowValues.All(row => row.ColumnValues.Count == width);
-        if (!matches && (width > 0 || inserts || trace || conversions)) facts.Incomplete("unsupported");
+        var expected = width > 0 ? width : values.RowValues[0].ColumnValues.Count;
+        var uniform = values.RowValues.All(row => row.ColumnValues.Count == expected);
+        if (!uniform || width == 0 && (inserts || trace || conversions)) facts.Incomplete("unsupported");
+        var matches = width > 0 && uniform;
         var starts = new List<int>();
         for (var i = 0; i < values.RowValues.Count && !OverBudget; i++)
         {
@@ -116,8 +126,7 @@ internal sealed partial class TsqlQueryHints
         var root = slots.Count;
         // Target slots must precede the WITH scopes. Check shadowing before consulting the
         // physical catalog, even when the CTE's own projected columns cannot be proven.
-        var shadowed = table is not null && path.Length == 1 && clause?.CommonTableExpressions.Any(cte =>
-            StringComparer.OrdinalIgnoreCase.Equals(Key(cte.ExpressionName.Value), Key(path[0]))) == true;
+        var shadowed = table is not null && PossibleCteTarget(table, clause);
         slots.Add((new(root, "scope", span, Destination: Width(insert) > 0 ? path : null), null));
         Func<Value>? Probe(string name) => !shadowed && (inserts || conversions) ? Target(insert, name) : null;
         if (implicitList is { } omitted)
@@ -134,7 +143,7 @@ internal sealed partial class TsqlQueryHints
             slots.Add((new(slots.Count, "target", Span(column), Scope: root, Ordinal: slots.Count - root,
                 Name: new(label, "syntax")), Probe(label)));
         }
-        if (!shadowed) WriteUse(insert, root);
+        WriteUse(insert, root, clause);
         return true;
     }
 
@@ -160,9 +169,12 @@ internal sealed partial class TsqlQueryHints
         var destination = insert is null ? 0 : Width(insert);
         var width = destination > 0 ? destination : branches[0].Query.SelectElements.Count;
         var assignment = destination > 0 && (inserts || trace || conversions);
-        var route = assignment || branches.Count > 1 && (sets || trace || lineage || conversions);
-        var matches = known && branches.All(b => b.Query.SelectElements.Count == width);
-        if (known && !matches) facts.Incomplete("unsupported");
+        // Inspection can visit additional sources without proving assignments, set
+        // results or wildcard mappings through those branches.
+        var admitted = branches.All(b => MappingInput(b.Query));
+        var route = admitted && (assignment || branches.Count > 1 && (sets || trace || lineage || conversions));
+        var matches = admitted && known && branches.All(b => b.Query.SelectElements.Count == width);
+        if (!admitted || known && !matches) facts.Incomplete("unsupported");
         var starts = new List<int>();
         foreach (var (query, operation) in branches)
         {
@@ -172,7 +184,7 @@ internal sealed partial class TsqlQueryHints
                 WildcardMatch: route && !known ? "position" : null), null));
             var first = Project(query, scope, 0, out var inputs);
             if (OverBudget) return;
-            if (stars && first >= 0 && HasStar(query))
+            if ((route || starLabels || trace || lineage) && first >= 0 && HasStar(query))
                 PlanStars(clause, query, first, inputs);
             // A failed local binding leaves no output list for this branch. Never link a partial route.
             if (first < 0) matches = false;
@@ -181,10 +193,14 @@ internal sealed partial class TsqlQueryHints
         if (!matches) return;
         if (assignment) Pair("assigns", starts[0], root + 1, width);
         if (types || sets || conversions) afterValues.Add(() => Results(starts, width, destination > 0 ? root + 1 : null));
-        // A combined output type also needs the exact branch links that prove its result slot.
+        // A combined type or set conversion needs the exact branch links that prove its result slot.
         if (!route && !types) return;
         foreach (var other in starts.Skip(1)) Pair("branch", other, starts[0], width);
     }
+
+    private bool MappingInput(QuerySpecification query) => query.FromClause is null ||
+        query.FromClause.TableReferences is [NamedTableReference or QueryDerivedTable or VariableTableReference] ||
+        stars && HasStar(query);
 
     // ScriptDom's guarded parse bounds both parenthesis depth and SELECT count. Walk in source order
     // so an operator labels the leftmost SELECT on its right, including mixed-precedence sets.
@@ -194,8 +210,7 @@ internal sealed partial class TsqlQueryHints
         if (expression.ForClause is not null) return false;
         if (expression is QuerySpecification query)
         {
-            if (!Flat(query) && (!SimpleProjection(query) || !inspect && !(stars && HasStar(query)) &&
-                query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])) return false;
+            if (!SimpleProjection(query) || !inspect && !MappingInput(query)) return false;
             branches.Add((query, operation));
             return true;
         }
@@ -293,7 +308,8 @@ internal sealed partial class TsqlQueryHints
                     foreach (var argument in call.Parameters.Reverse()) pending.Push(argument);
                     continue;
                 case ScalarSubquery { QueryExpression: QuerySpecification
-                    { FromClause: null, WhereClause: null, TopRowFilter: null, OrderByClause: null, SelectElements: [SelectScalarExpression { Expression:
+                    { FromClause: null, WhereClause: null, GroupByClause: null, HavingClause: null,
+                        TopRowFilter: null, OrderByClause: null, SelectElements: [SelectScalarExpression { Expression:
                         ColumnReferenceExpression { MultiPartIdentifier.Identifiers.Count: 2 } outer }] } inner } when SimpleProjection(inner):
                     // The only correlated form with no possible nearer relation or extra input.
                     pending.Push(outer);

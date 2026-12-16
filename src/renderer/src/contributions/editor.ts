@@ -119,7 +119,9 @@ export function editorContribution({ commands, documents, editorOptions, editorG
       when: args => !isSsis(args) && !!queryHints?.available(tab(args)) && !queryHints.isMuted(tab(args)) && queryHintActions.valid(args),
       run: args => queryHintActions.accept(args)
     }),
-    commands.register('editor.inspectQueryHints', hintCommand(id => { if (!queryHints?.inspect(id)) commands.reportWarning('There are no visible hints to inspect. Try Show Query Hints Now or check Query Hints in Options.') })),
+    commands.register('editor.inspectQueryHints', hintCommand(id => {
+      queryHints?.inspect(id, reason => commands.reportWarning(reason ?? 'There are no visible hints to inspect. Try Show Query Hints Now or check Query Hints in Options.'))
+    })),
     commands.register('editor.showQueryHints', hintCommand(id => { queryHints?.toggleReveal(id) })),
     commands.register('editor.traceQueryColumn', hintCommand(id => {
       const missing = () => commands.reportWarning('Place the caret on a column with a known source or destination.')

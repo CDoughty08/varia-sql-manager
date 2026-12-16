@@ -1,4 +1,5 @@
 using Varia.Backend.BigQuery;
+using Varia.Backend.Language.Formatting.BigQueryFormatterRules;
 using Varia.Backend.Search;
 using static Varia.Backend.Language.QueryHintRelationships;
 using static Varia.Backend.Language.GoogleSqlQueryHints;
@@ -11,13 +12,16 @@ internal sealed partial class GoogleSqlHintCatalog
     private readonly Dictionary<BigQueryMetadata, BigQuerySchema> schemas = new(ReferenceEqualityComparer.Instance);
     private int schemaBytes = BigQueryMetadata.MaxBytes, schemaNodes = 8192;
 
+    // SAFE. can modify a built-in. A matching dataset cannot prove a routine or its signature.
+    private static bool BuiltInPath(string[] parts) => Key(parts[0]) == "SAFE" ||
+        parts.Length == 2 && BqTokenRules.IsNamespacedBuiltIn(parts[0], parts[1]);
+
     // A flattened column, rendered routine signature or a bulk row cannot establish a key or a call.
     private Metadata? ReviewDetail(GoogleSqlNameNode name, string kind)
     {
         if (lookup is null || Path(name) is not { } parts ||
             kind != "table" && (parts.Length < 2 || !BqNames.IsRoutine(parts[^1]))) return null;
-        // SAFE. can modify a built-in function. A same-named dataset does not prove a UDF call.
-        if (kind == "scalar" && parts.Length == 2 && Key(parts[0]) == "SAFE") return null;
+        if (kind == "scalar" && BuiltInPath(parts)) return null;
         context ??= readContext();
         if (context.Resolve(parts) is not { } path) return null;
         var (relation, fallback) = FindOwner(path, kind);
@@ -110,20 +114,23 @@ internal sealed partial class GoogleSqlHintCatalog
         if (ReviewDetail(left, "table") is not { } l || ReviewDetail(right, "table") is not { } r || l == r ||
             !l.Schema.PathsComplete || !r.Schema.PathsComplete ||
             !Visit(l.Schema.Fields!.Length + r.Schema.Fields!.Length)) return null;
-        var first = Columns(l);
-        var second = Columns(r);
-        if (References(l, r, first, second) is not { } forward || References(r, l, second, first) is not { } reverse) return null;
+        if (Columns(l) is not { } first || Columns(r) is not { } second ||
+            References(l, r, first, second) is not { } forward || References(r, l, second, first) is not { } reverse) return null;
         return Match(scope, span, a, b, equalities, forward, reverse, complete,
             partial && l.Schema.ForeignKeys is not null && r.Schema.ForeignKeys is not null, Identifiers, Identifiers);
 
-        HashSet<string> Columns(Metadata entry)
+        HashSet<string>? Columns(Metadata entry)
         {
             HashSet<string> fields = new(Identifiers);
             foreach (var field in entry.Schema.Fields!)
             {
                 token.ThrowIfCancellationRequested();
-                if (field.Parent < 0 && field.Mode is "NULLABLE" or "REQUIRED" &&
-                    field.Type is { } type && Scalar(type) is not null) fields.Add(field.Name);
+                if (field.Parent >= 0) continue;
+                // A path may instead access a field on a STRUCT or JSON column named like the alias.
+                var scalar = field.Type is { } type ? Scalar(type) : null;
+                if (scalar is null or "JSON" && (StringComparer.OrdinalIgnoreCase.Equals(a, field.Name) ||
+                    StringComparer.OrdinalIgnoreCase.Equals(b, field.Name))) return null;
+                if (field.Mode is "NULLABLE" or "REQUIRED" && scalar is not null) fields.Add(field.Name);
             }
             return fields;
         }

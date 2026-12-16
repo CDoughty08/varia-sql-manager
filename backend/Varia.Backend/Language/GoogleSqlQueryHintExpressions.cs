@@ -35,7 +35,9 @@ internal sealed partial class GoogleSqlQueryHints
                 var target = Declared(cast.TargetType, parameters: false);
                 if (target.Type is not { } type) return Unsupported;
                 var input = Read(cast.Expression);
+                // Equality of the outer ARRAY<STRUCT> labels cannot establish equal field layouts.
                 if (target.Element is not null && input.Type != type && !input.UntypedNull ||
+                    target.Element?.Fields is not null || input.Element?.Fields is not null ||
                     target.Fields is not null || input.Fields is not null || input.Element is not null && target.Element is null)
                     return Unsupported;
                 if (Numeric(input.Type) && Numeric(type) || input.Type == "STRING" || type == "STRING")
@@ -51,7 +53,9 @@ internal sealed partial class GoogleSqlQueryHints
                 if (index is GoogleSqlFunctionCallExpression { Arguments: [var position] } function)
                 {
                     var indexKind = FunctionName(function);
-                    if (indexKind is not ("OFFSET" or "ORDINAL" or "SAFE_OFFSET" or "SAFE_ORDINAL")) return Unsupported;
+                    if (indexKind is not ("OFFSET" or "ORDINAL" or "SAFE_OFFSET" or "SAFE_ORDINAL") ||
+                        !Positional(function) || function.DistinctKeyword is not null || function.OverClause is not null)
+                        return Unsupported;
                     safe = indexKind is "SAFE_OFFSET" or "SAFE_ORDINAL";
                     index = position.Expression;
                 }
@@ -60,19 +64,23 @@ internal sealed partial class GoogleSqlQueryHints
                     { Evidence = "inferred", Nullable = safe ? true : MayBeNull(MayBeNull(sequence.Nullable, numberIndex.Nullable), element.Nullable) } : Unsupported;
             case GoogleSqlArrayConstructorExpression array:
                 if (array.Elements.Count > QueryHintBuilder.MaxItems) return TooDeep;
+                if (array.Elements is [.., { TrailingComma: not null }]) return Unsupported;
                 var members = array.Elements.Select(e => e.Expression).ToArray();
                 if (array.ExplicitType is { } specified)
                 {
                     var declared = Declared(specified, parameters: false);
                     if (declared.Element?.Type is not { } inner || inner == "STRUCT") return Unsupported;
                     bool? nullable = false;
-                    foreach (var member in members)
+                    var supplied = Conversions ? new Value[members.Length] : null;
+                    for (var i = 0; i < members.Length; i++)
                     {
-                        var value = Read(member);
+                        var value = Read(members[i]);
                         if (!CanAssign(value, inner)) return Unsupported;
                         nullable = MayBeNull(nullable, value.Nullable);
-                        Convert(scope, member, value, inner);
+                        if (supplied is not null) supplied[i] = value;
                     }
+                    if (supplied is not null)
+                        for (var i = 0; i < members.Length; i++) Convert(scope, members[i], supplied[i], inner);
                     return ArrayOf(declared.Element with { Nullable = nullable }, false);
                 }
                 if (members.Length == 1)
@@ -83,9 +91,11 @@ internal sealed partial class GoogleSqlQueryHints
                 var values = members.Select(Read).ToArray();
                 var entry = values is [{ Fields: not null }, ..] ? StructElements(values) : Combine(members, values, scope);
                 return ArrayOf(entry, false);
-            case GoogleSqlStructConstructorExpression record when record.Fields.Count <= QueryHintBuilder.MaxItems:
-                return Struct(record, record.Fields.Select(f => Read(f.Expression)).ToArray());
+            case GoogleSqlStructConstructorExpression record when record.Fields.Count <= QueryHintBuilder.MaxItems &&
+                record.Fields is not [.., { TrailingComma: not null }] && record.Fields.All(f => f.Name is null):
+                return Struct(record, record.Fields.Select(f => Read(f.Expression)).ToArray(), scope);
             case GoogleSqlIsExpression test when test.TargetKeyword.IsKeyword("NULL"):
+                if (Conversions) Infer(test.Expression, sources, scope, depth + 1, context);
                 return new("BOOL", false);
             case GoogleSqlBinaryExpression { Operators: [var op] } binary:
                 if (op.IsKeyword("AND") || op.IsKeyword("OR"))
@@ -105,15 +115,18 @@ internal sealed partial class GoogleSqlQueryHints
                 if (conditional.ElseClause is { } fallback) branches.Add(fallback.Result);
                 var common = Combine(branches, branches.Select(Read).ToArray(), scope);
                 return conditional.ElseClause is null && common.Type is not null ? common with { Nullable = true } : common;
-            case GoogleSqlFunctionCallExpression call when call.Arguments.Count <= QueryHintBuilder.MaxItems &&
-                call.HavingExtreme is null && call.InCallLimit is null && call.InCallOrderBy is null &&
-                call.NullsHandlingKeyword is null && call.Arguments.All(a => a.Name is null && a.Alias is null):
+            case GoogleSqlFunctionCallExpression call when Positional(call):
                 var nodes = call.Arguments.Select(a => a.Expression).ToArray();
                 return Call(call, nodes, nodes.Select(Read).ToArray(), scope);
             default:
                 return Unsupported;
         }
     }
+
+    private static bool Positional(GoogleSqlFunctionCallExpression call) =>
+        call.Arguments.Count <= QueryHintBuilder.MaxItems && call.Arguments is not [.., { TrailingComma: not null }] &&
+        call.HavingExtreme is null && call.InCallLimit is null && call.InCallOrderBy is null &&
+        call.NullsHandlingKeyword is null && call.Arguments.All(a => a.Name is null && a.Alias is null);
 
     private Value Binary(GoogleSqlBinaryExpression expression, Value left, Value right, int scope, string context)
     {
@@ -151,7 +164,7 @@ internal sealed partial class GoogleSqlQueryHints
         call.Name.Segments is [{ Tokens: [var name] }] && name.Kind == GoogleSqlTokenKind.Word && name.Length <= 32
             ? name.Text.ToUpperInvariant() : null;
 
-    private Value Struct(GoogleSqlStructConstructorExpression node, Value[] supplied)
+    private Value Struct(GoogleSqlStructConstructorExpression node, Value[] supplied, int scope)
     {
         Dictionary<string, Value> fields = new(StringComparer.Ordinal);
         if (node.ExplicitType is { } type)
@@ -166,9 +179,22 @@ internal sealed partial class GoogleSqlQueryHints
                     !CanAssign(source, field.Type)) return Unsupported;
                 fields.Add(key, field with { Nullable = source.Nullable });
             }
+            // Publish the field conversions only after the whole constructor validates.
+            if (Conversions)
+            {
+                index = 0;
+                foreach (var field in names.Values)
+                {
+                    Convert(scope, node.Fields[index].Expression, supplied[index], field.Type!);
+                    index++;
+                }
+            }
         }
         else
         {
+            // Tuple syntax (x.a, x.b) has anonymous fields. Only the untyped
+            // STRUCT constructor inherits names from the supplied expressions.
+            if (node.StructKeyword is null) return Unsupported;
             for (var i = 0; i < supplied.Length; i++)
             {
                 var field = node.Fields[i];
