@@ -1899,13 +1899,16 @@ internal static class BqLayoutHelpers
     /// <summary>
     /// Checks whether source had a line break before <paramref name="sourceComma"/>. A column-list item's last token is its
     /// own comma, and the line break before it sits in the trailing trivia of a token the item no longer names; the comma's
-    /// leading trivia then starts that line (column 1) only when such a break came before it.
+    /// leading trivia then starts that line (column 1) only when such a break came before it. A line break right after a
+    /// multi-line block comment before the comma does not count: <see cref="EmitLeadingComments"/> prints one there whether
+    /// or not the source had it (`a /* m` ... `l */, -- c` puts the comma on the next line), so counting it made the next
+    /// pass read a trailing comma as a leading one.
     /// </summary>
     internal static bool HasNewlineBeforeComma(GoogleSqlToken itemLast, GoogleSqlToken sourceComma)
     {
-        if (!ReferenceEquals(itemLast, sourceComma)) return HasNewlineBetween(itemLast, sourceComma);
+        if (!ReferenceEquals(itemLast, sourceComma)) return HasNewlineBetweenBesideComments(itemLast, sourceComma);
         var lead = sourceComma.LeadingTrivia;
-        return HasNewline(lead) || (lead.Count > 0 ? lead[0].Column : sourceComma.Column) == 1;
+        return HasNewlineBesideComments(lead) || (lead.Count > 0 ? lead[0].Column : sourceComma.Column) == 1;
     }
 
     /// <summary>

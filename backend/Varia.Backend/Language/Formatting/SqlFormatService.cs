@@ -240,6 +240,21 @@ internal sealed class SqlFormatService
 
         var documentDefaultLineEnding = ResolveLineEnding(args.Sql, behavior.LineEndings);
 
+        // A range that ends before code on its line (`--x` / `; SELECT 3` with the range ending at the `;`): when the
+        // range's layout ends in a line comment, one it moved past that end, the code after the range would join the comment.
+        // It moves onto a line of its own at its line's indent; every pass assembles the document this way.
+        var suffixCodeOnRangeEndLine = isRange && RestOfLineHasText(suffix) && !EndsInsideLineComment(targetSlice, dialect, cancellationToken);
+        string AssembleRange(string formattedSlice)
+        {
+            if (!suffixCodeOnRangeEndLine || !EndsInsideLineComment(formattedSlice, dialect, cancellationToken))
+                return string.Concat(prefix, formattedSlice, suffix);
+            var endLineStart = prefix.Length + targetSlice.Length;
+            while (endLineStart > 0 && args.Sql[endLineStart - 1] is not ('\n' or '\r')) endLineStart--;
+            var endLineIndent = endLineStart;
+            while (endLineIndent < args.Sql.Length && args.Sql[endLineIndent] is ' ' or '\t') endLineIndent++;
+            return string.Concat(prefix, formattedSlice, documentDefaultLineEnding, args.Sql[endLineStart..endLineIndent], suffix.TrimStart(' ', '\t'));
+        }
+
         SinglePassOutput FirstPass(ISqlDialectFormatter? formatter) => RunSinglePass(
             targetSlice,
             dialect,
@@ -322,7 +337,7 @@ internal sealed class SqlFormatService
             return BuildAbortedResult(dialectString, args.Sql, options, behavior, mergedInactiveRules, run, args.EditorRulerColumn);
         }
 
-        var candidateFull = isRange ? string.Concat(prefix, run.FormattedSlice, suffix) : run.FormattedSlice;
+        var candidateFull = isRange ? AssembleRange(run.FormattedSlice) : run.FormattedSlice;
 
         // Enforce 1,000,000-character script limit on output too so formatted SQL always remains re-formattable
         // via language.formatSql without triggering INVALID_PARAMS.
@@ -407,7 +422,7 @@ internal sealed class SqlFormatService
                         verifyPerStatement: usePerStatementVerify,
                         documentLineEnding: documentDefaultLineEnding,
                         isCompleteStatementRange: isCompleteStatementRange);
-                    var secondFull = string.Concat(prefix, secondRange.FormattedSlice, suffix);
+                    var secondFull = AssembleRange(secondRange.FormattedSlice);
                     var introducedRangeParseErrors = !candidateRun.HadParseErrors && secondRange.HadParseErrors;
                     return new SecondPassOutcome(secondFull, secondRange.Aborted || introducedRangeParseErrors, introducedRangeParseErrors);
                 },
@@ -451,7 +466,7 @@ internal sealed class SqlFormatService
 
                 if (!recoveredRun.Aborted)
                 {
-                    var recoveredFull = isRange ? string.Concat(prefix, recoveredRun.FormattedSlice, suffix) : recoveredRun.FormattedSlice;
+                    var recoveredFull = isRange ? AssembleRange(recoveredRun.FormattedSlice) : recoveredRun.FormattedSlice;
                     if (recoveredFull.Length <= MaxScriptCharacters)
                     {
                         var recoveredVerification = VerifyRun(recoveredRun, recoveredFull, usePerStatementVerify: true);
@@ -851,6 +866,16 @@ internal sealed class SqlFormatService
                 {
                     formattedMasked = leadingNl + formattedMasked;
                     linesBeforeOutput = CountLineBreaks(leadingNl);
+                }
+                // A range that starts after code on its line, on the space before its first token (`UNION ALL| SELECT b`):
+                // the layout starts at that token, which would glue it to the code before the range. The space stays.
+                else if (isRange && classes.Layout && !boundary.SliceStartsAtLineStart && leadingNl.Length == 0
+                    && slice.Length > 0 && slice[0] is ' ' or '\t'
+                    && formattedMasked.Length > 0 && formattedMasked[0] is not (' ' or '\t' or '\n' or '\r'))
+                {
+                    var leadingWs = 0;
+                    while (leadingWs < slice.Length && slice[leadingWs] is ' ' or '\t') leadingWs++;
+                    formattedMasked = slice[..leadingWs] + formattedMasked;
                 }
                 // Preserve whole-line (or partial-indent trailing-line) range trailing newline(s) so selecting
                 // lines (2,1)-(3,1) or (2,1)-(3,3) keeps its line break (and any partial line-3 indent) and
@@ -1292,6 +1317,28 @@ internal sealed class SqlFormatService
         return documentLine == line
             ? reason
             : TruncateSurrogateSafe($"Line {documentLine.ToString(CultureInfo.InvariantCulture)}, column {match.Groups[2].Value}: {reason[match.Length..]}", MaxReasonChars);
+    }
+
+    private static bool RestOfLineHasText(string text)
+    {
+        foreach (var c in text)
+        {
+            if (c is '\n' or '\r') return false;
+            if (c is not (' ' or '\t')) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Whether text ends inside a line comment: text put after it on the same line would be read as comment.</summary>
+    private static bool EndsInsideLineComment(string text, SqlFormatDialect dialect, CancellationToken cancellationToken)
+    {
+        var tokens = SqlFormatLexer.Tokenize(text, dialect, cancellationToken);
+        for (var i = tokens.Count - 1; i >= 0; i--)
+        {
+            if (tokens[i].Kind == SqlTokenKind.Whitespace) continue;
+            return tokens[i].Kind == SqlTokenKind.LineComment;
+        }
+        return false;
     }
 
     private static int CountLineBreaks(string text)

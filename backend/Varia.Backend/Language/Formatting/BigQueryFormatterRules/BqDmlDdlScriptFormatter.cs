@@ -2258,6 +2258,7 @@ internal static class BqDmlDdlScriptFormatter
         var parenDepth = 0;
         var castParenDepths = new Stack<int>();
 
+        var lineBroken = false;
         for (var i = 0; i < tokens.Count; i++)
         {
             var tok = tokens[i];
@@ -2269,9 +2270,10 @@ internal static class BqDmlDdlScriptFormatter
             else
             {
                 var prev = tokens[i - 1];
-                if (NeedsSpaceBetweenRawTokens(prev, tok))
+                if (!lineBroken && NeedsSpaceBetweenRawTokens(prev, tok))
                     parts.Add(Doc.Text(" "));
             }
+            lineBroken = false;
 
             if (tok.Kind == GoogleSqlTokenKind.OpenParen)
             {
@@ -2363,8 +2365,49 @@ internal static class BqDmlDdlScriptFormatter
             prevWasKeyword = isKw;
             prevWasType = isType;
             parts.Add(BqLayoutHelpers.EmitToken(ctx, tok, formatted, isVerbatim: tok.Kind == GoogleSqlTokenKind.StringLiteral && tok.IsTripleQuoted));
+            // A comment on its own line below a comma that starts its line prints beside that comma, then breaks the line
+            // (SqlFormatCore.Print). The next pass reads it as the comma's trailing comment: a block comment there would
+            // join the next token to it, so the line break after it is kept.
+            if (nextTok is not null && tok.Kind == GoogleSqlTokenKind.Comma && StartsItsLine(i > 0 ? tokens[i - 1] : null, tok)
+                && EndsWithBlockCommentBeforeLineBreak(tok.TrailingTrivia))
+            {
+                parts.Add(Doc.HardLine);
+                lineBroken = true;
+            }
         }
         return Doc.Concat(parts);
+    }
+
+    // Nothing but whitespace before the token on its line.
+    private static bool StartsItsLine(GoogleSqlToken? prev, GoogleSqlToken tok)
+    {
+        for (var i = tok.LeadingTrivia.Count - 1; i >= 0; i--)
+        {
+            var kind = tok.LeadingTrivia[i].Kind;
+            if (kind == GoogleSqlTriviaKind.NewLine) return true;
+            if (kind != GoogleSqlTriviaKind.Whitespace) return false;
+        }
+        if (prev is null) return (tok.LeadingTrivia.Count > 0 ? tok.LeadingTrivia[0].Column : tok.Column) == 1;
+        for (var i = prev.TrailingTrivia.Count - 1; i >= 0; i--)
+        {
+            var kind = prev.TrailingTrivia[i].Kind;
+            if (kind == GoogleSqlTriviaKind.NewLine) return true;
+            if (kind != GoogleSqlTriviaKind.Whitespace) return false;
+        }
+        return false;
+    }
+
+    // Trailing trivia whose last comment is a block comment with a line break after it.
+    private static bool EndsWithBlockCommentBeforeLineBreak(IReadOnlyList<GoogleSqlTrivia> trailing)
+    {
+        var sawNewLine = false;
+        for (var i = trailing.Count - 1; i >= 0; i--)
+        {
+            var kind = trailing[i].Kind;
+            if (kind == GoogleSqlTriviaKind.NewLine) sawNewLine = true;
+            else if (kind != GoogleSqlTriviaKind.Whitespace) return sawNewLine && kind == GoogleSqlTriviaKind.BlockComment;
+        }
+        return false;
     }
 
     private static bool NeedsSpaceBetweenRawTokens(GoogleSqlToken prev, GoogleSqlToken cur)

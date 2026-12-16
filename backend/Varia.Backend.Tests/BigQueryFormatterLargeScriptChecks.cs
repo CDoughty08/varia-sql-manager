@@ -1238,6 +1238,58 @@ internal static class BigQueryFormatterLargeScriptChecks
                 check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
                     $"A comment that breaks a line keeps its place under {JsonSerializer.Serialize(options)}: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
             }
+
+            // Comments on both sides of a separator. A multi-line block comment before a trailing comma printed a line break
+            // before the comma, which commaPos 'preserve' then read as a leading comma's when a comment followed the comma.
+            // Own-line comments above and below a lone comma of an ALTER TABLE action list (a raw-token span) printed the
+            // lower one beside the comma, a single space after it; the next pass, reading it as the comma's, spaced a line
+            // comment by trailCommentGap and joined the next action to a block comment.
+            string[] separated =
+            [
+                .. statements,
+                "ALTER TABLE t ADD COLUMN a STRING, DROP COLUMN b, ALTER COLUMN c SET DEFAULT 1",
+                "CREATE SEARCH INDEX idx ON t (a, b) OPTIONS (analyzer = 'LOG_ANALYZER')"
+            ];
+            string[] before = [" /* x\n y */", "\n/* x\n y */", "\n-- c\n", "\n/* c */\n", " /* c */", ""];
+            string[] after = [" -- d\n", " /* d */ ", "\n-- d\n", "\n# d\n", " /* d\n e */ ", "\n/* d */\n", "\n/* d\n e */\n", " /* d */\n", " "];
+            var pairProfiles = preserveProfiles.Concat(TrailingCommentProfiles)
+                .Append(("commaPos preserve", new { commaPos = "preserve" }, null))
+                .Append(("leading commas, gap 4", new { commaPos = "leading", trailCommentGap = 4 }, null))
+                .ToList();
+            foreach (var stmt in separated)
+            {
+                var code = SqlFormatLexer.Tokenize(stmt, SqlFormatDialect.BigQuery).Where(t => !t.IsTrivia && !t.IsComment).ToList();
+                var failures = new List<string>();
+                var runs = 0;
+                foreach (var sep in code.Where(t => t.Text is "," || t.Text.Equals("AND", StringComparison.OrdinalIgnoreCase) || t.Text.Equals("OR", StringComparison.OrdinalIgnoreCase)))
+                foreach (var b in before)
+                foreach (var a in after)
+                {
+                    if (b.Length == 0 && a == " ") continue;
+                    var script = "SELECT 1;\n" + stmt[..sep.Start].TrimEnd(' ') + b + (b.EndsWith('\n') ? "" : " ") + sep.Text + a + stmt[(sep.Start + sep.Length)..].TrimStart(' ') + ";\nSELECT 2;";
+                    foreach (var (name, options, classes) in pairProfiles)
+                    {
+                        runs++;
+                        var r = Fmt(script, options, classes);
+                        if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
+                            failures.Add($"[{name}] {script} (abort={r.AbortReason}, spans={Fallbacks(r)})");
+                    }
+                }
+                check(runs > 0 && failures.Count == 0,
+                    $"Comments on both sides of a separator format under every comma and comment layout, without a skipped span: {stmt} ({failures.Count} of {runs} failed, first: {failures.FirstOrDefault()})");
+            }
+            foreach (var (sql, options, expected) in new (string, object?, string)[]
+            {
+                ("SELECT a /* m\n l */, -- c\nb FROM t;", new { commaPos = "preserve" }, "    a /* m\n l */\n    ,  -- c\n    b\n"),
+                ("ALTER TABLE t ADD COLUMN a STRING\n-- c\n,\n-- d\nDROP COLUMN b;", null, "-- c\n,  -- d\nDROP COLUMN b;"),
+                ("ALTER TABLE t ADD COLUMN a STRING\n-- c\n,\n-- d\nDROP COLUMN b;", new { trailCommentGap = 4 }, "-- c\n,    -- d\nDROP COLUMN b;"),
+                ("ALTER TABLE t ADD COLUMN a STRING\n-- c\n,\n/* d */\nDROP COLUMN b;", null, "-- c\n, /* d */\nDROP COLUMN b;")
+            })
+            {
+                var r = Fmt(sql, options);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
+                    $"Comments around a comma keep their place under {JsonSerializer.Serialize(options)}: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
         }
 
         // A Hive-partitioned external table is valid GoogleSQL: it used to raise a parse-error span.
@@ -1569,6 +1621,86 @@ internal static class BigQueryFormatterLargeScriptChecks
                 }
                 check(failures.Count == 0, $"Every selection over the {label} script{(crlf ? " (CRLF)" : "")} keeps statements the formatter cannot parse as written and reports only them ({failures.Count} failures: {string.Join("; ", failures.Take(5))})");
             }
+        }
+        // Selections over a valid script with comments beside its `;`s, starting on the space after code or ending at a `;`
+        // with code after it on its line. A range that ended there with a line comment that its layout moved past the `;`
+        // (`SELECT 2 --x` / `; SELECT 3`) printed the code after the range into that comment: verification aborted, and
+        // with it off the next statement was commented out. A range that started on the space before a fragment that parses
+        // on its own (`UNION ALL| SELECT b`) lost that space, gluing the token before it to the fragment's first.
+        {
+            const string script = "select 1;\nselect 2 --x\n; select 3 from t where a = 1;\nselect a, b -- c\nfrom t; -- after\nselect 4; select 5 -- y\n;\nbegin\n  if n > 0 then select 'rows'; else\n  select 'none' --x\n; end if; end;\nselect a from t1 union all select b from t2;\nselect user_id from c where x = 1 and y = 2;\nselect * from t pivot(sum(v) for k in ('a')) -- p\n; select 6 /* z */ ; select 7\n-- q\n; select 8;";
+            static IEnumerable<int> Columns(string line, bool end)
+            {
+                var columns = new SortedSet<int> { 1, Math.Max(1, line.Length / 2), line.Length + 1 };
+                for (var c = 2; c <= line.Length; c++)
+                {
+                    if (!end && line[c - 1] == ' ' && line[c - 2] != ' ') columns.Add(c);
+                    if (end && line[c - 2] == ';') columns.Add(c);
+                }
+                return columns;
+            }
+            static List<string> Code(string sql) => SqlFormatLexer.Tokenize(sql, SqlFormatDialect.BigQuery)
+                .Where(t => !t.IsTrivia && !t.IsComment).Select(t => t.Text.ToUpperInvariant()).ToList();
+            var sourceCode = Code(script);
+            var lines = script.Split('\n');
+            foreach (var eol in new[] { "\n", "\r\n" })
+            {
+                var sql = script.Replace("\n", eol, StringComparison.Ordinal);
+                var failures = new List<string>();
+                var runs = 0;
+                for (var start = 1; start <= lines.Length; start++)
+                for (var end = start; end <= Math.Min(lines.Length, start + 3); end++)
+                foreach (var startColumn in Columns(lines[start - 1], end: false))
+                foreach (var endColumn in Columns(lines[end - 1], end: true))
+                {
+                    if (end == start && endColumn <= startColumn) continue;
+                    var range = new FormatSqlRange(start, startColumn, end, endColumn);
+                    foreach (var verify in new[] { true, false })
+                    {
+                        runs++;
+                        var r = service.Format(new FormatSqlArgs(sql, Dialect: Providers.BigQuery, Range: range,
+                            Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = verify }, WireJson)), null, CancellationToken.None);
+                        var at = $"{start}:{startColumn}-{end}:{endColumn} verify={verify}";
+                        if (r.Aborted) failures.Add($"{at} aborted: {r.AbortReason}");
+                        else if (verify && !r.Report.Verified) failures.Add($"{at} unverified");
+                        else if (Fallbacks(r).Length > 0) failures.Add($"{at} spans={Fallbacks(r)}");
+                        else if (!verify && !Code(r.FormattedSql).SequenceEqual(sourceCode)) failures.Add($"{at} changed the code:\n{r.FormattedSql}");
+                    }
+                }
+                check(runs > 0 && failures.Count == 0,
+                    $"Every selection over a valid script with comments beside its semicolons formats it without an abort, skipped span or changed code ({JsonSerializer.Serialize(eol)}, {failures.Count} of {runs} failed: {string.Join("; ", failures.Take(5))})");
+            }
+            foreach (var (sql, range, expected) in new (string, FormatSqlRange, string)[]
+            {
+                ("SELECT 1;\nSELECT 2 --x\n; SELECT 3 FROM t WHERE a = 1;\n", new FormatSqlRange(2, 1, 3, 20), "SELECT 1;\nSELECT 2;  -- x\nSELECT 3 FROM t WHERE a = 1;\n"),
+                ("SELECT 1;\nSELECT 2 --x\n; SELECT 3 FROM t WHERE a = 1;\n", new FormatSqlRange(2, 1, 3, 2), "SELECT 1;\nSELECT 2;  -- x\nSELECT 3 FROM t WHERE a = 1;\n"),
+                ("BEGIN\n  IF n > 0 THEN SELECT 'rows'; ELSE\n  SELECT 'none' --x\n; END IF; END;", new FormatSqlRange(3, 1, 4, 8), "  SELECT 'none';  -- x\nEND IF; END;"),
+                ("SELECT a FROM t1 UNION ALL SELECT b FROM t2;\nSELECT 3;\n", new FormatSqlRange(1, 27, 1, 46), "SELECT a FROM t1 UNION ALL SELECT\n"),
+                ("SELECT user_id FROM c;", new FormatSqlRange(1, 15, 1, 23), "SELECT user_id FROM c;")
+            })
+            {
+                foreach (var eol in new[] { "\n", "\r\n" })
+                {
+                    var r = Fmt(sql.Replace("\n", eol, StringComparison.Ordinal), range: range);
+                    check(!r.Aborted && r.Report.Verified && Fallbacks(r).Length == 0 && r.FormattedSql.Replace("\r\n", "\n", StringComparison.Ordinal).Contains(expected, StringComparison.Ordinal),
+                        $"Format Selection {range.StartLine}:{range.StartColumn}-{range.EndLine}:{range.EndColumn} keeps the code beside the range apart ({JsonSerializer.Serialize(eol)}, abort={r.AbortReason}, spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                }
+            }
+            // A statement the formatter cannot parse after that `;` moves onto the line below with the code after the range,
+            // and is reported there.
+            foreach (var eol in new[] { "\n", "\r\n" })
+            {
+                const string kept = "SELECT * FROM GRAPH_TABLE(g MATCH (n) COLUMNS (n.x AS y)) AS gt;";
+                var r = Fmt(("SELECT 1;\nSELECT 2 --x\n; " + kept + "\nSELECT 3;\n").Replace("\n", eol, StringComparison.Ordinal), range: new FormatSqlRange(2, 1, 3, 30));
+                var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+                check(!r.Aborted && r.Report.Verified && spans.Count == 1 && spans[0].StartLine == 3 && spans[0].FormattedStartLine == 3
+                    && r.FormattedSql.Replace("\r\n", "\n", StringComparison.Ordinal) == "SELECT 1;\nSELECT 2;  -- x\n" + kept + "\nSELECT 3;\n",
+                    $"A statement the formatter cannot parse after a selection's last `;` is reported on its new line ({JsonSerializer.Serialize(eol)}, spans={string.Join(",", spans.Select(s => $"{s.StartLine}@{s.FormattedStartLine}"))}, got:\n{r.FormattedSql})");
+            }
+            // T-SQL lays out a whole statement selected from the space after the previous one, which needs no `;`.
+            var tsql = Fmt("SELECT 1 SELECT 2\n", range: new FormatSqlRange(1, 9, 1, 18), dialect: Providers.SqlServer);
+            check(!tsql.Aborted && tsql.FormattedSql.StartsWith("SELECT 1 SELECT 2", StringComparison.Ordinal),
+                $"A T-SQL selection that starts on the space after a statement keeps that space (got:\n{tsql.FormattedSql})");
         }
         // A selection cut inside a statement that ends just short of a statement the formatter cannot parse (before its `;`,
         // or inside its last token) took that statement into the laid-out part and also kept it as cut: it was reported

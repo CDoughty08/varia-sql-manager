@@ -488,6 +488,18 @@ internal static class SqlFormatCore
                         stack.Add(cmd with { Doc = Doc.HardLine });
                         break;
                     }
+                    // A line comment kept beside a leading comma is spaced as that comma's trailing comment, trailCommentGap
+                    // after it, whatever space the layout put there (a raw-token span's single space).
+                    if (text.OwnLine && text.IsLineComment && !atLineStart && !HasPendingLineComment(pendingSuffixes) && CurrentLineIsLeadingComma(sb))
+                    {
+                        while (sb.Length > 0 && sb[^1] == ' ')
+                        {
+                            sb.Length--;
+                            currentCol--;
+                        }
+                        sb.Append(' ', config.TrailCommentGap);
+                        currentCol += config.TrailCommentGap;
+                    }
                     if (HasPendingLineComment(pendingSuffixes))
                     {
                         if (string.IsNullOrWhiteSpace(text.Value))
