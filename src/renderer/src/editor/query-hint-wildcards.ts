@@ -38,7 +38,7 @@ export class WildcardHints {
     return owner === this.context.facts && graph === this.graph
   }
 
-  private sites: readonly (Omit<QueryHintStar, 'invoke'> & { writable: boolean })[] = []
+  private sites: readonly (Omit<QueryHintStar, 'invoke'> & { writable: boolean; offered: boolean })[] = []
   private visible?: string
   private generation = 0
   private picker?: number
@@ -91,7 +91,7 @@ export class WildcardHints {
       if (!valid()) return
       // Never retain the edit closure. It captures the parsed block, model text and replacement.
       // A click builds a fresh ticket after rechecking the visible site and binding.
-      const retained = sites.map(({ star, columns, qualified, invoke }) => ({ star, columns, qualified, writable: !!invoke }))
+      const retained = sites.map(({ star, columns, qualified, invoke }) => ({ star, columns, qualified, writable: !!invoke, offered: false }))
       if (!retained.length) return
       const graph = mappingLimit === undefined ? facts : stitchWildcardMappings(facts, retained, mappingLimit, () => model.getValue())
       // The scheduler already owns the input nodes. Charge the new outputs, their provenance
@@ -118,7 +118,8 @@ export class WildcardHints {
   }
 
   hasExpansion(span: Span) {
-    return this.sites.some(site => site.writable && site.star.span.start === span.start && site.star.span.end === span.end)
+    // A resolved preview can lack an edit, or its local statement may be outside the action scope.
+    return this.sites.some(site => site.offered && site.star.span.start === span.start && site.star.span.end === span.end)
   }
 
   labels(settings: SettingsValues, view: HintView, caret: number, selections: readonly Span[], actions: QueryHintAction[]) {
@@ -171,7 +172,8 @@ export class WildcardHints {
           this.picker = quickInput.getSnapshot().session
         })
       }
-      if (site.writable && visible('starAction')) {
+      site.offered = site.writable && visible('starAction')
+      if (site.offered) {
         const detail = settings['textEditor.queryHints.starAction.detail'] === 'detailed'
         add('starAction', detail ? 'Expand * · ' + count : 'Expand *', 'Replace this wildcard using the Expand * Quick Fix', async () => {
           // Authorize at invocation. The displayed count may outlive the Quick Fix ticket.

@@ -622,12 +622,96 @@ describe('editor query hints', () => {
     expect(queryHints).toHaveBeenCalledOnce()
   })
 
+  it.each(['bare disabled', 'outside statement', 'already offered'] as const)(
+    'keeps the schema picker open when a wide-table shortcut cannot appear (%s)', async reason => {
+      const sql = cte + ';\r\nSELECT * FROM proj.ds.W'
+      const start = sql.indexOf('*'), span = { start, end: start + 1 }
+      const starSite = { start: sql.lastIndexOf('SELECT'), end: sql.length, qualified: false, usesDefaults: false }
+      const sample = queryHintGraphSchema(sql).parse({ ...cteGraph, isIncomplete: true, reasons: ['unknownWidth'], items: [
+        ...cteGraph.items, { kind: 'scope', id: 5, span: { start: starSite.start, end: sql.length }, returnsRows: true },
+        { kind: 'star', id: 6, scope: 5, span, source: 7 },
+        { kind: 'source', id: 7, scope: 5, span: { start: sql.indexOf('proj'), end: sql.length } }
+      ] })
+      const star = sample.items[6]
+      if (star.kind !== 'star') throw new Error('Expected a wildcard')
+      const hint = { span, starSite }
+      const states = new Map<string, { hints: typeof hint[] }>()
+      const hygiene = { ...signal(), getSnapshot: () => new Map(states), editableStars: () => states.get(tab)?.hints ?? [] }
+      const { slot, doc, editor, model, controller, quickInput, queryHints, resolveQueryHintStars } = fixture({
+        'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteSchema.mode': 'always',
+        'textEditor.queryHints.starAction.mode': reason === 'outside statement' ? 'statement' : 'always',
+        'textEditor.queryHints.starAction.bare': reason !== 'bare disabled'
+      }, 1, { text: sql, graph: sample, connected: true, hygiene })
+      doc.provider = 'bigquery'
+      vi.spyOn(editor, 'getVisibleRanges').mockReturnValue([model.getFullModelRange()])
+      if (reason === 'already offered') resolveQueryHintStars.mockResolvedValue([
+        { star, qualified: false, columns: [{ name: 'n', sql: 'n' }], invoke: async () => {} }
+      ])
+      slot.setVisible(true)
+      await tick()
+      expect(controller.inspect(tab)).toBe(true)
+      const rows = quickInput.getSnapshot().rows
+      expect(rows.filter(row => row.item.label.startsWith('Expand *'))).toHaveLength(reason === 'already offered' ? 1 : 0)
+      quickInput.accept(rows.findIndex(row => row.item.label.includes('View schema')))
+      expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['1. n · NUMERIC'])
+      const session = quickInput.getSnapshot().session
+      states.set(tab, { hints: [hint] })
+      hygiene.notify()
+      await tick()
+      expect(quickInput.getSnapshot()).toMatchObject({ visible: true, session })
+      states.clear()
+      hygiene.notify()
+      await tick()
+      expect(quickInput.getSnapshot()).toMatchObject({ visible: true, session })
+      expect(queryHints).toHaveBeenCalledOnce()
+    })
+
+  it.each(['partial graph', 'preview only'] as const)('adds and removes the only available expansion (%s)', async shape => {
+    const sql = 'SELECT * FROM proj.ds.W'
+    const span = { start: 7, end: 8 }, statement = { start: 0, end: sql.length }
+    const hint = { span, starSite: { ...statement, qualified: false, usesDefaults: false } }
+    const states = new Map<string, { hints: typeof hint[] }>()
+    const hygiene = { ...signal(), getSnapshot: () => new Map(states), editableStars: () => states.get(tab)?.hints ?? [] }
+    const partial = shape === 'partial graph'
+    const sample = queryHintGraphSchema(sql).parse({ provider: 'bigquery', isIncomplete: true, edges: [],
+      reasons: [partial ? 'unsupported' : 'unknownWidth'], items: partial ? [] : [
+        { kind: 'scope', id: 0, span: statement, returnsRows: true },
+        { kind: 'star', id: 1, scope: 0, span, source: 2 },
+        { kind: 'source', id: 2, scope: 0, span: { start: 14, end: sql.length } }
+      ] })
+    const { slot, doc, editor, model, controller, quickInput, queryHints, resolveQueryHintStars } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.starPreview.mode': 'always',
+      'textEditor.queryHints.starAction.mode': 'always', 'textEditor.queryHints.starAction.detail': 'detailed'
+    }, 1, { text: sql, graph: sample, connected: true, hygiene })
+    doc.provider = 'bigquery'
+    vi.spyOn(editor, 'getVisibleRanges').mockReturnValue([model.getFullModelRange()])
+    const star = sample.items[1]
+    if (star?.kind === 'star') resolveQueryHintStars.mockResolvedValue([{ star, qualified: false, columns: [{ name: 'n', sql: 'n' }] }])
+    slot.setVisible(true)
+    await tick()
+    states.set(tab, { hints: [hint] })
+    hygiene.notify()
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    const rows = quickInput.getSnapshot().rows.map(row => row.item.label)
+    expect(rows.filter(label => label.startsWith('Expand *'))).toEqual(['Expand * · wide table'])
+    quickInput.hide('blur')
+    states.clear()
+    hygiene.notify()
+    await tick()
+    expect(controller.inspect(tab)).toBe(!partial)
+    if (!partial) expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['Preview columns'])
+    expect(queryHints).toHaveBeenCalledOnce()
+    expect(resolveQueryHintStars).toHaveBeenCalledTimes(partial ? 0 : 1)
+  })
+
   it('keeps an active wide-table action across another tab’s advisory update and retires it on owner changes', async () => {
     const sql = 'SELECT * FROM t'
     const hint = { span: { start: 7, end: 8 }, starSite: { start: 0, end: sql.length, qualified: false, usesDefaults: true } }
     const sample = queryHintGraphSchema(sql).parse({ provider: 'bigquery', isIncomplete: true, reasons: ['unknownWidth'], edges: [], items: [
       { kind: 'scope', id: 0, span: { start: 0, end: sql.length }, returnsRows: true },
-      { kind: 'star', id: 1, scope: 0, span: hint.span }
+      { kind: 'star', id: 1, scope: 0, span: hint.span, source: 2 },
+      { kind: 'source', id: 2, scope: 0, span: { start: 14, end: sql.length } }
     ] })
     let states = new Map([[tab, { hints: [hint] }]])
     let authorized: (() => boolean) | undefined

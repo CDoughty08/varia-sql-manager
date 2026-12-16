@@ -28,7 +28,7 @@ import { mergeOutputSchema } from './query-hint-output-schema'
 import { inspectionLabels } from './query-hint-inspection'
 import { activateInspection } from './query-hint-inspection-actions'
 import { WildcardHints } from './query-hint-wildcards'
-import { wideStarActions } from './query-hint-wide-stars'
+import { hasWideStarAction, wideStarActions } from './query-hint-wide-stars'
 import { QueryHintTrace } from './query-hint-trace-view'
 import { renderQueryHints, type QueryHintView } from './query-hint-renderer'
 
@@ -158,7 +158,8 @@ export class QueryHintController implements Disposable {
       this.sync()
     })
     let previous = settings.getSnapshot()
-    let advisory = deps.hygiene?.getSnapshot()
+    const hygiene = deps.hygiene
+    let advisory = hygiene?.getSnapshot()
     let session = 0
     this.stops = [
       deps.runs?.subscribe(id => {
@@ -170,14 +171,25 @@ export class QueryHintController implements Disposable {
         }
       }) ?? (() => {}),
       () => bus.dispose(),
-      deps.hygiene?.subscribe(() => {
+      hygiene?.subscribe(() => {
         const before = advisory
-        advisory = deps.hygiene?.getSnapshot()
+        advisory = hygiene.getSnapshot()
         for (const slot of this.slots.values()) {
-          if (slot.binding?.provider !== 'bigquery' || !slot.demand?.families.includes('starAction')) continue
-          const prior = before?.get(slot.binding.id), next = advisory?.get(slot.binding.id)
-          // A partition or clustering advisory alone must not dismiss an open inspection.
-          if (prior === next || !prior?.hints.some(hint => hint.starSite) && !next?.hints.some(hint => hint.starSite)) continue
+          const { binding, facts } = slot
+          if (binding?.provider !== 'bigquery' || !slot.demand?.families.includes('starAction')) continue
+          const next = advisory.get(binding.id)
+          if (before?.get(binding.id) === next) continue
+          // An offered shortcut owns its publication even if the next advisory is empty.
+          // Otherwise leave open inspections alone unless a fallback can actually appear.
+          if (!slot.wideApproval) {
+            const { values } = settings.getSnapshot()
+            if (!next?.hints.some(hint => hint.starSite) || !facts || slot.stars?.resolving ||
+              facts.reasons.includes('budget') || facts.items.length > values['textEditor.queryHints.maxItems'] ||
+              !hasWideStarAction(hygiene, {
+                id: binding.id, model: binding.model, editor: slot.editor, settings: values, view: this.view(slot, binding),
+                unverifiedDefaults: binding.unverifiedDefaults, existing: span => !!slot.stars?.hasExpansion(span)
+              })) continue
+          }
           slot.wideApproval = undefined
           this.refreshLabels(slot)
         }
@@ -608,15 +620,17 @@ export class QueryHintController implements Disposable {
       // The command still requires the current rendered label. After that click a clock
       // tick may repaint it while the user reviews the column count. The grant ends on
       // a view, policy, graph or advisory change, independently of label identity.
-      const approval = slot.wideApproval ??= {}
-      items.push(...wideStarActions(hygiene, {
+      const approval = slot.wideApproval ?? {}
+      const wide = wideStarActions(hygiene, {
         id, model, editor, settings: values, view, caret, selections, actions,
         unverifiedDefaults: binding.unverifiedDefaults,
         current: () => slot.wideApproval === approval && slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
           model.getVersionId() === version && this.service.get(model) === facts && this.view(slot, binding).reveal === view.reveal &&
           !this.isMuted(id) && !!slot.demand?.families.includes('starAction') && activeSelection(),
         existing: span => !!slot.stars?.hasExpansion(span)
-      }))
+      })
+      slot.wideApproval = wide.length ? approval : undefined
+      items.push(...wide)
     }
     if (facts) for (const { anchor, label, evidence, priority, action, icon } of inspectionLabels(facts, context)) {
       const { lineNumber, column } = model.getPositionAt(anchor)
