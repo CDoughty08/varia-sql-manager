@@ -2,7 +2,7 @@ import { expect } from './smoke.mjs'
 import { conversionSql, cteInput, cteOutput, fullKeySample, groupedSample, hintBatch, hintInsert, hintJob, hintRead, hintSamples, hintWrite, implicitSample, keySample, importSample, inferenceSample, inspectionSample, namedSample, nestedSample, scopeSample, scriptJob, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus, peekCard,
-  gridCell, hideOutput, messages, outputPane, queryHintHistory, queryHintPlanHistory, queryHintJobDetails, resultGrid, resultTab, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
+  gridCell, hideOutput, messages, movePane, outputPane, pane, queryHintHistory, queryHintPlanHistory, queryHintJobDetails, resultGrid, resultTab, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
   queryRunCost, queryRunReview,
   quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice
 } from './ui.mjs'
@@ -139,9 +139,9 @@ const imagePath = name => 'artifacts/query-hints-' + name + '.png'
 const labels = page => queryHintLabels(page)
 const option = (page, label) => quickInputRows(page).filter({ hasText: label })
 
-async function captureEditor(page, name, height = 170) {
+async function captureEditor(page, name, height = 170, width = 720) {
   const box = await editorSurface(page).boundingBox()
-  await page.screenshot({ path: imagePath(name), clip: { ...box, width: Math.min(box.width, 720), height: Math.min(box.height, height) } })
+  await page.screenshot({ path: imagePath(name), clip: { ...box, width: Math.min(box.width, width), height: Math.min(box.height, height) } })
 }
 
 async function settings(page, values) {
@@ -372,13 +372,15 @@ async function checkCtePreview(page, mod, application, languageCalls, provider, 
   await dialog.screenshot({ path: imagePath(provider + '-cte-compact') })
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
-  await settings(page, { 'ctePreview.review': 'detailed', 'ctePreview.detail': 'brief' })
-  await expect(chosen).toHaveText('Preview CTE prices')
+  await settings(page, { 'ctePreview.review': 'detailed', 'ctePreview.detail': 'brief', 'ctePreview.mode': 'smart' })
   await editorTextbox(page).focus()
   await page.keyboard.press(`${mod}+Home`)
   // Inside the SELECT, away from the clickable hint.
   const line = source.split('\n').findIndex(value => value.includes('FROM basis'))
   for (let i = 0; i < line; i++) await page.keyboard.press('ArrowDown')
+  // Smart visibility proves the caret has reached this definition before the
+  // command palette takes its snapshot of enabled commands.
+  await expect(chosen).toHaveText('Preview CTE prices')
   await palette(page, 'Preview CTE at Caret')
   await expect(dialog.getByLabel('SQL to execute')).toHaveText(cteOutput(provider))
   await expect(dialog).toContainText('2 definitions')
@@ -414,6 +416,7 @@ async function checkCtePreview(page, mod, application, languageCalls, provider, 
   // A second explicit preview has a located error on its generated wrapper. Line 5 in
   // the editor belongs to a different definition and must never become its target.
   const generated = cteOutput(provider, 'basis')
+  await settings(page, { 'ctePreview.mode': 'always' })
   await actions.filter({ hasText: 'Preview CTE basis' }).click()
   const failure = modal('basis')
   await expect(failure.getByLabel('SQL to execute')).toHaveText(generated)
@@ -569,7 +572,8 @@ async function checkRunHints(page, mod, application, languageCalls, provider, co
     await shows(label).click()
     const history = queryHintHistory(page)
     await expect(history.getByRole('button', { name: 'Show all entries' })).toBeVisible()
-    const selected = history.getByRole('option', { selected: true })
+    const entries = history.getByRole('listbox', { name: 'Query history entries', exact: true })
+    const selected = entries.getByRole('option', { selected: true })
     await expect(selected).toHaveCount(1)
     await expect(selected).toContainText(sql.replace(/\s+/g, ' '))
     await page.screenshot({ path: imagePath(provider + '-' + name) })
@@ -668,6 +672,13 @@ async function checkRunHints(page, mod, application, languageCalls, provider, co
     if (await outputPane(page).isVisible()) await hide()
   }
   const batch = { 'duration.includeBatch': true, 'viewResults.includeBatch': true, 'viewHistory.includeBatch': true, 'viewJob.children': false }
+  // A restored half-width editor folds script history and child jobs into overflow. Make room to test
+  // the children setting independently of how many buttons the editor can fit.
+  const restoreExplorer = big && await pane(page, 'explorer').isVisible()
+  if (restoreExplorer) {
+    await movePane(page, 'explorer', 'close')
+    await expect(pane(page, 'explorer')).toBeHidden()
+  }
   await recording(true)
   await settings(page, batch)
   await pasteScript(page, mod, application, hintBatch[provider])
@@ -680,13 +691,17 @@ async function checkRunHints(page, mod, application, languageCalls, provider, co
   await hide()
   if (big) {
     await expect(shows('Script · View job')).toBeVisible()
+    await expect(queryHintOverflow(page)).toHaveCount(0)
+    await expect(shows('Result 1 · View job')).toHaveCount(0)
     await expect(shows('Result 2 · View job')).toHaveCount(0)
     await settings(page, { 'viewJob.children': true })
+    await expect(shows('Result 1 · View job')).toBeVisible()
     await expect(shows('Result 2 · View job')).toBeVisible()
+    await expect(queryHintOverflow(page)).toHaveCount(0)
   }
   const historyLink = group + ' · View in history'
   await expect(shows(historyLink)).toBeVisible()
-  await captureEditor(page, provider + '-batch')
+  await captureEditor(page, provider + '-batch', 170, big ? 940 : 720)
   await openHistory(historyLink, hintBatch[provider], 'batch-history')
   await shows(group + ' · View results (2)').click()
   await expect(quickInputRows(page)).toHaveCount(2)
@@ -713,6 +728,11 @@ async function checkRunHints(page, mod, application, languageCalls, provider, co
   await settings(page, { enabled: false, resultSchema: null, ...Object.fromEntries(Object.keys({ ...modes, ...batch }).map(key => [key, null])) })
   await expect(actions).toHaveCount(0)
   await expect(labels(page)).toHaveCount(0)
+  if (restoreExplorer) {
+    await editorTextbox(page).focus()
+    await page.keyboard.press('F8')
+    await expect(pane(page, 'explorer')).toBeVisible()
+  }
   await pasteScript(page, mod, application, original)
   expect(await runs()).toBe(before + (big ? 2 : 3))
   console.log('Query hints: ' + provider + ' execution metadata, timing, rows, navigation and invalidation passed.')
@@ -1055,7 +1075,9 @@ async function checkWildcards(page, mod, application, languageCalls) {
   await captureEditor(page, 'star-trace')
   await page.keyboard.press('Escape')
   await settings(page, { 'trace.mode': 'off', 'narrowing.mode': 'always', 'appearance.maxWidth': 600 })
-  await expect(labels(page)).toHaveText(['[#2 CustomerId · Risk · varchar(64) → varchar(8) · bytes]'])
+  // Monaco can split one long label into multiple spans. Verify its complete text.
+  await expect.poll(async () => (await labels(page).allTextContents()).join('').replaceAll('\u00a0', ' ').trim())
+    .toBe('[#2 CustomerId · Risk · varchar(64) → varchar(8) · bytes]')
   await expect(actions).toHaveCount(0)
   await captureEditor(page, 'star-narrowing')
   await settings(page, { 'narrowing.mode': null, 'appearance.maxWidth': null })
@@ -1199,7 +1221,9 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
 
   await settings(page, {
     defaultMode: 'always', 'outputType.mode': null, 'nullability.mode': null, 'ordinal.mode': null, 'appearance.labels': null,
-    'describeSchema.mode': 'off',
+    // A temporary reveal of an on-demand statement action legitimately needs new
+    // graph facts. Keep this check scoped to style changes on the same projections.
+    'describeSchema.mode': 'off', 'run.mode': 'off', 'ctePreview.mode': 'off',
     'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null, 'lineage.mode': null,
     'implicitConversion.mode': null, 'narrowing.mode': null,
     'starCount.mode': null, 'starPreview.mode': null, 'starAction.mode': null,
@@ -1254,6 +1278,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await settings(page, { defaultMode: 'statement', 'outputType.scope': null, 'nullability.scope': null, 'ordinal.scope': null })
   await expect(labels(page)).toHaveText(complete)
   expect(await requests()).toHaveLength(analyzed)
+  await settings(page, { 'run.mode': null, 'ctePreview.mode': null })
   await palette(page, 'Toggle Query Hints for This Tab')
   await expect(labels(page)).toHaveCount(0)
   await palette(page, 'Toggle Query Hints for This Tab')
@@ -1367,7 +1392,9 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await expect(labels(page)).toHaveCount(0)
   await pasteScript(page, mod, application, namedSample)
   await page.keyboard.press('Escape')
-  await settings(page, { enabled: true, 'setMapping.mode': 'always', 'setMapping.positions': false, 'setMapping.typeDetail': false })
+  // Show the common set type independently of the literal types in each branch.
+  await settings(page, { enabled: true, 'outputType.bigquery.mode': 'off', 'setMapping.mode': 'always',
+    'setMapping.positions': false, 'setMapping.typeDetail': false })
   await expect(labels(page)).toHaveText(['[→ #2 amount]', '[→ #1 id]'])
   await captureEditor(page, 'set-by-name')
   await settings(page, { 'setMapping.typeDetail': true })
@@ -1375,7 +1402,8 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await captureEditor(page, 'bigquery-set-result-types')
   await settings(page, { 'setMapping.byName': false })
   await expect(labels(page)).toHaveCount(0)
-  await settings(page, { enabled: false, 'setMapping.mode': null, 'setMapping.positions': null, 'setMapping.byName': null, 'setMapping.typeDetail': null })
+  await settings(page, { enabled: false, 'outputType.bigquery.mode': 'always', 'setMapping.mode': null,
+    'setMapping.positions': null, 'setMapping.byName': null, 'setMapping.typeDetail': null })
   await pasteScript(page, mod, application, nestedSample)
   await page.keyboard.press('Escape')
   await settings(page, { enabled: true, 'outputType.depth': 2, 'outputType.computed': true, 'outputType.windows': true })

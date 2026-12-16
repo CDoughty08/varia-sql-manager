@@ -114,6 +114,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: { te
   let run: QueryRunEvidence | undefined
   const runs = {
     evidence: () => run, optionsChanged: vi.fn(),
+    openGrid: vi.fn(async (_tab: string, _queryId: string, allowed: () => boolean, _index?: number) => allowed()),
     openHistory: vi.fn(async (_tab: string, _queryId: string, allowed: () => boolean) => allowed()),
     executionContext: () => connectionId && { current: () => true, request: { session: 'initial', schema: false } },
     subscribe: (listener: (id: string) => void) => runChanged.subscribe(() => listener(tab))
@@ -773,6 +774,97 @@ describe('editor query hints', () => {
     await tick()
     expect(queries.execute).not.toHaveBeenCalled()
     expect(peek).toHaveBeenCalledOnce()
+  })
+
+  it.each(['sqlserver', 'bigquery'] as const)('keeps the accepted %s history click through a late graph and label refresh', async provider => {
+    const { slot, controller, doc, editor, documents, evidenceChanged, queryHints, publishRun, runs } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
+      'textEditor.queryHints.describeSchema.mode': 'always', 'textEditor.queryHints.viewHistory.mode': 'always',
+      'environment.queryHistory.enabled': true
+    }, 1, { text, graph, connected: true })
+    doc.provider = provider
+    publishRun({ queryId: 'captured', provider, kind: 'select', span: { start: 0, end: text.length },
+      completedAt: Date.now(), elapsedMs: 42, truncated: false, historyId: crypto.randomUUID() })
+    slot.setVisible(true)
+    await tick(50)
+    expect(queryHints).not.toHaveBeenCalled()
+    const click = () => {
+      const buttons = editor.getContainerDomNode().querySelectorAll<HTMLButtonElement>('.query-hint-action')
+      const history = Array.from(buttons).filter(button => button.textContent === 'View in history')
+      expect(history).toHaveLength(1)
+      history[0].click()
+    }
+    // The history service checks the permission again after both list and detail reads.
+    let finish!: () => void
+    runs.openHistory.mockImplementationOnce(async (_tab, _query, current) => {
+      await new Promise<void>(resolve => { finish = resolve })
+      return current()
+    })
+    click()
+    expect(runs.openHistory).toHaveBeenCalledExactlyOnceWith(tab, 'captured', expect.any(Function))
+    const allowed = runs.openHistory.mock.calls[0][2]
+    await tick()
+    expect(queryHints).toHaveBeenCalledOnce()
+    expect(allowed()).toBe(true)
+    if (provider === 'bigquery') evidenceChanged.emit(tab)
+    else documents.notify() // Queue Describe availability without changing the editor.
+    expect(allowed()).toBe(true)
+    await tick()
+    finish()
+    await expect(runs.openHistory.mock.results[0].value).resolves.toBe(true)
+    documents.notify()
+    click()
+    expect(runs.openHistory).toHaveBeenCalledTimes(2)
+    editor.setPosition({ lineNumber: 1, column: 2 })
+    expect(runs.openHistory.mock.calls[1][2]()).toBe(false)
+    await tick()
+    click()
+    controller.toggleReveal(tab)
+    expect(runs.openHistory.mock.calls[2][2]()).toBe(false)
+  })
+
+  it.each(['sqlserver', 'bigquery'] as const)('keeps the %s result picker tied to the run while the local graph loads', async provider => {
+    const sql = 'SELECT 10;\r\nSELECT 20;'
+    const sample = queryHintGraphSchema(sql).parse({ provider, items: [], edges: [], isIncomplete: false, reasons: [] })
+    const { slot, controller, doc, editor, quickInput, queryHints, publishRun, runs, settings, evidenceChanged } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
+      'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.viewResults.includeBatch': true
+    }, 1, { text: sql, graph: sample })
+    doc.provider = provider
+    const identity = { queryId: 'batch', provider, truncated: false }
+    publishRun({ ...identity, kind: 'batch', span: { start: 0, end: sql.length }, completedAt: Date.now(), elapsedMs: 63,
+      parts: [0, sql.lastIndexOf('SELECT')].map((start, index) => ({
+        ...identity, index, kind: 'select', span: { start, end: start + 10 },
+        grid: { entryKey: 'grid-' + index, generation: 1, resultId: index + 1 }
+      })) })
+    // On return from history, retained links are present before the first language response.
+    slot.setVisible(true)
+    await tick(50)
+    expect(queryHints).not.toHaveBeenCalled()
+    const open = () => {
+      expect(controller.inspect(tab)).toBe(true)
+      const label = (provider === 'sqlserver' ? 'Batch' : 'Script') + ' · View results (2)'
+      quickInput.accept(quickInput.getSnapshot().rows.findIndex(r => r.item.label === label))
+      expect(quickInput.getSnapshot().rows.map(r => r.item.label)).toEqual(['Result 1', 'Result 2'])
+      return quickInput.getSnapshot().session
+    }
+    const session = open()
+    await tick()
+    expect(queryHints).toHaveBeenCalledOnce()
+    expect(quickInput.getSnapshot()).toMatchObject({ visible: true, session })
+    if (provider === 'bigquery') evidenceChanged.emit(tab)
+    quickInput.accept(0)
+    expect(runs.openGrid).toHaveBeenCalledWith(tab, 'batch', expect.any(Function), 0)
+    await expect(runs.openGrid.mock.results[0].value).resolves.toBe(true)
+    await tick()
+    open()
+    editor.setPosition({ lineNumber: 2, column: 1 })
+    expect(quickInput.visible).toBe(false)
+    await tick()
+    open()
+    settings.set({ 'textEditor.queryHints.viewResults.includeBatch': false })
+    expect(quickInput.visible).toBe(false)
+    expect(runs.openGrid).toHaveBeenCalledOnce()
   })
 
   it('preserves a resolved wildcard on estimate refresh and evicts its mapping with the local graph', async () => {

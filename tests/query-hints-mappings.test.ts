@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { projectionLabels, type ProjectionContext } from '../src/renderer/src/editor/query-hint-projections'
 import { queryHintGraphSchema, type QueryHintGraph } from '../src/shared/query-hints/facts'
-import { matchesQueryHintsRequest, type QueryHintsRequest } from '../src/shared/query-hints/ipc'
+import { matchesQueryHintsRequest, queryHintsResultSchema, type QueryHintsRequest } from '../src/shared/query-hints/ipc'
 import { activeHintSettings, type HintOverrides } from '../src/shared/settings/query-hints'
 
 const text = 'INSERT INTO dbo.T (amount) SELECT sourceValue AS net UNION ALL SELECT gross'
@@ -63,6 +63,25 @@ describe('query hint positional labels', () => {
     ])
     expect(labels({ 'textEditor.queryHints.insertTarget.targetType': false, 'textEditor.queryHints.setMapping.typeDetail': false }, mappings)
       .map(item => item.label)).toEqual(['→ amount', '→ amount', '→ net'])
+  })
+  it('shows combined GoogleSQL types on reordered BY NAME outputs with literal labels off', async () => {
+    // @ts-expect-error The Electron smoke backend is a JavaScript fixture.
+    const { namedSample, queryHintReply } = await import('./fixtures/backend/query-hints.mjs')
+    const request: QueryHintsRequest = {
+      requestId: crypto.randomUUID(), documentId: crypto.randomUUID(), text: namedSample.replaceAll('\n', '\r\n'), version: 2,
+      context: { providerId: 'bigquery', connectionId: crypto.randomUUID() }, families: ['setMapping']
+    }
+    const result = queryHintsResultSchema.parse(queryHintReply(request))
+    expect(matchesQueryHintsRequest(result, request)).toBe(true)
+    const render = (typeDetail: boolean, byName = true) => projectionLabels(result, {
+      text: request.text, caret: request.text.length, selections: [], view: { provider: 'bigquery' },
+      settings: { ...activeHintSettings.defaults, 'textEditor.queryHints.outputType.bigquery.mode': 'off',
+        'textEditor.queryHints.setMapping.mode': 'always', 'textEditor.queryHints.setMapping.positions': false,
+        'textEditor.queryHints.setMapping.typeDetail': typeDetail, 'textEditor.queryHints.setMapping.byName': byName }
+    }).map(item => item.label)
+    expect(render(false)).toEqual(['→ #2 amount', '→ #1 id'])
+    expect(render(true)).toEqual(['→ #2 amount · result INT64', '→ #1 id · result INT64'])
+    expect(render(true, false)).toEqual([])
   })
   it('applies selection filters to the alias range and limits each provider independently', () => {
     const prefs = { 'textEditor.queryHints.insertTarget.scope': 'selection', 'textEditor.queryHints.setMapping.sqlserver.mode': 'off' } as const

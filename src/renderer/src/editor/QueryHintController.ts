@@ -81,7 +81,7 @@ interface Slot {
   held: boolean
   reveal: boolean
   picker?: number
-  batchPicker?: boolean
+  batchPicker?: { run: QueryRunEvidence, current(): boolean }
   inspection?: number
   labels?: readonly QueryHintLabel[]
   cteAtCaret?: { current(): boolean, run: QueryHintAction }
@@ -284,7 +284,10 @@ export class QueryHintController implements Disposable {
       instance.onDidChangeModel(sync),
       instance.onDidChangeModelLanguage(sync),
       instance.onDidChangeModelContent(() => this.edited(slot)),
-      instance.onDidChangeCursorSelection(() => this.queue(slot)),
+      instance.onDidChangeCursorSelection(() => {
+        if (slot.batchPicker && !slot.batchPicker.current()) this.closePicker(slot)
+        this.queue(slot)
+      }),
       instance.onDidCompositionStart(() => { slot.composing = true; sync() }),
       instance.onDidCompositionEnd(() => { slot.composing = false; sync() }),
       instance.onDidFocusEditorText(() => { this.focused = slot }),
@@ -473,7 +476,6 @@ export class QueryHintController implements Disposable {
 
   private clearLabels(slot: Slot) {
     this.closeInspection(slot)
-    if (slot.batchPicker) this.closePicker(slot)
     if (slot.frame !== undefined) slot.page.defaultView?.cancelAnimationFrame(slot.frame)
     slot.frame = undefined
     clearTimeout(slot.clock)
@@ -486,6 +488,7 @@ export class QueryHintController implements Disposable {
   private present(slot: Slot) {
     const graph = slot.binding && slot.demand && slot.watch && this.service.get(slot.binding.model)
     const run = slot.binding && this.deps.runs?.evidence(slot.binding.id, slot.binding.model)
+    if (slot.batchPicker && (slot.batchPicker.run !== run || !slot.batchPicker.current())) this.closePicker(slot)
     if (slot.facts === graph && slot.run === run || (graph || run) && slot.frame !== undefined && !slot.facts && !slot.run) return
     this.clearView(slot)
     if (graph || run) this.queue(slot)
@@ -621,13 +624,19 @@ export class QueryHintController implements Disposable {
       afterAt: offset => text[offset],
       positionAt: offset => model.getPositionAt(offset),
       action: (kind, target) => actions.push(async () => {
-        if (runs.evidence(id, model) !== run || slot.frame !== undefined) return
+        if (runs.evidence(id, model) !== run) return
+        if (kind === 'viewResults' && run.kind === 'batch' && target === undefined) {
+          this.pickBatchResult(slot, binding, runs, run)
+          return
+        }
         const mode = this.mode(id, kind), revision = settings.getSnapshot().revision
-        // Opening another document may park this editor. Retain its permission only for the original
-        // tab and preferences. The run owner independently checks the model and result identity.
+        // The visible label already authorized this click. A late graph, estimate or clock tick
+        // can replace it during history reads. Recheck the editor itself until navigation parks it.
+        // The run owner independently checks the exact receipt, job, plan or result handle.
         const allowed = () => !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
-          settings.getSnapshot().revision === revision &&
-          (!slot.binding || slot.binding === binding && slot.labels === items && slot.frame === undefined && sameSelection())
+          settings.getSnapshot().revision === revision && !model.isDisposed() && model.getVersionId() === version &&
+          (!slot.binding || slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
+            this.view(slot, binding).reveal === view.reveal && sameSelection())
         const open = async (part?: number) => {
           if (!allowed() || runs.evidence(id, model) !== run) return
           const args: [] | [number] = part === undefined ? [] : [part]
@@ -642,14 +651,7 @@ export class QueryHintController implements Disposable {
               : kind === 'viewPlan' ? 'This plan is unavailable. Close any active Plan History comparison and try again.'
               : kind === 'viewResults' ? 'These results are no longer available.' : 'This BigQuery job is unavailable in Job History.' })
         }
-        if (kind === 'viewResults' && run.kind === 'batch' && target === undefined) {
-          const choices = batchResults(run, values).map(part => {
-            const at = model.getPositionAt(part.span.start)
-            return { id: String(part.index), label: 'Result ' + (part.index + 1) + (part.truncated ? ' · truncated' : ''),
-              description: 'Line ' + at.lineNumber + ', column ' + at.column }
-          })
-          slot.batchPicker = this.pick(slot, 'View results from this run', choices, choice => { void open(Number(choice)) })
-        } else await open(typeof target === 'number' ? target : undefined)
+        await open(typeof target === 'number' ? target : undefined)
       }) - 1
     }))
     const tools = this.deps.execution
@@ -920,6 +922,35 @@ export class QueryHintController implements Disposable {
     })
   }
 
+  // A retained run can paint before the local graph arrives after returning from history.
+  // The picker owns that exact run and selection independently of later label repaints.
+  private pickBatchResult(slot: Slot, binding: Binding, runs: QueryRunEvidenceService, run: QueryRunEvidence) {
+    const { id, model } = binding
+    const { settings, documents, notifications } = this.deps
+    const { values, revision } = settings.getSnapshot()
+    const mode = this.mode(id, 'viewResults'), revealed = this.isRevealed(id)
+    const selections = slot.editor.getSelections(), version = model.getVersionId()
+    if (!selections) return
+    const current = () => {
+      if (slot.binding !== binding || documents.getSnapshot().activeId !== id || this.target(id) !== slot ||
+        model.getVersionId() !== version || settings.getSnapshot().revision !== revision || this.isMuted(id) ||
+        this.mode(id, 'viewResults') !== mode || this.isRevealed(id) !== revealed) return false
+      const live = slot.editor.getSelections()
+      return live?.length === selections.length && live.every((range, i) => range.equalsSelection(selections[i]))
+    }
+    const choices = batchResults(run, values).map(part => {
+      const at = model.getPositionAt(part.span.start)
+      return { id: String(part.index), label: 'Result ' + (part.index + 1) + (part.truncated ? ' · truncated' : ''),
+        description: 'Line ' + at.lineNumber + ', column ' + at.column }
+    })
+    const open = async (choice: string) => {
+      if (!current() || runs.evidence(id, model) !== run) return
+      try { if (await runs.openGrid(id, run.queryId, current, Number(choice))) return } catch { /* No provider details. */ }
+      if (current() && runs.current(id, run.queryId)) notifications.notify({ severity: 'info', message: 'These results are no longer available.' })
+    }
+    if (this.pick(slot, 'View results from this run', choices, open)) slot.batchPicker = { run, current }
+  }
+
   private pickKind(slot: Slot, title: string, choose: (id: ActiveHintId) => void) {
     const provider = slot.binding?.provider
     if (!provider) return false
@@ -942,7 +973,7 @@ export class QueryHintController implements Disposable {
         if (slot.binding === binding && this.deps.documents.getSnapshot().activeId === binding.id
           && this.target(binding.id) === slot && binding.model.getVersionId() === version) choose(item.id)
       },
-      onDidHide: () => { slot.picker = undefined; slot.batchPicker = false }
+      onDidHide: () => { slot.picker = undefined; slot.batchPicker = undefined }
     })
     slot.picker = quickInput.getSnapshot().session
     return true
@@ -959,7 +990,7 @@ export class QueryHintController implements Disposable {
     const { quickInput } = this.deps
     if (slot.picker !== undefined && quickInput.getSnapshot().session === slot.picker) quickInput.hide('blur')
     slot.picker = undefined
-    slot.batchPicker = false
+    slot.batchPicker = undefined
   }
 
   private release(slot: Slot) {
