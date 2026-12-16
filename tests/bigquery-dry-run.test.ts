@@ -5,7 +5,7 @@ import * as dryRun from '../src/shared/bigquery/dry-run'
 import { methodAllows, optionsAllow } from '../src/shared/ipc/methods'
 import { validateRequest, validateResult } from '../src/main/validation'
 import { defaultSettings, type SettingKey, type SettingsValues } from '../src/shared/settings/catalog'
-import { BigQueryCostService, costOptOut, dryRunDebounceMs, dryRunMarkerOwner, type CostPromptAnswer, type CostPromptRequest } from '../src/renderer/src/services/bigquery-cost'
+import { BigQueryCostService, costOptOut, dryRunDebounceMs, dryRunMarkerOwner, type BigQueryCostDeps, type CostPromptAnswer, type CostPromptRequest } from '../src/renderer/src/services/bigquery-cost'
 import { CostPromptService, costPromptText } from '../src/renderer/src/services/bigquery-cost-prompt'
 import { costChip } from '../src/renderer/src/BigQueryCostChip'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
@@ -88,7 +88,8 @@ describe('cost rules', () => {
   })
 })
 
-function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { enabled: boolean; schema: boolean }, withRuns = false) {
+function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { enabled: boolean; schema: boolean }, withRuns = false,
+  parameters?: BigQueryCostDeps['parameters']) {
   const docs = documentFixture({ provider: () => 'bigquery' })
   const values: Record<string, unknown> = { ...defaultSettings, ...settings }
   const listeners = new Set<() => void>()
@@ -116,7 +117,7 @@ function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { e
     execute, cancel: vi.fn(), confirmSessions: vi.fn(), querySessionState: vi.fn()
   }, connections.get, docs.events, { begin: vi.fn(), finish: vi.fn() }) : undefined
   const service = new BigQueryCostService({
-    hintOptions, queries: runs ?? {
+    hintOptions, parameters, queries: runs ?? {
       executionVersion: () => 0, sessionLocation: () => undefined, notify: warning,
       getSnapshot: () => queries, subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }
     },
@@ -185,6 +186,27 @@ describe('matching BigQuery query hint evidence', () => {
     f.docs.events.emit({ type: 'query.finished', tabId: f.tab.id, queryId: 'q', summary: { job: { bytesProcessed: 42 } } as never })
     expect(f.markers.mock.calls.at(-1)?.[2]).toHaveLength(whole ? 0 : 1)
     expect(f.service.getSnapshot().get(f.tab.id)?.phase).toBe(whole ? 'ran' : 'refused')
+    f.service.dispose()
+  })
+
+  it.each(['parameters', 'unavailable'] as const)('keeps the document diagnostic after a partial run (%s)', async phase => {
+    const f = fixture({}, undefined, false, {
+      buildForSql: (_id, sql) => phase === 'parameters' && sql.includes('@missing')
+        ? { ok: false, reason: 'unset', error: 'Missing query parameter' }
+        : { ok: true, signature: '' },
+      onDidChangeParameters: () => ({ dispose() {} })
+    })
+    f.model.edit('SELECT 42;\nSELECT @missing')
+    if (phase === 'unavailable') f.replies.push({ ok: false, error: 'Could not estimate this document' })
+    f.tick()
+    await f.settle()
+    const before = f.service.getSnapshot().get(f.tab.id)
+    expect(before?.phase).toBe(phase)
+    f.replies.push(ok())
+    const receipt = await f.service.approveStatement(f.tab.id, 'SELECT 42;', 'select', false, false, new AbortController().signal, () => true)
+    expect(receipt?.current()).toBe(true)
+    f.docs.events.emit({ type: 'query.finished', tabId: f.tab.id, queryId: 'q', summary: { job: { bytesProcessed: 42 } } as never })
+    expect(f.service.getSnapshot().get(f.tab.id)).toEqual(before)
     f.service.dispose()
   })
 

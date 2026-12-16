@@ -825,8 +825,9 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     // Taking over a pending edit also retires the previous text's marker and chip. A
     // statement within a script cannot clear a current error elsewhere in that script.
     const prior = entry.previewActive ? entry.previewPrior : this.getSnapshot().get(id)
+    const diagnostic = prior?.phase === 'refused' || prior?.phase === 'parameters' || prior?.phase === 'unavailable'
     const retire = entry.timer !== undefined || entry.again || prior?.phase === 'checking' ||
-      prior?.phase === 'refused' && entry.model.getValue().trim() === sql.trim()
+      diagnostic && entry.model.getValue().trim() === sql.trim()
     clearTimeout(entry.timer)
     entry.timer = undefined
     entry.again = false
@@ -834,7 +835,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     entry.previewActive = false
     entry.previewPrior = undefined
     const revision = ++entry.revision
-    entry.executed = !retire && prior?.phase === 'refused' ? undefined : revision
+    entry.executed = !retire && diagnostic ? undefined : revision
     const owned = () => !signal.aborted && !this.disposed && this.entries.get(id) === entry &&
       entry.revision === revision && this.connection(id)?.id === connection.id && this.dataset(id) === dataset && current()
     if (retire) this.clearMarkers(entry)

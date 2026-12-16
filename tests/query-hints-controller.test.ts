@@ -1125,6 +1125,28 @@ describe('editor query hints', () => {
     expect(controller.inspect(tab)).toBe(false)
   })
 
+  it('restores Run when a document task finishes without moving the caret or requesting new facts', async () => {
+    const { slot, controller, documents, queries, queryHints, quickInput } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.run.mode': 'always',
+      'textEditor.queryHints.run.readsOnly': false
+    }, 1, { text, graph, connected: true })
+    let busy = true
+    queries.canExecute = () => !busy
+    slot.setVisible(true)
+    await tick()
+    expect(queryHints).toHaveBeenCalledOnce()
+    expect(controller.inspect(tab)).toBe(false)
+    for (const next of [false, true, false]) {
+      busy = next
+      documents.notify()
+      await tick()
+      expect(controller.inspect(tab)).toBe(!busy)
+      if (!busy) quickInput.hide('cancel')
+    }
+    expect(queryHints).toHaveBeenCalledOnce()
+    expect(queries.execute).not.toHaveBeenCalled()
+  })
+
   it('keeps approval through its own dispatch revision, then retires it on editor reuse', async () => {
     const { slot, controller, quickInput, queries } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.run.mode': 'always',
