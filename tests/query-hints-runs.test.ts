@@ -492,6 +492,30 @@ describe('run-only editor lifetime', () => {
     quickInput.accept(inspect().indexOf('Check plan'))
     controller.toggleMute(tab)
     expect(openJobPlan.mock.calls[5][2]()).toBe(false)
+
+    // An earlier details or history reply must not switch tabs and cancel a later plan click.
+    controller.toggleMute(tab)
+    values = settings({ ...off, 'environment.queryHistory.enabled': true, 'textEditor.queryHints.viewHistory.mode': 'always' })
+    controller.setMode(tab, 'viewJob', 'always')
+    publish({ ...run, provider: 'bigquery', job, planStatement: 'SELECT', historyId: 'stored' })
+    await tick()
+    for (const [label, open] of [['View job', openJob], ['View in history', openHistory]] as const) {
+      for (const order of [[label, 'Check plan'], ['Check plan', label]]) {
+        const navigated: string[] = []
+        const reply = (name: string) => async (_id: unknown, _query: unknown, allowed: () => boolean) => {
+          await Promise.resolve() // Both clicks dispatch before the first response arrives.
+          if (!allowed()) return false
+          navigated.push(name)
+          return true
+        }
+        open.mockImplementationOnce(reply(label))
+        openJobPlan.mockImplementationOnce(reply('Check plan'))
+        for (const name of order) quickInput.accept(inspect().indexOf(name))
+        await tick()
+        expect(navigated).toEqual([order[1]])
+        expect(notify).not.toHaveBeenCalled()
+      }
+    }
     expect(queryHints).not.toHaveBeenCalled()
     controller.dispose()
     expect(listeners.size).toBe(0)

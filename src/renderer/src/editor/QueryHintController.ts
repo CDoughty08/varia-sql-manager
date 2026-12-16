@@ -693,10 +693,10 @@ export class QueryHintController implements Disposable {
           return
         }
         const mode = this.mode(id, kind), revision = settings.getSnapshot().revision
-        // The visible label already authorized this click. A late graph, estimate or clock tick
-        // can replace it during history reads. Recheck the editor itself until navigation parks it.
-        // The run owner independently checks the exact receipt, job, plan or result handle.
-        const allowed = () => (!jobPlan || action === this.runAction) && !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
+        // The newest click owns navigation across services. A graph or clock repaint can replace
+        // the label, so recheck the editor itself until navigation parks it. The run owner checks
+        // the exact receipt, job, plan or result handle independently.
+        const allowed = () => action === this.runAction && !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
           settings.getSnapshot().revision === revision && !model.isDisposed() && model.getVersionId() === version &&
           (slot.binding ? slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
             this.view(slot, binding).reveal === view.reveal && sameSelection()
