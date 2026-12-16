@@ -1129,6 +1129,117 @@ internal static class BigQueryFormatterLargeScriptChecks
             }
         }
 
+        // A line comment that ends in spaces or a tab: trimTrailingWhitespace trims them, and the verifier compared comment
+        // text exactly, so a valid statement beside the comment fell back with a warning and a comment between or after
+        // statements aborted Format Document. Counted in the comment's width, a tab also broke a line the next pass kept
+        // whole. Any comment anywhere in a script can end that way, so every line of the large scripts does here.
+        {
+            var failures = new List<string>();
+            var scripts = new List<(string Label, string Sql, string Dialect)>
+            {
+                ("top", "-- top \nSELECT 1;", Providers.BigQuery),
+                ("hash", "# top \nSELECT 1;", Providers.BigQuery),
+                ("list", "SELECT\n  a, -- x \n  b\nFROM t;", Providers.BigQuery),
+                ("before ;", "SELECT 1 -- top \n;", Providers.BigQuery),
+                ("after ;", "SELECT 1; -- top \nSELECT 2;", Providers.BigQuery),
+                ("end", "SELECT 1;\n-- end \n", Providers.BigQuery),
+                ("tab", "-- top\t\nSELECT 1;", Providers.BigQuery),
+                ("width", "SELECT a, x,\n  SUM(amount) OVER (PARTITION BY user_id ORDER BY ts ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) AS r, b -- yy\t\t\t\nFROM t;", Providers.BigQuery),
+                ("rollup", string.Join('\n', RollupScript.Split('\n').Select(l => l + " \t")), Providers.BigQuery),
+                ("warehouse", string.Join('\n', WarehouseScript.Split('\n').Select(l => l + " \t")), Providers.BigQuery),
+                ("T-SQL top", "-- top \nSELECT 1;", Providers.SqlServer),
+                ("T-SQL list", "SELECT\n  a, -- x \n  b\nFROM t; -- y\t\nSELECT 2;\n-- end \n", Providers.SqlServer)
+            };
+            foreach (var (label, source, dialect) in scripts)
+            foreach (var eol in new[] { "\n", "\r\n" })
+            foreach (var trim in new[] { true, false })
+            foreach (var (name, options, classes) in TrailingCommentProfiles.Append(("width-120-inline", new { maxLineWidth = 120, colLayout = "inlineIfFits" }, null)))
+            {
+                var sql = source.Replace("\n", eol, StringComparison.Ordinal);
+                var r = service.Format(new FormatSqlArgs(sql, Dialect: dialect,
+                    EnabledClasses: classes is null ? null : JsonSerializer.SerializeToElement(classes, WireJson),
+                    Options: options is null ? null : JsonSerializer.SerializeToElement(options, WireJson),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true, trimTrailingWhitespace = trim }, WireJson)),
+                    null, CancellationToken.None);
+                if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
+                    failures.Add($"{label} [{name}] trim={trim} eol={JsonSerializer.Serialize(eol)} (abort={r.AbortReason}, spans={Fallbacks(r)})");
+                // The large scripts' multi-line string literals keep the spaces their lines now end in.
+                else if (trim && classes is null && label is not ("rollup" or "warehouse") && r.FormattedSql.Split('\n').Any(l => l.TrimEnd('\r').EndsWith(' ') || l.TrimEnd('\r').EndsWith('\t')))
+                    failures.Add($"{label} [{name}] eol={JsonSerializer.Serialize(eol)} kept trailing whitespace");
+            }
+            check(failures.Count == 0,
+                $"A comment that ends in spaces or a tab formats with no skipped span or abort ({failures.Count} failed: {string.Join("; ", failures.Take(5))})");
+        }
+
+        // The layouts that keep the source's line breaks ('preserve' lists in Formatter Studio, boolPos 'preserve') read a
+        // break the formatter itself prints as the source's on the next pass. A multi-line block comment prints one after
+        // itself; one after a comma (`a, /* x` ... `y */ b`) or before it or an AND/OR (`a /* x` ... `y */ , b`) laid the
+        // list out one way and the next pass another. A comment that a trailing comma's line moves above the next item
+        // broke the line after that item only on the next pass, where it is the item's own. The column list whose items
+        // end in their own comma (GROUP BY, ORDER BY) lost the break before a leading comma. Under River, a comment that
+        // starts a comma join's line printed a blank line above it on the next pass. Each made a valid statement fall back.
+        {
+            string[] statements =
+            [
+                "SELECT a, b AS c, d FROM t",
+                "SELECT a, b FROM t GROUP BY a, b ORDER BY a, b",
+                "INSERT INTO t (a, b, c) VALUES (1, 2, 3), (4, 5, 6)",
+                "UPDATE t SET a = 1, c = 2, d = 3 WHERE TRUE",
+                "SELECT a FROM t WHERE x = 1 AND y = 2 OR z = 3",
+                "SELECT f(a, b), [1, 2], STRUCT(1 AS x, 2 AS y) FROM t WHERE a IN (1, 2, 3)",
+                "SELECT ROW_NUMBER() OVER (PARTITION BY a, b ORDER BY c, d) AS rn FROM t",
+                "CREATE TABLE t (a INT64, b STRING) OPTIONS (description = 'x', labels = [('a', 'b')])",
+                "WITH x AS (SELECT 1 AS a), y AS (SELECT 2 AS b) SELECT * FROM x, y"
+            ];
+            string[] multiLine = [" /* x\n y */ ", " /* x\n y */\n", "\n/* x\n y */ "];
+            string[] singleLine = ["\n-- c\n", "\n/* c */\n", " -- c\n", " /* c */\n", "\n/* c */ "];
+            const string allPreserve = "colLayout groupOrderLayout insertColLayout updateSetLayout insertValuesLayout inListLayout windowLayout bqStructLayout bqDdlOptionsLayout cteColLayout andBreakPolicy orBreakPolicy boolPos";
+            var preserve = allPreserve.Split(' ').ToDictionary(k => k, _ => (object)"preserve");
+            var preserveProfiles = new (string Name, object? Options, object? Classes)[]
+            {
+                ("all preserve", preserve, null),
+                ("preserve, leading commas", new Dictionary<string, object>(preserve) { ["commaPos"] = "leading" }, null),
+                ("preserve, commaPos preserve, river", new Dictionary<string, object>(preserve) { ["commaPos"] = "preserve", ["clauseAlign"] = "river" }, null)
+            };
+            foreach (var stmt in statements)
+            {
+                var code = SqlFormatLexer.Tokenize(stmt, SqlFormatDialect.BigQuery).Where(t => !t.IsTrivia && !t.IsComment).ToList();
+                var failures = new List<string>();
+                for (var k = 0; k < code.Count - 1; k++)
+                {
+                    var at = code[k].Start + code[k].Length;
+                    var rest = stmt[at..].TrimStart(' ');
+                    foreach (var comment in multiLine.Concat(singleLine))
+                    {
+                        var script = "SELECT 1;\n" + stmt[..at] + comment + rest + ";\nSELECT 2;";
+                        var profiles = multiLine.Contains(comment) ? preserveProfiles.Concat(TrailingCommentProfiles) : preserveProfiles;
+                        foreach (var (name, options, classes) in profiles)
+                        {
+                            var r = Fmt(script, options, classes);
+                            if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
+                                failures.Add($"[{name}] {script} (abort={r.AbortReason}, spans={Fallbacks(r)})");
+                        }
+                    }
+                }
+                check(failures.Count == 0,
+                    $"A comment at any token boundary formats under the layouts that keep source line breaks, without a skipped span: {stmt} ({failures.Count} failed, first: {failures.FirstOrDefault()})");
+            }
+            foreach (var (sql, options, expected) in new (string, object, string)[]
+            {
+                ("SELECT a, /* x\n y */  b, c\nFROM t;", new { colLayout = "preserve" }, "    a, /* x\n y */\n    b,\n"),
+                ("SELECT a, b\nFROM t\nGROUP BY a, /* x\n y */ b;", new { groupOrderLayout = "preserve" }, "    a, /* x\n y */\n    b;"),
+                ("INSERT INTO t (a, /* x\n y */  b, c)\nVALUES (1, 2, 3);", new { insertColLayout = "preserve" }, "    a, /* x\n y */\n    b,\n"),
+                ("UPDATE t\nSET a = 1, /* a\n b */  c = 2\nWHERE TRUE;", new { updateSetLayout = "preserve" }, "    a = 1, /* a\n b */\n    c = 2\n"),
+                ("SELECT a\n-- c\n, b, d FROM t;", new { colLayout = "preserve" }, "    a,\n    -- c\n    b,\n    d\n"),
+                ("SELECT a FROM t WHERE x = 1 AND y = 2 /* x\n y */ OR z = 3;", new { boolPos = "preserve" }, "y = 2\n    /* x\n y */\n    OR z = 3;")
+            })
+            {
+                var r = Fmt(sql, options);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
+                    $"A comment that breaks a line keeps its place under {JsonSerializer.Serialize(options)}: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+
         // A Hive-partitioned external table is valid GoogleSQL: it used to raise a parse-error span.
         foreach (var (sql, expected) in new[]
         {
@@ -1425,7 +1536,8 @@ internal static class BigQueryFormatterLargeScriptChecks
                 for (var start = 1; start <= lines.Length; start++)
                 for (var end = start; end <= Math.Min(lines.Length, start + 5); end++)
                 foreach (var startColumn in new[] { 1, Math.Max(1, lines[start - 1].Length / 2) })
-                foreach (var endColumn in new[] { lines[end - 1].Length + 1, Math.Max(1, lines[end - 1].Length / 2) })
+                // A selection can also stop just short of a line's last character (an unparsed statement's `;`).
+                foreach (var endColumn in new[] { lines[end - 1].Length + 1, Math.Max(1, lines[end - 1].Length), Math.Max(1, lines[end - 1].Length / 2) }.Distinct())
                 {
                     if (end == start && endColumn <= startColumn) continue;
                     var r = service.Format(new FormatSqlArgs(sql, Dialect: Providers.BigQuery, Range: new FormatSqlRange(start, startColumn, end, endColumn),
@@ -1442,18 +1554,41 @@ internal static class BigQueryFormatterLargeScriptChecks
                     foreach (var span in spans)
                         if (!unparsed.Any(u => u.StartLine == span.StartLine && u.EndLine == span.EndLine && u.Reason == span.Reason))
                             failures.Add($"{at} reported {span.StartLine}-{span.EndLine} '{span.Reason}'");
+                    if (spans.Select(s => s.StartLine).Distinct().Count() != spans.Count)
+                        failures.Add($"{at} reported a statement twice ({string.Join(",", spans.Select(s => $"{s.StartLine}@{s.FormattedStartLine}"))})");
                     var outLines = r.FormattedSql.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').Select(l => l.Trim()).ToList();
                     foreach (var u in touched)
                     {
                         var block = lines[(u.StartLine - 1)..u.EndLine].Select(l => l.Trim()).ToList();
                         var keptAsWritten = Enumerable.Range(0, Math.Max(0, outLines.Count - block.Count + 1)).Any(i => outLines.Skip(i).Take(block.Count).SequenceEqual(block));
                         if (!keptAsWritten) failures.Add($"{at} changed the statement at lines {u.StartLine}-{u.EndLine}");
-                        var formattedLine = spans.FirstOrDefault(s => s.StartLine == u.StartLine)?.FormattedStartLine;
-                        if (formattedLine is int fl && (fl > outLines.Count || outLines[fl - 1] != lines[u.StartLine - 1].Trim()))
-                            failures.Add($"{at} placed the statement at lines {u.StartLine}-{u.EndLine} on formatted line {fl}");
+                        foreach (var formattedLine in spans.Where(s => s.StartLine == u.StartLine).Select(s => s.FormattedStartLine))
+                            if (formattedLine is int fl && (fl > outLines.Count || outLines[fl - 1] != lines[u.StartLine - 1].Trim()))
+                                failures.Add($"{at} placed the statement at lines {u.StartLine}-{u.EndLine} on formatted line {fl}");
                     }
                 }
                 check(failures.Count == 0, $"Every selection over the {label} script{(crlf ? " (CRLF)" : "")} keeps statements the formatter cannot parse as written and reports only them ({failures.Count} failures: {string.Join("; ", failures.Take(5))})");
+            }
+        }
+        // A selection cut inside a statement that ends just short of a statement the formatter cannot parse (before its `;`,
+        // or inside its last token) took that statement into the laid-out part and also kept it as cut: it was reported
+        // twice, once at the source lines it no longer has, so the warning counted two statements and Go to statement
+        // landed on a valid one.
+        foreach (var (sql, range) in new (string, FormatSqlRange)[]
+        {
+            ("SELECT a,\n  b FROM t;\nSELECT x FROM y WHERE z = 1;\nSELECT * FROM GRAPH_TABLE(\n  g MATCH (n) COLUMNS (n.x AS y)\n) AS gt;\nSELECT 3;\n", new FormatSqlRange(2, 3, 6, 8)),
+            ("SELECT a,\n  b FROM t;\nSELECT x FROM y WHERE z = 1;\nSELECT * FROM GRAPH_TABLE(\n  g MATCH (n) COLUMNS (n.x AS y)\n) AS gt;\nSELECT 3;\n", new FormatSqlRange(2, 3, 6, 7)),
+            ("SELECT a,\n  b FROM t;\nSELECT x FROM y WHERE z = 1;\nSELECT * FROM GRAPH_TABLE(g MATCH (n) COLUMNS (n.x AS y)) AS gt;\nSELECT 3;\n", new FormatSqlRange(2, 3, 4, 64))
+        })
+        {
+            foreach (var eol in new[] { "\n", "\r\n" })
+            {
+                var r = Fmt(sql.Replace("\n", eol, StringComparison.Ordinal), range: range);
+                var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+                var outLines = r.FormattedSql.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+                check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 4 && spans[0].FormattedStartLine is int fl && fl <= outLines.Length
+                    && outLines[fl - 1].StartsWith("SELECT * FROM GRAPH_TABLE(", StringComparison.Ordinal),
+                    $"A selection that stops inside an unparsed statement's end reports it once, where it was printed ({range.StartLine}:{range.StartColumn}-{range.EndLine}:{range.EndColumn}, {JsonSerializer.Serialize(eol)}, spans={string.Join(",", spans.Select(s => $"{s.StartLine}@{s.FormattedStartLine}"))}, got:\n{r.FormattedSql})");
             }
         }
         // A selection from inside a valid statement through the statements after it lays those out; the cut part stays

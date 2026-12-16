@@ -480,8 +480,9 @@ internal static class SqlFormatCore
                     break;
 
                 case TextDoc text:
-                    // Beside a leading comma the comment stays put: the next pass reads it as the comma's trailing comment.
-                    if (text.OwnLine && !atLineStart && !CurrentLineIsLeadingComma(sb))
+                    // Beside a leading comma the comment stays put: the next pass reads it as the comma's trailing comment. A
+                    // line that holds only padding (a River gutter) is already the comment's own line.
+                    if (text.OwnLine && !atLineStart && !CurrentLineIsLeadingComma(sb) && !CurrentLineIsBlank(sb))
                     {
                         stack.Add(cmd with { Doc = text with { OwnLine = false } });
                         stack.Add(cmd with { Doc = Doc.HardLine });
@@ -1460,7 +1461,7 @@ internal static class SqlFormatCore
         }
     }
 
-    // True when the line being written holds nothing but a single leading comma (and whitespace).
+    // True when the line being written holds nothing but block comments (and whitespace).
     private static bool CurrentLineIsOnlyBlockComments(StringBuilder sb)
     {
         var start = sb.Length;
@@ -1477,6 +1478,7 @@ internal static class SqlFormatCore
         return true;
     }
 
+    // True when the first non-whitespace character of the line being written is a comma.
     private static bool CurrentLineStartsWithComma(StringBuilder sb)
     {
         var first = '\0';
@@ -1487,6 +1489,17 @@ internal static class SqlFormatCore
         return first == ',';
     }
 
+    // True when the line being written holds nothing but whitespace.
+    private static bool CurrentLineIsBlank(StringBuilder sb)
+    {
+        for (var i = sb.Length - 1; i >= 0 && sb[i] is not ('\n' or '\r'); i--)
+        {
+            if (sb[i] is not (' ' or '\t')) return false;
+        }
+        return true;
+    }
+
+    // True when the line being written holds nothing but a single leading comma (and whitespace).
     private static bool CurrentLineIsLeadingComma(StringBuilder sb)
     {
         var sawComma = false;

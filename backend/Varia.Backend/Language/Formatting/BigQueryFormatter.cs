@@ -1412,7 +1412,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
     {
         var innerStart = -1;
         var innerEnd = -1;
-        var unparsed = new List<(int Start, int End, GoogleSqlUnparsedStatement Statement)>();
+        var unparsed = new List<(int Start, int CodeEnd, int End, GoogleSqlUnparsedStatement Statement)>();
         var level = new List<IReadOnlyList<GoogleSqlStatementNode>> { script.Statements };
         var nested = new Stack<IReadOnlyList<GoogleSqlStatementNode>>();
         while (level.Count > 0)
@@ -1443,7 +1443,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                         listInnerEnd = lastTok.End <= codeEnd ? lastTok.End : lastCodeTok.End;
                     }
                     if (stmt is GoogleSqlUnparsedStatement unparsedStmt)
-                        unparsed.Add((firstTok.Start, lastTok.End, unparsedStmt));
+                        unparsed.Add((firstTok.Start, lastCodeTok.End, lastTok.End, unparsedStmt));
                     nested.Clear();
                     EnqueueNestedStatementLists(stmt, nested);
                     // The stack pops the last list first: reversed, the next level keeps document order.
@@ -1463,9 +1463,10 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             return null;
 
         var outside = new List<BigQueryCutStatement>();
-        foreach (var (start, end, statement) in unparsed)
+        foreach (var (start, codeEndOfStatement, end, statement) in unparsed)
         {
-            if (innerStart >= 0 && start >= innerStart && end <= innerEnd) continue;
+            // Inside on the terms that put it in the inner range: its code, not its `;`, which a selection can stop short of.
+            if (innerStart >= 0 && start >= innerStart && codeEndOfStatement <= innerEnd) continue;
             outside.Add(new BigQueryCutStatement(start, end, statement.Span.StartLine, statement.Span.EndLine, statement.Reason.Message));
         }
         var cutsParsed = false;

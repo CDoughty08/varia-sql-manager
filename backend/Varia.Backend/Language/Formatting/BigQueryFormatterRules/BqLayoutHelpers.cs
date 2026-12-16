@@ -145,11 +145,17 @@ internal static class BqLayoutHelpers
     /// <paramref name="nextFirst"/>: <see cref="EmitLeadingComments"/> prints one there whether or not the source had it, so
     /// counting it would lay the next pass out differently from this one.
     /// </summary>
-    public static bool HasNewlineBetweenBesideComments(GoogleSqlToken prevLast, GoogleSqlToken nextFirst)
+    public static bool HasNewlineBetweenBesideComments(GoogleSqlToken prevLast, GoogleSqlToken nextFirst) =>
+        HasNewline(prevLast.TrailingTrivia) || HasNewlineBesideComments(nextFirst.LeadingTrivia);
+
+    /// <summary>
+    /// <see cref="HasNewline"/> over leading trivia without a line break that follows a multi-line block comment, which
+    /// <see cref="EmitLeadingComments"/> prints whether or not the source had it.
+    /// </summary>
+    private static bool HasNewlineBesideComments(IReadOnlyList<GoogleSqlTrivia> leadingTrivia)
     {
-        if (HasNewline(prevLast.TrailingTrivia)) return true;
         var afterMultiLineComment = false;
-        foreach (var t in nextFirst.LeadingTrivia)
+        foreach (var t in leadingTrivia)
         {
             if (t.Kind == GoogleSqlTriviaKind.NewLine)
             {
@@ -172,11 +178,19 @@ internal static class BqLayoutHelpers
         return false;
     }
 
-    /// <summary>Checks whether source had any line break between <paramref name="prevLast"/> and <paramref name="nextFirst"/>, including trivia on an intervening separator token (comma, AND, OR, etc.).</summary>
+    /// <summary>
+    /// Checks whether source had any line break between <paramref name="prevLast"/> and <paramref name="nextFirst"/>,
+    /// including trivia on an intervening separator token (comma, AND, OR, etc.). A line break after a multi-line block
+    /// comment does not count: the comment prints one there either way, so counting it laid a list that the source kept on
+    /// one line (`a, /* x` ... `y */ b`) out one way and the next pass, which sees that break, another. An item whose last
+    /// token is its own comma keeps the break before that comma in a token it no longer names: the comma then starts its
+    /// line (<see cref="HasNewlineBeforeComma"/>).
+    /// </summary>
     public static bool HasNewlineBetweenWithSeparator(GoogleSqlToken? prevLast, GoogleSqlToken? sepToken, GoogleSqlToken? nextFirst) =>
         (prevLast is not null && HasNewline(prevLast.TrailingTrivia))
-        || (sepToken is not null && (HasNewline(sepToken.LeadingTrivia) || HasNewline(sepToken.TrailingTrivia)))
-        || (nextFirst is not null && HasNewline(nextFirst.LeadingTrivia));
+        || (sepToken is not null && (HasNewlineBesideComments(sepToken.LeadingTrivia) || HasNewline(sepToken.TrailingTrivia)
+            || (ReferenceEquals(prevLast, sepToken) && (sepToken.LeadingTrivia.Count > 0 ? sepToken.LeadingTrivia[0].Column : sepToken.Column) == 1)))
+        || (nextFirst is not null && HasNewlineBesideComments(nextFirst.LeadingTrivia));
 
     /// <summary>Returns true when a single-item container had an explicit source line break after its opening token under <c>preserve</c>/<c>respectFirstBreak</c>.</summary>
     public static bool IsSingleItemContainerBroken(GoogleSqlToken? openContainerToken, GoogleSqlToken? firstItemToken, string layoutMode) =>
@@ -1704,20 +1718,30 @@ internal static class BqLayoutHelpers
             }
         }
 
+        // Whether each item breaks the line after it. An item that prints a line break (a multi-line item, a comment on its
+        // own line) does; so does one that a trailing comma's own-line comments now lead: the next pass reads them as that
+        // item's, so counting them only then laid the items after it out differently on each pass.
+        var broken = new bool[items.Count];
+        var forced = items[0].Content.HasForcedBreak;
+        for (var i = 0; i < items.Count - 1; i++)
+        {
+            broken[i] = forced || HasNewlineBetweenWithSeparator(items[i].LastToken, items[i].SourceComma, items[i + 1].FirstToken);
+            forced = items[i + 1].Content.HasForcedBreak
+                || (broken[i] && !ResolveEffectiveCommaPosForPair(ctx, commaPos, items[i].LastToken, items[i].SourceComma, items[i + 1].FirstToken)
+                    && CommaCommentsMoveBelowComma(ctx, items[i].SourceComma));
+        }
+
         var parts = new List<Doc>(items.Count * 4);
         for (var i = 0; i < items.Count; i++)
         {
             var item = items[i];
             var isLast = i == items.Count - 1;
-            var breakAfter = !isLast && (item.Content.HasForcedBreak
-                || HasNewlineBetweenWithSeparator(item.LastToken, item.SourceComma, items[i + 1].FirstToken));
+            var breakAfter = !isLast && broken[i];
 
             if (i > 0)
             {
                 var prev = items[i - 1];
-                var prevBroke = prev.Content.HasForcedBreak
-                    || HasNewlineBetweenWithSeparator(prev.LastToken, prev.SourceComma, item.FirstToken);
-                if (prevBroke)
+                if (broken[i - 1])
                 {
                     var useLeading = ResolveEffectiveCommaPosForPair(ctx, commaPos, prev.LastToken, prev.SourceComma, item.FirstToken);
                     parts.Add(EmitItemLineBreak(ctx, prev.SourceComma, item.FirstToken, useLeading, item.HasLeadingBlankLine, preserveBlankLines));
@@ -1792,6 +1816,14 @@ internal static class BqLayoutHelpers
     }
 
     /// <summary>
+    /// Whether <see cref="EmitTrailingCommaWithComments"/> prints the comments before a trailing comma below it, on their
+    /// own lines above the next item (comments that break the line, and no comment after the comma).
+    /// </summary>
+    private static bool CommaCommentsMoveBelowComma(BqFormatContext ctx, GoogleSqlToken? commaTok, Doc? lead = null) =>
+        commaTok is not null && HasLeadingComment(commaTok) && !HasTrailingComment(commaTok) && !HasTemplateBlockSentinel(ctx, commaTok.LeadingTrivia)
+        && (lead ?? EmitLeadingComments(ctx, commaTok)).HasForcedBreak;
+
+    /// <summary>
     /// Emits a trailing comma with its leading and trailing comments cleanly.
     /// When a leading-comma source had standalone comments right before <c>,</c> (e.g. <c>a -- one\n -- two\n, b</c>)
     /// and no trailing comment on the comma itself, emits <c>,</c> then <c>HardLine</c> then those comments (trimming
@@ -1805,7 +1837,7 @@ internal static class BqLayoutHelpers
             return;
         }
         var lead = EmitLeadingComments(ctx, commaTok);
-        if (lead is not EmptyDoc && lead.HasForcedBreak && !HasTrailingComment(commaTok) && !HasTemplateBlockSentinel(ctx, commaTok.LeadingTrivia))
+        if (CommaCommentsMoveBelowComma(ctx, commaTok, lead))
         {
             parts.Add(Doc.Text(","));
             parts.Add(Doc.HardLine);

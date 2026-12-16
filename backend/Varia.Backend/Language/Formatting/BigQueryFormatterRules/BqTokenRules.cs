@@ -739,7 +739,14 @@ internal static class BqTokenRules
     public static string FormatComment(BqFormatContext ctx, GoogleSqlTrivia trivia, bool canConvertToLineComment)
     {
         var orig = trivia.Text;
-        if (trivia.IsUnterminated || ctx.IsSentinelText(orig) || !ctx.Classes.Normalize)
+        if (trivia.IsUnterminated || ctx.IsSentinelText(orig))
+            return orig;
+
+        // A line comment runs to the end of its line, so the printer trims the spaces and tabs that end it. Dropping them
+        // here measures the comment as it is printed: counted, a tab there could break a line the next pass keeps whole.
+        if (ctx.Classes.Layout && ctx.PrintConfig.TrimTrailingWhitespace && trivia.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment)
+            orig = orig.TrimEnd(' ', '\t');
+        if (!ctx.Classes.Normalize)
             return orig;
 
         var updated = orig;

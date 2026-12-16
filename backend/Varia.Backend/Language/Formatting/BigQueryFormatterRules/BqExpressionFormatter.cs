@@ -1733,11 +1733,13 @@ internal static class BqExpressionFormatter
 
             var hasSentinelInGap = s.LeadingOp is not null
                 && BqLayoutHelpers.HasTemplateBlockSentinelInGap(ctx, segments[i - 1].LastToken, s.LeadingOp, s.FirstToken);
+            // Under preserve an operator stays after its operand when the source had it there, unless a multi-line block
+            // comment leads it: that comment ends its line, so the operator starts the next one, where the next pass reads it.
             var useAfter = hasSentinelInGap
                 ? (segments[i - 1].LastToken is { } prevTok && !BqLayoutHelpers.HasNewlineBetween(prevTok, s.LeadingOp!))
                 : boolPos == "after"
                     || (boolPos == "preserve" && s.LeadingOp is not null && segments[i - 1].LastToken is { } pl
-                        && !BqLayoutHelpers.HasNewlineBetween(pl, s.LeadingOp));
+                        && !BqLayoutHelpers.HasNewlineBetween(pl, s.LeadingOp) && !BqLayoutHelpers.HasLeadingMultiLineComment(s.LeadingOp));
 
             if (useAfter)
             {
