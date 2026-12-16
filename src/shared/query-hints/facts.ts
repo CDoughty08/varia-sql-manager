@@ -76,7 +76,7 @@ const item = z.discriminatedUnion('kind', [
   }),
   z.strictObject({ ...named, kind: z.literal('source'), path: objectPath.optional(), local: z.literal(true).optional(),
     definitionId: id.optional(), usage: z.enum(['read', 'write']).optional() }),
-  z.strictObject({ ...operand, kind: z.literal('expression') }),
+  z.strictObject({ ...operand, kind: z.literal('expression'), form: z.literal('column').optional() }),
   z.strictObject({ ...site, kind: z.literal('conversion'), conversion }),
   z.strictObject({ ...typed, kind: z.literal('target'), ordinal, implicit: z.literal(true).optional() }),
   z.strictObject({ ...site, kind: z.literal('argument'), argument }),
@@ -289,6 +289,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
   if (value.isIncomplete !== (value.reasons.length > 0) || new Set(value.reasons).size !== value.reasons.length) return false
   if (passive && !passive.connected && value.edges.some(edge => edge.evidence === 'index')) return false
   const items = new Map<number, QueryHintItem>()
+  const replacementColumns = new Set<number>()
   const scopes = new Map<number, ScopeState>()
   const encoder = new TextEncoder()
   const typeBytes = ({ base, collation }: QueryHintDataType) => encoder.encode(base).length + (collation ? encoder.encode(collation).length : 0)
@@ -467,6 +468,12 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
         if (passive && fact && 'evidence' in fact && (!localEvidence(fact.evidence) || !passive.connected && fact.evidence === 'index')) return false
       }
       if (node.kind === 'output' || node.kind === 'expression') {
+        if (node.kind === 'expression' && node.form === 'column') {
+          if (value.provider !== 'bigquery' || !node.type || !('value' in node.type) || node.sourceFree ||
+            !node.name || !('value' in node.name) || node.name.evidence !== 'syntax' ||
+            passive && !passive.families.some(id => id === 'implicitConversion' || id === 'narrowing')) return false
+          replacementColumns.add(node.id)
+        }
         if (node.qualifier && !node.origin) return false
         if (node.sourceFree && (node.origin || node.relation !== undefined)) return false
         for (const part of node.origin ?? []) metadataBytes += encoder.encode(part).length
@@ -498,7 +505,8 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
       for (const id of node.replacements) {
         const part = items.get(id)
         if (++sourceRefs > queryHintLimits.edges || part?.kind !== 'expression' || !part.name || !('value' in part.name) ||
-          part.scope !== node.scope || part.span.start < node.span.start || part.span.end > node.span.end) return false
+          part.scope !== node.scope || part.span.start < node.span.start || part.span.end > node.span.end ||
+          part.form === 'column' && !replacementColumns.delete(id)) return false
       }
     }
     if (node.sources && (node.source !== undefined || new Set(node.sources).size !== node.sources.length)) return false
@@ -508,7 +516,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
       if (source.path) referenced.add(JSON.stringify(source.path))
     }
   }
-  return referenced.size === paths.size && validLinks(value, items, scopes)
+  return !replacementColumns.size && referenced.size === paths.size && validLinks(value, items, scopes)
 }
 
 function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, scopes: Map<number, ScopeState>): boolean {

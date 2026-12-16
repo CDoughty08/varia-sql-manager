@@ -236,10 +236,14 @@ internal sealed partial class GoogleSqlQueryHints
             var origin = Resolve(operand, sources);
             var value = typed ? Infer(item.Expression, sources, scope) : Unsupported;
             if (typed && value.Type is null && !value.UntypedNull) facts.Incomplete(value.Reason);
+            // A nested field can prove a column conversion without establishing
+            // a direct base-column link. Leave the navigation proof independent.
+            var form = Form(item.Expression, true);
             if (!Add(new QueryHintItem(next++, "expression", Span(item.Expression), Scope: scope,
                 Name: new(Identifier(item.Alias), "syntax"), Type: value.Type is null ? null : new(Display(value), value.Evidence),
+                Form: value.Type is not null && value.Column && form == "column" ? "column" : null,
                 Origin: origin?.Path, Qualifier: origin?.Input.Alias,
-                Relation: origin?.Input.Id, SourceFree: Form(item.Expression, true) == "literal" ? true : null))) return false;
+                Relation: origin?.Input.Id, SourceFree: form == "literal" ? true : null))) return false;
         }
         if (!Follow) return true;
         for (var i = 0; i < replacements.Count; i++)

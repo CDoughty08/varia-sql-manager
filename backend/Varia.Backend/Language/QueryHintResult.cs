@@ -129,7 +129,11 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             item.SetOperator is not null || item.Destination is not null || item.ValuesRow is not null ||
             item.Kind is "source" or "star" or "ordinal" && (item.Type is not null || item.Nullable is not null) ||
             item.Kind == "star" && item.Name is not null) throw Invalid();
-        if (item.Kind != "output" && (item.Form is not null || item.AliasEnd is not null || item.AliasStart is not null) ||
+        if (item.Kind != "output" && (item.AliasEnd is not null || item.AliasStart is not null || item.NullExtended is not null) ||
+            item.Kind != "output" && item.Form is not null && (item is not
+                { Kind: "expression", Form: "column", Type.Value: not null, Name.Evidence: "syntax", SourceFree: null } ||
+                request.Context.ProviderId != Providers.BigQuery ||
+                !request.Families.Any(f => f is "implicitConversion" or "narrowing")) ||
             item.AliasStart is { } aliasStart && (request.Context.ProviderId != Providers.SqlServer ||
                 item.AliasEnd is not null || aliasStart < items[item.Scope!.Value].Span.Start ||
                 !new QueryHintSpan(aliasStart, item.Span.Start).Valid(request.Text)) ||
@@ -287,6 +291,8 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
     {
         if (exhausted) return QueryHintResult.Budget(request.Version, request.Context.ProviderId, sequence);
         var unreferenced = projections.Count > 0 ? projections.Keys.ToHashSet() : null;
+        var replacementColumns = items.Values.Where(i => i is { Kind: "expression", Form: "column" })
+            .Select(i => i.Id).ToHashSet();
         foreach (var item in items.Values)
         {
             if (item.Relation is { } relation && (!items.TryGetValue(relation, out var input) || input.Kind != "source" || input.Scope != item.Scope))
@@ -301,9 +307,10 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                 foreach (var key in item.Replacements)
                     if (!items.TryGetValue(key, out var expression) || expression.Kind != "expression" ||
                         expression.Scope != item.Scope || expression.Name?.Value is null ||
-                        expression.Span.Start < item.Span.Start || expression.Span.End > item.Span.End) throw Invalid();
+                        expression.Span.Start < item.Span.Start || expression.Span.End > item.Span.End ||
+                        expression.Form == "column" && !replacementColumns.Remove(key)) throw Invalid();
         }
-        if (unreferenced is { Count: > 0 }) throw Invalid();
+        if (unreferenced is { Count: > 0 } || replacementColumns.Count != 0) throw Invalid();
         return new(request.Version, request.Context.ProviderId, [.. items.Values], edges, reasons.Count != 0, [.. reasons],
             cold.Count == 0 ? null : [.. cold.Take(MaxCold)], cold.Count > MaxCold ? true : null, cold.Count > 0 ? cold.Count : null, sequence,
             projections.Count > 0 ? [.. projections.Values] : null);

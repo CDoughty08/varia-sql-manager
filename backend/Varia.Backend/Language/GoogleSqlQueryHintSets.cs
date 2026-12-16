@@ -104,7 +104,10 @@ internal sealed partial class GoogleSqlQueryHints
         if (definition is not null)
         {
             definition.Unknown = !stable;
-            if (request.WantsStars && stable && branches.Count == 1) definition.StarColumns = Shape(query);
+            // A named projection over an unknown array can still prove its own
+            // expressions, even when no wildcard or mapping family is active.
+            if (stable && branches.Count == 1 && (request.WantsStars || Projects || Conversions))
+                definition.StarColumns = Shape(query);
         }
         // Let the renderer stitch only full shapes in the original first-arm order.
         // A nested definition can share a parent with unrelated branches, so it is

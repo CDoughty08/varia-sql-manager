@@ -54,6 +54,18 @@ internal static partial class GoogleSqlQueryHintChecks
                 [{ Type.Value.Base: "INT64", Nullable.Value: false }, { Type.Value.Base: "INT64", Nullable.Value: false }] &&
                 retained.Edges.Count == 0, extra + " preserves an independent constant above an opaque array");
         }
+        const string implicitArray = "WITH c AS (SELECT 7 AS n FROM (SELECT @items AS xs) d CROSS JOIN d.xs x) SELECT c.n FROM c";
+        foreach (var families in new string[][] { ["outputType"], ["outputType", "lineage"],
+            ["outputType", "insertTarget"], ["outputType", "starAction"] })
+        {
+            var retained = Bind(implicitArray, families);
+            check(retained.Items.Count(i => i is { Kind: "output", Type.Value.Base: "INT64" }) == 2 &&
+                retained.Edges.Count == 0, "an implicit unknown array preserves independent output types without an origin");
+        }
+        var foldedSources = Bind("SELECT `né` FROM (SELECT 1 AS `Né`) a CROSS JOIN (SELECT 's' AS `né`) b",
+            ["outputType", "lineage"]);
+        check(foldedSources.Items.Last(i => i.Kind == "output") is { Type: null, Origin: null, Relation: null } &&
+            foldedSources.Edges.Count == 0, "a competing local case variant suppresses both type and lineage");
         var mixedArray = Bind("WITH c AS (SELECT 7 AS n, x AS v FROM UNNEST(@items) x) " +
             "SELECT c.*, c.n AS k, c.v AS u FROM c", ["starAction", "lineage", "outputType"]);
         check(mixedArray.Items.Any(i => i is { Kind: "output", Name.Value: "k", Type.Value.Base: "INT64" }) &&
@@ -173,6 +185,14 @@ internal static partial class GoogleSqlQueryHintChecks
         check(Bind("SELECT id, id.id FROM UNNEST([STRUCT('s' AS id)]) AS id").Items is
             [_, { Type: null, Nullable: null }, { Type.Value.Base: "STRING" }],
             "a field named like its value table needs a qualifier to establish its type");
+        foreach (var sql in new[]
+        {
+            "SELECT e.x FROM UNNEST([STRUCT(1 AS x, STRUCT('s' AS x) AS e)]) AS e",
+            "SELECT `cÉ`.x FROM UNNEST([STRUCT(1 AS x, STRUCT('s' AS x) AS `cé`)]) AS `cÉ`",
+            "SELECT `cÉ` FROM UNNEST([STRUCT('s' AS `cé`)]) AS e WITH OFFSET AS `cÉ`"
+        })
+            check(Bind(sql).Items is [_, { Type: null, Nullable: null }],
+                "an UNNEST alias or offset cannot override a competing element path");
         check(Bind("SELECT item FROM (SELECT [1] AS ids) d CROSS JOIN `d.ids` AS item") is { IsIncomplete: true } quoted &&
             quoted.Items.All(i => i.Name?.Value != "item" || i.Type is null),
             "a single quoted table name cannot prove an implicit UNNEST even when an array path has the same spelling");
@@ -293,6 +313,14 @@ internal static partial class GoogleSqlQueryHintChecks
                 Origin: ["s", "x"], Span: var wrappedSite } &&
             wrappedOwner == wrappedRelation && wrappedSql[wrappedSite.Start..wrappedSite.End] == "((s.x))",
             "a parenthesized replacement retains its column proof and entire display span");
+        const string nestedWrite = "CREATE TEMP TABLE dst(x STRING(2)); " +
+            "INSERT dst SELECT s.* EXCEPT(rec) REPLACE ((s.rec.v) AS x) " +
+            "FROM (SELECT 'old' AS x, STRUCT('long' AS v) AS rec) s";
+        var nestedWriteFacts = Bind(nestedWrite, ["narrowing"]);
+        check(nestedWriteFacts.Items.Single(i => i.Kind == "star") is { Replacements: [var nestedPiece] } &&
+            nestedWriteFacts.Items[nestedPiece] is { Form: "column", Type.Value.Base: "STRING", Relation: null, Origin: null,
+                Span: var nestedPath } && nestedWrite[nestedPath.Start..nestedPath.End] == "(s.rec.v)",
+            "a replacement field can prove a column conversion without a direct lineage link");
         var missing = Bind(target + "SELECT * REPLACE (s.missing AS x) FROM (SELECT 1 AS x) s", ["narrowing", "trace"]);
         check(missing.Items.Single(i => i.Kind == "star").Replacements is [var unsolved] &&
             missing.Items[unsolved] is { Type: null, Origin: null, Relation: null } && missing.Edges.Count == 0,

@@ -27,19 +27,22 @@ async function positions(labels) {
   }))
 }
 
-async function pasteScript(page, mod, application, sql) {
-  // Paste to preserve the fixture's exact columns. Simulated multiline typing invokes auto-indent.
+// Exercise Monaco's clipboard handlers with a private payload. This keeps the user's
+// clipboard intact and preserves fixture columns without typing's auto-indent.
+async function pasteScript(page, mod, sql) {
   await editorTextbox(page).focus()
   await page.keyboard.press(`${mod}+A`)
-  await application.evaluate(({ clipboard }, text) => clipboard.writeText(text), sql)
-  await page.keyboard.press(`${mod}+V`)
+  await editorTextbox(page).evaluate((input, text) => {
+    const data = new DataTransfer()
+    data.setData('text/plain', text)
+    input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }))
+  }, sql)
   await expect.poll(async () => (await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(sql)
 }
 
-export async function checkQueryHintEditor(page, mod, application) {
+export async function checkQueryHintEditor(page, mod) {
   const sql = 'SELECT\n    [a],\n    customer_name,  -- billing contact\n    total\nFROM dbo.Invoices'
-  await pasteScript(page, mod, application, sql)
-  await application.evaluate(({ clipboard }) => clipboard.writeText('before copying'))
+  await pasteScript(page, mod, sql)
   await page.keyboard.press('Escape')
   const labels = queryHintLabels(page)
   const original = await snapshot(page)
@@ -80,13 +83,16 @@ export async function checkQueryHintEditor(page, mod, application) {
   // Copy exactly the selected SQL. Pasting into the same editor also exercises synchronous invalidation.
   await editorTextbox(page).focus()
   await page.keyboard.press(`${mod}+A`)
-  await page.keyboard.press(`${mod}+C`)
+  const copied = await editorTextbox(page).evaluate(input => {
+    const data = new DataTransfer()
+    input.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: data }))
+    return data.getData('text/plain').replaceAll('\r\n', '\n')
+  })
+  expect(copied).toBe(sql)
   await page.keyboard.insertText('SELECT 0')
   await expect(labels).toHaveCount(0)
   await expect(queryHintActions(page)).toHaveCount(0)
-  await page.keyboard.press(`${mod}+A`)
-  await page.keyboard.press(`${mod}+V`)
-  await expect.poll(async () => (await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(sql)
+  await pasteScript(page, mod, copied)
   await dispose(page)
   console.log('Query hints preserve SQL, selection and scroll and support aligned and compact layouts, inspection and overflow.')
 }
@@ -292,12 +298,12 @@ async function configure(page, application, failures) {
   await editorTextbox(page).focus()
 }
 
-async function checkConversions(page, mod, application, provider, languageCalls) {
+async function checkConversions(page, mod, provider, languageCalls) {
   const google = provider === 'bigquery'
   const sql = conversionSql[provider]
   const predicate = google ? '[INT64 → NUMERIC]' : '[smallint → int]'
   const risk = google ? '[Too long · STRING → STRING(3) · characters]' : '[Risk · varchar(12) → varchar(3) · bytes]'
-  await pasteScript(page, mod, application, sql)
+  await pasteScript(page, mod, sql)
   await page.keyboard.press('Escape')
   await settings(page, { enabled: true, defaultMode: 'off', 'implicitConversion.mode': 'always',
     'narrowing.mode': 'off', 'appearance.maxWidth': 490 })
@@ -338,12 +344,12 @@ async function checkConversions(page, mod, application, provider, languageCalls)
     'appearance.labels': null, 'appearance.maxWidth': null })
 }
 
-async function checkInference(page, mod, application) {
+async function checkInference(page, mod) {
   await settings(page, {
     defaultMode: 'off', 'outputType.mode': 'always', 'nullability.mode': 'always', 'nullability.origin': true,
     'outputType.direct': false, 'outputType.computed': true, 'outputType.aggregates': true, 'outputType.windows': true
   })
-  await pasteScript(page, mod, application, inferenceSample)
+  await pasteScript(page, mod, inferenceSample)
   await page.keyboard.press('Escape')
   const extended = '[nullable · source not null]'
   await expect(labels(page)).toHaveText(['[decimal(23,6)]', '[decimal(38,2)]', '[bigint]', extended])
@@ -363,10 +369,10 @@ async function checkInference(page, mod, application) {
   await expect(labels(page)).toHaveCount(0)
 }
 
-async function checkKeyHints(page, mod, application, google = false) {
+async function checkKeyHints(page, mod, google = false) {
   const script = sample => google ? sample.replace('SUBSTRING', 'SUBSTR') : sample
   const paste = async sample => {
-    await pasteScript(page, mod, application, script(sample))
+    await pasteScript(page, mod, script(sample))
     await page.keyboard.press('Escape')
   }
   await paste(keySample)
@@ -406,9 +412,9 @@ async function checkKeyHints(page, mod, application, google = false) {
     'insertTarget.mode': null, 'insertTarget.implicit': null, 'appearance.maxWidth': null, 'appearance.labels': null })
 }
 
-async function checkMappings(page, mod, application) {
+async function checkMappings(page, mod) {
   await settings(page, { defaultMode: 'off', 'insertTarget.mode': 'always' })
-  await pasteScript(page, mod, application, valuesSample)
+  await pasteScript(page, mod, valuesSample)
   const row = ['[→ CustomerId]', '[→ PostalCode]']
   await expect(labels(page)).toHaveText(row)
   await captureEditor(page, 'values-first')
@@ -416,7 +422,7 @@ async function checkMappings(page, mod, application) {
   await expect(labels(page)).toHaveText([...row, ...row])
   await captureEditor(page, 'values-all')
   await settings(page, { 'insertTarget.rows': null })
-  await pasteScript(page, mod, application, importSample)
+  await pasteScript(page, mod, importSample)
   await page.keyboard.press('Escape')
   await expect(editorLines(page).filter({ hasText: 'account' }).first()).toBeVisible()
   const word = await editorWordPoint(page, 'account')
@@ -491,7 +497,7 @@ async function checkMappings(page, mod, application) {
     await expect(marks).toHaveCount(0)
   }
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(importSample)
-  await pasteScript(page, mod, application, scopeSample)
+  await pasteScript(page, mod, scopeSample)
   await page.keyboard.press('Escape')
   await settings(page, { 'lineage.mode': 'always', 'lineage.source': 'base', 'lineage.qualification': 'full' })
   await expect(labels(page)).toHaveText(['[← dbo.Orders.Total]', '[← dbo.Orders.Total]'])
@@ -506,12 +512,12 @@ async function checkMappings(page, mod, application) {
   await expect(queryTraceHighlights(page, 'background')).toHaveCount(4)
   await capture('trace-cte')
   await page.keyboard.press('Escape')
-  await checkTraceInputs(page, mod, application)
+  await checkTraceInputs(page, mod)
   await settings(page, { enabled: false, 'trace.pin': null, 'trace.trigger': null, 'trace.mode': null, defaultMode: 'statement' })
 }
 
-async function checkTraceInputs(page, mod, application) {
-  await pasteScript(page, mod, application, traceSample)
+async function checkTraceInputs(page, mod) {
+  await pasteScript(page, mod, traceSample)
   await page.keyboard.press('Escape')
   const gross = await editorWordPoint(page, 'gross')
   const customer = await editorWordPoint(page, 'customer_id')
@@ -552,8 +558,8 @@ async function checkTraceInputs(page, mod, application) {
   await expect(marks).toHaveCount(0)
 }
 
-async function checkWildcards(page, mod, application, languageCalls) {
-  await pasteScript(page, mod, application, starSample)
+async function checkWildcards(page, mod, languageCalls) {
+  await pasteScript(page, mod, starSample)
   await page.keyboard.press('Escape')
   await editorTextbox(page).focus()
   const lookups = (await languageCalls('language.lookup')).length
@@ -585,9 +591,9 @@ async function checkWildcards(page, mod, application, languageCalls) {
   await captureEditor(page, 'star-expanded')
   await page.keyboard.press(`${mod}+Z`)
   await expect.poll(async () => (await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(starSample)
-  await checkWideStar(page, mod, application)
+  await checkWideStar(page, mod)
   await settings(page, { 'starAction.mode': 'off', 'insertTarget.mode': 'always' })
-  await pasteScript(page, mod, application, starMappingSample)
+  await pasteScript(page, mod, starMappingSample)
   await page.keyboard.press('Escape')
   const target = await editorWordPoint(page, 'BuyerKey')
   await page.mouse.click(target.x, target.y)
@@ -613,9 +619,9 @@ async function checkWildcards(page, mod, application, languageCalls) {
   await expect(actions).toHaveCount(0)
 }
 
-async function checkWideStar(page, mod, application) {
+async function checkWideStar(page, mod) {
   await settings(page, { 'starAction.detail': 'detailed' })
-  await pasteScript(page, mod, application, wideStarSample)
+  await pasteScript(page, mod, wideStarSample)
   await page.keyboard.press('Escape')
   const action = queryHintActions(page)
   await expect(action).toHaveText('Expand * · 201 columns')
@@ -646,7 +652,7 @@ async function checkWideStar(page, mod, application) {
 export async function checkSqlServerHints(page, mod, application, languageCalls, connectionId, failures) {
   const requests = () => languageCalls('language.queryHints')
   const before = await activity(languageCalls)
-  await pasteScript(page, mod, application, hintSamples.sqlserver)
+  await pasteScript(page, mod, hintSamples.sqlserver)
   await page.keyboard.press('Escape')
   expect(await requests()).toHaveLength(0)
   await settings(page, { enabled: true, defaultMode: 'off', typingPause: 100 })
@@ -801,17 +807,17 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await palette(page, 'Toggle Query Hints for This Tab')
   await expect(labels(page)).toHaveText(complete)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.sqlserver)
-  await checkInference(page, mod, application)
-  await checkKeyHints(page, mod, application)
-  await checkConversions(page, mod, application, 'sqlserver')
-  await checkMappings(page, mod, application)
+  await checkInference(page, mod)
+  await checkKeyHints(page, mod)
+  await checkConversions(page, mod, 'sqlserver')
+  await checkMappings(page, mod)
   await expect(labels(page)).toHaveCount(0)
-  await checkWildcards(page, mod, application, languageCalls)
+  await checkWildcards(page, mod, languageCalls)
   expect(await activity(languageCalls)).toEqual(before)
   console.log('Query hints: SQL Server types, keyboard inspection, visibility, presets, conflicts, hold and overflow passed.')
 }
 
-export async function checkBigQueryHints(page, mod, application, languageCalls, connectionId) {
+export async function checkBigQueryHints(page, mod, languageCalls, connectionId) {
   // Isolate hint activity before the first edit. Cost hygiene debounces its own
   // language.lookup and could otherwise run between the two wildcard checks.
   expect(await page.evaluate(() => window.varia.updateSettings({
@@ -819,7 +825,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   }))).toMatchObject({ ok: true })
   const before = await activity(languageCalls)
   const disabled = (await languageCalls('language.queryHints')).length
-  await pasteScript(page, mod, application, hintSamples.bigquery)
+  await pasteScript(page, mod, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   // Keep global types disabled. The saved BigQuery override must survive the restart.
   await settings(page, { enabled: true, 'outputType.mode': 'off', 'nullability.mode': 'off' })
@@ -830,12 +836,12 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   expect(calls.every(call => call.params.context.providerId === 'bigquery')).toBe(true)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.bigquery)
   await settings(page, { 'trace.mode': 'off' })
-  await pasteScript(page, mod, application, groupedSample)
+  await pasteScript(page, mod, groupedSample)
   await expect(labels(page)).toHaveText(['[id]', '[customer]'])
   await captureEditor(page, 'group-by')
   await settings(page, { enabled: false, 'trace.mode': null })
   await expect(labels(page)).toHaveCount(0)
-  await pasteScript(page, mod, application, namedSample)
+  await pasteScript(page, mod, namedSample)
   await page.keyboard.press('Escape')
   // Isolate name-based mappings from the saved literal type override.
   await settings(page, { enabled: true, 'outputType.bigquery.mode': 'off', 'setMapping.mode': 'always', 'setMapping.positions': false, 'setMapping.typeDetail': false })
@@ -848,7 +854,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await expect(labels(page)).toHaveCount(0)
   await settings(page, { enabled: false, 'outputType.bigquery.mode': 'always', 'setMapping.mode': null,
     'setMapping.positions': null, 'setMapping.byName': null, 'setMapping.typeDetail': null })
-  await pasteScript(page, mod, application, nestedSample)
+  await pasteScript(page, mod, nestedSample)
   await page.keyboard.press('Escape')
   await settings(page, { enabled: true, 'outputType.depth': 2, 'outputType.computed': true, 'outputType.windows': true })
   const nested = ['[INT64]', '[FLOAT64]', '[INT64]']
@@ -866,11 +872,11 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(nestedSample)
   await settings(page, { enabled: false, 'outputType.bigquery.mode': 'off', 'outputType.depth': null,
     'outputType.computed': null, 'outputType.windows': null })
-  await checkConversions(page, mod, application, 'bigquery', languageCalls)
+  await checkConversions(page, mod, 'bigquery', languageCalls)
   await expect(labels(page)).toHaveCount(0)
-  await checkKeyHints(page, mod, application, true)
+  await checkKeyHints(page, mod, true)
   await settings(page, { 'outputType.bigquery.mode': 'always' })
-  await pasteScript(page, mod, application, googleStarSample)
+  await pasteScript(page, mod, googleStarSample)
   await page.keyboard.press('Escape')
   const lookups = (await languageCalls('language.lookup')).length
   await settings(page, { enabled: true, defaultMode: 'off', 'starCount.mode': 'always', 'starPreview.mode': 'always' })
@@ -886,7 +892,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(googleStarSample)
   expect(await languageCalls('language.lookup')).toHaveLength(lookups)
   await settings(page, { enabled: false, defaultMode: 'statement', 'starCount.mode': null, 'starPreview.mode': null })
-  await pasteScript(page, mod, application, hintSamples.bigquery)
+  await pasteScript(page, mod, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect(await activity(languageCalls)).toEqual(before)
   expect(await page.evaluate(() => window.varia.updateSettings({

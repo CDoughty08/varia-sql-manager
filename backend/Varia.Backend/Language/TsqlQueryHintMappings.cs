@@ -14,7 +14,8 @@ internal sealed partial class TsqlQueryHints
                 (!sets || source.Select is QuerySpecification) &&
                 (!starLabels || source.Select is QuerySpecification query && !HasStar(query))) return;
         }
-        implicitList = insert.Columns.Count == 0 && insert.OutputClause is null && insert.OutputIntoClause is null
+        implicitList = insert.Columns.Count == 0 && insert.OutputClause is null && insert.OutputIntoClause is null &&
+            insert.InsertSource is SelectInsertSource or ValuesInsertSource { IsDefaultValues: false, RowValues.Count: > 0 }
             ? OmittedList(statement) : null;
         // An unproved destination list cannot authorize assignments. The SELECT's own star sources,
         // local projection and set positions are independent of the destination order.

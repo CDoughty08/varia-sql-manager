@@ -36,6 +36,7 @@ it('registers the working projection controls and no future settings', () => {
   }
   const depth = 'textEditor.queryHints.outputType.depth'
   expectTypeOf<SettingsValues[typeof depth]>().toEqualTypeOf<number>()
+  expect(activeHintSettings.definitions.find(def => def.key === depth)?.description).toContain('ARRAY<STRUCT<INT64>>')
   for (const value of [-1, 0, 1, 8, 9, 1.5]) {
     expect(settingsPatchSchema.safeParse({ [depth]: value }).success).toBe(Number.isInteger(value) && value >= 0 && value <= 8)
   }

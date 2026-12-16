@@ -243,11 +243,16 @@ describe('wildcard mappings', () => {
       ...items.slice(0, 4).map(node => node.kind === 'target' ? { ...node, type: target } : node), star, items[5],
       { kind: 'expression', id: 11, scope: 3, name: name('b'), span: span(25), type: { value: { base: 'STRING' }, evidence: 'inferred' } }
     ] }
-    const render = (at: number) => stitchWildcardMappings(data, [{ ...site, star, columns: [
+    const render = (at: number, column = false) => stitchWildcardMappings(column ? {
+      ...data, items: data.items.map(node => node.kind === 'expression' ? { ...node, form: 'column' as const } : node)
+    } : data, [{ ...site, star, columns: [
       site.columns[0], { ...site.columns[1], replaced: true, replacementSpan: span(at) }
     ] }], 100)
     expect(risks(render(25))).toEqual(['#2 b · Risk · STRING → STRING(3) · characters'])
     expect(risks(render(25), { 'textEditor.queryHints.narrowing.columnOnly': true })).toEqual([])
+    expect(risks(render(25, true), { 'textEditor.queryHints.narrowing.columnOnly': true }))
+      .toEqual(['#2 b · Risk · STRING → STRING(3) · characters'])
+    expect(risks(render(24, true), { 'textEditor.queryHints.narrowing.columnOnly': true })).toEqual([])
     expect(risks(render(24))).toEqual([])
     const literal = (text: string) => {
       const location = span(25, text.length)

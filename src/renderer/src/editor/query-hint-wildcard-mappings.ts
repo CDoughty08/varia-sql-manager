@@ -143,7 +143,7 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
           const type = projectedType(facts.provider, typeOf(expr))
           if (type) types.set(node.id, type)
           if (expr.sourceFree) literals.set(node.id, expr.span)
-          if (expr.relation !== undefined) columns.add(node.id)
+          if (expr.form === 'column') columns.add(node.id)
           break
         }
       }
