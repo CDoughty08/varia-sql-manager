@@ -162,7 +162,7 @@ internal sealed partial class TsqlQueryHints
                 WildcardMatch: route && !known ? "position" : null), null));
             var first = Project(query, scope, 0);
             if (OverBudget) return;
-            if (stars && first >= 0 && HasStar(query))
+            if ((route || starLabels || trace || lineage) && first >= 0 && HasStar(query))
                 PlanStars(clause, query, first);
             // A failed local binding leaves no output list for this branch. Never link a partial route.
             if (first < 0) matches = false;

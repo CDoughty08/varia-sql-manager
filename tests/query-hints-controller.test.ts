@@ -484,7 +484,7 @@ describe('column trace in Monaco', () => {
     expect(controller.hasTrace(tab)).toBe(false)
   })
 
-  it('re-proves a pinned origin and hop when a different wildcard enters or leaves the viewport', async () => {
+  it('re-proves a pinned origin and hop across wildcard visibility and appearance changes', async () => {
     const sql = insert + ';\nSELECT * FROM (SELECT 1 AS x) d'
     const start = sql.indexOf('(SELECT')
     const star = sql.indexOf('*')
@@ -496,7 +496,7 @@ describe('column trace in Monaco', () => {
         { kind: 'source', id: 5, scope: 3, name: { value: 'd', evidence: 'syntax' }, local: true, span: { start, end: sql.length } }
       ]
     })
-    const { editor, controller, slot, model, queryHints, resolveStars } = fixture({
+    const { editor, controller, slot, model, queryHints, resolveStars, settings } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.trace.mode': 'onDemand',
       'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command'
     }, 1, { text: sql, graph })
@@ -511,6 +511,9 @@ describe('column trace in Monaco', () => {
     ranges.mockReturnValue([new monaco.Range(1, 1, 2, 30)])
     await tick()
     expect(resolveStars).toHaveBeenCalledOnce()
+    settings.set({ 'textEditor.queryHints.appearance.brackets': false })
+    await tick()
+    expect(resolveStars).toHaveBeenCalledTimes(2)
     expect(controller.stepTrace(tab, -1)).toBe(true)
     expect(editor.getSelection()).toEqual(origin)
     ranges.mockReturnValue([new monaco.Range(1, 1, 1, 26)])
@@ -523,7 +526,7 @@ describe('column trace in Monaco', () => {
     expect(controller.stepTrace(tab, 1)).toBe(true)
     await tick()
     expect(controller.hasTrace(tab)).toBe(false)
-    expect(resolveStars).toHaveBeenCalledTimes(2)
+    expect(resolveStars).toHaveBeenCalledTimes(3)
     model.setValue(sql + ' ')
     finish([])
     await tick()

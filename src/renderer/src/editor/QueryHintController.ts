@@ -339,6 +339,11 @@ export class QueryHintController implements Disposable {
       } else if ((reconfigure || repaint === slot) && previous?.families.includes('trace') && slot.demand.families.includes('trace')) {
         // Changing the requested families can evict this graph synchronously in demandChanged.
         if (familiesChanged) slot.trace.suspendPin()
+        else if (reconfigure && slot.stars && slot.facts) {
+          // Rebuilding the wildcard view also replaces its stitched graph. Save the
+          // route while it still owns the view and re-prove it after resolution.
+          slot.trace.suspendPin({ previous: slot.facts, next: slot.facts })
+        }
         if (reconfigure) {
           // A setting can revoke a pending expansion without changing the requested families.
           slot.stars?.dispose()

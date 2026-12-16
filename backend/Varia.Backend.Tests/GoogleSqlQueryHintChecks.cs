@@ -1101,6 +1101,25 @@ internal static partial class GoogleSqlQueryHintChecks
         check(Stars("SELECT * FROM Sales.FullWidth; SELECT * FROM Sales.orders") is
             { Reasons: ["budget"], Projections: null, Items.Count: 0, Edges.Count: 0 },
             "a second projection exceeding the cumulative column budget retires the whole graph");
+        var unrelated = Stars("SELECT * FROM Sales.FullWidth; SELECT * FROM Sales.orders; " +
+            "INSERT Sales.Target (dest) SELECT 1 AS src", "outputType", "insertTarget");
+        check(unrelated is { Projections: null, Reasons: ["unknownWidth"], Edges: [{ Kind: "assigns", From: var src }] } &&
+            unrelated.Items[src] is { Name.Value: "src", Type.Value.Base: "INT64" } &&
+            unrelated.Items.Count(i => i.Kind == "star" && i.Source is null) == 2,
+            "unrelated GoogleSQL wildcards cannot spend the column budget of a later typed INSERT");
+        foreach (var (sql, family) in new[]
+        {
+            ("SELECT 1, * FROM Sales.orders UNION ALL SELECT 2, 3, 4", "insertTarget"),
+            ("INSERT Sales.Target (a, b, c) SELECT 1, * FROM Sales.orders", "setMapping"),
+            ("SELECT 1 AS x, * FROM Sales.orders UNION ALL CORRESPONDING SELECT 2 AS x", "setMapping")
+        })
+        {
+            var unmapped = Stars(sql, "outputType", family);
+            check(unmapped.Projections is null && unmapped.Items.Any(i => i.Type?.Value?.Base == "INT64") &&
+                unmapped.Items.Any(i => i is { Kind: "star", Source: null, Sources: null }) &&
+                unmapped.Items.All(i => i.WildcardMatch is null),
+                family + " leaves an ineligible wildcard opaque and preserves explicit output types");
+        }
 
         const string mixedTemp = "CREATE TEMP TABLE `Té` AS SELECT 'x' AS Id; ";
         foreach (var prefix in new[] { "WITH `Té` AS (SELECT 'x' AS Id) ", mixedTemp, mixedTemp + "DROP TABLE `Té`; " })

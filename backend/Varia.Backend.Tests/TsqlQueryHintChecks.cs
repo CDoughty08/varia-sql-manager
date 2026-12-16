@@ -300,6 +300,23 @@ internal static partial class TsqlQueryHintChecks
             "one exact segment path is shared across scopes without leaking a source id or adding preview types");
         check(await Bind(service, "SELECT * FROM T", id, ["outputType"]) is { Projections: null, Items: [_, { Source: null }] },
             "existing analysis never projects columns when all star hints are off");
+        foreach (var (sql, family, requested) in new[]
+        {
+            ("SELECT 1, * FROM app.T UNION ALL SELECT 2, 3, 4, 5", "insertTarget", "setMapping"),
+            ("INSERT dbo.dst (a, b, c, d) SELECT 1, * FROM app.T", "setMapping", "insertTarget")
+        })
+        {
+            var unmapped = await Bind(service, sql, id, ["outputType", family]);
+            check(unmapped.Projections is null && unmapped.Items.Any(i => i.Type?.Value?.Base == "int") &&
+                unmapped.Items.Any(i => i is { Kind: "star", Source: null, Sources: null }) &&
+                unmapped.Items.All(i => i.WildcardMatch is null),
+                family + " spends no SQL wildcard budget on an unrelated projection");
+            var mapped = await Bind(service, sql, id, ["outputType", requested]);
+            check(mapped.Projections is [{ Columns: ["id1", "id2", "id3"] }] &&
+                mapped.Items.Any(i => i is { Kind: "star", Source: not null }) &&
+                mapped.Items.Any(i => i.WildcardMatch == "position"),
+                requested + " alone still proves a hot SQL wildcard on the matching input");
+        }
         var cross = await Bind(service, "USE Two;\r\nGO\r\nSELECT * FROM app.T; SELECT * FROM T;", id, ["starAction"]);
         check(cross.Projections is [{ Path: ["Two", "app", "T"], Columns.Length: 201, Types: null }] &&
             Outputs(cross) is [{ Source: not null }, { Source: null }],
