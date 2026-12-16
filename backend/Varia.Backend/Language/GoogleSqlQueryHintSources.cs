@@ -66,6 +66,11 @@ internal sealed partial class GoogleSqlQueryHints
         if (sources.Count == 0) value = locals.GetValueOrDefault(key, Unresolved);
         else
         {
+            // A case variant can also name a range variable or its offset.
+            // Never fall back to a field just because the exact alias lookup missed.
+            if (!root.All(char.IsAscii) && sources.Exists(r =>
+                r.KeyName != key && StringComparer.OrdinalIgnoreCase.Equals(r.KeyName, key) ||
+                r.Offset != key && StringComparer.OrdinalIgnoreCase.Equals(r.Offset, key))) return Ambiguous;
             var relation = sources.FirstOrDefault(r => r.KeyName == key);
             var offset = sources.FirstOrDefault(r => r.Offset == key);
             if (offset is not null || relation?.Element is not null)

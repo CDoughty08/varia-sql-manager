@@ -92,6 +92,31 @@ describe('wildcard mappings', () => {
     expect(risks(money, { 'textEditor.queryHints.implicitConversion.mode': 'off' })).toEqual(['#1 a · Risk · money → smallmoney'])
   })
 
+  it('uses syntax-proven casts beside and opposite a SQL Server star without calling the cast a column', () => {
+    const { items, facts, site } = fixture()
+    const path = ['db', 'dbo', 'incoming']
+    const source = items[5]
+    if (source.kind !== 'source') throw Error('Missing source')
+    const type = (base: string) => ({ value: { base }, evidence: 'syntax' as const })
+    const cast = { kind: 'output' as const, span: span(60), id: 7, scope: 6, ordinal: 1,
+      type: type('bigint'), form: 'cast' as const }
+    const mapped: QueryHintsResult = { ...facts, provider: 'sqlserver', attachSequence: 1,
+      items: [...items.slice(0, 2), ...items.slice(3, 5), { ...source, local: undefined, path }, items[6], cast],
+      projections: [{ path, columns: ['a'], dataTypes: [{ base: 'smallint' }] }] }
+    const expanded = [{ ...site, columns: [{ ...site.columns[0], inputs: [
+      { ...site.columns[0].inputs[0], sourceKind: 'object' as const, path }
+    ] }] }]
+    expect(risks(stitchWildcardMappings(mapped, expanded, 100))).toEqual(['#1 a · smallint → bigint'])
+    const beside: QueryHintsResult = { ...mapped, items: [
+      ...items.slice(0, 5).map(node => node.kind === 'target' && node.ordinal === 2 ? { ...node, type: type('tinyint') } : node),
+      { ...cast, scope: 3, span: span(28), ordinal: undefined }, { ...source, local: undefined, path }
+    ] }
+    const write = stitchWildcardMappings(beside, expanded, 100)
+    expect(risks(write, { 'textEditor.queryHints.implicitConversion.mode': 'off' })).toEqual(['Risk · bigint → tinyint'])
+    expect(risks(write, { 'textEditor.queryHints.implicitConversion.columnOnly': true,
+      'textEditor.queryHints.narrowing.columnOnly': true })).toEqual([])
+  })
+
   async function googleWrite(qualified: boolean, idType: string | null, replace = false) {
     const path = ['sample-project', 'db', 'Items']
     const table = '`sample-project.db.Items`'

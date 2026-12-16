@@ -336,7 +336,21 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             }
             if (Star(item))
             {
+                var previous = replacements.Count;
                 if (!AddStar(item, scope, slot, inputs, replacements, afterSources)) return false;
+                // The expressions in REPLACE can have their own conversions even
+                // when no one requested the star's width, sources or output types.
+                if (Conversions && replacements.Count == previous &&
+                    item is GoogleSqlStarSelectItem { ReplaceClause: { } clause })
+                {
+                    if (clause.Items.Count > QueryHintBuilder.MaxItems) return Reject("budget");
+                    foreach (var replacement in clause.Items)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        Infer(replacement.Expression, sources, scope);
+                        if (OverBudget) return false;
+                    }
+                }
                 ordinal = null;
                 continue;
             }
@@ -347,13 +361,6 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             if (!Output(output.Expression, scope, ordinal++, sources, output.Alias?.Alias,
                 follow ? Resolve(output.Expression, sources) : null, select.FromClause is not null, inferShape)) return false;
             if (opaque && values[next - 1] is { Type: not null } or { Nullable: not null }) independent = true;
-        }
-        if (opaque && !independent)
-        {
-            // No independent evidence survived. Retire the provisional IDs before
-            // reusing them so the outer query cannot mistake one for a known value.
-            definition!.Unknown = true;
-            return DiscardGraph(before);
         }
         if (follow || inputs is not null && inputs.Exists(input => input.Selected))
         {
@@ -385,7 +392,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     !Trace(item.Expression, scope, start + i, sources)) return false;
             }
         }
-        if (outputs is not { } prefix) return true;
+        if (outputs is not { } prefix) return Finish();
         if (select.GroupByClause is { } group)
             foreach (var item in group.Items)
                 if (item is GoogleSqlGroupByExpressionItem part && !Reference(part.Expression, "groupBy")) return false;
@@ -397,7 +404,16 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             else foreach (var item in order.Items)
                 if (!Reference(item.Expression, "orderBy")) return false;
         }
-        return true;
+        return Finish();
+
+        bool Finish()
+        {
+            if (!opaque || independent) return true;
+            // No independent evidence survived. Retire the provisional IDs before
+            // reusing them so the outer query cannot mistake one for a known value.
+            definition!.Unknown = true;
+            return DiscardGraph(before);
+        }
 
         bool Reference(GoogleSqlExpressionNode expression, string clause)
         {
@@ -414,6 +430,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                 facts.Incomplete("unsupported");
                 return false;
             }
+            // The position points to an explicit projection, independently of its input type.
+            independent = true;
             return Add(new QueryHintItem(next++, "ordinal", site, Scope: scope, Output: prefix[position - 1], Clause: clause));
         }
     }
@@ -463,7 +481,9 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         if (insert.SourceQuery is null && !types && !nullability && !inserts && !Follow && !Conversions) return true;
         if (insert.SourceQuery is GoogleSqlSelectExpression && !Projects && !stars && !inserts && !Follow && !Conversions) return true;
         implicitList = insert.Columns.Count == 0 ? OmittedList(insert) : null;
-        if (insert.Columns.Count == 0 ? implicitList is null : insert.Columns[^1].TrailingComma is not null)
+        // Omitted targets cannot prove assignments, but do not affect the expressions in each VALUES row.
+        var projectRows = (types || nullability || Conversions) && insert.OpenColumnsParen is null && insert.SourceQuery is null;
+        if (insert.Columns.Count == 0 ? implicitList is null && !projectRows : insert.Columns[^1].TrailingComma is not null)
         {
             // Preserve the input projection even when this provider cannot prove a writable shape.
             if (insert.OpenColumnsParen is null && insert.SourceQuery is { } source)
@@ -485,8 +505,10 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         var root = next;
         if (!Targets(insert)) return next == root;
         var width = Width(insert);
-        var matches = insert.ValuesRows.All(row => row.Values.Count == width);
-        if (!matches) facts.Incomplete("unsupported");
+        var expected = width > 0 ? width : insert.ValuesRows[0].Values.Count;
+        var uniform = insert.ValuesRows.All(row => row.Values.Count == expected);
+        if (!uniform || width == 0 && (inserts || trace || Conversions)) facts.Incomplete("unsupported");
+        var matches = width > 0 && uniform;
         for (var i = 0; i < insert.ValuesRows.Count; i++)
         {
             token.ThrowIfCancellationRequested();

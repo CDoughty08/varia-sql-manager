@@ -268,6 +268,8 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         var form = category switch
         {
             Literal => "literal",
+            UnaryExpression { UnaryExpressionType: UnaryExpressionType.Positive or UnaryExpressionType.Negative } sign
+                when Unwrap(sign.Expression) is IntegerLiteral or NumericLiteral or RealLiteral => "literal",
             ColumnReferenceExpression { ColumnType: ColumnType.Regular } => "column",
             CastCall or ConvertCall or TryCastCall or TryConvertCall => "cast",
             VariableReference => "local",

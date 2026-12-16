@@ -54,6 +54,16 @@ internal static partial class GoogleSqlQueryHintChecks
                 [{ Type.Value.Base: "INT64", Nullable.Value: false }, { Type.Value.Base: "INT64", Nullable.Value: false }] &&
                 retained.Edges.Count == 0, extra + " preserves an independent constant above an opaque array");
         }
+        foreach (var clause in new[] { "ORDER BY", "GROUP BY" })
+        foreach (var ordinalFamilies in new string[][] { ["ordinal"], ["ordinal", "lineage"] })
+        {
+            var arrayOrdinal = Bind($"WITH c AS (SELECT x AS v FROM UNNEST(@items) x {clause} 1) SELECT v FROM c",
+                ordinalFamilies);
+            check(arrayOrdinal.Items.Single(i => i.Kind == "ordinal").Output is { } targetOutput &&
+                arrayOrdinal.Items[targetOutput] is { Kind: "output", Name.Value: "v", Type: null } &&
+                arrayOrdinal.Edges.Count == 0 && arrayOrdinal.Items.All(i => i.DefinitionId is null),
+                "an unverified array can support positional links without proving the value's origin");
+        }
         const string implicitArray = "WITH c AS (SELECT 7 AS n FROM (SELECT @items AS xs) d CROSS JOIN d.xs x) SELECT c.n FROM c";
         foreach (var families in new string[][] { ["outputType"], ["outputType", "lineage"],
             ["outputType", "insertTarget"], ["outputType", "starAction"] })
@@ -189,7 +199,9 @@ internal static partial class GoogleSqlQueryHintChecks
         {
             "SELECT e.x FROM UNNEST([STRUCT(1 AS x, STRUCT('s' AS x) AS e)]) AS e",
             "SELECT `cÉ`.x FROM UNNEST([STRUCT(1 AS x, STRUCT('s' AS x) AS `cé`)]) AS `cÉ`",
-            "SELECT `cÉ` FROM UNNEST([STRUCT('s' AS `cé`)]) AS e WITH OFFSET AS `cÉ`"
+            "SELECT `cÉ` FROM UNNEST([STRUCT('s' AS `cé`)]) AS e WITH OFFSET AS `cÉ`",
+            "SELECT `cé`.x FROM UNNEST([STRUCT(1 AS x, STRUCT('s' AS x) AS `cé`)]) AS `cÉ`",
+            "SELECT `cé` FROM UNNEST([STRUCT('s' AS `cé`)]) AS e WITH OFFSET AS `cÉ`"
         })
             check(Bind(sql).Items is [_, { Type: null, Nullable: null }],
                 "an UNNEST alias or offset cannot override a competing element path");
@@ -207,6 +219,17 @@ internal static partial class GoogleSqlQueryHintChecks
             [{ Type.Value: { Precision: 38, Scale: 9 } }, { Type.Value: { Precision: 76, Scale: 38 } },
                 { Type.Value: { Precision: 29, Scale: 0 } }],
             "numeric bounds include the fractional digits, with an omitted declared scale defaulting to zero");
+        var aliasCase = Bind("SELECT `cé` FROM (SELECT 's' AS `cé`) AS `cÉ`", ["outputType", "lineage"]);
+        check(aliasCase.Items.Last(i => i.Kind == "output") is { Type: null, Origin: null, Relation: null } &&
+            aliasCase.Edges.Count == 0, "a competing range alias cannot lend its field a source or type by exact case alone");
+        const string tempSet = "CREATE TEMP TABLE t AS SELECT 1 AS a UNION ALL SELECT 2.5 AS b";
+        foreach (var families in new string[][] { ["setMapping"], ["outputType", "setMapping"] })
+        {
+            var resultSet = Bind(tempSet, families);
+            check(resultSet.Edges is [{ Kind: "branch" }] &&
+                resultSet.Items.Count(i => i.SetType?.Value?.Base == "FLOAT64") == 1,
+                "a CTAS set mapping and its combined type survive without projection hints");
+        }
         var named = Bind(byName, ["outputType", "implicitConversion"]);
         check(named.Items.Where(i => i.SetType is not null).Select(i => i.SetType?.Value?.Base).SequenceEqual(["FLOAT64", "STRING"]) &&
             named.Items.Where(i => i.Kind == "conversion").ToArray() is [{ Conversion: { Context: "set", From.Base: "INT64", To.Base: "FLOAT64" },
@@ -216,6 +239,32 @@ internal static partial class GoogleSqlQueryHintChecks
             "a name-padded set cannot supply an invented supertype or conversion");
         const string arithmetic = "SELECT /* 😀 */ 1 + CAST(2 AS FLOAT64)";
         var implicitOnly = Bind(arithmetic, ["implicitConversion"]);
+        foreach (var (sql, family, operand) in new[]
+        {
+            ("SELECT CAST(1.5 AS INT64) IS NULL", "narrowing", "1.5"),
+            ("SELECT (1 + CAST(2 AS FLOAT64)) IS NOT NULL", "implicitConversion", "1")
+        })
+        {
+            var tested = Bind(sql, ["outputType", "nullability", family]);
+            check(tested.Items.Single(i => i.Kind == "output") is { Type.Value.Base: "BOOL", Nullable.Value: false } &&
+                tested.Items.Single(i => i.Kind == "conversion") is { Span: var argument } &&
+                sql[argument.Start..argument.End] == operand,
+                "a null test preserves conversions inside its operand and remains a non-null Boolean");
+        }
+        const string typedField = "SELECT STRUCT<x FLOAT64>(1).x";
+        var constructed = Bind(typedField, ["implicitConversion", "outputType"]);
+        check(constructed.Items.Single(i => i.Kind == "output").Type?.Value?.Base == "FLOAT64" &&
+            constructed.Items.Single(i => i.Kind == "conversion") is
+                { Conversion: { Explicit: false, From.Base: "INT64", To.Base: "FLOAT64" }, Span: var convertedField } &&
+            typedField[convertedField.Start..convertedField.End] == "1", "a typed STRUCT coerces its field at the original site");
+        foreach (var invalid in new[] { "SELECT STRUCT<x FLOAT64, y BOOL>(1, 2)", "SELECT ARRAY<FLOAT64>[1, TRUE]" })
+            check(Bind(invalid, ["implicitConversion"]).Items.All(i => i.Conversion is null),
+                "an incompatible element cannot leave an apparent conversion on an earlier field");
+        var unboundRow = Bind("INSERT Sales.Unknown VALUES (1 + CAST(2 AS FLOAT64))", ["implicitConversion"]);
+        check(unboundRow.Edges.Count == 0 && unboundRow.Items.All(i => i.Kind != "target" && i.Destination is null) &&
+            unboundRow.Items.Single(i => i.Kind == "conversion").Conversion is
+                { Context: "expression", From.Base: "INT64", To.Base: "FLOAT64" },
+            "the conversions in a VALUES expression do not depend on a known destination order");
         check(implicitOnly.Items is [_, { Type: null, Nullable: null }, { Conversion: { Explicit: false, Context: "expression",
             From.Base: "INT64", To.Base: "FLOAT64" }, Span: { } site }] && arithmetic[site.Start..site.End] == "1" &&
             Bind(arithmetic, ["narrowing"]).Items.Any(i => i.Conversion is { Explicit: true, To.Base: "FLOAT64" }),
@@ -238,6 +287,22 @@ internal static partial class GoogleSqlQueryHintChecks
 
     private static void WildcardConversions(Action<bool, string> check)
     {
+        foreach (var (family, operand, replacementSql) in new[]
+        {
+            ("implicitConversion", "s.n", "s.n + NUMERIC '2'"),
+            ("narrowing", "1.5", "CAST(1.5 AS INT64)")
+        })
+        {
+            var plainStar = $"SELECT * REPLACE ({replacementSql} AS n) FROM (SELECT 1 AS n) s";
+            foreach (var demand in new string[][] { [family], [family, "starCount"], [family, "trace"] })
+            {
+                var actual = Bind(plainStar, demand);
+                check(actual.Items.Single(i => i.Kind == "conversion") is { Span: var innerSite } &&
+                    plainStar[innerSite.Start..innerSite.End] == operand &&
+                    (demand.Length != 1 || actual.Projections is null && actual.Items.All(i => i.Kind != "expression")),
+                    "a standalone REPLACE exposes inner conversions without requesting the star's shape");
+            }
+        }
         const string write = "CREATE TEMP TABLE dst(a FLOAT64, b STRING(2), c NUMERIC(6,2));\r\n" +
             "INSERT dst(a,b,c) WITH src AS (SELECT 1 AS x, 2 AS y, 3 AS z)\r\n" +
             "SELECT /* 🧭 */ s.* EXCEPT (y) REPLACE ('🌊ab' AS z), 4 AS tail FROM src AS s";

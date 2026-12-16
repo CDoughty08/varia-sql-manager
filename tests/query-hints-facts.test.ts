@@ -152,6 +152,19 @@ describe('query hint projection contract', () => {
     }).success
     expect(accepts(first.id)).toBe(true)
     expect(accepts(inner.id)).toBe(false)
+    const acceptsWrite = (source: typeof first, proof: boolean) => queryHintGraphSchema(text).safeParse({
+      ...valid,
+      items: [statement, target, cte, inner, left, first, right, last, ...(proof ? [{
+        id: 8, kind: 'conversion', scope: source.scope, span: source.span,
+        conversion: { context: 'write', from: { base: 'int' }, to: { base: 'bigint' }, column: false, explicit: false }
+      }] : [])],
+      edges: [{ kind: 'assigns', from: source.id, to: target.id, evidence: 'syntax' }]
+    }).success
+    expect(acceptsWrite(first, true)).toBe(true)
+    for (const other of [inner, last]) {
+      expect(acceptsWrite(other, false)).toBe(true)
+      expect(acceptsWrite(other, true)).toBe(false)
+    }
   })
 
   it('requires inferred nullable columns for extension, and expressions for aggregate or window classification', () => {

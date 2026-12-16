@@ -74,6 +74,12 @@ internal static partial class TsqlQueryHintChecks
     private static async Task Inference(SqlService service, Action<bool, string> check)
     {
         async Task<QueryHintItem[]> Types(string text) => Outputs(await Bind(service, text, families: ["outputType"]));
+        const string signedLiterals = "SELECT 1, -1, (+2.5), -(3), -(1 + 2)";
+        var signedOutputs = await Types(signedLiterals);
+        check(signedOutputs.Select(i => i.Form).SequenceEqual(["literal", "literal", "literal", "literal", "expression"]) &&
+            signedOutputs.All(i => i.Type is not null) &&
+            signedLiterals[signedOutputs[2].Span.Start..signedOutputs[2].Span.End] == "(+2.5)",
+            "signed numbers obey the literal visibility setting and retain the entire expression span");
         check(DescribedOutputs(await Bind(service, WidthGolden)) is [
                 { Type.Value.Capacity.Size: 8000 }, { Type.Value.Capacity.Size: 4000 }, { Type.Value.Capacity.Size: "max" },
                 { Type.Value.Base: "bigint" }, { Type.Value.Collation: "Latin1_General_100_BIN2" }] &&
@@ -363,6 +369,18 @@ internal static partial class TsqlQueryHintChecks
         }
 
         const string narrow = "SELECT CAST('private' AS varchar(3)), CAST(N'abc ' AS nvarchar(3)), ISNULL(CAST(NULL AS varchar(3)), 'abcdef')";
+        foreach (var (family, sql) in new[]
+        {
+            ("narrowing", "INSERT dbo.Unknown VALUES (CAST('abcdef' AS varchar(3)))"),
+            ("implicitConversion", "DECLARE @n smallint, @b bigint; INSERT dbo.Unknown VALUES (@n + @b)")
+        })
+        {
+            var unboundRow = await Bind(service, sql, families: [family]);
+            check(unboundRow.Edges.Count == 0 && unboundRow.Items.All(i => i.Kind != "target" && i.Destination is null) &&
+                unboundRow.Items.Single(i => i.Kind == "conversion").Conversion is { Context: "expression" } inside &&
+                inside.Explicit == (family == "narrowing"),
+                "a VALUES expression proves its own conversions even when the destination columns are unknown");
+        }
         var explicitResult = await Bind(service, narrow, families: ["narrowing"]);
         var evidence = explicitResult.Items.Where(i => i.Conversion is not null).Select(i => i.Conversion).ToArray();
         check(evidence is [
