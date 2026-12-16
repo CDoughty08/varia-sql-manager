@@ -480,6 +480,20 @@ internal static class TsqlQueryHintChecks
 
     private static async Task Scopes(SqlService service, Action<bool, string> check)
     {
+        const string sessionSql = "SELECT CAST(7 AS tinyint) AS k, s.n FROM #scratch AS s ORDER BY 1";
+        foreach (var extra in new string[][] { [], ["lineage"], ["trace"] })
+        {
+            var sessionProjection = await Bind(service, sessionSql, families: ["outputType", "ordinal", .. extra]);
+            check(Outputs(sessionProjection) is [{ Type.Value.Base: "tinyint" } known, { Type: null }] &&
+                sessionProjection.Items.Single(i => i.Kind == "ordinal").Output == known.Id &&
+                sessionProjection.Items.All(i => i.Kind != "source" && i.Origin is null && i.Relation is null),
+                "an undeclared session table keeps independent T-SQL casts and ordinals without claiming a source");
+        }
+        var droppedSession = await Bind(service, "DROP TABLE IF EXISTS #scratch; " + sessionSql,
+            families: ["outputType", "ordinal", "lineage"]);
+        check(droppedSession.IsIncomplete && droppedSession.Items.All(i => i.Kind is not ("output" or "ordinal")),
+            "a dropped T-SQL table cannot use the undeclared session fallback");
+
         foreach (var (prefix, source) in new[]
         {
             ("", "(SELECT 1 AS n)"), ("CREATE TABLE #local (n int); ", "#local"),

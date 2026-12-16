@@ -17,6 +17,7 @@ internal sealed partial class TsqlQueryHints
     // case-ambiguous use must not fall through to a permanent table. References require exact spelling.
     private readonly Dictionary<string, Definition?> ctes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Definition?> temps = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> droppedTemps = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Definition?> tableVariables = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, int> inheritedTypes = [];
     private readonly HashSet<int> incompleteOutputs = [];
@@ -267,7 +268,18 @@ internal sealed partial class TsqlQueryHints
                     if (path.Length == 1 && ctes.TryGetValue(key, out var cte))
                         item = LocalInput(cte, path[0], table.SchemaObject, table.Alias);
                     else if (path[^1].StartsWith('#'))
-                        item = Temp(table.SchemaObject) ? LocalInput(temps.GetValueOrDefault(key), path[0], table.SchemaObject, table.Alias) : null;
+                    {
+                        if (!Temp(table.SchemaObject)) return null;
+                        // A session table may predate this script. Keep independent expressions and
+                        // sort positions without granting a table identity or a persistent lookup.
+                        if (slots[scope].Item.ReturnsRows == true && query.FromClause.TableReferences is [NamedTableReference] &&
+                            !temps.ContainsKey(key) && !droppedTemps.Contains(key) && (table.Alias is null || Safe(table.Alias.Value)))
+                        {
+                            facts.Incomplete("unresolved");
+                            return [];
+                        }
+                        item = LocalInput(temps.GetValueOrDefault(key), path[0], table.SchemaObject, table.Alias);
+                    }
                     else item = new(path, Span(table.SchemaObject), table.Alias?.Value, null, table);
                     break;
                 case VariableTableReference variable:

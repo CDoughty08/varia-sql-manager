@@ -237,6 +237,16 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         if (definition is not null) definition.Scope = scope;
         List<Relation> sources = [];
         var source = skipRelations ? null : select.FromClause?.Source as GoogleSqlTableReference;
+        // A session table can exist without a declaration here. Preserve simple projections,
+        // but keep hasFrom true and skip tracing so a column cannot become a script variable.
+        if (parent is null && definition is null && source is { ForSystemTime: null, WithOffset: null, TableSample: null } &&
+            TablePath(source.Name) is { Length: 2 } sessionPath && TempPath(sessionPath) &&
+            !temporary.ContainsKey(Key(sessionPath[1])) && (source.Alias is null || Identifier(source.Alias.Alias) is not null))
+        {
+            if (Follow) facts.Incomplete("unresolved");
+            source = null;
+            skipRelations = true;
+        }
         if (!skipRelations && (Follow || ctes.Count > 0 ||
             (inserts || sets || Projects) && select.FromClause?.Source is GoogleSqlJoinTableExpression ||
             (inputs is null || Projects) && (temporary.Count > 0 || select.FromClause?.Source is GoogleSqlSubqueryTableExpression)))
