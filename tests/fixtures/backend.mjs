@@ -3380,7 +3380,9 @@ async function workbench(id, method, params, credit) {
     }
     case 'plans.estimate': {
       const xml = await controlled('estimate-notice', true) ? fixturePlanXml + '<!-- estimate-notice -->' : fixturePlanXml
-      return respond(id, { plans: [{ xml, batchNumber: 1, iteration: 1 }], database: params.database })
+      const observed = params.observeScope && params.sql?.replaceAll('\r\n', '\n') === hintSamples.sqlserver
+      return respond(id, { plans: [{ xml, batchNumber: 1, iteration: 1 }], database: params.database,
+        ...observed ? { scope: { requestId: params.requestId, start: 0, end: params.sql.length, wholeRun: false } } : {} })
     }
     case 'query.parse': {
       const startLine = params.startLine ?? 1
@@ -3937,6 +3939,11 @@ GO
         if (!connection.bigQuery) {
           runInSession(params)
           write(FrameKind.EVENT, id, 0, { type: 'session.opened', ...probe(params.sessionId) })
+        }
+        if (params.includeActualPlan && !connection.bigQuery) {
+          const plan = { columns: [{ ...column('Microsoft SQL Server 2005 XML Showplan', 'xml'), role: 'plan' }],
+            rows: [[fixturePlanXml]], kind: 'executionPlan' }
+          hint.patch.planSets = [describe(storeResult(plan, 0))]
         }
         const result = summary(id, params.database ?? params.dataset ?? '', hint.sets, { ...hint.patch, ...connection.bigQuery ? {} : probe(params.sessionId) })
         if (!hint.proof) return respond(id, result)

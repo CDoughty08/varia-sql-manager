@@ -126,6 +126,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: { te
   const openRun = async (_id: string, _query: string, allowed: () => boolean) => allowed()
   const runs = {
     evidence: () => run, optionsChanged: vi.fn(),
+    openHistory: vi.fn(async (_tab: string, _queryId: string, allowed: () => boolean) => allowed()),
     executionContext: () => connectionId && { current: () => true, request: { session: 'initial', schema: false } },
     current: (id: string, query: string) => id === tab && query === run?.queryId,
     openJob: vi.fn(openRun), openGrid: vi.fn(openRun),
@@ -541,6 +542,61 @@ async function runAndPreviewFixture() {
   }
   return { ...setup, chooseRun }
 }
+
+async function runWithHistoryFixture() {
+  const setup = await runAndPreviewFixture()
+  const { settings, publishRun, model, controller, quickInput } = setup
+  settings.set({ 'environment.queryHistory.enabled': true, 'textEditor.queryHints.viewHistory.mode': 'always' })
+  publishRun({ queryId: 'one', provider: 'sqlserver', kind: 'select', span: { start: 0, end: model.getValueLength() },
+    completedAt: Date.now(), elapsedMs: 42, historyId: crypto.randomUUID(), truncated: false })
+  await tick()
+  const chooseHistory = () => {
+    expect(controller.inspect(tab)).toBe(true)
+    const index = quickInput.getSnapshot().rows.findIndex(row => row.item.label === 'View in history')
+    expect(index).toBeGreaterThanOrEqual(0)
+    quickInput.accept(index)
+  }
+  return { ...setup, chooseHistory }
+}
+
+it.each(['Run', 'Preview CTE'])('keeps a delayed history reply from interrupting a newer %s review', async next => {
+  const { controller, runs, notify, queries, chooseRun, chooseHistory } = await runWithHistoryFixture()
+  const pending = deferred<void>()
+  runs.openHistory.mockImplementationOnce(async (_id, _query, allowed) => {
+    await pending.promise
+    return allowed()
+  })
+  chooseHistory()
+  expect(runs.openHistory.mock.calls[0][2]()).toBe(true)
+  const review = next === 'Run' ? chooseRun() : controller.previewCte(tab)
+  await tick()
+  const prompt = controller.runReview.getSnapshot()!
+  expect(prompt.action).toBe(next === 'Run' ? 'Run statement' : 'Run preview')
+  pending.resolve()
+  await expect(runs.openHistory.mock.results[0].value).resolves.toBe(false)
+  await tick()
+  expect(controller.runReview.getSnapshot()).toBe(prompt)
+  expect(notify).not.toHaveBeenCalled()
+  controller.runReview.cancel()
+  await review
+  expect(queries.execute).not.toHaveBeenCalled()
+})
+
+it('retires an older Run resolution when a history lookup starts without switching tabs', async () => {
+  const { controller, runs, queries, chooseRun, chooseHistory, resolvePositioned } = await runWithHistoryFixture()
+  const resolve = resolvePositioned.getMockImplementation()!
+  const pending = deferred<void>()
+  resolvePositioned.mockImplementationOnce(async () => { await pending.promise; return resolve() })
+  chooseRun()
+  await tick()
+  expect(resolvePositioned).toHaveBeenCalledOnce()
+  chooseHistory()
+  pending.resolve()
+  await tick()
+  expect(runs.openHistory.mock.calls[0][2]()).toBe(true)
+  expect(controller.runReview.getSnapshot()).toBeUndefined()
+  expect(queries.execute).not.toHaveBeenCalled()
+})
 
 it('retires a resolving Run even when a newer Preview CTE is cancelled at the same caret', async () => {
   const { controller, queries, resolvePositioned, chooseRun } = await runAndPreviewFixture()
@@ -1547,6 +1603,85 @@ describe('editor query hints', () => {
     }
   })
 
+  it.each([true, false])('offers a retry only while the history receipt still exists, expired=%s', async expired => {
+    const { slot, controller, quickInput, publishRun, runs, notify } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.viewHistory.mode': 'always',
+      'textEditor.queryHints.duration.mode': 'always', 'environment.queryHistory.enabled': true
+    }, 1, { text, graph, connected: true })
+    const run: QueryRunEvidence = {
+      queryId: 'one', provider: 'sqlserver', kind: 'select', span: { start: 0, end: text.length },
+      completedAt: Date.now(), elapsedMs: 42, historyId: crypto.randomUUID(), truncated: false
+    }
+    slot.setVisible(true)
+    publishRun(run)
+    await tick()
+    runs.openHistory.mockImplementationOnce(async () => {
+      if (expired) publishRun({ ...run, historyId: undefined })
+      return false
+    })
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.accept(quickInput.getSnapshot().rows.findIndex(row => row.item.label === 'View in history'))
+    await tick()
+    expect(runs.openHistory).toHaveBeenCalledOnce()
+    expect(runs.current(tab, run.queryId)).toBe(true)
+    expect(notify).toHaveBeenCalledTimes(expired ? 0 : 1)
+    if (!expired) expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('Try again') }))
+  })
+
+  it.each(['reveal', 'hold', 'override', 'caret'])('never revives a pending BigQuery job link after restoring the %s', async change => {
+    const { slot, controller, doc, editor, quickInput, publishRun, runs, notify } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.viewJob.mode': 'onDemand',
+      'textEditor.queryHints.duration.mode': 'always', 'textEditor.queryHints.hold': 'ctrlAlt'
+    }, 1, { text, graph, connected: true })
+    doc.provider = 'bigquery'
+    slot.setVisible(true)
+    publishRun({
+      queryId: 'one', provider: 'bigquery', kind: 'select', span: { start: 0, end: text.length },
+      completedAt: Date.now(), elapsedMs: 42, truncated: false,
+      job: { connectionId: doc.connectionId!, project: 'project', location: 'US', jobId: 'job' }
+    })
+    const hold = new KeyboardEvent('keydown', { key: 'Alt', altKey: true, ctrlKey: true })
+    vi.spyOn(hold, 'getModifierState').mockImplementation(key => key === 'Alt' || key === 'Control')
+    if (change === 'hold') controller.handleKeyDown(hold)
+    else controller.toggleReveal(tab)
+    await tick(450)
+    const pending = deferred<void>()
+    runs.openJob.mockImplementationOnce(async (_id, _query, allowed) => {
+      await pending.promise
+      return allowed()
+    })
+    const chooseJob = () => {
+      expect(controller.inspect(tab)).toBe(true)
+      const index = quickInput.getSnapshot().rows.findIndex(row => row.item.label === 'View job')
+      expect(index).toBeGreaterThanOrEqual(0)
+      quickInput.accept(index)
+    }
+    chooseJob()
+    expect(runs.openJob.mock.calls[0][2]()).toBe(true)
+    if (change === 'hold') {
+      controller.handleKeyUp(new KeyboardEvent('keyup', { key: 'Alt' }))
+      controller.handleKeyDown(hold)
+    } else if (change === 'reveal') {
+      controller.toggleReveal(tab)
+      controller.toggleReveal(tab)
+    } else if (change === 'override') {
+      controller.setMode(tab, 'viewJob', 'off')
+      controller.restoreModes(tab)
+    } else {
+      const before = editor.getPosition()!
+      editor.setPosition({ lineNumber: 1, column: 2 })
+      editor.setPosition(before)
+    }
+    await tick(450)
+    expect(controller.isRevealed(tab)).toBe(true)
+    pending.resolve()
+    await expect(runs.openJob.mock.results[0].value).resolves.toBe(false)
+    await tick()
+    expect(notify).not.toHaveBeenCalled()
+    chooseJob()
+    expect(runs.openJob.mock.calls[1][2]()).toBe(true)
+  })
+
   it.each(['View results', 'View job'])('supersedes a delayed BigQuery job reveal without stale feedback after %s', async next => {
     const { slot, controller, doc, quickInput, publishRun, runs, notify } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.viewJob.mode': 'always',
@@ -1733,7 +1868,7 @@ describe('editor query hints', () => {
     expect(quickInput.visible).toBe(false)
   })
 
-  it('remaps Run, estimate and Peek after trimming a combined BigQuery list by priority', async () => {
+  it('remaps Run, history, estimate and Peek after trimming a combined BigQuery list by priority', async () => {
     const names = Array.from({ length: 50 }, (_, i) => 't' + i)
     const sql = 'SELECT 1 FROM ' + names.map(name => 'dbo.' + name).join(', ')
     const sample = queryHintGraphSchema(sql).parse({ ...graph, provider: 'bigquery', items: [
@@ -1745,14 +1880,17 @@ describe('editor query hints', () => {
           span: { start, end: start + 4 + name.length }, object: { path: ['sales-one', 'dbo', name], kind: 'table' } }
       })
     ] })
-    const { slot, controller, doc, quickInput, peek, queryHints, queries, resolvePositioned } = fixture({
+    const { slot, controller, doc, quickInput, peek, queryHints, queries, resolvePositioned, publishRun, runs } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.maxItems': 100,
+      'environment.queryHistory.enabled': true, 'textEditor.queryHints.viewHistory.mode': 'always', 'textEditor.queryHints.viewHistory.priority': 98,
       'textEditor.queryHints.run.mode': 'always', 'textEditor.queryHints.run.readsOnly': false, 'textEditor.queryHints.run.priority': 99,
       'textEditor.queryHints.objectKind.mode': 'always', 'textEditor.queryHints.objectPeek.mode': 'always',
       'textEditor.queryHints.estimateDetails.mode': 'always', 'textEditor.queryHints.estimateDetails.priority': 100,
       'textEditor.googleSql.dryRunDiagnostics': true
     }, 1, { text: sql, graph: sample })
     doc.provider = 'bigquery'
+    publishRun({ queryId: 'captured', provider: 'bigquery', kind: 'select', span: { start: 0, end: sql.length },
+      completedAt: Date.now(), elapsedMs: 42, truncated: false, historyId: crypto.randomUUID() })
     slot.setVisible(true)
     await tick()
     expect(controller.inspect(tab)).toBe(true)
@@ -1762,6 +1900,10 @@ describe('editor query hints', () => {
     expect(quickInput.getSnapshot().title).toBe('BigQuery estimate')
     expect(peek).not.toHaveBeenCalled()
     quickInput.hide('cancel')
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.accept(rows().findIndex(row => row.item.label === 'View in history'))
+    expect(runs.openHistory).toHaveBeenCalledWith(tab, 'captured', expect.any(Function))
+    expect(peek).not.toHaveBeenCalled()
     expect(controller.inspect(tab)).toBe(true)
     quickInput.accept(rows().findIndex(row => row.item.label.startsWith('Peek')))
     expect(peek).toHaveBeenCalledOnce()

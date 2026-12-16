@@ -35,6 +35,8 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
       <p>Enable the run hints you want before using <CommandRef id="query.execute" context="queryEditor" /> on a single statement. Set <SettingRef id="textEditor.queryHints.lastRun.mode" />, <SettingRef id="textEditor.queryHints.duration.mode" /> and <SettingRef id="textEditor.queryHints.rowCount.mode" /> independently.</p>
       <p>Check whether a count says returned, read, retained or affected. On SQL Server, the affected count can include changes made by triggers. A windowed result can show the total in BigQuery.</p>
       <p>Enable <SettingRef id="textEditor.queryHints.viewResults.mode" /> for a link back to the retained grid. Hiding output keeps the link. Closing the grid removes it. With <SettingRef id="textEditor.queryHints.viewJob.mode" /> you can also open the verified job in My jobs. Choosing the link fetches details. Neither action reruns SQL.</p>
+      <p>When <SettingRef id="environment.queryHistory.enabled" /> is on, <SettingRef id="textEditor.queryHints.viewHistory.mode" /> links to the saved entry. Choose <SettingRef id="textEditor.queryHints.viewHistory.includeBatch" /> for a link to a whole run. Use Show all entries to return to the full list.</p>
+      <p>For SQL Server, enable <SettingRef id="textEditor.queryHints.viewPlan.mode" /> and choose <SettingRef id="textEditor.queryHints.viewPlan.kind" />. Use <CommandRef id="query.includeActualPlan" context="queryEditor" /> before running SQL or <CommandRef id="query.estimatePlan" context="queryEditor" /> to compile it. The links open retained snapshots in Plan History. Turning off a plan hint clears its links and keeps the snapshots. An estimate has no execution time or row count.</p>
       <p>With <SettingRef id="textEditor.queryHints.resultSchema" />, labels marked Execution result use metadata from the matching SELECT. Editing the SQL, changing sessions or starting another run can clear the hints. A script or a session with uncertain defaults may have none.</p>
     </>,
     inspect: <>
@@ -43,7 +45,7 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
       <p>In BigQuery, <SettingRef id="textEditor.queryHints.scanBytes.mode" />, <SettingRef id="textEditor.queryHints.scanCost.mode" /> and <SettingRef id="textEditor.queryHints.estimateDetails.mode" /> reuse a matching editor estimate. Choose View estimate for its scope and any caveats. You can release the statement preview keys once the details open. Bytes only also hides prices in details.</p>
       <p>Use <SettingRef id="textEditor.queryHints.estimatedSchema" /> to include verified dry-run output metadata in type and nullability hints. Turning it off keeps the matching scan estimate. Enabling it waits for the next ordinary estimate.</p>
       <p>In the editor, use <CommandRef id="editor.showQueryHints" context="queryEditor" /> to reveal on-demand labels. Hints set to Off stay off.</p>
-      <p>Use <CommandRef id="editor.inspectQueryHints" context="queryEditor" /> to find a label or see its source when space is tight. Choose a label to move there or choose an action to open its details.</p>
+      <p>Use <CommandRef id="editor.inspectQueryHints" context="queryEditor" /> to find a label or see its source when space is tight. Choose a label to move the caret, or choose an action to open a grid, plan, history entry or job details.</p>
     </>,
     schema: <>
       <figure className="help-sample">

@@ -335,7 +335,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   /** BigQuery: invoked when Execute is blocked due to unset, mixed-mode, or invalid parameter values (opens the ParameterPopover). */
   onBigQueryParametersBlocked?: (tabId: string, error: string, parameterKey?: string) => void
   /** Optional hook called after each completed/failed/cancelled SQL execution to record local query history. */
-  onQueryRecorded?: (record: QueryHistoryRecordInput) => void
+  onQueryRecorded?: (record: QueryHistoryRecordInput, stored?: (entryId: string) => void) => void
   constructor(private documents: DocumentService, private api: QueryApi, private getConnection: (id: string) => QueryConnection | undefined, private events: EventBus,
     private results: MultiResultsSink, private now: () => number = () => Date.now(), private wait: (ms: number) => Promise<void> = ms => new Promise(resolve => { setTimeout(resolve, ms) }),
     private settings: () => SettingsValues = () => defaultSettings, private retainedPlans?: RetainedPlansService,
@@ -1509,16 +1509,22 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   }
   private async runEstimate(tabId: string, mode: EstimatedPlanMode): Promise<void> {
     const document = this.documents.get(tabId)!, connectionId = document.connectionId!
-    const { sql, startLine } = this.documents.getExecuteText(tabId)
+    const { sql, startLine, startColumn } = this.documents.getExecuteText(tabId)
     if (!sql.trim()) return
     const requestId = crypto.randomUUID()
+    const observer = this.runEvidence
+    const prior = mode === 'session' ? this.getSnapshot()[tabId]?.session : undefined
+    const owner = prior && observer?.executionContext(tabId)
+    observer?.capture(tabId, requestId, sql, startLine, startColumn, undefined, { estimate: mode })
     const planContext = this.retainedPlans ? this.planContext(tabId, requestId, sql, startLine, this.now(), mode) : undefined
     this.update(tabId, { ...this.getSnapshot()[tabId], running: { queryId: requestId, connectionId, startedAt: this.now(), kind: 'estimate', estimateMode: mode }, estimated: { requestId, connectionId, mode, loading: true, view: 'plan' } })
     this.events.emit({ type: 'query.estimateStarted', tabId })
     let result: EstimatedPlanResult | undefined, error: string | undefined, code: ErrorCode | undefined
     try {
       if (!this.api.estimatePlan) throw new Error('This SQL backend does not support estimated execution plans.')
-      const response = await this.api.estimatePlan({ connectionId, sessionId: tabId, database: document.database, sql, startLine, requestId, ...mode === 'session' ? { mode } : {} })
+      const observeScope = observer?.dispatchEstimate(tabId, requestId)
+      const response = await this.api.estimatePlan({ connectionId, sessionId: tabId, database: document.database, sql, startLine, requestId,
+        ...mode === 'session' ? { mode } : {}, ...observeScope ? { observeScope: true as const } : {} })
       if (response.ok) result = response.value
       else { error = response.error; code = response.code }
     } catch (failure) { error = errorText(failure) }
@@ -1536,9 +1542,20 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     }
     const snapshot = this.getSnapshot(), current = snapshot[tabId]
     if (this.disposed || !this.documents.get(tabId) || current?.running?.queryId !== requestId) return
-    const session = mode === 'session' && result?.session && this.documents.get(tabId)?.connectionId === connectionId && this.connected(tabId)
+    const reported = mode === 'session' && result && this.documents.get(tabId)?.connectionId === connectionId && this.connected(tabId)
       ? { connectionId, ...result.session } : undefined
+    // A successful estimate restores the borrowed session. Preserve its proof before publishing,
+    // independently of optional plan links. A replacement can reuse the same SPID.
+    const session = reported?.spid && prior && current.session === prior && prior.connectionId === connectionId &&
+      prior.spid === reported.spid && prior.login === reported.login && owner?.request.session === 'reuse' && owner.current()
+      ? prior : reported
     const characters = result?.plans.reduce((sum, plan) => sum + plan.xml.length, 0) ?? 0
+    // The optional source observation belongs only to this request's hint owner.
+    const observed = result
+    if (result && 'scope' in result) {
+      const { scope: _scope, ...estimate } = result
+      result = estimate
+    }
     const estimated: EstimatedPlanState = {
       requestId, connectionId, mode, result, error, view: current.estimated?.view,
       ...characters ? { retention: { characters, order: ++this.estimateOrder } } : {}
@@ -1546,6 +1563,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const next = { ...snapshot, [tabId]: { ...current, ...session ? { session } : {}, running: undefined, estimated } }
     if (characters) this.trimEstimates(next, tabId)
     this.publish(next)
+    observer?.completeEstimate(tabId, requestId, observed)
     if (this.getSnapshot()[tabId]?.estimated?.requestId === requestId && this.documents.get(tabId))
       this.events.emit({ type: 'query.estimateFinished', tabId, requestId })
   }
@@ -1618,7 +1636,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const queryId = crypto.randomUUID(), before = withoutEstimate(this.getSnapshot()[tabId]), previous = before?.session, previousBigQuery = before?.bigQuerySession
     // The hint observer takes only an immutable origin and revision. It cannot alter the query or either prompt.
     const observer = !cte && !attach && !preview && !rerunOf && !queryParameters?.length ? this.runEvidence : undefined
-    observer?.capture(tabId, queryId, sql, startLine, startColumn, lineMap, lens?.request)
+    observer?.capture(tabId, queryId, sql, startLine, startColumn, lineMap, { guarded: lens?.request })
     const provenance: QueryProvenance = Object.freeze({ queryId, connectionId: connection.id, generation: connection.generation, database: document.database, ...cte ? { ctePreview: true as const } : {}, ...connection.targetId ? { targetId: connection.targetId } : {} })
     // A BigQuery query has no SQL Server options (plans, client statistics) and takes the tab's dataset, not a database.
     // Fresh each run: the query runs outside any session and opens none, Preview Rows included (a re-attach takes no session
@@ -1840,7 +1858,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
           : 'Parameterized query failed. Error details omitted to protect parameter values.')
         : rawErrorSummary
       const db = summary?.database ?? document.database
-      this.onQueryRecorded({
+      const record: QueryHistoryRecordInput = {
         sqlText: sql,
         dialect: bigQuery ? 'bigquery' : 'sqlserver',
         server: connection.displayName || connection.server,
@@ -1852,7 +1870,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         ...bytesProcessed !== undefined ? { bytesProcessed } : {},
         ...errorSummary ? { errorSummary } : {},
         executedAt: execStartedAt
-      })
+      }
+      const receipt = observer?.historyReceipt(tabId, queryId)
+      if (receipt) this.onQueryRecorded(record, receipt)
+      else this.onQueryRecorded(record)
     }
     this.statistics.finish(tabId, queryId, summary)
     if (sessionGone.has(code) || summary && summary.spid === undefined) this.statistics.sessionEnded(tabId)

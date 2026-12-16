@@ -226,14 +226,18 @@ export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTar
   'starCount', 'starPreview', 'starAction', 'argument', 'relationship', 'partialKey', 'implicitConversion', 'narrowing',
   'cteColumns', 'cteReferences', 'cteSchema', 'tempColumns', 'tempReads', 'tempWrites', 'tempSchema',
   'objectKind', 'objectColumns', 'objectIndexes', 'objectPeek', 'describeSchema', 'scanBytes', 'scanCost', 'estimateDetails',
-  'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob', 'ctePreview'] as const
+  'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewHistory', 'viewPlan', 'viewJob', 'ctePreview'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.describeSchema.scope',
   'textEditor.queryHints.lastRun.includeBatch', 'textEditor.queryHints.duration.includeBatch',
   'textEditor.queryHints.rowCount.includeBatch', 'textEditor.queryHints.viewResults.includeBatch',
-  'textEditor.queryHints.viewJob.children',
+  'textEditor.queryHints.viewPlan.bigquery.mode', 'textEditor.queryHints.viewPlan.children',
+  'textEditor.queryHints.viewPlan.showJobId', 'textEditor.queryHints.viewJob.children',
   'textEditor.queryHints.appearance.hideEditing',
   'textEditor.queryHints.trace.priority'
 ])
+export function supportsActiveHint(id: ActiveHintId, provider: ProviderId) {
+  return supportsHint(id, provider) && Object.hasOwn(activeHintSettings.defaults, hintModeKey(id, provider))
+}
 export type ActiveHintKey = typeof activeHintSettings.definitions[number]['key']

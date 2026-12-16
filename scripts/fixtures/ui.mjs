@@ -637,6 +637,8 @@ export const queryHintLabels = scope => editorViewLines(scope).locator('.query-h
 const traceStyles = { background: '.query-hint-trace-background', outline: '.query-hint-trace-outline', underline: '.query-hint-trace-underline' }
 export const queryTraceHighlights = (scope, style) => editorSurface(scope).locator(traceStyles[style])
 export const queryHintActions = scope => editorSurface(scope).locator('.query-hint-action')
+export const queryHintPlanHistory = page => page.getByRole('region', { name: 'Retained plans', exact: true })
+export const queryHintHistory = page => page.getByRole('region', { name: 'Local Query History', exact: true })
 export function starExpansionNotice(page, count) {
   const approve = page.getByRole('button', { name: 'Expand all ' + count + ' columns', exact: true })
   const notice = toasts(page).filter({ has: approve })

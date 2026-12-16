@@ -5,12 +5,13 @@ import { QueryHintController } from '../src/renderer/src/editor/QueryHintControl
 import { queryHintActions } from '../src/renderer/src/editor/query-hint-actions'
 import { projectionLabels } from '../src/renderer/src/editor/query-hint-projections'
 import { withObservedSchema } from '../src/renderer/src/editor/query-hint-output-schema'
-import { runLabels, runOptions, runOverlay } from '../src/renderer/src/editor/query-hint-runs'
+import { runLabels, runOptions, runOverlay, runLinks } from '../src/renderer/src/editor/query-hint-runs'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
 import type { QueryRunEvidence } from '../src/renderer/src/services/query-run-evidence'
 import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
 import type { HintView } from '../src/shared/query-hints/visibility'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
+import { deferred } from './fixtures/documents'
 import { loadMonaco, type LoadedMonaco } from './fixtures/monaco-runtime'
 
 const text = 'SELECT 1;\r\nSELECT x AS tax FROM cart;'
@@ -18,6 +19,7 @@ const start = text.lastIndexOf('SELECT'), end = text.length, item = text.indexOf
 const span = { start, end }
 const now = Date.UTC(2026, 1, 5, 12)
 const job = { jobId: 'job-123', project: 'project', location: 'US', connectionId: 'test' }
+const plan = { id: 'snapshot', sourceKey: '3:1:0', kind: 'actual', wholeRun: false, index: 0, batch: 1, iteration: 1 } as const
 const grid = { entryKey: 'grid-1', generation: 3, resultId: 2 }
 const run: QueryRunEvidence = {
   provider: 'sqlserver', kind: 'select', span, queryId: 'one', completedAt: now - 135_000, elapsedMs: 42,
@@ -56,6 +58,31 @@ describe('exact execution labels', () => {
     expect(runOptions(settings({ 'textEditor.queryHints.resultSchema': false }), sql)).toEqual({ enabled: true, schema: false })
     expect(runOptions(settings(), { ...sql, muted: true })).toEqual({ enabled: false, schema: false })
     expect(runOptions(settings({ 'textEditor.queryHints.enabled': false }), { ...sql, reveal: true }).enabled).toBe(false)
+  })
+
+  it('separates recording, whole-run receipts, SQL plan kinds and provider visibility', () => {
+    const history = { ...off, 'textEditor.queryHints.viewHistory.mode': 'always' } as const
+    const active = { ...history, 'environment.queryHistory.enabled': true } as const
+    const sql: HintView = { provider: 'sqlserver' }
+    const both = { ...active, 'textEditor.queryHints.viewPlan.mode': 'always' } as const
+    expect(runOptions(settings(history), sql).enabled).toBe(false)
+    const estimates = settings({ ...off, 'textEditor.queryHints.viewPlan.mode': 'always', 'textEditor.queryHints.viewPlan.kind': 'estimated' })
+    expect(runOptions(estimates, sql).enabled).toBe(false)
+    expect(runLinks(estimates, sql)).toMatchObject({ estimated: true, actual: false })
+    expect(runLinks(settings(both), sql)).toEqual({ actual: true, estimated: true, history: true, historyBatch: false })
+    expect(runLinks(settings(both), { provider: 'bigquery' })).toEqual({ actual: false, estimated: false, history: true, historyBatch: false })
+    const value = { ...run, historyId: 'hidden', plans: [plan] }
+    expect(show(value, history).names).toEqual([])
+    expect(show(value, active).names).toEqual(['View in history'])
+    expect(show(value, both).names).toEqual(['View in history', 'View actual plan'])
+    expect(show(value, { ...both, 'textEditor.queryHints.viewPlan.kind': 'estimated' }).actions).toEqual(['viewHistory'])
+    expect(show({ ...value, provider: 'bigquery' }, both).actions).toEqual(['viewHistory'])
+    const whole: QueryRunEvidence = { span, truncated: false, kind: 'run', provider: 'sqlserver', queryId: 'q', historyId: 'hidden' }
+    expect(show(whole, active).names).toEqual([])
+    expect(show(whole, { ...active, 'textEditor.queryHints.viewHistory.includeBatch': true }).names).toEqual(['Run · View in history'])
+    const estimate: QueryRunEvidence = { ...whole, kind: 'estimate', plans: [{ ...plan, wholeRun: true, kind: 'estimated' }] }
+    expect(show(estimate, both).names).toEqual(['Estimate · View estimated plan 1'])
+    expect(show(estimate, { ...both, 'textEditor.queryHints.viewPlan.kind': 'actual' }).names).toEqual([])
   })
 
   it('labels completion time at the next boundary, duration and returned rows without sharing hidden details', () => {
@@ -243,11 +270,13 @@ describe('run-only editor lifetime', () => {
     const publish = (value?: QueryRunEvidence) => { current = value; listeners.forEach(listener => listener(tab)) }
     const openGrid = vi.fn(async (_id, _query, allowed: () => boolean) => allowed())
     const openJob = vi.fn(async (_id, _query, allowed: () => boolean) => allowed())
+    const openPlan = vi.fn((_id, _query, _snapshot, allowed: () => boolean) => allowed())
+    const openHistory = vi.fn(async (_id, _query, allowed: () => boolean) => allowed())
     const runs = {
       subscribe(listener: (id: string) => void) { listeners.add(listener); return () => listeners.delete(listener) },
       evidence: (id: string, owner: typeof model) => id === tab && owner === model ? current : undefined,
       current: (id: string, query: string) => id === tab && current?.queryId === query,
-      optionsChanged: vi.fn(), openGrid, openJob
+      optionsChanged: vi.fn(), openGrid, openJob, openHistory, openPlan
     }
     let observer: (() => void) | undefined
     const execute = vi.fn(async (_command, args) => { observer?.(); await queryHintActions.accept(args) })
@@ -319,6 +348,36 @@ describe('run-only editor lifetime', () => {
     slot.setVisible(false)
     expect(quickInput.visible).toBe(false)
     slot.setVisible(true)
+    observer = undefined
+    controller.setMode(tab, 'lastRun', 'inherit')
+    values = settings({ ...off, 'environment.queryHistory.enabled': true, 'textEditor.queryHints.viewHistory.mode': 'always',
+      'textEditor.queryHints.viewPlan.mode': 'always', 'textEditor.queryHints.lastRun.mode': 'always' })
+    publish({ ...run, historyId: 'hidden', plans: [plan], completedAt: Date.now() - 59_000 })
+    await tick()
+    observer = () => editor.setPosition({ lineNumber: 2, column: 5 })
+    quickInput.accept(inspect().indexOf('View in history'))
+    expect(openHistory).not.toHaveBeenCalled()
+    await tick()
+    observer = undefined
+    const read = deferred<void>()
+    openHistory.mockImplementationOnce(async (_id, _query, allowed) => {
+      await read.promise
+      return allowed()
+    })
+    quickInput.accept(inspect().indexOf('View in history'))
+    expect(openHistory).toHaveBeenCalledWith(tab, 'one', expect.any(Function))
+    await tick(1_000)
+    expect(inspect()).toContain('Ran 1 minute ago')
+    quickInput.hide('cancel')
+    read.resolve()
+    await expect(openHistory.mock.results[0].value).resolves.toBe(true)
+    const historyAllowed = openHistory.mock.calls[0][2]
+    editor.setPosition({ lineNumber: 2, column: 6 })
+    editor.setPosition({ lineNumber: 2, column: 5 })
+    await tick()
+    expect(historyAllowed()).toBe(false)
+    quickInput.accept(inspect().indexOf('View actual plan'))
+    expect(openPlan).toHaveBeenCalledWith(tab, 'one', plan.id, expect.any(Function))
     expect(controller.setMode(tab, 'viewJob', 'always')).toBe(false)
     slot.setVisible(false)
     doc.provider = 'bigquery'
@@ -327,6 +386,7 @@ describe('run-only editor lifetime', () => {
     publish({ ...run, provider: 'bigquery', job })
     slot.setVisible(true)
     await tick()
+    expect(controller.setMode(tab, 'viewPlan', 'always')).toBe(false)
     expect(inspect()).toEqual(['View job'])
     quickInput.accept(0)
     expect(openJob).toHaveBeenCalledWith(tab, 'one', expect.any(Function))

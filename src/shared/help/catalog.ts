@@ -43,8 +43,8 @@ export const guideCatalog = {
   },
   'query-hints': {
     title: 'Read query hints and revisit results',
-    summary: 'Inspect SQL Server and BigQuery types, trace columns, preview CTEs, inspect database objects, check row counts and reopen results.',
-    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION', 'wildcard', 'Expand *', 'foreign key', 'composite key', 'EXEC', 'CALL', 'arguments', 'decimal', 'outer join', 'window functions', 'ARRAY', 'STRUCT', 'UNNEST', 'implicit conversion', 'narrowing', 'overflow', 'CTE', 'CTE preview', 'temporary table', 'Peek', 'last run', 'duration', 'view results', 'view job', 'result metadata', 'describe output schema', 'dry run', 'scan cost', 'scan size'],
+    summary: 'Inspect SQL Server and BigQuery types, trace columns, preview CTEs, explore objects and revisit results, history and plans.',
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION', 'wildcard', 'Expand *', 'foreign key', 'composite key', 'EXEC', 'CALL', 'arguments', 'decimal', 'outer join', 'window functions', 'ARRAY', 'STRUCT', 'UNNEST', 'implicit conversion', 'narrowing', 'overflow', 'CTE', 'CTE preview', 'temporary table', 'Peek', 'last run', 'duration', 'view results', 'view job', 'result metadata', 'describe output schema', 'dry run', 'scan cost', 'scan size', 'view in history', 'actual plan', 'estimated plan'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
@@ -58,6 +58,7 @@ export const guideCatalog = {
     related: ['run-query', 'query-output', 'bigquery'],
     commands: [
       { id: 'editor.showQueryHints', context: 'queryEditor' },
+      { id: 'query.includeActualPlan', context: 'queryEditor' }, { id: 'query.estimatePlan', context: 'queryEditor' },
       { id: 'query.execute', context: 'queryEditor' },
       { id: 'editor.setQueryHintMode', context: 'queryEditor' },
       { id: 'editor.toggleQueryHints', context: 'queryEditor' },
@@ -91,7 +92,9 @@ export const guideCatalog = {
       'textEditor.queryHints.resultSchema',
       'textEditor.queryHints.run.mode', 'textEditor.queryHints.run.readsOnly',
       'textEditor.queryHints.lastRun.mode', 'textEditor.queryHints.duration.mode', 'textEditor.queryHints.rowCount.mode',
-      'textEditor.queryHints.viewResults.mode', 'textEditor.queryHints.viewJob.mode',
+      'textEditor.queryHints.viewResults.mode', 'textEditor.queryHints.viewJob.mode', 'environment.queryHistory.enabled',
+      'textEditor.queryHints.viewHistory.mode', 'textEditor.queryHints.viewHistory.includeBatch',
+      'textEditor.queryHints.viewPlan.mode', 'textEditor.queryHints.viewPlan.kind',
       'textEditor.queryHints.describeSchema.mode', 'textEditor.queryHints.describeSchema.inline', 'textEditor.queryHints.describedSchema',
       'textEditor.queryHints.scanBytes.mode', 'textEditor.queryHints.scanCost.mode', 'textEditor.queryHints.estimateDetails.mode',
       'textEditor.queryHints.estimatedSchema',
@@ -105,6 +108,7 @@ export const guideCatalog = {
       'src/renderer/src/editor/query-hint-mappings.ts', 'src/renderer/src/editor/query-hint-trace.ts', 'src/renderer/src/editor/query-hint-trace-view.ts',
       'src/renderer/src/editor/query-hint-inspection.ts', 'src/renderer/src/editor/query-hint-inspection-actions.ts',
       'src/renderer/src/languages/DescribeOutputService.ts', 'src/renderer/src/editor/query-hint-estimates.ts',
+      'src/renderer/src/services/query-run-plans.ts', 'src/renderer/src/services/query-history.ts', 'backend/Varia.Backend/SqlService.EstimatedPlans.cs',
       'src/renderer/src/editor/query-hint-runs.ts', 'src/renderer/src/services/query-run-evidence.ts', 'backend/Varia.Backend/QueryRunEvidence.cs',
       'src/renderer/src/editor/query-hint-cte.ts', 'src/shared/query-hints/cte-preview.ts',
       'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']

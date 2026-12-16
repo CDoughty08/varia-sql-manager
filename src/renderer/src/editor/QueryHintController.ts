@@ -6,7 +6,7 @@ import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
 import { describeLimits } from '../../../shared/query-hints/describe'
 import { requestsHint, resolveHintMode, showsHint, type HintView } from '../../../shared/query-hints/visibility'
 import type { SettingsValues } from '../../../shared/settings/catalog'
-import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, supportsHint, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
+import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, supportsActiveHint as supportsHint, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
 import { Emitter } from '../core/events'
 import type { KeyDownEvent } from '../core/keybindings'
 import type { Disposable } from '../core/types'
@@ -18,7 +18,7 @@ import { monacoEscapeContextKeys, peekCardContextKey } from '../languages/Editor
 import { hasHintText, QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
 import { limitHintLabels, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
 import { queryHintActions, type QueryHintAction } from './query-hint-actions'
-import { isRunHint, runLabels, runOptions, runOverlay } from './query-hint-runs'
+import { isRunHint, runLabels, runOptions, runLinks, runOverlay } from './query-hint-runs'
 import { StatementReview } from './QueryRunReview'
 import { reviewAndRun, type RunTools } from './query-hint-execution'
 import { reviewCte } from './query-hint-cte'
@@ -80,6 +80,7 @@ interface Slot {
   clock?: Timer
   frame?: number
   cursor?: string
+  navigationRevision: number
   hold?: Timer
   held: boolean
   reveal: boolean
@@ -141,8 +142,8 @@ export class QueryHintController implements Disposable {
   private readonly stops: (() => void)[]
   private runIntent?: { slot: Slot; current(): boolean; stop: AbortController }
   private focused?: Slot
+  private runAction?: { id: string; kind: ActiveHintId }
   private menuOwner?: Slot
-  private runLinkIntent = 0
   private disposed = false
 
   constructor(private readonly deps: Dependencies) {
@@ -270,7 +271,7 @@ export class QueryHintController implements Disposable {
       if (!this.disposed) this.demandChanged.emit()
     }
     const slot: Slot = {
-      editor: instance, page, dispose: release, visible: false, composing: false, held: false, reveal: false,
+      editor: instance, page, dispose: release, visible: false, composing: false, held: false, reveal: false, navigationRevision: 0,
       trace: new QueryHintTrace(instance, this.deps.quickInput, (graph, ownerOnly) => !!slot.binding &&
         this.deps.documents.getSnapshot().activeId === slot.binding.id && this.target(slot.binding.id) === slot &&
         slot.binding.model.getVersionId() === graph.version && (slot.stars && !ownerOnly
@@ -290,6 +291,7 @@ export class QueryHintController implements Disposable {
       instance.onDidChangeModelLanguage(sync),
       instance.onDidChangeModelContent(() => this.edited(slot)),
       instance.onDidChangeCursorSelection(({ selection, secondarySelections }) => {
+        if (slot.binding) slot.navigationRevision++
         slot.trace.selectionChanged(selection, secondarySelections.length > 0)
         this.queue(slot)
       }),
@@ -347,6 +349,13 @@ export class QueryHintController implements Disposable {
     if (this.disposed || !doc || !isQueryDocument(doc) || doc.multiMode || prefs.revision <= 0) return { enabled: false, schema: false }
     const provider = doc.provider ?? 'sqlserver', tab = this.tabs.get(id)
     return runOptions(prefs.values, tab?.provider === provider ? tab : { provider })
+  }
+
+  runLinks(id: string) {
+    const doc = this.deps.documents.get(id), prefs = this.deps.settings.getSnapshot()
+    if (this.disposed || !doc || !isQueryDocument(doc) || doc.multiMode || prefs.revision <= 0) return {}
+    const provider = doc.provider ?? 'sqlserver', tab = this.tabs.get(id)
+    return runLinks(prefs.values, tab?.provider === provider ? tab : { provider })
   }
 
   private refreshEstimates(id?: string) {
@@ -501,9 +510,10 @@ export class QueryHintController implements Disposable {
     slot.watch = undefined
   }
 
-  // Run and Preview CTE share the same review. A newer gesture also retires a pending
-  // resolution or dispatch approval, even if the new review is cancelled.
+  // A newer review supersedes pending result navigation and any previous resolution
+  // or dispatch approval, even if the new review is cancelled.
   private async reviewExecution(slot: Slot, current: () => boolean, review: (signal: AbortSignal) => Promise<void>) {
+    this.runAction = undefined
     const previous = this.runIntent
     const intent = { slot, current, stop: new AbortController() }
     this.runIntent = intent
@@ -699,23 +709,33 @@ export class QueryHintController implements Disposable {
     if (run && runs && (!facts || facts.items.length <= limit)) items.push(...runLabels(run, {
       settings: values, view, caret, selections, length: text.length, after: text[run.span.end], anchor: model.getPositionAt(run.span.start),
       refresh: delay => { refresh = delay },
-      action: kind => actions.push(async () => {
+      action: (kind, snapshot) => actions.push(async () => {
         if (runs.evidence(id, model) !== run) return
-        // A newer run link supersedes pending navigation even if it leaves this editor active.
-        const intent = ++this.runLinkIntent
+        const action = { id, kind }
+        this.runAction = action
         const mode = this.mode(id, kind), revision = settings.getSnapshot().revision
-        // Opening Job History may park this editor. Retain its permission only for the original
-        // tab and preferences. A relative-time repaint does not change that permission. The
-        // run owner independently checks the model and result identity.
-        const allowed = () => intent === this.runLinkIntent && !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
-          settings.getSnapshot().revision === revision &&
+        const navigationRevision = slot.navigationRevision
+        this.runIntent?.stop.abort()
+        // Opening the destination can park the editor. Keep the newest click through that
+        // transition and clock repaints, but never revive a dismissed reveal or selection.
+        const allowed = () => action === this.runAction && !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
+          slot.navigationRevision === navigationRevision && settings.getSnapshot().revision === revision &&
+          !model.isDisposed() && model.getVersionId() === version &&
           (!slot.binding || slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
             this.view(slot, binding).reveal === view.reveal && samePosition())
+        if (!allowed()) return
         let opened = false
-        try { opened = await (kind === 'viewResults' ? runs.openGrid(id, run.queryId, allowed) : runs.openJob(id, run.queryId, allowed)) }
-        catch { /* Never expose an underlying provider message or identifiers. */ }
-        if (!opened && allowed() && this.deps.documents.getSnapshot().activeId === id && runs.current(id, run.queryId)) this.deps.notifications.notify({ severity: 'info',
-          message: kind === 'viewResults' ? 'These results are no longer available.' : 'This BigQuery job is unavailable in Job History.' })
+        try {
+          if (kind === 'viewHistory') opened = await runs.openHistory(id, run.queryId, allowed)
+          else if (kind === 'viewPlan') opened = !!snapshot && runs.openPlan(id, run.queryId, snapshot, allowed)
+          else opened = await (kind === 'viewResults' ? runs.openGrid(id, run.queryId, allowed) : runs.openJob(id, run.queryId, allowed))
+        } catch { /* Never expose an underlying provider message or identifiers. */ }
+        // Query History reports expiry itself. A grid or timing can outlive the saved entry.
+        if (!opened && allowed() && this.deps.documents.getSnapshot().activeId === id && runs.current(id, run.queryId) &&
+          (kind !== 'viewHistory' || runs.evidence(id, model)?.historyId === run.historyId)) this.deps.notifications.notify({ severity: 'info',
+          message: kind === 'viewHistory' ? 'Could not open this query history entry. Try again.'
+            : kind === 'viewPlan' ? 'This plan is unavailable. Close any active Plan History comparison and try again.'
+            : kind === 'viewResults' ? 'These results are no longer available.' : 'This BigQuery job is unavailable in Job History.' })
       }) - 1
     }))
     const tools = this.deps.execution
@@ -862,6 +882,7 @@ export class QueryHintController implements Disposable {
     if (!slot?.binding) return false
     const tab = this.tab(slot.binding)
     tab.muted = !tab.muted
+    if (this.runAction?.id === id) this.runAction = undefined
     tab.cteRevision = (tab.cteRevision ?? 0) + 1
     tab.runRevision++
     for (const other of this.slots.values()) if (other.binding?.id === id) {
@@ -877,9 +898,10 @@ export class QueryHintController implements Disposable {
   toggleReveal(id: string) {
     const slot = this.target(id)
     if (!slot || this.isMuted(id)) return false
+    const revealed = slot.reveal || slot.held
     slot.reveal = !slot.reveal
     this.release(slot)
-    this.sync(slot)
+    if (revealed !== slot.reveal) this.revealChanged(slot)
     return true
   }
 
@@ -968,6 +990,7 @@ export class QueryHintController implements Disposable {
     const tab = this.tab(slot.binding)
     if (hint === 'ctePreview' && mode !== this.mode(id, hint)) tab.cteRevision = (tab.cteRevision ?? 0) + 1
     if (hint === 'run' && this.mode(id, hint) !== mode) tab.runRevision++
+    if (this.runAction?.id === id && this.runAction.kind === hint && this.mode(id, hint) !== mode) this.runAction = undefined
     if (mode === 'inherit') delete tab.modes[hint]
     else tab.modes[hint] = mode
     this.deps.runs?.optionsChanged(id)
@@ -981,6 +1004,7 @@ export class QueryHintController implements Disposable {
     const tab = this.tab(slot.binding)
     if (tab.modes.ctePreview) tab.cteRevision = (tab.cteRevision ?? 0) + 1
     if (tab.modes.run) tab.runRevision++
+    if (this.runAction?.id === id && tab.modes[this.runAction.kind]) this.runAction = undefined
     for (const hint of activeHintIds) delete tab.modes[hint]
     this.deps.runs?.optionsChanged(id)
     this.sync(id)
@@ -1067,11 +1091,16 @@ export class QueryHintController implements Disposable {
     })
   }
 
+  private revealChanged(slot: Slot) {
+    slot.navigationRevision++
+    this.sync(slot)
+  }
+
   private clearReveal(slot: Slot) {
     const repaint = slot.reveal || slot.held
     this.release(slot)
     slot.reveal = false
-    if (repaint) this.sync(slot)
+    if (repaint) this.revealChanged(slot)
   }
 
   blur(owner?: Window) {
@@ -1103,7 +1132,7 @@ export class QueryHintController implements Disposable {
         slot.hold = undefined
         if (!slot.binding || !slot.editor.hasTextFocus() || this.deps.quickInput.visible || this.isMuted(slot.binding.id)) return
         slot.held = true
-        this.sync(slot)
+        if (!slot.reveal) this.revealChanged(slot)
       }, 300)
     }
   }
@@ -1114,9 +1143,9 @@ export class QueryHintController implements Disposable {
   }
 
   private endHold(slot: Slot) {
-    const repaint = slot.held
+    const repaint = slot.held && !slot.reveal
     this.release(slot)
-    if (repaint) this.sync(slot)
+    if (repaint) this.revealChanged(slot)
   }
 
   dispose() {

@@ -2,7 +2,7 @@ import { expect } from './smoke.mjs'
 import { conversionSql, cteInput, cteOutput, fullKeySample, googleStarSample, groupedSample, hintInsert, hintJob, hintRead, hintSamples, hintWrite, implicitSample, keySample, importSample, inferenceSample, inspectionSample, namedSample, nestedSample, scopeSample, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus, peekCard,
-  gridCell, hideOutput, messages, movePane, outputPane, pane, queryHintJobDetails, resultGrid, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
+  gridCell, hideOutput, messages, movePane, outputPane, pane, queryHintHistory, queryHintPlanHistory, queryHintJobDetails, resultGrid, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
   queryRunCost, queryRunReview,
   quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice
 } from './ui.mjs'
@@ -282,8 +282,13 @@ async function configure(page, application, failures) {
   await capture('last-run')
   await ui.control('viewResults.truncated').focus()
   await capture('view-results')
+  await ui.control('viewHistory.includeBatch').focus()
+  await expect(ui.control('viewHistory.includeBatch')).not.toBeChecked()
+  await capture('view-history')
+  await ui.control('viewPlan.kind').focus()
+  await expect(ui.control('viewPlan.kind')).toHaveValue('both')
+  await capture('view-plan')
 
-  await move('statement', 'Statements')
   await expect(ui.control('run.mode')).toHaveValue('onDemand')
   await expect(ui.control('run.readsOnly')).toBeChecked()
   await expect(ui.control('run.review')).toHaveValue('detailed')
@@ -575,12 +580,32 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
   }
   const modes = {
     'lastRun.mode': 'always', 'duration.mode': 'always', 'rowCount.mode': 'always',
-    'viewResults.mode': 'always', 'viewJob.mode': 'always', 'appearance.actionCap': 8
+    'viewResults.mode': 'always', 'viewJob.mode': 'always', 'appearance.actionCap': 8,
+    'viewHistory.mode': 'always', 'viewPlan.mode': 'always'
   }
+  const recording = async enabled => expect(await page.evaluate(value =>
+    window.varia.updateSettings({ 'environment.queryHistory.enabled': value }), enabled)).toMatchObject({ ok: true })
+  // This smoke owns a disposable profile and uses only the synthetic SQL samples.
+  const closeTab = () => page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
+  const openPlan = async kind => {
+    const link = shows('View ' + kind + ' plan')
+    await expect(link).toBeVisible()
+    await captureEditor(page, 'sqlserver-' + kind + '-link')
+    await link.click()
+    const plans = queryHintPlanHistory(page)
+    await expect(plans.getByRole('combobox', { name: 'Retained plan', exact: true })).toBeVisible()
+    await expect(plans).toContainText(kind === 'estimated' ? 'Estimated plan request' : 'Completed Extended Events capture')
+    await page.screenshot({ path: imagePath('sqlserver-' + kind + '-plan') })
+    await closeTab()
+    await expect(plans).toBeHidden()
+    await expect(link).toBeVisible()
+  }
+  await recording(true)
   await settings(page, { enabled: true, resultSchema: true, ...modes })
   await expect(labels(page).first()).toBeVisible()
   await expect(actions).toHaveCount(0)
   expect(await runs()).toBe(before)
+  if (!big) await palette(page, 'Include Actual Execution Plan')
   await execute()
   await expect(resultGrid(page)).toBeVisible()
   await expect(shows('Ran just now')).toBeVisible()
@@ -590,7 +615,22 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
   if (big) await expect(shows('View job')).toBeVisible()
   expect((await languageCalls('query.execute')).at(-1).params.runHints).toMatchObject({ session: 'reuse', schema: true })
   await hide()
+  await expect(shows('View in history')).toBeVisible()
   await captureEditor(page, provider + '-last-run')
+  await shows('View in history').click()
+  const history = queryHintHistory(page)
+  await expect(history.getByRole('button', { name: 'Show all entries' })).toBeVisible()
+  const entries = history.getByRole('listbox', { name: 'Query history entries', exact: true })
+  await expect(entries.getByRole('option', { selected: true })).toHaveCount(1)
+  await page.screenshot({ path: imagePath(provider + '-history') })
+  await closeTab()
+  await expect(history).toBeHidden()
+  await recording(null)
+  await expect(shows('View in history')).toHaveCount(0)
+  if (!big) {
+    await openPlan('actual')
+    await palette(page, 'Include Actual Execution Plan')
+  }
   await palette(page, 'Inspect Query Hints')
   await expect(option(page, big ? 'STRING' : 'varchar(96)')).toContainText('Execution result')
   await quickInput(page).screenshot({ path: imagePath(provider + '-observed') })
@@ -634,6 +674,16 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     await expect(shows('42 ms')).toBeVisible()
     await hide()
     await captureEditor(page, 'sqlserver-affected')
+    await pasteScript(page, mod, original)
+    const estimates = (await languageCalls('plans.estimate')).length
+    await palette(page, 'Display Estimated Execution Plan')
+    await expect(shows('View estimated plan')).toBeVisible()
+    await expect(shows('Ran just now')).toHaveCount(0)
+    await expect(shows('View actual plan')).toHaveCount(0)
+    expect((await languageCalls('plans.estimate')).at(-1).params.observeScope).toBe(true)
+    await openPlan('estimated')
+    expect(await languageCalls('plans.estimate')).toHaveLength(estimates + 1)
+    if (await outputPane(page).isVisible()) await hide()
   }
   await settings(page, { enabled: false, resultSchema: null, ...Object.fromEntries(Object.keys(modes).map(key => [key, null])) })
   await expect(actions).toHaveCount(0)

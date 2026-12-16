@@ -516,6 +516,9 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
 
     const listed = await store.list()
     expect(listed.entries.map(item => item.id)).toEqual([e4.id, e3.id, e1.id])
+    expect((await store.list({ entryId: e1.id, limit: 1 })).entries.map(item => item.id)).toEqual([e1.id])
+    expect((await store.list({ entryId: e2.id, limit: 1 })).total).toBe(0)
+    await expect(store.list({ entryId: 'invalid' })).rejects.toThrow()
     const entryFiles = await readdir(join(historyDir, 'entries'))
     expect(entryFiles.sort()).toEqual([`${e1.id}.bin`, `${e3.id}.bin`, `${e4.id}.bin`].sort())
     expect(await store.get(e2.id)).toBeNull()
@@ -536,6 +539,12 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
     await reloaded.list()
     const filesAfterClean = await readdir(join(historyDir, 'entries'))
     expect(filesAfterClean).not.toContain(`${orphanId}.bin`)
+
+    const unpinned = afterBytes.entries.filter(entry => !entry.pinned).map(entry => entry.id)
+    expect(await reloaded.clear({ keepPinned: true })).toEqual({ deleted: unpinned.length, deletedIds: unpinned })
+    expect(await reloaded.clear({ keepPinned: true })).toEqual({ deleted: 0 })
+    expect((await reloaded.get(e1.id))?.pinned).toBe(true)
+    expect(await reloaded.get(e5.id)).toBeNull()
   })
 
   it('falls back to in-memory-only mode with ZERO disk writes when OS encryption is unavailable or profilePathsRefused is true', async () => {
