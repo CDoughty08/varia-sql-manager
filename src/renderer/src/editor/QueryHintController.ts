@@ -102,6 +102,10 @@ const appearance = (values: SettingsValues): QueryHintAppearance => ({
 })
 
 const sameBinding = (a?: Binding, b?: Binding) => a?.model === b?.model && a?.key === b?.key
+// A late history receipt replaces the summary but preserves its immutable list of results.
+const sameBatchResults = (opened: QueryRunEvidence, live?: QueryRunEvidence) =>
+  live?.kind === 'batch' && live.queryId === opened.queryId && live.provider === opened.provider &&
+  !!opened.parts && live.parts === opened.parts
 const sameLabels = (items: readonly QueryHintLabel[], previous?: readonly QueryHintLabel[]) =>
   previous?.length === items.length && items.every((label, i) => {
     const old = previous[i]
@@ -488,7 +492,7 @@ export class QueryHintController implements Disposable {
   private present(slot: Slot) {
     const graph = slot.binding && slot.demand && slot.watch && this.service.get(slot.binding.model)
     const run = slot.binding && this.deps.runs?.evidence(slot.binding.id, slot.binding.model)
-    if (slot.batchPicker && (slot.batchPicker.run !== run || !slot.batchPicker.current())) this.closePicker(slot)
+    if (slot.batchPicker && (!sameBatchResults(slot.batchPicker.run, run) || !slot.batchPicker.current())) this.closePicker(slot)
     if (slot.facts === graph && slot.run === run || (graph || run) && slot.frame !== undefined && !slot.facts && !slot.run) return
     this.clearView(slot)
     if (graph || run) this.queue(slot)
@@ -944,7 +948,7 @@ export class QueryHintController implements Disposable {
         description: 'Line ' + at.lineNumber + ', column ' + at.column }
     })
     const open = async (choice: string) => {
-      if (!current() || runs.evidence(id, model) !== run) return
+      if (!current() || !sameBatchResults(run, runs.evidence(id, model))) return
       try { if (await runs.openGrid(id, run.queryId, current, Number(choice))) return } catch { /* No provider details. */ }
       if (current() && runs.current(id, run.queryId)) notifications.notify({ severity: 'info', message: 'These results are no longer available.' })
     }

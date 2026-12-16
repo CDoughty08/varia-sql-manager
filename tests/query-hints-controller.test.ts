@@ -823,20 +823,23 @@ describe('editor query hints', () => {
     expect(runs.openHistory.mock.calls[2][2]()).toBe(false)
   })
 
-  it.each(['sqlserver', 'bigquery'] as const)('keeps the %s result picker tied to the run while the local graph loads', async provider => {
+  it.each(['sqlserver', 'bigquery'] as const)('keeps the %s result picker tied to the run through graph and history updates', async provider => {
     const sql = 'SELECT 10;\r\nSELECT 20;'
     const sample = queryHintGraphSchema(sql).parse({ provider, items: [], edges: [], isIncomplete: false, reasons: [] })
     const { slot, controller, doc, editor, quickInput, queryHints, publishRun, runs, settings, evidenceChanged } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
-      'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.viewResults.includeBatch': true
+      'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.viewResults.includeBatch': true,
+      'environment.queryHistory.enabled': true, 'textEditor.queryHints.viewHistory.mode': 'always',
+      'textEditor.queryHints.viewHistory.includeBatch': true
     }, 1, { text: sql, graph: sample })
     doc.provider = provider
     const identity = { queryId: 'batch', provider, truncated: false }
-    publishRun({ ...identity, kind: 'batch', span: { start: 0, end: sql.length }, completedAt: Date.now(), elapsedMs: 63,
+    const batch: QueryRunEvidence = { ...identity, kind: 'batch', span: { start: 0, end: sql.length }, completedAt: Date.now(), elapsedMs: 63,
       parts: [0, sql.lastIndexOf('SELECT')].map((start, index) => ({
         ...identity, index, kind: 'select', span: { start, end: start + 10 },
         grid: { entryKey: 'grid-' + index, generation: 1, resultId: index + 1 }
-      })) })
+      })) }
+    publishRun(batch)
     // On return from history, retained links are present before the first language response.
     slot.setVisible(true)
     await tick(50)
@@ -853,9 +856,22 @@ describe('editor query hints', () => {
     expect(queryHints).toHaveBeenCalledOnce()
     expect(quickInput.getSnapshot()).toMatchObject({ visible: true, session })
     if (provider === 'bigquery') evidenceChanged.emit(tab)
-    quickInput.accept(0)
-    expect(runs.openGrid).toHaveBeenCalledWith(tab, 'batch', expect.any(Function), 0)
+    // Recording finishes after the picker opens. It adds a receipt but keeps every grid.
+    publishRun({ ...batch, historyId: crypto.randomUUID() })
+    await tick()
+    expect(quickInput.getSnapshot()).toMatchObject({ visible: true, session })
+    quickInput.accept(1)
+    expect(runs.openGrid).toHaveBeenCalledWith(tab, 'batch', expect.any(Function), 1)
     await expect(runs.openGrid.mock.results[0].value).resolves.toBe(true)
+    await tick()
+    open()
+    const next = { ...batch, queryId: 'new-run' }
+    publishRun(next)
+    expect(quickInput.visible).toBe(false)
+    await tick()
+    open()
+    publishRun({ ...next, parts: next.parts?.map(part => ({ ...part, grid: { ...part.grid!, entryKey: 'new-' + part.index } })) })
+    expect(quickInput.visible).toBe(false)
     await tick()
     open()
     editor.setPosition({ lineNumber: 2, column: 1 })
