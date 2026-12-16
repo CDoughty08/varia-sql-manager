@@ -166,20 +166,17 @@ export class QueryRunEvidenceService implements Disposable {
       o.omitSchema = true
       if (!o.dispatched) o.request = { ...o.request, schema: false }
       if (o.value?.schema) {
-        const { schema: _schema, schemaEnd: _end, ...summary } = o.value
-        o.value = summary
-        this.budget.shrink(o, summary)
+        o.value = this.withoutSchema(o, o.value)
         this.emit(id)
       }
     }
     if (o.value?.grid && !this.gridLive(o)) this.releaseGrid(o)
   }
 
-  executionStarted(id: string) {
-    // Execution version is part of the editor binding even when there is no previous result.
-    const visible = this.captures.get(id)?.value
-    this.invalidate(id)
-    if (!visible) this.emit(id)
+  private withoutSchema(o: Origin, value: QueryRunEvidence) {
+    const { schema: _schema, schemaEnd: _end, ...summary } = value
+    this.budget.shrink(o, summary)
+    return summary
   }
 
   invalidate(id: string) {
@@ -298,12 +295,13 @@ export class QueryRunEvidenceService implements Disposable {
   completePreview(id: string, queryId: string, request: QueryRunHints, length: number, summary?: QueryResult, raw?: QueryRunProof) {
     if (request.session === 'fresh' || request.schema) return
     const state = this.deps.queries.getSnapshot()[id], provenance = state?.provenance
-    const proof = raw && validatedRunProof(raw, { queryId, length, runHints: request })
+    const doc = this.deps.documents.get(id)
+    const proof = raw && validatedRunProof(raw, { queryId, length, runHints: request, provider: doc?.provider ?? 'sqlserver' })
     if (!provenance?.ctePreview || provenance.queryId !== queryId || state.running || state.transaction || !knownSession(state) ||
       proof?.kind !== 'select' || proof.start !== 0 || proof.end !== length || !summary || summary.status !== 'completed' || summary.error ||
       summary.completedBatches !== 1 || summary.totalBatches !== 1 || summary.database !== provenance.database || state.summary !== summary) return
     const { connectionId } = provenance
-    const doc = this.deps.documents.get(id), live = this.deps.connections.get(connectionId)
+    const live = this.deps.connections.get(connectionId)
     if (!doc || doc.connectionId !== connectionId || doc.database !== provenance.database || doc.multiMode ||
       (doc.targetId && doc.targetId !== provenance.targetId) || !live || live.id !== connectionId || !this.deps.connections.isLive(connectionId) ||
       live.generation !== provenance.generation || live.targetId !== provenance.targetId ||
@@ -375,10 +373,14 @@ export class QueryRunEvidenceService implements Disposable {
       ...!o.omitSchema && set && proof.schema?.length === set.columns.length
         ? { schema: proof.schema.map(({ ordinal: _ordinal, ...facets }) => facets), schemaEnd: schemaTerminator(o, o.start + proof.end) } : {}
     }
-    if (!this.budget.retain(o, value, () => this.invalidate(id))) return this.invalidate(id)
-    o.value = value
+    // Evicting another owner may synchronously start a new run or revoke individual facets.
+    const retained = this.budget.retain(o, value, () => this.invalidate(id))
+    if (this.captures.get(id) !== o) return
+    if (!retained || !this.matches(o)) return this.invalidate(id)
+    o.value = o.omitSchema && value.schema ? this.withoutSchema(o, value) : value
     if (grid && entry) {
       o.handle = entry.handle
+      if (!this.gridLive(o)) return this.releaseGrid(o)
       o.stop = entry.handle.subscribe(() => { if (o.value?.grid && !this.gridLive(o)) this.releaseGrid(o) })
     }
     this.emit(id)

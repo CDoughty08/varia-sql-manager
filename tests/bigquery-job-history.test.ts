@@ -258,6 +258,40 @@ describe('Job History documents', () => {
     expect(service.get(id)).toMatchObject({ text: 'my filter', filters: { scope: 'all' }, detailsOpen: false })
   })
 
+  it('does not reopen a closed inactive history tab when a run lookup settles', async () => {
+    const { service, api, documents, live } = history()
+    const id = service.open('bq1')
+    const source = documents.newQuery().id
+    let answer!: (value: { ok: true; value: JobHistoryDetails }) => void
+    api.bigQueryJob.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    const opening = service.openOwnJob(own, () => true)
+    await documents.close(id)
+    answer({ ok: true, value: details({ referenceVerified: true }) })
+    expect(await opening).toBe(false)
+    expect(documents.active?.id).toBe(source)
+    expect(service.getSnapshot().documents).toEqual({})
+    expect(live.open).toHaveBeenCalledOnce()
+  })
+
+  it('discards a stale All users grid read started synchronously during run link activation', async () => {
+    const { service, grid, api, documents } = history()
+    const id = service.open('bq1')
+    service.setScope(id, 'all')
+    documents.newQuery()
+    grid.select(cells({ job: 'other_job', mine: '0' }))
+    const stop = documents.subscribe(() => {
+      if (documents.active?.id !== id) return
+      stop()
+      service.attachGrid(id, grid as unknown as LiveGrid)
+    })
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true }) })
+    expect(await service.openOwnJob(own, () => true)).toBe(true)
+    await settled()
+    expect(service.grid(id)).toBe(grid)
+    expect(service.get(id)?.selected).toMatchObject({ jobId: own.jobId, mine: true })
+    expect(api.bigQueryJob).toHaveBeenCalledOnce()
+  })
+
   it('keeps a pinned execution on delayed grid mount without requesting details for stale All users rows', async () => {
     const { service, grid, api, documents } = history()
     const id = service.open('bq1')

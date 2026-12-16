@@ -383,9 +383,11 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
   it('preserves an exact session across consecutive approved previews without source annotations', async () => {
     const f = arrange()
     if (big) f.documents.update(f.id, { bigQueryMode: 'session' })
-    f.api.execute.mockImplementation(async request => ({
-      ok: true, value: f.reply(request, big ? { bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'none' } } : {})
-    }))
+    f.api.execute.mockImplementation(async request => {
+      const value = f.reply(request, big ? { bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'none' } } : {})
+      if (big) value.runProof = { ...value.runProof!, totalVerified: true }
+      return { ok: true, value }
+    })
     await f.run()
     expect(f.service.executionContext(f.id)?.request).toEqual({ session: 'reuse', contextEpoch: epoch, schema: false })
     await f.run()
@@ -504,7 +506,7 @@ describe('exact run evidence', () => {
     expect(changed).toHaveBeenCalled()
   })
 
-  it.each(['execute', 'parse', 'estimate'] as const)('retires evidence synchronously on %s of whitespace without a query publication', async command => {
+  it.each(['execute', 'parse', 'estimate'] as const)('retires evidence synchronously on %s of whitespace without changing the query snapshot', async command => {
     const f = fixture()
     const editor = new TestEditor()
     f.documents.bindEditor(editor.asEditor())
@@ -513,6 +515,7 @@ describe('exact run evidence', () => {
     const version = f.queries.executionVersion(f.id)
     editor.selection = { startLineNumber: 1, startColumn: 7, endLineNumber: 1, endColumn: 8,
       selectionStartLineNumber: 1, selectionStartColumn: 7, positionLineNumber: 1, positionColumn: 8 }
+    const before = f.queries.getSnapshot()
     const changed = vi.fn(), published = vi.fn()
     f.service.subscribe(changed)
     f.queries.subscribe(published)
@@ -523,29 +526,46 @@ describe('exact run evidence', () => {
     expect(f.queries.executionVersion(f.id)).toBe(version + 1)
     expect(f.evidence()).toBeUndefined()
     await pending
-    expect(published).not.toHaveBeenCalled()
+    expect(published).toHaveBeenCalledOnce()
+    expect(f.queries.getSnapshot()).toBe(before)
     expect(f.api.execute).toHaveBeenCalledOnce()
     expect(f.api.parseQuery).not.toHaveBeenCalled()
     expect(f.api.estimatePlan).not.toHaveBeenCalled()
     f.release()
     expect(changed).toHaveBeenCalledOnce()
     await f.queries[command](f.id)
-    expect(changed).toHaveBeenCalledTimes(2)
-    expect(published).not.toHaveBeenCalled()
+    expect(changed).toHaveBeenCalledOnce()
+    expect(published).toHaveBeenCalledTimes(2)
+    expect(f.queries.getSnapshot()).toBe(before)
   })
 
-  it('does not supersede a newer execution started by an invalidation listener', async () => {
+  it.each(['parse', 'execute'] as const)('stops %s if an invalidation listener starts a newer execution', async command => {
     const f = fixture()
     await f.queries.execute(f.id)
     expect(f.evidence()?.grid).toBeDefined()
     let newer: Promise<void> | undefined
     f.service.subscribe(vi.fn().mockImplementationOnce(() => { newer = f.queries.execute(f.id) }))
     f.api.parseQuery = vi.fn()
-    await f.queries.parse(f.id)
+    await f.queries[command](f.id)
     await newer
     expect(f.api.parseQuery).not.toHaveBeenCalled()
     expect(f.api.execute).toHaveBeenCalledTimes(2)
     expect(f.evidence()?.queryId).toBe(f.api.execute.mock.calls[1][0].queryId)
+  })
+
+  it('dispatches only the newer BigQuery run when a job key observer executes before reservation', async () => {
+    const f = fixture(select, true)
+    let newer: Promise<void> | undefined
+    const stop = f.documents.subscribe(() => {
+      if (!f.documents.get(f.id)?.jobKey) return
+      stop()
+      newer = f.queries.execute(f.id)
+    })
+    await f.queries.execute(f.id)
+    expect(newer).toBeDefined()
+    await newer
+    expect(f.api.execute).toHaveBeenCalledOnce()
+    expect(f.evidence()?.queryId).toBe(f.api.execute.mock.calls[0][0].queryId)
   })
 
   it('holds the original SQL through the safety gate but never labels an edited then undone model', async () => {
@@ -799,6 +819,33 @@ describe('exact run evidence', () => {
     other.pad = ' '.repeat(limit - new TextEncoder().encode(JSON.stringify(remaining) + JSON.stringify(other)).length)
     expect(budget.retain(other, other, vi.fn())).toBe(true)
     expect(f.evidence()?.queryId).toBe(prior.queryId)
+  })
+
+  it.each(['rerun', 'schema', 'grid'])('honors a synchronous %s change during shared-cache eviction', async change => {
+    const budget = new HintCacheBudget(570)
+    const first = fixture(select, false, budget), second = fixture(select, false, budget)
+    await first.queries.execute(first.id)
+    let newer: Promise<void> | undefined
+    first.service.subscribe(() => {
+      if (change === 'rerun') newer = second.queries.execute(second.id)
+      else if (change === 'grid') second.release()
+      else {
+        second.options.schema = false
+        second.publish()
+        second.options.schema = true
+        second.publish()
+      }
+    })
+    await second.queries.execute(second.id)
+    await newer
+    expect(first.evidence()).toBeUndefined()
+    expect(second.api.execute).toHaveBeenCalledTimes(change === 'rerun' ? 2 : 1)
+    const changed = vi.fn()
+    second.service.subscribe(changed)
+    const evidence = second.evidence()
+    expect(evidence?.queryId).toBe(second.api.execute.mock.calls.at(-1)![0].queryId)
+    if (change !== 'rerun') expect(evidence).not.toHaveProperty(change)
+    expect(changed).not.toHaveBeenCalled()
   })
 
   it('keeps settings opt-in and drops the least recently used model on eviction', async () => {

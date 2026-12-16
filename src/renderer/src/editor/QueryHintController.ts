@@ -637,6 +637,8 @@ export class QueryHintController implements Disposable {
       }, this.deps)) - 1
       items.push({ line: lineNumber, column, statement: true, label, evidence, priority, action: index, icon })
     }
+    const holdInspection = estimate && root && cost && estimate.kind === 'statement'
+      ? () => cost.holdStatementEstimate(binding.id, model, estimate) : undefined
     if (facts && estimate && root && cost) items.push(...estimateLabels(estimate, {
       settings: values, view, span: root.span, anchor: model.getPositionAt(root.span.start), selections,
       current: activeScope(facts.items.filter(item => item.kind === 'scope').filter(item => item.parent === undefined), caret) === root.id,
@@ -645,11 +647,12 @@ export class QueryHintController implements Disposable {
         // Repaint already retires the action on relevant settings changes. Other preferences
         // can replace the settings object without changing this view.
         if (cost.hintEvidence(binding.id, model) !== estimate) return
+        const release = holdInspection?.()
         quickInput.show({
           purpose: 'queryHints', ariaLabel: 'BigQuery estimate', title: 'BigQuery estimate', placeholder: 'Filter details',
           items: details.map((label, index) => ({ id: String(index), label })), sort: 'none', noun: 'details',
           onDidAccept: () => { if (sameBinding(binding, this.binding(slot))) editor.focus() },
-          onDidHide: () => { slot.inspection = undefined }
+          onDidHide: () => { slot.inspection = undefined; release?.() }
         })
         slot.inspection = { session: quickInput.getSnapshot().session, local: false }
       }) - 1
@@ -786,7 +789,7 @@ export class QueryHintController implements Disposable {
     slot.run = run
     if (atCaret && actions.includes(atCaret)) slot.cteAtCaret = { current: authorized, run: atCaret }
     slot.view = renderQueryHints(monaco, editor, quickInput, {
-      current,
+      current, holdInspection,
       activate: index => {
         if (actions[index]) void queryHintActions.execute(this.deps.commands(), id, authorized, actions[index])
       },

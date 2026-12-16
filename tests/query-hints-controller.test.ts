@@ -134,6 +134,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: { te
   }
   const bigQueryCost = {
     hintBudget: new HintCacheBudget(sample.limit), hintEvidence: () => evidence, thresholdFor: () => 1,
+    holdStatementEstimate: vi.fn(() => vi.fn()),
     invalidateHintEvidence: vi.fn(), reconcileHintOptions: vi.fn(),
     subscribeHintEvidence: (listener: (id: string) => void) => {
       const sub = evidenceChanged.subscribe(listener)
@@ -1535,6 +1536,34 @@ describe('editor query hints', () => {
     expect(quickInput.visible).toBe(false)
     quickInput.accept(1, stale)
     expect(queryHints).toHaveBeenCalledOnce()
+  })
+
+  it('hands the preview from the hint inspector to estimate details and releases it on scope loss', async () => {
+    const { slot, controller, doc, editor, model, quickInput, bigQueryCost } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.estimateDetails.mode': 'always',
+      'textEditor.queryHints.estimateDetails.scope': 'selection', 'textEditor.googleSql.dryRunDiagnostics': true
+    }, 1, { text, graph, connected: true })
+    doc.provider = 'bigquery'
+    const statement = { ...bigQueryCost.hintEvidence(), kind: 'statement' as const }
+    bigQueryCost.hintEvidence = () => statement
+    const list = vi.fn(), details = vi.fn()
+    bigQueryCost.holdStatementEstimate.mockReturnValueOnce(list).mockReturnValueOnce(details)
+    slot.setVisible(true)
+    editor.setSelection({ startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 })
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    expect(bigQueryCost.holdStatementEstimate).toHaveBeenCalledExactlyOnceWith(tab, model, statement)
+    quickInput.accept(0)
+    expect(bigQueryCost.holdStatementEstimate).toHaveBeenCalledTimes(2)
+    expect(list).not.toHaveBeenCalled()
+    await tick()
+    expect(list).toHaveBeenCalledOnce()
+    expect(quickInput.getSnapshot()).toMatchObject({ visible: true, title: 'BigQuery estimate' })
+    expect(details).not.toHaveBeenCalled()
+    editor.setPosition({ lineNumber: 1, column: 2 })
+    await tick()
+    expect(quickInput.visible).toBe(false)
+    expect(details).toHaveBeenCalledOnce()
   })
 
   it('rejects a stale estimate action as soon as its selection scope is lost', async () => {
