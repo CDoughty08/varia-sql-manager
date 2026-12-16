@@ -654,7 +654,10 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     kind: EstimateTicket['kind'] | 'rerun' = 'document', signal?: AbortSignal): Promise<BigQueryDryRunResult | undefined> {
     const connection = this.connection(entry.id)
     if (!connection) return undefined
-    this.invalidateHintEvidence(entry.id)
+    // The edit debounce can fire after Ctrl+Shift has claimed a statement, even while
+    // its inspector is open. Keep the document's markers and chip independent of that ticket.
+    const keepPreview = kind === 'document' && entry.ticket?.kind === 'statement'
+    if (!keepPreview) this.invalidateHintEvidence(entry.id)
     const slice: BigQueryParameterSliceContext = { startLine: origin.line, startColumn: origin.column, ...lineMap?.length ? { lineMap } : {} }
     const builtParams = prebuiltParams ?? this.deps.parameters?.buildForSql(entry.id, sql, slice)
     if (builtParams && !builtParams.ok) {
@@ -678,7 +681,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     // A Fresh each run tab dry-runs outside the session too: its next run will not see the session's temp tables or SETs.
     const fresh = runsFresh(this.deps.documents.get(entry.id), this.deps.settings.get('queryExecution.bigQuery.queryMode'))
     const startColumn = lineMap?.length && origin.column > 1 ? origin.column : undefined
-    const ticket = kind === 'rerun' || paramSig || parameters?.length || entry.revision !== revision || entry.model.getVersionId() !== version
+    const ticket = keepPreview || kind === 'rerun' || paramSig || parameters?.length || entry.revision !== revision || entry.model.getVersionId() !== version
       ? undefined : this.captureHints(entry, kind, sql, origin.line, origin.column, lineMap)
     try { response = await this.deps.api.bigQueryDryRun({ connectionId: connection.id, sql, ...dataset ? { dataset } : { noDefaultDataset: true }, ...isMulti || fresh ? {} : { sessionId: entry.id }, ...lineMap?.length ? { lineMap: [...lineMap] } : {}, ...startColumn ? { startColumn } : {}, ...ticket ? { hintEvidence: ticket.request } : {}, ...parameters?.length ? { parameters } : {} }) }
     catch (error) { response = { ok: false, error: error instanceof Error ? error.message : 'The dry run failed.' } as ApiResult<BigQueryDryRunResult> }

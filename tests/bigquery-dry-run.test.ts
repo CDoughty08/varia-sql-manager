@@ -380,6 +380,57 @@ describe('matching BigQuery query hint evidence', () => {
     f.service.dispose()
   })
 
+  it('keeps a pending statement ticket while the edit debounce diagnoses the script', async () => {
+    const f = fixture({}, enabled)
+    const id = f.tab.id
+    f.model.edit('SELECT bad; SELECT 2')
+    f.service.previewStatement(id, 'SELECT 2', undefined, 13, 1)
+    f.tick()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
+    expect(f.api.bigQueryDryRun.mock.calls[0][0]).toMatchObject({ sql: 'SELECT 2', hintEvidence: 'schema' })
+    expect(f.api.bigQueryDryRun.mock.calls[1][0]).toMatchObject({ sql: 'SELECT bad; SELECT 2' })
+    f.pending[1].resolve({ ok: false, code: 'SQL_ERROR', error: 'Unrecognized name: bad at [1:8]' })
+    await f.settle()
+    f.pending[0].resolve(ok())
+    await f.settle()
+    expect(f.evidence()).toMatchObject({ kind: 'statement', span: { start: 12, end: 20 }, bytesProcessed: GiB })
+    expect(f.service.getSnapshot().get(id)).toEqual({ phase: 'estimate', bytes: GiB })
+    f.service.clearStatementPreview(id)
+    expect(f.evidence()).toBeUndefined()
+    expect(f.service.getSnapshot().get(id)).toMatchObject({ phase: 'refused' })
+    expect(f.markers).toHaveBeenLastCalledWith(expect.anything(), dryRunMarkerOwner,
+      [expect.objectContaining({ startLineNumber: 1, startColumn: 8 })])
+    f.service.dispose()
+  })
+
+  it('updates the document estimate without replacing a statement still open in the inspector', async () => {
+    const f = fixture({}, enabled)
+    const id = f.tab.id, sql = 'SELECT 2'
+    f.model.edit(sql)
+    f.service.previewStatement(id, sql, undefined, 1, 1)
+    f.pending[0].resolve(ok())
+    await f.settle()
+    const preview = f.evidence()!
+    const release = f.service.holdStatementEstimate(id, f.docs.documents.getModel(id)!, preview)!
+    f.service.clearStatementPreview(id)
+    const changed = vi.fn()
+    f.service.subscribeHintEvidence(changed)
+    f.tick()
+    expect(f.evidence()).toBe(preview)
+    expect(f.api.bigQueryDryRun.mock.calls[1][0]).not.toHaveProperty('hintEvidence')
+    f.pending[1].resolve(estimate(2 * GiB))
+    await f.settle()
+    expect(f.service.getSnapshot().get(id)).toEqual({ phase: 'estimate', bytes: 2 * GiB })
+    expect(f.service.estimateFor(id, sql)).toBe(2 * GiB)
+    expect(f.evidence()).toBe(preview)
+    expect(changed).not.toHaveBeenCalled()
+    release()
+    expect(changed).toHaveBeenCalledExactlyOnceWith(id)
+    expect(f.evidence()).toBeUndefined()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
+    f.service.dispose()
+  })
+
   it('requires the latest issue and the exact occurrence, even if the published chip cache matches the text', async () => {
     const f = fixture({}, enabled)
     const sql = 'SELECT 2'
