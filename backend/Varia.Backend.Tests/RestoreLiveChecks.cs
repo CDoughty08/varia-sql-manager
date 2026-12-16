@@ -91,16 +91,21 @@ internal static class RestoreLiveChecks
             var result = await Sql(text, database);
             if (result.Status != "completed") throw new InvalidOperationException("Restore source setup failed: " + result.Error);
         }
-        // Two seconds between the backups a point in time falls between, so whole-second points land strictly inside.
+        // Two whole seconds of the server's own clock between a backup's finish as msdb records it and the next row and backup, so
+        // a point one second after the finish lies strictly between the two backups in msdb's times (SMO drops STOPAT, and plans
+        // differently, for a point at or after the next backup's start). A fixed WAITFOR measures elapsed time, not that clock,
+        // and on CI's Linux containers the next backup's recorded start sometimes landed on the point after one.
+        async Task After(string previous) => await Step("DECLARE @after datetime2 = DATEADD(second, 2, (SELECT MAX(backup_finish_date) FROM msdb.dbo.backupset WHERE database_name = "
+            + Q(db) + " AND name = " + Q(previous) + ")); IF @after IS NULL THROW 50000, N'No backup history.', 1; WHILE SYSDATETIME() < @after WAITFOR DELAY '00:00:00.1'; INSERT dbo.t DEFAULT VALUES;", db);
         await Step("CREATE TABLE dbo.t (i int IDENTITY, at datetime2 DEFAULT SYSDATETIME()); INSERT dbo.t DEFAULT VALUES;", db);
         await Step("BACKUP DATABASE " + b + " TO DISK = " + Q(full1) + ", DISK = " + Q(full2) + " WITH FORMAT, INIT, NAME = N'full';");
         await Step("INSERT dbo.t DEFAULT VALUES;", db);
         await Step("BACKUP LOG " + b + " TO DISK = " + Q(log) + " WITH FORMAT, INIT, NAME = N'log1';");
-        await Step("WAITFOR DELAY '00:00:02.2'; INSERT dbo.t DEFAULT VALUES;", db);
+        await After("log1");
         await Step("BACKUP LOG " + b + " TO DISK = " + Q(log) + " WITH NOINIT, NAME = N'log2';");
-        await Step("WAITFOR DELAY '00:00:02.2'; INSERT dbo.t DEFAULT VALUES;", db);
+        await After("log2");
         await Step("BACKUP DATABASE " + b + " TO DISK = " + Q(diff) + " WITH DIFFERENTIAL, FORMAT, INIT, NAME = N'diff';");
-        await Step("WAITFOR DELAY '00:00:02.2'; INSERT dbo.t DEFAULT VALUES;", db);
+        await After("diff");
         await Step("BACKUP LOG " + b + " TO DISK = " + Q(log3) + " WITH FORMAT, INIT, NAME = N'log3';");
 
         // msdb's history: newest first, the full's two stripes in family order, both logs in one file at positions 1 and 2.
@@ -115,6 +120,10 @@ internal static class RestoreLiveChecks
             && dif.DatabaseBackupLsn == full.CheckpointLsn && l1.FirstLsn == full.FirstLsn && l2.FirstLsn == l1.LastLsn && sets.All(set => set.Id.Length == 36 && set.Finish.Length == 19 && !set.CopyOnly && !set.Damaged)
             && destination is { State: "ONLINE", RecoveryModel: "FULL" } && history.Restore!.Server!.Files.Any(file => file.Database == db),
             "msdb's history lists the source's five sets newest first, with the striped full's files in family order, both logs of one file at their positions, the differential based on the full, and the source as a destination: " + Show(history));
+        static DateTime At(string time) => DateTime.ParseExact(time, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
+        var times = string.Join(", ", sets.Select(set => set.Name + " " + set.Start + ".." + set.Finish));
+        check(l1 is not null && l2 is not null && dif is not null && l3 is not null && At(l2.Start) >= At(l1.Finish).AddSeconds(2) && At(dif.Start) >= At(l2.Finish).AddSeconds(2) && At(l3.Start) >= At(dif.Finish).AddSeconds(2),
+            "msdb records each backup after log1 starting two whole seconds after the one before it finished, so the points in time below lie strictly between them: " + times);
 
         // The media's headers: LABELONLY groups the files into media sets in the order given, HEADERONLY lists each one's sets.
         var media = await Describe(new("devices", Devices: [log, full2, full1, diff, log3]));
@@ -171,7 +180,8 @@ internal static class RestoreLiveChecks
         var recordedPlans = JsonNode.Parse(File.ReadAllText(fixturePath))?["plans"]?.AsArray();
         check(recordedPlans is not null && recordedPlans.Count == plans.Count && recordedPlans.Zip(plans).All(pair => pair.First!["goal"]!.GetValue<string>() == pair.Second!["goal"]!.GetValue<string>()
                 && pair.First["names"]!.AsArray().Select(name => name!.GetValue<string>()).SequenceEqual(pair.Second["names"]!.AsArray().Select(name => name!.GetValue<string>()))),
-            "the plans " + FixturePath + " records for the TypeScript planner are the sets SMO chooses on this server for the last backup and each point in time");
+            "the plans " + FixturePath + " records for the TypeScript planner are the sets SMO chooses on this server for the last backup and each point in time: "
+            + string.Join(" | ", chosen.Select(item => item.Name + " " + item.StopAt + ": " + string.Join(",", item.Names))) + "; " + times);
 
         // Each of the TypeScript planner's plans restored for real under a scratch name reaches exactly its point: the rows inserted
         // by then, no more. Between log2 and the differential SMO restores the differential, taken after the point, which no STOPAT
@@ -265,7 +275,8 @@ internal static class RestoreLiveChecks
             if (scripted.Error is not null || scripted.Database != "master" || !actual.SequenceEqual(expected))
                 differ.Add(item.Name + ": " + (scripted.Error?.Message ?? string.Join(" / ", actual.Zip(expected).Where(pair => pair.First != pair.Second).Select(pair => pair.First + " <> " + pair.Second).Take(1).DefaultIfEmpty(actual.Count + " <> " + expected.Count))));
         }
-        check(differ.Count == 0, "actions.script writes SMO's RestorePlan.Script() for the same sets and options (tail log and closed connections, a hostile relocated name, standby, norecovery, a point in time): " + string.Join(" | ", differ));
+        check(differ.Count == 0, "actions.script writes SMO's RestorePlan.Script() for the same sets and options (tail log and closed connections, a hostile relocated name, standby, norecovery, a point in time): "
+            + string.Join(" | ", differ) + (differ.Count == 0 ? "" : "; " + times));
 
         // A fork: full, log1 and log2, then the database restored in place to a point inside log2 (rows 1 to 3 of 4), a row
         // inserted on the new fork and log3, which starts on the old fork and forks at the point. Times are whole seconds the
