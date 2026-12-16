@@ -463,7 +463,9 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         if (insert.SourceQuery is null && !types && !nullability && !inserts && !Follow && !Conversions) return true;
         if (insert.SourceQuery is GoogleSqlSelectExpression && !Projects && !stars && !inserts && !Follow && !Conversions) return true;
         implicitList = insert.Columns.Count == 0 ? OmittedList(insert) : null;
-        if (insert.Columns.Count == 0 ? implicitList is null : insert.Columns[^1].TrailingComma is not null)
+        // Omitted targets cannot prove assignments, but do not affect the expressions in each VALUES row.
+        var projectRows = (types || nullability || Conversions) && insert.OpenColumnsParen is null && insert.SourceQuery is null;
+        if (insert.Columns.Count == 0 ? implicitList is null && !projectRows : insert.Columns[^1].TrailingComma is not null)
         {
             // Preserve the input projection even when this provider cannot prove a writable shape.
             if (insert.OpenColumnsParen is null && insert.SourceQuery is { } source)
@@ -485,8 +487,10 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         var root = next;
         if (!Targets(insert)) return next == root;
         var width = Width(insert);
-        var matches = insert.ValuesRows.All(row => row.Values.Count == width);
-        if (!matches) facts.Incomplete("unsupported");
+        var expected = width > 0 ? width : insert.ValuesRows[0].Values.Count;
+        var uniform = insert.ValuesRows.All(row => row.Values.Count == expected);
+        if (!uniform || width == 0 && (inserts || trace || Conversions)) facts.Incomplete("unsupported");
+        var matches = width > 0 && uniform;
         for (var i = 0; i < insert.ValuesRows.Count; i++)
         {
             token.ThrowIfCancellationRequested();

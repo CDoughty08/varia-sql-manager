@@ -183,7 +183,9 @@ internal static partial class GoogleSqlQueryHintChecks
         {
             "SELECT e.x FROM UNNEST([STRUCT(1 AS x, STRUCT('s' AS x) AS e)]) AS e",
             "SELECT `cÉ`.x FROM UNNEST([STRUCT(1 AS x, STRUCT('s' AS x) AS `cé`)]) AS `cÉ`",
-            "SELECT `cÉ` FROM UNNEST([STRUCT('s' AS `cé`)]) AS e WITH OFFSET AS `cÉ`"
+            "SELECT `cÉ` FROM UNNEST([STRUCT('s' AS `cé`)]) AS e WITH OFFSET AS `cÉ`",
+            "SELECT `cé`.x FROM UNNEST([STRUCT(1 AS x, STRUCT('s' AS x) AS `cé`)]) AS `cÉ`",
+            "SELECT `cé` FROM UNNEST([STRUCT('s' AS `cé`)]) AS e WITH OFFSET AS `cÉ`"
         })
             check(Bind(sql).Items is [_, { Type: null, Nullable: null }],
                 "an UNNEST alias or offset cannot override a competing element path");
@@ -201,6 +203,17 @@ internal static partial class GoogleSqlQueryHintChecks
             [{ Type.Value: { Precision: 38, Scale: 9 } }, { Type.Value: { Precision: 76, Scale: 38 } },
                 { Type.Value: { Precision: 29, Scale: 0 } }],
             "numeric bounds include the fractional digits, with an omitted declared scale defaulting to zero");
+        var aliasCase = Bind("SELECT `cé` FROM (SELECT 's' AS `cé`) AS `cÉ`", ["outputType", "lineage"]);
+        check(aliasCase.Items.Last(i => i.Kind == "output") is { Type: null, Origin: null, Relation: null } &&
+            aliasCase.Edges.Count == 0, "a competing range alias cannot lend its field a source or type by exact case alone");
+        const string tempSet = "CREATE TEMP TABLE t AS SELECT 1 AS a UNION ALL SELECT 2.5 AS b";
+        foreach (var families in new string[][] { ["setMapping"], ["outputType", "setMapping"] })
+        {
+            var resultSet = Bind(tempSet, families);
+            check(resultSet.Edges is [{ Kind: "branch" }] &&
+                resultSet.Items.Count(i => i.SetType?.Value?.Base == "FLOAT64") == 1,
+                "a CTAS set mapping and its combined type survive without projection hints");
+        }
         var named = Bind(byName, ["outputType", "implicitConversion"]);
         check(named.Items.Where(i => i.SetType is not null).Select(i => i.SetType?.Value?.Base).SequenceEqual(["FLOAT64", "STRING"]) &&
             named.Items.Where(i => i.Kind == "conversion").ToArray() is [{ Conversion: { Context: "set", From.Base: "INT64", To.Base: "FLOAT64" },
@@ -210,6 +223,11 @@ internal static partial class GoogleSqlQueryHintChecks
             "a name-padded set cannot supply an invented supertype or conversion");
         const string arithmetic = "SELECT /* 😀 */ 1 + CAST(2 AS FLOAT64)";
         var implicitOnly = Bind(arithmetic, ["implicitConversion"]);
+        var unboundRow = Bind("INSERT Sales.Unknown VALUES (1 + CAST(2 AS FLOAT64))", ["implicitConversion"]);
+        check(unboundRow.Edges.Count == 0 && unboundRow.Items.All(i => i.Kind != "target" && i.Destination is null) &&
+            unboundRow.Items.Single(i => i.Kind == "conversion").Conversion is
+                { Context: "expression", From.Base: "INT64", To.Base: "FLOAT64" },
+            "the conversions in a VALUES expression do not depend on a known destination order");
         check(implicitOnly.Items is [_, { Type: null, Nullable: null }, { Conversion: { Explicit: false, Context: "expression",
             From.Base: "INT64", To.Base: "FLOAT64" }, Span: { } site }] && arithmetic[site.Start..site.End] == "1" &&
             Bind(arithmetic, ["narrowing"]).Items.Any(i => i.Conversion is { Explicit: true, To.Base: "FLOAT64" }),
