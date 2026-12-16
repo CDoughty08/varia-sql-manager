@@ -38,11 +38,12 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     {
         if (request.Families.Any(f => !QueryHintRequest.IsInspection(f) && !QueryHintRequest.IsStar(f) && f is not
             ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage" or
-                "argument" or "relationship" or "partialKey" or "implicitConversion" or "narrowing" or "describeSchema")))
+                "argument" or "relationship" or "partialKey" or "implicitConversion" or "narrowing" or "run" or "describeSchema")))
             facts.Incomplete("unsupported");
         var local = Projections || inserts || sets || Track || starLabels || ReviewEnabled;
+        var run = request.Families.Contains("run");
         var describe = request.MayDescribe;
-        if (!local && !describe) return;
+        if (!local && !run && !describe) return;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var tokens = parser.GetTokenStream(new StringReader(request.Text), out var lexErrors);
         token.ThrowIfCancellationRequested();
@@ -53,6 +54,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             facts.Incomplete("unsupported");
             return;
         }
+        if (run) QueryRunAnchors.Plan(facts, script, request.Text, token);
         if (describe) describeCandidate = DescribeRead.Match(script, tokens, token)?.Statement;
         if (!local && describeCandidate is null) return;
         Plan(script);

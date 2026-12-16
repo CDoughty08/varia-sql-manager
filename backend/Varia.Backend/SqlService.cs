@@ -2014,6 +2014,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             // This query now owns the session, so the session's earlier results are released before any new row is stored.
             // Any unobserved command can affect the following run (SET, USE, temporary objects).
             observedEpoch = QueryRunEvidence.Begin(args, session.HasOpened, session.ObservedEpoch);
+            if (args.RunHints?.Guarded == true && (observedEpoch is null || args.RunHints.EstimateEpoch is not null ||
+                string.IsNullOrWhiteSpace(args.Database) || session.HasOpened && session.Connection.Database != args.Database))
+                throw new RequestException("INVALID_PARAMS", "The statement session changed. Review the query and try again.");
             session.ObservedEpoch = null;
             budget = store.BeginQuery(args.SessionId);
             var connection = session.Connection;

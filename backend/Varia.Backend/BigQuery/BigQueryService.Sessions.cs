@@ -75,10 +75,10 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
         Queue.Release();
     }
 
-    internal string? StableHintEpoch()
+    internal string? StableHintEpoch(bool ownsQueue = false)
     {
         var observed = hintEpoch;
-        if (Queue.CurrentCount != 1 || Active || Tail is not null || DefaultsStale || lostSession ||
+        if (Queue.CurrentCount != (ownsQueue ? 0 : 1) || Active || Tail is not null || DefaultsStale || lostSession ||
             Id is not null && !HasKnownDefaults || observed != hintEpoch) return null;
         return observed;
     }

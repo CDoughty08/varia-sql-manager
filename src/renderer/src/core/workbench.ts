@@ -699,9 +699,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   queries.bigQueryParametersForSql = (tabId, sql, slice) => bigQueryParameters.buildForSql(tabId, sql, slice)
   const bigQueryParamBlockSub = wireBigQueryParameterBlockHandler({ queries, parameters: bigQueryParameters, notifications, events })
   queries.setCostGate((tabId, sql, origin, signal, rerunOf, lineMap, prebuiltParams) => bigQueryCost.beforeExecute(tabId, sql, origin, signal, rerunOf, lineMap, prebuiltParams))
+  queries.statementEstimate = bigQueryCost.approveStatement.bind(bigQueryCost)
   const safetyPrompts = new SafetyPromptService()
   const safetyGuard = new SafetyGuardService({ api, monaco, documents, connections, queries, settings, safetyPrompts, events })
-  queries.setSafetyGate((tabId, sql, origin, signal, lineMap) => safetyGuard.beforeExecute(tabId, sql, origin, signal, lineMap))
+  queries.setSafetyGate((tabId, sql, origin, signal, lineMap, guard) => safetyGuard.beforeExecute(tabId, sql, origin, signal, lineMap, guard))
   const queryPlans = new QueryPlansService(live, documents, queries, panes, results)
   const unbindOutput = output.bind({
     documents, queries, results, queryPlans, editorGroups, panes, events, workspace, page: mainPage,
@@ -1158,6 +1159,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     openJob: (job, current) => jobHistory.openOwnJob(job, current)
   })
   const queryHints = new QueryHintController({
+    execution: { api, sqlFormatting, statementPreview: () => statementPreview },
     bigQueryCost, sqlQuickFixes,
     commands: () => commands, runs, notifications,
     describeOutput: new DescribeOutputService({

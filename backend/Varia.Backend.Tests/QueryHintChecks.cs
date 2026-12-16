@@ -95,6 +95,68 @@ internal static class QueryHintChecks
                 type == (provider == Providers.SqlServer ? "int" : "INT64") &&
                 await Invoke(new { local.DocumentId }, "language.close") is LanguageCloseResult { Closed: true },
                 "disconnected hints need no index and release the shared document");
+            async Task<QueryHintResult> Actions(string text, string[] families, QueryHintSpan? focus = null)
+            {
+                var input = Request(provider, id) with { Text = text, Families = families, Focus = focus };
+                var answer = (QueryHintResult)await Invoke(input);
+                await Invoke(new { input.DocumentId }, "language.close");
+                return answer;
+            }
+            async Task<IReadOnlyList<QueryRunAnchor>?> Anchors(string text) => (await Actions(text, ["run"], new(0, 1))).Executions;
+            check(await Anchors("DELETE FROM t WHERE id = 1; SELECT 2") is
+                    [{ Kind: "delete", VerifiedRead: false }, { Kind: "select", VerifiedRead: true, Span.Start: 28 }] &&
+                await Anchors("SELECT a FROM v") is [{ Kind: "select", VerifiedRead: false }] &&
+                await Anchors("WITH x AS (SELECT 1 AS a) SELECT a FROM x") is [{ Kind: "select", VerifiedRead: false, Span.Start: 0 }],
+                "one top-level action per statement and no unverified source is a proved read");
+            check(await Anchors("SELECT 1;SELECT 2;") is
+                [{ Span.Start: 0, Span.End: 9, VerifiedRead: true }, { Span.Start: 9, Span.End: 18, VerifiedRead: true }],
+                "ordinary Run actions preserve adjacent statement and trailing semicolon boundaries");
+            const string marked = "SELECT 1;\n-- #Name=\"Example\"\nSELECT 2;\nSELECT 3";
+            check(await Anchors(marked) is [{ Span.Start: 0 }, { Span.Start: var unmarkedStart }] &&
+                unmarkedStart == marked.LastIndexOf("SELECT", StringComparison.Ordinal) &&
+                await Anchors("/* #Name=\"One\" */ SELECT 42") is null &&
+                await Anchors("-- #Name=\"Detached\"\n\nSELECT 42") is [{ VerifiedRead: true }] &&
+                await Anchors("SELECT 1; -- #Name=\"Trailing\"\nSELECT 2") is [_, _] &&
+                await Anchors("SELECT '#Name=\"Text\"'") is [{ VerifiedRead: true }],
+                "skip only a statement whose executable range includes an attached result name");
+            const string withStar = "WITH c AS (SELECT 1 AS x) SELECT p.x, p.* FROM c p";
+            var combined = await Actions(withStar, ["run", "starPreview", "outputType", "lineage", "trace"]);
+            check(combined.Executions is [{ Kind: "select", VerifiedRead: false, Span.Start: 0 }] &&
+                combined.Items.Any(i => i is { Kind: "star", Source: not null }) &&
+                combined.Items.Any(i => i is { Kind: "output", Type.Value: not null, Origin: ["c", "x"] } &&
+                    combined.Edges.Any(e => e.To == i.Id && e.Kind == "contributes")),
+                "Run has one outer anchor and keeps wildcard, inferred type and lineage facts for the CTE");
+            if (provider == Providers.SqlServer)
+            {
+                check(await Anchors("USE Two;\nGO\nDELETE FROM t") is null &&
+                    await Anchors("USE Two; SELECT 2") is null &&
+                    await Anchors("SET NOCOUNT ON; SELECT 2") is null &&
+                    await Anchors("IF 1 = 1 SELECT 2") is null &&
+                    await Anchors("SELECT 1 AS a INTO t") is null &&
+                    await Anchors("WITH x AS (SELECT 1 AS a) DELETE FROM t") is [{ Kind: "delete", VerifiedRead: false }],
+                    "never promote batch, SET, conditional or SELECT INTO execution and name the WITH consumer");
+                string[] both = ["run", "describeSchema"];
+                check(await Actions("SELECT a FROM dbo.T", both) is
+                    { IsIncomplete: false, Items: [{ DescribeCandidate: true }, { Ordinal: 1 }], Executions: [{ VerifiedRead: false }] } &&
+                    await Actions("DECLARE @n int=1; SELECT @n", both) is
+                    { Items: [{ DescribeCandidate: true }, { Ordinal: 1 }], Executions: null } &&
+                    await Actions("DELETE FROM t; SELECT 1", both) is
+                    { Items.Count: 0, Executions: [{ Kind: "delete", VerifiedRead: false }, { Kind: "select", VerifiedRead: true }] } &&
+                    await Actions("SELECT 1", both, new(0, 1)) is { Items.Count: 0, Executions: [{ VerifiedRead: true }] },
+                    "Describe and Run are independent and eligibility for description never proves a read");
+            }
+            else
+            {
+                check(await Anchors("FROM sales.orders |> SELECT id") is [{ Kind: "select", VerifiedRead: false }],
+                    "a GoogleSQL pipe query is a SELECT action but not a proved scalar read");
+                check(await Anchors("SELECT dataset.fn(1)") is not [{ VerifiedRead: true }] &&
+                    await Anchors("SELECT * FROM EXTERNAL_QUERY('c', 'SELECT 1')") is not [{ VerifiedRead: true }] &&
+                    await Anchors("DECLARE a INT64 DEFAULT 1; SELECT a") is null,
+                    "do not auto-approve remote or user functions or infer the effects of a DECLARE preamble");
+                check(await Anchors("#Name=\"First\"\nSELECT 1") is null &&
+                    await Anchors("SELECT @@dataset_id; SELECT @@dataset_project_id; SELECT '@@dataset_id'") is [{ VerifiedRead: true }],
+                    "skip GoogleSQL result markers and direct dataset-default references without blocking literals");
+            }
             var connected = Request(provider, id);
             check(await Invoke(connected) is QueryHintResult { AttachSequence: 0 } &&
                 await Code(() => Invoke(connected with { Text = "SELECT y" })) == "STALE" &&
@@ -383,6 +445,19 @@ internal static class QueryHintChecks
         }
         var items = NewFacts();
         for (int i = 1; i <= 2_000; i++) items.Add(new QueryHintItem(i, "expression", new(7, 8), Scope: 0));
+        var withRun = new QueryHintBuilder(Request(Providers.SqlServer, Id()) with
+            { Families = ["run", "starCount"], Focus = null, Text = "SELECT * FROM t" }, 0);
+        withRun.RunAnchor(new(new(0, 15), "select", false));
+        withRun.Project(new(["d", "dbo", "t"], ["x"]));
+        withRun.Add(new QueryHintItem(0, "scope", new(0, 15)));
+        withRun.Add(new QueryHintItem(1, "star", new(7, 8), Scope: 0, Source: 2));
+        withRun.Add(new QueryHintItem(2, "source", new(14, 15), Scope: 0, Path: ["d", "dbo", "t"]));
+        for (int i = 3; i < QueryHintBuilder.MaxItems - 1; i++)
+            withRun.Add(new QueryHintItem(i, "expression", new(7, 8), Scope: 0));
+        check(withRun.Build() is { Executions.Count: 1, Projections.Count: 1 } &&
+            withRun.Add(new QueryHintItem(QueryHintBuilder.MaxItems - 1, "expression", new(7, 8), Scope: 0)) &&
+            withRun.Build() is { Items.Count: 0, Executions: null, Projections: null, Reasons: ["budget"] },
+            "Run and local facts share the item limit and discard all actions and wildcard metadata together");
         var edges = NewFacts();
         for (int i = 1; i <= 65; i++) edges.Add(new QueryHintItem(i, "expression", new(7, 8), Scope: 0));
         for (int i = 1; i <= 65; i++)

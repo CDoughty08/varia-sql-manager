@@ -72,6 +72,180 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget) {
     replace: () => { entry = { ...entry, handle: { ...handle } as unknown as ResultSetEntry['handle'] }; publish() } }
 }
 
+describe('guarded statement dispatch', () => {
+  function positioned(big = false) {
+    const f = fixture(select, big)
+    const proof = f.service.executionContext(f.id)!
+    let current = true
+    const lens = { kind: 'select' as const, current: () => current && proof.current(), request: proof.request }
+    const run = () => f.queries.execute(f.id, undefined, undefined, { sql: select, startLine: 1, startColumn: 1, lens })
+    return { ...f, run, invalidate: () => { current = false } }
+  }
+
+  it.each(['sqlserver', 'bigquery'])('keeps Run independent of disabled display hints on consecutive %s statements', async provider => {
+    const big = provider === 'bigquery'
+    const f = fixture(select, big)
+    f.options.enabled = f.options.schema = false
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    if (big) {
+      f.documents.update(f.id, { bigQueryMode: 'session' })
+      f.queries.setCostGate(async () => true)
+      f.queries.bigQueryParametersForSql = () => ({ ok: true, signature: '' })
+      f.queries.statementEstimate = async () => ({ epoch: 'a'.repeat(64), current: () => true })
+      f.api.execute.mockImplementation(async request => ({ ok: true, value: f.reply(request, {
+        bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'none' }
+      }) }))
+    }
+    for (const session of ['initial', 'reuse']) {
+      const proof = f.service.executionContext(f.id)!
+      expect(proof.request.session).toBe(session)
+      await f.queries.execute(f.id, undefined, undefined, {
+        sql: select, startLine: 1, startColumn: 1, lens: { kind: 'select', ...proof }
+      })
+      expect(f.evidence()).toBeUndefined()
+      expect(f.api.execute.mock.calls.at(-1)?.[0].runHints).toMatchObject({ session, guarded: true, schema: false })
+      expect(f.service.executionContext(f.id)?.request).toEqual({ session: 'reuse', contextEpoch: epoch, schema: false })
+    }
+    expect(f.api.execute).toHaveBeenCalledTimes(2)
+    f.options.enabled = true
+    expect(f.evidence()).toBeUndefined()
+  })
+
+  it('keeps the session after a positioned SELECT following a write without broadening display evidence', async () => {
+    const prefix = 'DELETE FROM t; '
+    const f = fixture(prefix + select)
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    const startColumn = prefix.length + 1
+    await f.queries.execute(f.id, undefined, undefined, {
+      sql: select, startLine: 1, startColumn,
+      lineMap: [{ effectiveStartLine: 1, sourceStartLine: 1, sourceStartColumn: startColumn, lineCount: 1 }],
+      lens: { kind: 'select', ...f.service.executionContext(f.id)! }
+    })
+    expect(f.api.execute.mock.calls[0][0].runHints).toMatchObject({ session: 'initial', guarded: true, schema: false })
+    expect(f.evidence()).toBeUndefined()
+    expect(f.service.executionContext(f.id)?.request).toMatchObject({ session: 'reuse', contextEpoch: epoch })
+  })
+
+  it('does not assume a session after a guarded run without a matching proof', async () => {
+    const f = positioned()
+    f.options.enabled = false
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, { runProof: undefined }) }))
+    await f.run()
+    expect(f.queries.getSnapshot()[f.id]?.session).toBeDefined()
+    expect(f.service.executionContext(f.id)).toBeUndefined()
+  })
+
+  it.each(['environment', 'lock'])('rejects a changed %s while safety approval is pending', async change => {
+    const f = positioned()
+    f.queries.setSafetyGate(async () => {
+      if (change === 'lock') f.documents.update(f.id, { readOnlyLock: true })
+      else Object.assign(f.connection, { environment: 'Production' })
+      return { allowed: true }
+    })
+    await f.run()
+    expect(f.api.execute).not.toHaveBeenCalled()
+    expect(f.results.begin).not.toHaveBeenCalled()
+  })
+
+  it('requires a safety gate and abandons an approval that outlives the clicked scope', async () => {
+    const f = positioned()
+    await f.run()
+    expect(f.api.execute).not.toHaveBeenCalled()
+    f.queries.setSafetyGate(async () => { f.invalidate(); return { allowed: true } })
+    await f.run()
+    expect(f.api.execute).not.toHaveBeenCalled()
+    expect(f.results.begin).not.toHaveBeenCalled()
+    expect(f.queries.getSnapshot()[f.id]?.running).toBeUndefined()
+  })
+
+  it.each(['reservation', 'results', 'started'])('stops a local cancellation during %s before submitting SQL', async phase => {
+    const f = positioned()
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    const history = vi.fn()
+    f.queries.onQueryRecorded = history
+    let cancelled = false
+    const cancel = () => {
+      if (cancelled) return
+      cancelled = true
+      void f.queries.cancel(f.id)
+    }
+    if (phase === 'reservation') f.queries.subscribe(() => { if (f.queries.isRunning(f.id)) cancel() })
+    if (phase === 'results') f.results.begin.mockImplementationOnce(cancel)
+    if (phase === 'started') f.events.subscribe(event => { if (event.type === 'query.started') cancel() })
+    await f.run()
+    expect(cancelled).toBe(true)
+    expect(f.api.execute).not.toHaveBeenCalled()
+    expect(f.api.cancel).not.toHaveBeenCalled()
+    expect(history).not.toHaveBeenCalled()
+    expect(f.queries.getSnapshot()[f.id]?.running).toBeUndefined()
+  })
+
+  it('requires the verified session to belong to the current connection', async () => {
+    const f = fixture()
+    await f.queries.execute(f.id)
+    const proof = f.service.executionContext(f.id)!
+    expect(proof.current()).toBe(true)
+    const session = f.queries.getSnapshot()[f.id]!.session!
+    Object.assign(session, { connectionId: crypto.randomUUID() })
+    expect(proof.current()).toBe(false)
+    expect(f.service.executionContext(f.id)).toBeUndefined()
+  })
+
+  it.each(['approval', 'dispatch'])('does not record a statement cancelled before submission during %s', async step => {
+    const f = positioned(true)
+    const history = vi.fn()
+    f.queries.onQueryRecorded = history
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    f.queries.setCostGate(async () => true)
+    f.queries.bigQueryParametersForSql = () => ({ ok: true, signature: '' })
+    f.queries.statementEstimate = async () => {
+      if (step === 'approval') f.invalidate()
+      return { epoch: 'a'.repeat(64), current: () => true }
+    }
+    f.events.subscribe(event => { if (step === 'dispatch' && event.type === 'query.started') f.invalidate() })
+    await f.run()
+    expect(f.api.execute).not.toHaveBeenCalled()
+    expect(history).not.toHaveBeenCalled()
+    expect(f.queries.getSnapshot()[f.id]?.running).toBeUndefined()
+  })
+
+  it('explains how to run a bound BigQuery statement without silently dropping parameters', async () => {
+    const sql = 'SELECT @x'
+    const f = fixture(sql, true)
+    const notify = vi.fn()
+    f.queries.notify = notify
+    f.queries.setCostGate(async () => true)
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    f.queries.statementEstimate = vi.fn(async () => undefined)
+    f.queries.bigQueryParametersForSql = () => ({ ok: true, signature: 'x', parameters: [{ name: 'x', type: 'INT64', value: '42' }] })
+    await f.queries.execute(f.id, undefined, undefined, {
+      sql, startLine: 1, startColumn: 1, lens: { kind: 'select', ...f.service.executionContext(f.id)! }
+    })
+    expect(notify).toHaveBeenCalledWith('Use Execute to run a statement with BigQuery parameters.')
+    expect(f.queries.statementEstimate).not.toHaveBeenCalled()
+    expect(f.api.execute).not.toHaveBeenCalled()
+  })
+
+  it.each(['missing', 'stale', 'denied', 'valid'])('requires exact BigQuery approval even with an affirmative ordinary gate (%s)', async state => {
+    const f = positioned(true)
+    const normal = vi.fn(async () => true)
+    f.queries.setCostGate(normal)
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    f.queries.bigQueryParametersForSql = () => ({ ok: true, signature: '' })
+    const epoch = 'a'.repeat(32)
+    if (state !== 'missing') f.queries.statementEstimate = async () => state === 'denied' ? undefined
+      : { epoch, current: () => state !== 'stale' }
+    await f.run()
+    expect(normal).not.toHaveBeenCalled()
+    expect(f.api.execute).toHaveBeenCalledTimes(state === 'valid' ? 1 : 0)
+    if (state === 'valid') expect(f.api.execute.mock.calls[0][0]).toMatchObject({
+      sql: select, noSession: true, runHints: { session: 'fresh', guarded: true, estimateEpoch: epoch }
+    })
+    expect(f.queries.getSnapshot()[f.id]?.running).toBeUndefined()
+  })
+})
+
 describe('exact run evidence', () => {
   it('records a bounded typed observation, independently retires the grid and proves session continuity', async () => {
     const f = fixture()
@@ -366,6 +540,7 @@ describe('exact run evidence', () => {
   it('requires a matching target, backend binding revision and region even when the handle stays live', async () => {
     const target = fixture()
     target.documents.update(target.id, { targetId: crypto.randomUUID() })
+    expect(target.service.executionContext(target.id)).toBeUndefined()
     await target.queries.execute(target.id)
     expect(target.api.execute.mock.calls[0][0].runHints).toBeUndefined()
     expect(target.evidence()).toBeUndefined()

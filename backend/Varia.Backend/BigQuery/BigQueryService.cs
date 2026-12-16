@@ -526,9 +526,9 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
         if (args.SessionId is { } tab && (tab.Length > 36 || !Guid.TryParseExact(tab, "D", out _))) throw new RequestException("INVALID_PARAMS", "The session id is not valid.");
         var (parameterMode, queryParameters) = BigQueryParameters.Build(args.Parameters);
         var connection = Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
-        if (args.HintEvidence is not (null or "estimate" or "schema")) throw new RequestException("INVALID_PARAMS", "Invalid estimate options.");
+        if (args.HintEvidence is not (null or "estimate" or "schema" or "execute")) throw new RequestException("INVALID_PARAMS", "Invalid estimate options.");
         var hints = args.HintEvidence is not null && args.Parameters is null && args.LineMap is not { Count: > 1 } &&
-            args.Sql.Length <= Language.TsqlLanguageService.MaxTextCharacters && GoogleSqlScanner.IsSingleQuery(args.Sql);
+            args.Sql.Length <= Language.TsqlLanguageService.MaxTextCharacters && (args.HintEvidence == "execute" || GoogleSqlScanner.IsSingleQuery(args.Sql));
         var epoch = hints ? HintEpoch(connection, args.SessionId) : null;
         // The tab's session when it already has one on this handle: read, never created (an estimate starts no session). A dry
         // run is not a job, so it does not wait in the session's queue.
@@ -553,7 +553,7 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
             var estimate = await EstimateAsync(connection, args.Sql, token, resolvedDataset, parameters: queryParameters, location: location, session: session,
                 parameterMode: parameterMode, includeSchema: includeSchema);
             var result = new BigQueryDryRunResult(estimate.BytesProcessed, estimate.Incomplete, estimate.StatementType, estimate.Faked);
-            if (!hints) return result;
+            if (!hints || args.HintEvidence == "execute" && QueryRunEvidence.GoogleSql(args.Sql, estimate.StatementType) is null) return result;
             if (estimate.SessionFallback) return result with { SessionFallback = true };
             var sentLocation = session?.Location ?? location ?? bound.Location;
             if (epoch is null || epoch != HintEpoch(connection, args.SessionId) || Find(args.ConnectionId) != connection ||
@@ -622,8 +622,9 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
             // Any statement that reads tables (CREATE TABLE AS SELECT, INSERT ... SELECT, MERGE too), but not DDL that reads none.
             ?? (bytes == 0 && !ReadsNothing(statement) && query?.ReferencedTables is { Count: > 0 } ? "zeroBytes" : null);
         var location = answer.JobReference?.Location is { Length: > 0 and <= BigQueryLimits.Location } loc && BigQueryLimits.LocationId().IsMatch(loc) ? loc : null;
-        var success = statement == "SELECT" && answer.Status?.ErrorResult is null && answer.Status?.State is null or "DONE";
-        var schema = includeSchema && success ? EstimateSchema(query?.Schema) : null;
+        var success = statement is "SELECT" or "INSERT" or "UPDATE" or "DELETE" or "MERGE" &&
+            answer.Status?.ErrorResult is null && answer.Status?.State is null or "DONE";
+        var schema = includeSchema && success && statement == "SELECT" ? EstimateSchema(query?.Schema) : null;
         return new(bytes, Incomplete: incomplete, StatementType: statement, Location: location, SuccessfulQuery: success, BytesPresent: reported is >= 0, Schema: schema);
     }
 

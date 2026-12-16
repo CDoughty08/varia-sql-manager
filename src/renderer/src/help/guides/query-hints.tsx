@@ -26,6 +26,11 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
       <p>Use <SettingRef id="textEditor.queryHints.argument.mode" /> to check positional arguments. In <code>SUBSTRING('Seattle', 2, 3)</code>, SQL Server starts at position 2 and takes 3 characters. Limit labels to literals with <SettingRef id="textEditor.queryHints.argument.literalsOnly" />.</p>
       <p>Use <SettingRef id="textEditor.queryHints.relationship.mode" /> to see a declared foreign key between two joined tables. BigQuery keys are unenforced. With <SettingRef id="textEditor.queryHints.partialKey.mode" />, a join on CustomerId can remind you that a composite key also uses TenantId. Choose <SettingRef id="textEditor.queryHints.partialKey.predicate" /> to inspect the missing comparison when it fits. Decide whether it belongs in this query before editing.</p>
     </>,
+    review: <>
+      <p>On a connected tab, try <code>SELECT 42</code>. Clear any selection, show hints and choose <strong>Run this statement</strong>. Check the destination and SQL before continuing. Press Escape to cancel.</p>
+      <p>Choose when to show <SettingRef id="textEditor.queryHints.run.mode" />. Leave <SettingRef id="textEditor.queryHints.run.readsOnly" /> on to limit Run to simple reads with no unverified dependencies. Turning it off allows writes too.</p>
+      <p>Run needs a verified session and an exact statement. If formatting changes the SQL or you switch tabs, choose Run again to review it. BigQuery requires a fresh estimate.</p>
+    </>,
     revisit: <>
       <p>Enable the run hints you want before using <CommandRef id="query.execute" context="queryEditor" /> on a single statement. Set <SettingRef id="textEditor.queryHints.lastRun.mode" />, <SettingRef id="textEditor.queryHints.duration.mode" /> and <SettingRef id="textEditor.queryHints.rowCount.mode" /> independently.</p>
       <p>Check whether a count says returned, read, retained or affected. On SQL Server, the affected count can include changes made by triggers. A windowed result can show the total in BigQuery.</p>

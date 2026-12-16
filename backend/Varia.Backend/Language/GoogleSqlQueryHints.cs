@@ -37,9 +37,11 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         token.ThrowIfCancellationRequested();
         if (request.Families.Any(f => !QueryHintRequest.IsStar(f) && !QueryHintRequest.IsInspection(f) && f is not
             ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage" or
-                "argument" or "relationship" or "partialKey" or "narrowing" or "implicitConversion")))
+                "argument" or "relationship" or "partialKey" or "narrowing" or "implicitConversion" or "run")))
             facts.Incomplete("unsupported");
-        if (!BindSources && !ReviewEnabled) return;
+        var run = request.Families.Contains("run");
+        var local = BindSources || ReviewEnabled;
+        if (!local && !run) return;
         var (script, stats) = GoogleSqlParser.ParseWithStats(request.Text, new(MaxNestingDepth: 64, ExtendedSetMatching: true));
         token.ThrowIfCancellationRequested();
         if (stats.BudgetExhausted || script.HasErrors || script.HasUnparsedStatements)
@@ -49,6 +51,9 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             facts.Incomplete(limit ? "budget" : "unsupported");
             return;
         }
+
+        if (run) QueryRunAnchors.Plan(facts, script.Statements, request.Text, token);
+        if (!local) return;
 
         // SET can change the job's default dataset for the entire script, including preceding statements.
         // Only explicit, unconditional temporary DDL belongs in the lexical environment.

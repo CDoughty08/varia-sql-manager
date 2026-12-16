@@ -34,7 +34,13 @@ function isColdDataset(key: string): boolean {
   return dot > 0 && isBigQueryName('project', key.slice(0, dot)) && isBigQueryName('dataset', key.slice(dot + 1))
 }
 
+const execution = z.strictObject({
+  span: hintSpanSchema, kind: z.enum(['select', 'insert', 'update', 'delete', 'merge']), verifiedRead: z.boolean()
+}).refine(item => !item.verifiedRead || item.kind === 'select')
+export type QueryRunAnchor = z.infer<typeof execution>
+
 export const queryHintsResultSchema = hintGraphShape.extend({
+  executions: z.array(execution).min(1).max(100).optional(),
   version: languageRefreshRequestSchema.shape.version,
   attachSequence: z.int().nonnegative().optional(),
   coldDatabases: z.array(coldKey).min(1).max(languageLimits.coldDatabases).optional(),
@@ -53,6 +59,15 @@ export type QueryHintsResult = z.infer<typeof queryHintsResultSchema>
 /** Validate the structurally decoded reply against the exact source that supplied its offsets and binding. */
 export function matchesQueryHintsRequest(result: QueryHintsResult, request: QueryHintsRequest): boolean {
   const connected = !!request.context.connectionId
+  if (result.executions) {
+    if (!connected || result.attachSequence === undefined || !request.families.includes('run') ||
+      result.items.length + result.executions.length > queryHintLimits.items) return false
+    let end = 0
+    for (const item of result.executions) {
+      if (item.span.start < end || !hintBoundary(request.text, item.span.start) || !hintBoundary(request.text, item.span.end)) return false
+      end = item.span.end
+    }
+  }
   if (result.version !== request.version || result.provider !== request.context.providerId ||
     (!connected && result.attachSequence !== undefined)) return false
   if ((request.focus || result.attachSequence === undefined || !request.families.includes('describeSchema') ||

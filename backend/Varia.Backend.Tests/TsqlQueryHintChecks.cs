@@ -1010,11 +1010,12 @@ internal static partial class TsqlQueryHintChecks
         const string eligible = "SELECT t.Id FROM app.Thing AS t";
         foreach (var focus in new QueryHintSpan?[] { null, new(0, 1) })
         {
-            var mixed = await Bind(service, eligible, id, ["describeSchema", "objectKind"], focus, "Objects");
+            var mixed = await Bind(service, eligible, id, ["describeSchema", "objectKind", "run"], focus, "Objects");
             check(!mixed.IsIncomplete && (mixed.Items.Single(i => i.Kind == "scope").DescribeCandidate == true) == (focus is null) &&
+                mixed.Executions is [{ Kind: "select", VerifiedRead: false }] &&
                 mixed.Items.Single(i => i.Kind == "source").Object is { Kind: "table", Path: ["Objects", "app", "Thing"] } &&
                 Outputs(mixed) is [{ Ordinal: 1, Name.Value: "Id", Type: null }],
-                "object inspection stays local with Describe and only an unfocused whole read gets its action");
+                "Run stays independent of inspection and Describe eligibility, which needs an unfocused whole read");
         }
         foreach (var (targetName, prefix) in new[] { ("Thing", ""), ("[#t]", "CREATE TABLE #t (Id int); ") })
         foreach (var list in new[] { "(Id)", "" })

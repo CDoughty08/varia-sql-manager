@@ -6,6 +6,7 @@
 
 #### Workbench
 
+- **Run a statement beside the SQL.** Review the destination and exact SQL before running one statement on a connected tab. The action starts on demand, offers only verified reads by default and cancels approval if you switch tabs.
 - **Check joins and calls.** Read positional parameter names beside arguments. See which declared foreign key matches a join, preview missing comparisons when they fit and inspect INSERT destinations when column order is known.
 - **Conversion hints.** See which operand changes type in SQL Server and GoogleSQL. Independently flag narrower destinations and check width, encoding, precision or scale before importing data.
 - **Query hints.** See types, nullability and the columns behind numeric sort positions in the SQL Server and BigQuery editors. After a single statement, check elapsed time and row counts, return to a retained grid or open the BigQuery job. Choose each hint independently by engine or tab.

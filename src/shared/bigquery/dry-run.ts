@@ -16,7 +16,7 @@ export const dryRunLimits = { characters: 1_000_000, hintCharacters: 250_000 } a
 export const incompleteReasons = ['script', 'lowerBound', 'unknown', 'zeroBytes'] as const
 export type IncompleteReason = typeof incompleteReasons[number]
 
-export type BigQueryHintRequest = 'estimate' | 'schema'
+export type BigQueryHintRequest = 'estimate' | 'schema' | 'execute'
 export interface BigQueryEstimateField {
   readonly name: string
   readonly type: string
@@ -48,7 +48,7 @@ export interface BigQueryDryRunResult {
 }
 
 export const bigQueryDryRunRequestSchema = z.union([
-  z.object({ connectionId: z.uuid(), sql: z.string().min(1).max(dryRunLimits.characters), dataset: bigQueryDatasetSchema.optional(), noDefaultDataset: z.literal(true).optional(), sessionId: z.uuid().optional(), lineMap: lineMapSchema.optional(), startColumn: z.number().int().min(1).max(maxStatementLineNumber).optional(), parameters: bigQueryQueryParametersSchema.optional(), hintEvidence: z.enum(['estimate', 'schema']).optional() }).strict()
+  z.object({ connectionId: z.uuid(), sql: z.string().min(1).max(dryRunLimits.characters), dataset: bigQueryDatasetSchema.optional(), noDefaultDataset: z.literal(true).optional(), sessionId: z.uuid().optional(), lineMap: lineMapSchema.optional(), startColumn: z.number().int().min(1).max(maxStatementLineNumber).optional(), parameters: bigQueryQueryParametersSchema.optional(), hintEvidence: z.enum(['estimate', 'schema', 'execute']).optional() }).strict()
     .refine(p => !p.hintEvidence || p.sql.length <= dryRunLimits.hintCharacters && !p.parameters && (p.lineMap?.length ?? 0) <= 1)
     .refine(params => !(params.dataset !== undefined && params.noDefaultDataset), 'A dry run cannot name both a dataset and no default dataset.'),
   z.object({ connectionId: z.uuid(), remote: remoteDryRunSchema }).strict()

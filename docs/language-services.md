@@ -241,6 +241,28 @@ An edit, target change, session change or unverifiable statement removes stale e
 hidden when the session defaults are unknown. Script estimates, remote result estimates and ambiguous
 output lists cannot establish a schema for an individual SELECT.
 
+### Review a statement before running it
+
+On a connected tab, clear any selections and choose **Show Query Hints Now**. Next to a statement
+such as `SELECT 42`, choose **Run this statement**. Review the destination, starting position and
+complete SQL. Choose **Cancel** or press Escape to leave the query alone. Choosing **Run statement**
+continues through the usual read-only and safety checks. BigQuery also requires a fresh dry run.
+A change to the selection, tab, connection or settings cancels that approval. Start again on the
+intended tab. The action also stops if a safety check fails or the SQL contains directional
+controls that could rearrange the preview.
+
+In **Options › Text Editor › Query Hints › Statements**, **Run statement** starts on demand.
+Change the label to **Run** or include the statement kind. Compact and expanded previews both
+show all the SQL. **Only verified reads** limits the action to simple expressions without table or
+function dependencies. Turning it off also allows supported top-level reads and writes. Always
+review what a `WITH` clause feeds. The action shows the statement that consumes it.
+
+Run stays hidden when the session or statement scope is uncertain. A script with multiple SQL Server
+batches, a selection, an earlier context change or a required declaration can prevent an exact match.
+The action also skips statements with an attached `#Name` result marker or a direct reference to
+BigQuery's `@@dataset_id` or `@@dataset_project_id`. Use the regular execution command for those.
+If format on execute changes the text, choose the action again to review the new version.
+
 ### Revisit a completed statement
 
 In **Options › Text Editor › Query Hints › Statements**, enable the hints you want before running SQL.

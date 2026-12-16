@@ -5,7 +5,7 @@ import * as dryRun from '../src/shared/bigquery/dry-run'
 import { methodAllows, optionsAllow } from '../src/shared/ipc/methods'
 import { validateRequest, validateResult } from '../src/main/validation'
 import { defaultSettings, type SettingKey, type SettingsValues } from '../src/shared/settings/catalog'
-import { BigQueryCostService, costOptOut, dryRunDebounceMs, dryRunMarkerOwner, type CostPromptAnswer, type CostPromptRequest } from '../src/renderer/src/services/bigquery-cost'
+import { BigQueryCostService, costOptOut, dryRunDebounceMs, dryRunMarkerOwner, type BigQueryCostDeps, type CostPromptAnswer, type CostPromptRequest } from '../src/renderer/src/services/bigquery-cost'
 import { CostPromptService, costPromptText } from '../src/renderer/src/services/bigquery-cost-prompt'
 import { costChip } from '../src/renderer/src/BigQueryCostChip'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
@@ -88,7 +88,8 @@ describe('cost rules', () => {
   })
 })
 
-function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { enabled: boolean; schema: boolean }, withRuns = false) {
+function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { enabled: boolean; schema: boolean }, withRuns = false,
+  parameters?: BigQueryCostDeps['parameters']) {
   const docs = documentFixture({ provider: () => 'bigquery' })
   const values: Record<string, unknown> = { ...defaultSettings, ...settings }
   const listeners = new Set<() => void>()
@@ -110,13 +111,14 @@ function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { e
   const thresholds = new Map<string, number>()
   let queries: Record<string, QueryState> = {}
   const notify = () => listeners.forEach(listener => listener())
+  const warning = vi.fn()
   const execute = vi.fn<QueryApi['execute']>()
   const runs = withRuns ? new QueryService(docs.documents, {
     execute, cancel: vi.fn(), confirmSessions: vi.fn(), querySessionState: vi.fn()
   }, connections.get, docs.events, { begin: vi.fn(), finish: vi.fn() }) : undefined
   const service = new BigQueryCostService({
-    hintOptions, queries: runs ?? {
-      executionVersion: () => 0, sessionLocation: () => undefined,
+    hintOptions, parameters, queries: runs ?? {
+      executionVersion: () => 0, sessionLocation: () => undefined, notify: warning,
       getSnapshot: () => queries, subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }
     },
     api, documents: docs.documents, connections, events: docs.events, monaco: { MarkerSeverity: { Error: 8 } as never, editor: { setModelMarkers: markers } },
@@ -132,7 +134,7 @@ function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { e
   const settle = () => new Promise(resolve => { setTimeout(resolve, 0) })
   const evidence = () => service.hintEvidence(tab.id, docs.documents.getModel(tab.id)!)
   const queryState = (state: QueryState) => { queries = { [tab.id]: state }; notify() }
-  return { connection, connections, queryState, runs, execute, notify, evidence, docs, service, api, markers, timers, tick, settle, tab, model, replies, pending, asked, signals, values, declined, thresholds, setAnswer: (value: CostPromptAnswer | Promise<CostPromptAnswer>) => { answer = value }, setLive: (value: boolean) => { live = value } }
+  return { connection, connections, queryState, runs, execute, notify, warning, evidence, docs, service, api, markers, timers, tick, settle, tab, model, replies, pending, asked, signals, values, declined, thresholds, setAnswer: (value: CostPromptAnswer | Promise<CostPromptAnswer>) => { answer = value }, setLive: (value: boolean) => { live = value } }
 }
 const estimate = (bytesProcessed: number, extra: Partial<BigQueryDryRunResult> = {}): ApiResult<BigQueryDryRunResult> => ({ ok: true, value: { bytesProcessed, ...extra } })
 
@@ -144,6 +146,166 @@ describe('matching BigQuery query hint evidence', () => {
     bytesProcessed: GiB, statementType: 'SELECT', bytesPresent: true, contextEpoch: epoch, inSession: false, schema, schemaComplete: true
   }
   const ok = (overrides: Partial<BigQueryDryRunResult> = {}): ApiResult<BigQueryDryRunResult> => ({ ok: true, value: { ...result, ...overrides } })
+
+  it.each(['approved', 'declined', 'failed'])('retires diagnostics for older text when Run supersedes an edit (%s)', async outcome => {
+    const f = fixture()
+    f.model.edit('SELECT missing')
+    f.replies.push({ ok: false, code: 'SQL_ERROR', error: 'Unrecognized name: missing at [1:8]' })
+    f.tick()
+    await f.settle()
+    expect(f.markers.mock.calls.at(-1)?.[2]).toHaveLength(1)
+    expect(f.service.status(f.tab.id)?.label).toBe('BigQuery: 1 error')
+
+    f.model.edit('SELECT 42')
+    f.setAnswer({ run: outcome === 'approved' })
+    f.replies.push(outcome === 'failed' ? { ok: false, error: 'No estimate' } : ok({ bytesProcessed: 20 * GiB }))
+    const receipt = await f.service.approveStatement(f.tab.id, 'SELECT 42', 'select', false, false, new AbortController().signal, () => true)
+    expect(!!receipt).toBe(outcome === 'approved')
+    f.tick()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
+    expect(f.markers).toHaveBeenLastCalledWith(expect.anything(), dryRunMarkerOwner, [])
+    expect(f.service.getSnapshot().get(f.tab.id)).toBeUndefined()
+    if (receipt) {
+      f.docs.events.emit({ type: 'query.finished', tabId: f.tab.id, queryId: 'q', summary: { job: { bytesProcessed: 42 } } as never })
+      expect(f.service.getSnapshot().get(f.tab.id)).toEqual({ phase: 'ran', bytes: 42 })
+    }
+    f.service.dispose()
+  })
+
+  it.each(['SELECT 42', 'SELECT 42;\nSELECT missing'])('only replaces an existing source error for a full statement in %s', async sql => {
+    const f = fixture()
+    const whole = sql === 'SELECT 42'
+    f.model.edit(sql)
+    f.replies.push({ ok: false, code: 'SQL_ERROR', error: whole ? 'Previous error at [1:8]' : 'Unrecognized name: missing at [2:8]' })
+    f.tick()
+    await f.settle()
+    expect(f.markers.mock.calls.at(-1)?.[2]).toHaveLength(1)
+    f.replies.push(ok())
+    const receipt = await f.service.approveStatement(f.tab.id, whole ? sql : 'SELECT 42;', 'select', false, false, new AbortController().signal, () => true)
+    expect(receipt?.current()).toBe(true)
+    f.docs.events.emit({ type: 'query.finished', tabId: f.tab.id, queryId: 'q', summary: { job: { bytesProcessed: 42 } } as never })
+    expect(f.markers.mock.calls.at(-1)?.[2]).toHaveLength(whole ? 0 : 1)
+    expect(f.service.getSnapshot().get(f.tab.id)?.phase).toBe(whole ? 'ran' : 'refused')
+    f.service.dispose()
+  })
+
+  it.each(['parameters', 'unavailable'] as const)('keeps the document diagnostic after a partial run (%s)', async phase => {
+    const f = fixture({}, undefined, false, {
+      buildForSql: (_id, sql) => phase === 'parameters' && sql.includes('@missing')
+        ? { ok: false, reason: 'unset', error: 'Missing query parameter' }
+        : { ok: true, signature: '' },
+      onDidChangeParameters: () => ({ dispose() {} })
+    })
+    f.model.edit('SELECT 42;\nSELECT @missing')
+    if (phase === 'unavailable') f.replies.push({ ok: false, error: 'Could not estimate this document' })
+    f.tick()
+    await f.settle()
+    const before = f.service.getSnapshot().get(f.tab.id)
+    expect(before?.phase).toBe(phase)
+    f.replies.push(ok())
+    const receipt = await f.service.approveStatement(f.tab.id, 'SELECT 42;', 'select', false, false, new AbortController().signal, () => true)
+    expect(receipt?.current()).toBe(true)
+    f.docs.events.emit({ type: 'query.finished', tabId: f.tab.id, queryId: 'q', summary: { job: { bytesProcessed: 42 } } as never })
+    expect(f.service.getSnapshot().get(f.tab.id)).toEqual(before)
+    f.service.dispose()
+  })
+
+  it('never changes a global warning setting during guarded approval and keeps the tab threshold choice', async () => {
+    const f = fixture()
+    const current = () => f.values['queryExecution.bigQuery.incompleteEstimateWarning'] === true
+    const approve = () => f.service.approveStatement(f.tab.id, 'SELECT 1', 'select', false, false, new AbortController().signal, current)
+    // Even a synthetic response carrying the hidden preference cannot change the reviewed settings.
+    f.setAnswer({ run: true, dontAskAgain: true })
+    f.replies.push(ok({ incomplete: 'lowerBound' }))
+    expect((await approve())?.current()).toBe(true)
+    expect(f.asked[0]).toMatchObject({ prompt: { kind: 'incomplete' }, hideOptOut: true })
+    expect(current()).toBe(true)
+    f.setAnswer({ run: true, dontAskAgain: true, scope: 'tab' })
+    f.replies.push(ok({ bytesProcessed: 20 * GiB }))
+    expect((await approve())?.current()).toBe(true)
+    expect(f.asked[1]).toMatchObject({ prompt: { kind: 'threshold' }, tabScope: true })
+    expect(f.asked[1]!.hideOptOut).toBeUndefined()
+    expect(f.service.skipsInTab(f.tab.id, connectionId)).toBe(true)
+    f.service.dispose()
+  })
+
+  it('requires a fresh positioned dry run even with display off, and expires the receipt at the next edit', async () => {
+    const f = fixture({ 'queryExecution.bigQuery.showCost': 'bytes', 'textEditor.googleSql.dryRunDiagnostics': false })
+    const signal = new AbortController().signal
+    f.replies.push(ok(), ok())
+    const approve = () => f.service.approveStatement(f.tab.id, 'SELECT 1', 'select', false, false, signal, () => true)
+    const first = await approve()
+    expect(first?.epoch).toBe(epoch)
+    expect(first?.current()).toBe(true)
+    const next = await approve()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledWith({ connectionId, sessionId: f.tab.id, sql: 'SELECT 1', dataset: 'sales', hintEvidence: 'execute' })
+    expect(first?.current()).toBe(false)
+    expect(next?.current()).toBe(true)
+    f.model.edit('SELECT 2')
+    expect(next?.current()).toBe(false)
+    f.service.dispose()
+  })
+
+  it('rejects failed, stale, incompatible or incomplete execution evidence without an approval', async () => {
+    const f = fixture()
+    const stop = new AbortController()
+    const approve = () => f.service.approveStatement(f.tab.id, 'SELECT 1', 'select', false, false, stop.signal, () => true)
+    for (const reply of [{ ok: false as const, error: 'no estimate' }, ok({ contextEpoch: undefined }), ok({ statementType: 'DELETE' }),
+      ok({ faked: true }), ok({ inSession: true }), ok({ sessionFallback: true }), ok({ bytesPresent: false }), ok({ incomplete: 'script' })]) {
+      f.replies.push(reply)
+      expect(await approve()).toBeUndefined()
+      expect(f.warning.mock.calls).toEqual([['Varia could not verify the BigQuery estimate. The statement was not run.']])
+      f.warning.mockClear()
+    }
+    expect(f.asked).toEqual([])
+    f.api.bigQueryDryRun.mockRejectedValueOnce(new Error('private diagnostic'))
+    expect(await approve()).toBeUndefined()
+    expect(f.warning.mock.calls).toEqual([['Varia could not verify the BigQuery estimate. The statement was not run.']])
+    f.warning.mockClear()
+    const stale = approve()
+    f.model.edit('SELECT 2')
+    f.pending[0].resolve({ ok: false, error: 'private diagnostic' })
+    expect(await stale).toBeUndefined()
+    const pending = approve()
+    stop.abort()
+    f.pending[1].resolve({ ok: false, error: 'private diagnostic' })
+    expect(await pending).toBeUndefined()
+    expect(f.warning).not.toHaveBeenCalled()
+    f.service.dispose()
+  })
+
+  it('asks about an incomplete estimate once and denies a late answer', async () => {
+    const f = fixture()
+    const decision = deferred<CostPromptAnswer>()
+    f.setAnswer(decision.promise)
+    f.replies.push(ok({ incomplete: 'lowerBound' }))
+    let current = true
+    const pending = f.service.approveStatement(f.tab.id, 'SELECT 1', 'select', true, false, new AbortController().signal, () => current)
+    await f.settle()
+    expect(f.asked).toHaveLength(1)
+    current = false
+    decision.resolve({ run: true })
+    expect(await pending).toBeUndefined()
+    expect(f.asked).toHaveLength(1)
+    // A stale approval cannot mark the next run's incomplete-estimate warning as seen.
+    f.setAnswer({ run: false })
+    f.replies.push(ok({ incomplete: 'lowerBound' }))
+    expect(await f.service.approveStatement(f.tab.id, 'SELECT 1', 'select', true, false,
+      new AbortController().signal, () => true)).toBeUndefined()
+    expect(f.asked).toHaveLength(2)
+    expect(f.warning).not.toHaveBeenCalled()
+    f.service.dispose()
+  })
+  it('cannot turn repeated moot cost prompts into permission for a guarded statement', async () => {
+    const f = fixture()
+    f.setAnswer({ run: false, moot: true })
+    f.replies.push(ok({ incomplete: 'lowerBound' }))
+    expect(await f.service.approveStatement(f.tab.id, 'SELECT 1', 'select', true, false,
+      new AbortController().signal, () => true)).toBeUndefined()
+    expect(f.asked.length).toBeGreaterThan(1)
+    f.service.dispose()
+  })
   const enabled = () => ({ enabled: true, schema: true })
 
   it('requests and returns a validated schema only for opted-in editor dry runs', () => {

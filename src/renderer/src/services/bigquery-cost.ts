@@ -59,6 +59,8 @@ export interface CostPromptRequest {
   readonly ownThreshold?: true
   /** The prompt is for a query tab: Don't ask again offers "in this tab" beside "for" the connection. */
   readonly tabScope?: true
+  /** A guarded action cannot change a global setting without invalidating its own review. */
+  readonly hideOptOut?: true
 }
 /** Where Don't ask again applies: the query tab alone (until it closes or changes connection), or the saved connection. */
 export type CostOptOutScope = 'tab' | 'connection'
@@ -217,7 +219,7 @@ export interface BigQueryCostDeps {
   /** Session-only BigQuery query parameter bindings (attached to dryRun when present; mixed/invalid blocks dryRun). */
   readonly parameters?: Pick<BigQueryParameterService, 'buildForSql' | 'onDidChangeParameters'>
   readonly hintOptions?: (tabId: string) => { readonly enabled: boolean; readonly schema: boolean }
-  readonly queries?: Pick<QueryService, 'getSnapshot' | 'subscribe' | 'executionVersion' | 'sessionLocation'>
+  readonly queries?: Pick<QueryService, 'getSnapshot' | 'subscribe' | 'executionVersion' | 'sessionLocation' | 'notify'>
 }
 
 /**
@@ -815,6 +817,50 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     return this.prompts(connection, estimate, entry, signal, rerunOf)
   }
 
+  /** Approval is returned only to the owner of this invocation. No cached boolean, skipped
+   * check or background estimate can approve an editor action. */
+  async approveStatement(id: string, sql: string, kind: string, fresh: boolean, reuse: boolean,
+    signal: AbortSignal, current: () => boolean, lineMap?: readonly LineMapSegment[]) {
+    const entry = this.entries.get(id), connection = this.connection(id), dataset = this.dataset(id)
+    if (!entry || !connection || !current() || signal.aborted || this.disposed || sql.length > dryRunLimits.hintCharacters ||
+      (lineMap?.length ?? 0) > 1 || this.deps.documents.get(id)?.multiMode) return
+    this.invalidateHintEvidence(id)
+    // Taking over a pending edit also retires the previous text's marker and chip. A
+    // statement within a script cannot clear a current error elsewhere in that script.
+    const prior = entry.previewActive ? entry.previewPrior : this.getSnapshot().get(id)
+    const diagnostic = prior?.phase === 'refused' || prior?.phase === 'parameters' || prior?.phase === 'unavailable'
+    const retire = entry.timer !== undefined || entry.again || prior?.phase === 'checking' ||
+      diagnostic && entry.model.getValue().trim() === sql.trim()
+    clearTimeout(entry.timer)
+    entry.timer = undefined
+    entry.again = false
+    entry.previewSeq = (entry.previewSeq ?? 0) + 1
+    entry.previewActive = false
+    entry.previewPrior = undefined
+    const revision = ++entry.revision
+    entry.executed = !retire && diagnostic ? undefined : revision
+    const owned = () => !signal.aborted && !this.disposed && this.entries.get(id) === entry &&
+      entry.revision === revision && this.connection(id)?.id === connection.id && this.dataset(id) === dataset && current()
+    if (retire) this.clearMarkers(entry)
+    this.put(id, retire ? undefined : prior)
+    if (!owned()) return
+    const answer = await this.deps.api.bigQueryDryRun({
+      connectionId: connection.id, sql, ...dataset ? { dataset } : { noDefaultDataset: true },
+      ...fresh ? {} : { sessionId: id }, ...lineMap?.length ? { lineMap: [...lineMap] } : {}, hintEvidence: 'execute'
+    }).catch(() => undefined)
+    if (!owned()) return
+    const result = answer?.ok ? answer.value : undefined
+    if (!result?.contextEpoch || result.inSession !== reuse || result.faked || result.fallback || result.sessionFallback ||
+      result.statementType !== kind.toUpperCase() || result.incomplete === 'script' ||
+      !result.bytesPresent && !result.incomplete) {
+      this.deps.queries?.notify?.('Varia could not verify the BigQuery estimate. The statement was not run.')
+      return
+    }
+    if (!await this.prompts(connection, result, entry, signal, undefined, id, owned) || !owned()) return
+    entry.estimated = { sql, dataset, paramSig: '', result: costOnly(result) }
+    return { epoch: result.contextEpoch, current: owned }
+  }
+
   /** Free dry-run estimate for a resolved statement-at-caret slice while holding Ctrl+Shift (restored on release). */
   previewStatement(tabId: string, sql: string, lineMap?: readonly LineMapSegment[], startColumn?: number, startLine?: number): void {
     this.invalidateHintEvidence(tabId)
@@ -933,11 +979,12 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   }
 
   /** The prompts for an estimate, in turn (the threshold, then an incomplete estimate's warning); resolves whether to run. */
-  private async prompts(connection: LiveConnection, estimate: BigQueryDryRunResult, entry: Entry | undefined, signal?: AbortSignal, rerunOf?: string, tabId = entry?.id): Promise<boolean> {
+  private async prompts(connection: LiveConnection, estimate: BigQueryDryRunResult, entry: Entry | undefined, signal?: AbortSignal,
+    rerunOf?: string, tabId = entry?.id, owned?: () => boolean): Promise<boolean> {
     // In this tab is offered only for a connection the tab still has (not a result's owner removed from its targets).
     const tab = tabId && this.holds(tabId, connection.id) ? tabId : undefined
     await this.deps.optOut.refresh(connection)
-    if (signal?.aborted || this.disposed) return false
+    if (signal?.aborted || this.disposed || owned && !owned()) return false
     const settings = this.deps.settings, threshold = () => gibibytes(this.thresholdGiB(connection)) ?? 0
     // The prompt as things stand: worked out again for a waiting prompt whose turn found it moot (another tab's Don't ask
     // again), so the incomplete-estimate warning it was hiding still asks.
@@ -949,14 +996,16 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     // makes; the bound is a guard, not a limit anyone reaches.
     for (let prompt = current(), turns = 0; prompt && turns < 16; turns++) {
       const kind = prompt.kind
+      const hideOptOut = !!owned && kind === 'incomplete'
       let applied: Promise<unknown> | undefined
       const answer = await this.deps.ask({
+        ...hideOptOut && { hideOptOut: true as const },
         prompt, connection: connection.displayName ?? connection.server, connectionId: connection.id, thresholdBytes: threshold(), ...this.deps.optOut.threshold(connection) ? { ownThreshold: true as const } : {}, prices: settings.get('queryExecution.bigQuery.showCost') !== 'bytes',
         ...this.cap(connection) ? { cap: this.cap(connection) } : {}, ...rerunOf ? { rerunOf } : {}, ...tab ? { tabScope: true as const } : {}
-      }, signal, () => current()?.kind === kind,
+      }, signal, () => (!owned || owned()) && current()?.kind === kind,
       // Applied as the answer is given, before another tab's waiting prompt is checked: Don't ask again stops it too.
       given => {
-        if (signal?.aborted || !given.dontAskAgain) return
+        if (hideOptOut || signal?.aborted || !given.dontAskAgain || owned && !owned()) return
         if (kind === 'threshold') {
           if (given.scope === 'tab' && tab) this.dontAskInTab(tab, [connection.id])
           else applied = this.deps.optOut.dontAsk(connection)
@@ -965,12 +1014,13 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
         applied = disableIncompleteWarning(settings, () => this.deps.settings.choose('queryExecution.bigQuery.incompleteEstimateWarning', false))
       })
       await applied?.catch(() => {})
-      if (signal?.aborted) return false
+      if (signal?.aborted || owned && !owned()) return false
       if (answer.moot) { prompt = current(); continue }
       if (kind === 'incomplete' && answer.run && entry) entry.warnedIncomplete = true
       return answer.run && !this.disposed
     }
-    return !this.disposed
+    // Exhausting the retry bound while a prompt is still required cannot approve a guarded run.
+    return !this.disposed && (!owned || !current())
   }
 
   /** The cap a job on this connection carries: its own, else Options' (undefined: none). */

@@ -59,7 +59,8 @@ internal sealed record QueryHintProjection(string[] Path, string[] Columns, stri
 internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
 internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
     bool IsIncomplete, IReadOnlyList<string> Reasons, IReadOnlyList<string>? ColdDatabases = null, bool? ColdTruncated = null,
-    int? ColdCount = null, long? AttachSequence = null, IReadOnlyList<QueryHintProjection>? Projections = null) : IBoundedResponse
+    int? ColdCount = null, long? AttachSequence = null, IReadOnlyList<QueryHintProjection>? Projections = null,
+    IReadOnlyList<QueryRunAnchor>? Executions = null) : IBoundedResponse
 {
     int IBoundedResponse.MaxFrameBytes => 1024 * 1024;
     object IBoundedResponse.Truncated() => Budget(Version, Provider, AttachSequence);
@@ -81,6 +82,15 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
     private readonly Dictionary<int, QueryHintItem> items = [];
+    private readonly List<QueryRunAnchor> executions = [];
+
+    internal bool RunAnchor(QueryRunAnchor candidate)
+    {
+        if (sequence is null || !candidate.Span.Valid(request.Text)) return false;
+        if (executions.Count >= QueryRunAnchors.Limit) { executions.Clear(); Incomplete("budget"); return false; }
+        executions.Add(candidate);
+        return true;
+    }
     private readonly List<QueryHintEdge> edges = [];
     private readonly HashSet<string> reasons = new(StringComparer.Ordinal);
     private readonly HashSet<string> cold = new(StringComparer.Ordinal);
@@ -332,7 +342,8 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
 
     internal QueryHintResult Build()
     {
-        if (exhausted) return QueryHintResult.Budget(request.Version, request.Context.ProviderId, sequence);
+        if (exhausted || items.Count + executions.Count > MaxItems)
+            return QueryHintResult.Budget(request.Version, request.Context.ProviderId, sequence);
         var unreferenced = projections.Count > 0 ? projections.Keys.ToHashSet() : null;
         var replacementColumns = items.Values.Where(i => i is { Kind: "expression", Form: "column" })
             .Select(i => i.Id).ToHashSet();
@@ -366,7 +377,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         }
         return new(request.Version, request.Context.ProviderId, [.. items.Values.Select(Inspect)], edges, reasons.Count != 0, [.. reasons],
             cold.Count == 0 ? null : [.. cold.Take(MaxCold)], cold.Count > MaxCold ? true : null, cold.Count > 0 ? cold.Count : null, sequence,
-            projections.Count > 0 ? [.. projections.Values] : null);
+            projections.Count > 0 ? [.. projections.Values] : null, executions.Count == 0 ? null : executions);
 
         void CheckSource(QueryHintItem item, int key)
         {

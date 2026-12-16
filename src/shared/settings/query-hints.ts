@@ -87,6 +87,7 @@ const help: Record<string, string> = {
   hideEditing: 'Temporarily hide hints during edits.',
   mode: 'Inherit uses the general visibility setting unless a provider overrides it.',
   scope: 'Narrow the eligible sites. Selection shows nothing when there is no selection.',
+  'run.scope': 'Show Run on all eligible statements or only the current one. Clear any selection to use Run.',
   priority: 'Higher values take precedence when labels compete for space.',
   detail: 'Choose a brief or detailed label.',
   columnOnly: 'Show only conversions on a column, skipping literals, parameters and computed expressions.',
@@ -225,7 +226,7 @@ export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTar
   'starCount', 'starPreview', 'starAction', 'argument', 'relationship', 'partialKey', 'implicitConversion', 'narrowing',
   'cteColumns', 'cteReferences', 'cteSchema', 'tempColumns', 'tempReads', 'tempWrites', 'tempSchema',
   'objectKind', 'objectColumns', 'objectIndexes', 'objectPeek', 'describeSchema', 'scanBytes', 'scanCost', 'estimateDetails',
-  'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob'] as const
+  'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.describeSchema.scope',

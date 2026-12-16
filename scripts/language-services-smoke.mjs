@@ -647,7 +647,7 @@ try {
   await expect(errorBanner(page)).toHaveCount(0)
   console.log('Language checks: a BigQuery tab completes tables, alias columns and STRUCT fields, hovers a table, and refreshes IntelliSense cleanly.')
   // A live session can shadow the tab's implicit dataset. Test unqualified expansion before the first job.
-  await checkBigQueryRunHints(page, mod, languageCalls)
+  await checkBigQueryRunHints(page, mod, languageCalls, bigQueryId)
   expect(failures).toEqual([])
   await close()
   console.log('Language-service suite passed.')

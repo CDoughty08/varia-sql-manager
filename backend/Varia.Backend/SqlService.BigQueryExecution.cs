@@ -216,7 +216,11 @@ internal sealed partial class SqlService
             throw new RequestException("NOT_CONNECTED", "The connection was closed.");
         }
         // Outside the tab's session (above), a run never shares another tab's queue.
+        var guarded = args.RunHints?.Guarded == true;
+        var estimateEpoch = guarded ? bigQuery.HintEpoch(connection, outside ? null : args.SessionId) : null;
+        var priorSession = guarded && !outside ? bigQuery.FindSession(args.SessionId) : null;
         var session = outside ? new BigQueryTabSession(args.SessionId, connection) : bigQuery.Session(args.SessionId, connection);
+        var executionEpoch = guarded ? session.StableHintEpoch() : null;
         string? observedEpoch = null, observedSession = null;
         RunStatement? observedStatement = null;
         QueryRunColumn[]? observedColumns = null;
@@ -227,6 +231,9 @@ internal sealed partial class SqlService
         bool KnownDefaults() => !session.DefaultsStale && !session.DefaultProjectSet && session.DefaultDataset is null
             && session.TempTables.Count == 0 && session.UnnamedTempTables == 0 && session.Tail is null
             && session.Transaction == BigQueryTransaction.None;
+        bool CurrentBinding() => bigQuery.Find(args.ConnectionId) == connection && connection.Binding.Epoch == bound.Epoch
+            && (outside || bigQuery.FindSession(args.SessionId) == session);
+        static RequestException ChangedContext() => new("INVALID_PARAMS", "The estimated statement context changed. Review the query and try again.");
         using var cancelled = context?.Token.Register(() => { if (context.Reason == CancelReason.Deadline) TryCancel(cancellation); else running.Cancel(); });
         using var events = new QueryEventSink(context is null ? null : context.SendEvent);
         var messages = new QueryMessages(events.Message);
@@ -406,6 +413,13 @@ internal sealed partial class SqlService
                 && (observedSession is null || session.HasKnownDefaults)
                 && dataset == args.Dataset && (dataset is not null || args.NoDefaultDataset))
                 observedEpoch = QueryRunEvidence.Begin(args, observedSession is not null, session.ObservedEpoch);
+            if (guarded && (observedEpoch is null || executionEpoch is null || estimateEpoch is null ||
+                args.RunHints?.EstimateEpoch != estimateEpoch || !CurrentBinding() ||
+                !estimateEpoch.StartsWith(bound.Epoch, StringComparison.Ordinal) ||
+                session.StableHintEpoch(ownsQueue: true) != executionEpoch ||
+                !outside && (priorSession is not null ? priorSession != session || estimateEpoch != bound.Epoch + executionEpoch :
+                    observedSession is not null)))
+                throw ChangedContext();
             session.ObservedEpoch = null;
             session.ActiveCancelled = false;
             session.StopActive = running.Cancel;
@@ -568,6 +582,8 @@ internal sealed partial class SqlService
                     var readOnlyEst = await bigQuery.EstimateAsync(connection, args.Sql, token,
                         dataset: defaultDataset?.DatasetId, parameters: queryParameters, location: location,
                         session: session.Id is not null ? (session.Id, session.Location) : null, parameterMode: parameterMode);
+                    // A fallback estimates outside the expired session. Only ordinary Execute may retry in a new session.
+                    if (guarded && readOnlyEst.SessionFallback) throw ChangedContext();
                     if (!readOnlyEst.Faked && readOnlyEst.StatementType is not ("SELECT" or "SCRIPT"))
                         throw new RequestException("READ_ONLY_VIOLATION", $"Read-Only BigQuery dry run reported non-read-only statement type '{readOnlyEst.StatementType ?? "unknown"}'.");
                 }
@@ -593,6 +609,8 @@ internal sealed partial class SqlService
                     }
                 };
                 var retrying = false;
+                // The queue protects this session, but the connection can rebind while location or read-only checks await.
+                if (guarded && !CurrentBinding()) throw ChangedContext();
                 Volatile.Write(ref insertSettled, false);
                 Volatile.Write(ref sent, true);
                 // From here BigQuery may have the job: a close leaves it running (a held tail the poll settles, or drops on a
@@ -628,7 +646,7 @@ internal sealed partial class SqlService
                 }
                 // The session expired (24 hours idle or 7 days): the refused job ran nothing, so the query runs once more in a
                 // new session, and Messages says what was lost.
-                catch (Exception error) when (attempt == 1 && sessionJob && !created && BigQueryService.SessionGone(error, session.Id) && !token.IsCancellationRequested)
+                catch (Exception error) when (!guarded && attempt == 1 && sessionJob && !created && BigQueryService.SessionGone(error, session.Id) && !token.IsCancellationRequested)
                 {
                     retrying = true;
                     observedEpoch = null;

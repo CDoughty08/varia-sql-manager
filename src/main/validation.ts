@@ -363,7 +363,8 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
 export function validateResult(method: RpcMethod, value: unknown, params?: unknown): unknown {
   if (method === 'query.execute') return validateRunResult(value, params)
   const hintRequest = method === 'bigquery.dryRun' ? (params as { hintEvidence?: unknown } | undefined)?.hintEvidence : undefined
-  const schema = hintRequest === 'estimate' || hintRequest === 'schema' ? editorEstimateSchema(hintRequest) : resultSchemas[method]
+  const schema = hintRequest === 'estimate' || hintRequest === 'schema' || hintRequest === 'execute'
+    ? editorEstimateSchema(hintRequest) : resultSchemas[method]
   if (!schema) return value
   const parsed = schema.safeParse(value)
   if (!parsed.success) throw new Error('The backend sent an invalid answer.')

@@ -6,6 +6,11 @@ export const hintSamples = {
 }
 
 export const hintInsert = "INSERT INTO dbo.SampleColumns (a, b)\nVALUES (1, 'Example')"
+export const hintWrite = 'DELETE FROM Orders WHERE id = 1;'
+export const hintRead = {
+  sqlserver: 'SELECT 42 AS answer',
+  bigquery: 'SELECT COUNT(customer) AS matched FROM `varia-fake.sales.orders`'
+}
 export const hintJob = { project: 'varia-fake', jobId: 'varia_smoke_query_hint', location: 'US' }
 export const hintJobDetails = {
   job: { ...hintJob, referenceVerified: true, state: 'done', type: 'query', statement: 'SELECT', labels: [],
@@ -18,12 +23,16 @@ export function runHintFixture(params, big, column) {
   if (!params.runHints) return
   const sql = params.sql.replaceAll('\r\n', '\n')
   const insert = !big && sql === hintInsert
-  if (!insert && sql !== (big ? hintSamples.bigquery : hintSamples.sqlserver)) return
-  const shape = big ? [['id', 'INT64'], ['customer', 'STRING']] : [['a', 'int'], ['b', 'varchar(96)']]
-  const sets = insert ? [] : [{ columns: shape.map(([name, type]) => column(name, type)), rows: [['1', 'Example']] }]
+  const provider = big ? 'bigquery' : 'sqlserver'
+  const reviewed = params.runHints.guarded && sql === hintRead[provider]
+  if (!reviewed && !insert && sql !== hintSamples[provider]) return
+  const shape = reviewed ? [big ? ['matched', 'INT64'] : ['answer', 'int']]
+    : big ? [['id', 'INT64'], ['customer', 'STRING']] : [['a', 'int'], ['b', 'varchar(96)']]
+  const row = reviewed ? [big ? '17' : '42'] : ['1', 'Example']
+  const sets = insert ? [] : [{ columns: shape.map(([name, type]) => column(name, type)), rows: [row] }]
   const patch = {
     elapsedMs: 42, recordsAffected: insert ? 1 : -1,
-    ...big ? { job: { ...hintJob, statementType: 'SELECT' } } : {},
+    ...big ? { job: { ...hintJob, ...reviewed ? { jobId: 'varia_smoke_run_statement' } : {}, statementType: 'SELECT' } } : {},
     ...big && !params.noSession ? { bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'none' } } : {}
   }
   const proof = {
@@ -419,6 +428,14 @@ export function queryHintReply({ context, version, text, families }) {
   const items = []
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
   const sample = text.replaceAll('\r\n', '\n')
+  if (context.connectionId && families.includes('run') &&
+    (sample === hintWrite + '\nSELECT 42' || sample === hintWrite + '\n' + hintRead[provider])) {
+    result.executions = [
+      { span: { start: 0, end: text.indexOf(';') + 1 }, kind: 'delete', verifiedRead: false },
+      { span: { start: text.indexOf('SELECT'), end: text.length }, kind: 'select', verifiedRead: !sample.endsWith(hintRead.bigquery) }
+    ]
+    return result
+  }
   if (context.connectionId && provider === 'sqlserver' && sample === hintSamples.describe) {
     const { statement, columns: [first, second] } = describeFixture(text)
     items.push({

@@ -48,6 +48,7 @@ export const guideCatalog = {
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
+      { id: 'review', title: 'Review and run one statement' },
       { id: 'revisit', title: 'Revisit a completed statement' },
       { id: 'inspect', title: 'Inspect labels from the keyboard' },
       { id: 'schema', title: 'Explore schemas and references' },
@@ -86,6 +87,7 @@ export const guideCatalog = {
       'textEditor.queryHints.objectColumns.mode', 'textEditor.queryHints.objectIndexes.mode', 'textEditor.queryHints.objectPeek.mode',
       'textEditor.queryHints.appearance.objectSite',
       'textEditor.queryHints.resultSchema',
+      'textEditor.queryHints.run.mode', 'textEditor.queryHints.run.readsOnly',
       'textEditor.queryHints.lastRun.mode', 'textEditor.queryHints.duration.mode', 'textEditor.queryHints.rowCount.mode',
       'textEditor.queryHints.viewResults.mode', 'textEditor.queryHints.viewJob.mode',
       'textEditor.queryHints.describeSchema.mode', 'textEditor.queryHints.describeSchema.inline', 'textEditor.queryHints.describedSchema',
