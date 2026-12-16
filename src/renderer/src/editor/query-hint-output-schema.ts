@@ -46,7 +46,9 @@ export function withObservedSchema(other?: OutputOverlay, observed?: OutputOverl
 
 const sameSpan = (a: Span, b: Span) => a.start === b.start && a.end === b.end
 function conflicts(local: QueryHintDataType, reported: QueryHintDataType, provider: ProviderId) {
-  const a = local.base.toLowerCase(), b = reported.base.toLowerCase()
+  // SqlClient reports decimal for an expression written as numeric in SQL Server.
+  const canonical = (name: string) => provider === 'sqlserver' && name === 'numeric' ? 'decimal' : name
+  const a = canonical(local.base.toLowerCase()), b = canonical(reported.base.toLowerCase())
   // Either BigQuery producer can fall back to the outer kind for a large record. Extra
   // detail on the other side does not establish a contradiction.
   const refinement = (short: string, full: string) => short === 'struct' && full.startsWith('struct<') ||

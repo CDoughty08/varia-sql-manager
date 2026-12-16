@@ -169,6 +169,18 @@ describe('observed projection overlays', () => {
     })
   })
 
+  it('compares SQL Server numeric and decimal as synonyms without losing precision and scale checks', () => {
+    const conflict = (base: string, type: string) => {
+      const local = { ...facts, items: facts.items.map(item => item.id === 3 && item.kind === 'output'
+        ? { ...item, type: { value: { base, precision: 18, scale: 2 }, evidence: 'index' as const } } : item) }
+      return runOverlay(local, { ...run, schema: [{ name: 'tax', type }] })?.get(3)?.typeConflict
+    }
+    expect(conflict('numeric', 'decimal(18,2)')).toBe(false)
+    expect(conflict('decimal', 'numeric(18,2)')).toBe(false)
+    expect(conflict('numeric', 'decimal(18,3)')).toBe(true)
+    expect(conflict('numeric', 'decimal(16,2)')).toBe(true)
+  })
+
   it('uses only the selected statement and preserves each type facet and conflicting local evidence', () => {
     const overlay = runOverlay(facts, run)
     expect([...overlay!.keys()]).toEqual([3])
