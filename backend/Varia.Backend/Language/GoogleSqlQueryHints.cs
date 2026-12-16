@@ -752,12 +752,16 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
 
     private string Form(GoogleSqlExpressionNode expression, bool hasFrom)
     {
-        while (expression is GoogleSqlParenthesizedExpression parens) expression = parens.Inner;
-        return expression switch
+        static GoogleSqlExpressionNode Unwrap(GoogleSqlExpressionNode node)
+        {
+            while (node is GoogleSqlParenthesizedExpression parens) node = parens.Inner;
+            return node;
+        }
+        return Unwrap(expression) switch
         {
             GoogleSqlLiteralExpression or GoogleSqlTypedLiteralExpression => "literal",
-            GoogleSqlUnaryExpression { Operator.Kind: GoogleSqlTokenKind.Minus or GoogleSqlTokenKind.Plus,
-                Operand: GoogleSqlLiteralExpression { Token.Kind: GoogleSqlTokenKind.NumberLiteral } } => "literal",
+            GoogleSqlUnaryExpression { Operator.Kind: GoogleSqlTokenKind.Minus or GoogleSqlTokenKind.Plus } signed
+                when Unwrap(signed.Operand) is GoogleSqlLiteralExpression { Token.Kind: GoogleSqlTokenKind.NumberLiteral } => "literal",
             GoogleSqlCastExpression => "cast",
             GoogleSqlIdentifierExpression id when id.Identifier.IsKeyword("DEFAULT") => "expression",
             GoogleSqlIdentifierExpression id when Identifier(id.Identifier) is { } name =>
