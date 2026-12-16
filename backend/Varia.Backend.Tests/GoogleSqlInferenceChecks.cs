@@ -48,6 +48,18 @@ internal static partial class GoogleSqlQueryHintChecks
                 [{ Type.Value.Base: "INT64", Nullable.Value: false }, { Type.Value.Base: "INT64", Nullable.Value: false }] &&
                 retained.Edges.Count == 0, extra + " preserves an independent constant above an opaque array");
         }
+        const string implicitArray = "WITH c AS (SELECT 7 AS n FROM (SELECT @items AS xs) d CROSS JOIN d.xs x) SELECT c.n FROM c";
+        foreach (var families in new string[][] { ["outputType"], ["outputType", "lineage"],
+            ["outputType", "insertTarget"], ["outputType", "starAction"] })
+        {
+            var retained = Bind(implicitArray, families);
+            check(retained.Items.Count(i => i is { Kind: "output", Type.Value.Base: "INT64" }) == 2 &&
+                retained.Edges.Count == 0, "an implicit unknown array preserves independent output types without an origin");
+        }
+        var foldedSources = Bind("SELECT `né` FROM (SELECT 1 AS `Né`) a CROSS JOIN (SELECT 's' AS `né`) b",
+            ["outputType", "lineage"]);
+        check(foldedSources.Items.Last(i => i.Kind == "output") is { Type: null, Origin: null, Relation: null } &&
+            foldedSources.Edges.Count == 0, "a competing local case variant suppresses both type and lineage");
         var mixedArray = Bind("WITH c AS (SELECT 7 AS n, x AS v FROM UNNEST(@items) x) " +
             "SELECT c.*, c.n AS k, c.v AS u FROM c", ["starAction", "lineage", "outputType"]);
         check(mixedArray.Items.Any(i => i is { Kind: "output", Name.Value: "k", Type.Value.Base: "INT64" }) &&
@@ -167,6 +179,14 @@ internal static partial class GoogleSqlQueryHintChecks
         check(Bind("SELECT id, id.id FROM UNNEST([STRUCT('s' AS id)]) AS id").Items is
             [_, { Type: null, Nullable: null }, { Type.Value.Base: "STRING" }],
             "a field named like its value table needs a qualifier to establish its type");
+        foreach (var sql in new[]
+        {
+            "SELECT e.x FROM UNNEST([STRUCT(1 AS x, STRUCT('s' AS x) AS e)]) AS e",
+            "SELECT `cÉ`.x FROM UNNEST([STRUCT(1 AS x, STRUCT('s' AS x) AS `cé`)]) AS `cÉ`",
+            "SELECT `cÉ` FROM UNNEST([STRUCT('s' AS `cé`)]) AS e WITH OFFSET AS `cÉ`"
+        })
+            check(Bind(sql).Items is [_, { Type: null, Nullable: null }],
+                "an UNNEST alias or offset cannot override a competing element path");
         check(Bind("SELECT item FROM (SELECT [1] AS ids) d CROSS JOIN `d.ids` AS item") is { IsIncomplete: true } quoted &&
             quoted.Items.All(i => i.Name?.Value != "item" || i.Type is null),
             "a single quoted table name cannot prove an implicit UNNEST even when an array path has the same spelling");

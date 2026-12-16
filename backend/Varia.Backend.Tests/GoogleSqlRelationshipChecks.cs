@@ -19,10 +19,10 @@ internal static partial class GoogleSqlQueryHintChecks
             """);
         if (shadow)
         {
-            foreach (var field in new[] { "C", "Cé" })
+            foreach (var field in new[] { "C", "Cé", "opaque" })
                 table.Schema.Fields.Add(new TableFieldSchema
                 {
-                    Name = field, Type = "RECORD", Mode = "NULLABLE",
+                    Name = field, Type = "RECORD", Mode = field == "opaque" ? null : "NULLABLE",
                     Fields = [new TableFieldSchema { Name = "Id", Type = "INTEGER", Mode = "REQUIRED" }]
                 });
         }
@@ -86,6 +86,11 @@ internal static partial class GoogleSqlQueryHintChecks
         {
             string[] families = ["lineage", "outputType", "nullability", "implicitConversion", .. review];
             var ambiguous = run(collision, families);
+            var unknownModeAlias = run(collision.Replace("c.Id", "opaque.Id").Replace("Customers c", "Customers opaque"), families);
+            check(unknownModeAlias.Reasons.Contains("ambiguous") && unknownModeAlias.Edges.Count == 0 &&
+                unknownModeAlias.Items.Single(i => i.Kind == "output") is { Type: null, Nullable: null, Origin: null, Relation: null } &&
+                unknownModeAlias.Items.All(i => i.Key is null && i.Conversion is null),
+                "a same-named record with missing mode remains a possible interpretation of a qualified path");
             var foldedCollision = run(collision.Replace("c.Id", "`cé`.Id").Replace("Customers c", "Customers `cé`"), families);
             check(foldedCollision.Reasons.Contains("ambiguous") && foldedCollision.Edges.Count == 0 &&
                 foldedCollision.Items.Single(i => i.Kind == "output") is { Type: null, Nullable: null, Origin: null, Relation: null } &&

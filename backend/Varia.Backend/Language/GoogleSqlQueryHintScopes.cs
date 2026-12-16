@@ -126,7 +126,8 @@ internal sealed partial class GoogleSqlQueryHints
                     {
                         // A single quoted path is not evidence of an implicit UNNEST.
                         var path = input.Path;
-                        var element = table.Name.Segments.Count == path.Length ? ElementOf(Reference(path, sources)) : null;
+                        if (table.Name.Segments.Count != path.Length) return Reject("ambiguous");
+                        var element = ElementOf(Reference(path, sources));
                         if (element is null && !allowOpaqueArray) return Reject("ambiguous");
                         sources.Add(new([], input.Alias ?? path[^1], Span(table.Name), null, null) { Element = element ?? Unresolved });
                     }
@@ -183,6 +184,7 @@ internal sealed partial class GoogleSqlQueryHints
             {
                 if (input.Definition is { Unknown: false } local)
                 {
+                    if (catalog.CaseVariant(local.Columns, column)) return Missing("ambiguous");
                     if (!local.Columns.ContainsKey(key)) continue;
                 }
                 else if (sources.Count > 1) return Missing("ambiguous");

@@ -71,8 +71,12 @@ internal sealed partial class GoogleSqlQueryHints
             if (offset is not null || relation?.Element is not null)
             {
                 var slot = offset ?? relation!;
+                // A qualifier distinguishes a scalar field from its value table, but
+                // a STRUCT or JSON field can also be the first part of that path.
                 if (offset is not null && slot.Element?.Type is null ||
-                    slot.Element?.Fields?.ContainsKey(key) == true && (offset is not null || path.Count == 1) ||
+                    slot.Element?.Fields is { } fields && (catalog.CaseVariant(fields, root) ||
+                        fields.TryGetValue(key, out var shadow) &&
+                        (offset is not null || path.Count == 1 || shadow.Type is null or "STRUCT" or "JSON")) ||
                     sources.Exists(r => r != slot && !Excludes(r, root))) return Ambiguous;
                 value = From(slot, offset is not null ? new("INT64", false) : slot.Element!);
             }
@@ -100,11 +104,15 @@ internal sealed partial class GoogleSqlQueryHints
 
     // A field on a STRUCT or JSON column can look exactly like a qualified
     // column. A positive collision vetoes both the type and any origin link.
-    private bool AliasCollision(List<Relation> sources, string name) =>
-        sources.Exists(source => Column(source, name).Type is "STRUCT" or "JSON" ||
-            !name.All(char.IsAscii) && (source.Definition is { } local ? catalog.CaseVariant(local.Columns, name) :
-                source.Element?.Fields is { } fields ? catalog.CaseVariant(fields, name) :
-                source.Table is { } table && catalog.CaseVariant(table.Name, name)));
+    private bool AliasCollision(List<Relation> sources, string name)
+    {
+        var key = Key(name);
+        return sources.Exists(source => source.Definition is { } local
+            ? catalog.CaseVariant(local.Columns, name) ||
+                local.Columns.ContainsKey(key) && LocalValue(local, key).Type is null or "STRUCT" or "JSON"
+            : source.Element?.Fields is { } fields ? catalog.PathCollision(fields, name)
+            : source.Table is { } table && catalog.PathCollision(table.Name, name));
+    }
 
     private bool Excludes(Relation source, string name)
     {

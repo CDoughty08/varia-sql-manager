@@ -167,8 +167,14 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
         return names.Contains(name);
     }
 
-    internal bool CaseVariant(GoogleSqlNameNode table, string name) =>
-        Columns(table).Columns is { } columns && CaseVariant(columns, name);
+    // An absent mode can leave a known RECORD or JSON column without a usable
+    // type. Its name still prevents a unique interpretation of a qualified path.
+    internal bool PathCollision(Dictionary<string, Value> columns, string name) =>
+        CaseVariant(columns, name) ||
+        columns.TryGetValue(Key(name), out var field) && field.Type is null or "STRUCT" or "JSON";
+
+    internal bool PathCollision(GoogleSqlNameNode table, string name) =>
+        Columns(table).Columns is { } columns && PathCollision(columns, name);
 
     internal bool Excludes(GoogleSqlNameNode table, string name) =>
         Columns(table) is { Complete: true, Columns: { } columns } && !columns.ContainsKey(Key(name)) && !CaseVariant(columns, name);
