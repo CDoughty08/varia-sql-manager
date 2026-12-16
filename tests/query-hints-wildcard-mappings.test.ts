@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { expandStarTarget, findStarsInQuery } from '../src/shared/completion/expand-star'
-import { queryHintLimits, type QueryHintItem } from '../src/shared/query-hints/facts'
+import { queryHintLimits, validHintGraph, type QueryHintItem } from '../src/shared/query-hints/facts'
 import type { QueryHintsResult } from '../src/shared/query-hints/ipc'
 import { stitchWildcardMappings } from '../src/renderer/src/editor/query-hint-wildcard-mappings'
 import { columnTrace } from '../src/renderer/src/editor/query-hint-trace'
@@ -92,6 +92,87 @@ describe('wildcard mappings', () => {
     expect(risks(money, { 'textEditor.queryHints.implicitConversion.mode': 'off' })).toEqual(['#1 a · Risk · money → smallmoney'])
   })
 
+  async function googleWrite(qualified: boolean, idType: string | null, replace = false) {
+    const path = ['sample-project', 'db', 'Items']
+    const table = '`sample-project.db.Items`'
+    const cte = 'Items AS (SELECT 1 AS id)'
+    const star = (qualified ? 'r.* EXCEPT (dropme, id)' : '* EXCEPT (dropme)') + (replace ? " REPLACE ('ok' AS title)" : '')
+    const select = 'SELECT ' + star + ' FROM Items l JOIN ' + table + ' r USING (id)'
+    const columns = qualified ? ['short_name', 'qty'] : ['key_col', 'short_name', 'qty']
+    const sql = 'INSERT INTO dst (' + columns.join(', ') + ') WITH ' + cte + ' ' + select
+    const at = locate(sql)
+    const facts: QueryHintsResult = {
+      provider: 'bigquery', attachSequence: 1, version: 1, reasons: ['unknownWidth'], isIncomplete: true, edges: [],
+      items: [
+        { id: 0, kind: 'scope', span: at(sql), destination: ['dst'] },
+        ...columns.map((col, i) => ({
+          id: i + 1, kind: 'target' as const, scope: 0, span: at(col), ordinal: i + 1, name: name(col),
+          type: { evidence: 'index' as const, value: col === 'short_name'
+            ? { base: 'STRING', capacity: { unit: 'characters' as const, size: 3 } } : { base: 'NUMERIC' } }
+        })),
+        { id: 4, kind: 'scope', parent: 0, span: at(cte), declarationKind: 'cte', declaration: 'Items', identifier: at('Items') },
+        { id: 5, kind: 'output', scope: 4, ordinal: 1, name: name('id'), span: at('1'), form: 'literal',
+          type: { evidence: 'syntax', value: { base: 'INT64' } } },
+        { id: 6, kind: 'scope', parent: 0, span: at(select), wildcardMatch: 'position' },
+        { id: 7, kind: 'star', scope: 6, span: at(star), ...qualified ? { source: 9 } : { sources: [8, 9] },
+          ...replace && { replacements: [10] } },
+        { id: 8, kind: 'source', scope: 6, span: span(at('Items l').start, 5), name: name('l'),
+          definitionId: 4, local: true, usage: 'read' },
+        { id: 9, kind: 'source', scope: 6, span: at(table), name: name('r'), path, usage: 'read' }
+      ],
+      projections: [{ path, columns: ['dropme', 'title', 'id', 'other'], types: ['STRING', 'BYTES', 'INT64', 'INT64'],
+        dataTypes: [{ base: 'BYTES' }, { base: 'STRING' }, idType ? { base: idType } : null, null] }]
+    }
+    if (replace) facts.items.push({ id: 10, kind: 'expression', scope: 6, name: name('title'), span: at("'ok'"),
+      sourceFree: true, type: { evidence: 'syntax', value: { base: 'STRING' } } })
+    expect(validHintGraph(facts, sql)).toBe(true)
+    const sites = await resolveHotStars(facts, findStarsInQuery(sql, 'bigquery'), {}, sql.length, 200, () => true)
+    expect(sites).toHaveLength(1)
+    const graph = stitchWildcardMappings(facts, sites, 100, () => sql)
+    return { graph, facts, site: sites[0] }
+  }
+
+  it('uses the selected second relation and pre-EXCEPT ordinal, never preview strings or a nearby input', async () => {
+    const { graph, facts, site } = await googleWrite(true, 'INT64')
+    expect(site.columns[0].inputs).toMatchObject([{ sourceIndex: 0, ordinal: 2, name: 'title' }])
+    expect(risks(graph)).toEqual(['#1 title · Risk · STRING → STRING(3) · characters'])
+    const input = site.columns[0].inputs![0]
+    for (const bad of [{ ordinal: 1 }, { sourceIndex: 1 }, { span: span(0) }, { path: ['sample-project', 'db', 'items'] }]) {
+      const columns = [{ ...site.columns[0], inputs: [{ ...input, ...bad }] }, site.columns[1]]
+      expect(risks(stitchWildcardMappings(facts, [{ ...site, columns }], 100))).toEqual([])
+    }
+    expect(risks((await googleWrite(true, 'INT64', true)).graph)).toEqual([])
+  })
+
+  it('requires agreement across a shadowing CTE and the indexed USING input without hiding unrelated risks', async () => {
+    const title = '#2 title · Risk · STRING → STRING(3) · characters'
+    expect(risks((await googleWrite(false, 'INT64')).graph)).toEqual(['#1 id · INT64 → NUMERIC', title])
+    expect(risks((await googleWrite(false, null)).graph)).toEqual([title])
+    expect(risks((await googleWrite(false, 'NUMERIC')).graph)).toEqual([title])
+  })
+
+  it('uses a unique anonymous GoogleSQL input for a write only at its exact source span', async () => {
+    const body = '(SELECT 1 AS units)'
+    const sql = 'INSERT INTO dst (amount) SELECT * FROM ' + body
+    const at = locate(sql)
+    const items: QueryHintItem[] = [
+      { id: 0, kind: 'scope', span: at(sql), destination: ['dst'] },
+      { id: 1, kind: 'target', scope: 0, span: at('amount'), ordinal: 1, name: name('amount'),
+        type: { value: { base: 'NUMERIC' }, evidence: 'index' } },
+      { id: 2, kind: 'scope', parent: 0, span: at('SELECT * FROM ' + body), wildcardMatch: 'position' },
+      { id: 3, kind: 'scope', parent: 2, span: at(body) },
+      { id: 4, kind: 'output', scope: 3, span: at('1'), ordinal: 1, name: name('units'), form: 'literal',
+        type: { value: { base: 'INT64' }, evidence: 'syntax' } },
+      { id: 5, kind: 'star', scope: 2, span: at('*'), source: 6 },
+      { id: 6, kind: 'source', scope: 2, span: at(body), local: true, usage: 'read' }
+    ]
+    const write = () => resolve(sql, { provider: 'bigquery', version: 1, items, edges: [], attachSequence: 1,
+      reasons: ['unknownWidth'], isIncomplete: true })
+    expect(risks(await write())).toEqual(['#1 units · INT64 → NUMERIC'])
+    items[3] = { ...items[3], span: at('SELECT 1 AS units') }
+    expect(risks(await write())).toEqual([])
+  })
+
   it('uses a local column after BY NAME alignment and refuses an unproved branch or literal', () => {
     const { items, facts, site } = fixture(true)
     const type = (base: string) => ({ value: { base }, evidence: 'inferred' as const })
@@ -112,12 +193,43 @@ describe('wildcard mappings', () => {
     const reverse: QueryHintsResult = { ...facts, items: [
       ...decl.map(node => node.kind === 'output' ? { ...node, type: type('NUMERIC') } : node),
       ...items.map(node => node.kind === 'source' ? { ...node, usage: 'read' as const, definitionId: 10 } :
-        node.kind === 'output' ? { ...node, type: type(node.id === 8 ? 'INT64' : 'NUMERIC'), form: 'column' as const } : node)
+        node.kind === 'output' ? { ...node, type: type(node.id === 8 ? 'INT64' : 'NUMERIC'), form: 'column' as const,
+          aliasEnd: node.span.end + 5 } : node)
     ] }
     const reversed = stitchWildcardMappings(reverse, [site], 100)
     expect(risks(reversed, { 'textEditor.queryHints.implicitConversion.columnOnly': true })).toEqual(['INT64 → NUMERIC'])
+    const selection = (start: number) => projectionLabels(reversed, {
+      text: '', caret: start, selections: [span(start)], view: { provider: 'bigquery' },
+      settings: { ...defaultSettings, 'textEditor.queryHints.enabled': true, 'textEditor.queryHints.defaultMode': 'off',
+        'textEditor.queryHints.implicitConversion.mode': 'always', 'textEditor.queryHints.implicitConversion.scope': 'selection' }
+    })
+    expect(selection(75)).toMatchObject([{ span: span(75), anchor: 76, label: 'INT64 → NUMERIC' }])
+    expect(selection(80)).toEqual([]) // Selecting only the alias is not selecting the operand.
     expect(risks(reverse)).toEqual([])
     expect(risks(stitchWildcardMappings(reverse, [], 100))).toEqual([])
+  })
+
+  it('preserves GoogleSQL REPLACE literal coercion and integer fit through a BY NAME set', () => {
+    const { items, facts, site } = fixture(true)
+    const type = (base: string) => ({ value: { base }, evidence: 'inferred' as const })
+    const set = (text: string, operand: string, other: string, literal = true) => {
+      const location = span(25, text.length)
+      const star = { ...site.star, span: location, replacements: [9] }
+      const data: QueryHintsResult = { ...facts, items: [
+        ...items.map(node => node.kind === 'star' ? star : node.kind === 'output' && node.id === 8
+          ? { ...node, form: 'column' as const, type: type(other) } : node),
+        { kind: 'expression', id: 9, scope: 3, span: location, name: name('a'),
+          type: type(operand), sourceFree: literal ? true : undefined }
+      ] }
+      return stitchWildcardMappings(data, [{ ...site, star, columns: [
+        { ...site.columns[0], replaced: true, replacementSpan: location }, site.columns[1]
+      ] }], 100, () => ' '.repeat(25) + text)
+    }
+    const arrows = { 'textEditor.queryHints.narrowing.mode': 'off' } as const
+    expect(risks(set('1.5', 'FLOAT64', 'NUMERIC'), arrows)).toEqual(['#1 a · FLOAT64 → NUMERIC'])
+    expect(risks(set('1.5', 'FLOAT64', 'BIGNUMERIC'))).toEqual([])
+    expect(risks(set('s.f', 'FLOAT64', 'NUMERIC', false), arrows)).toEqual(['NUMERIC → FLOAT64'])
+    expect(risks(set('1', 'INT64', 'FLOAT64'))).toEqual(['#1 a · INT64 → FLOAT64'])
   })
 
   it('uses the exact REPLACE expression for a BigQuery STRING limit and never reuses a replaced type', () => {
@@ -200,6 +312,53 @@ describe('wildcard mappings', () => {
     expect(lineage(graph, star)).toEqual(['parsed ← Orders.Amount'])
     expect(lineage(graph, star, { 'textEditor.queryHints.lineage.source': 'nearest' })).toEqual(['parsed ← d.parsed'])
     expect(lineage(graph, star, { 'textEditor.queryHints.lineage.aliasesOnly': true })).toEqual([])
+  })
+
+  it('walks one physical SQL Server read through explicit and expanded outputs without merging target traces', async () => {
+    const sql = 'INSERT dst(a,b,c) SELECT o.*, o.Id FROM dbo.Orders o'
+    const at = locate(sql)
+    const path = ['db', 'dbo', 'Orders']
+    const items: QueryHintItem[] = [
+      { id: 0, kind: 'scope', span: at(sql), destination: ['dst'] },
+      ...['a', 'b', 'c'].map((column, i) => ({
+        id: i + 1, kind: 'target' as const, span: at(column), scope: 0, name: name(column), ordinal: i + 1
+      })),
+      { id: 4, kind: 'scope', parent: 0, span: at('SELECT o.*, o.Id FROM dbo.Orders o'), wildcardMatch: 'position' },
+      { id: 5, kind: 'star', scope: 4, span: at('o.*'), source: 8 },
+      { id: 6, kind: 'output', scope: 4, span: at('o.Id'), name: name('Id'), relation: 7, origin: ['dbo', 'Orders', 'Id'] },
+      { id: 7, kind: 'source', scope: 4, span: at('dbo.Orders'), name: name('Orders'), usage: 'read' },
+      { id: 8, kind: 'source', scope: 4, span: at('dbo.Orders'), name: name('o'), path }
+    ]
+    const graph = await resolve(sql, { provider: 'sqlserver', version: 1, items, edges: [link(7, 6)],
+      projections: [{ path, columns: ['Id', 'Name'] }], reasons: ['unknownWidth'], isIncomplete: true })
+    const labels = (token: string) => trace(graph, at(token).start)?.hops.map(h => h.label)
+    expect(labels('dbo.Orders')).toEqual(['Source · Orders', 'Output 3 · Id', 'Wildcard columns',
+      'Destination 3 · c', 'Destination 1 · a', 'Destination 2 · b'])
+    expect(labels('b')).toEqual(['Destination 2 · b', 'Output 2 · Name', 'Source · Orders'])
+    expect(labels('o.Id')).toEqual(['Output 3 · Id', 'Source · Orders', 'Destination 3 · c'])
+  })
+
+  it('uses the unique unaliased GoogleSQL subquery at the exact span for base and trace evidence', async () => {
+    const body = '(SELECT a.x FROM ds.A a)'
+    const sql = 'SELECT * FROM ' + body
+    const at = locate(sql)
+    const items: QueryHintItem[] = [
+      { id: 0, kind: 'scope', span: at(sql), returnsRows: true },
+      { id: 1, kind: 'scope', span: at(body), parent: 0 },
+      { id: 2, kind: 'output', span: at('a.x'), scope: 1, ordinal: 1, name: name('x'), origin: ['ds', 'A', 'x'], relation: 3 },
+      { id: 3, kind: 'source', span: at('ds.A'), scope: 1, name: name('A'), usage: 'read' },
+      { id: 4, kind: 'star', span: at('*'), scope: 0, source: 5 },
+      { id: 5, kind: 'source', span: at(body), scope: 0, local: true, usage: 'read' }
+    ]
+    const render = () => resolve(sql, { provider: 'bigquery', version: 1, items, edges: [link(3, 2)],
+      reasons: ['unknownWidth'], isIncomplete: true })
+    const graph = await render()
+    const star = at('*').start
+    expect(lineage(graph, star)).toEqual(['x ← A.x'])
+    expect(trace(graph, star)?.hops.map(h => h.span.start)).toEqual([star, at('a.x').start, at('ds.A').start])
+    items.push({ id: 6, kind: 'scope', span: at(body), parent: 0 })
+    expect(lineage(await render(), star)).toEqual([])
+    expect(trace(await render(), star)).toBeUndefined()
   })
 
   it('keeps both USING relations and requires complete evidence for the base label', async () => {

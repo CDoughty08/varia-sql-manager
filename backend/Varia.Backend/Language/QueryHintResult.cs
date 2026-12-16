@@ -24,7 +24,10 @@ internal sealed record QueryHintConversion(QueryHintType From, QueryHintType To,
         {
             "tinyint" => value is >= 0 and <= byte.MaxValue,
             "smallint" => value is >= short.MinValue and <= short.MaxValue,
-            "FLOAT64" => value is >= -9_007_199_254_740_992 and <= 9_007_199_254_740_992,
+            "smallmoney" => value is >= -214_748 and <= 214_748,
+            // Some larger integers are still exact. Use a wider integer for the round trip
+            // because long.MaxValue rounds up to 2^63 in binary64.
+            "FLOAT64" => (Int128)(double)value == value,
             "numeric" or "decimal" or "NUMERIC" or "BIGNUMERIC" when to.Precision is { } p && to.Scale is { } s =>
                 value == 0 || p - s >= value.ToString(System.Globalization.CultureInfo.InvariantCulture).TrimStart('-').Length,
             _ => false
@@ -146,8 +149,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         if (item.Kind != "star" && (item.Source is not null || item.Sources is not null) ||
             item.Sources is { } ids && (item.Source is not null || ids.Length is < 2 or > MaxStarSources || ids.Distinct().Count() != ids.Length) ||
             item.Kind != "source" && (item.Path is not null || item.Local is not null) || item.Local is false ||
-            item.Path is { } path && (item.Local is not null || item.DefinitionId is not null || path.Length != 3 ||
-                sequence is null || request.Context.ProviderId != Providers.SqlServer) ||
+            item.Path is { } path && (item.Local is not null || item.DefinitionId is not null || !ProjectionPath(path)) ||
             item.Kind is not ("output" or "target") && item.Ordinal is not null ||
             item.Kind == "target" && item.Ordinal is null || item.Ordinal is <= 0 or > TsqlLanguageService.MaxTextCharacters) throw Invalid();
         var bytes = item.Name?.Value is { } name ? LabelBytes(name) : 0;
@@ -235,17 +237,25 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         return true;
     }
 
+    private bool ProjectionPath(string[] path) => sequence is not null && request.WantsStars && path.Length == 3 &&
+        (request.Context.ProviderId == Providers.SqlServer || request.Context.ProviderId == Providers.BigQuery &&
+            BqNames.IsProject(path[0]) && BqNames.IsDataset(path[1]) && BqNames.IsTable(path[2]) &&
+            !path[1].Equals("_SESSION", StringComparison.OrdinalIgnoreCase) &&
+            !path[1].Equals("INFORMATION_SCHEMA", StringComparison.OrdinalIgnoreCase));
+
     // One complete visible list per exact path. Nested calls never duplicate or split a projection.
     internal bool Project(QueryHintProjection projection)
     {
         var (path, columns, types, dataTypes) = projection;
-        if (sequence is null || request.Context.ProviderId != Providers.SqlServer || !request.WantsStars || path.Length != 3 ||
-            columns.Length == 0 || types is not null && (types.Length != columns.Length || !request.Families.Contains("starPreview")) ||
+        if (!ProjectionPath(path) || columns.Length == 0 ||
+            types is not null && (types.Length != columns.Length || !request.Families.Contains("starPreview")) ||
             dataTypes is not null && (dataTypes.Length != columns.Length || !request.WantsConversions))
             throw Invalid();
         var key = (path[0], path[1], path[2]);
         if (exhausted || columns.Length > MaxItems - projectedColumns) { exhausted = true; return false; }
-        if (projections.ContainsKey(key) || columns.Distinct(StringComparer.Ordinal).Count() != columns.Length) throw Invalid();
+        var bigQuery = request.Context.ProviderId == Providers.BigQuery;
+        if (projections.ContainsKey(key) || bigQuery && !columns.All(GoogleSqlHintCatalog.VisibleColumn) ||
+            columns.Distinct(bigQuery ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).Count() != columns.Length) throw Invalid();
         projectedColumns += columns.Length;
         var bytes = path.Sum(LabelBytes) + columns.Sum(LabelBytes);
         if (types is not null)
@@ -253,12 +263,15 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                 if (type is not null) bytes += LabelBytes(type);
         if (dataTypes is not null)
         {
-            // Match JSON.stringify in main, including null placeholders and punctuation. Only
-            // SQL Server built-in names, units and collation identifiers enter this array.
+            // Match JSON.stringify in main, including null placeholders and punctuation.
+            // BigQuery drops parameterized facets from expressions read from a table.
             foreach (var type in dataTypes)
             {
                 if (type is null) continue;
-                if (!TsqlQueryHintTypes.ValidProjection(type)) throw Invalid();
+                if (bigQuery
+                    ? type.Base is not ("INT64" or "NUMERIC" or "BIGNUMERIC" or "FLOAT64" or "STRING" or "BYTES") ||
+                        type != new QueryHintType(type.Base)
+                    : !TsqlQueryHintTypes.ValidProjection(type)) throw Invalid();
             }
             bytes += JsonSerializer.SerializeToUtf8Bytes(dataTypes, ProjectionJson).Length;
         }

@@ -1,7 +1,9 @@
-import { hintLabelSchema, queryHintLimits, replacementLiteral, type QueryHintEdge, type QueryHintItem } from '../../../shared/query-hints/facts'
+import {
+  hintLabelSchema, queryHintLimits, replacementLiteral, validProjectionType,
+  type QueryHintConversion, type QueryHintDataType, type QueryHintEdge, type QueryHintItem
+} from '../../../shared/query-hints/facts'
 import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
 import type { QueryHintStar } from './query-hint-stars'
-import type { QueryHintConversion, QueryHintDataType } from '../../../shared/query-hints/facts'
 import { identicalType, projectedType, wildcardConversion, wildcardSetType } from './query-hint-wildcard-conversions'
 
 type Item<K extends QueryHintItem['kind']> = Extract<QueryHintItem, { kind: K }>
@@ -16,7 +18,8 @@ function typeOf(item: Item<'expression' | 'output' | 'target'>) {
   return item.type && 'value' in item.type ? item.type.value : undefined
 }
 type Source = Item<'source'>
-const sourceKey = (s: Source, span = s.span) => [s.scope, span.start, span.end].join('/')
+const sourceKey = (scope: number, span: Source['span']) => [scope, span.start, span.end].join('/')
+const unique = <T>(map: Map<string, T | undefined>, key: string, value: T) => map.set(key, map.has(key) ? undefined : value)
 const value = (s: Item<'expression' | 'output' | 'source'>) => s.name && 'value' in s.name ? s.name.value : undefined
 const append = <T>(map: Map<number, T[]>, key: number, item: T) => {
   let list = map.get(key)
@@ -38,6 +41,8 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
   const targets = new Map<number, Item<'target'>[]>()
   const groups = new Map<number, Item<'scope'>[]>()
   const locals = new Map<string, Source | undefined>()
+  const reads = new Map<string, Source | undefined>()
+  const anonymous = new Map<string, Item<'scope'> | undefined>()
   const resolved = new Map(sites.map(site => [site.star.id, site]))
   let next = 0
   for (const item of facts.items) {
@@ -45,12 +50,19 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
     if (item.kind === 'scope' && item.parent !== undefined && item.wildcardMatch) append(groups, item.parent, item)
     if (item.kind === 'target') append(targets, item.scope, item)
     if (item.kind === 'output' || item.kind === 'star') append(projections, item.scope, item)
+    // GoogleSQL permits FROM (SELECT ...) without an alias. Its own direct child scope
+    // is the only declaration evidence available, and only at the exact source span.
+    if (facts.provider === 'bigquery' && item.kind === 'scope' && item.parent !== undefined &&
+      !item.declarationKind && !item.setOperator && !item.valuesRow) {
+      unique(anonymous, sourceKey(item.parent, item.span), item)
+    }
+    if (facts.provider === 'sqlserver' && item.kind === 'source' && item.usage === 'read' &&
+      !item.local && !item.path && item.definitionId === undefined) unique(reads, sourceKey(item.scope, item.span), item)
     if (item.kind === 'source' && item.definitionId !== undefined && item.usage !== 'write') {
       // ScriptDom's read spans only a derived alias, but Expand * spans the whole derived table.
       const definition = nodes.get(item.definitionId)
       const derived = definition?.kind === 'scope' && definition.declarationKind === 'derived' && definition.parent === item.scope
-      const key = sourceKey(item, derived ? definition.span : item.span)
-      locals.set(key, locals.has(key) ? undefined : item)
+      unique(locals, sourceKey(item.scope, derived ? definition.span : item.span), item)
     }
   }
   const complete = new Map<number, Output[]>()
@@ -130,14 +142,19 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
     const contributors = new Set<number>()
     const paths: Origin[] = []
     const inputTypes: QueryHintDataType[] = []
+    let unaliased = false
     for (const input of inputs) {
       if (--work < 0) return facts
       const id = ids[input.sourceIndex]
       const source = id === undefined ? undefined : nodes.get(id)
       if (source?.kind !== 'source' || source.scope !== star.scope || !input.span || seen.has(source.id) ||
         source.span.start !== input.span.start || source.span.end !== input.span.end) break
-      const local = source.definitionId === undefined ? locals.get(sourceKey(source)) : source
-      const definition = local?.definitionId === undefined ? undefined : nodes.get(local.definitionId)
+      const key = sourceKey(source.scope, source.span)
+      const local = source.definitionId === undefined ? locals.get(key) : source
+      const unnamed = facts.provider === 'bigquery' && source.local && source.usage === 'read' && !source.name
+      const definition = unnamed ? anonymous.get(key) : local?.definitionId === undefined ? undefined : nodes.get(local.definitionId)
+      if (locals.has(key) && (!local || source.path) || unnamed && (!definition || local || inputs.length !== 1)) break
+      if (unnamed) unaliased = true
       if (definition?.kind === 'scope') {
         const origin = complete.get(definition.id)?.[input.ordinal - 1]
         if (!origin || value(origin) !== input.name) break
@@ -148,12 +165,20 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
         if (definition.declarationKind === 'cte') contributors.add(source.id)
         if (definition.declaration) paths.push({ origin: [definition.declaration, input.name], relation: source.id, qualifier: value(source) })
       } else {
-        contributors.add(source.id)
-        if (source.path && JSON.stringify(source.path) === JSON.stringify(input.path)) {
-          const projection = indexed.get(JSON.stringify(source.path))
-          const type = projectedType(facts.provider, projection?.dataTypes?.[input.ordinal - 1])
-          if (type && projection?.columns[input.ordinal - 1] === input.name) inputTypes.push(type)
+        if (source.path) {
+          // sourceIndex is relative to the selected inputs, while ordinal is the original
+          // one-based position in this projection, before EXCEPT or USING reordered it.
+          const path = JSON.stringify(source.path)
+          const projection = indexed.get(path)
+          if (path !== JSON.stringify(input.path) || projection?.columns[input.ordinal - 1] !== input.name) break
+          const type = projection.dataTypes?.[input.ordinal - 1]
+          if (type && validProjectionType(facts.provider, type)) inputTypes.push(type)
         }
+        // ScriptDom emits separate physical lookup and syntax IDs. Reuse the syntax
+        // vertex for traversal so a click on FROM sees both explicit and star outputs.
+        const read = reads.get(key)
+        if (source.path && reads.has(key) && (!read || value(read) !== source.path[2])) break
+        contributors.add(source.path && read ? read.id : source.id)
         if (source.path) paths.push({ origin: [...source.path, input.name], relation: source.id, qualifier: value(source) })
       }
       seen.add(source.id)
@@ -165,7 +190,7 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
         types.set(node.id, inputTypes[0])
         columns.add(node.id)
       }
-      if (paths.length === inputs.length) {
+      if (paths.length === inputs.length || unaliased) {
         node.form = 'column'
         expandedNodes.get(node)!.sources = paths
       }
@@ -176,9 +201,10 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
   let text: string | undefined
   let literalBudget = 0
   const record = (node: Output, from: QueryHintDataType, to: QueryHintDataType, context: 'write' | 'set', combined = false) => {
-    const change = wildcardConversion(facts.provider, from, to, context, !combined && (node.form === 'column' || columns.has(node.id)))
+    const literal = !combined && facts.provider === 'bigquery' && literals.get(node.id)
+    const change = wildcardConversion(facts.provider, from, to, context,
+      !combined && (node.form === 'column' || columns.has(node.id)), !!literal)
     if (!change) return
-    const literal = !combined && context === 'write' && facts.provider === 'bigquery' && literals.get(node.id)
     if (literal && readText) {
       text ??= readText()
       literalBudget += literal.end - literal.start
@@ -232,7 +258,7 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
         const slot2 = other.get(slot.id)
         const right = slot2 && sourceType(slot2)
         if (!slot2 || !right) return
-        const merged = wildcardSetType(facts.provider, left, right)
+        const merged = wildcardSetType(facts.provider, left, right, literals.has(slot.id), literals.has(slot2.id))
         if (!merged) return
         record(slot, left, merged, 'set')
         record(slot2, right, merged, 'set')

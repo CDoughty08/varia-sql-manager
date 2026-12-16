@@ -39,18 +39,32 @@ internal sealed partial class GoogleSqlQueryHints
         if (Conversions && root is { } target) wildcardTypes.Add(target);
     }
 
-    // The persistent BigQuery index cannot yet certify a complete projection. Reuse the
-    // scope binder's exact relation identities for simple, fully named local shapes only.
-    private bool LocalSources(GoogleSqlSelectExpression select, List<Relation> inputs)
+    // The catalog interns one complete projection per exact resolved path. Repeated aliases
+    // still need separate source IDs so modifiers and lineage refer to the correct occurrence.
+    private readonly HashSet<QueryHintProjection> projected = new(ReferenceEqualityComparer.Instance);
+
+    private bool StarSources(GoogleSqlSelectExpression select, List<Relation> inputs)
     {
         if (select.FromClause is not { } from || select.GroupByClause is not null ||
             inputs.Count is < 1 or > QueryHintBuilder.MaxStarSources) return false;
+        if (ctes.Count > QueryHintBuilder.MaxStarSources) return Reject("budget");
         foreach (var input in inputs)
         {
             token.ThrowIfCancellationRequested();
-            if (input.Definition is not { StarColumns: not null, Unknown: false, Written: false } definition ||
-                definition.Kind == "temp" || input.Path.LastOrDefault() != definition.Name ||
-                definition.Name is null && inputs.Count > 1) return false;
+            // Prove all candidates, even for a qualified star: another input may expose
+            // a STRUCT column with the same name. Never fall through a local shadow.
+            if (input.Definition is { } definition)
+            {
+                if (definition is not { StarColumns: not null, Unknown: false, Written: false } ||
+                    definition.Kind == "temp" || input.Path.LastOrDefault() != definition.Name ||
+                    definition.Name is null && inputs.Count > 1) return false;
+            }
+            else
+            {
+                if (input.Table is not { } table ||
+                    catalog.Wildcard(table, request.Families.Contains("starPreview"), Conversions) is not { } shape) return false;
+                input.HotStar = shape;
+            }
         }
 
         // A single USING join has a provable input order. The shared expansion helper
@@ -74,7 +88,8 @@ internal sealed partial class GoogleSqlQueryHints
         return true;
     }
 
-    private static bool HasColumn(Relation input, string name) => input.Definition!.StarColumns!.Contains(name);
+    private static bool HasColumn(Relation input, string name) =>
+        (input.Definition?.StarColumns ?? input.HotStar?.Names)?.Contains(name) == true;
 
     private static string? Single(GoogleSqlNameNode path) =>
         path.Segments is [{ Tokens: [var token] }] ? Identifier(token) : null;
@@ -87,7 +102,8 @@ internal sealed partial class GoogleSqlQueryHints
         foreach (var item in query.Items)
         {
             token.ThrowIfCancellationRequested();
-            if (item is not GoogleSqlExpressionSelectItem output || Star(output.Expression) ||
+            if (item is not GoogleSqlExpressionSelectItem output ||
+                InvalidScalarStar(output.Expression) ||
                 OutputName(output) is not { } name || !names.Add(name)) return null;
         }
         return names;
@@ -99,6 +115,7 @@ internal sealed partial class GoogleSqlQueryHints
         int[]? ids = null, replacementIds = null;
         if (item is GoogleSqlStarSelectItem star && inputs is not null)
         {
+            token.ThrowIfCancellationRequested();
             if (star.Qualifier is { } path)
             {
                 // Do not mistake a struct field for an alias.
@@ -107,10 +124,11 @@ internal sealed partial class GoogleSqlQueryHints
             }
             if (inputs is not null && ValidModifiers(star, inputs))
             {
+                foreach (var input in inputs) input.Selected = true;
                 ids = inputs.Select(input => input.Id).ToArray();
                 if (Conversions)
                     foreach (var input in inputs)
-                        if (input.Definition is { Kind: not null } definition) wildcardTypes.Add(definition.Scope);
+                        if (input.Definition is { } definition) wildcardTypes.Add(definition.Scope);
                 if ((Follow || Conversions) && star.ReplaceClause is { Items.Count: > 0 } replace)
                 {
                     replacementIds = new int[replace.Items.Count];
@@ -132,7 +150,7 @@ internal sealed partial class GoogleSqlQueryHints
         // Replacement names identify destination slots only. Trace the expression on
         // its own merits and never inherit the old column's origin or type.
         var start = next;
-        var typed = Conversions && sources.All(input => input.Definition?.Kind is "cte" or "derived");
+        var typed = Conversions && sources.All(input => input.Definition is not null || input.HotStar is not null);
         foreach (var item in replacements)
         {
             token.ThrowIfCancellationRequested();
@@ -150,9 +168,10 @@ internal sealed partial class GoogleSqlQueryHints
         return true;
     }
 
-    private static bool ValidModifiers(GoogleSqlStarSelectItem star, List<Relation> inputs)
+    private bool ValidModifiers(GoogleSqlStarSelectItem star, List<Relation> inputs)
     {
         if (star.ExceptClause is null && star.ReplaceClause is null) return true;
+        if (star.ReplaceClause?.Items.Count > QueryHintBuilder.MaxItems) return Reject("budget");
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (star.ExceptClause is { } except)
             foreach (var column in except.Columns)
@@ -160,7 +179,7 @@ internal sealed partial class GoogleSqlQueryHints
                     !inputs.Any(i => HasColumn(i, name))) return false;
         if (star.ReplaceClause is { } replace)
             foreach (var column in replace.Items)
-                if (Identifier(column.Alias) is not { } name || !used.Add(name) ||
+                if (InvalidScalarStar(column.Expression) || Identifier(column.Alias) is not { } name || !used.Add(name) ||
                     inputs.Count(i => HasColumn(i, name)) != 1) return false;
         return true;
     }

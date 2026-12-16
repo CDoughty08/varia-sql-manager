@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isBigQueryName } from '../bigquery/names'
 import { languageLimits } from '../language-service'
 import { providerIds, type ProviderId } from '../providers'
 
@@ -148,7 +149,7 @@ function legalEdge(from: QueryHintItem, to: QueryHintItem, kind: QueryHintEdge['
       to.relation === undefined || left.end > right.start) return false
     const declaration = items.get(from.scope), use = items.get(to.relation)
     return declaration?.kind === 'scope' && (declaration.declarationKind === 'temp' || declaration.declarationKind === 'tableVariable') &&
-      use?.kind === 'source' && use.definitionId === declaration.id && use.usage !== 'write'
+      use?.kind === 'source' && use.definitionId === declaration.id && use.usage === 'read'
   }
   switch (kind) {
     case 'assigns':
@@ -192,8 +193,12 @@ function conversionUnit(type: QueryHintDataType, provider: ProviderId) {
     ['nchar', 'nvarchar'].includes(type.base) && unit === 'utf16'
 }
 
-// Match TsqlQueryHintTypes.ValidProjection before using aligned metadata as conversion proof.
-function sqlProjectionType(type: QueryHintDataType) {
+// Only the catalogue's aligned evidence is eligible. A projected GoogleSQL value has
+// no storage facets, even when its source column declares a parameterized type.
+export function validProjectionType(provider: ProviderId, type: QueryHintDataType) {
+  if (provider === 'bigquery') return Object.keys(type).length === 1 &&
+    ['INT64', 'NUMERIC', 'BIGNUMERIC', 'FLOAT64', 'STRING', 'BYTES'].includes(type.base)
+  // Match TsqlQueryHintTypes.ValidProjection, including capacities and collations.
   const { base, capacity, collation, precision, scale } = type
   if (collation !== undefined && (!/^(?:n?char|n?varchar)$/.test(base) || !/^[A-Za-z0-9_]{1,128}$/.test(collation))) return false
   if (capacity) return conversionUnit(type, 'sqlserver') && precision === undefined && scale === undefined &&
@@ -222,8 +227,9 @@ function googleLiteralLength(base: string, source: string) {
 
 /** A matched GoogleSQL REPLACE expression has its own source span. Never retain its text. */
 export function replacementLiteral(change: QueryHintConversion, source: string): QueryHintConversion {
-  if (change.context !== 'write' || change.column) return change
+  if (change.column) return change
   if (source.length <= 20 && validIntegerFit('bigquery', change, source)) return { ...change, integerFits: true }
+  if (change.context !== 'write') return change
   const size = change.to.capacity?.size
   if (change.from.base !== change.to.base || typeof size !== 'number') return change
   const literalLength = googleLiteralLength(change.from.base, source)
@@ -266,10 +272,11 @@ function validIntegerFit(provider: ProviderId, change: QueryHintConversion, sour
     if (from.base !== 'int' || n < -2147483648n || n > 2147483647n) return false
     if (to.base === 'tinyint') return n >= 0n && n <= 255n
     if (to.base === 'smallint') return n >= -32768n && n <= 32767n
+    if (to.base === 'smallmoney') return n >= -214748n && n <= 214748n
     if (to.base !== 'decimal' && to.base !== 'numeric') return false
   } else {
     if (from.base !== 'INT64' || n < -9223372036854775808n || n > 9223372036854775807n) return false
-    if (to.base === 'FLOAT64') return n >= -9007199254740992n && n <= 9007199254740992n
+    if (to.base === 'FLOAT64') return BigInt(Number(n)) === n
     if (to.base !== 'NUMERIC' && to.base !== 'BIGNUMERIC') return false
   }
   return to.precision !== undefined && to.scale !== undefined &&
@@ -291,18 +298,26 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
   let projected = 0
   const paths = new Set<string>()
   const referenced = new Set<string>()
-  if (value.projections && (value.provider !== 'sqlserver' || passive && !passive.connected)) return false
+  if (value.projections && passive && !passive.connected) return false
   for (const projection of value.projections ?? []) {
     const key = JSON.stringify(projection.path)
     projected += projection.columns.length
     if (paths.has(key) || projected > queryHintLimits.items) return false
+    if (value.provider === 'bigquery') {
+      const [project, dataset, table] = projection.path
+      if (!isBigQueryName('project', project) || !isBigQueryName('dataset', dataset) || !isBigQueryName('table', table) ||
+        /^(?:_SESSION|INFORMATION_SCHEMA)$/i.test(dataset) ||
+        projection.columns.some(name => !isBigQueryName('column', name) ||
+          /^_(?:PARTITIONTIME|PARTITIONDATE|TABLE_SUFFIX|FILE_NAME|CHANGE_TYPE|CHANGE_TIMESTAMP|CHANGE_SEQUENCE_NUMBER|ROW_TIMESTAMP)$/i.test(name)) ||
+        new Set(projection.columns.map(name => name.toLowerCase())).size !== projection.columns.length) return false
+    }
     paths.add(key)
     for (const part of projection.path) metadataBytes += encoder.encode(part).length
     for (const name of projection.columns) metadataBytes += encoder.encode(name).length
     for (const type of projection.types ?? []) if (type) metadataBytes += encoder.encode(type).length
     if (projection.dataTypes) {
       if (passive && !passive.families.some(id => id === 'implicitConversion' || id === 'narrowing') ||
-        projection.dataTypes.some(type => type && !sqlProjectionType(type))) return false
+        projection.dataTypes.some(type => type && !validProjectionType(value.provider, type))) return false
       metadataBytes += encoder.encode(JSON.stringify(projection.dataTypes)).length
     }
     if (metadataBytes > queryHintLimits.metadataBytes) return false
@@ -386,7 +401,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
         if (node.implicit) {
           const owner = items.get(node.scope)
           if (owner?.kind !== 'scope' || !owner.destination || !node.name || !('value' in node.name) ||
-            node.name.evidence !== 'syntax' && (value.provider !== 'sqlserver' || node.name.evidence !== 'index') ||
+            !['index', 'syntax'].includes(node.name.evidence) || value.provider === 'bigquery' && node.name.evidence !== 'syntax' ||
             passive && !passive.families.some(id => id === 'trace' || id === 'insertTarget' ||
               id === 'implicitConversion' || id === 'narrowing')) return false
           if (node.ordinal === 1) scope.implicit = { start, evidence: node.name.evidence, names: new Set() }
@@ -460,7 +475,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
   for (const node of items.values()) {
     if ((node.kind === 'expression' || node.kind === 'output') && node.relation !== undefined) {
       const relation = items.get(node.relation)
-      if (relation?.kind !== 'source' || relation.scope !== node.scope) return false
+      if (relation?.kind !== 'source' || relation.scope !== node.scope || relation.usage === 'write') return false
     }
     if (node.kind === 'source' && node.definitionId !== undefined) {
       if (node.path) return false

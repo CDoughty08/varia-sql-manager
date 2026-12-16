@@ -10,6 +10,11 @@ internal static partial class GoogleSqlQueryHintChecks
     private static void Inference(Action<bool, string> check)
     {
         WildcardConversions(check);
+        const string exact = "SELECT CAST(18014398509481984 AS FLOAT64), CAST(18014398509481985 AS FLOAT64), " +
+            "CAST(9223372036854775807 AS FLOAT64), CAST(-9223372036854775808 AS FLOAT64)";
+        check(Bind(exact, ["narrowing"]).Items.Where(i => i.Conversion is not null).Select(i => i.Conversion).ToArray()
+            is [{ IntegerFits: true }, { IntegerFits: null }, { IntegerFits: null }, { IntegerFits: true }],
+            "only exactly representable integers above 2^53 rule out floating-point precision loss");
         var numbers = Bind("SELECT 1 + 2, 1 / 2, 3 * NUMERIC '1.1', NUMERIC '2' - BIGNUMERIC '3', 1 + 1.2, 'ab' || 'c'");
         check(!numbers.IsIncomplete && numbers.Items.Skip(1).Select(i => i.Type?.Value?.Base)
             .SequenceEqual(["INT64", "FLOAT64", "NUMERIC", "BIGNUMERIC", "FLOAT64", "STRING"]),

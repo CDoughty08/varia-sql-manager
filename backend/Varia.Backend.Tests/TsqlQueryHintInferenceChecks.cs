@@ -213,8 +213,14 @@ internal static partial class TsqlQueryHintChecks
                 result.Edges.Count == 0 && result.Items.All(i => i.Conversion is null),
                 family + " alone exposes typed origins, siblings and targets without guessing a width or a write");
         }
-        var set = await Bind(service, "SELECT d.* FROM (SELECT CAST(NULL AS smallint) x) d UNION ALL SELECT CAST(NULL AS bigint)",
-            families: ["narrowing", "trace"]);
+        const string positional = "SELECT d.* FROM (SELECT CAST(NULL AS smallint) x) d UNION ALL SELECT CAST(NULL AS bigint)";
+        var standalone = await Bind(service, positional, families: ["implicitConversion"]);
+        check(standalone.Items.Count(i => i.WildcardMatch == "position") == 2 &&
+            Outputs(standalone) is [{ Type.Value.Base: "smallint", Scope: { } definition }, { Kind: "star", Source: { } read },
+                { Type.Value.Base: "bigint" }] && standalone.Items[read].DefinitionId == definition &&
+            standalone.Edges.Count == 0 && standalone.Items.All(i => i.Conversion is null),
+            "a conversion-only set retains the local definition and sibling type pending wildcard resolution");
+        var set = await Bind(service, positional, families: ["narrowing", "trace"]);
         check(set.Items.Count(i => i.WildcardMatch == "position") == 2 &&
             set.Items.Count(i => i is { Kind: "source", DefinitionId: not null, Usage: "read" }) == 1 &&
             Outputs(set) is [{ Type.Value.Base: "smallint" }, { Kind: "star", Source: not null }, { Type.Value.Base: "bigint" }] &&
@@ -311,12 +317,22 @@ internal static partial class TsqlQueryHintChecks
             assignmentOnly.Items.Any(i => i is { Kind: "target", Type.Value.Base: "int" }),
             "set and destination types work independently with output type switched off");
         var set = await Bind(service, combined, families: ["outputType", "implicitConversion"]);
-        check(Outputs(set) is [{ Type.Value.Base: "tinyint", SetType.Value.Base: "bigint" }, { Type.Value.Base: "bigint", SetType: null }] &&
+        check(set.Edges is [{ Kind: "branch" }] &&
+            Outputs(set) is [{ Type.Value.Base: "tinyint", SetType.Value.Base: "bigint" }, { Type.Value.Base: "bigint", SetType: null }] &&
             set.Items.Where(i => i.Conversion is not null).ToArray() is
                 [{ Conversion: { Context: "set", From.Base: "tinyint", To.Base: "bigint" } }] &&
             (await Bind(service, "INSERT app.Thing(Id) SELECT * FROM Thing", id, ["narrowing"])).Items.All(i => i.Conversion is null) &&
             (await Bind(service, "SELECT 1 UNION SELECT 2,3", families: ["outputType"])).Items.All(i => i.SetType is null),
             "keep set input, set result and assignment distinct and never pair a partial width");
+        foreach (var family in new[] { "implicitConversion", "narrowing" })
+        {
+            var independent = await Bind(service, combined, families: [family]);
+            check(independent.Edges is [{ Kind: "branch" } link] &&
+                independent.Items.Where(i => i.Conversion?.Context == "set").ToArray() is [var change] &&
+                change.Span == independent.Items[link.To].Span && change.Scope == independent.Items[link.To].Scope &&
+                Outputs(independent).All(i => i.Type is null && i.SetType is null),
+                family + " alone retains the exact set conversion site and branch proof without output labels");
+        }
 
         const string narrow = "SELECT CAST('private' AS varchar(3)), CAST(N'abc ' AS nvarchar(3)), ISNULL(CAST(NULL AS varchar(3)), 'abcdef')";
         var explicitResult = await Bind(service, narrow, families: ["narrowing"]);
@@ -333,6 +349,10 @@ internal static partial class TsqlQueryHintChecks
         check((await Bind(service, integer, families: ["narrowing"])).Items.Where(i => i.Conversion is not null)
             .Select(i => i.Conversion).ToArray() is [{ IntegerFits: true }, { IntegerFits: null }, { IntegerFits: null }],
             "only a direct integer in the target range can rule out numeric narrowing");
+        const string money = "SELECT CAST(214748 AS smallmoney), CAST(214749 AS smallmoney), CAST(-214748 AS smallmoney)";
+        check((await Bind(service, money, families: ["narrowing"])).Items.Where(i => i.Conversion is not null)
+            .Select(i => i.Conversion).ToArray() is [{ IntegerFits: true }, { IntegerFits: null }, { IntegerFits: true }],
+            "the integer range of smallmoney excludes both partial endpoints");
         const string setWrite = "DECLARE @t TABLE (x tinyint); INSERT @t(x) SELECT 1 UNION ALL SELECT 999; " +
             "INSERT @t(x) VALUES (1), (999);";
         check((await Bind(service, setWrite, families: ["narrowing"])).Items.Where(i => i.Conversion?.Context == "write")
