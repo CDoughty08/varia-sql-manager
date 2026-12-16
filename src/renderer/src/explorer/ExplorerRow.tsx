@@ -526,8 +526,8 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
     // As the tree's last row it carries the line a server dragged below everything draws (drop).
     return <div ref={menuTarget} role="treeitem" id={`oe-${rowId}`} data-row-id={rowId} className={'explorer-row synthetic' + tone} aria-level={level} aria-selected={selected}
       aria-disabled={inert || undefined} aria-label={text} title={text} style={style} data-drop={drop} data-focused={focused ? '' : undefined} onMouseDown={select}
-      // Not a place a server drops, except below everything when it is the tree's last row: passing over it clears the line
-      // the row above left, so releasing here moves nothing.
+      // Not a place a server drops, except below it when it is a Connection Folder's last row or the tree's last row: passing
+      // over it clears the line the row above left, so releasing here moves nothing.
       onDragOver={(event: DragEvent) => actions.dragOver(rowId, half(event), event)}>
       {indent}<span className="oe-twistie" /><span className="oe-icon" aria-hidden="true"><Icon name={icon} /></span><bdi className="oe-text">{text}</bdi>
       {!inert && recovery && <button type="button" className="oe-recovery-action" tabIndex={-1} title={`${recovery.label} (Enter)`}

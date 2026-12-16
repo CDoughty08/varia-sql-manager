@@ -55,6 +55,10 @@ password in both versions, remove it in each one. Treat both copies as private w
   Custom Properties** (applied on **Save** or **Connect**). Folder membership is keyed per connection profile
   (including database/dataset, TLS/advanced settings, and alias) so multiple profiles on the same server can belong to
   different folders.
+- A connection dropped on a folder row's upper half goes above it and on its lower half below it; dropped on the folder's
+  header or in the space under its last row it goes last in the folder. Dropped on Favorites, Saved, Recent Connections
+  or the empty space under them, it leaves its folder. A folder dropped on another folder takes its place; dropped below
+  the folders, it goes last.
 - Turn on **Tools › Options › Environment › Object Explorer › Group connections by folder**
   (`objectExplorer.groupConnectionsByFolder`, or **Object Explorer: Group Connections by Folder** in the Command
   Palette) to group connected and offline server roots under their folder headers in Object Explorer.
@@ -62,6 +66,11 @@ password in both versions, remove it in each one. Treat both copies as private w
   expose **Connect Folder** (reconnecting offline roots and opening saved connections assigned to the folder) and
   **Disconnect Folder** in their context menu. Sticky server headers continue to pin the active server root while
   scrolling inside grouped folders.
+- In grouped Object Explorer, a server dropped on a folder's header, or on the lower half of the folder's last row (its
+  last server, or that server's last open row), goes last in that folder, even when that row is the tree's last. Only
+  the background below the tree's last row moves a server last among the ungrouped servers. A folder dropped on another
+  folder's header goes above or below it, below a folder's last row goes after that folder, and among the ungrouped
+  servers or below the tree's last row goes last.
 
 ## Server order and expansion
 
