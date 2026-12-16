@@ -290,14 +290,17 @@ describe('notification service', () => {
     for (let index = 0; index < 4; index++) notifications.notify({ severity: 'warning', message: `Waiting ${index}.`, onDismiss: () => dismissed.push(`waiting ${index}`) })
     notifications.notify({ severity: 'warning', message: 'Waiting 0.' })
     notifications.hold(held, true)
+    // On screen: the held toast (its timer stopped), the error (no timer) and the first waiting warning, counting down.
+    expect(messages(notifications)).toEqual(['Held.', 'Shown.', 'Waiting 0.'])
+    expect(timers.pending.size).toBe(1)
+    const holds = (notifications as unknown as { held: ReadonlySet<number> }).held
+    expect([...holds]).toEqual([held])
     notifications.clear()
     expect(dismissed).toEqual(['shown', 'waiting 0', 'waiting 1', 'waiting 2', 'waiting 3'])
     expect(notifications.getSnapshot()).toMatchObject({ visible: [], queued: 0 })
-    // Neither a stale timer nor the old hold reaches the next toast.
-    const next = notifications.notify({ severity: 'info', message: 'Next.' })
-    notifications.hold(held, false)
-    timers.advance(notificationLimits.autoHideMs)
-    expect(notifications.getSnapshot().visible.map(toast => toast.id)).not.toContain(next)
+    // No timer is left running and no hold is kept for a toast that is gone.
+    expect(timers.pending.size).toBe(0)
+    expect(holds.size).toBe(0)
     notifications.dismiss(held)
     expect(dismissed).toHaveLength(5)
   })
