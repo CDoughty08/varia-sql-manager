@@ -1625,7 +1625,16 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     this.clearTxnWarningTimer(tabId)
     const previousTxn = before?.transaction?.connectionId === connection.id ? { ...before.transaction, actionError: undefined } : undefined
     const willGate = !preview && !attach && (this.safetyGate || bigQuery && this.costGate)
-    this.update(tabId, { ...willGate ? estimateDuringGate(this.getSnapshot()[tabId]) : {}, running: { queryId, connectionId: connection.id, startedAt: attach ? Math.min(this.now(), attach.createdAt) : this.now(), ...attach ? { kind: 'attach' as const, jobId: attach.jobId, jobProject: attach.project, ...attach.detached ? { detached: true as const } : {}, ...attach.state === 'running' ? {} : { finished: true as const } } : preview ? { kind: 'preview' as const } : {} }, session: previous, ...previousBigQuery ? { bigQuerySession: previousBigQuery } : {}, ...previousTxn ? { transaction: previousTxn } : {}, ...this.getSnapshot()[tabId]?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...held?.length ? { jobs: held } : {} })
+    const atGate = this.getSnapshot()[tabId]
+    this.update(tabId, {
+      ...willGate ? estimateDuringGate(atGate) : {},
+      // A CTE preview checks generated SQL. Leave source markers under the edit and unlock watchers.
+      ...cte && atGate?.readOnlyBlocked && { readOnlyBlocked: atGate.readOnlyBlocked },
+      running: { queryId, connectionId: connection.id, startedAt: attach ? Math.min(this.now(), attach.createdAt) : this.now(),
+        ...attach ? { kind: 'attach' as const, jobId: attach.jobId, jobProject: attach.project, ...attach.detached ? { detached: true as const } : {}, ...attach.state === 'running' ? {} : { finished: true as const } } : preview ? { kind: 'preview' as const } : {} },
+      session: previous, ...previousBigQuery ? { bigQuerySession: previousBigQuery } : {}, ...previousTxn ? { transaction: previousTxn } : {},
+      ...atGate?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...held?.length ? { jobs: held } : {}
+    })
     // The text's version and scope as sent, read before the gate: an edit while it waits must not make the run's error
     // locations point into the edited text.
     const revision = this.documents.revision(tabId)

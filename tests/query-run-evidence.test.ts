@@ -320,6 +320,42 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
     expect(f.api.execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sql, maxRows: 3 }))
   })
 
+  it.each(['edit', 'unlock'])('keeps source Read-Only markers through refused and successful previews until %s', async change => {
+    const { id, documents, queries, connection, events, model, api, run } = arrange()
+    const classifySafety = vi.fn(), setModelMarkers = vi.fn()
+    const guard = new SafetyGuardService({
+      api: { classifySafety }, monaco: { MarkerSeverity: { Error: 8 }, editor: { setModelMarkers } } as never,
+      documents, queries, events, connections: { get: () => connection },
+      settings: { getSnapshot: () => ({ values: defaultSettings }) }, safetyPrompts: { ask: vi.fn() }
+    })
+    onTestFinished(() => guard.dispose())
+    queries.setSafetyGate((...args) => guard.beforeExecute(...args))
+    documents.update(id, { readOnlyLock: true })
+    queries.setReadOnlyBlocked(id, [{
+      category: 'dmlScoped', kind: 'INSERT', readOnlyAllowed: false, tempOnly: false, batchNumber: 1,
+      startLine: 1, startColumn: 1, endLine: 1, endColumn: source.length + 1, summary: 'Blocked INSERT'
+    }], 'Blocked INSERT')
+    const blocked = queries.getSnapshot()[id].readOnlyBlocked
+    expect(blocked).toBeDefined()
+    expect(setModelMarkers.mock.calls.at(-1)?.[2]).toHaveLength(1)
+    classifySafety.mockResolvedValueOnce({ ok: false, error: 'Preview unavailable' }).mockResolvedValueOnce({
+      ok: true, value: { dialect: provider, readOnlySafe: true, verifiedCteRead: true, hasSyntaxErrors: false,
+        statements: [{ category: 'readOnly', readOnlyAllowed: true, kind: big ? 'WITH ... SELECT' : 'SELECT',
+          batchNumber: 1, startLine: 1, startColumn: 1 }] }
+    })
+    await run()
+    expect(api.execute).not.toHaveBeenCalled()
+    expect(queries.getSnapshot()[id].readOnlyBlocked).toBe(blocked)
+    await run()
+    expect(api.execute).toHaveBeenCalledOnce()
+    expect(queries.getSnapshot()[id].readOnlyBlocked).toBe(blocked)
+    expect(setModelMarkers.mock.calls.every(call => call[2].length === 1)).toBe(true)
+    if (change === 'edit') model.edit('SELECT 1')
+    else documents.update(id, { readOnlyLock: false })
+    expect(queries.getSnapshot()[id].readOnlyBlocked).toBeUndefined()
+    expect(setModelMarkers.mock.calls.at(-1)?.[2]).toEqual([])
+  })
+
   it('preserves an exact session across consecutive approved previews without source annotations', async () => {
     const f = arrange()
     if (big) f.documents.update(f.id, { bigQueryMode: 'session' })
