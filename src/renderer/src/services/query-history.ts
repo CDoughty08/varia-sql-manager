@@ -79,7 +79,7 @@ export interface QueryHistoryServiceOptions {
   readonly connections: QueryHistoryConnectionsAdapter
   readonly settings: QueryHistorySettingsAdapter
   readonly notifications?: Pick<NotificationService, 'notify'>
-  readonly releaseReceipt?: (entryId?: string) => void
+  readonly releaseReceipt?: (removed?: string | ReadonlySet<string>) => void
   readonly focus?: (id: string) => void
 }
 
@@ -98,7 +98,9 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
   private listSeq = 0
   private detailSeq = 0
   private navigation = 0
-  private receiptEpoch = 0
+  // Responses can arrive after another tab removed an entry. Keep only IDs removed
+  // while writes overlap, so one expired entry cannot cancel unrelated receipts.
+  private receipts?: { pending: number; removed: Set<string> }
   private readonly pendingReads = new Map<string, ReturnType<QueryHistoryApi['get']>>()
   private readonly inserts = new Map<string, { target: QueryHistoryService['insertTarget']; revision: number | undefined; promise: Promise<boolean> }>()
   private hasLoaded = false
@@ -214,10 +216,25 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     void this.refresh()
   }
 
-  private forgetReceipts(entryId?: string) {
-    this.receiptEpoch++
+  private forgetReceipts(removed?: string | ReadonlySet<string>) {
+    if (!removed) this.receipts = undefined
+    else if (this.receipts) {
+      for (const id of typeof removed === 'string' ? [removed] : removed) {
+        if (this.receipts.removed.size >= queryHistoryLimits.maxEntries) { this.receipts = undefined; break }
+        this.receipts.removed.add(id)
+      }
+    }
     this.navigation++
-    this.options.releaseReceipt?.(entryId)
+    this.options.releaseReceipt?.(removed)
+    // The single-entry view has no adjacent row to select. Retire its SQL as soon as
+    // deletion is known, even if the next refresh fails or an older list is in flight.
+    const current = this.getSnapshot()
+    if (typeof removed === 'string' && current.filters.entryId === removed) {
+      this.listSeq++
+      this.detailSeq++
+      this.publish({ ...current, entries: [], total: 0, loading: false, loadingMore: false,
+        selectedId: undefined, selectedSql: undefined, selectedSqlLoading: false, selectedSqlError: undefined })
+    }
   }
 
   /** A click may read this one stored entry. Do not search SQL or let a missing row
@@ -230,18 +247,24 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       this.getSnapshot().recordingEnabled && this.options.settings.get('environment.queryHistory.enabled')
     const waiting = () => valid() && this.insertTarget === target && this.options.documents.getSnapshot().activeId === active
     if (!api || !queryHistoryEntryIdPattern.test(entryId) || !waiting()) return false
+    const expired = () => {
+      // Releasing this receipt also retires the originating editor action.
+      this.forgetReceipts(entryId)
+      this.options.notifications?.notify({ severity: 'info', message: 'This query history entry is no longer available.' })
+      return false
+    }
     const list = await api.list({ entryId, limit: 1 })
-    if (!waiting()) return false
-    if (!list.ok || list.value.total !== 1 || list.value.entries.length !== 1 || list.value.entries[0].id !== entryId) {
-      this.forgetReceipts(entryId)
-      return false
-    }
+    if (!waiting() || !list.ok) return false
+    if (!list.value.total && !list.value.entries.length) return expired()
+    if (list.value.total !== 1 || list.value.entries.length !== 1 || list.value.entries[0].id !== entryId) return false
     const detail = await api.get(entryId)
-    if (!waiting()) return false
-    if (!detail.ok || detail.value?.id !== entryId) {
-      this.forgetReceipts(entryId)
-      return false
+    if (!waiting() || !detail.ok) return false
+    if (!detail.value) {
+      // A transient file read error also returns null. Only absent metadata proves deletion.
+      const probe = await api.list({ entryId, limit: 1 })
+      return waiting() && probe.ok && !probe.value.total && !probe.value.entries.length ? expired() : false
     }
+    if (detail.value.id !== entryId) return false
     this.listSeq++
     this.detailSeq++
     this.hasLoaded = true
@@ -303,12 +326,16 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       ...input.errorSummary ? { errorSummary: input.errorSummary.slice(0, queryHistoryLimits.errorSummaryChars) } : {},
       ...input.executedAt !== undefined ? { executedAt: input.executedAt } : {}
     }
+    const receipts = stored && (this.receipts ??= { pending: 0, removed: new Set<string>() })
+    if (receipts) receipts.pending++
     try {
-      const epoch = this.receiptEpoch
       const response = await this.historyApi.record(bounded)
       if (!response.ok || this.disposed) return
       const saved = response.value
-      if (saved && stored && this.receiptEpoch === epoch && this.options.settings.get('environment.queryHistory.enabled') &&
+      // A delete can overtake a write's response. Don't reinsert its row in the visible panel.
+      if (saved && receipts?.removed.has(saved.id)) return
+      if (saved && stored && receipts && receipts === this.receipts &&
+        this.options.settings.get('environment.queryHistory.enabled') &&
         saved.dialect === bounded.dialect && saved.status === 'succeeded' && bounded.status === saved.status &&
         saved.server === bounded.server.trim() && saved.database === bounded.database &&
         saved.environment === bounded.environment && saved.durationMs === bounded.durationMs &&
@@ -325,6 +352,7 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       const status = current.status
       if (
         recorded
+        && (!receipts || receipts === this.receipts)
         && this.hasLoaded
         && !current.loading
         && !current.loadingMore
@@ -366,6 +394,8 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       void this.refresh()
     } catch {
       // Never block or surface recording errors onto query execution.
+    } finally {
+      if (receipts && --receipts.pending === 0 && receipts === this.receipts) this.receipts = undefined
     }
   }
 
@@ -574,7 +604,7 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       return undefined
     }
     this.forgetReceipts(entryId)
-    if (nextFocusId) {
+    if (nextFocusId && !this.getSnapshot().filters.entryId) {
       this.publish({ ...this.getSnapshot(), selectedId: nextFocusId, selectedSql: undefined })
     }
     await this.refresh()
@@ -589,7 +619,16 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       this.options.notifications?.notify({ severity: 'error', message: response.error })
       return { ok: false, deleted: 0, error: response.error }
     }
-    this.forgetReceipts()
+    if (!keepPinned || response.value.deleted) {
+      const removed = keepPinned && response.value.deletedIds ? new Set(response.value.deletedIds) : undefined
+      this.forgetReceipts(removed)
+      // Don't leave deleted rows or their SQL visible if the following refresh fails.
+      const current = this.getSnapshot()
+      const entries = current.entries.filter(entry => removed && !removed.has(entry.id))
+      const selected = entries.some(entry => entry.id === current.selectedId)
+      this.publish({ ...current, entries, total: entries.length,
+        ...selected ? {} : { selectedId: undefined, selectedSql: undefined, selectedSqlLoading: false, selectedSqlError: undefined } })
+    }
     await this.refresh(true)
     this.options.notifications?.notify({
       severity: 'info',
@@ -700,6 +739,7 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     this.disposed = true
     this.inserts.clear()
     this.pendingReads.clear()
+    this.receipts = undefined
     this.registration.dispose()
     this.docSub()
     this.settingsSub()

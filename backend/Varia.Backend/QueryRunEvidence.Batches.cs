@@ -6,7 +6,7 @@ namespace Varia.Backend;
 // Index is the retained grid's zero-based position. Parts themselves are always in source order.
 // For scripts these orders need not agree. Never reassign a child by name, shape or listing order.
 internal sealed record QueryRunPart(int Start, int End, int Index, int BatchNumber, int Width, uint ResultId,
-    QueryRunColumn[]? Schema = null, string? JobId = null);
+    QueryRunColumn[]? Schema = null, string? JobId = null, bool? TotalVerified = null);
 internal sealed record RunProjection(int Start, int End, int Batch, string?[] Names, int Index, string? JobId = null);
 
 /// <summary>Short-lived execution observations. One shared column allowance, even when every grid is wide.</summary>
@@ -14,12 +14,12 @@ internal sealed class RunObservations
 {
     internal int Remaining { get; private set; } = QueryRunEvidence.MaxColumns;
     internal Dictionary<int, QueryRunColumn[]> Columns { get; } = [];
-    internal Dictionary<string, (int Index, BigQueryChild Child)> Children { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, (int Index, BigQueryChild Child, long? ReportedTotal)> Children { get; } = new(StringComparer.Ordinal);
 
-    internal void Add(int index, QueryRunColumn[]? columns, BigQueryChild? child = null)
+    internal void Add(int index, QueryRunColumn[]? columns, BigQueryChild? child = null, long? reportedTotal = null)
     {
         if (index is < 0 or >= QueryRunEvidence.MaxParts) return;
-        if (child is not null) Children.TryAdd(child.Id, (index, child));
+        if (child is not null) Children.TryAdd(child.Id, (index, child, reportedTotal));
         if (columns is null || columns.Length > Remaining) return;
         Columns[index] = columns;
         Remaining -= columns.Length;
@@ -152,7 +152,10 @@ internal static partial class QueryRunEvidence
                 return null;
             var columns = schema ? observed?.Columns.GetValueOrDefault(p.Index) : null;
             if (columns?.Length != set.Columns.Count || columns.Where((column, i) => column?.Ordinal != i + 1).Any()) columns = null;
-            parts.Add(new(p.Start, p.End, p.Index, p.Batch, set.Columns.Count, set.ResultId, columns, p.JobId));
+            // Frames follow SQL order. The first-page report belongs to a child and its original grid index.
+            var totalVerified = p.JobId is { } id && observed is not null && observed.Children.TryGetValue(id, out var child)
+                && child.Index == p.Index ? VerifiedTotal(set, child.ReportedTotal) : null;
+            parts.Add(new(p.Start, p.End, p.Index, p.Batch, set.Columns.Count, set.ResultId, columns, p.JobId, totalVerified));
         }
         return [.. parts];
     }

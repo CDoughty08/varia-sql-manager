@@ -26,6 +26,14 @@ describe('independent query hint settings', () => {
     expect(draft.pending()?.patch).toEqual({ 'textEditor.queryHints.objectIndexes.views': false })
   })
 
+  it('shows provider-specific types and units in conversion visibility overrides', () => {
+    const example = (key: string) => fixtures.definitions.find(row => row.key === `textEditor.queryHints.${key}.mode`)?.description
+    expect(example('implicitConversion.bigquery')).toContain('INT64 → NUMERIC')
+    expect(example('narrowing.bigquery')).toContain('STRING → STRING(3) · characters')
+    expect(example('implicitConversion.sqlserver')).toContain('varchar(12) → int')
+    expect(example('narrowing.sqlserver')).toContain('varchar(128) → varchar(64) · bytes')
+  })
+
   it('keeps literal keys, per-option value types, and only the requested features', () => {
     expectTypeOf<HintValues[typeof output]>().toEqualTypeOf<HintMode>()
     expectTypeOf<HintValues['textEditor.queryHints.run.scope']>().toEqualTypeOf<'all' | 'statement'>()

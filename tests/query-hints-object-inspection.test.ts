@@ -31,6 +31,7 @@ const method = 'language.queryHints'
 describe('inspection facts', () => {
   it('requires a proven, ordered local shape and an independently requested reference list', () => {
     expect(validateResult(method, result, request)).toEqual(result)
+    expect(() => validateResult(method, result, { ...request, focus: declaration.span })).toThrow()
     for (const items of [
       [root, declaration, read], [root, declaration, { ...field, name: undefined }, read],
       [root, { ...declaration, declarationKind: 'derived' }, field, read],
@@ -56,7 +57,10 @@ describe('inspection facts', () => {
     }
     expect(() => validateResult(method, { ...reply, attachSequence: undefined }, req)).toThrow()
     expect(() => validateResult(method, reply, { ...req, families: ['cteSchema'] })).toThrow()
+    const routine = { ...obj, kind: provider === 'bigquery' ? 'routine' : 'procedure' }
+    expect(() => validateResult(method, { ...reply, items: [owner, { ...site, object: routine, usage: 'write' }] }, req)).toThrow()
     for (const invalid of [
+      provider === 'bigquery' ? { ...obj, path: [path[0], 'INFORMATION_SCHEMA', 'Orders'] } : { ...obj, alias: 'a'.repeat(129) },
       { ...obj, indexes: 2 }, { ...obj, columns: 5 }, { ...obj, alias: 'a\u202e' }, { ...obj, path: path.slice(1) },
       { ...obj, kind: provider === 'bigquery' ? 'procedure' : 'routine' }, { ...obj, path: [...path.slice(0, 2), 'Other'] },
       { ...obj, path: [provider === 'bigquery' ? 'bad project' : 'x'.repeat(129), 'Sales', 'Orders'] }

@@ -40,6 +40,7 @@ it('registers the working projection and inspection controls and no future setti
   }
   const depth = 'textEditor.queryHints.outputType.depth'
   expectTypeOf<SettingsValues[typeof depth]>().toEqualTypeOf<number>()
+  expect(activeHintSettings.definitions.find(def => def.key === depth)?.description).toContain('ARRAY<STRUCT<INT64>>')
   for (const value of [-1, 0, 1, 8, 9, 1.5]) {
     expect(settingsPatchSchema.safeParse({ [depth]: value }).success).toBe(Number.isInteger(value) && value >= 0 && value <= 8)
   }
@@ -138,6 +139,10 @@ describe('Query Hints in Tools › Options', () => {
   it('previews effective overrides, excludes customizations, stages and undoes a preset and saves once', async () => {
     const { update } = await mount('general', { [engine]: 'always', [ordinal]: 'off' })
     const preview = () => host.querySelector('[aria-label="Preset preview"]')
+    const target = host.querySelector('[aria-label="Visibility presets"] option[value=""]')
+    expect(target?.textContent).toBe('Per-hint settings')
+    const trace = [...preview()!.querySelectorAll('tr')].find(row => row.textContent?.includes('Trace column references'))
+    expect(trace?.textContent).toContain('On demand (per-hint setting)')
     expect(preview()?.textContent).toContain('Always (provider override)')
     expect(preview()?.textContent).not.toContain('Ordinal column references')
     await click(button('Use preset'))
@@ -196,10 +201,12 @@ describe('Query Hints in Tools › Options', () => {
     await click(button('Use preset'))
     await page('bigquery')
     expect(field(engine)?.value).toBe('off')
+    expect(field(engine)?.getAttribute('aria-description')).toContain('Inherit follows each hint setting')
     expect(field('textEditor.queryHints.nullability.bigquery.mode')?.value).toBe('statement')
     expect(field('textEditor.queryHints.ordinal.bigquery.mode')?.value).toBe('onDemand')
     await page('sqlserver')
     expect(field('textEditor.queryHints.nullability.sqlserver.mode')?.value).toBe('inherit')
+    expect(field('textEditor.queryHints.trace.sqlserver.mode')?.getAttribute('aria-description')).toContain('Inherit follows each hint setting')
     await page('inline')
     expect(field(nulls)?.value).toBe('inherit')
     await enter(field('textEditor.queryHints.nullability.states')!, 'both')

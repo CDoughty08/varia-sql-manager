@@ -71,6 +71,7 @@ import type { ClassifySafetyParams, ClassifySafetyResult } from './safety/guardr
 import type { LineMapSegment, ResolveStatementParams, ResolveStatementResult } from './statement-scope'
 import type { DeleteProfileRequest, FolderFormatResolution, FormatSqlParams, FormatSqlResult, SetScopedDefaultRequest, SqlFormatProfile, SqlFormatProfilesState, SqlTrustedFolderEntry } from './formatting'
 import type {
+  QueryHistoryClearResult,
   QueryHistoryEntry,
   QueryHistoryListParams,
   QueryHistoryListResult,
@@ -2001,7 +2002,7 @@ export interface QueryHistoryApi {
   record(input: QueryHistoryRecordInput): Promise<ApiResult<QueryHistoryEntry | null>>
   togglePin(entryId: string, pinned?: boolean): Promise<ApiResult<QueryHistoryEntry | null>>
   delete(entryId: string): Promise<ApiResult<boolean>>
-  clear(options?: { readonly keepPinned?: boolean }): Promise<ApiResult<{ readonly deleted: number }>>
+  clear(options?: { readonly keepPinned?: boolean }): Promise<ApiResult<QueryHistoryClearResult>>
   status(): Promise<ApiResult<QueryHistoryStatusInfo>>
 }
 

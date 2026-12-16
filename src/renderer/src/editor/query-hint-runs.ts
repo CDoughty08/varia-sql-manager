@@ -43,15 +43,15 @@ function statementOverlay(facts: QueryHintsResult, run: QueryRunEvidence | RunPa
   const fields = run.schema
   if (run.kind !== 'select' || facts.provider !== run.provider || !fields?.length) return
   const root = facts.items.find(item => item.kind === 'scope' && item.parent === undefined && item.returnsRows &&
-    item.span.start === run.span.start && item.span.end === run.span.end)
+    item.span.start === run.span.start && (item.span.end === run.span.end || item.span.end === run.schemaEnd))
   if (!root) return
   const columns = facts.items.flatMap(item => {
     if (item.kind !== 'output' || item.scope !== root.id || !item.ordinal) return []
     const field = fields[item.ordinal - 1]
-    return field ? [{ ordinal: item.ordinal, span: item.span, name: field.name, type: observedType(field.type), nullable: field.nullable }] : []
+    return field ? [{ ordinal: item.ordinal, span: item.span, name: field.name, type: observedType(field.type, run.provider), nullable: field.nullable }] : []
   })
   if (columns.length !== fields.length) return
-  return mergeOutputSchema(facts, { provider: run.provider, version: facts.version, statement: run.span, columns, evidence: 'observed' })
+  return mergeOutputSchema(facts, { provider: run.provider, version: facts.version, statement: root.span, columns, evidence: 'observed' })
 }
 
 type Span = { start: number, end: number }
@@ -143,11 +143,11 @@ function sliceLabels(run: QueryRunEvidence | RunPart, context: RunPresentation, 
     } else if ((run.kind === 'select' || batch) && settings['textEditor.queryHints.rowCount.returned']) {
       const details: string[] = []
       if (valid(run.returnedRows)) details.push(rows(run.returnedRows) + (run.truncated ? ' read' : ' returned'))
-      if (valid(run.retainedRows) && (run.truncated || run.retainedRows !== run.returnedRows || detailed('rowCount'))) {
-        details.push(rows(run.retainedRows) + ' retained at completion')
-      }
       if (run.provider === 'bigquery' && valid(run.remoteRows) && (run.remoteRows !== run.returnedRows || detailed('rowCount'))) {
         details.push(rows(run.remoteRows) + ' in BigQuery')
+      }
+      if (valid(run.retainedRows) && (run.truncated || run.retainedRows !== run.returnedRows || detailed('rowCount'))) {
+        details.push(rows(run.retainedRows) + ' retained at completion')
       }
       if (details.length) {
         const suffix = run.truncated ? ' · truncated' : ''

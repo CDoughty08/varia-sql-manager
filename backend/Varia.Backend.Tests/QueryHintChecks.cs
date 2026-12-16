@@ -36,7 +36,8 @@ internal static class QueryHintChecks
         await Cancellation(check);
         await ResetDuringCancellation(check);
         Bounds(check);
-        ProjectionTypes(check);
+        ProjectionTypes(check, Providers.SqlServer);
+        ProjectionTypes(check, Providers.BigQuery);
         await QueryRunEvidenceChecks.RunAsync(check);
     }
 
@@ -108,6 +109,17 @@ internal static class QueryHintChecks
                 await Anchors("SELECT a FROM v") is [{ Kind: "select", VerifiedRead: false }] &&
                 await Anchors("WITH x AS (SELECT 1 AS a) SELECT a FROM x") is [{ Kind: "select", VerifiedRead: false, Span.Start: 0 }],
                 "one top-level action per statement and no unverified source is a proved read");
+            check(await Anchors("SELECT 1;SELECT 2;") is
+                [{ Span.Start: 0, Span.End: 9, VerifiedRead: true }, { Span.Start: 9, Span.End: 18, VerifiedRead: true }],
+                "ordinary Run actions preserve adjacent statement and trailing semicolon boundaries");
+            const string marked = "SELECT 1;\n-- #Name=\"Example\"\nSELECT 2;\nSELECT 3";
+            check(await Anchors(marked) is [{ Span.Start: 0 }, { Span.Start: var unmarkedStart }] &&
+                unmarkedStart == marked.LastIndexOf("SELECT", StringComparison.Ordinal) &&
+                await Anchors("/* #Name=\"One\" */ SELECT 42") is null &&
+                await Anchors("-- #Name=\"Detached\"\n\nSELECT 42") is [{ VerifiedRead: true }] &&
+                await Anchors("SELECT 1; -- #Name=\"Trailing\"\nSELECT 2") is [_, _] &&
+                await Anchors("SELECT '#Name=\"Text\"'") is [{ VerifiedRead: true }],
+                "skip only a statement whose executable range includes an attached result name");
             const string withStar = "WITH c AS (SELECT 1 AS x) SELECT p.x, p.* FROM c p";
             var combined = await Actions(withStar, ["run", "starPreview", "outputType", "lineage", "trace"]);
             check(combined.Executions is [{ Kind: "select", VerifiedRead: false, Span.Start: 0 }] &&
@@ -140,10 +152,15 @@ internal static class QueryHintChecks
                     await Anchors("SELECT ? + 1 AS a") is [{ VerifiedRead: true }] &&
                     await Anchors("SELECT @@dataset_id") is not [{ VerifiedRead: true }],
                     "only user-bound parameter slots are candidates for scalar read verification");
+                check(await Anchors("FROM sales.orders |> SELECT id") is [{ Kind: "select", VerifiedRead: false }],
+                    "a GoogleSQL pipe query is a SELECT action but not a proved scalar read");
                 check(await Anchors("SELECT dataset.fn(1)") is not [{ VerifiedRead: true }] &&
                     await Anchors("SELECT * FROM EXTERNAL_QUERY('c', 'SELECT 1')") is not [{ VerifiedRead: true }] &&
                     await Anchors("DECLARE a INT64 DEFAULT 1; SELECT a") is null,
                     "do not auto-approve remote or user functions or infer the effects of a DECLARE preamble");
+                check(await Anchors("#Name=\"First\"\nSELECT 1") is null &&
+                    await Anchors("SELECT @@dataset_id; SELECT @@dataset_project_id; SELECT '@@dataset_id'") is [{ VerifiedRead: true }],
+                    "skip GoogleSQL result markers and direct dataset-default references without blocking literals");
             }
             var connected = Request(provider, id);
             check(await Invoke(connected) is QueryHintResult { AttachSequence: 0 } &&
@@ -350,21 +367,37 @@ internal static class QueryHintChecks
         }
     }
 
-    private static void ProjectionTypes(Action<bool, string> check)
+    private static void ProjectionTypes(Action<bool, string> check, string provider)
     {
-        var request = Request() with { Text = "SELECT * FROM t", Focus = null, Families = ["narrowing"] };
-        string[] path = ["d", "s", "t"], columns = ["a", "b", "c"];
-        QueryHintType?[] types = [new("nvarchar", new(8, "utf16"), Collation: "Latin1_General_100_BIN2"),
-            null, new("decimal", Precision: 8, Scale: 2)];
-        foreach (var (family, invalid) in new (string, QueryHintType?[])[]
-        {
-            ("starPreview", types), ("narrowing", types[..2]),
-            ("implicitConversion", [null, new("nvarchar", new(8, "bytes")), null])
-        })
+        var request = Request(provider) with { Text = "SELECT * FROM t", Focus = null, Families = ["narrowing"] };
+        string[] path = ["varia-project", "s", "t"], columns = ["a", "b", "c"];
+        QueryHintType?[] types = provider == Providers.BigQuery
+            ? [new("STRING"), null, new("NUMERIC")]
+            : [new("nvarchar", new(8, "utf16"), Collation: "Latin1_General_100_BIN2"), null, new("decimal", Precision: 8, Scale: 2)];
+        void Reject(string family, QueryHintType?[] invalid)
         {
             var facts = new QueryHintBuilder(request with { Families = [family] }, 0);
             try { facts.Project(new(path, columns, DataTypes: invalid)); check(false, "invalid wildcard type proof escaped"); }
-            catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "check projection type permissions, order and units"); }
+            catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "check projection type permissions, order and facets"); }
+        }
+        Reject("starPreview", types);
+        Reject("narrowing", types[..2]);
+        if (provider == Providers.BigQuery)
+        {
+            foreach (var name in new[] { "INT64", "NUMERIC", "BIGNUMERIC", "FLOAT64", "STRING", "BYTES" })
+                check(new QueryHintBuilder(request with { Families = ["implicitConversion"] }, 0)
+                    .Project(new(path, ["a"], DataTypes: [new(name)])), "canonical BigQuery scalar projection");
+            foreach (var invalid in new QueryHintType[]
+            {
+                new("int"), new("int64"), new("INTEGER"), new("BOOL"), new("ARRAY<STRING>"),
+                new("STRING", new(8, "characters")), new("BYTES", new(8, "bytes")), new("STRING", Collation: "und_ci"),
+                new("NUMERIC", Precision: 8), new("NUMERIC", Scale: 0), new("BIGNUMERIC", Precision: 8, Scale: 2)
+            }) Reject("implicitConversion", [null, invalid, null]);
+        }
+        else
+        {
+            Reject("implicitConversion", [null, new("nvarchar", new(8, "bytes")), null]);
+            Reject("narrowing", [null, new("INT64"), null]);
         }
 
         var inspection = new QueryHintItem(1, "source", new(14, 15), Scope: 0, Name: new("t", "index"),
@@ -385,13 +418,13 @@ internal static class QueryHintChecks
             facts.Add(new QueryHintItem(1, "star", new(7, 8), Scope: 0, Source: 2));
             facts.Add(new QueryHintItem(2, "source", new(14, 15), Scope: 0, Path: path));
             // Each ASCII path component counts twice (projection + source), each column once.
-            var remaining = QueryHintBuilder.MaxMetadataBytes + extra - 2 * path.Length - columns.Length -
+            var remaining = QueryHintBuilder.MaxMetadataBytes + extra - 2 * path.Sum(part => part.Length) - columns.Length -
                 JsonSerializer.SerializeToUtf8Bytes(types, Wire).Length;
             if (inspect)
             {
                 facts.Add(new QueryHintItem(3, "source", new(14, 15), Scope: 0, Name: new("t", "index"), Usage: "read",
                     Object: new(path, "table", Alias: "x")));
-                remaining -= path.Length + 2; // object path, name and alias
+                remaining -= path.Sum(part => part.Length) + 2; // object path, name and alias
             }
             for (var i = inspect ? 4 : 3; remaining > 0; i++, remaining -= 1024)
                 facts.Add(new QueryHintItem(i, "source", new(14, 15), Scope: 0,
@@ -482,6 +515,23 @@ internal static class QueryHintChecks
         var many = Enumerable.Range(0, QueryHintBuilder.MaxItems).Select(i => "col" + i).ToArray();
         check(count.Project(new(["db", "dbo", "T"], many)) && !count.Project(new(["db", "dbo", "t"], ["extra"])) &&
             count.Build() is { Projections: null, Reasons: ["budget"] }, "projection limits are cumulative across exact paths");
+        foreach (var provider in new[] { Providers.SqlServer, Providers.BigQuery })
+            foreach (var family in new[] { "insertTarget", "trace", "lineage" })
+                foreach (var evidence in new[] { "syntax", "index" })
+                {
+                    const string sql = "INSERT t VALUES (1)";
+                    var route = new QueryHintBuilder(Request(provider) with { Text = sql, Families = [family] }, 0);
+                    route.Add(new QueryHintItem(0, "scope", new(0, sql.Length), Destination: ["t"]));
+                    var accepted = false;
+                    try
+                    {
+                        accepted = route.Add(new QueryHintItem(1, "target", new(7, 8), Scope: 0,
+                            Ordinal: 1, Name: new("id", evidence), Implicit: true));
+                    }
+                    catch (RequestException ex) when (ex.Code == "BACKEND_ERROR") { }
+                    check(accepted == (family != "lineage" && (provider == Providers.SqlServer || evidence == "syntax")),
+                        "implicit targets require mapping demand and provider-specific evidence");
+                }
         var review = new QueryHintBuilder(request with { Families = ["starPreview", "argument"] }, 0);
         review.Add(new QueryHintItem(0, "scope", new(0, 8)));
         for (var i = 1; i <= 85; i++)
@@ -519,13 +569,35 @@ internal static class QueryHintChecks
                 combined.Add(new QueryHintItem(target + i, "star", new(7, 8), Scope: 0, Sources: inputs));
             var rest = QueryHintBuilder.MaxEdges % inputs.Length;
             for (var i = 1; i <= rest; i++) combined.Add(new QueryHintEdge("contributes", i, target, "syntax"));
-            check(combined.Build().Edges.Count == rest, "exact combined source and trace budget is available");
+            check(combined.Build() is { Items.Count: > 0 } exactGraph && exactGraph.Edges.Count == rest,
+                "exact combined source and trace budget is available");
             var accepted = addStar
                 ? combined.Add(new QueryHintItem(target + full + 1, "star", new(7, 8), Scope: 0, Source: 1))
                 : combined.Add(new QueryHintEdge("contributes", rest + 1, target, "syntax"));
             check(!accepted && combined.Build() is { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"] },
                 "one extra wildcard reference or trace edge drops the entire graph");
         }
+        var typedColumn = new QueryHintItem(2, "expression", new(7, 8), Scope: 0, Name: new("x", "syntax"),
+            Form: "column", Type: new(new("INT64"), "inferred"));
+        bool AcceptsColumn(QueryHintItem column, string family = "narrowing", int references = 1)
+        {
+            var builder = new QueryHintBuilder(Request(Providers.BigQuery) with { Families = [family] }, null);
+            try
+            {
+                builder.Add(new QueryHintItem(0, "scope", new(0, 8)));
+                builder.Add(new QueryHintItem(1, "source", new(7, 8), Scope: 0, Local: true));
+                builder.Add(column);
+                for (var i = 0; i < references; i++)
+                    builder.Add(new QueryHintItem(3 + i, "star", new(7, 8), Scope: 0, Source: 1, Replacements: [2]));
+                return builder.Build().Items.Count == 3 + references;
+            }
+            catch (RequestException error) when (error.Code == "BACKEND_ERROR") { return false; }
+        }
+        check(AcceptsColumn(typedColumn) && AcceptsColumn(typedColumn, "implicitConversion") &&
+            !AcceptsColumn(typedColumn, "trace") && !AcceptsColumn(typedColumn, references: 0) &&
+            !AcceptsColumn(typedColumn, references: 2) && !AcceptsColumn(typedColumn with { Form = "literal" }) &&
+            !AcceptsColumn(typedColumn with { Type = null }) && !AcceptsColumn(typedColumn with { SourceFree = true }),
+            "only one BigQuery star can own a typed column replacement requested for conversion hints");
         var replaced = new QueryHintBuilder(Request(Providers.BigQuery) with { Families = ["trace", "argument"] }, null);
         replaced.Add(new QueryHintItem(0, "scope", new(0, 8)));
         replaced.Add(new QueryHintItem(1, "source", new(7, 8), Scope: 0, Local: true));
@@ -542,6 +614,16 @@ internal static class QueryHintChecks
             !replaced.Add(new QueryHintEdge("contributes", 1, expressions[remainder], "syntax")) &&
             replaced.Build() is { Items.Count: 0, Reasons: ["budget"] },
             "replacement expressions, source IDs and ordinary edges still share the limit with argument sites present");
+
+        const string ordered = "SELECT 7 AS a ORDER BY 1";
+        var orderedFacts = new QueryHintBuilder(request with { Text = ordered, Families = ["ordinal"] }, null);
+        orderedFacts.Add(new QueryHintItem(0, "scope", new(0, ordered.Length), ReturnsRows: true));
+        orderedFacts.Add(new QueryHintItem(1, "output", new(7, 8), Scope: 0, Ordinal: 1, Name: new("a", "syntax")));
+        var site = new QueryHintItem(2, "ordinal", new(ordered.Length - 1, ordered.Length), Scope: 0, Output: 1, Clause: "orderBy");
+        try { orderedFacts.Add(site with { Name = new("b", "syntax") }); check(false, "ordinary SELECT accepted a local rename"); }
+        catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "only renamed declarations have a separate ordinal name"); }
+        check(orderedFacts.Add(site), "the same ordinal is valid without a local rename");
+
         foreach (var invalid in new QueryHintItem[]
         {
             new(1, "source", new(7, 8), Scope: 0, Name: new("a\u202eb", "syntax")),

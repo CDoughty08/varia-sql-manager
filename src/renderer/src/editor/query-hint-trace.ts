@@ -35,11 +35,27 @@ function vertices(graph: QueryHintGraph) {
   const cached = indexes.get(graph)
   if (cached) return cached
   const entries = new Map<number, Vertex>()
+  const derived = new Map<number, Span>()
+  if (graph.provider === 'bigquery') {
+    for (const node of graph.items) {
+      if (node.kind === 'scope' && node.declarationKind === 'derived' && node.identifier) derived.set(node.id, node.identifier)
+    }
+  }
   for (const node of graph.items) {
     if (node.kind !== 'source' && node.kind !== 'expression' && node.kind !== 'output' && node.kind !== 'target') continue
     // A table name shared by every omitted target cannot serve as a unique navigation destination.
     if (node.kind === 'target' && node.implicit) continue
-    const span = node.kind === 'output' ? { start: node.aliasStart ?? node.span.start, end: node.aliasEnd ?? node.span.end } : node.span
+    let span = node.kind === 'output' ? { start: node.aliasStart ?? node.span.start, end: node.aliasEnd ?? node.span.end } : node.span
+    if (node.kind === 'source' && graph.provider === 'bigquery' && (node.usage === 'read' || node.local)) {
+      // Wildcard binding needs the full subquery. Only its alias is a trace stop. Anonymous
+      // subqueries retain the defining output edges without a source covering unrelated columns.
+      if (!node.name && !node.path) continue
+      const alias = node.definitionId === undefined ? undefined : derived.get(node.definitionId)
+      if (alias) {
+        if (alias.start < span.start || alias.end > span.end) continue
+        span = alias
+      }
+    }
     entries.set(node.id, { node, span, inputs: [], outputs: [] })
   }
   for (const edge of graph.edges) {
@@ -86,13 +102,15 @@ export function columnTrace(graph: QueryHintGraph, { settings, view, caret, sele
   }
   // An unresolved replacement might be the only other slot. Its missing edges do not disambiguate the star.
   if (!root || ambiguous || root.node.kind === 'output' && (wildcardDetails(root.node)?.width ?? 1) > 1) return
-  let current: Extract<QueryHintItem, { kind: 'scope' }> | undefined
+  // Top-level scopes are ordered and disjoint. A derived alias belongs to the outer read,
+  // even though its token also lies within the nested declaration's span.
+  let statement: Span | undefined
   for (const node of graph.items) {
-    if (node.kind === 'scope' && node.span.start <= caret && caret <= node.span.end
-      && (!current || node.span.end - node.span.start <= current.span.end - current.span.start)) current = node
+    if (node.kind === 'scope' && node.parent === undefined && node.span.start <= caret && caret <= node.span.end) statement = node.span
   }
+  const current = !!statement && statement.start <= root.span.start && root.span.end <= statement.end
   if (!showsHint(settings, 'trace', explicit ? { ...view, reveal: true } : view, {
-    smart: true, current: current?.id === root.node.scope, hasSelection,
+    smart: true, current, hasSelection,
     selected: hasSelection && selection.start < root.span.end && selection.end > root.span.start
   })) return
 
@@ -100,7 +118,7 @@ export function columnTrace(graph: QueryHintGraph, { settings, view, caret, sele
   const siblings = settings['textEditor.queryHints.trace.siblings']
   const limit = settings['textEditor.queryHints.trace.maxHops']
   const hops: TraceHop[] = []
-  const spans = new Set<string>()
+  const spans = new Map<string, { id: number, hop: TraceHop }>()
   type Walk = 'inputs' | 'outputs'
   const visited = { inputs: new Set<number>(), outputs: new Set<number>() }
   const routed = new Set<number>()
@@ -112,10 +130,15 @@ export function columnTrace(graph: QueryHintGraph, { settings, view, caret, sele
     if (depth > limit) { truncated = true; return }
     const { span, node } = vertex
     const key = span.start + ':' + span.end
-    if (!spans.has(key)) {
+    const existing = spans.get(key)
+    if (!existing) {
       if (hops.length >= maxSites) { truncated = true; return }
-      spans.add(key)
-      hops.push({ span, label: label(node), depth, evidence: edge?.evidence })
+      const hop = { span, label: label(node), depth, evidence: edge?.evidence }
+      spans.set(key, { id, hop })
+      hops.push(hop)
+    } else if (existing.id !== id && node.kind === 'output' && wildcardDetails(node)) {
+      // A source can reach several columns at one star, a destination only one.
+      existing.hop.label = 'Wildcard columns'
     }
     visited[walk].add(id)
     queue.push({ vertex, direction: walk, depth })
