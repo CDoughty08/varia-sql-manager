@@ -271,7 +271,14 @@ describe('Job History documents', () => {
     await Promise.resolve()
     grid.select(cells({ location: 'EU' }))
     await Promise.resolve()
+    grid.select(cells({ statement: 'SCRIPT' }))
+    await Promise.resolve()
+    grid.select(cells({ children: '1' }))
+    await Promise.resolve()
+    grid.select(cells({ hidden: '1' }))
+    await Promise.resolve()
     expect(service.get(id)?.selected).toMatchObject({ jobId: own.jobId, mine: true, location: 'US' })
+    expect(service.get(id)?.selected?.user).toBeUndefined()
     grid.select(cells())
     await Promise.resolve()
     expect(service.get(id)?.selected).toMatchObject({ jobId: own.jobId, user: 'ana@example.com' })
@@ -282,8 +289,14 @@ describe('Job History documents', () => {
     const { service, api, live } = history()
     expect(await service.openOwnJob({ ...own, project: 'other' }, () => true)).toBe(false)
     expect(api.bigQueryJob).not.toHaveBeenCalled()
-    for (const patch of [{ jobId: 'other' }, { project: 'other' }, { location: 'EU' }, { referenceVerified: undefined }, { parentJobId: 'script_2' }]) {
+    for (const patch of [{ jobId: 'other' }, { project: 'other' }, { location: 'EU' }, { referenceVerified: undefined },
+      { parentJobId: 'script_2' }, { statement: 'SCRIPT' }, { childCount: 2 }, { error: { message: 'failed' } }]) {
       api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, ...patch }) })
+      expect(await service.openOwnJob(own, () => true)).toBe(false)
+    }
+    for (const extra of [{ childrenMore: true }, { childrenError: 'No access' },
+      { children: [{ jobId: 'child', hidden: false, state: 'done' as const }] }]) {
+      api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: { ...details({ referenceVerified: true }), ...extra } })
       expect(await service.openOwnJob(own, () => true)).toBe(false)
     }
     let current = true

@@ -21,7 +21,7 @@ import { queryHintActions, type QueryHintAction } from './query-hint-actions'
 import { isRunHint, runLabels, runOptions, runOverlay } from './query-hint-runs'
 import { activeScope, projectionLabels } from './query-hint-projections'
 import { estimateLabels, estimateOverlay, estimateStatement } from './query-hint-estimates'
-import { mergeOutputSchema } from './query-hint-output-schema'
+import { mergeOutputSchema, withObservedSchema } from './query-hint-output-schema'
 import { inspectionLabels } from './query-hint-inspection'
 import { activateInspection } from './query-hint-inspection-actions'
 import { WildcardHints } from './query-hint-wildcards'
@@ -529,23 +529,24 @@ export class QueryHintController implements Disposable {
     const root = facts && estimate && estimateStatement(facts, estimate.span, text)
     const schema = facts && binding.provider === 'sqlserver' && values['textEditor.queryHints.describedSchema'] &&
       values['textEditor.queryHints.describeSchema.inline'] && describe.evidence(owner)
-    const observed = facts && run && values['textEditor.queryHints.resultSchema'] ? runOverlay(facts, run) : undefined
-    const overlay = observed ?? (facts && schema ? mergeOutputSchema(facts, { ...schema, provider: 'sqlserver', evidence: 'described' })
+    const observed = facts && facts.items.length <= limit && run && values['textEditor.queryHints.resultSchema'] ? runOverlay(facts, run) : undefined
+    const overlay = withObservedSchema(facts && schema ? mergeOutputSchema(facts, { ...schema, provider: 'sqlserver', evidence: 'described' })
       : facts && estimate && root && values['textEditor.queryHints.estimatedSchema']
-        ? estimateOverlay(facts, root.id, estimate, values['textEditor.queryHints.outputType.depth']) : undefined)
+        ? estimateOverlay(facts, root.id, estimate, values['textEditor.queryHints.outputType.depth']) : undefined, observed)
     const context = { text, caret, selections, settings: values, view, overlay }
     const items: QueryHintLabel[] = graph ? projectionLabels(graph, context).map(({ anchor, label, evidence, projection, priority }) => {
       const { lineNumber, column } = model.getPositionAt(anchor)
       return { line: lineNumber, column, label, evidence, projection, priority }
     }) : []
-    const authorized = () => {
-      if (!current() || model.getVersionId() !== version || this.deps.documents.getSnapshot().activeId !== binding.id ||
-        this.target(binding.id) !== slot || !editor.getPosition()?.equals(position)) return false
+    const samePosition = () => {
+      if (!editor.getPosition()?.equals(position)) return false
       // Selection eligibility can change before the next animation frame.
       const live = editor.getSelections() ?? []
       return live.length === selections.length && live.every((range, i) =>
         model.getOffsetAt(range.getStartPosition()) === selections[i].start && model.getOffsetAt(range.getEndPosition()) === selections[i].end)
     }
+    const authorized = () => current() && this.deps.documents.getSnapshot().activeId === binding.id &&
+      this.target(binding.id) === slot && samePosition()
     if (slot.stars) items.push(...slot.stars.labels(values, view, caret, selections, actions))
     if (facts) for (const { anchor, label, evidence, priority, action, icon } of inspectionLabels(facts, context)) {
       const { lineNumber, column } = model.getPositionAt(anchor)
@@ -596,13 +597,15 @@ export class QueryHintController implements Disposable {
       settings: values, view, caret, selections, length: text.length, after: text[run.span.end], anchor: model.getPositionAt(run.span.start),
       refresh: delay => { refresh = delay },
       action: kind => actions.push(async () => {
-        if (runs.evidence(id, model) !== run || slot.frame !== undefined) return
+        if (runs.evidence(id, model) !== run) return
         const mode = this.mode(id, kind), revision = settings.getSnapshot().revision
         // Opening Job History may park this editor. Retain its permission only for the original
-        // tab and preferences. The run owner independently checks the model and result identity.
+        // tab and preferences. A relative-time repaint does not change that permission. The
+        // run owner independently checks the model and result identity.
         const allowed = () => !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
           settings.getSnapshot().revision === revision &&
-          (!slot.binding || slot.binding === binding && slot.labels === items && slot.frame === undefined)
+          (!slot.binding || slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
+            this.view(slot, binding).reveal === view.reveal && samePosition())
         let opened = false
         try { opened = await (kind === 'viewResults' ? runs.openGrid(id, run.queryId, allowed) : runs.openJob(id, run.queryId, allowed)) }
         catch { /* Never expose an underlying provider message or identifiers. */ }

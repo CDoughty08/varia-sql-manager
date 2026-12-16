@@ -31,7 +31,7 @@ export function runOverlay(facts: QueryHintsResult, run: QueryRunEvidence) {
   const columns = facts.items.flatMap(item => {
     if (item.kind !== 'output' || item.scope !== root.id || !item.ordinal) return []
     const field = fields[item.ordinal - 1]
-    return field ? [{ ordinal: item.ordinal, span: item.span, name: field.name, type: observedType(field.type), nullable: field.nullable }] : []
+    return field ? [{ ordinal: item.ordinal, span: item.span, name: field.name, type: observedType(field.type, run.provider), nullable: field.nullable }] : []
   })
   if (columns.length !== fields.length) return
   return mergeOutputSchema(facts, { provider: run.provider, version: facts.version, statement: run.span, columns, evidence: 'observed' })

@@ -27,6 +27,23 @@ interface Supplement {
 }
 export type OutputOverlay = ReadonlyMap<number, Supplement>
 
+/** Both inputs already match this graph. Prefer observed facets without hiding a different
+ * statement or a facet the result metadata didn't report. */
+export function withObservedSchema(other?: OutputOverlay, observed?: OutputOverlay): OutputOverlay | undefined {
+  if (!observed || !other) return observed ?? other
+  const overlay = new Map(other)
+  for (const [id, result] of observed) {
+    const fallback = other.get(id)
+    overlay.set(id, fallback ? {
+      type: result.type ?? fallback.type,
+      typeConflict: result.type ? result.typeConflict : fallback.typeConflict,
+      nullable: result.nullable ?? fallback.nullable,
+      nullabilityConflict: result.nullable ? result.nullabilityConflict : fallback.nullabilityConflict
+    } : result)
+  }
+  return overlay
+}
+
 const sameSpan = (a: Span, b: Span) => a.start === b.start && a.end === b.end
 function conflicts(local: QueryHintDataType, reported: QueryHintDataType) {
   return local.base.toLowerCase() !== reported.base.toLowerCase() ||

@@ -63,7 +63,7 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget) {
   })
   const evidence = () => service.evidence(id, model(id).asModel())
   onTestFinished(() => { service.dispose(); queries.dispose(); documents.dispose() })
-  return { id, revealGrid, openJob, events, queries, api, service, options, publish, evidence, results, reply, connection, model: model(id),
+  return { id, documents, revealGrid, openJob, events, queries, api, service, options, publish, evidence, results, reply, connection, model: model(id),
     release: () => { released = true; publish() },
     replace: () => { entry = { ...entry, handle: { ...handle } as unknown as ResultSetEntry['handle'] }; publish() } }
 }
@@ -175,6 +175,40 @@ describe('exact run evidence', () => {
     f.connection.generation++
     f.publish()
     expect(f.evidence()).toBeUndefined()
+  })
+
+  it('requires a matching target, backend binding revision and region even when the handle stays live', async () => {
+    const target = fixture()
+    target.documents.update(target.id, { targetId: crypto.randomUUID() })
+    await target.queries.execute(target.id)
+    expect(target.api.execute.mock.calls[0][0].runHints).toBeUndefined()
+    expect(target.evidence()).toBeUndefined()
+    for (const kind of ['binding', 'region']) {
+      const f = fixture(select, kind === 'region')
+      await f.queries.execute(f.id)
+      expect(f.evidence()?.elapsedMs).toBe(95)
+      if (kind === 'binding') Object.assign(f.connection, { bindingRevision: 2 })
+      else Object.assign(f.connection.options, { location: 'EU' })
+      f.publish()
+      expect(f.evidence()).toBeUndefined()
+    }
+    const mismatch = fixture(select, true)
+    Object.assign(mismatch.connection.options, { location: 'EU' })
+    await mismatch.queries.execute(mismatch.id)
+    expect(mismatch.evidence()).toBeUndefined()
+  })
+
+  it('rejects contradictions in a purported fresh top-level GoogleSQL job', async () => {
+    for (const job of [{ session: true }, { parentJobId: 'parent_1' }, { useLegacySql: true }]) {
+      const f = fixture(select, true)
+      f.api.execute.mockImplementationOnce(async request => {
+        const value = f.reply(request)
+        return { ok: true, value: { ...value, job: { ...value.job!, ...job } } }
+      })
+      await f.queries.execute(f.id)
+      expect(f.evidence()).toBeUndefined()
+      expect(f.queries.getSnapshot()[f.id].summary?.status).toBe('completed')
+    }
   })
 
   it('rejects incomplete or extra results, unsuccessful executions and late responses after Stop', async () => {
@@ -293,11 +327,19 @@ describe('exact run evidence', () => {
     expect(validateResult('query.execute', result, req)).toEqual(result)
     for (const patch of [{ queryId: crypto.randomUUID() }, { session: 'reuse' }, { end: 1000 }, { sql: select },
       { schema: [{ ordinal: 2 }] }, { schema: [{ ordinal: 1, type: 'decimal(2,6)' }] }, { schema: [{ ordinal: 1, type: '<img>' }] }, { schema: [{ ordinal: 1, name: 'a\nb' }] },
-      { schema: Array(257).fill({ ordinal: 1 }) }]) {
+      { jobVerified: true }, { schema: [{ ordinal: 1, type: 'INT64' }] }, { schema: Array(257).fill({ ordinal: 1 }) }]) {
       const validated = validateResult('query.execute', { ...result, runProof: { ...result.runProof, ...patch } }, req)
       expect(validated).not.toHaveProperty('runProof')
       expect(validated).toHaveProperty('resultSets')
     }
     expect(validateResult('query.execute', result, { ...req, runHints: undefined })).not.toHaveProperty('runProof')
+    const big = fixture(select, true)
+    await big.queries.execute(big.id)
+    const request = big.api.execute.mock.calls[0][0]
+    const response = big.reply(request)
+    expect(validateResult('query.execute', response, request)).toEqual(response)
+    expect(validateResult('query.execute', { ...response, runProof: {
+      ...response.runProof, schema: [{ ordinal: 1, type: 'varchar(50)' }]
+    } }, request)).not.toHaveProperty('runProof')
   })
 })

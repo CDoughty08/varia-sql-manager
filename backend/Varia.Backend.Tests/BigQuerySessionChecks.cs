@@ -584,6 +584,18 @@ internal static partial class BigQuerySessionChecks
         check(first.Result?.RunProof?.ContextEpoch is not null &&
             harness.BigQuery.FindSession(tab) is { HasKnownDefaults: true, DefaultProjectSet: false, DefaultDataset: null },
             "a verified first observation establishes the new session's unset defaults");
+        if (first.Result?.RunProof?.ContextEpoch is not { } epoch) return;
+        void Reuse(JsonObject args)
+        {
+            args["dataset"] = "sales";
+            args["runHints"] = new JsonObject { ["session"] = "reuse", ["schema"] = false, ["contextEpoch"] = epoch };
+        }
+        var next = await harness.Execute(tab, "SELECT 2", Reuse);
+        check(next.Result?.RunProof?.ContextEpoch == epoch, "an uninterrupted tab session still accepts its observed context");
+        await harness.BigQuery.ResetDefaultsAsync(tab, CancellationToken.None);
+        var reset = await harness.Execute(tab, "SELECT 3", Reuse);
+        check(reset.Result is { Status: "completed", RunProof: null },
+            "a defaults reset retires the prior observation even when the resulting default values are unchanged");
     }
 
     static async Task SessionsAsync(Action<bool, string> check, JsonObject key)

@@ -4,6 +4,7 @@ import { EventBus } from '../src/renderer/src/core/events'
 import { QueryHintController } from '../src/renderer/src/editor/QueryHintController'
 import { queryHintActions } from '../src/renderer/src/editor/query-hint-actions'
 import { projectionLabels } from '../src/renderer/src/editor/query-hint-projections'
+import { withObservedSchema } from '../src/renderer/src/editor/query-hint-output-schema'
 import { runLabels, runOptions, runOverlay } from '../src/renderer/src/editor/query-hint-runs'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
 import type { QueryRunEvidence } from '../src/renderer/src/services/query-run-evidence'
@@ -129,6 +130,17 @@ describe('exact execution labels', () => {
 })
 
 describe('observed projection overlays', () => {
+  it('keeps unaffected statements and carries conflict flags with the chosen facets', () => {
+    const initial = runOverlay(facts, { ...run, span: { start: 0, end: 9 }, schema: [{ type: 'int' }] })!
+    const other = runOverlay(facts, run)!
+    const partial = runOverlay(facts, { ...run, schema: [{ name: 'tax', nullable: false }] })
+    const combined = withObservedSchema(new Map([...initial, ...other]), partial)!
+    expect(combined.get(1)).toEqual(initial.get(1))
+    expect(combined.get(3)).toMatchObject({
+      type: other.get(3)!.type, typeConflict: true, nullable: { value: false }, nullabilityConflict: false
+    })
+  })
+
   it('uses only the selected statement and preserves each type facet and conflicting local evidence', () => {
     const overlay = runOverlay(facts, run)
     expect([...overlay!.keys()]).toEqual([3])
@@ -146,6 +158,7 @@ describe('observed projection overlays', () => {
     expect(schema(undefined, false)?.type).toBeUndefined()
     expect(schema(undefined, false)?.nullable?.value).toBe(false)
     expect(schema('decimal(3,4)')).toBeUndefined()
+    expect(schema('INT64')).toBeUndefined()
     expect(schema()).toBeUndefined()
   })
 
@@ -157,6 +170,7 @@ describe('observed projection overlays', () => {
     expect(runOverlay({ ...facts, items: [...facts.items, { id: 4, kind: 'star', scope: 2, span: { start: item + 1, end: item + 2 } }] }, run))
       .toBeUndefined()
     const big = { ...facts, provider: 'bigquery' } as const
+    expect(runOverlay(big, { ...run, provider: 'bigquery', schema: [{ name: 'tax', type: 'varchar(max)' }] })).toBeUndefined()
     expect(runOverlay(big, { ...run, provider: 'bigquery', schema: [{ name: 'tax', type: 'INT64' }] })?.get(3)?.type?.value.base).toBe('INT64')
   })
 })
@@ -229,12 +243,14 @@ describe('run-only editor lifetime', () => {
     publish(run)
     await tick()
     expect(inspect()).toEqual(['Ran 2 minutes ago', 'View results'])
-    quickInput.hide('cancel')
     await tick(45_000)
+    // Accepting also queues the delayed clock refresh. The action must survive the repaint.
+    quickInput.accept(1)
+    expect(openGrid).toHaveBeenCalledWith(tab, 'one', expect.any(Function))
+    await tick()
+    expect(openGrid.mock.calls[0][2]()).toBe(true)
     expect(inspect()[0]).toBe('Ran 3 minutes ago')
     quickInput.hide('cancel')
-    viewResults()
-    expect(openGrid).toHaveBeenCalledWith(tab, 'one', expect.any(Function))
     expect(openGrid).toHaveBeenCalledTimes(1)
     observer = () => publish({ ...run, queryId: 'replacement' })
     viewResults()

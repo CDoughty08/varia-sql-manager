@@ -495,6 +495,8 @@ describe('editor query hints', () => {
     }
     publishRun(run)
     expect(await labels()).toEqual(['42 ms', 'INT64', 'View estimate'])
+    publishRun({ ...run, schema: [{ name: 'a', nullable: true }] })
+    expect(await labels()).toEqual(['42 ms', 'STRING', 'View estimate'])
     publishRun({ ...run, schema: [{ type: 'INT64' }, { type: 'DATE' }] })
     expect(await labels()).toEqual(['42 ms', 'STRING', 'View estimate'])
     publishRun(run)
