@@ -45,8 +45,13 @@ export function withObservedSchema(other?: OutputOverlay, observed?: OutputOverl
 }
 
 const sameSpan = (a: Span, b: Span) => a.start === b.start && a.end === b.end
-function conflicts(local: QueryHintDataType, reported: QueryHintDataType) {
-  return local.base.toLowerCase() !== reported.base.toLowerCase() ||
+function conflicts(local: QueryHintDataType, reported: QueryHintDataType, provider: ProviderId) {
+  const a = local.base.toLowerCase(), b = reported.base.toLowerCase()
+  // Either BigQuery producer can fall back to the outer kind for a large record. Extra
+  // detail on the other side does not establish a contradiction.
+  const refinement = (short: string, full: string) => short === 'struct' && full.startsWith('struct<') ||
+    short === 'array<struct>' && full.startsWith('array<struct<')
+  return a !== b && !(provider === 'bigquery' && (refinement(a, b) || refinement(b, a))) ||
     !!local.capacity && !!reported.capacity && (local.capacity.size !== reported.capacity.size || local.capacity.unit !== reported.capacity.unit) ||
     local.precision !== undefined && reported.precision !== undefined && local.precision !== reported.precision ||
     local.scale !== undefined && reported.scale !== undefined && local.scale !== reported.scale
@@ -79,7 +84,7 @@ export function mergeOutputSchema(facts: QueryHintsResult, schema: Schema): Outp
     overlay.set(item.id, {
       type: column.type && { value: column.type, evidence },
       nullable: column.nullable === undefined ? undefined : { value: column.nullable, evidence },
-      typeConflict: !!column.type && !!item.type && 'value' in item.type && conflicts(item.type.value, column.type),
+      typeConflict: !!column.type && !!item.type && 'value' in item.type && conflicts(item.type.value, column.type, provider),
       nullabilityConflict: column.nullable !== undefined && !!item.nullable && 'value' in item.nullable && item.nullable.value !== column.nullable
     })
   }

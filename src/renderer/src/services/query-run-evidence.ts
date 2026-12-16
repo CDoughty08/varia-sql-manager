@@ -23,6 +23,8 @@ export interface QueryRunEvidence {
   readonly provider: Provider
   readonly kind: 'select' | 'dml'
   readonly span: { readonly start: number; readonly end: number }
+  /** Optional end of the same SELECT including a proved editor terminator, only for schema alignment. */
+  readonly schemaEnd?: number
   readonly completedAt: number
   readonly elapsedMs: number
   readonly returnedRows?: number
@@ -62,6 +64,19 @@ interface Origin {
 const count = (n: number | undefined): n is number => n !== undefined && Number.isSafeInteger(n) && n >= 0
 const maximum = 262_144
 const tokenize = (provider: Provider, text: string) => provider === 'bigquery' ? scanGoogleSql(text) : lexSql(text)
+const delimiter = (provider: Provider, source: string, at: number) => source[at] === ';' &&
+  tokenize(provider, source).some(t => t.start === at && t.end === at + 1)
+
+/** A selection or provider span may stop just before the statement's semicolon. Prove this once
+ * against the unchanged model, without extending the run itself or scanning SQL on every paint. */
+function schemaTerminator(o: Origin, end: number) {
+  if (end >= o.model.getValueLength()) return
+  const source = o.model.getValue()
+  const gap = /^[ \t\r\n]*;/.exec(source.slice(end))
+  if (!gap || source.slice(o.start, end).trimEnd().endsWith(';')) return
+  const at = end + gap[0].length - 1
+  if (delimiter(o.provider, source, at)) return at + 1
+}
 
 /** Whitespace or complete, earlier SELECTs may precede a selection. Prove its boundaries in the source.
  * Never splice together fragments, infer a missing preamble or treat a substring of a token as a statement. */
@@ -86,9 +101,11 @@ function offset(model: Model, provider: Provider, sql: string, line: number, col
     }
     if (!first) return
   }
-  if (suffix && suffix[0] !== ';') {
-    const trimmed = sql.trimEnd(), last = tokenize(provider, trimmed).at(-1)
-    if (!last || trimmed.slice(last.start) !== ';') return
+  if (suffix) {
+    // The selection may end just before the delimiter, including inside a line comment.
+    // Only a standalone semicolon in the original source separates two statements.
+    const boundary = suffix[0] === ';' ? source.length - suffix.length : start + sql.trimEnd().length - 1
+    if (!delimiter(provider, source, boundary)) return
   }
   return start
 }
@@ -145,13 +162,20 @@ export class QueryRunEvidenceService implements Disposable {
       o.omitSchema = true
       if (!o.dispatched) o.request = { ...o.request, schema: false }
       if (o.value?.schema) {
-        const { schema: _schema, ...summary } = o.value
+        const { schema: _schema, schemaEnd: _end, ...summary } = o.value
         o.value = summary
         this.budget.shrink(o, summary)
         this.emit(id)
       }
     }
     if (o.value?.grid && !this.gridLive(o)) this.releaseGrid(o)
+  }
+
+  executionStarted(id: string) {
+    // Execution version is part of the editor binding even when there is no previous result.
+    const visible = this.captures.get(id)?.value
+    this.invalidate(id)
+    if (!visible) this.emit(id)
   }
 
   invalidate(id: string) {
@@ -282,7 +306,7 @@ export class QueryRunEvidenceService implements Disposable {
       ...total !== undefined ? { remoteRows: total } : {},
       ...proof.kind === 'dml' && count(summary.recordsAffected) ? { affectedRows: summary.recordsAffected } : {},
       ...!o.omitSchema && set && proof.schema?.length === set.columns.length
-        ? { schema: proof.schema.map(({ ordinal: _ordinal, ...facets }) => facets) } : {}
+        ? { schema: proof.schema.map(({ ordinal: _ordinal, ...facets }) => facets), schemaEnd: schemaTerminator(o, o.start + proof.end) } : {}
     }
     if (!this.budget.retain(o, value, () => this.invalidate(id))) return this.invalidate(id)
     o.value = value

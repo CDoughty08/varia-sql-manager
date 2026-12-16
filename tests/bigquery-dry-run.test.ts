@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ApiResult, VariaApi } from '../src/shared/contracts'
 import { costPrompt, errorPosition, gibibytes, pricedBytes, type BigQueryDryRunResult } from '../src/shared/bigquery/dry-run'
+import * as dryRun from '../src/shared/bigquery/dry-run'
 import { methodAllows, optionsAllow } from '../src/shared/ipc/methods'
 import { validateRequest, validateResult } from '../src/main/validation'
 import { defaultSettings, type SettingKey, type SettingsValues } from '../src/shared/settings/catalog'
@@ -93,7 +94,8 @@ function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { e
   const listeners = new Set<() => void>()
   const connection = { id: connectionId, generation: 1, server: 'acme-analytics', providerId: 'bigquery', targetId: 'target-1', options: { provider: 'bigquery', project: 'acme-analytics', authentication: 'gcloud' } } as unknown as LiveConnection
   let live = true
-  const connections = { get: (id: string) => id === connectionId ? connection : undefined, isLive: (id: string) => live && id === connectionId, subscribe: () => () => {} }
+  const connections = { get: (id: string) => id === connectionId ? connection : undefined, isLive: (id: string) => live && id === connectionId,
+    bindingRevision: vi.fn(() => 1), subscribe: () => () => {} }
   const replies: ApiResult<BigQueryDryRunResult>[] = []
   const pending: ReturnType<typeof deferred<ApiResult<BigQueryDryRunResult>>>[] = []
   const api = { bigQueryDryRun: vi.fn<VariaApi['bigQueryDryRun']>(async () => { if (replies.length) return replies.shift()!; const next = deferred<ApiResult<BigQueryDryRunResult>>(); pending.push(next); return next.promise }) }
@@ -126,7 +128,7 @@ function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { e
   const settle = () => new Promise(resolve => { setTimeout(resolve, 0) })
   const evidence = () => service.hintEvidence(tab.id, docs.documents.getModel(tab.id)!)
   const queryState = (state: QueryState) => { queries = { [tab.id]: state }; notify() }
-  return { connection, queryState, notify, evidence, docs, service, api, markers, timers, tick, settle, tab, model, replies, pending, asked, signals, values, declined, thresholds, setAnswer: (value: CostPromptAnswer | Promise<CostPromptAnswer>) => { answer = value }, setLive: (value: boolean) => { live = value } }
+  return { connection, connections, queryState, notify, evidence, docs, service, api, markers, timers, tick, settle, tab, model, replies, pending, asked, signals, values, declined, thresholds, setAnswer: (value: CostPromptAnswer | Promise<CostPromptAnswer>) => { answer = value }, setLive: (value: boolean) => { live = value } }
 }
 const estimate = (bytesProcessed: number, extra: Partial<BigQueryDryRunResult> = {}): ApiResult<BigQueryDryRunResult> => ({ ok: true, value: { bytesProcessed, ...extra } })
 
@@ -232,6 +234,52 @@ describe('matching BigQuery query hint evidence', () => {
       expect(f.evidence()).toBeUndefined()
     }
     expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(11)
+  })
+
+  it('withholds evidence on conflicting targets and on same-handle binding changes', async () => {
+    const f = fixture({}, enabled)
+    f.docs.documents.update(f.tab.id, { targetId: 'other-target' })
+    f.model.edit('SELECT 1')
+    f.replies.push(ok())
+    f.tick()
+    await f.settle()
+    expect(f.api.bigQueryDryRun.mock.calls[0][0]).not.toHaveProperty('hintEvidence')
+    expect(f.service.getSnapshot().get(f.tab.id)).toMatchObject({ phase: 'estimate', bytes: GiB })
+    expect(f.evidence()).toBeUndefined()
+    f.docs.documents.update(f.tab.id, { targetId: f.connection.targetId })
+    f.model.edit('SELECT 2')
+    f.tick()
+    expect(f.api.bigQueryDryRun.mock.calls[1][0]).toHaveProperty('hintEvidence', 'schema')
+    f.connections.bindingRevision.mockReturnValue(2)
+    f.pending[0].resolve(ok())
+    await f.settle()
+    expect(f.evidence()).toBeUndefined()
+    f.model.edit('SELECT 3')
+    f.replies.push(ok())
+    f.tick()
+    await f.settle()
+    expect(f.evidence()?.schema).toEqual(schema)
+    Object.assign(f.connection, { bindingRevision: 3 })
+    expect(f.evidence()).toBeUndefined()
+    f.service.dispose()
+  })
+
+  it.each([false, true])('does not lend optional schema or context to execution approval (edited = %s)', async edited => {
+    const prompt = vi.spyOn(dryRun, 'costPrompt')
+    const f = fixture({}, enabled)
+    try {
+      const run = f.service.beforeExecute(f.tab.id, 'SELECT 1')
+      expect(f.api.bigQueryDryRun.mock.calls[0][0]).toHaveProperty('hintEvidence', 'schema')
+      if (edited) f.model.edit('SELECT 2')
+      f.pending[0].resolve(ok({ bytesProcessed: 20 * GiB }))
+      expect(await run).toBe(true)
+      expect(prompt.mock.calls[0][0]).toEqual({ bytesProcessed: 20 * GiB, statementType: 'SELECT' })
+      expect(f.asked[0].prompt).toMatchObject({ kind: 'threshold', bytes: 20 * GiB })
+      expect(f.evidence()?.schema).toEqual(edited ? undefined : schema)
+    } finally {
+      prompt.mockRestore()
+      f.service.dispose()
+    }
   })
 
   it('binds execution slices to a proven session and withholds a canceled completion', async () => {

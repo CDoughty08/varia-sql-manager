@@ -5,8 +5,10 @@ import { HintCacheBudget } from '../src/renderer/src/languages/HintCacheBudget'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import type { ResultSetEntry } from '../src/renderer/src/results/ResultsService'
 import { QueryRunEvidenceService } from '../src/renderer/src/services/query-run-evidence'
+import { runOverlay } from '../src/renderer/src/editor/query-hint-runs'
+import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
 import { QueryService, type QueryApi } from '../src/renderer/src/services/queries'
-import { deferred, documentFixture } from './fixtures/documents'
+import { deferred, documentFixture, TestEditor } from './fixtures/documents'
 
 const epoch = crypto.randomUUID()
 const select = 'SELECT 1 AS a'
@@ -97,6 +99,50 @@ describe('exact run evidence', () => {
     expect(changed).toHaveBeenCalled()
   })
 
+  it.each(['execute', 'parse', 'estimate'] as const)('retires evidence synchronously on %s of whitespace without a query publication', async command => {
+    const f = fixture()
+    const editor = new TestEditor()
+    f.documents.bindEditor(editor.asEditor())
+    await f.queries.execute(f.id)
+    expect(f.evidence()?.grid).toBeDefined()
+    const version = f.queries.executionVersion(f.id)
+    editor.selection = { startLineNumber: 1, startColumn: 7, endLineNumber: 1, endColumn: 8,
+      selectionStartLineNumber: 1, selectionStartColumn: 7, positionLineNumber: 1, positionColumn: 8 }
+    const changed = vi.fn(), published = vi.fn()
+    f.service.subscribe(changed)
+    f.queries.subscribe(published)
+    f.api.parseQuery = vi.fn()
+    f.api.estimatePlan = vi.fn()
+    const pending = f.queries[command](f.id)
+    expect(changed).toHaveBeenCalledExactlyOnceWith(f.id)
+    expect(f.queries.executionVersion(f.id)).toBe(version + 1)
+    expect(f.evidence()).toBeUndefined()
+    await pending
+    expect(published).not.toHaveBeenCalled()
+    expect(f.api.execute).toHaveBeenCalledOnce()
+    expect(f.api.parseQuery).not.toHaveBeenCalled()
+    expect(f.api.estimatePlan).not.toHaveBeenCalled()
+    f.release()
+    expect(changed).toHaveBeenCalledOnce()
+    await f.queries[command](f.id)
+    expect(changed).toHaveBeenCalledTimes(2)
+    expect(published).not.toHaveBeenCalled()
+  })
+
+  it('does not supersede a newer execution started by an invalidation listener', async () => {
+    const f = fixture()
+    await f.queries.execute(f.id)
+    expect(f.evidence()?.grid).toBeDefined()
+    let newer: Promise<void> | undefined
+    f.service.subscribe(vi.fn().mockImplementationOnce(() => { newer = f.queries.execute(f.id) }))
+    f.api.parseQuery = vi.fn()
+    await f.queries.parse(f.id)
+    await newer
+    expect(f.api.parseQuery).not.toHaveBeenCalled()
+    expect(f.api.execute).toHaveBeenCalledTimes(2)
+    expect(f.evidence()?.queryId).toBe(f.api.execute.mock.calls[1][0].queryId)
+  })
+
   it('holds the original SQL through the safety gate but never labels an edited then undone model', async () => {
     const f = fixture()
     const gate = deferred<{ allowed: true }>()
@@ -118,6 +164,53 @@ describe('exact run evidence', () => {
       await f.queries.execute(f.id, undefined, undefined, { sql: select, startLine: lines.length, startColumn: column,
         lineMap: [{ effectiveStartLine: 1, sourceStartLine: lines.length, sourceStartColumn: column, lineCount: 1 }] })
       expect(f.evidence()?.span, prefix).toEqual(prefix.startsWith("SELECT N'") ? { start: prefix.length, end: prefix.length + select.length } : undefined)
+    }
+  })
+
+  it.each([false, true])('requires an actual delimiter after a selection (BigQuery %s)', async big => {
+    for (const marker of ['--', ...big ? ['#'] : []]) {
+      const sql = select + ' ' + marker
+      const f = fixture(sql + ' ; note\nUNION ALL SELECT 2', big)
+      await f.queries.execute(f.id, undefined, undefined, { sql, startLine: 1, startColumn: 1 })
+      expect(f.api.execute.mock.calls[0][0].sql).toBe(sql)
+      expect(f.api.execute.mock.calls[0][0].runHints).toBeUndefined()
+      expect(f.evidence()).toBeUndefined()
+    }
+    for (const sql of [select, select + ' ;']) {
+      const f = fixture(select + ' ; SELECT 2', big)
+      await f.queries.execute(f.id, undefined, undefined, { sql, startLine: 1, startColumn: 1 })
+      expect(f.api.execute.mock.calls[0][0].runHints).toBeDefined()
+    }
+  })
+
+  it.each([false, true])('matches only a proved adjacent terminator without extending the run span (BigQuery %s)', async big => {
+    const prefix = 'SELECT 0; ', start = prefix.length, end = start + select.length
+    for (const [gap, include, accepted] of [
+      [';', false, true], [' \r\n;', false, true], [' ;', true, true], [';', true, true],
+      [' + 2;', true, false], [' /* comment */;', true, false], [';;', true, false]
+    ] as const) {
+      const source = prefix + select + gap + ' SELECT 2;'
+      const f = fixture(source, big)
+      f.api.execute.mockImplementationOnce(async request => {
+        const value = f.reply(request)
+        return { ok: true, value: { ...value, runProof: { ...value.runProof!, end: select.length } } }
+      })
+      await f.queries.execute(f.id, undefined, undefined, {
+        sql: select + (include ? gap : ''), startLine: 1, startColumn: start + 1
+      })
+      const run = f.evidence()!
+      expect(run.span).toEqual({ start, end })
+      const facts = { version: 1, ...queryHintGraphSchema(source).parse({
+        provider: run.provider, isIncomplete: false, reasons: [], edges: [],
+        items: [
+          { kind: 'scope', id: 0, span: { start, end: end + gap.length }, returnsRows: true },
+          { kind: 'output', id: 1, ordinal: 1, scope: 0, span: { start: start + 7, end: start + 8 },
+            name: { value: 'a', evidence: 'syntax' } }
+        ]
+      }) }
+      const observed = runOverlay(facts, run)?.get(1)
+      if (accepted) expect(observed?.type).toMatchObject({ evidence: 'observed', value: { base: big ? 'INT64' : 'decimal' } })
+      else expect(observed).toBeUndefined()
     }
   })
 

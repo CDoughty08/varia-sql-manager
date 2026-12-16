@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { prepareHints } from '../src/renderer/src/editor/query-hint-layout'
 import { projectionLabels } from '../src/renderer/src/editor/query-hint-projections'
 import { columnTrace } from '../src/renderer/src/editor/query-hint-trace'
+import { queryHintSample } from '../src/shared/query-hints/catalog'
 import { queryHintGraphSchema, validHintGraph, type QueryHintGraph } from '../src/shared/query-hints/facts'
 import { matchesQueryHintsRequest, type QueryHintsRequest } from '../src/shared/query-hints/ipc'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
@@ -24,6 +25,13 @@ const labels = (graph: QueryHintGraph, patch: Partial<SettingsValues> = {}, sql 
 })
 
 describe('argument and declared-key hints', () => {
+  it('shows the correct enforcement status in provider settings examples', () => {
+    expect(queryHintSample('relationship', 'sqlserver')).toContain('Enforced FK · o → c')
+    expect(queryHintSample('relationship', 'bigquery')).toContain('Unenforced FK · o → c')
+    expect(queryHintSample('partialKey', 'sqlserver')).toContain('FK also uses TenantId')
+    expect(queryHintSample('partialKey', 'bigquery')).toContain('Unenforced FK also uses TenantId')
+  })
+
   it('requires the selected family and a live binding for index facts, and rejects inconsistent keys', () => {
     const request: QueryHintsRequest = { requestId: crypto.randomUUID(), documentId: crypto.randomUUID(), version: 1, text,
       context: { providerId: 'sqlserver', connectionId: crypto.randomUUID() }, families: ['partialKey'] }
@@ -116,14 +124,13 @@ describe('argument and declared-key hints', () => {
       expect(validHintGraph({ ...result, provider: 'bigquery' }, sql, request)).toBe(true)
       expect(validHintGraph(result, sql, { ...request, families: ['outputType'] })).toBe(false)
     }
-    const view = { provider: result.provider }
-    const indexed = {
-      ...source,
+    const indexed = { ...source,
       items: source.items.map(node => 'name' in node ? { ...node, name: { ...node.name, evidence: 'index' } } : node),
-      edges: source.edges.map(edge => ({ ...edge, evidence: 'index' }))
-    }
+      edges: source.edges.map(edge => ({ ...edge, evidence: 'index' })) }
     expect(schema.safeParse(indexed).success).toBe(true)
+    expect(schema.safeParse({ ...source, provider: 'bigquery' }).success).toBe(true)
     expect(schema.safeParse({ ...indexed, provider: 'bigquery' }).success).toBe(false)
+    const view = { provider: result.provider }
     expect(columnTrace(result, { settings: defaultSettings, view, caret: 7, selection: range(7, 7), explicit: true })).toBeUndefined()
     expect(labels(result, {}, sql).map(item => item.label)).toEqual(['→ a', '→ b'])
     expect(labels(result, { 'textEditor.queryHints.insertTarget.implicit': false }, sql)).toEqual([])

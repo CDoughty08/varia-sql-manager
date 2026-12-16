@@ -92,6 +92,35 @@ describe('trace graph', () => {
     expect(walk(2)?.truncated).toBe(false)
   })
 
+  it.each([true, false])('never treats a whole GoogleSQL derived query as a trace site (named %s)', named => {
+    const field = named ? 'd.x' : 'x'
+    const body = '(SELECT 1 AS x, 2 AS unused)' + (named ? ' d' : '')
+    const text = 'SELECT ' + field + ' FROM ' + body
+    const at = (token: string) => span(text.indexOf(token), token.length)
+    const identifier = span(text.length - 1)
+    const graph = queryHintGraphSchema(text).parse({
+      provider: 'bigquery', isIncomplete: false, reasons: [],
+      items: [
+        { id: 0, kind: 'scope', span: at(text), returnsRows: true },
+        { id: 1, kind: 'scope', parent: 0, span: at(body),
+          ...named && { declarationKind: 'derived', declaration: 'd', identifier } },
+        { id: 2, kind: 'output', scope: 1, ordinal: 1, span: at('1'), aliasEnd: at('1 AS x').end },
+        { id: 3, kind: 'output', scope: 1, ordinal: 2, span: at('2'), aliasEnd: at('unused').end },
+        { id: 4, kind: 'output', scope: 0, ordinal: 1, span: at(field), relation: 5 },
+        { id: 5, kind: 'source', scope: 0, usage: 'read', span: at(body),
+          ...named && { definitionId: 1, name: { value: 'd', evidence: 'syntax' } } }
+      ],
+      edges: [5, 2].map(from => ({ from, to: 4, kind: 'contributes', evidence: 'syntax' }))
+    })
+    const always = { 'textEditor.queryHints.trace.mode': 'always' } as const
+    expect(trace(graph, at('unused').start, always)).toBeUndefined()
+    expect(trace(graph, at('1').start, always, at('1 AS x, 2 AS unused'), true)).toBeUndefined()
+    expect(trace(graph, at(field).start)?.hops.map(h => text.slice(h.span.start, h.span.end)))
+      .toEqual(named ? [field, 'd', '1 AS x'] : [field, '1 AS x'])
+    expect(trace(graph, at('1').start)?.hops.map(h => h.span)).toEqual([at('1 AS x'), at(field)])
+    if (named) expect(trace(graph, identifier.start)?.hops.map(h => h.span)).toEqual([identifier, at(field)])
+  })
+
   it('traces only the fifth destination across an 80-column swap without guessing by name', () => {
     const list = Array.from({ length: 80 }, (_, i) => 'c' + String(i + 1).padStart(2, '0'))
     const target = 'INSERT INTO t(' + list.join(',') + ') SELECT '

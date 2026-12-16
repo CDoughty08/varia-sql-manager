@@ -203,7 +203,7 @@ interface Entry {
 export interface BigQueryCostDeps {
   readonly api: Pick<VariaApi, 'bigQueryDryRun'>
   readonly documents: Pick<DocumentService, 'get' | 'getModel' | 'getSnapshot' | 'subscribe'> & Partial<Pick<DocumentService, 'modelFor' | 'getCrossEngineScripts' | 'languageContext'>>
-  readonly connections: Pick<ConnectionService, 'get' | 'isLive' | 'subscribe'>
+  readonly connections: Pick<ConnectionService, 'get' | 'isLive' | 'subscribe'> & Partial<Pick<ConnectionService, 'bindingRevision'>>
   readonly settings: Settings
   readonly events: Pick<EventBus, 'subscribe'>
   readonly monaco: MarkerMonaco
@@ -343,8 +343,9 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     const { id, model } = entry
     if (this.disposed || model.isDisposed() || !this.deps.hintOptions || !this.deps.settings.get('textEditor.googleSql.dryRunDiagnostics')) return
     const doc = this.deps.documents.get(id), connection = this.connection(id)
-    if (!doc || doc.multiMode || doc.provider !== 'bigquery' || !connection || connection.options.provider !== 'bigquery' ||
-        doc.database && !this.dataset(id)) return
+    if (!doc || doc.multiMode || doc.provider !== 'bigquery' || this.deps.documents.getModel(id) !== model ||
+        !connection || connection.providerId !== 'bigquery' || connection.options.provider !== 'bigquery' ||
+        doc.targetId && doc.targetId !== connection.targetId || doc.database && !this.dataset(id)) return
     const options = this.deps.hintOptions(id)
     if (!options.enabled) return
     const state = this.deps.queries?.getSnapshot()[id]
@@ -355,7 +356,8 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     if (session && session.connectionId !== connection.id) return
     return {
       request: options.schema ? 'schema' : 'estimate', fresh, session,
-      key: JSON.stringify([entry.revision, model.getVersionId(), connection.id, connection.generation, connection.targetId,
+      key: JSON.stringify([entry.revision, model.getVersionId(), doc.connectionId, connection.id, connection.generation, connection.targetId,
+        connection.bindingRevision, connection.targetId ? this.deps.connections.bindingRevision?.(connection) : undefined,
         connection.options.project, connection.options.location, connection.options.dataset, doc.database, doc.targetId,
         doc.sessionNotice, state?.running?.queryId, this.deps.queries?.executionVersion(id), this.deps.queries?.sessionLocation(id)])
     }
@@ -676,14 +678,17 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
           this.put(entry.id, undefined)
         }
       }
-      return response.ok ? response.value : undefined
+      return response.ok ? costOnly(response.value) : undefined
     }
     if (response.ok) {
-      entry.estimated = { sql, dataset, paramSig, result: costOnly(response.value) }
+      // A prompt may stay open after the editor's evidence was evicted or disabled. It must
+      // retain only cost fields, exactly like a prompt opened from the approval cache.
+      const estimate = costOnly(response.value)
+      entry.estimated = { sql, dataset, paramSig, result: estimate }
       if (!signal?.aborted) this.publishHints(entry, ticket, response.value)
       this.clearMarkers(entry)
       this.putDocumentState(entry, { phase: 'estimate', bytes: response.value.bytesProcessed, ...response.value.incomplete ? { incomplete: response.value.incomplete } : {}, ...response.value.faked ? { faked: true } : {} })
-      return response.value
+      return estimate
     }
     if (response.code === 'SQL_ERROR') {
       // Backend already mapped [line:column] through lineMap (and startColumn when provided); avoid double-offsetting origin.

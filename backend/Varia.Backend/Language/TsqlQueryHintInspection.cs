@@ -53,10 +53,59 @@ internal sealed partial class TsqlQueryHints
         AddInspection(root, Span(name), [.. name.Identifiers.Select(part => part.Value)], null, "read", "procedure");
     }
 
+    // ScriptDom represents both t.Doc.value() and db.schema.fn() as scalar calls.
+    // Gather only visible qualifiers, without binding columns or probing the catalog.
+    private HashSet<string>? InspectionQualifiers(FromClause from)
+    {
+        if (from.TableReferences.Count > MaxJoinedSources) return null;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new Stack<TableReference>(from.TableReferences);
+        while (pending.TryPop(out var table))
+        {
+            token.ThrowIfCancellationRequested();
+            if (names.Count + pending.Count >= MaxJoinedSources) return null;
+            switch (table)
+            {
+                case JoinTableReference join:
+                    pending.Push(join.FirstTableReference);
+                    pending.Push(join.SecondTableReference);
+                    continue;
+                case JoinParenthesisTableReference wrapper:
+                    pending.Push(wrapper.Join);
+                    continue;
+            }
+            var name = table switch
+            {
+                TableReferenceWithAlias { Alias: { } alias } => alias.Value,
+                NamedTableReference named => named.SchemaObject.BaseIdentifier?.Value,
+                VariableTableReference variable => variable.Variable.Name,
+                SchemaObjectFunctionTableReference function => function.SchemaObject.BaseIdentifier?.Value,
+                _ => null
+            };
+            if (name is null || !Safe(name) || !names.Add(Key(name))) return null;
+        }
+        return names;
+    }
+
     // Visit all table syntax, including places the projection binder does not descend
     // into (for example a subquery inside WHERE). Missing sites invalidate counts.
     private sealed class InspectionVisitor(TsqlQueryHints owner, int root) : TSqlFragmentVisitor
     {
+        private readonly Stack<Lazy<HashSet<string>?>> scopes = new();
+
+        public override void ExplicitVisit(QuerySpecification node)
+        {
+            if (!owner.objects || node.FromClause is not { } from)
+            {
+                base.ExplicitVisit(node);
+                return;
+            }
+            // The SELECT list precedes FROM. Keep outer aliases visible to correlated calls.
+            scopes.Push(new(() => owner.InspectionQualifiers(from)));
+            try { base.ExplicitVisit(node); }
+            finally { scopes.Pop(); }
+        }
+
         public override void Visit(NamedTableReference node) => owner.RememberUse(node.SchemaObject);
         public override void Visit(VariableTableReference node) => owner.RememberUse(node.Variable);
 
@@ -68,8 +117,15 @@ internal sealed partial class TsqlQueryHints
 
         public override void Visit(FunctionCall node)
         {
-            if (node.CallTarget is not MultiPartIdentifierCallTarget { MultiPartIdentifier: { } qualifier } ||
+            if (!owner.objects || owner.OverBudget ||
+                node.CallTarget is not MultiPartIdentifierCallTarget { MultiPartIdentifier: { } qualifier } ||
                 qualifier.Identifiers.Count is not (1 or 2)) return;
+            if (qualifier.Identifiers is [{ Value: { } head }, _])
+            {
+                var key = Key(head);
+                foreach (var scope in scopes)
+                    if (scope.Value is not { } names || names.Contains(key)) return;
+            }
             Routine([.. qualifier.Identifiers, node.FunctionName], new(qualifier.StartOffset, Span(node.FunctionName).End), null);
         }
 

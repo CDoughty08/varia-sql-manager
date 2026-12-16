@@ -15,14 +15,14 @@ import { isQueryDocument } from '../documents'
 import type { QueryRunEvidence, QueryRunEvidenceService } from '../services/query-run-evidence'
 import type { DescribeOutputService, DescribeOwner } from '../languages/DescribeOutputService'
 import { monacoEscapeContextKeys, peekCardContextKey } from '../languages/EditorPeekService'
-import { QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
-import type { QueryHintAppearance, QueryHintLabel } from './query-hint-layout'
+import { hasHintText, QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
+import { limitHintLabels, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
 import { queryHintActions, type QueryHintAction } from './query-hint-actions'
 import { isRunHint, runLabels, runOptions, runOverlay } from './query-hint-runs'
 import { activeScope, projectionLabels } from './query-hint-projections'
 import { estimateLabels, estimateOverlay, estimateStatement } from './query-hint-estimates'
 import { mergeOutputSchema, withObservedSchema } from './query-hint-output-schema'
-import { inspectionLabels } from './query-hint-inspection'
+import { inspectionLabels, inspectionReason } from './query-hint-inspection'
 import { activateInspection } from './query-hint-inspection-actions'
 import { WildcardHints } from './query-hint-wildcards'
 import { QueryHintTrace } from './query-hint-trace-view'
@@ -52,6 +52,7 @@ interface Binding {
   readonly id: string
   readonly model: Model
   readonly provider: ProviderId
+  readonly connected: boolean
   readonly key: string
 }
 
@@ -65,6 +66,7 @@ interface Slot {
   binding?: Binding
   watch?: Disposable
   demand?: Demand
+  tracePolicy?: string
   view?: QueryHintView
   facts?: QueryHintsResult
   run?: QueryRunEvidence
@@ -75,10 +77,16 @@ interface Slot {
   held: boolean
   reveal: boolean
   picker?: number
-  inspection?: number
+  inspection?: { session: number, local: boolean }
   labels?: readonly QueryHintLabel[]
   stars?: WildcardHints
 }
+
+// Compare the effective mode only. An override for another provider cannot invalidate this trace.
+const traceOptions = activeHintSettings.definitions.filter(({ key }) =>
+  key.startsWith('textEditor.queryHints.trace.') && !key.endsWith('.mode'))
+const tracePolicy = (values: SettingsValues, view: HintView) =>
+  JSON.stringify([resolveHintMode(values, 'trace', view).mode, ...traceOptions.map(({ key }) => values[key])])
 
 const appearance = (values: SettingsValues): QueryHintAppearance => ({
   align: values['textEditor.queryHints.appearance.align'],
@@ -148,19 +156,13 @@ export class QueryHintController implements Disposable {
     let session = 0
     this.stops = [
       deps.runs?.subscribe(id => {
-        for (const slot of this.slots.values()) if (slot.binding?.id === id) this.present(slot)
-      }) ?? (() => {}),
-      deps.bigQueryCost?.subscribeHintEvidence(id => {
-        for (const slot of this.slots.values()) if (slot.binding?.id === id && slot.binding.provider === 'bigquery') {
-          // Expire old estimate actions immediately, keeping the graph identity so that a
-          // subsequent eviction still retires any trace and wildcard mappings before paint.
-          const facts = slot.facts
-          this.clearLabels(slot)
-          slot.facts = facts
-          slot.cursor = undefined
-          this.queue(slot)
+        for (const slot of this.slots.values()) {
+          if (slot.binding?.id !== id) continue
+          if (!sameBinding(slot.binding, this.binding(slot))) return this.sync()
+          this.present(slot)
         }
       }) ?? (() => {}),
+      deps.bigQueryCost?.subscribeHintEvidence(id => this.refreshEstimates(id)) ?? (() => {}),
       () => bus.dispose(),
       deps.describeOutput.subscribe(() => {
         for (const slot of this.slots.values()) {
@@ -179,14 +181,15 @@ export class QueryHintController implements Disposable {
       }),
       settings.subscribe(() => {
         const next = settings.getSnapshot()
-        const repaint = activeHintSettings.definitions.some(({ key }) => previous.values[key] !== next.values[key]) ||
-          previous.values['queryExecution.bigQuery.costThreshold'] !== next.values['queryExecution.bigQuery.costThreshold'] ||
+        const repaint = activeHintSettings.definitions.some(({ key }) => previous.values[key] !== next.values[key])
+        const estimates = previous.values['queryExecution.bigQuery.costThreshold'] !== next.values['queryExecution.bigQuery.costThreshold'] ||
           previous.values['queryExecution.bigQuery.showCost'] !== next.values['queryExecution.bigQuery.showCost'] ||
           previous.values['textEditor.googleSql.dryRunDiagnostics'] !== next.values['textEditor.googleSql.dryRunDiagnostics']
         if (previous.values['textEditor.queryHints.hold'] !== next.values['textEditor.queryHints.hold']) {
           for (const slot of this.slots.values()) this.release(slot)
         }
         previous = next
+        if (estimates && !repaint) this.refreshEstimates()
         this.sync(repaint)
       }),
       this.service.subscribe(() => {
@@ -256,16 +259,15 @@ export class QueryHintController implements Disposable {
     }
     const slot: Slot = {
       editor: instance, page, dispose: release, visible: false, composing: false, held: false, reveal: false,
-      trace: new QueryHintTrace(instance, this.deps.quickInput, graph => !!slot.binding &&
+      trace: new QueryHintTrace(instance, this.deps.quickInput, (graph, ownerOnly) => !!slot.binding &&
         this.deps.documents.getSnapshot().activeId === slot.binding.id && this.target(slot.binding.id) === slot &&
-        slot.binding.model.getVersionId() === graph.version && (slot.stars
+        slot.binding.model.getVersionId() === graph.version && (slot.stars && !ownerOnly
           ? slot.stars.current(graph, this.service.get(slot.binding.model))
           : this.service.get(slot.binding.model) === graph))
     }
     this.slots.set(instance, slot)
     const refresh = () => {
       if (!slot.stars) return
-      slot.cursor = undefined
       this.queue(slot)
     }
     const subscriptions = [
@@ -275,7 +277,10 @@ export class QueryHintController implements Disposable {
       instance.onDidChangeModel(sync),
       instance.onDidChangeModelLanguage(sync),
       instance.onDidChangeModelContent(() => this.edited(slot)),
-      instance.onDidChangeCursorSelection(() => this.queue(slot)),
+      instance.onDidChangeCursorSelection(({ selection, secondarySelections }) => {
+        slot.trace.selectionChanged(selection, secondarySelections.length > 0)
+        this.queue(slot)
+      }),
       instance.onDidCompositionStart(() => { slot.composing = true; sync() }),
       instance.onDidCompositionEnd(() => { slot.composing = false; sync() }),
       instance.onDidFocusEditorText(() => { this.focused = slot }),
@@ -312,7 +317,7 @@ export class QueryHintController implements Disposable {
       this.sessions.get(id), query?.session?.spid, doc.sessionNotice, queries.executionVersion(id),
       provider === 'bigquery' && [doc.bigQueryMode ?? prefs.values['queryExecution.bigQuery.queryMode'], queries.sessionLocation(id),
         bq?.defaultProject, bq?.defaultProjectSet, bq?.defaultDataset, bq?.tempTableCount, bq?.transaction]])
-    return { id, model, provider, key }
+    return { id, model, provider, connected: !!binding.context.connectionId, key }
   }
 
   private view(slot: Slot, binding: Binding): HintView {
@@ -329,6 +334,24 @@ export class QueryHintController implements Disposable {
     return runOptions(prefs.values, tab?.provider === provider ? tab : { provider })
   }
 
+  private refreshEstimates(id?: string) {
+    for (const slot of this.slots.values()) {
+      const binding = slot.binding
+      if (!binding?.connected || binding.provider !== 'bigquery' || id !== undefined && binding.id !== id) continue
+      this.refreshEvidence(slot, slot.run)
+    }
+  }
+
+  /** Expire actions immediately, retaining local navigation while the analysis is unchanged.
+   * Keep the graph identity so a subsequent eviction still retires the trace before paint. */
+  private refreshEvidence(slot: Slot, run: QueryRunEvidence | undefined) {
+    const facts = slot.facts
+    this.clearLabels(slot, true)
+    slot.facts = facts
+    slot.run = run
+    this.queue(slot)
+  }
+
   /** Called only by the existing dry-run scheduler. No setting or editor action starts a request here. */
   estimateOptions(id: string) {
     const values = this.deps.settings.getSnapshot().values
@@ -336,7 +359,7 @@ export class QueryHintController implements Disposable {
     if (!this.disposed && values['textEditor.googleSql.dryRunDiagnostics']) {
       for (const slot of this.slots.values()) {
         const binding = slot.binding
-        if (binding?.id !== id || binding.provider !== 'bigquery' || !sameBinding(binding, this.binding(slot))) continue
+        if (binding?.id !== id || binding.provider !== 'bigquery' || !binding.connected || !sameBinding(binding, this.binding(slot))) continue
         const view = this.view(slot, binding)
         const wants = (hint: ActiveHintId) => requestsHint(resolveHintMode(values, hint, view).mode, view.reveal)
         schema ||= values['textEditor.queryHints.estimatedSchema'] && (wants('outputType') || wants('nullability'))
@@ -386,8 +409,8 @@ export class QueryHintController implements Disposable {
       if (next?.id !== this.deps.documents.getSnapshot().activeId) {
         this.closePicker(slot)
         slot.trace.closePicker()
+        slot.stars?.closePicker()
       }
-      if (repaint === true || repaint === next?.id) slot.trace.reset()
       if (!sameBinding(slot.binding, next)) {
         this.unbind(slot)
         slot.binding = next
@@ -395,20 +418,42 @@ export class QueryHintController implements Disposable {
       }
       if (next && resolveHintMode(this.deps.settings.getSnapshot().values, 'describeSchema', this.view(slot, next)).mode === 'off')
         this.deps.describeOutput.invalidate(slot.editor)
+      const reconfigure = repaint === true || repaint === next?.id
+      if (next && (reconfigure || slot.tracePolicy === undefined)) {
+        const { values } = this.deps.settings.getSnapshot()
+        const policy = tracePolicy(values, this.view(slot, next))
+        if (slot.tracePolicy !== policy || (slot.facts?.items.length ?? 0) > values['textEditor.queryHints.maxItems']) slot.trace.reset()
+        slot.tracePolicy = policy
+      }
       const previous = slot.demand
       slot.demand = next && this.requested(slot, next)
       if (next?.provider === 'bigquery') this.deps.bigQueryCost?.reconcileHintOptions(next.id)
-      if (previous?.families.join() !== slot.demand?.families.join() || previous?.typingPause !== slot.demand?.typingPause) changed = true
+      const familiesChanged = previous?.families.join() !== slot.demand?.families.join()
+      if (familiesChanged || previous?.typingPause !== slot.demand?.typingPause) changed = true
+      if (previous?.families.includes('trace') && !slot.demand?.families.includes('trace')) slot.trace.reset()
       if (!slot.demand) {
         slot.watch?.dispose()
         slot.watch = undefined
       }
-      if (repaint === slot && previous?.families.includes('trace') && slot.demand?.families.includes('trace')) {
-        // A temporary reveal repaints labels. Preserve the origin and hop on the same verified trace.
-        // present() still retires the trace if the service replaces or withdraws its graph.
+      if ((reconfigure || repaint === slot) && previous?.families.includes('trace') && slot.demand?.families.includes('trace')) {
+        // Changing the requested families can evict this graph synchronously in demandChanged.
+        if (familiesChanged) slot.trace.suspendPin()
+        else if (reconfigure && slot.stars && slot.facts) {
+          // Rebuilding the wildcard view also replaces its stitched graph. Save the
+          // route while it still owns the view and re-prove it after resolution.
+          slot.trace.suspendPin({ previous: slot.facts, next: slot.facts })
+        }
+        if (reconfigure) {
+          // A setting can revoke a pending expansion without changing the requested families.
+          slot.stars?.dispose()
+          slot.stars = undefined
+        }
+        // Reveal can hide an action without changing the graph. Retire its grant before the next frame.
+        this.closeInspection(slot)
+        slot.labels = undefined
         slot.cursor = undefined
         this.queue(slot)
-      } else if (repaint === true || repaint === slot || repaint === next?.id) this.clearView(slot)
+      } else if (reconfigure || repaint === slot) this.clearView(slot)
     }
     if (changed) this.demandChanged.emit()
     for (const slot of this.slots.values()) {
@@ -424,6 +469,7 @@ export class QueryHintController implements Disposable {
     if (this.menuOwner === slot) this.menuOwner = undefined
     this.release(slot)
     slot.trace.reset()
+    slot.tracePolicy = undefined
     slot.binding = slot.demand = undefined
     this.deps.describeOutput.invalidate(slot.editor)
     if (prior?.provider === 'bigquery') this.deps.bigQueryCost?.reconcileHintOptions(prior.id)
@@ -453,8 +499,8 @@ export class QueryHintController implements Disposable {
     this.clearLabels(slot)
   }
 
-  private clearLabels(slot: Slot) {
-    this.closeInspection(slot)
+  private clearLabels(slot: Slot, keepLocal = false) {
+    if (!keepLocal || !slot.inspection?.local) this.closeInspection(slot)
     if (slot.frame !== undefined) slot.page.defaultView?.cancelAnimationFrame(slot.frame)
     slot.frame = undefined
     clearTimeout(slot.clock)
@@ -467,6 +513,9 @@ export class QueryHintController implements Disposable {
     const graph = slot.binding && slot.demand && slot.watch && this.service.get(slot.binding.model)
     const run = slot.binding && this.deps.runs?.evidence(slot.binding.id, slot.binding.model)
     if (slot.facts === graph && slot.run === run || (graph || run) && slot.frame !== undefined && !slot.facts && !slot.run) return
+    if (graph && slot.facts === graph) return this.refreshEvidence(slot, run)
+    // Only an attachment recheck can replace a cached graph without an intervening invalidation.
+    if (slot.facts && graph) slot.trace.suspendPin({ previous: slot.facts, next: graph })
     this.clearView(slot)
     if (graph || run) this.queue(slot)
   }
@@ -509,21 +558,25 @@ export class QueryHintController implements Disposable {
           editor, model, facts, resolver: this.deps.sqlQuickFixes, quickInput, budget: describe.hintBudget,
           current: () => slot.stars === stars && slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
             this.service.get(model) === facts && model.getVersionId() === facts.version,
+          beforeRefresh: () => slot.trace.suspendPin({ previous: facts, next: facts }),
           repaint: () => { slot.cursor = undefined; this.queue(slot) }
         })
         slot.stars = stars
       }
-      slot.stars.refresh(mappings ? values['textEditor.queryHints.maxItems'] : undefined)
+      // Normal scrolling and reflow are handled by the view. Replacing unchanged actions
+      // would retire an open reference or schema list for the same editor and facts.
+      if (slot.stars.refresh(mappings ? values['textEditor.queryHints.maxItems'] : undefined)) slot.cursor = undefined
     }
     const graph = slot.stars?.graph ?? facts
     // Keep a command waiting for the same snapshot's visible wildcard resolutions.
     if (slot.stars?.resolving) slot.trace.retire()
-    else if (graph && slot.demand?.families.includes('trace')) slot.trace.update(graph, values, view)
-    if (slot.facts === facts && slot.run === run && slot.cursor === cursor) return
+    else if (graph && slot.demand?.families.includes('trace')) slot.trace.update(graph, values, view, facts)
+    const unchanged = slot.facts === facts && slot.run === run && slot.cursor === cursor
+    if (unchanged && slot.labels) return
     slot.cursor = cursor
     const actions: QueryHintAction[] = []
     const text = model.getValue()
-    const cost = binding.provider === 'bigquery' ? this.deps.bigQueryCost : undefined
+    const cost = binding.provider === 'bigquery' && binding.connected ? this.deps.bigQueryCost : undefined
     const limit = values['textEditor.queryHints.maxItems']
     const estimate = facts && facts.items.length <= limit && cost?.hintEvidence(binding.id, model)
     const root = facts && estimate && estimateStatement(facts, estimate.span, text)
@@ -532,7 +585,7 @@ export class QueryHintController implements Disposable {
     const observed = facts && facts.items.length <= limit && run && values['textEditor.queryHints.resultSchema'] ? runOverlay(facts, run) : undefined
     const overlay = withObservedSchema(facts && schema ? mergeOutputSchema(facts, { ...schema, provider: 'sqlserver', evidence: 'described' })
       : facts && estimate && root && values['textEditor.queryHints.estimatedSchema']
-        ? estimateOverlay(facts, root.id, estimate, values['textEditor.queryHints.outputType.depth']) : undefined, observed)
+        ? estimateOverlay(facts, root.id, estimate) : undefined, observed)
     const context = { text, caret, selections, settings: values, view, overlay }
     const items: QueryHintLabel[] = graph ? projectionLabels(graph, context).map(({ anchor, label, evidence, projection, priority }) => {
       const { lineNumber, column } = model.getPositionAt(anchor)
@@ -547,11 +600,17 @@ export class QueryHintController implements Disposable {
     }
     const authorized = () => current() && this.deps.documents.getSnapshot().activeId === binding.id &&
       this.target(binding.id) === slot && samePosition()
+    const localInspectionCurrent = () => !!facts && slot.facts === facts && slot.binding === binding &&
+      sameBinding(binding, this.binding(slot)) && this.service.get(model) === facts && model.getVersionId() === facts.version &&
+      this.deps.documents.getSnapshot().activeId === binding.id && this.target(binding.id) === slot && samePosition()
     if (slot.stars) items.push(...slot.stars.labels(values, view, caret, selections, actions))
     if (facts) for (const { anchor, label, evidence, priority, action, icon } of inspectionLabels(facts, context)) {
       const { lineNumber, column } = model.getPositionAt(anchor)
       const index = action && actions.push(() => activateInspection(action, {
-        editor, model, provider: binding.provider, current: authorized, picker: session => { slot.inspection = session }
+        // Once opened, a local schema or references picker depends only on this same graph and
+        // selection. An unrelated dry-run completion can replace the estimate labels meanwhile.
+        editor, model, provider: binding.provider, current: action.kind === 'peek' ? authorized : localInspectionCurrent,
+        picker: session => { slot.inspection = session === undefined ? undefined : { session, local: true } }
       }, this.deps)) - 1
       items.push({ line: lineNumber, column, statement: true, label, evidence, priority, action: index, icon })
     }
@@ -569,7 +628,7 @@ export class QueryHintController implements Disposable {
           onDidAccept: () => { if (sameBinding(binding, this.binding(slot))) editor.focus() },
           onDidHide: () => { slot.inspection = undefined }
         })
-        slot.inspection = quickInput.getSnapshot().session
+        slot.inspection = { session: quickInput.getSnapshot().session, local: false }
       }) - 1
     }))
     if (canDescribe && facts && facts.items.length <= limit) {
@@ -613,17 +672,9 @@ export class QueryHintController implements Disposable {
           message: kind === 'viewResults' ? 'These results are no longer available.' : 'This BigQuery job is unavailable in Job History.' })
       }) - 1
     }))
-    if (items.length > limit) {
-      items.sort((a, b) => (b.priority ?? 50) - (a.priority ?? 50))
-      items.length = limit
-      const all = actions.splice(0)
-      for (let i = 0; i < items.length; i++) {
-        const label = items[i]
-        if (label.action !== undefined) items[i] = { ...label, action: actions.push(all[label.action]) - 1 }
-      }
-    }
+    limitHintLabels(items, actions, limit)
     const same = !actions.length && slot.facts === facts && slot.run === run && sameLabels(items, slot.labels)
-    if (!same) this.clearLabels(slot)
+    if (!same) this.clearLabels(slot, unchanged)
     // Repaint only at the next relative-time boundary. Do not close a picker while it owns focus.
     if (refresh !== undefined && !slot.clock && items.length) slot.clock = setTimeout(() => {
       slot.clock = undefined
@@ -722,7 +773,7 @@ export class QueryHintController implements Disposable {
     return true
   }
 
-  inspect(id: string) {
+  inspect(id: string, onMissing?: (reason?: string) => void) {
     const slot = this.target(id)
     if (!slot || this.isMuted(id)) return false
     if (slot.frame !== undefined) {
@@ -730,7 +781,18 @@ export class QueryHintController implements Disposable {
       slot.frame = undefined
       this.paint(slot)
     }
-    return slot.view?.inspect() ?? false
+    const view = slot.view
+    const { binding, facts } = slot
+    const reason = binding && facts && facts === this.service.get(binding.model) && facts.version === binding.model.getVersionId()
+      ? facts.reasons[0] : undefined
+    if (!view?.inspect()) {
+      onMissing?.(reason && inspectionReason[reason])
+      return false
+    }
+    const { quickInput } = this.deps
+    if (reason && view === slot.view && quickInput.purpose === 'queryHints')
+      quickInput.setMessage({ severity: 'info', text: inspectionReason[reason] })
+    return true
   }
 
   canTrace(id: string) {
@@ -742,27 +804,41 @@ export class QueryHintController implements Disposable {
   }
 
   hasTrace(id: string) { return !!this.target(id)?.trace.visible }
+  canClearTrace(id: string) { return !!this.target(id)?.trace.canClear }
   canStepTrace(id: string) { return !!this.target(id)?.trace.navigable }
-  trace(id: string) { return this.requestTrace(id, false) }
-  inspectTrace(id: string) { return this.target(id)?.trace.inspect() || this.requestTrace(id, true) }
+  trace(id: string, onMissing?: () => void) { return this.requestTrace(id, false, onMissing) }
+  inspectTrace(id: string, onMissing?: () => void) { return this.target(id)?.trace.inspect() || this.requestTrace(id, true, onMissing) }
   stepTrace(id: string, delta: 1 | -1) { return !!this.target(id)?.trace.step(delta) }
   returnTrace(id: string) { return !!this.target(id)?.trace.returnToOrigin() }
 
-  private requestTrace(id: string, inspect: boolean) {
+  private requestTrace(id: string, inspect: boolean, onMissing?: () => void) {
     const slot = this.target(id)
-    if (!slot?.binding || !this.canTrace(id) || !slot.trace.request(inspect)) return false
+    if (!slot?.binding || !this.canTrace(id)) return false
+    const binding = slot.binding
+    if (!hasHintText(binding.model)) return false
+    const command = slot.trace.request(inspect)
+    if (!command) return false
     slot.cursor = undefined
     this.sync()
-    if (slot.binding && this.service.get(slot.binding.model)) {
+    if (slot.binding !== binding) return false
+    if (this.service.get(binding.model)) {
       this.paint(slot)
-      return !!slot.stars?.resolving || slot.trace.visible
+      // A viewport change can defer even a cached command until its stars resolve.
+      if (slot.stars?.resolving) {
+        command.onMissing = onMissing
+        return true
+      }
+      return slot.trace.visible
     }
+    // Cached failures are reported by the caller. A pending command owns its deferred feedback.
+    command.onMissing = onMissing
+    this.service.requestMissing(binding.model)
     return true
   }
 
   clearTrace(id: string) {
     const slot = this.target(id)
-    if (!slot || !(slot.trace.visible || slot.trace.explicit)) return false
+    if (!slot?.trace.canClear) return false
     slot.trace.reset(true)
     this.sync()
     return true
@@ -840,7 +916,7 @@ export class QueryHintController implements Disposable {
 
   private closeInspection(slot: Slot) {
     const { quickInput } = this.deps
-    if (slot.inspection !== undefined && quickInput.getSnapshot().session === slot.inspection) quickInput.hide('blur')
+    if (slot.inspection && quickInput.getSnapshot().session === slot.inspection.session) quickInput.hide('blur')
     slot.inspection = undefined
   }
 
@@ -880,6 +956,7 @@ export class QueryHintController implements Disposable {
     for (const slot of this.slots.values()) if (!owner || owner === slot.page.defaultView) {
       this.closePicker(slot)
       slot.trace.closePicker()
+      slot.stars?.closePicker()
       this.clearReveal(slot)
     }
   }

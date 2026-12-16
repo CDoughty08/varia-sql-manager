@@ -26,7 +26,7 @@ export function runOverlay(facts: QueryHintsResult, run: QueryRunEvidence) {
   const fields = run.schema
   if (run.kind !== 'select' || facts.provider !== run.provider || !fields?.length) return
   const root = facts.items.find(item => item.kind === 'scope' && item.parent === undefined && item.returnsRows &&
-    item.span.start === run.span.start && item.span.end === run.span.end)
+    item.span.start === run.span.start && (item.span.end === run.span.end || item.span.end === run.schemaEnd))
   if (!root) return
   const columns = facts.items.flatMap(item => {
     if (item.kind !== 'output' || item.scope !== root.id || !item.ordinal) return []
@@ -34,7 +34,7 @@ export function runOverlay(facts: QueryHintsResult, run: QueryRunEvidence) {
     return field ? [{ ordinal: item.ordinal, span: item.span, name: field.name, type: observedType(field.type, run.provider), nullable: field.nullable }] : []
   })
   if (columns.length !== fields.length) return
-  return mergeOutputSchema(facts, { provider: run.provider, version: facts.version, statement: run.span, columns, evidence: 'observed' })
+  return mergeOutputSchema(facts, { provider: run.provider, version: facts.version, statement: root.span, columns, evidence: 'observed' })
 }
 
 type Span = { start: number, end: number }
