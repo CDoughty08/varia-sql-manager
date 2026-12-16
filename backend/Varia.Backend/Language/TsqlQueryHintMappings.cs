@@ -29,7 +29,7 @@ internal sealed partial class TsqlQueryHints
             // A known local write is useful even without a proven destination list. Never pair by table order.
             var id = slots.Count;
             slots.Add((new(id, "scope", Span(statement)), null));
-            WriteUse(insert, id);
+            WriteUse(insert, id, statement.WithCtesAndXmlNamespaces);
             if (slots.Count == id + 1) slots.RemoveAt(id);
             facts.Incomplete("unsupported");
             return;
@@ -75,7 +75,7 @@ internal sealed partial class TsqlQueryHints
         }
     }
 
-    private bool Targets(InsertSpecification insert, QueryHintSpan span)
+    private bool Targets(InsertSpecification insert, QueryHintSpan span, WithCtesAndXmlNamespaces? clause = null)
     {
         if (insert.Columns.Count >= QueryHintBuilder.MaxItems - slots.Count)
         {
@@ -116,7 +116,7 @@ internal sealed partial class TsqlQueryHints
             slots.Add((new(slots.Count, "target", Span(column), Scope: root, Ordinal: slots.Count - root,
                 Name: new(label, "syntax")), null));
         }
-        WriteUse(insert, root);
+        WriteUse(insert, root, clause);
         return true;
     }
 
@@ -134,7 +134,7 @@ internal sealed partial class TsqlQueryHints
             (!sets || branches.Count == 1) && (!starLabels || known)) return;
         var root = slots.Count;
         if (insert is null) slots.Add((new(root, "scope", span, ReturnsRows: true), null));
-        else if (!Targets(insert, span)) return;
+        else if (!Targets(insert, span, clause)) return;
         if (!With(clause, root)) return;
 
         // Prove the entire route before publishing even a matching prefix. Each nested output keeps

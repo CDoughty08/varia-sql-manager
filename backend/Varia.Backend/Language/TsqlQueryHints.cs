@@ -71,6 +71,9 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
 
     private void Plan(TSqlScript script)
     {
+        // PlanStars proves its own inputs and never expands temporary tables. A
+        // wildcard-only request must not spend its graph on unrelated declarations.
+        var bindDeclarations = Projections || inserts || sets || trace || lineage;
         foreach (var batch in script.Batches)
         {
             variables.Clear();
@@ -118,16 +121,16 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                         if (!SourceFree(assignment.Expression)) sourceFreeLocals.Remove(Key(assignment.Variable.Name));
                         break;
                     case DeclareTableVariableStatement { Body: { } body }:
-                        DeclareTable(statement, body.VariableName, body.Definition, variable: true);
+                        if (bindDeclarations) DeclareTable(statement, body.VariableName, body.Definition, variable: true);
                         break;
                     case CreateTableStatement create when Temp(create.SchemaObjectName):
-                        DeclareTable(statement, create.SchemaObjectName.BaseIdentifier, create.Definition, variable: false);
+                        if (bindDeclarations) DeclareTable(statement, create.SchemaObjectName.BaseIdentifier, create.Definition, variable: false);
                         break;
                     case DropTableStatement drop when drop.Objects.All(Temp):
                         foreach (var dropped in drop.Objects) temps.Remove(Key(dropped.BaseIdentifier.Value));
                         break;
                     case SelectStatement { Into: { } into } select when Temp(into):
-                        Into(select);
+                        if (bindDeclarations) Into(select);
                         break;
                     case SelectStatement { Into: null } select:
                         InvalidateAssignments(select.QueryExpression);
@@ -172,7 +175,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             // Keep local declarations visible even when their consumer joins another table.
             if (!wildcard && !Flat(query) && !trace && !lineage &&
                 query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference] &&
-                !(select.WithCtesAndXmlNamespaces is not null && query.FromClause?.TableReferences is [QualifiedJoin]))
+                !HasJoinedLocal(query.FromClause, select.WithCtesAndXmlNamespaces))
             {
                 facts.Incomplete("unsupported");
                 return;

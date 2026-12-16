@@ -59,7 +59,7 @@ internal sealed partial class GoogleSqlQueryHints
             return true;
         }
         var branches = new List<Branch>();
-        if (!Branches(query, branches, definition is not null)) return Reject("unsupported");
+        if (!Branches(query, branches, definition is not null, insert is not null && inserts)) return Reject("unsupported");
         if (insert is not null && !Projects && !inserts && !Follow && !stars && branches.Count == 1) return true;
 
         // Never pair a prefix of a mismatched positional set. Named sets can have unmatched
@@ -217,8 +217,11 @@ internal sealed partial class GoogleSqlQueryHints
     }
 
     // Long unparenthesized UNION ALL chains are left-deep, independent of the parser's depth limit.
-    private bool Branches(GoogleSqlQueryExpression query, List<Branch> branches, bool local)
+    private bool Branches(GoogleSqlQueryExpression query, List<Branch> branches, bool local, bool mapsInput)
     {
+        // An enabled mapping family does not make an unrelated standalone join eligible.
+        // An INSERT input, a set arm and their local definitions can need positional proof.
+        mapsInput |= local && (inserts || sets);
         // A trailing ORDER BY or LIMIT belongs at the end of the entire chain. A grouped
         // arm can also have its own clauses inside the parentheses.
         var pending = new Stack<(GoogleSqlQueryExpression, GoogleSqlSetOperationExpression?, bool)>();
@@ -231,8 +234,8 @@ internal sealed partial class GoogleSqlQueryHints
             {
                 case GoogleSqlSelectExpression select when Flat(select) || SimpleProjection(select) &&
                     (Follow || select.FromClause?.Source is GoogleSqlSubqueryTableExpression ||
-                        (inserts || sets || Projects && (local || ctes.Count > 0)) &&
-                            select.FromClause?.Source is GoogleSqlJoinTableExpression ||
+                        select.FromClause?.Source is GoogleSqlJoinTableExpression join &&
+                            (mapsInput || Projects && (local || ctes.Count > 0 || HasJoinedLocal(join))) ||
                         request.WantsStars && (local || select.Items.Any(Star))):
                     if (!allowTail && (select.OrderByClause is not null || select.LimitClause is not null)) return false;
                     if (HasInvalidOperand(select)) return false;
@@ -244,6 +247,7 @@ internal sealed partial class GoogleSqlQueryHints
                     pending.Push((parens.Inner, operation, true));
                     break;
                 case GoogleSqlSetOperationExpression { ModifierKeyword: { } modifier } set:
+                    mapsInput |= sets;
                     if (!allowTail && (set.OrderByClause is not null || set.LimitClause is not null)) return false;
                     if (ordinals && set.OrderByClause is not null) facts.Incomplete("unsupported");
                     if (!modifier.IsKeyword("DISTINCT") && !(set.OperatorKeyword.IsKeyword("UNION") && modifier.IsKeyword("ALL"))) return false;

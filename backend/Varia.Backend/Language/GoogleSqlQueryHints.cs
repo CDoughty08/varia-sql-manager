@@ -253,7 +253,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         var source = select.FromClause?.Source as GoogleSqlTableReference;
         var wildcard = request.WantsStars && select.Items.Any(Star);
         if (Follow || wildcard || ctes.Count > 0 || temporary.Count > 0 ||
-            (inserts || sets || Projects && definition is not null) && select.FromClause?.Source is GoogleSqlJoinTableExpression ||
+            (inserts || sets || Projects) && select.FromClause?.Source is GoogleSqlJoinTableExpression ||
             select.FromClause?.Source is GoogleSqlSubqueryTableExpression)
         {
             if (!ReadSources(select.FromClause?.Source, scope, sources)) return false;
