@@ -104,13 +104,19 @@ export function runLabels(run: QueryRunEvidence, context: RunPresentation): Quer
       : unit === 'seconds' ? (run.elapsedMs / 1000).toFixed(3) + ' s' : formatDuration(run.elapsedMs)
     add('duration', (detailed('duration') ? 'Elapsed ' : '') + duration, 'Elapsed time for this execution')
   }
+  const truncation = run.truncated ? ' · truncated' : ''
+  const limits = (run.columnsTruncated ? ' · columns omitted' : '') + (run.cellsTruncated ? ' · cell values shortened' : '')
   if (visible('rowCount') && (!run.truncated || settings['textEditor.queryHints.rowCount.truncated'])) {
     if (run.kind === 'dml' && settings['textEditor.queryHints.rowCount.affected'] && valid(run.affectedRows)) {
       add('rowCount', (detailed('rowCount') ? 'Reported ' : '') + rows(run.affectedRows) + ' affected',
-        'The provider count can include changes made by triggers.')
+        run.provider === 'bigquery' ? 'BigQuery reported this many rows affected by the statement.'
+          : 'The SQL Server count can include changes made by triggers.')
     } else if (run.kind === 'select' && settings['textEditor.queryHints.rowCount.returned']) {
       const details: string[] = []
-      if (valid(run.returnedRows)) details.push(rows(run.returnedRows) + (run.truncated ? ' read' : ' returned'))
+      if (valid(run.returnedRows)) {
+        const partialRows = run.truncated && run.returnedRows !== run.retainedRows
+        details.push(rows(run.returnedRows) + (partialRows ? ' read' : ' returned'))
+      }
       if (run.provider === 'bigquery' && valid(run.remoteRows) && (run.remoteRows !== run.returnedRows || detailed('rowCount'))) {
         details.push(rows(run.remoteRows) + ' in BigQuery')
       }
@@ -118,15 +124,14 @@ export function runLabels(run: QueryRunEvidence, context: RunPresentation): Quer
         details.push(rows(run.retainedRows) + ' retained at completion')
       }
       if (details.length) {
-        const suffix = run.truncated ? ' · truncated' : ''
         const summary = details.join(' · ')
-        add('rowCount', (detailed('rowCount') ? summary : details[0]) + suffix, summary + suffix)
+        add('rowCount', (detailed('rowCount') ? summary : details[0]) + truncation, summary + truncation + limits)
       }
     }
   }
   if (run.kind === 'select' && run.grid && visible('viewResults') && (!run.truncated || settings['textEditor.queryHints.viewResults.truncated'])) {
-    const suffix = run.truncated ? ' · truncated' : ''
-    add('viewResults', (detailed('viewResults') ? 'View retained results' : 'View results') + suffix, 'Open the retained result grid' + suffix)
+    add('viewResults', (detailed('viewResults') ? 'View retained results' : 'View results') + truncation,
+      'Open the retained result grid' + truncation + limits)
   }
   if (run.historyId && run.kind !== 'estimate' && visible('viewHistory') && settings['environment.queryHistory.enabled']
     && (run.kind !== 'run' || settings['textEditor.queryHints.viewHistory.includeBatch'])) {

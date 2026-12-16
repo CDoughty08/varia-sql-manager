@@ -62,10 +62,11 @@ describe('Describe output schema IPC', () => {
   })
 })
 
-function fixture(budget = new HintCacheBudget()) {
+function fixture(budget = new HintCacheBudget(), source = text) {
   const quickInput = new QuickInputService({ capture: () => null, restore: vi.fn() })
   const describe = vi.fn<VariaApi['languageDescribeOutput']>(async () => ({ ok: true, value: schema }))
   const cancel = vi.fn<VariaApi['languageCancel']>(async () => ({ ok: true, value: { cancelled: 1 } }))
+  const waitForDocumentClose = vi.fn<(id: string, signal: AbortSignal) => Promise<boolean> | undefined>()
   const state = {
     owner: true, live: true, generation: 1, epoch: 0, revision: 1, bindingRevision: 0, version: 1, enabled: true, selected: false, activeId: id,
     provider: 'sqlserver', query: {} as object, multiMode: undefined as string | undefined, database: request.database, server: 'Example'
@@ -75,7 +76,7 @@ function fixture(budget = new HintCacheBudget()) {
   const changes = new Emitter<void>(), cursor = new Emitter<void>()
   const event = (f: () => void) => changes.subscribe(f)
   const model = {
-    isDisposed: () => false, getVersionId: () => state.version, getValue: vi.fn(() => text), getValueLength: () => text.length,
+    isDisposed: () => false, getVersionId: () => state.version, getValue: vi.fn(() => source), getValueLength: () => source.length,
     getPositionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 }), onWillDispose: event, onDidChangeContent: event
   }
   const editor = {
@@ -102,13 +103,13 @@ function fixture(budget = new HintCacheBudget()) {
     connections: {
       ...store, isLiveSqlServer: () => state.live, get: () => ({ id: connectionId, generation: 1, server: state.server, database: request.database, bindingRevision: state.bindingRevision })
     },
-    sqlLanguage: { ...store, hintBinding: () => ({
+    sqlLanguage: { ...store, waitForDocumentClose, hintBinding: () => ({
       key: 'key', epoch: state.epoch, documentId: id, generation: 1,
       context: { providerId: 'sqlserver', connectionId, database: state.database }
     }) }
   } as unknown as ConstructorParameters<typeof DescribeOutputService>[0], budget)
   onTestFinished(() => { service.dispose(); quickInput.dispose(); signal.dispose(); changes.dispose(); cursor.dispose(); indexSignal.dispose() })
-  return { service, state, quickInput, describe, cancel, owner, editor, model, signal, cursor, changes, notifications, indexes, indexSignal }
+  return { service, state, quickInput, describe, cancel, owner, editor, model, signal, cursor, changes, notifications, indexes, indexSignal, waitForDocumentClose }
 }
 
 describe('explicit SQL Server schema requests', () => {
@@ -138,6 +139,24 @@ describe('explicit SQL Server schema requests', () => {
     signal.emit()
     expect(service.evidence(owner)).toBeUndefined()
     expect(describe).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a long alias searchable and exposes clipped type and nullability in the row tooltip', async () => {
+    const name = 'W'.repeat(124) + 'tail'
+    const expression = 'CAST(1 AS tinyint)'
+    const sql = 'SELECT ' + expression + ' AS [' + name + ']'
+    const { service, quickInput, owner, describe } = fixture(undefined, sql)
+    describe.mockResolvedValueOnce({ ok: true, value: {
+      status: 'available', version: 1, statement: { start: 0, end: sql.length },
+      columns: [{ ordinal: 1, span: { start: 7, end: 7 + expression.length }, name, type: { base: 'tinyint' }, nullable: false }]
+    } })
+    const pending = service.describe(owner)
+    quickInput.accept(1)
+    await pending
+    quickInput.filter('tail')
+    expect(quickInput.getSnapshot().rows[0].item).toMatchObject({
+      label: '1 · ' + name, description: 'tinyint · Not null', tooltip: '1 · ' + name + ' · tinyint · Not null'
+    })
   })
 
   it('keeps the full server and database visible through filtering and keyboard selection before consent', async () => {
@@ -201,6 +220,24 @@ describe('explicit SQL Server schema requests', () => {
     expect(service.evidence(owner)).toEqual(schema)
   })
 
+  it.each([true, false])('waits for old document cleanup before reading or sending text (still current: %s)', async current => {
+    const { service, state, owner, model, quickInput, describe, waitForDocumentClose } = fixture()
+    let finish!: (ready: boolean) => void
+    waitForDocumentClose.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const pending = service.describe(owner)
+    quickInput.accept(1)
+    await Promise.resolve()
+    expect(waitForDocumentClose.mock.calls[0][0]).toBe(owner.id)
+    expect(model.getValue).not.toHaveBeenCalled()
+    expect(describe).not.toHaveBeenCalled()
+    if (!current) state.epoch++
+    finish(true)
+    await pending
+    expect(model.getValue).toHaveBeenCalledTimes(current ? 1 : 0)
+    expect(describe).toHaveBeenCalledTimes(current ? 1 : 0)
+    expect(service.evidence(owner)).toEqual(current ? schema : undefined)
+  })
+
   it('retires consent and retained schemas when the same index snapshot becomes stale again', async () => {
     const { service, quickInput, owner, describe, indexes, indexSignal } = fixture()
     const status = { builtAt: '2026-01-01T00:00:00Z', stale: 1, staleMark: 2 }
@@ -244,6 +281,20 @@ describe('explicit SQL Server schema requests', () => {
     await pending
     expect(service.evidence(owner)).toBeUndefined()
     expect(quickInput.visible).toBe(false)
+  })
+
+  it('keeps the new schema when evicting a graph synchronously repaints a second graph', async () => {
+    const budget = new HintCacheBudget(new TextEncoder().encode(JSON.stringify(schema)).length)
+    const { service, owner, quickInput } = fixture(budget)
+    const second = {}, evicted = vi.fn()
+    expect(budget.retain({}, { items: [1] }, () => budget.touch(second))).toBe(true)
+    expect(budget.retain(second, { items: [2] }, evicted)).toBe(true)
+    const pending = service.describe(owner)
+    quickInput.accept(1)
+    await pending
+    expect(evicted).toHaveBeenCalledOnce()
+    expect(service.evidence(owner)).toEqual(schema)
+    expect(quickInput.visible).toBe(true)
   })
 
   it('closes the schema inspector and discards evidence when the graph budget evicts it', async () => {

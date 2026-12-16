@@ -5,12 +5,12 @@ import * as dryRun from '../src/shared/bigquery/dry-run'
 import { methodAllows, optionsAllow } from '../src/shared/ipc/methods'
 import { validateRequest, validateResult } from '../src/main/validation'
 import { defaultSettings, type SettingKey, type SettingsValues } from '../src/shared/settings/catalog'
-import { BigQueryCostService, costOptOut, dryRunDebounceMs, dryRunMarkerOwner, type CostPromptAnswer, type CostPromptRequest } from '../src/renderer/src/services/bigquery-cost'
+import { BigQueryCostService, costOptOut, dryRunDebounceMs, dryRunMarkerOwner, type BigQueryCostDeps, type CostPromptAnswer, type CostPromptRequest } from '../src/renderer/src/services/bigquery-cost'
 import { CostPromptService, costPromptText } from '../src/renderer/src/services/bigquery-cost-prompt'
 import { costChip } from '../src/renderer/src/BigQueryCostChip'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { deferred, documentFixture } from './fixtures/documents'
-import type { QueryState } from '../src/renderer/src/services/queries'
+import { QueryService, type QueryApi, type QueryState } from '../src/renderer/src/services/queries'
 
 const connectionId = '6f1e3c1a-8b8e-4c5e-9a43-1d2b3c4d5e6f'
 const GiB = 2 ** 30
@@ -88,7 +88,8 @@ describe('cost rules', () => {
   })
 })
 
-function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { enabled: boolean; schema: boolean }) {
+function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { enabled: boolean; schema: boolean }, withRuns = false,
+  parameters?: BigQueryCostDeps['parameters']) {
   const docs = documentFixture({ provider: () => 'bigquery' })
   const values: Record<string, unknown> = { ...defaultSettings, ...settings }
   const listeners = new Set<() => void>()
@@ -111,8 +112,12 @@ function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { e
   let queries: Record<string, QueryState> = {}
   const notify = () => listeners.forEach(listener => listener())
   const warning = vi.fn()
+  const execute = vi.fn<QueryApi['execute']>()
+  const runs = withRuns ? new QueryService(docs.documents, {
+    execute, cancel: vi.fn(), confirmSessions: vi.fn(), querySessionState: vi.fn()
+  }, connections.get, docs.events, { begin: vi.fn(), finish: vi.fn() }) : undefined
   const service = new BigQueryCostService({
-    hintOptions, queries: {
+    hintOptions, parameters, queries: runs ?? {
       executionVersion: () => 0, sessionLocation: () => undefined, notify: warning,
       getSnapshot: () => queries, subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }
     },
@@ -129,7 +134,7 @@ function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { e
   const settle = () => new Promise(resolve => { setTimeout(resolve, 0) })
   const evidence = () => service.hintEvidence(tab.id, docs.documents.getModel(tab.id)!)
   const queryState = (state: QueryState) => { queries = { [tab.id]: state }; notify() }
-  return { connection, connections, queryState, notify, warning, evidence, docs, service, api, markers, timers, tick, settle, tab, model, replies, pending, asked, signals, values, declined, thresholds, setAnswer: (value: CostPromptAnswer | Promise<CostPromptAnswer>) => { answer = value }, setLive: (value: boolean) => { live = value } }
+  return { connection, connections, queryState, runs, execute, notify, warning, evidence, docs, service, api, markers, timers, tick, settle, tab, model, replies, pending, asked, signals, values, declined, thresholds, setAnswer: (value: CostPromptAnswer | Promise<CostPromptAnswer>) => { answer = value }, setLive: (value: boolean) => { live = value } }
 }
 const estimate = (bytesProcessed: number, extra: Partial<BigQueryDryRunResult> = {}): ApiResult<BigQueryDryRunResult> => ({ ok: true, value: { bytesProcessed, ...extra } })
 
@@ -181,6 +186,27 @@ describe('matching BigQuery query hint evidence', () => {
     f.docs.events.emit({ type: 'query.finished', tabId: f.tab.id, queryId: 'q', summary: { job: { bytesProcessed: 42 } } as never })
     expect(f.markers.mock.calls.at(-1)?.[2]).toHaveLength(whole ? 0 : 1)
     expect(f.service.getSnapshot().get(f.tab.id)?.phase).toBe(whole ? 'ran' : 'refused')
+    f.service.dispose()
+  })
+
+  it.each(['parameters', 'unavailable'] as const)('keeps the document diagnostic after a partial run (%s)', async phase => {
+    const f = fixture({}, undefined, false, {
+      buildForSql: (_id, sql) => phase === 'parameters' && sql.includes('@missing')
+        ? { ok: false, reason: 'unset', error: 'Missing query parameter' }
+        : { ok: true, signature: '' },
+      onDidChangeParameters: () => ({ dispose() {} })
+    })
+    f.model.edit('SELECT 42;\nSELECT @missing')
+    if (phase === 'unavailable') f.replies.push({ ok: false, error: 'Could not estimate this document' })
+    f.tick()
+    await f.settle()
+    const before = f.service.getSnapshot().get(f.tab.id)
+    expect(before?.phase).toBe(phase)
+    f.replies.push(ok())
+    const receipt = await f.service.approveStatement(f.tab.id, 'SELECT 42;', 'select', false, false, new AbortController().signal, () => true)
+    expect(receipt?.current()).toBe(true)
+    f.docs.events.emit({ type: 'query.finished', tabId: f.tab.id, queryId: 'q', summary: { job: { bytesProcessed: 42 } } as never })
+    expect(f.service.getSnapshot().get(f.tab.id)).toEqual(before)
     f.service.dispose()
   })
 
@@ -379,6 +405,29 @@ describe('matching BigQuery query hint evidence', () => {
     f.service.dispose()
   })
 
+  it('retires editor evidence immediately when Execute skips a whitespace selection', async () => {
+    const f = fixture({}, enabled, true)
+    const sql = 'SELECT 1 AS items'
+    f.model.edit(sql)
+    f.replies.push(ok())
+    f.tick()
+    await f.settle()
+    expect(f.evidence()?.schema).toEqual(schema)
+    const changed = vi.fn()
+    f.service.subscribeHintEvidence(changed)
+    vi.spyOn(f.docs.documents, 'getExecuteText').mockReturnValue({ sql: ' ', startLine: 1, startColumn: 7 })
+    const skipped = f.runs!.execute(f.tab.id)
+    expect(changed).toHaveBeenCalledExactlyOnceWith(f.tab.id)
+    expect(f.evidence()).toBeUndefined()
+    await skipped
+    expect(changed).toHaveBeenCalledOnce()
+    expect(f.execute).not.toHaveBeenCalled()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledOnce()
+    expect(f.service.estimateFor(f.tab.id, sql)).toBe(GiB)
+    f.service.dispose()
+    f.runs!.dispose()
+  })
+
   it('keeps a completed estimate when schema visibility changes without resurrecting discarded fields', async () => {
     const options = enabled()
     const f = fixture({}, () => options)
@@ -491,6 +540,110 @@ describe('matching BigQuery query hint evidence', () => {
     f.pending[0].resolve(ok({ inSession: true }))
     expect(await pending).toBe(false)
     expect(f.evidence()).toBeUndefined()
+  })
+
+  it('proves an adjacent delimiter without extending the execution slice or accepting a comment', async () => {
+    for (const [selected, after, extra] of [
+      ['SELECT 1', '; SELECT 2', 1],
+      ['SELECT 1', ' \r\n; SELECT 2', 4],
+      ['SELECT 1', '0; SELECT 2', 0],
+      ['SELECT 1', ' FROM orders;', 0],
+      ['SELECT 1 -- comment', '; SELECT 2', 0],
+      ['SELECT 1;', '; SELECT 2', 0]
+    ] as const) {
+      const f = fixture({}, enabled)
+      f.model.edit(selected + after)
+      f.replies.push(ok())
+      expect(await f.service.beforeExecute(f.tab.id, selected)).toBe(true)
+      expect(f.api.bigQueryDryRun.mock.calls[0][0]).toMatchObject({ sql: selected })
+      expect(f.evidence()?.span).toEqual({ start: 0, end: selected.length, ...extra ? { terminatorEnd: selected.length + extra } : {} })
+      f.service.dispose()
+    }
+  })
+
+  it.each(['close', 'edit', 'session', 'settings', 'replacement'] as const)('holds only the inspected preview across blur until %s', async change => {
+    const f = fixture({}, enabled)
+    const id = f.tab.id, model = f.docs.documents.getModel(id)!
+    f.model.edit('SELECT 1; SELECT 2')
+    f.replies.push(ok())
+    f.service.previewStatement(id, 'SELECT 1;', undefined, 1, 1)
+    await f.settle()
+    const estimate = f.evidence()!
+    expect(estimate.kind).toBe('statement')
+    expect(f.service.holdStatementEstimate(id, model, { ...estimate })).toBeUndefined()
+    const list = f.service.holdStatementEstimate(id, model, estimate)!
+    f.service.clearStatementPreview(id)
+    expect(f.service.getSnapshot().get(id)).toBeUndefined()
+    expect(f.evidence()).toBe(estimate)
+    const details = f.service.holdStatementEstimate(id, model, estimate)!
+    list()
+    expect(f.evidence()).toBe(estimate)
+    if (change === 'close') details()
+    if (change === 'edit') f.model.edit('SELECT 3')
+    if (change === 'session') f.docs.events.emit({ type: 'session.ended', tabId: id })
+    if (change === 'settings') { f.values['textEditor.googleSql.dryRunDiagnostics'] = false; f.notify() }
+    if (change === 'replacement') {
+      f.replies.push(ok({ bytesProcessed: 99 }))
+      f.service.previewStatement(id, 'SELECT 2', undefined, 11, 1)
+    }
+    expect(f.evidence()).toBeUndefined()
+    await f.settle()
+    details()
+    if (change === 'replacement') expect(f.evidence()?.bytesProcessed).toBe(99)
+    else expect(f.evidence()).toBeUndefined()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(change === 'replacement' ? 2 : 1)
+    f.service.dispose()
+  })
+
+  it('keeps a pending statement ticket while the edit debounce diagnoses the script', async () => {
+    const f = fixture({}, enabled)
+    const id = f.tab.id
+    f.model.edit('SELECT bad; SELECT 2')
+    f.service.previewStatement(id, 'SELECT 2', undefined, 13, 1)
+    f.tick()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
+    expect(f.api.bigQueryDryRun.mock.calls[0][0]).toMatchObject({ sql: 'SELECT 2', hintEvidence: 'schema' })
+    expect(f.api.bigQueryDryRun.mock.calls[1][0]).toMatchObject({ sql: 'SELECT bad; SELECT 2' })
+    f.pending[1].resolve({ ok: false, code: 'SQL_ERROR', error: 'Unrecognized name: bad at [1:8]' })
+    await f.settle()
+    f.pending[0].resolve(ok())
+    await f.settle()
+    expect(f.evidence()).toMatchObject({ kind: 'statement', span: { start: 12, end: 20 }, bytesProcessed: GiB })
+    expect(f.service.getSnapshot().get(id)).toEqual({ phase: 'estimate', bytes: GiB })
+    f.service.clearStatementPreview(id)
+    expect(f.evidence()).toBeUndefined()
+    expect(f.service.getSnapshot().get(id)).toMatchObject({ phase: 'refused' })
+    expect(f.markers).toHaveBeenLastCalledWith(expect.anything(), dryRunMarkerOwner,
+      [expect.objectContaining({ startLineNumber: 1, startColumn: 8 })])
+    f.service.dispose()
+  })
+
+  it('updates the document estimate without replacing a statement still open in the inspector', async () => {
+    const f = fixture({}, enabled)
+    const id = f.tab.id, sql = 'SELECT 2'
+    f.model.edit(sql)
+    f.service.previewStatement(id, sql, undefined, 1, 1)
+    f.pending[0].resolve(ok())
+    await f.settle()
+    const preview = f.evidence()!
+    const release = f.service.holdStatementEstimate(id, f.docs.documents.getModel(id)!, preview)!
+    f.service.clearStatementPreview(id)
+    const changed = vi.fn()
+    f.service.subscribeHintEvidence(changed)
+    f.tick()
+    expect(f.evidence()).toBe(preview)
+    expect(f.api.bigQueryDryRun.mock.calls[1][0]).not.toHaveProperty('hintEvidence')
+    f.pending[1].resolve(estimate(2 * GiB))
+    await f.settle()
+    expect(f.service.getSnapshot().get(id)).toEqual({ phase: 'estimate', bytes: 2 * GiB })
+    expect(f.service.estimateFor(id, sql)).toBe(2 * GiB)
+    expect(f.evidence()).toBe(preview)
+    expect(changed).not.toHaveBeenCalled()
+    release()
+    expect(changed).toHaveBeenCalledExactlyOnceWith(id)
+    expect(f.evidence()).toBeUndefined()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
+    f.service.dispose()
   })
 
   it('requires the latest issue and the exact occurrence, even if the published chip cache matches the text', async () => {
