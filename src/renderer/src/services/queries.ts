@@ -1537,6 +1537,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const connection = this.getConnection(document.connectionId)
     if (!connection) return
     if ((preview || attach) && connection.providerId !== 'bigquery') return
+    const version = this.executionVersion(tabId)
     const { sql, startLine, startColumn } = attach
       ? { sql: '', startLine: 1, startColumn: 1 }
       : override
@@ -1559,6 +1560,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       builtParams = built
       queryParameters = built.parameters
     }
+    if (this.executionVersion(tabId) !== version) return
     const queryId = crypto.randomUUID(), before = withoutEstimate(this.getSnapshot()[tabId]), previous = before?.session, previousBigQuery = before?.bigQuerySession
     // The hint observer takes only an immutable origin and revision. It cannot alter the query or either prompt.
     const observer = !attach && !preview && !rerunOf && !queryParameters?.length ? this.runEvidence : undefined
@@ -1575,6 +1577,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const livePlan = sqlServerOnly.includeLivePlan ? { queryId, connectionId: connection.id } : undefined
     // A BigQuery query's job key, given at its first execution: main records its jobs under it (Re-attaching to jobs).
     const jobKey = bigQuery ? this.jobKeyOf(tabId) : undefined
+    // Publishing a tab's mode or job key can synchronously start a newer run before reservation.
+    if (this.executionVersion(tabId) !== version) return
     // The jobs the tab holds without following them stay held while this runs (the backend waits behind a detached one);
     // a re-attach takes its own job over.
     const held = before?.jobs?.filter(job => !attach || jobIdentity(job) !== jobIdentity(attach))

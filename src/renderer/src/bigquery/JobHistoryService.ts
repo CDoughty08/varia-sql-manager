@@ -244,6 +244,8 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const generation = ++this.navigation
     const { documents } = this.options
     const source = documents.getSnapshot().activeId
+    const target = () => Object.values(this.getSnapshot().documents).find(state => state.connectionId === connectionId)
+    const targetId = target()?.id
     // An explicit tab switch supersedes a pending reveal, even if the user then comes back.
     // Stop watching before our own activation parks the source editor.
     const stop = documents.subscribe(() => {
@@ -258,17 +260,19 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       || detail.type !== 'query' || detail.state !== 'done' || detail.error || detail.hidden || detail.parentJobId
       || detail.statement === 'SCRIPT' || detail.childCount || result.value.children.length
       || result.value.childrenMore || result.value.childrenError !== undefined) return false
-    const existing = Object.values(this.getSnapshot().documents).find(state => state.connectionId === connectionId)
+    const existing = target()
+    if (existing?.id !== targetId) return false
     if (existing) {
       this.bump(existing.id, 'details')
-      const grid = this.grids.get(existing.id)
-      if (grid) grid.read++
       this.patch(existing.id, { expanded: [], selected: undefined, details: undefined, detailsOpen: false })
       this.setFilters(existing.id, { ...defaultJobHistoryFilters, scope: 'mine', jobs: [{ jobId, location }] })
       this.setText(existing.id, '')
     }
     const id = this.open(connectionId, existing ? undefined : [{ jobId, location }])
     if (!current() || this.get(id)?.connectionId !== connectionId) return false
+    // Activation can mount the grid and start a read of the old All users page before the pin is set.
+    const grid = this.grids.get(id)
+    if (grid) grid.read++
     this.bump(id, 'details')
     this.patch(id, { selected: { jobId, location, state: detail.state, type: detail.type, mine: true, hidden: false, children: 0,
       statement: detail.statement }, detailsOpen: true, details: { jobId, loading: false, value: result.value, fromRun: true } })

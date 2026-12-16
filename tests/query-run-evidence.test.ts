@@ -146,6 +146,21 @@ describe('exact run evidence', () => {
     expect(f.evidence()?.queryId).toBe(f.api.execute.mock.calls[1][0].queryId)
   })
 
+  it('dispatches only the newer BigQuery run when a job key observer executes before reservation', async () => {
+    const f = fixture(select, true)
+    let newer: Promise<void> | undefined
+    const stop = f.documents.subscribe(() => {
+      if (!f.documents.get(f.id)?.jobKey) return
+      stop()
+      newer = f.queries.execute(f.id)
+    })
+    await f.queries.execute(f.id)
+    expect(newer).toBeDefined()
+    await newer
+    expect(f.api.execute).toHaveBeenCalledOnce()
+    expect(f.evidence()?.queryId).toBe(f.api.execute.mock.calls[0][0].queryId)
+  })
+
   it('holds the original SQL through the safety gate but never labels an edited then undone model', async () => {
     const f = fixture()
     const gate = deferred<{ allowed: true }>()
@@ -397,6 +412,33 @@ describe('exact run evidence', () => {
     other.pad = ' '.repeat(limit - new TextEncoder().encode(JSON.stringify(remaining) + JSON.stringify(other)).length)
     expect(budget.retain(other, other, vi.fn())).toBe(true)
     expect(f.evidence()?.queryId).toBe(prior.queryId)
+  })
+
+  it.each(['rerun', 'schema', 'grid'])('honors a synchronous %s change during shared-cache eviction', async change => {
+    const budget = new HintCacheBudget(570)
+    const first = fixture(select, false, budget), second = fixture(select, false, budget)
+    await first.queries.execute(first.id)
+    let newer: Promise<void> | undefined
+    first.service.subscribe(() => {
+      if (change === 'rerun') newer = second.queries.execute(second.id)
+      else if (change === 'grid') second.release()
+      else {
+        second.options.schema = false
+        second.publish()
+        second.options.schema = true
+        second.publish()
+      }
+    })
+    await second.queries.execute(second.id)
+    await newer
+    expect(first.evidence()).toBeUndefined()
+    expect(second.api.execute).toHaveBeenCalledTimes(change === 'rerun' ? 2 : 1)
+    const changed = vi.fn()
+    second.service.subscribe(changed)
+    const evidence = second.evidence()
+    expect(evidence?.queryId).toBe(second.api.execute.mock.calls.at(-1)![0].queryId)
+    if (change !== 'rerun') expect(evidence).not.toHaveProperty(change)
+    expect(changed).not.toHaveBeenCalled()
   })
 
   it('keeps settings opt-in and drops the least recently used model on eviction', async () => {

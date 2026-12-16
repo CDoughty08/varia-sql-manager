@@ -1,6 +1,6 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, openMenus, outputPane, paneMenuButton, part, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, quickInputBox, quickInputRows, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
-import { checkBigQueryHints, checkQueryHintEditor, checkQueryHintHover, checkQueryHintIsolation, checkSqlServerHints } from './fixtures/query-hints.mjs'
+import { checkBigQueryHints, checkBigQueryRunHints, checkQueryHintEditor, checkQueryHintHover, checkQueryHintIsolation, checkSqlServerHints } from './fixtures/query-hints.mjs'
 import { checkResultsPopout, resizeOutputBy } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -606,7 +606,7 @@ try {
   await expect(qf).toBeHidden()
   await page.keyboard.press(`${mod}+Period`)
   await expect(qf).toBeVisible()
-  await expect(qf).toContainText('Expand SELECT *')
+  await expect(qf.getByText('Expand SELECT *', { exact: true })).toBeVisible()
   await expect(qf).toContainText('Qualify Unqualified Columns')
   await expect(qf).toContainText('Normalize AS Aliases')
   await expect(qf).toContainText('Format Statement at Caret')
@@ -646,6 +646,8 @@ try {
   expect((await languageCalls('language.refresh')).length).toBe(refreshBefore)
   await expect(errorBanner(page)).toHaveCount(0)
   console.log('Language checks: a BigQuery tab completes tables, alias columns and STRUCT fields, hovers a table, and refreshes IntelliSense cleanly.')
+  // A live session can shadow the tab's implicit dataset. Test unqualified expansion before the first job.
+  await checkBigQueryRunHints(page, mod, languageCalls)
   expect(failures).toEqual([])
   await close()
   console.log('Language-service suite passed.')

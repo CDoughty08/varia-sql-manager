@@ -1163,17 +1163,23 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await pasteScript(page, mod, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect(await activity(languageCalls)).toEqual(before)
-  await withHintWidth(page, 940, async () => {
-    await checkEstimateHints(page, mod, languageCalls)
-    expect(await page.evaluate(() => window.varia.updateSettings({
-      'textEditor.googleSql.dryRunDiagnostics': false, 'queryExecution.bigQuery.showCost': null
-    }))).toMatchObject({ ok: true })
-    await checkRunHints(page, mod, languageCalls, 'bigquery')
-  })
+  await withHintWidth(page, 600, () => checkEstimateHints(page, mod, languageCalls))
+  expect(await page.evaluate(() => window.varia.updateSettings({
+    'textEditor.googleSql.dryRunDiagnostics': null, 'queryExecution.bigQuery.showCost': null, 'textEditor.googleSql.costHygieneHints': null
+  }))).toMatchObject({ ok: true })
+  console.log('Query hints: the saved BigQuery override and GoogleSQL ordinals work in a second session.')
+}
+
+export async function checkBigQueryRunHints(page, mod, languageCalls) {
+  expect(await page.evaluate(() => window.varia.updateSettings({
+    'textEditor.googleSql.dryRunDiagnostics': false, 'textEditor.googleSql.costHygieneHints': false
+  }))).toMatchObject({ ok: true })
+  await pasteScript(page, mod, hintSamples.bigquery)
+  await page.keyboard.press('Escape')
+  await withHintWidth(page, 940, () => checkRunHints(page, mod, languageCalls, 'bigquery'))
   expect(await page.evaluate(() => window.varia.updateSettings({
     'textEditor.googleSql.dryRunDiagnostics': null, 'textEditor.googleSql.costHygieneHints': null
   }))).toMatchObject({ ok: true })
-  console.log('Query hints: the saved BigQuery override and GoogleSQL ordinals work in a second session.')
 }
 
 async function checkEstimateHints(page, mod, languageCalls) {
