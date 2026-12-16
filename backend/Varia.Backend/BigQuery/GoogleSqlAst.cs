@@ -1933,6 +1933,29 @@ internal sealed record GoogleSqlPivotTableExpression(
     }
 }
 
+/// <summary>
+/// <c>source MATCH_RECOGNIZE (...) [AS alias]</c>. The body (PARTITION BY, ORDER BY, MEASURES, PATTERN, DEFINE) is kept
+/// as balanced tokens: its pattern syntax is not SQL, and its names are pattern variables, not the query's tables.
+/// </summary>
+internal sealed record GoogleSqlMatchRecognizeTableExpression(
+    GoogleSqlTableExpression Source,
+    GoogleSqlToken Keyword,
+    GoogleSqlToken OpenParen,
+    IReadOnlyList<GoogleSqlToken> BodyTokens,
+    GoogleSqlToken CloseParen,
+    GoogleSqlAliasClause? Alias) : GoogleSqlTableExpression
+{
+    internal override void CollectChildren(List<object> children)
+    {
+        children.Add(Source);
+        children.Add(Keyword);
+        children.Add(OpenParen);
+        AddChildren(children, BodyTokens);
+        children.Add(CloseParen);
+        AddChild(children, Alias);
+    }
+}
+
 internal sealed record GoogleSqlPivotItem(
     GoogleSqlExpressionNode Expression,
     GoogleSqlAliasClause? Alias,

@@ -555,6 +555,8 @@ internal sealed class SqlFormatService
 
         string formattedMasked;
         var hadParseErrors = false;
+        // Layout OFF and the casing-only fallback keep every line break, so a span's formatted lines are its source lines.
+        var linesPreserved = !classes.Layout;
         var forcedLineEnding = behavior.LineEndings switch
         {
             "lf" => "\n",
@@ -728,6 +730,7 @@ internal sealed class SqlFormatService
 
             if (astResult.HadParseErrors && behavior.ParseFailurePolicy == "casingOnly")
             {
+                linesPreserved = true;
                 // Discard AST-pass conflicts, ambiguousColumns, inactiveRules, and non-parseError
                 // skipped spans (e.g. commentFallback from earlier valid batches) since the entire
                 // AST pass output is replaced by the casing-only fallback.
@@ -953,6 +956,7 @@ internal sealed class SqlFormatService
             }
         }
 
+        ResolveFormattedSpanLines(skippedSpans, formattedMasked, mask, boundary.LineOffset, linesPreserved, cancellationToken);
         var restored = SqlFormatSentinels.Restore(formattedMasked, mask, cancellationToken);
         if (!restored.AllRestored)
         {
@@ -1042,6 +1046,79 @@ internal sealed class SqlFormatService
         var merged = new HashSet<string>(sliceRules, StringComparer.OrdinalIgnoreCase);
         merged.UnionWith(inheritedRules);
         return merged;
+    }
+
+    /// <summary>
+    /// Sets each span's lines in the formatted text. A statement a dialect formatter kept verbatim is found by the text it
+    /// emitted (whitespace aside: the first line is re-indented and the ends trimmed), searching in source order so a
+    /// repeated statement matches its own copy; sentinels that hide lines in the masked output are then expanded.
+    /// </summary>
+    private static void ResolveFormattedSpanLines(
+        List<FormatSqlSkippedSpan> spans,
+        string formattedMasked,
+        SentinelMaskResult mask,
+        int lineOffset,
+        bool linesPreserved,
+        CancellationToken cancellationToken)
+    {
+        if (spans.Count == 0) return;
+        if (linesPreserved)
+        {
+            for (var i = 0; i < spans.Count; i++)
+                spans[i] = spans[i] with { FormattedStartLine = spans[i].StartLine, FormattedEndLine = spans[i].EndLine, OutputAnchor = null };
+            return;
+        }
+
+        var anchored = Enumerable.Range(0, spans.Count)
+            .Where(i => !string.IsNullOrEmpty(spans[i].OutputAnchor))
+            .OrderBy(i => spans[i].StartLine)
+            .ToList();
+        if (anchored.Count == 0) return;
+
+        var compact = new StringBuilder(formattedMasked.Length);
+        var offsets = new int[formattedMasked.Length];
+        for (var i = 0; i < formattedMasked.Length; i++)
+        {
+            if (char.IsWhiteSpace(formattedMasked[i])) continue;
+            offsets[compact.Length] = i;
+            compact.Append(formattedMasked[i]);
+        }
+        var haystack = compact.ToString();
+        var outputLines = MaskedLineMap.Build(formattedMasked, mask.Entries);
+        var searchFrom = 0;
+        var linePos = 0;
+        var line = 1;
+        int LineAt(int offset)
+        {
+            for (; linePos < offset; linePos++)
+            {
+                var c = formattedMasked[linePos];
+                if (c == '\n' || (c == '\r' && (linePos + 1 >= formattedMasked.Length || formattedMasked[linePos + 1] != '\n'))) line++;
+            }
+            return line;
+        }
+
+        foreach (var index in anchored)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var span = spans[index];
+            var needle = string.Concat(span.OutputAnchor!.Where(c => !char.IsWhiteSpace(c)));
+            var at = needle.Length == 0 ? -1 : haystack.IndexOf(needle, searchFrom, StringComparison.Ordinal);
+            if (at < 0)
+            {
+                spans[index] = span with { OutputAnchor = null };
+                continue;
+            }
+            searchFrom = at + needle.Length;
+            var startLine = LineAt(offsets[at]);
+            var endLine = LineAt(offsets[at + needle.Length - 1]);
+            spans[index] = span with
+            {
+                FormattedStartLine = outputLines.ToSliceStartLine(startLine) + lineOffset,
+                FormattedEndLine = outputLines.ToSliceEndLine(endLine) + lineOffset,
+                OutputAnchor = null
+            };
+        }
     }
 
     private static IEnumerable<FormatSqlSkippedSpan> MapMaskedSkippedSpans(IReadOnlyList<FormatSqlSkippedSpan> spans, MaskedLineMap maskLines, int lineOffset)

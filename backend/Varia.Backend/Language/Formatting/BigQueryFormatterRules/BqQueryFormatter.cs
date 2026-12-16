@@ -327,6 +327,9 @@ internal static class BqQueryFormatter
             case GoogleSqlUnpivotTableExpression unpivot when unpivot.Alias is not null:
                 target.Add(BqTokenRules.UnquoteBacktickSingle(unpivot.Alias.Alias.Text));
                 break;
+            case GoogleSqlMatchRecognizeTableExpression match when match.Alias is not null:
+                target.Add(BqTokenRules.UnquoteBacktickSingle(match.Alias.Alias.Text));
+                break;
         }
     }
 
@@ -1442,11 +1445,7 @@ internal static class BqQueryFormatter
             var isLastItem = idx == items.Count - 1;
             if (idx > 0)
             {
-                parts.Add(item.HasLeadingBlankLine && ctx.Options.MaxBlankLines > 0 ? Doc.BlankLines(1) : Doc.HardLine);
-                if (commaPos == "leading")
-                {
-                    parts.Add(BqLayoutHelpers.EmitLeadingComma(ctx, items[idx - 1].TrailingComma));
-                }
+                parts.Add(BqLayoutHelpers.EmitItemLineBreak(ctx, items[idx - 1].TrailingComma, item.FirstToken, commaPos == "leading", item.HasLeadingBlankLine, allowBlankLines: true));
             }
             parts.Add(item.FullDoc);
             if (!isLastItem)
@@ -1964,41 +1963,63 @@ internal static class BqQueryFormatter
             case GoogleSqlUnpivotTableExpression unpivot:
                 return FormatUnpivot(ctx, unpivot, scope, prevTok);
 
+            case GoogleSqlMatchRecognizeTableExpression match:
+                return FormatMatchRecognize(ctx, match, scope, prevTok);
+
             default:
                 return Doc.Text(expr.ToFullText());
         }
     }
 
-    // PIVOT and UNPIVOT stay on the source's last line; the names inside refer to the source's columns, not the
-    // enclosing SELECT's sources, so they are never qualified.
+    // PIVOT, UNPIVOT and MATCH_RECOGNIZE follow their source on its line, their body in parentheses that break and
+    // indent when it does not fit (or holds a line comment). The names inside refer to the source's columns or to
+    // pattern variables, not the enclosing SELECT's sources, so they are never qualified.
     private static Doc FormatPivot(BqFormatContext ctx, GoogleSqlPivotTableExpression pivot, BqQueryScope? scope, GoogleSqlToken? prevTok)
     {
-        var parts = new List<Doc>(16)
+        var body = new List<Doc>(16);
+        AddPivotItems(ctx, body, pivot.Aggregates);
+        body.Add(Doc.Line);
+        body.Add(BqLayoutHelpers.EmitToken(ctx, pivot.ForKeyword, BqTokenRules.FormatKeyword(ctx, pivot.ForKeyword)));
+        body.Add(Doc.Text(" "));
+        body.Add(BqExpressionFormatter.FormatExpression(ctx, pivot.InputColumn, PivotExprContext));
+        body.Add(Doc.Text(" "));
+        body.Add(BqLayoutHelpers.EmitToken(ctx, pivot.InKeyword, BqTokenRules.FormatKeyword(ctx, pivot.InKeyword)));
+        body.Add(Doc.Text(" "));
+        var columns = new List<Doc>(pivot.PivotColumns.Count * 3);
+        AddPivotItems(ctx, columns, pivot.PivotColumns);
+        body.Add(OperatorParens(ctx, pivot.InOpenParen, Doc.Concat(columns), pivot.InCloseParen));
+
+        var parts = new List<Doc>(6)
         {
             FormatTablePrimary(ctx, pivot.Source, scope, prevTok),
             Doc.Text(" "),
             BqLayoutHelpers.EmitToken(ctx, pivot.PivotKeyword, BqTokenRules.FormatKeyword(ctx, pivot.PivotKeyword)),
             Doc.Text(BqLayoutHelpers.KwParenSpace(ctx, pivot.PivotKeyword, pivot.OpenParen)),
-            BqLayoutHelpers.EmitToken(ctx, pivot.OpenParen, "(")
+            OperatorParens(ctx, pivot.OpenParen, Doc.Concat(body), pivot.CloseParen)
         };
-        AddPivotItems(ctx, parts, pivot.Aggregates);
-        parts.Add(Doc.Text(" "));
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, pivot.ForKeyword, BqTokenRules.FormatKeyword(ctx, pivot.ForKeyword)));
-        parts.Add(Doc.Text(" "));
-        parts.Add(BqExpressionFormatter.FormatExpression(ctx, pivot.InputColumn, PivotExprContext));
-        parts.Add(Doc.Text(" "));
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, pivot.InKeyword, BqTokenRules.FormatKeyword(ctx, pivot.InKeyword)));
-        parts.Add(Doc.Text(" "));
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, pivot.InOpenParen, "("));
-        AddPivotItems(ctx, parts, pivot.PivotColumns);
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, pivot.InCloseParen, ")"));
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, pivot.CloseParen, ")"));
         if (pivot.Alias is not null)
             parts.Add(FormatAliasClause(ctx, pivot.Alias, isColumnAlias: false).CombinedWithLeadingSpace);
         return Doc.Concat(parts);
     }
 
     private static readonly BqExpressionFormatter.ExprContext PivotExprContext = new(AllowQualifyBareColumns: false);
+
+    /// <summary><c>( body )</c> on one line when it fits, otherwise the body indented on its own lines.</summary>
+    private static Doc OperatorParens(BqFormatContext ctx, GoogleSqlToken open, Doc body, GoogleSqlToken close) =>
+        Doc.Group(Doc.Concat(
+            BqLayoutHelpers.EmitToken(ctx, open, "("),
+            Doc.Indent(Doc.Concat(Doc.SoftLine, body)),
+            Doc.SoftLine,
+            BqLayoutHelpers.EmitToken(ctx, close, ")")));
+
+    /// <summary>A comma between operator items: a line break when the parentheses break, a space when they do not.</summary>
+    private static Doc OperatorComma(BqFormatContext ctx, GoogleSqlToken? comma, GoogleSqlToken? next)
+    {
+        if (comma is not null && !BqLayoutHelpers.HasAnyComment(comma) && (next is null || !BqLayoutHelpers.StartsWithLineComment(ctx, next))
+            && ctx.Options.CommaSpacing != "none")
+            return Doc.Concat(Doc.Text(","), Doc.Line);
+        return BqLayoutHelpers.EmitInlineComma(ctx, comma, next);
+    }
 
     private static void AddPivotItems(BqFormatContext ctx, List<Doc> parts, IReadOnlyList<GoogleSqlPivotItem> items)
     {
@@ -2009,7 +2030,7 @@ internal static class BqQueryFormatter
             if (item.Alias is not null)
                 parts.Add(FormatAliasClause(ctx, item.Alias, isColumnAlias: true).CombinedWithLeadingSpace);
             if (i < items.Count - 1)
-                parts.Add(BqLayoutHelpers.EmitInlineComma(ctx, item.TrailingComma, BqLayoutHelpers.FirstToken(items[i + 1])));
+                parts.Add(OperatorComma(ctx, item.TrailingComma, BqLayoutHelpers.FirstToken(items[i + 1])));
             else if (item.TrailingComma is not null)
                 parts.Add(BqLayoutHelpers.EmitFinalTrailingComma(ctx, item.TrailingComma, isMultiLine: false, "trailing", allowAdd: false));
         }
@@ -2017,7 +2038,7 @@ internal static class BqQueryFormatter
 
     private static Doc FormatUnpivot(BqFormatContext ctx, GoogleSqlUnpivotTableExpression unpivot, BqQueryScope? scope, GoogleSqlToken? prevTok)
     {
-        var parts = new List<Doc>(20)
+        var parts = new List<Doc>(12)
         {
             FormatTablePrimary(ctx, unpivot.Source, scope, prevTok),
             Doc.Text(" "),
@@ -2033,42 +2054,82 @@ internal static class BqQueryFormatter
             beforeParen = nulls;
         }
         parts.Add(Doc.Text(BqLayoutHelpers.KwParenSpace(ctx, beforeParen, unpivot.OpenParen)));
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, unpivot.OpenParen, "("));
-        parts.Add(FormatUnpivotColumnSet(ctx, unpivot.ValueColumns));
-        parts.Add(Doc.Text(" "));
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, unpivot.ForKeyword, BqTokenRules.FormatKeyword(ctx, unpivot.ForKeyword)));
-        parts.Add(Doc.Text(" "));
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, unpivot.NameColumn, BqTokenRules.FormatIdentifierToken(ctx, unpivot.NameColumn)));
-        parts.Add(Doc.Text(" "));
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, unpivot.InKeyword, BqTokenRules.FormatKeyword(ctx, unpivot.InKeyword)));
-        parts.Add(Doc.Text(" "));
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, unpivot.InOpenParen, "("));
+
+        var body = new List<Doc>(12)
+        {
+            FormatUnpivotColumnSet(ctx, unpivot.ValueColumns),
+            Doc.Line,
+            BqLayoutHelpers.EmitToken(ctx, unpivot.ForKeyword, BqTokenRules.FormatKeyword(ctx, unpivot.ForKeyword)),
+            Doc.Text(" "),
+            BqLayoutHelpers.EmitToken(ctx, unpivot.NameColumn, BqTokenRules.FormatIdentifierToken(ctx, unpivot.NameColumn)),
+            Doc.Text(" "),
+            BqLayoutHelpers.EmitToken(ctx, unpivot.InKeyword, BqTokenRules.FormatKeyword(ctx, unpivot.InKeyword)),
+            Doc.Text(" ")
+        };
+        var items = new List<Doc>(unpivot.Items.Count * 4);
         for (var i = 0; i < unpivot.Items.Count; i++)
         {
             var item = unpivot.Items[i];
-            parts.Add(FormatUnpivotColumnSet(ctx, item.Columns));
+            items.Add(FormatUnpivotColumnSet(ctx, item.Columns));
             if (item.AsKeyword is { } asKw)
             {
-                parts.Add(Doc.Text(" "));
-                parts.Add(BqLayoutHelpers.EmitToken(ctx, asKw, BqTokenRules.FormatKeyword(ctx, asKw)));
+                items.Add(Doc.Text(" "));
+                items.Add(BqLayoutHelpers.EmitToken(ctx, asKw, BqTokenRules.FormatKeyword(ctx, asKw)));
             }
             if (item.Label is { } label)
             {
-                parts.Add(Doc.Text(" "));
+                items.Add(Doc.Text(" "));
                 var labelText = label.Kind == GoogleSqlTokenKind.StringLiteral
                     ? BqTokenRules.FormatStringLiteral(ctx, label)
                     : BqTokenRules.FormatNumberLiteral(ctx, label);
-                parts.Add(BqLayoutHelpers.EmitToken(ctx, label, labelText));
+                items.Add(BqLayoutHelpers.EmitToken(ctx, label, labelText));
             }
             if (i < unpivot.Items.Count - 1)
-                parts.Add(BqLayoutHelpers.EmitInlineComma(ctx, item.TrailingComma, BqLayoutHelpers.FirstToken(unpivot.Items[i + 1])));
+                items.Add(OperatorComma(ctx, item.TrailingComma, BqLayoutHelpers.FirstToken(unpivot.Items[i + 1])));
             else if (item.TrailingComma is not null)
-                parts.Add(BqLayoutHelpers.EmitFinalTrailingComma(ctx, item.TrailingComma, isMultiLine: false, "trailing", allowAdd: false));
+                items.Add(BqLayoutHelpers.EmitFinalTrailingComma(ctx, item.TrailingComma, isMultiLine: false, "trailing", allowAdd: false));
         }
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, unpivot.InCloseParen, ")"));
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, unpivot.CloseParen, ")"));
+        body.Add(OperatorParens(ctx, unpivot.InOpenParen, Doc.Concat(items), unpivot.InCloseParen));
+        parts.Add(OperatorParens(ctx, unpivot.OpenParen, Doc.Concat(body), unpivot.CloseParen));
         if (unpivot.Alias is not null)
             parts.Add(FormatAliasClause(ctx, unpivot.Alias, isColumnAlias: false).CombinedWithLeadingSpace);
+        return Doc.Concat(parts);
+    }
+
+    private static readonly HashSet<string> MatchRecognizeClauseWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "PARTITION", "ORDER", "MEASURES", "AFTER", "PATTERN", "DEFINE", "OPTIONS"
+    };
+
+    // The body keeps its tokens and their spacing (a pattern such as `(a b+)` is not SQL); only its clauses start lines.
+    private static Doc FormatMatchRecognize(BqFormatContext ctx, GoogleSqlMatchRecognizeTableExpression match, BqQueryScope? scope, GoogleSqlToken? prevTok)
+    {
+        var body = new List<Doc>(match.BodyTokens.Count * 2);
+        var depth = 0;
+        for (var i = 0; i < match.BodyTokens.Count; i++)
+        {
+            var tok = match.BodyTokens[i];
+            if (i > 0)
+            {
+                if (depth == 0 && MatchRecognizeClauseWords.Contains(tok.Text))
+                    body.Add(Doc.Line);
+                else if (BqLayoutHelpers.HasHorizontalSpaceBetween(match.BodyTokens[i - 1], tok))
+                    body.Add(Doc.Text(" "));
+            }
+            if (tok.Kind is GoogleSqlTokenKind.OpenParen or GoogleSqlTokenKind.OpenBracket) depth++;
+            else if (tok.Kind is GoogleSqlTokenKind.CloseParen or GoogleSqlTokenKind.CloseBracket) depth--;
+            body.Add(BqLayoutHelpers.EmitToken(ctx, tok, tok.Text, isVerbatim: tok.Kind == GoogleSqlTokenKind.StringLiteral && tok.IsTripleQuoted));
+        }
+        var parts = new List<Doc>(6)
+        {
+            FormatTablePrimary(ctx, match.Source, scope, prevTok),
+            Doc.Text(" "),
+            BqLayoutHelpers.EmitToken(ctx, match.Keyword, BqTokenRules.FormatKeyword(ctx, match.Keyword)),
+            Doc.Text(BqLayoutHelpers.KwParenSpace(ctx, match.Keyword, match.OpenParen)),
+            OperatorParens(ctx, match.OpenParen, Doc.Concat(body), match.CloseParen)
+        };
+        if (match.Alias is not null)
+            parts.Add(FormatAliasClause(ctx, match.Alias, isColumnAlias: false).CombinedWithLeadingSpace);
         return Doc.Concat(parts);
     }
 

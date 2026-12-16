@@ -94,7 +94,8 @@ internal static class BqDmlDdlScriptFormatter
                         "unsupportedConstruct",
                         stmt.Span.StartLine,
                         stmt.Span.EndLine,
-                        "Statement fell back to token-preserving formatting after verification mismatch."));
+                        "Statement fell back to token-preserving formatting after verification mismatch.",
+                        OutputAnchor: BqLayoutHelpers.TextFromFirstToken(stmt)));
                 }
                 parts.Add(stmtDoc);
             }
@@ -466,13 +467,15 @@ internal static class BqDmlDdlScriptFormatter
         BqFormatContext.EnsureStack();
         if (stmt is GoogleSqlUnparsedStatement unparsed)
         {
+            // Emit unparsed statement verbatim (preserve exact tokens and interior trivia!)
+            var verbatim = FormatUnparsedVerbatim(ctx, unparsed, out var anchor);
             ctx.SkippedSpans.Add(new FormatSqlSkippedSpan(
                 "parseError",
                 unparsed.Span.StartLine,
                 unparsed.Span.EndLine,
-                unparsed.Reason.Message));
-            // Emit unparsed statement verbatim (preserve exact tokens and interior trivia!)
-            return FormatUnparsedVerbatim(ctx, unparsed);
+                unparsed.Reason.Message,
+                OutputAnchor: anchor));
+            return verbatim;
         }
 
         if (stmt is GoogleSqlEmptyStatement empty)
@@ -511,7 +514,7 @@ internal static class BqDmlDdlScriptFormatter
         return Doc.Concat(body, semi);
     }
 
-    private static Doc FormatUnparsedVerbatim(BqFormatContext ctx, GoogleSqlUnparsedStatement unparsed)
+    private static Doc FormatUnparsedVerbatim(BqFormatContext ctx, GoogleSqlUnparsedStatement unparsed, out string anchor)
     {
         // Keep leading comments before the unparsed statement cleanly formatted/preserved,
         // and emit the unparsed token span verbatim so nothing inside is mutated!
@@ -536,9 +539,11 @@ internal static class BqDmlDdlScriptFormatter
         {
             foreach (var tr in semi.LeadingTrivia) sb.Append(tr.Text);
             sb.Append(semi.Text);
-            return Doc.Concat(lead, Doc.Verbatim(sb.ToString().TrimEnd()), BqLayoutHelpers.EmitTrailingComments(ctx, semi));
+            anchor = sb.ToString().TrimEnd();
+            return Doc.Concat(lead, Doc.Verbatim(anchor), BqLayoutHelpers.EmitTrailingComments(ctx, semi));
         }
-        return Doc.Concat(lead, Doc.Verbatim(sb.ToString().TrimEnd()));
+        anchor = sb.ToString().TrimEnd();
+        return Doc.Concat(lead, Doc.Verbatim(anchor));
     }
 
     /// <summary>
@@ -2145,7 +2150,7 @@ internal static class BqDmlDdlScriptFormatter
         "ASSERT", "GRANT", "REVOKE", "ROW", "ACCESS", "POLICY", "FILTER", "SEARCH", "VECTOR",
         "INDEX", "CAPACITY", "RESERVATION", "ASSIGNMENT", "MODEL", "TRANSFORM", "REPLICA",
         "UNDROP", "PRIVILEGES", "RESTRICT", "CASCADE", "ONLY", "VALUES", "BODY", "INPUT", "OUTPUT",
-        "IF", "EXISTS", "NOT", "NULL", "DEFAULT", "SET"
+        "IF", "EXISTS", "NOT", "NULL", "DEFAULT", "SET", "STORING"
     };
 
     private static readonly HashSet<string> IdentifierIntroKeywords = new(StringComparer.OrdinalIgnoreCase)
@@ -2166,6 +2171,7 @@ internal static class BqDmlDdlScriptFormatter
         || (prev.IsKeyword("ROUTINE") && cur.IsKeyword("IF"))
         || (prev.IsKeyword("INDEX") && cur.IsKeyword("IF"))
         || (prev.IsKeyword("POLICY") && cur.IsKeyword("IF"))
+        || (prev.IsKeyword("OR") && cur.IsKeyword("REPLACE"))
         || (prev.IsKeyword("MODEL") && cur.IsKeyword("IF"))
         || (prev.IsKeyword("COLUMN") && cur.IsKeyword("IF"))
         || (prev.IsKeyword("CONSTRAINT") && cur.IsKeyword("IF"))

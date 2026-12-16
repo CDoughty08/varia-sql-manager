@@ -1083,8 +1083,8 @@ internal static class GoogleSqlParserChecks
             // Pinned fail-closed out-of-scope forms (documented on GoogleSqlParser; exact round-trip + valid sibling survival)
             foreach (var (sql, label) in new[]
             {
-                ("CREATE SEARCH INDEX my_idx ON d.t (ALL COLUMNS); SELECT 1 AS sibling;", "CREATE SEARCH INDEX (ALL COLUMNS)"),
-                ("CREATE VECTOR INDEX my_idx ON d.t (embedding) OPTIONS (index_type = 'IVF'); SELECT 1 AS sibling;", "CREATE VECTOR INDEX")
+                ("SELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id); SELECT 1 AS sibling;", "GRAPH_TABLE"),
+                ("SELECT * FROM d.t WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1); SELECT 1 AS sibling;", "WITH DIFFERENTIAL_PRIVACY")
             })
             {
                 var pinned = ParseAndAssertRoundTrip(sql, $"SF6 fail-closed: {label}", expectClean: false);
@@ -1114,6 +1114,26 @@ internal static class GoogleSqlParserChecks
                 "ML.PREDICT(MODEL ..., TABLE ...) parses descriptor arguments; a bare `table` column stays an expression");
             var pivotBad = ParseAndAssertRoundTrip("SELECT * FROM t PIVOT(SUM(x) FOR y IN ()); SELECT 1 AS sibling;", "PIVOT with empty IN", expectClean: false);
             check(pivotBad.Statements is [GoogleSqlUnparsedStatement, GoogleSqlQueryStatement], "a PIVOT with an empty IN list still fails closed");
+
+            // Valid index, row access policy and reservation DDL used to fail closed as parse errors.
+            foreach (var ddl in new[]
+            {
+                "CREATE SEARCH INDEX IF NOT EXISTS i ON d.t (ALL COLUMNS) OPTIONS (analyzer = 'LOG_ANALYZER')",
+                "CREATE OR REPLACE VECTOR INDEX vi ON d.t (embedding) STORING (a, b) OPTIONS (index_type = 'IVF')",
+                "CREATE ROW ACCESS POLICY IF NOT EXISTS f ON d.t GRANT TO ('user:a@example.com') FILTER USING (region = 'US')",
+                "CREATE RESERVATION `admin.region-us.prod` OPTIONS (slot_capacity = 100)"
+            })
+            {
+                var parsed = ParseAndAssertRoundTrip(ddl + "; SELECT 1 AS sibling;", ddl);
+                check(!parsed.HasErrors && parsed.Statements is [GoogleSqlUtilityStatement { LeadKeyword.Text: "CREATE" }, GoogleSqlQueryStatement],
+                    $"Utility CREATE parses as a token run: {ddl}");
+            }
+
+            var match = ParseAndAssertRoundTrip("SELECT * FROM t MATCH_RECOGNIZE (PARTITION BY a ORDER BY ts MEASURES COUNT(*) AS n PATTERN (x y+ z{1,3}) DEFINE y AS y.v > x.v) AS mr", "MATCH_RECOGNIZE");
+            check(FromSource(match) is GoogleSqlMatchRecognizeTableExpression { Source: GoogleSqlTableReference { Alias: null }, Alias: not null, BodyTokens.Count: > 10 },
+                "MATCH_RECOGNIZE parses as an operator on its source with its body kept as tokens");
+            var matchAlias = ParseAndAssertRoundTrip("SELECT match_recognize FROM t match_recognize", "MATCH_RECOGNIZE as a plain alias");
+            check(FromSource(matchAlias) is GoogleSqlTableReference { Alias: not null }, "MATCH_RECOGNIZE without a parenthesis stays an implicit alias");
         }
 
         // 14. PR #958 Should fix #7: Shared lexical golden comparing GoogleSqlScanner and GoogleSqlParser

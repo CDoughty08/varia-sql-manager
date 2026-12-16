@@ -987,7 +987,19 @@ internal sealed record FormatSqlArgs(
     string? RequestId = null);
 internal sealed record FormatSqlInactiveRule(string Rule, string Reason);
 internal sealed record FormatSqlConflict(string Rule, string Message);
-internal sealed record FormatSqlSkippedSpan(string Kind, int StartLine, int EndLine, string Reason);
+/// <summary>
+/// A span left unformatted. <c>StartLine</c>/<c>EndLine</c> are the source document's lines; <c>FormattedStartLine</c>/
+/// <c>FormattedEndLine</c>, when known, are the lines the span occupies in <c>FormattedSql</c>. <c>OutputAnchor</c> is the
+/// text a dialect formatter emitted verbatim for the span, used only to find those formatted lines; it never leaves the backend.
+/// </summary>
+internal sealed record FormatSqlSkippedSpan(
+    string Kind,
+    int StartLine,
+    int EndLine,
+    string Reason,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? FormattedStartLine = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? FormattedEndLine = null,
+    [property: JsonIgnore] string? OutputAnchor = null);
 internal sealed record FormatSqlClassCounts(int Layout, int Casing, int Normalize, int Rewrite);
 internal sealed record FormatSqlReport(
     bool Verified,

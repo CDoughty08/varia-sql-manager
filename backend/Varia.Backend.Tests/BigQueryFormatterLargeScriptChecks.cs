@@ -418,7 +418,12 @@ internal static class BigQueryFormatterLargeScriptChecks
             ("SELECT * FROM t AS x PIVOT(SUM(x.v) FOR x.k IN ('a')) JOIN u ON u.id = id", "FROM t AS x PIVOT (SUM(x.v) FOR x.k IN ('a'))"),
             ("SELECT pivot FROM t pivot", "FROM t pivot"),
             ("SELECT * FROM ML.PREDICT(MODEL `p.ds.m`, TABLE ds.t, STRUCT(0.5 AS threshold))", "ML.PREDICT(MODEL `p.ds.m`, TABLE ds.t, STRUCT(0.5 AS threshold))"),
-            ("SELECT * FROM APPENDS(TABLE ds.t, NULL, NULL)", "APPENDS(TABLE ds.t, NULL, NULL)")
+            ("SELECT * FROM APPENDS(TABLE ds.t, NULL, NULL)", "APPENDS(TABLE ds.t, NULL, NULL)"),
+            ("CREATE SEARCH INDEX IF NOT EXISTS idx ON `p-1.ds.t` (ALL COLUMNS) OPTIONS (analyzer = 'LOG_ANALYZER');", "CREATE SEARCH INDEX IF NOT EXISTS idx ON `p-1.ds.t`"),
+            ("create or replace vector index vi on ds.t (embedding) storing (a, b) options (index_type = 'IVF');", "CREATE OR REPLACE VECTOR INDEX vi ON ds.t"),
+            ("CREATE ROW ACCESS POLICY f ON ds.t GRANT TO ('user:a@example.com') FILTER USING (region = 'US');", "GRANT TO ('user:a@example.com') FILTER USING (region = 'US')"),
+            ("CREATE RESERVATION `admin.region-us.prod` OPTIONS (slot_capacity = 100);", "CREATE RESERVATION `admin.region-us.prod`"),
+            ("SELECT * FROM ds.t MATCH_RECOGNIZE (ORDER BY ts MEASURES COUNT(*) AS n PATTERN (a b+) DEFINE b AS b.x > a.x);", "MATCH_RECOGNIZE (ORDER BY ts MEASURES COUNT(*) AS n PATTERN (a b+) DEFINE b AS b.x > a.x)")
         })
         {
             var r = Fmt(sql);
@@ -445,15 +450,102 @@ internal static class BigQueryFormatterLargeScriptChecks
             }
         }
 
+        // A blank line next to that comment moved across the comma on the next pass (a leading comma's blank line was not
+        // seen at all), and a comment inside an inline list (a window's PARTITION BY) gained a space: both fell back.
+        foreach (var sql in new[]
+        {
+            "SELECT\n  a,\n\n  -- note\n  b\nFROM t;",
+            "SELECT\n  a,\n  -- note\n\n  b\nFROM t;",
+            "SELECT\n  a,\n\n  -- note\n\n  b\nFROM t;",
+            "SELECT\n  a,\n\n  b\nFROM t;",
+            "SELECT\n  a\n\n  , b\nFROM t;",
+            "SELECT ROW_NUMBER() OVER (PARTITION BY a,\n  -- note\n  b ORDER BY c) AS rn FROM t;",
+            "SELECT ROW_NUMBER() OVER (ORDER BY a,\n -- note\n b) AS rn FROM t;",
+            "SELECT f(a,\n  # note\n  b), x IN (1,\n  -- one\n  2) FROM t;"
+        })
+        {
+            foreach (var (name, options, classes) in Profiles)
+            {
+                var r = Fmt(sql, options, classes);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
+                    $"An own-line comment or blank line in a list formats under '{name}' with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+
+        // PIVOT and MATCH_RECOGNIZE break and indent their parentheses when they do not fit or hold a line comment.
+        {
+            var r = Fmt("SELECT * FROM t\nPIVOT (\n  SUM(x) -- total\n  FOR q IN ('a', -- first\n  'b')\n);");
+            check(!r.Aborted && r.Report.Verified && Fallbacks(r).Length == 0
+                && r.FormattedSql.Contains("FROM t PIVOT (\n    SUM(x)  -- total\n    FOR q IN (\n        'a',  -- first\n        'b'\n    )\n);", StringComparison.Ordinal),
+                $"A PIVOT with line comments indents its continuation lines (got:\n{r.FormattedSql})");
+            var quarters = string.Join(", ", Enumerable.Range(1, 7).Select(q => $"'Q{q}' AS q{q}"));
+            var wide = Fmt($"SELECT * FROM sales PIVOT (SUM(amount) AS total_amount, COUNT(*) AS n FOR quarter IN ({quarters})) AS p;");
+            check(!wide.Aborted && wide.Report.Verified && Fallbacks(wide).Length == 0
+                && wide.FormattedSql.Split('\n').All(line => line.Length <= 100)
+                && wide.FormattedSql.Contains("FROM sales PIVOT (\n    SUM(amount) AS total_amount,\n    COUNT(*) AS n\n    FOR quarter IN (", StringComparison.Ordinal),
+                $"A PIVOT wider than maxLineWidth breaks inside its parentheses (got:\n{wide.FormattedSql})");
+            var match = Fmt("SELECT * FROM ds.t MATCH_RECOGNIZE (PARTITION BY a ORDER BY ts MEASURES COUNT(*) AS n, LAST(y.v) AS lv PATTERN (x y+ z{1,3}) DEFINE y AS y.v > x.v, z AS z.v < 0) AS mr;");
+            check(!match.Aborted && match.Report.Verified && Fallbacks(match).Length == 0
+                && match.FormattedSql.Contains("MATCH_RECOGNIZE (\n    PARTITION BY a\n    ORDER BY ts\n    MEASURES COUNT(*) AS n, LAST(y.v) AS lv\n    PATTERN (x y+ z{1,3})\n    DEFINE y AS y.v > x.v, z AS z.v < 0\n) AS mr;", StringComparison.Ordinal),
+                $"A long MATCH_RECOGNIZE puts each clause on its own line and keeps its pattern as written (got:\n{match.FormattedSql})");
+        }
+
         // 4. A genuine skipped span names the statement's own document lines.
-        const string unsupported = "CREATE SEARCH INDEX idx ON ds.t (ALL COLUMNS);";
+        const string unsupported = "SELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);";
         {
             var script = RollupScript + ";\n\n" + WarehouseScript + ";\n" + unsupported + "\nSELECT 1;";
             var line = LineOf(script, unsupported);
             var r = Fmt(script);
             var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
-            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == line && spans[0].EndLine == line && r.FormattedSql.Contains(unsupported, StringComparison.Ordinal),
-                $"The unsupported statement after a long script is reported on its own line {line} (spans={Fallbacks(r)})");
+            var outLine = LineOf(r.FormattedSql, unsupported);
+            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == line && spans[0].EndLine == line && r.FormattedSql.Contains(unsupported, StringComparison.Ordinal)
+                && spans[0].FormattedStartLine == outLine && spans[0].FormattedEndLine == outLine,
+                $"The unsupported statement after a long script is reported on its own line {line}, and on line {outLine} of the formatted text (spans={Fallbacks(r)}, formatted={spans.FirstOrDefault()?.FormattedStartLine})");
+        }
+
+        // The formatter re-indents a kept statement's first line in a block, trims its ends, and splits a line of several
+        // statements, so the source lines cannot be mapped onto the formatted text by diffing: the backend reports where
+        // the statement's text landed.
+        foreach (var (label, script) in new[]
+        {
+            ("inside BEGIN...END", "BEGIN\n  select a, b from t;\n  " + unsupported + "\n  select c from u;\nEND;"),
+            ("inside IF", "IF x > 1 THEN\n  select a, b from t;\n  " + unsupported + "\nELSE\n  select 1;\nEND IF;"),
+            ("with trailing spaces", "select a, b, c from t where x = 1;\n" + unsupported + "   \nselect 1;"),
+            ("indented", "select a, b, c from t where x = 1;\n  " + unsupported + "\nselect 1;"),
+            ("on one line with others", "select a, b from t; " + unsupported + " select c, d from u;"),
+            ("twice", unsupported + "\nselect a, b from t;\n" + unsupported + "\nselect 1;"),
+            ("below a fmt: off region", "-- fmt: off\nSELECT   1,\n   2;\n-- fmt: on\nselect a, b from t;\n" + unsupported + "\nselect 2;"),
+            ("after a multi-line Jinja tag", "{% set cols = [\n  'a',\n  'b'\n] %}\nselect a, b from t;\n" + unsupported + "\nselect 2;")
+        })
+        {
+            var r = Fmt(script);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            var lines = r.FormattedSql.Split('\n');
+            var expected = Enumerable.Range(1, lines.Length).Where(n => lines[n - 1].Contains(unsupported, StringComparison.Ordinal)).ToList();
+            check(!r.Aborted && spans.Count == expected.Count && expected.Count > 0
+                && spans.Select(s => s.FormattedStartLine ?? -1).SequenceEqual(expected)
+                && spans.All(s => s.FormattedEndLine == s.FormattedStartLine),
+                $"A kept statement {label} is reported at its formatted line(s) {string.Join(",", expected)} (got {string.Join(",", spans.Select(s => s.FormattedStartLine))}; formatted:\n{r.FormattedSql})");
+        }
+        {
+            // A statement that fails verification falls back verbatim, leading comment and all; its formatted line is
+            // where its first token landed, not its comment's.
+            const string script = "select a, b from t;\n  -- keep me\n  select x, y from u where z = 1;\nselect 2;";
+            var failing = new SqlFormatService([new BigQueryFormatter((stmt, idx) => idx == 1 ? Doc.Text("SELECT x FROM u;") : null)]);
+            var r = failing.Format(new FormatSqlArgs(script, Dialect: Providers.BigQuery,
+                Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson)), null, CancellationToken.None);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "unsupportedConstruct").ToList();
+            var outLine = LineOf(r.FormattedSql, "select x, y from u where z = 1;");
+            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 3 && outLine > 3 && spans[0].FormattedStartLine == outLine && spans[0].FormattedEndLine == outLine,
+                $"A statement that fell back after verification is reported at formatted line {outLine} (spans={Fallbacks(r)}, formatted={spans.FirstOrDefault()?.FormattedStartLine}, got:\n{r.FormattedSql})");
+        }
+        {
+            // Layout OFF keeps every line break, so the formatted lines are the source lines.
+            var script = "select a from t;\n" + unsupported + "\nselect 1;";
+            var r = Fmt(script, classes: new { layout = false, casing = true, normalize = false, rewrite = false });
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 2 && spans[0].FormattedStartLine == 2,
+                $"Layout OFF reports a skipped span's formatted line as its source line (spans={Fallbacks(r)})");
         }
 
         // Each sentinel takes one line of the masked text, so lines below a multi-line one used to be reported too high.
@@ -485,8 +577,9 @@ internal static class BigQueryFormatterLargeScriptChecks
             var line = LineOf(script, unsupported);
             var r = Fmt(script, range: new FormatSqlRange(line, 1, line + 1, 10));
             var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
-            check(!r.Aborted && spans.Count >= 1 && spans.All(s => s.StartLine == line),
-                $"A range's skipped span names document line {line} (spans={Fallbacks(r)})");
+            var outLine = LineOf(r.FormattedSql, unsupported);
+            check(!r.Aborted && spans.Count >= 1 && spans.All(s => s.StartLine == line && s.FormattedStartLine == outLine),
+                $"A range's skipped span names document line {line}, and line {outLine} of the formatted document (spans={Fallbacks(r)})");
         }
     }
 }

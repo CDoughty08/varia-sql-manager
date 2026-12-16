@@ -101,11 +101,12 @@ export interface SqlFormattingSnapshot {
 
 type SkippedSpan = FormatSqlResult['report']['skippedSpans'][number]
 
+// A parseError span is often valid SQL the formatter does not read yet, so the label names the formatter, not the SQL.
 function skippedSpanKindLabel(kind: SkippedSpan['kind'], plural: boolean): string {
   switch (kind) {
-    case 'parseError': return plural ? 'parse errors' : 'parse error'
-    case 'unsupportedConstruct': return plural ? 'unsupported constructs' : 'unsupported construct'
-    case 'commentFallback': return plural ? 'comment fallbacks' : 'comment fallback'
+    case 'parseError': return plural ? 'statements the formatter could not parse' : 'statement the formatter could not parse'
+    case 'unsupportedConstruct': return plural ? 'statements the formatter could not lay out safely' : 'statement the formatter could not lay out safely'
+    case 'commentFallback': return plural ? 'statements kept as written around comments' : 'statement kept as written around a comment'
     default: return plural ? 'skipped spans' : 'skipped span'
   }
 }
@@ -135,28 +136,43 @@ export function describeSkippedFallbackSpans(spans: readonly SkippedSpan[]): str
 }
 
 /**
- * Moves skipped spans from the lines of `before` to the lines the same text has in `after`. The backend reports the
- * source's lines, but once the formatted text replaces the buffer they must name the lines the user now sees: a long
- * script grows by hundreds of lines, so source lines point at unrelated statements.
+ * Moves skipped spans from the lines of `before` to the lines they occupy in `after`, once the formatted text replaces
+ * the buffer: a long script grows by hundreds of lines, so source lines point at unrelated statements. The backend
+ * reports where it placed a statement it kept as written (`formattedStartLine`); only a span without that (a T-SQL
+ * fallback, a `-- fmt: off` region) is mapped through the line diff, which is exact when its first and last lines
+ * come out unchanged.
  */
 export function mapSkippedSpansThroughFormat<T extends SkippedSpan>(before: string, after: string, spans: readonly T[]): T[] {
-  if (spans.length === 0 || before === after) return [...spans]
-  const changes = computeMinimalTextEdits(before, after)
-  if (changes.length === 0) return [...spans]
-  const lines = before.split(/\r\n|\r|\n/)
-  // The first and last non-blank characters of a verbatim span sit on lines the diff leaves equal, so they map exactly.
-  const firstColumn = (line: number) => Math.max(0, (lines[line - 1] ?? '').search(/\S/)) + 1
-  const lastColumn = (line: number) => Math.max(1, (lines[line - 1] ?? '').trimEnd().length)
-  const mapped = mapSelectionsThroughTextEdits(before, after, changes, spans.map(span => ({
-    selectionStartLineNumber: span.startLine,
-    selectionStartColumn: firstColumn(span.startLine),
-    positionLineNumber: span.endLine,
-    positionColumn: lastColumn(span.endLine)
-  })))
-  return spans.map((span, i) => {
-    const startLine = mapped[i]!.selectionStartLineNumber
-    return { ...span, startLine, endLine: Math.max(startLine, mapped[i]!.positionLineNumber) }
+  const withLines = (span: T, startLine: number, endLine: number): T => {
+    const { formattedStartLine: _start, formattedEndLine: _end, ...rest } = span
+    return { ...rest, startLine, endLine: Math.max(startLine, endLine) } as T
+  }
+  const unplaced = spans.filter(span => span.formattedStartLine === undefined)
+  let mapped: ReturnType<typeof mapSelectionsThroughTextEdits> = []
+  if (unplaced.length > 0 && before !== after) {
+    const changes = computeMinimalTextEdits(before, after)
+    const lines = before.split(/\r\n|\r|\n/)
+    const firstColumn = (line: number) => Math.max(0, (lines[line - 1] ?? '').search(/\S/)) + 1
+    const lastColumn = (line: number) => Math.max(1, (lines[line - 1] ?? '').trimEnd().length)
+    mapped = changes.length === 0 ? [] : mapSelectionsThroughTextEdits(before, after, changes, unplaced.map(span => ({
+      selectionStartLineNumber: span.startLine,
+      selectionStartColumn: firstColumn(span.startLine),
+      positionLineNumber: span.endLine,
+      positionColumn: lastColumn(span.endLine)
+    })))
+  }
+  let next = 0
+  return spans.map(span => {
+    if (span.formattedStartLine !== undefined) return withLines(span, span.formattedStartLine, span.formattedEndLine ?? span.formattedStartLine)
+    const moved = mapped[next++]
+    return moved ? withLines(span, moved.selectionStartLineNumber, moved.positionLineNumber) : withLines(span, span.startLine, span.endLine)
   })
+}
+
+/** Where a skipped-span warning's Go to statement lands: a decoration, so it follows edits made after the format. */
+interface SkippedSpanMark {
+  readonly model: editor.ITextModel
+  readonly decorationIds: readonly string[]
 }
 
 /**
@@ -298,11 +314,12 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   private disposed = false
   private loading?: Promise<void>
   private formattingPaste = false
+  private readonly skippedSpanMarks = new Map<string, SkippedSpanMark>()
 
   constructor(
     private readonly api: SqlFormattingApi,
     private readonly settings: Pick<SettingsService, 'getSnapshot'>,
-    private readonly notifications?: Pick<NotificationService, 'notify'>,
+    private readonly notifications?: Pick<NotificationService, 'notify'> & Partial<Pick<NotificationService, 'dismissByKey'>>,
     private readonly quickInput?: Pick<QuickInputService, 'pick'>,
     private readonly connectionOf?: (connectionId: string | undefined) => (ConnectionInfo & ConnectionAvailability) | undefined,
     private readonly readOnlyOptionId?: number,
@@ -604,6 +621,8 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     const textChanged = formattedNormalized !== sql
 
     const fallbackSpans = formatted.report.skippedSpans.filter(s => s.kind !== 'fmtOff' && s.kind !== 'fmtSkip')
+    // A whole-document format with nothing skipped retires the last warning; a selection may not cover its statement.
+    if (fallbackSpans.length === 0 && !opts.range) this.clearSkippedSpanWarning(this.skippedSpanKey(model, doc))
 
     // Lint-only mode: report findings without editing text. Backend returns source unchanged with `wouldChange`.
     if (effectiveBehavior.lintOnlyMode) {
@@ -850,24 +869,55 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     return { status: 'applied', message: appliedMsg, report: appliedReport }
   }
 
+  private skippedSpanKey(model: editor.ITextModel, doc: QueryDocument | undefined): string {
+    return `sql-formatting.skipped:${doc?.id ?? (model as { id?: string }).id ?? 'editor'}`
+  }
+
+  /** Takes down a document's skipped-span warning and the mark its Go to statement uses. */
+  private clearSkippedSpanWarning(key: string): void {
+    this.releaseSkippedSpanMark(key)
+    this.notifications?.dismissByKey?.(key, { silent: true })
+  }
+
+  private releaseSkippedSpanMark(key: string): void {
+    const mark = this.skippedSpanMarks.get(key)
+    if (!mark) return
+    this.skippedSpanMarks.delete(key)
+    if (!mark.model.isDisposed() && typeof mark.model.deltaDecorations === 'function') mark.model.deltaDecorations([...mark.decorationIds], [])
+  }
+
   /**
    * The skipped-span warning's key and actions: one warning per document (a new format replaces the last one rather than
-   * stacking), Go to line for the first span, and Open Formatter Studio.
+   * stacking), Go to statement for the first span, tracked by a decoration so it still lands on the statement after
+   * edits, and Open Formatter Studio.
    */
   private skippedSpanToastParts(
     target: editor.IStandaloneCodeEditor | undefined,
     model: editor.ITextModel,
     doc: QueryDocument | undefined,
     spans: readonly SkippedSpan[]
-  ): Pick<ToastInput, 'key' | 'actions'> {
-    const firstLine = spans.reduce((min, s) => Math.min(min, s.startLine), Number.POSITIVE_INFINITY)
+  ): Pick<ToastInput, 'key' | 'actions' | 'onDismiss'> {
+    const key = this.skippedSpanKey(model, doc)
+    this.releaseSkippedSpanMark(key)
+    const firstLine = Math.min(Math.max(1, spans.reduce((min, s) => Math.min(min, s.startLine), Number.POSITIVE_INFINITY)), model.getLineCount())
     const actions: ToastAction[] = []
+    let mark: SkippedSpanMark | undefined
     if (target && Number.isFinite(firstLine)) {
+      const decorationIds = typeof model.deltaDecorations === 'function'
+        ? model.deltaDecorations([], [{
+            range: { startLineNumber: firstLine, startColumn: 1, endLineNumber: firstLine, endColumn: 1 },
+            options: { stickiness: 1 } // NeverGrowsWhenTypingAtEdges
+          }])
+        : []
+      const placed: SkippedSpanMark = { model, decorationIds }
+      mark = placed
+      this.skippedSpanMarks.set(key, placed)
       actions.push({
-        label: `Go to line ${firstLine}`,
+        label: 'Go to statement',
         run: () => {
           if (model.isDisposed() || target.getModel() !== model) return
-          const lineNumber = Math.min(Math.max(1, firstLine), model.getLineCount())
+          const tracked = placed.decorationIds[0] !== undefined ? model.getDecorationRange?.(placed.decorationIds[0]) : null
+          const lineNumber = Math.min(Math.max(1, tracked?.startLineNumber ?? firstLine), model.getLineCount())
           target.setPosition({ lineNumber, column: 1 })
           target.revealLineInCenter(lineNumber)
           target.focus()
@@ -876,7 +926,9 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     }
     if (this.onOpenStudio) actions.push({ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() })
     return {
-      key: `sql-formatting.skipped:${doc?.id ?? 'editor'}`,
+      key,
+      // Running an action dismisses the toast first, so Go to statement still needs the mark: release it afterwards.
+      onDismiss: () => queueMicrotask(() => { if (mark && this.skippedSpanMarks.get(key) === mark) this.releaseSkippedSpanMark(key) }),
       ...actions.length > 0 ? { actions } : {}
     }
   }
@@ -1109,6 +1161,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
 
   /** Removes any cached per-document formatting report when a query tab closes. */
   clearDocumentReport(docId: string): void {
+    this.clearSkippedSpanWarning(`sql-formatting.skipped:${docId}`)
     const prev = this.getSnapshot()
     const hasScoped = prev.lastReportsByDocId
       ? Object.prototype.hasOwnProperty.call(prev.lastReportsByDocId, docId)
@@ -1130,6 +1183,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
 
   dispose(): void {
     this.disposed = true
+    for (const key of [...this.skippedSpanMarks.keys()]) this.releaseSkippedSpanMark(key)
   }
 }
 

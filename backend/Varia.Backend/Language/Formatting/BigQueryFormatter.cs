@@ -598,10 +598,15 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     continue;
                 }
 
-                if (node is GoogleSqlPivotTableExpression or GoogleSqlUnpivotTableExpression)
+                if (node is GoogleSqlPivotTableExpression or GoogleSqlUnpivotTableExpression or GoogleSqlMatchRecognizeTableExpression)
                 {
                     GoogleSqlTableExpression pivotSource;
-                    if (node is GoogleSqlPivotTableExpression pivotNode)
+                    if (node is GoogleSqlMatchRecognizeTableExpression matchNode)
+                    {
+                        pivotSource = matchNode.Source;
+                        RecordAliasEdit(matchNode.Alias, tblAsMode, "tableAliasAs");
+                    }
+                    else if (node is GoogleSqlPivotTableExpression pivotNode)
                     {
                         pivotSource = pivotNode.Source;
                         RecordAliasEdit(pivotNode.Alias, tblAsMode, "tableAliasAs");
@@ -1166,9 +1171,14 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             {
                 stack.Push((table, selectAliases, cteNames, tableQualifiers, currentRangeVars));
             }
-            else if (table is GoogleSqlPivotTableExpression or GoogleSqlUnpivotTableExpression)
+            else if (table is GoogleSqlPivotTableExpression or GoogleSqlUnpivotTableExpression or GoogleSqlMatchRecognizeTableExpression)
             {
-                var pivotSource = table is GoogleSqlPivotTableExpression pv ? pv.Source : ((GoogleSqlUnpivotTableExpression)table).Source;
+                var pivotSource = table switch
+                {
+                    GoogleSqlPivotTableExpression pv => pv.Source,
+                    GoogleSqlMatchRecognizeTableExpression mr => mr.Source,
+                    _ => ((GoogleSqlUnpivotTableExpression)table).Source
+                };
                 CollectFromClauseLayoutOff(ctx, pivotSource, currentRangeVars, selectAliases, cteNames, tableQualifiers, tableNameNodes, stack, accumulateInto: currentRangeVars);
                 childBuf.Clear();
                 table.CollectChildren(childBuf);
@@ -1235,6 +1245,11 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     if (unpivot.Alias is not null)
                         qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(unpivot.Alias.Alias.Text));
                     stack.Push(unpivot.Source);
+                    break;
+                case GoogleSqlMatchRecognizeTableExpression match:
+                    if (match.Alias is not null)
+                        qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(match.Alias.Alias.Text));
+                    stack.Push(match.Source);
                     break;
             }
         }

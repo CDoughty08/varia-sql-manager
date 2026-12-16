@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- **GoogleSQL formatting of long scripts:** Format Document no longer leaves valid statements unformatted or warns about lines with nothing wrong. PIVOT, UNPIVOT and `MODEL`/`TABLE` arguments (such as `ML.PREDICT`) now format, and leading commas keep a comment between list items. Remaining skipped statements are reported at their lines in the formatted text, with a count, up to three locations and Go to line. Lines below `-- fmt: off` regions, Dataform config blocks and multi-line Jinja tags are also reported correctly for T-SQL.
+- **GoogleSQL formatting of long scripts:** Format Document skips fewer valid statements. `PIVOT`, `UNPIVOT`, `MATCH_RECOGNIZE`, `MODEL`/`TABLE` arguments (such as `ML.PREDICT`), `CREATE SEARCH INDEX`, `CREATE VECTOR INDEX` and `CREATE ROW ACCESS POLICY` now format, and a comment or blank line between list items (leading or trailing commas, function arguments, window `PARTITION BY`/`ORDER BY`) no longer makes a statement fall back. A statement the formatter still cannot handle (such as `GRAPH_TABLE`) stays as written, and its warning names the line it now occupies, says the formatter could not parse it rather than calling it an error, offers Go to statement (which follows later edits), and closes when a later Format Document skips nothing. Skipped-span lines below `-- fmt: off` regions, Dataform config blocks and multi-line Jinja tags are also correct for T-SQL.
 
 ## [0.12.0] - 2026-12-15
 

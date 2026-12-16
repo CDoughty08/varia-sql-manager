@@ -23,11 +23,8 @@ internal readonly record struct GoogleSqlParseStats(
 /// exact byte-for-byte source round-trip and continuing to parse valid sibling statements.
 /// </summary>
 /// <remarks>
-/// Known out-of-scope GoogleSQL forms intentionally fail closed as a single lossless
-/// <see cref="GoogleSqlUnparsedStatement"/> (leaving valid sibling statements unaffected):
-/// <list type="bullet">
-/// <item><description><c>CREATE SEARCH INDEX ... (ALL COLUMNS)</c> and <c>CREATE VECTOR INDEX</c> DDL.</description></item>
-/// </list>
+/// <c>CREATE SEARCH INDEX</c>, <c>CREATE VECTOR INDEX</c>, <c>CREATE ROW ACCESS POLICY</c> and reservation DDL parse as
+/// <see cref="GoogleSqlUtilityStatement"/> token runs, like the <c>DROP</c>/<c>ALTER</c> forms.
 /// </remarks>
 internal static class GoogleSqlParser
 {
@@ -1130,7 +1127,7 @@ internal static class GoogleSqlParser
                     "UPDATE" => ParseUpdateStatement(),
                     "DELETE" => ParseDeleteStatement(),
                     "MERGE" => ParseMergeStatement(),
-                    "CREATE" => ParseCreateStatement(),
+                    "CREATE" => IsUtilityCreate() ? ParseUtilityStatement() : ParseCreateStatement(),
                     "DECLARE" => ParseDeclareStatement(),
                     "SET" => ParseSetStatement(),
                     "BEGIN" => IsBeginTransaction() ? ParseTransactionStatement() : ParseBeginEndStatement(null),
@@ -1153,6 +1150,20 @@ internal static class GoogleSqlParser
             {
                 ExitDepth();
             }
+        }
+
+        // Index, row access policy and reservation DDL have clauses the CREATE grammar does not model; read them as a
+        // keyword and balanced tokens, as DROP SEARCH INDEX is, rather than failing a valid statement as a parse error.
+        bool IsUtilityCreate()
+        {
+            var k = 1;
+            if (Peek(k).IsKeyword("OR") && Peek(k + 1).IsKeyword("REPLACE")) k += 2;
+            var word = Peek(k);
+            return ((word.IsKeyword("SEARCH") || word.IsKeyword("VECTOR")) && Peek(k + 1).IsKeyword("INDEX"))
+                || (word.IsKeyword("ROW") && Peek(k + 1).IsKeyword("ACCESS") && Peek(k + 2).IsKeyword("POLICY"))
+                || word.IsKeyword("CAPACITY")
+                || word.IsKeyword("RESERVATION")
+                || word.IsKeyword("ASSIGNMENT");
         }
 
         bool IsBeginTransaction()
@@ -1407,7 +1418,7 @@ internal static class GoogleSqlParser
                 var alias = ConsumeIdentifier(GoogleSqlTokenRole.AliasIdentifier);
                 return new(asKw, alias);
             }
-            if (IsIdentifierToken(Current, allowReserved: false) && !IsPivotOperatorStart())
+            if (IsIdentifierToken(Current, allowReserved: false) && !IsPivotOperatorStart() && !IsMatchRecognizeStart())
                 return new(null, Consume(GoogleSqlTokenRole.AliasIdentifier));
             return null;
         }
@@ -1418,6 +1429,8 @@ internal static class GoogleSqlParser
             || (Current.IsKeyword("UNPIVOT")
                 && (Peek(1).Kind == GoogleSqlTokenKind.OpenParen
                     || ((Peek(1).IsKeyword("INCLUDE") || Peek(1).IsKeyword("EXCLUDE")) && Peek(2).IsKeyword("NULLS"))));
+
+        bool IsMatchRecognizeStart() => Current.IsKeyword("MATCH_RECOGNIZE") && Peek(1).Kind == GoogleSqlTokenKind.OpenParen;
 
         // --------------------------------------------------------------------
         // Pipe Stages (|>)
@@ -1715,9 +1728,34 @@ internal static class GoogleSqlParser
         GoogleSqlTableExpression ParseTablePrimary()
         {
             var primary = ParseTablePrimaryCore();
-            while (IsPivotOperatorStart())
-                primary = Current.IsKeyword("PIVOT") ? ParsePivotOperator(primary) : ParseUnpivotOperator(primary);
+            while (IsPivotOperatorStart() || IsMatchRecognizeStart())
+            {
+                primary = Current.IsKeyword("PIVOT") ? ParsePivotOperator(primary)
+                    : Current.IsKeyword("UNPIVOT") ? ParseUnpivotOperator(primary)
+                    : ParseMatchRecognizeOperator(primary);
+            }
             return primary;
+        }
+
+        GoogleSqlMatchRecognizeTableExpression ParseMatchRecognizeOperator(GoogleSqlTableExpression source)
+        {
+            var keyword = Consume(GoogleSqlTokenRole.Keyword);
+            var open = ConsumeKind(GoogleSqlTokenKind.OpenParen, GoogleSqlTokenRole.Punctuation, "'('");
+            var body = new List<GoogleSqlToken>();
+            var depth = 0;
+            while (!IsEof && !(depth == 0 && Current.Kind == GoogleSqlTokenKind.CloseParen))
+            {
+                if (Current.Kind == GoogleSqlTokenKind.Semicolon)
+                    throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Unclosed MATCH_RECOGNIZE.");
+                if (Current.Kind is GoogleSqlTokenKind.OpenParen or GoogleSqlTokenKind.OpenBracket) depth++;
+                else if (Current.Kind is GoogleSqlTokenKind.CloseParen or GoogleSqlTokenKind.CloseBracket) depth--;
+                body.Add(Consume(Current.Role));
+            }
+            if (body.Count == 0)
+                throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Expected MATCH_RECOGNIZE clauses.");
+            var close = ConsumeKind(GoogleSqlTokenKind.CloseParen, GoogleSqlTokenRole.Punctuation, "')'");
+            var alias = TryParseAlias();
+            return new(source, keyword, open, body, close, alias);
         }
 
         GoogleSqlPivotTableExpression ParsePivotOperator(GoogleSqlTableExpression source)

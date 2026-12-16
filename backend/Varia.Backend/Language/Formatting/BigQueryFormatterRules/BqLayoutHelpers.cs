@@ -69,19 +69,26 @@ internal static class BqLayoutHelpers
     public static bool HasBlankLineBetweenWithSeparator(GoogleSqlToken? prevLast, GoogleSqlToken? sepToken, GoogleSqlToken? nextFirst)
     {
         var nl = 0;
-        if (prevLast is not null)
+        // A list item's last token is often its own comma, so the token before a leading comma is not passed: when the
+        // comma starts a line, that token's trailing trivia held the line break that ended the line before.
+        var sepIsPrevLast = sepToken is not null && ReferenceEquals(sepToken, prevLast);
+        if (prevLast is not null && !sepIsPrevLast)
         {
             for (var i = 0; i < prevLast.TrailingTrivia.Count; i++)
                 if (prevLast.TrailingTrivia[i].Kind == GoogleSqlTriviaKind.NewLine) nl++;
         }
-        if (sepToken is not null && !ReferenceEquals(sepToken, prevLast) && !ReferenceEquals(sepToken, nextFirst))
+        if (sepToken is not null && !ReferenceEquals(sepToken, nextFirst))
         {
-            for (var i = 0; i < sepToken.LeadingTrivia.Count; i++)
+            var lead = 0;
+            var leadComment = false;
+            for (var i = 0; i < sepToken.LeadingTrivia.Count && !leadComment; i++)
             {
                 var t = sepToken.LeadingTrivia[i];
-                if (t.Kind == GoogleSqlTriviaKind.NewLine) nl++;
-                else if (IsCommentTrivia(t)) return nl >= 2;
+                if (t.Kind == GoogleSqlTriviaKind.NewLine) lead++;
+                else leadComment = IsCommentTrivia(t);
             }
+            nl += sepIsPrevLast && lead > 0 ? lead + 1 : lead;
+            if (leadComment) return nl >= 2;
             for (var i = 0; i < sepToken.TrailingTrivia.Count; i++)
             {
                 // M2: Keep counting newlines after trailing comments on the comma (`a, -- note\n\n    b`)!
@@ -126,6 +133,28 @@ internal static class BqLayoutHelpers
         foreach (var tok in node.DescendantTokens())
             if (tok.Kind != GoogleSqlTokenKind.EndOfFile) return tok;
         return null;
+    }
+
+    /// <summary>The node's text from its first token on, without the comments and whitespace before that token.</summary>
+    public static string TextFromFirstToken(GoogleSqlNode node)
+    {
+        var sb = new StringBuilder();
+        var first = true;
+        foreach (var tok in node.DescendantTokens())
+        {
+            if (tok.Kind == GoogleSqlTokenKind.EndOfFile) continue;
+            if (first)
+            {
+                sb.Append(tok.Text);
+                foreach (var tr in tok.TrailingTrivia) sb.Append(tr.Text);
+                first = false;
+            }
+            else
+            {
+                tok.AppendFullText(sb);
+            }
+        }
+        return sb.ToString().Trim();
     }
 
     public static GoogleSqlToken? LastToken(GoogleSqlNode node)
@@ -538,6 +567,17 @@ internal static class BqLayoutHelpers
     }
 
     /// <summary>Formats spacing between a comma and the following inline item per <c>commaSpacing</c>.</summary>
+    public static bool StartsWithLineComment(BqFormatContext ctx, GoogleSqlToken tok)
+    {
+        for (var i = 0; i < tok.LeadingTrivia.Count; i++)
+        {
+            var tr = tok.LeadingTrivia[i];
+            if (tr.Kind is GoogleSqlTriviaKind.NewLine or GoogleSqlTriviaKind.Whitespace) continue;
+            return tr.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment && !ctx.IsSentinelText(tr.Text);
+        }
+        return false;
+    }
+
     public static string InlineCommaSuffix(BqFormatContext ctx, GoogleSqlToken? commaTok, GoogleSqlToken? nextTok) =>
         ctx.Options.CommaSpacing switch
         {
@@ -554,7 +594,13 @@ internal static class BqLayoutHelpers
     public static Doc EmitInlineComma(BqFormatContext ctx, GoogleSqlToken? commaTok, GoogleSqlToken? nextTok)
     {
         if (commaTok is null || !HasAnyComment(commaTok))
+        {
+            // `a,\n -- note\n b` prints the comment right after the comma (it leads b); the next pass reads it as the
+            // comma's trailing comment, padded by trailCommentGap, so pad it the same way now.
+            if (nextTok is not null && StartsWithLineComment(ctx, nextTok))
+                return Doc.Text("," + new string(' ', ctx.Options.TrailCommentGap));
             return Doc.Text(InlineCommaSuffix(ctx, commaTok, nextTok));
+        }
 
         var lead = EmitLeadingComments(ctx, commaTok);
         var trail = EmitTrailingComments(ctx, commaTok);
@@ -639,7 +685,7 @@ internal static class BqLayoutHelpers
     /// M3: Emits a leading comma at the start of a broken line, preserving any leading/trailing comments on
     /// <paramref name="prevComma"/> with clean single-space separation (never <c>,  /* note */b</c>).
     /// </summary>
-    public static Doc EmitLeadingComma(BqFormatContext ctx, GoogleSqlToken? prevComma)
+    public static Doc EmitLeadingComma(BqFormatContext ctx, GoogleSqlToken? prevComma, bool blankAfterOwnLineComment = false)
     {
         if (prevComma is null || !HasAnyComment(prevComma))
             return Doc.Text(LeadingCommaPrefix(ctx));
@@ -660,7 +706,7 @@ internal static class BqLayoutHelpers
         {
             parts.Add(Doc.Text(LeadingCommaPrefix(ctx)));
             parts.Add(Doc.Text(BqTokenRules.FormatComment(ctx, ownLine, canConvertToLineComment: true)));
-            parts.Add(Doc.HardLine);
+            parts.Add(blankAfterOwnLineComment ? Doc.BlankLines(1) : Doc.HardLine);
             return Doc.Concat(parts);
         }
 
@@ -672,6 +718,53 @@ internal static class BqLayoutHelpers
         else if (ctx.Options.CommaSpacing != "none")
             parts.Add(Doc.Text(" "));
         return Doc.Concat(parts);
+    }
+
+    /// <summary>
+    /// The line break before a list item that starts a line, then its leading comma when <paramref name="useLeading"/>.
+    /// A comment on its own line after a leading comma prints as <c>, -- note</c>, and the next pass reads it as the comma's
+    /// trailing comment, so a blank line stays on the side of the comment where it was rather than moving before the comma.
+    /// </summary>
+    public static Doc EmitItemLineBreak(
+        BqFormatContext ctx,
+        GoogleSqlToken? prevComma,
+        GoogleSqlToken? nextFirst,
+        bool useLeading,
+        bool hasLeadingBlankLine,
+        bool allowBlankLines)
+    {
+        var allowBlank = allowBlankLines && ctx.Options.MaxBlankLines > 0;
+        if (!useLeading)
+            return allowBlank && hasLeadingBlankLine ? Doc.BlankLines(1) : Doc.HardLine;
+        if (prevComma is not null && TryGetSoleOwnLineTrailingComment(prevComma, out var ownLine) && !ctx.IsSentinelText(ownLine.Text))
+        {
+            var before = allowBlank && NewlinesBeforeComment(prevComma.LeadingTrivia) > 0;
+            var after = allowBlank && nextFirst is not null && NewlinesBeforeContent(nextFirst.LeadingTrivia) > 0;
+            return Doc.Concat(before ? Doc.BlankLines(1) : Doc.HardLine, EmitLeadingComma(ctx, prevComma, blankAfterOwnLineComment: after));
+        }
+        return Doc.Concat(allowBlank && hasLeadingBlankLine ? Doc.BlankLines(1) : Doc.HardLine, EmitLeadingComma(ctx, prevComma));
+    }
+
+    private static int NewlinesBeforeComment(IReadOnlyList<GoogleSqlTrivia> trivia)
+    {
+        var count = 0;
+        for (var i = 0; i < trivia.Count; i++)
+        {
+            if (trivia[i].Kind == GoogleSqlTriviaKind.NewLine) count++;
+            else if (IsCommentTrivia(trivia[i])) break;
+        }
+        return count;
+    }
+
+    private static int NewlinesBeforeContent(IReadOnlyList<GoogleSqlTrivia> trivia)
+    {
+        var count = 0;
+        for (var i = 0; i < trivia.Count; i++)
+        {
+            if (trivia[i].Kind == GoogleSqlTriviaKind.NewLine) count++;
+            else if (trivia[i].Kind != GoogleSqlTriviaKind.Whitespace) break;
+        }
+        return count;
     }
 
     /// <summary>Space between keyword and '(' per <c>kwBeforeParenSpace</c>.</summary>
@@ -1353,15 +1446,7 @@ internal static class BqLayoutHelpers
                 if (prevBroke)
                 {
                     var useLeading = ResolveEffectiveCommaPosForPair(ctx, commaPos, prev.LastToken, prev.SourceComma, item.FirstToken);
-                    if (preserveBlankLines && item.HasLeadingBlankLine && ctx.Options.MaxBlankLines > 0)
-                        parts.Add(Doc.BlankLines(1));
-                    else
-                        parts.Add(Doc.HardLine);
-
-                    if (useLeading)
-                    {
-                        parts.Add(EmitLeadingComma(ctx, prev.SourceComma));
-                    }
+                    parts.Add(EmitItemLineBreak(ctx, prev.SourceComma, item.FirstToken, useLeading, item.HasLeadingBlankLine, preserveBlankLines));
                 }
             }
 
@@ -1410,15 +1495,7 @@ internal static class BqLayoutHelpers
             {
                 var prev = items[i - 1];
                 var useLeading = ResolveEffectiveCommaPosForPair(ctx, commaPos, prev.LastToken, prev.SourceComma, item.FirstToken);
-                if (preserveBlankLines && item.HasLeadingBlankLine && ctx.Options.MaxBlankLines > 0)
-                    parts.Add(Doc.BlankLines(1));
-                else
-                    parts.Add(Doc.HardLine);
-
-                if (useLeading)
-                {
-                    parts.Add(EmitLeadingComma(ctx, prev.SourceComma));
-                }
+                parts.Add(EmitItemLineBreak(ctx, prev.SourceComma, item.FirstToken, useLeading, item.HasLeadingBlankLine, preserveBlankLines));
             }
 
             parts.Add(item.Content);

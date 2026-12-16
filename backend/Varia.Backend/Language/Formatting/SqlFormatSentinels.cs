@@ -46,20 +46,28 @@ internal sealed class MaskedLineMap
         _extra = extra;
     }
 
-    public static MaskedLineMap Build(SentinelMaskResult mask)
+    public static MaskedLineMap Build(SentinelMaskResult mask) => Build(mask.MaskedSql, mask.Entries);
+
+    /// <summary>Builds the map for any text that holds the sentinels in <paramref name="entries"/>, such as the formatted output.</summary>
+    public static MaskedLineMap Build(string masked, IReadOnlyList<SentinelEntry> entries)
     {
-        if (mask.Entries.Count == 0) return Identity;
-        var lines = new List<int>();
-        var extra = new List<int>();
-        var masked = mask.MaskedSql;
-        var pos = 0;
-        var line = 1;
-        foreach (var entry in mask.Entries)
+        if (entries.Count == 0) return Identity;
+        var found = new List<(int At, int Hidden)>();
+        foreach (var entry in entries)
         {
             var hidden = CountLineBreaks(entry.OriginalText, 0, entry.OriginalText.Length) - CountLineBreaks(entry.Token, 0, entry.Token.Length);
             if (hidden <= 0) continue;
-            var at = masked.IndexOf(entry.Token, pos, StringComparison.Ordinal);
-            if (at < 0) continue;
+            var at = masked.IndexOf(entry.Token, StringComparison.Ordinal);
+            if (at >= 0) found.Add((at, hidden));
+        }
+        if (found.Count == 0) return Identity;
+        found.Sort((a, b) => a.At.CompareTo(b.At));
+        var lines = new List<int>();
+        var extra = new List<int>();
+        var pos = 0;
+        var line = 1;
+        foreach (var (at, hidden) in found)
+        {
             line += CountLineBreaks(masked, pos, at);
             pos = at;
             if (lines.Count > 0 && lines[^1] == line) extra[^1] += hidden;
@@ -69,7 +77,7 @@ internal sealed class MaskedLineMap
                 extra.Add(hidden);
             }
         }
-        return lines.Count == 0 ? Identity : new MaskedLineMap([.. lines], [.. extra]);
+        return new MaskedLineMap([.. lines], [.. extra]);
     }
 
     /// <summary>The slice line where a span starting on masked <paramref name="line"/> starts.</summary>
