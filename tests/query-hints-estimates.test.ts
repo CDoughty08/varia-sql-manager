@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { estimateLabels, estimateOverlay, estimateStatement, type EstimatePresentation } from '../src/renderer/src/editor/query-hint-estimates'
-import { activeScope } from '../src/renderer/src/editor/query-hint-projections'
+import { activeScope, projectionLabels } from '../src/renderer/src/editor/query-hint-projections'
 import type { BigQueryEstimateEvidence } from '../src/renderer/src/services/bigquery-estimate-evidence'
 import type { QueryHintsResult } from '../src/shared/query-hints/ipc'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
@@ -63,7 +63,9 @@ describe('BigQuery estimate labels', () => {
 
   it('does not downplay bounds and applies threshold and completeness per row', () => {
     const partial = render({ 'textEditor.queryHints.scanCost.incomplete': false }, { incomplete: 'lowerBound' })
-    expect(partial.labels).toEqual(['At least 5.00 GiB', 'View estimate'])
+    expect(partial.labels).toEqual(['Lower bound ≈ 5.00 GiB', 'View estimate'])
+    expect(render({}, { bytesProcessed: 2 ** 30 - 1, incomplete: 'lowerBound' }).labels[0]).toBe('Lower bound ≈ 1.00 GiB')
+    expect(render({}, { bytesProcessed: 3 * 2 ** 30, incomplete: 'lowerBound' }).labels[1]).toBe('Lower bound ≈ $0.02')
     expect(JSON.stringify(partial)).not.toContain('$')
     expect(render({ 'textEditor.queryHints.scanCost.thresholdOnly': true, 'textEditor.queryHints.estimateDetails.thresholdOnly': true },
       {}, { thresholdGiB: 5 }).labels).toEqual(['Estimated 5.00 GiB'])
@@ -88,9 +90,9 @@ describe('BigQuery estimate labels', () => {
     expect(activeScope(scopes, second.end)).toBe(2)
     const preview = { ...estimate, kind: 'statement' as const, span: second, schema: [{ name: 'a', type: 'INT64', mode: 'REQUIRED' as const }] }
     expect(estimateStatement(pair, second, text)?.id).toBe(2)
-    expect([...estimateOverlay(pair, 2, preview, 1)!.keys()]).toEqual([3])
-    expect(estimateOverlay(pair, 0, preview, 1)).toBeUndefined()
-    expect(estimateOverlay(pair, 2, { ...preview, span: { start: 0, end: text.length } }, 1)).toBeUndefined()
+    expect([...estimateOverlay(pair, 2, preview)!.keys()]).toEqual([3])
+    expect(estimateOverlay(pair, 0, preview)).toBeUndefined()
+    expect(estimateOverlay(pair, 2, { ...preview, span: { start: 0, end: text.length } })).toBeUndefined()
   })
 
   it('rejects siblings, unrelated trivia, incompletely covered inputs and a non-SELECT root', () => {
@@ -105,11 +107,28 @@ describe('BigQuery estimate labels', () => {
   it('requires a complete shape and keeps repeated fields and nullability distinct', () => {
     const column = { name: 'a', type: 'STRUCT', mode: 'REPEATED', fields: [{ name: 'b', type: 'BOOL', mode: 'NULLABLE' }] } as const
     const reports = { ...estimate, schema: [column] }
-    expect(estimateOverlay(facts, 0, reports, 2)?.get(1)).toMatchObject({ type: { value: { base: 'ARRAY<STRUCT<BOOL>>' }, evidence: 'estimated' } })
-    expect(estimateOverlay(facts, 0, reports, 0)?.get(1)?.nullable).toBeUndefined()
+    expect(estimateOverlay(facts, 0, reports)?.get(1)).toMatchObject({ type: { value: { base: 'ARRAY<STRUCT<BOOL>>' }, evidence: 'estimated' } })
+    expect(estimateOverlay(facts, 0, reports)?.get(1)?.nullable).toBeUndefined()
     for (const schema of [[], [column, column], [{ ...column, name: 'other' }]]) {
-      expect(estimateOverlay(facts, 0, { ...estimate, schema }, 2)).toBeUndefined()
+      expect(estimateOverlay(facts, 0, { ...estimate, schema })).toBeUndefined()
     }
-    expect(estimateOverlay({ ...facts, items: [...facts.items, { id: 2, kind: 'star', scope: 0, span }] }, 0, reports, 1)).toBeUndefined()
+    expect(estimateOverlay({ ...facts, items: [...facts.items, { id: 2, kind: 'star', scope: 0, span }] }, 0, reports)).toBeUndefined()
+  })
+
+  it('compares nested record types independently of display depth and falls back to a complete outer kind', () => {
+    const column = { name: 'a', type: 'STRUCT', mode: 'REPEATED', fields: [{ name: 'b', type: 'BOOL', mode: 'NULLABLE' }] } as const
+    const local = (base: string): QueryHintsResult => ({ ...facts, items: facts.items.map(item => item.kind === 'output'
+      ? { ...item, type: { value: { base }, evidence: 'index' } } : item) })
+    const overlay = (base: string) => estimateOverlay(local(base), 0, { ...estimate, schema: [column] })
+    for (const base of ['ARRAY<STRUCT<BOOL>>', 'ARRAY<STRUCT>']) {
+      const output = projectionLabels(local(base), {
+        text: sql, caret: span.start, selections: [], view: { provider: 'bigquery' }, overlay: overlay(base),
+        settings: { ...defaultSettings, 'textEditor.queryHints.outputType.mode': 'always', 'textEditor.queryHints.outputType.depth': 0 }
+      })
+      expect(output.find(item => item.id === 'outputType')).toMatchObject({ label: 'ARRAY', evidence: 'BigQuery estimate' })
+    }
+    expect(overlay('ARRAY<STRUCT<STRING>>')?.get(1)?.typeConflict).toBe(true)
+    const wide = { ...column, fields: Array.from({ length: 48 }, (_, i) => ({ ...column.fields[0], name: 'c' + i })) }
+    expect(estimateOverlay(facts, 0, { ...estimate, schema: [wide] })?.get(1)?.type.value.base).toBe('ARRAY<STRUCT>')
   })
 })

@@ -492,6 +492,35 @@ describe('editor query hints', () => {
     expect(queryHints.mock.calls[1][1]).toEqual(['outputType'])
   })
 
+  it('keeps local reference navigation across a dry-run repaint but retires it with the analysis', async () => {
+    const sample = queryHintGraphSchema(cte).parse({ ...cteGraph, provider: 'bigquery',
+      items: cteGraph.items.map(item => item.kind === 'scope' && item.id === 0 ? { ...item, returnsRows: true } : item) })
+    const { slot, controller, doc, editor, model, quickInput, queryHints, evidenceChanged } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteReferences.mode': 'always',
+      'textEditor.queryHints.estimateDetails.mode': 'always', 'textEditor.googleSql.dryRunDiagnostics': true
+    }, 1, { text: cte, graph: sample, connected: true })
+    doc.provider = 'bigquery'
+    slot.setVisible(true)
+    const inspect = async () => {
+      await tick()
+      expect(controller.inspect(tab)).toBe(true)
+      quickInput.accept(quickInput.getSnapshot().rows.findIndex(row => row.item.label === 'c · 2 references'))
+      expect(quickInput.getSnapshot().title).toBe('References · c')
+      const session = quickInput.getSnapshot().session
+      evidenceChanged.emit(tab)
+      await tick()
+      expect(quickInput.getSnapshot()).toMatchObject({ visible: true, session })
+      return session
+    }
+    quickInput.accept(1, await inspect())
+    expect(model.getOffsetAt(editor.getSelection()!.getStartPosition())).toBe(cte.indexOf('c b'))
+    const stale = await inspect()
+    model.setValue('SELECT 1')
+    expect(quickInput.visible).toBe(false)
+    quickInput.accept(1, stale)
+    expect(queryHints).toHaveBeenCalledOnce()
+  })
+
   it('rejects a stale estimate action as soon as its selection scope is lost', async () => {
     const { slot, controller, doc, editor, quickInput, execute } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.estimateDetails.mode': 'always',

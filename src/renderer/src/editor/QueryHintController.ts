@@ -70,7 +70,7 @@ interface Slot {
   held: boolean
   reveal: boolean
   picker?: number
-  inspection?: number
+  inspection?: { session: number, local: boolean }
   labels?: readonly QueryHintLabel[]
   stars?: WildcardHints
 }
@@ -147,9 +147,8 @@ export class QueryHintController implements Disposable {
           // Expire old estimate actions immediately, keeping the graph identity so that a
           // subsequent eviction still retires any trace and wildcard mappings before paint.
           const facts = slot.facts
-          this.clearLabels(slot)
+          this.clearLabels(slot, true)
           slot.facts = facts
-          slot.cursor = undefined
           this.queue(slot)
         }
       }) ?? (() => {}),
@@ -435,8 +434,8 @@ export class QueryHintController implements Disposable {
     this.clearLabels(slot)
   }
 
-  private clearLabels(slot: Slot) {
-    this.closeInspection(slot)
+  private clearLabels(slot: Slot, keepLocal = false) {
+    if (!keepLocal || !slot.inspection?.local) this.closeInspection(slot)
     if (slot.frame !== undefined) slot.page.defaultView?.cancelAnimationFrame(slot.frame)
     slot.frame = undefined
     slot.view?.dispose()
@@ -495,7 +494,8 @@ export class QueryHintController implements Disposable {
     // Keep a command waiting for the same snapshot's visible wildcard resolutions.
     if (slot.stars?.resolving) slot.trace.retire()
     else if (slot.demand.families.includes('trace')) slot.trace.update(graph, values, view)
-    if (slot.facts === facts && slot.cursor === cursor) return
+    const unchanged = slot.facts === facts && slot.cursor === cursor
+    if (unchanged && slot.labels) return
     slot.cursor = cursor
     const actions: QueryHintAction[] = []
     const text = model.getValue()
@@ -507,27 +507,32 @@ export class QueryHintController implements Disposable {
       values['textEditor.queryHints.describeSchema.inline'] && describe.evidence(owner)
     const overlay = schema ? mergeOutputSchema(facts, { ...schema, provider: 'sqlserver', evidence: 'described' })
       : estimate && root && values['textEditor.queryHints.estimatedSchema']
-        ? estimateOverlay(facts, root.id, estimate, values['textEditor.queryHints.outputType.depth']) : undefined
+        ? estimateOverlay(facts, root.id, estimate) : undefined
     const context = { text, caret, selections, settings: values, view, overlay }
     const items: QueryHintLabel[] = projectionLabels(graph, context).map(({ anchor, label, evidence, projection, priority }) => {
       const { lineNumber, column } = model.getPositionAt(anchor)
       return { line: lineNumber, column, label, evidence, projection, priority }
     })
-    const current = () => slot.facts === facts && slot.labels === items && slot.binding === binding &&
+    const sameAnalysis = () => slot.facts === facts && slot.binding === binding &&
       sameBinding(binding, this.binding(slot)) && this.service.get(model) === facts
-    const authorized = () => {
-      if (!current() || model.getVersionId() !== facts.version || this.deps.documents.getSnapshot().activeId !== binding.id ||
+    const current = () => slot.labels === items && sameAnalysis()
+    const localInspectionCurrent = () => {
+      if (!sameAnalysis() || model.getVersionId() !== facts.version || this.deps.documents.getSnapshot().activeId !== binding.id ||
         this.target(binding.id) !== slot || !editor.getPosition()?.equals(position)) return false
       // Selection eligibility can change before the next animation frame.
       const live = editor.getSelections() ?? []
       return live.length === selections.length && live.every((range, i) =>
         model.getOffsetAt(range.getStartPosition()) === selections[i].start && model.getOffsetAt(range.getEndPosition()) === selections[i].end)
     }
+    const authorized = () => slot.labels === items && localInspectionCurrent()
     if (slot.stars) items.push(...slot.stars.labels(values, view, caret, selections, actions))
     for (const { anchor, label, evidence, priority, action, icon } of inspectionLabels(facts, context)) {
       const { lineNumber, column } = model.getPositionAt(anchor)
       const index = action && actions.push(() => activateInspection(action, {
-        editor, model, provider: binding.provider, current: authorized, picker: session => { slot.inspection = session }
+        // Once opened, a local schema or references picker depends only on this same graph and
+        // selection. An unrelated dry-run completion can replace the estimate labels meanwhile.
+        editor, model, provider: binding.provider, current: action.kind === 'peek' ? authorized : localInspectionCurrent,
+        picker: session => { slot.inspection = session === undefined ? undefined : { session, local: true } }
       }, this.deps)) - 1
       items.push({ line: lineNumber, column, statement: true, label, evidence, priority, action: index, icon })
     }
@@ -545,7 +550,7 @@ export class QueryHintController implements Disposable {
           onDidAccept: () => { if (sameBinding(binding, this.binding(slot))) editor.focus() },
           onDidHide: () => { slot.inspection = undefined }
         })
-        slot.inspection = quickInput.getSnapshot().session
+        slot.inspection = { session: quickInput.getSnapshot().session, local: false }
       }) - 1
     }))
     if (canDescribe && facts.items.length <= cap) {
@@ -578,7 +583,7 @@ export class QueryHintController implements Disposable {
       }
     }
     if (!actions.length && slot.facts === facts && sameLabels(items, slot.labels)) return
-    this.clearLabels(slot)
+    this.clearLabels(slot, unchanged)
     slot.labels = items
     slot.facts = facts
     slot.view = renderQueryHints(monaco, editor, quickInput, {
@@ -777,7 +782,7 @@ export class QueryHintController implements Disposable {
 
   private closeInspection(slot: Slot) {
     const { quickInput } = this.deps
-    if (slot.inspection !== undefined && quickInput.getSnapshot().session === slot.inspection) quickInput.hide('blur')
+    if (slot.inspection && quickInput.getSnapshot().session === slot.inspection.session) quickInput.hide('blur')
     slot.inspection = undefined
   }
 
