@@ -271,11 +271,15 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     literals, explicit casts and batch-local declarations without a connection. Bind direct columns only against
     verified hot metadata. `TsqlQueryHintCatalog` groups lookups by database and bounds fallback work if the index
     cannot admit a lookup array. An unknown-width wildcard stops ordinal assignment for later columns.
-  - An explicit INSERT owns its target slots. Each VALUES row and positional set branch owns a separate
+  - An INSERT owns its target slots. Each VALUES row and positional set branch owns a separate
     projection scope. Publish `assigns` and `branch` edges only for fully proven widths. Later branches point
     to their first counterpart. `query-hint-mappings.ts` follows those links without inferring a common type.
     `query-hint-trace.ts` walks upstream and downstream separately so unrelated outputs with a shared input
     stay distinct. Its editor-owned highlights and keyboard navigation expire with the analysis.
+    Omitted target lists require positive proof of column order and write eligibility. Their shared table
+    span is not a trace location. A callable needs an exact positional signature or curated built-in
+    roles. Key labels compare only direct conjunctive column equalities with ordered catalog pairs.
+    A partial match never implies uniqueness. BigQuery constraints are always unenforced.
   - Diagnostics carry their model version and a dedicated marker owner; edits, context changes and backend loss clear
     obsolete markers at once. Diagnostics never block waiting for an index build (running syntax-only immediately while
     building, and re-running automatically when `indexStateStore` signals completion/refresh), and never wait in the

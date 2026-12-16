@@ -33,9 +33,10 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
     {
         token.ThrowIfCancellationRequested();
         if (request.Families.Any(f => !QueryHintRequest.IsStar(f) && f is not
-            ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage")))
+            ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage" or
+                "argument" or "relationship" or "partialKey")))
             facts.Incomplete("unsupported");
-        if (!Projects && !inserts && !sets && !Follow && !stars) return;
+        if (!Projects && !inserts && !sets && !Follow && !stars && !ReviewEnabled) return;
         var (script, stats) = GoogleSqlParser.ParseWithStats(request.Text, new(MaxNestingDepth: 64, ExtendedSetMatching: true));
         token.ThrowIfCancellationRequested();
         if (stats.BudgetExhausted || script.HasErrors || script.HasUnparsedStatements)
@@ -49,7 +50,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         // SET can change the job's default dataset for the entire script, including preceding statements.
         // Only explicit, unconditional temporary DDL belongs in the lexical environment.
         if (script.Statements.Any(s => s is not (GoogleSqlEmptyStatement or GoogleSqlDeclareStatement or
-            GoogleSqlQueryStatement or GoogleSqlInsertStatement or GoogleSqlCreateStatement or GoogleSqlUtilityStatement)))
+            GoogleSqlQueryStatement or GoogleSqlInsertStatement or GoogleSqlCreateStatement or GoogleSqlUtilityStatement or
+            GoogleSqlCallStatement)))
         {
             facts.Incomplete("unsupported");
             return;
@@ -62,6 +64,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             // declaration, unsafe DDL or exhausted graph still terminates this analysis.
             if (facts.Exhausted) return;
             if (request.Focus is { } selection && selection.End <= statement.Span.Start) break;
+            var first = next;
             switch (statement)
             {
                 case GoogleSqlEmptyStatement: break;
@@ -80,6 +83,11 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     (focus.End <= statement.Span.Start || focus.Start >= statement.Span.End):
                     declarations = false;
                     break;
+                case GoogleSqlCallStatement:
+                    // Only the argument labels are optional. Never carry assumptions past a procedure.
+                    if (arguments && !Review(statement, first)) return;
+                    if (!ReferenceEquals(statement, script.Statements[^1])) facts.Incomplete("unsupported");
+                    return;
                 case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression select } query when Flat(select):
                     declarations = false;
                     if (!Projects && !Follow && !(stars && select.Items.Any(Star))) break;
@@ -89,17 +97,18 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     break;
                 case GoogleSqlQueryStatement query:
                     declarations = false;
-                    if (Projects || sets || Follow || stars && HasProjectionStar(query.Query)) MapSelect(query.Query, Span(query));
+                    if (Projects || sets || Follow || stars && HasRequestedShape(query.Query)) MapSelect(query.Query, Span(query));
                     break;
                 case GoogleSqlInsertStatement insert:
                     declarations = false;
-                    if (Projects || inserts || sets || Follow || stars && insert.SourceQuery is { } input && HasProjectionStar(input))
+                    if (Projects || inserts || sets || Follow || stars && insert.SourceQuery is { } input && HasRequestedShape(input))
                         Insert(insert);
                     break;
                 default:
                     facts.Incomplete("unsupported");
                     return;
             }
+            if (!Review(statement, first)) return;
             // INSERT ... SELECT may itself read from the old shape. Invalidate provenance only
             // after binding its input, including when focus skips over the write statement.
             if (Follow && temporary.Count != 0 && statement is GoogleSqlInsertStatement write)
@@ -180,19 +189,20 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         return expression is GoogleSqlStarExpression or GoogleSqlMemberAccessExpression { Member.Kind: GoogleSqlTokenKind.Star };
     }
 
-    // A wildcard-only request must not spend its graph on unrelated sets, CTEs or INSERTs.
+    // A request for stars or sets must not spend its graph on unrelated projections.
     // Look through nested FROM bodies, but not multiplication, COUNT(*) or scalar subqueries.
-    private bool HasProjectionStar(GoogleSqlQueryExpression query)
+    private bool HasRequestedShape(GoogleSqlQueryExpression query)
     {
         var span = query.Span;
-        if (!request.Text.AsSpan(span.Start, span.Length).Contains('*')) return false;
+        if (!sets && (!stars || !request.Text.AsSpan(span.Start, span.Length).Contains('*'))) return false;
         List<object> pending = [query];
         while (pending.Count > 0)
         {
             token.ThrowIfCancellationRequested();
             var current = pending[^1];
             pending.RemoveAt(pending.Count - 1);
-            if (current is GoogleSqlSelectItem item && Star(item)) return true;
+            if (sets && current is GoogleSqlSetOperationExpression) return true;
+            if (stars && current is GoogleSqlSelectItem item && Star(item)) return true;
             if (current is GoogleSqlNode node && current is not GoogleSqlExpressionNode) node.CollectChildren(pending);
         }
         return false;
@@ -428,19 +438,20 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
     {
         if (insert.SourceQuery is null && !types && !nullability && !inserts && !Follow) return true;
         if (insert.SourceQuery is GoogleSqlSelectExpression && !Projects && !inserts && !Follow && !stars) return true;
-        if (insert.Columns.Count == 0 || insert.Columns[^1].TrailingComma is not null)
+        implicitList = insert.Columns.Count == 0 ? OmittedList(insert) : null;
+        if (insert.Columns.Count == 0 ? implicitList is null : insert.Columns[^1].TrailingComma is not null)
         {
-            facts.Incomplete("unsupported");
-            // A missing column list prevents positional mapping but does not hide a proven write.
-            if (insert.Columns.Count == 0 && Follow && TablePath(insert.Target) is { } path &&
-                TempPath(path) && temporary.GetValueOrDefault(Key(path[^1]))?.Name == path[^1])
+            // Preserve the input projection even when this provider cannot prove a writable shape.
+            if (insert.OpenColumnsParen is null && insert.SourceQuery is { } source)
             {
-                var scopeId = next++;
-                return facts.Add(new QueryHintItem(scopeId, "scope", Span(insert))) && TempWrite(insert, scopeId, path);
+                if (inserts || trace) facts.Incomplete("unsupported");
+                if (!Projects && !Follow && !HasRequestedShape(source)) return true;
+                return MapInput(source);
             }
-            return true;
+            facts.Incomplete("unsupported");
+            return UnmappedWrite();
         }
-        if (insert.SourceQuery is { } query) return MapSelect(query, Span(insert), insert);
+        if (insert.SourceQuery is { } query) return MapInput(query);
         if (insert.ValuesRows.Count == 0 || insert.ValuesRows.Any(r => r.Values.Count == 0 ||
             r.Values[^1].TrailingComma is not null || r.Values.Any(v => InvalidScalarStar(v.Expression))))
         {
@@ -449,7 +460,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         }
         var root = next;
         if (!Targets(insert)) return next == root;
-        var width = insert.Columns.Count;
+        var width = Width(insert);
         var matches = insert.ValuesRows.All(row => row.Values.Count == width);
         if (!matches) facts.Incomplete("unsupported");
         for (var i = 0; i < insert.ValuesRows.Count; i++)
@@ -470,6 +481,25 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     if (!Trace(row.Values[j].Expression, scope, scope + j + 1)) return false;
         }
         return true;
+
+        bool MapInput(GoogleSqlQueryExpression input)
+        {
+            var before = next;
+            if (MapSelect(input, Span(insert), insert)) return true;
+            // WITH may already have emitted the target before its body failed.
+            return next == before && !facts.Exhausted && UnmappedWrite();
+        }
+
+        bool UnmappedWrite()
+        {
+            // A rejected projection still writes the named temporary table. Never bypass
+            // validation of an explicit column list or infer targets from a failed input.
+            if (!Follow || insert.OpenColumnsParen is not null || insert.Columns.Count != 0 ||
+                TablePath(insert.Target) is not { } path || !TempPath(path) ||
+                temporary.GetValueOrDefault(Key(path[^1]))?.Name != path[^1]) return true;
+            var scopeId = next++;
+            return facts.Add(new QueryHintItem(scopeId, "scope", Span(insert))) && TempWrite(insert, scopeId, path);
+        }
     }
 
     // Validate before allocating the root. If validation fails the statement can be skipped and
@@ -489,7 +519,15 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             if (!names.Add(name)) { facts.Incomplete("ambiguous"); return false; }
         }
         var root = next++;
-        if (!facts.Add(new QueryHintItem(root, "scope", Span(insert), Destination: path))) return false;
+        if (!facts.Add(new QueryHintItem(root, "scope", Span(insert), Destination: Width(insert) > 0 ? path : null))) return false;
+        if (implicitList is not null)
+            foreach (var column in implicitList)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!facts.Add(new QueryHintItem(next, "target", Span(insert.Target), Scope: root, Ordinal: next - root,
+                    Name: new(column, "syntax"), Implicit: true))) return false;
+                next++;
+            }
         foreach (var column in insert.Columns)
         {
             token.ThrowIfCancellationRequested();

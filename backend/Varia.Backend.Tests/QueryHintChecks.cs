@@ -326,6 +326,30 @@ internal static class QueryHintChecks
         var many = Enumerable.Range(0, QueryHintBuilder.MaxItems).Select(i => "col" + i).ToArray();
         check(count.Project(new(["db", "dbo", "T"], many)) && !count.Project(new(["db", "dbo", "t"], ["extra"])) &&
             count.Build() is { Projections: null, Reasons: ["budget"] }, "projection limits are cumulative across exact paths");
+        foreach (var provider in new[] { Providers.SqlServer, Providers.BigQuery })
+            foreach (var family in new[] { "insertTarget", "trace", "lineage" })
+                foreach (var evidence in new[] { "syntax", "index" })
+                {
+                    const string sql = "INSERT t VALUES (1)";
+                    var route = new QueryHintBuilder(Request(provider) with { Text = sql, Families = [family] }, 0);
+                    route.Add(new QueryHintItem(0, "scope", new(0, sql.Length), Destination: ["t"]));
+                    var accepted = false;
+                    try
+                    {
+                        accepted = route.Add(new QueryHintItem(1, "target", new(7, 8), Scope: 0,
+                            Ordinal: 1, Name: new("id", evidence), Implicit: true));
+                    }
+                    catch (RequestException ex) when (ex.Code == "BACKEND_ERROR") { }
+                    check(accepted == (family != "lineage" && (provider == Providers.SqlServer || evidence == "syntax")),
+                        "implicit targets require mapping demand and provider-specific evidence");
+                }
+        var review = new QueryHintBuilder(request with { Families = ["starPreview", "argument"] }, 0);
+        review.Add(new QueryHintItem(0, "scope", new(0, 8)));
+        for (var i = 1; i <= 85; i++)
+            review.Add(new QueryHintItem(i, "argument", new(7, 8), Scope: 0, Argument: new("builtIn", name, true, false)));
+        check(!review.Project(new(["db", "dbo", "T"], ["n"], [name])) &&
+            review.Build() is { Items.Count: 0, Projections: null, Reasons: ["budget"] },
+            "argument labels and wildcard metadata share one UTF-8 budget");
         var orphan = new QueryHintBuilder(request with { Families = ["starAction"] }, 0);
         orphan.Project(new(["db", "schema", "T"], ["x"]));
         try { orphan.Build(); check(false, "unreferenced projection escaped"); }
@@ -364,6 +388,23 @@ internal static class QueryHintChecks
             check(!accepted && combined.Build() is { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"] },
                 "one extra wildcard reference or trace edge drops the entire graph");
         }
+        var replaced = new QueryHintBuilder(Request(Providers.BigQuery) with { Families = ["trace", "argument"] }, null);
+        replaced.Add(new QueryHintItem(0, "scope", new(0, 8)));
+        replaced.Add(new QueryHintItem(1, "source", new(7, 8), Scope: 0, Local: true));
+        replaced.Add(new QueryHintItem(2, "argument", new(7, 8), Scope: 0, Argument: new("builtIn", "text", true, false)));
+        int[] expressions = [.. Enumerable.Range(3, 63)];
+        foreach (var expr in expressions)
+            replaced.Add(new QueryHintItem(expr, "expression", new(7, 8), Scope: 0, Name: new("x" + expr, "syntax")));
+        var used = expressions.Length + 1;
+        for (var i = 0; i < QueryHintBuilder.MaxEdges / used; i++)
+            replaced.Add(new QueryHintItem(100 + i, "star", new(7, 8), Scope: 0, Source: 1, Replacements: expressions));
+        var remainder = QueryHintBuilder.MaxEdges % used;
+        foreach (var expr in expressions.Take(remainder)) replaced.Add(new QueryHintEdge("contributes", 1, expr, "syntax"));
+        check(replaced.Build().Edges.Count == remainder &&
+            !replaced.Add(new QueryHintEdge("contributes", 1, expressions[remainder], "syntax")) &&
+            replaced.Build() is { Items.Count: 0, Reasons: ["budget"] },
+            "replacement expressions, source IDs and ordinary edges still share the limit with argument sites present");
+
         const string ordered = "SELECT 7 AS a ORDER BY 1";
         var orderedFacts = new QueryHintBuilder(request with { Text = ordered, Families = ["ordinal"] }, null);
         orderedFacts.Add(new QueryHintItem(0, "scope", new(0, ordered.Length), ReturnsRows: true));

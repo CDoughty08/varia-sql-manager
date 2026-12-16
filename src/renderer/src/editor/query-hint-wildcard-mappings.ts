@@ -215,7 +215,10 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
     const indexed = named ? indexedNames : indexedPositions
     for (const [from, to] of route)
       link(from, to, named ? 'branchByName' : 'branch', indexed.has(from) || indexed.has(to) ? 'index' : 'syntax')
-    destination?.forEach((target, i) => link(first[i].id, target.id, 'assigns', indexedPositions.has(first[i].id) ? 'index' : 'syntax'))
+    destination?.forEach((target, i) => {
+      const indexedTarget = target.implicit && target.name && 'value' in target.name && target.name.evidence === 'index'
+      link(first[i].id, target.id, 'assigns', indexedTarget || indexedPositions.has(first[i].id) ? 'index' : 'syntax')
+    })
     if (edges.length > edgeLimit) return facts
   }
   if (edges.length > edgeLimit) return facts

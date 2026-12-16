@@ -54,6 +54,19 @@ function fixture(named = false, firstName = 'a', matchedName = firstName) {
 }
 
 describe('wildcard mappings', () => {
+  it.each(['syntax', 'index'] as const)('keeps %s evidence on implicit destinations without navigating to the shared span', evidence => {
+    const { facts, site } = fixture()
+    const items = facts.items.map(node => node.kind === 'target' ? {
+      ...node, implicit: true as const, span: span(8), name: { value: node.id === 1 ? 'left' : 'right', evidence }
+    } : node)
+    const graph = stitchWildcardMappings({ ...facts, items }, [site], 100)
+    expect(graph.edges.filter(edge => edge.kind === 'assigns').map(edge => edge.evidence)).toEqual([evidence, evidence])
+    expect(trace(graph, 8)).toBeUndefined()
+    // Following the second arm reaches its matching first-arm slot. Neither that slot's
+    // unrelated input nor the shared table name is a destination of this expression.
+    expect(trace(graph, 60)?.hops.map(hop => hop.span.start)).toEqual([60, 25])
+  })
+
   it.each([false, true])('joins verified arms and resolves incoming trace without guessing a wildcard root (named %s)', named => {
     const { facts, site } = fixture(named)
     const graph = stitchWildcardMappings(facts, [site], 100)

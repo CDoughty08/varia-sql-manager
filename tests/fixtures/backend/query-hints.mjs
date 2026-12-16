@@ -93,6 +93,49 @@ function mappingReply(result, text, families, sample) {
 }
 
 export const scopeSample = 'WITH sales AS (\n    SELECT o.Total AS amount\n    FROM dbo.Orders AS o\n)\nSELECT sales.amount AS Revenue\nFROM sales'
+
+export const keySample = 'SELECT\n    SUBSTRING(o.Code, 2, 3)\nFROM Sales.Orders o\nJOIN Sales.Customers c\n    ON o.CustomerId = c.Id'
+export const fullKeySample = keySample + '\n    AND o.TenantId = c.TenantId'
+export const implicitSample = 'INSERT Sales.Staging\nVALUES (7, 42)'
+
+function reviewReply(result, text, families, full) {
+  const span = part => {
+    const start = text.indexOf(part)
+    return { start, end: start + part.length }
+  }
+  const { items } = result
+  items.push({ kind: 'scope', id: 0, returnsRows: true, span: span(text) })
+  const kind = full ? 'relationship' : 'partialKey'
+  if (families.includes(kind)) {
+    items.push({ kind, id: items.length, scope: 0, span: { start: text.indexOf('o.CustomerId'), end: text.length }, key: {
+      name: 'FK_Sales', child: 'o', parent: 'c', enforcement: result.provider === 'bigquery' ? 'unenforced' : 'enforced',
+      ...full && result.provider === 'sqlserver' ? { unique: true } : {},
+      pairs: [{ child: 'CustomerId', parent: 'Id', matched: true }, { child: 'TenantId', parent: 'TenantId', matched: full }]
+    } })
+  }
+  if (families.includes('argument')) {
+    const roles = result.provider === 'bigquery' ? ['value', 'position', 'length'] : ['expression', 'start', 'length']
+    for (const [i, actual] of ['o.Code', '2', '3'].entries()) {
+      items.push({ kind: 'argument', id: items.length, scope: 0, span: span(actual),
+        argument: { routine: 'builtIn', parameter: roles[i], literal: i !== 0, sameName: false } })
+    }
+  }
+  return result
+}
+
+function implicitReply(result, text) {
+  const table = { start: text.indexOf('Sales'), end: text.indexOf('Staging') + 7 }
+  const row = { start: text.indexOf('('), end: text.length }
+  const target = (id, value) => ({ id, kind: 'target', span: table, scope: 0, ordinal: id, implicit: true,
+    name: { value, evidence: 'index' } })
+  const output = (id, value) => ({ id, kind: 'output', scope: 3, form: 'literal', ordinal: id - 3,
+    span: { start: text.indexOf(value), end: text.indexOf(value) + value.length } })
+  result.items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, destination: ['Sales', 'Staging'] },
+    target(1, 'CustomerId'), target(2, 'TenantId'), { id: 3, kind: 'scope', parent: 0, valuesRow: 1, span: row },
+    output(4, '7'), output(5, '42'))
+  for (const to of [1, 2]) result.edges.push({ kind: 'assigns', from: to + 3, to, evidence: 'index' })
+  return result
+}
 export const namedSample = 'SELECT 1 AS id, 2 AS amount\nUNION ALL BY NAME\nSELECT 3 AS amount, 4 AS id'
 
 function scopeReply(result, text, families) {
@@ -143,6 +186,11 @@ export function queryHintReply({ context, version, text, families }) {
   const items = []
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
   const sample = text.replaceAll('\r\n', '\n')
+  if (context.connectionId) {
+    const dialect = value => provider === 'bigquery' ? value.replace('SUBSTRING', 'SUBSTR') : value
+    if (sample === dialect(keySample) || sample === dialect(fullKeySample)) return reviewReply(result, text, families, sample === dialect(fullKeySample))
+    if (provider === 'sqlserver' && sample === implicitSample && families.includes('insertTarget')) return implicitReply(result, text)
+  }
   if (provider === 'sqlserver' && sample === starMappingSample && context.connectionId && context.database === 'AppData' &&
     families.some(id => ['insertTarget', 'trace', 'lineage'].includes(id))) {
     const path = ['AppData', 'dbo', 'OrderKeys']

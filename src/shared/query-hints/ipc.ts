@@ -60,5 +60,5 @@ export function matchesQueryHintsRequest(result: QueryHintsResult, request: Quer
     !request.families.includes('starPreview') && result.projections.some(p => p.types))) return false
   const encoder = new TextEncoder()
   const metadataBytes = result.coldDatabases?.reduce((size, key) => size + encoder.encode(key).length, 0) ?? 0
-  return validHintGraph(result, request.text, { connected, metadataBytes })
+  return validHintGraph(result, request.text, { connected, metadataBytes, families: request.families })
 }

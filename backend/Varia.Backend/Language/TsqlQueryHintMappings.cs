@@ -14,19 +14,23 @@ internal sealed partial class TsqlQueryHints
                 (!sets || source.Select is QuerySpecification) &&
                 (!starLabels || source.Select is QuerySpecification query && !HasStar(query))) return;
         }
-        // An omitted destination list proves no assignments. The SELECT's own star sources,
+        implicitList = insert.Columns.Count == 0 && insert.OutputClause is null && insert.OutputIntoClause is null &&
+            insert.InsertSource is SelectInsertSource or ValuesInsertSource { IsDefaultValues: false, RowValues.Count: > 0 }
+            ? OmittedList(statement) : null;
+        // An unproved destination list cannot authorize assignments. The SELECT's own star sources,
         // local projection and set positions are independent of the destination order.
-        if (insert.Columns.Count == 0 && (Projections || sets || trace || lineage || starLabels) &&
-            insert.InsertSource is SelectInsertSource input && insert.OutputClause is null && insert.OutputIntoClause is null &&
+        var omittedSource = insert.Columns.Count == 0 ? insert.InsertSource as SelectInsertSource : null;
+        if (omittedSource is not null && (implicitList is not null || Projections || sets || trace || lineage || starLabels) &&
+            insert.OutputClause is null && insert.OutputIntoClause is null &&
             insert.Target is NamedTableReference or VariableTableReference)
         {
-            if (inserts || trace) facts.Incomplete("unsupported");
+            if (implicitList is null && (inserts || trace)) facts.Incomplete("unsupported");
             var before = slots.Count;
-            MapSelect(input.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
+            MapSelect(omittedSource.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
             // Unsupported branches can return before Targets records a known local write.
             if (slots.Count != before || OverBudget || !lineage && !trace) return;
         }
-        if (insert.Columns.Count == 0 && (lineage || trace))
+        if ((omittedSource is not null || Width(insert) == 0) && (lineage || trace))
         {
             // A known local write is useful even without a proven destination list. Never pair by table order.
             var id = slots.Count;
@@ -36,7 +40,7 @@ internal sealed partial class TsqlQueryHints
             facts.Incomplete("unsupported");
             return;
         }
-        if (insert.OutputClause is not null || insert.OutputIntoClause is not null || insert.Columns.Count == 0 ||
+        if (insert.OutputClause is not null || insert.OutputIntoClause is not null || Width(insert) == 0 ||
             insert.Target is not (NamedTableReference or VariableTableReference))
         {
             facts.Incomplete("unsupported");
@@ -56,7 +60,7 @@ internal sealed partial class TsqlQueryHints
         }
         var root = slots.Count;
         if (!Targets(insert, Span(statement))) return;
-        var width = insert.Columns.Count;
+        var width = Width(insert);
         var matches = values.RowValues.All(row => row.ColumnValues.Count == width);
         if (!matches) facts.Incomplete("unsupported");
         for (var i = 0; i < values.RowValues.Count && !OverBudget; i++)
@@ -79,7 +83,7 @@ internal sealed partial class TsqlQueryHints
 
     private bool Targets(InsertSpecification insert, QueryHintSpan span, WithCtesAndXmlNamespaces? clause = null)
     {
-        if (insert.Columns.Count >= QueryHintBuilder.MaxItems - slots.Count)
+        if (Width(insert) >= QueryHintBuilder.MaxItems - slots.Count)
         {
             oversized = true;
             return false;
@@ -110,7 +114,14 @@ internal sealed partial class TsqlQueryHints
         }
 
         var root = slots.Count;
-        slots.Add((new(root, "scope", span, Destination: insert.Columns.Count > 0 ? path : null), null));
+        slots.Add((new(root, "scope", span, Destination: Width(insert) > 0 ? path : null), null));
+        if (implicitList is { } omitted)
+            foreach (var label in omitted.Columns)
+            {
+                token.ThrowIfCancellationRequested();
+                slots.Add((new(slots.Count, "target", omitted.Span, Scope: root, Ordinal: slots.Count - root,
+                    Name: new(label, omitted.Evidence), Implicit: true), null));
+            }
         foreach (var column in insert.Columns)
         {
             token.ThrowIfCancellationRequested();
@@ -141,7 +152,7 @@ internal sealed partial class TsqlQueryHints
 
         // Prove the entire route before publishing even a matching prefix. Each nested output keeps
         // its own input facets. A set result or write conversion would require separate evidence.
-        var destination = insert?.Columns.Count ?? 0;
+        var destination = insert is null ? 0 : Width(insert);
         var width = destination > 0 ? destination : branches[0].Query.SelectElements.Count;
         var route = destination > 0 && (inserts || trace) || branches.Count > 1 && (sets || trace || lineage);
         var matches = known && branches.All(b => b.Query.SelectElements.Count == width);
@@ -200,7 +211,7 @@ internal sealed partial class TsqlQueryHints
         for (var i = 0; i < width && !OverBudget; i++)
         {
             token.ThrowIfCancellationRequested();
-            edges.Add(new(kind, from + i, to + i, "syntax"));
+            edges.Add(new(kind, from + i, to + i, kind == "assigns" && implicitList is { } omitted ? omitted.Evidence : "syntax"));
         }
     }
 

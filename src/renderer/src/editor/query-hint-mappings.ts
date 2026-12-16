@@ -30,6 +30,7 @@ export function mappingLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
     if (prefs[`textEditor.queryHints.setMapping.${operation}`] && (different || !firsts.has(to.id))) firsts.set(to.id, link)
   }
   function assignment(item: Output, target: Target, limit: number): Mapping | undefined {
+    if (target.implicit && !prefs['textEditor.queryHints.insertTarget.implicit']) return
     const name = nameOf(target)
     if (!name || prefs['textEditor.queryHints.insertTarget.skipIdentical'] && nameOf(item) === name) return
     const owner = nodes.get(target.scope), scope = nodes.get(item.scope)
@@ -43,7 +44,10 @@ export function mappingLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
     const position = prefs['textEditor.queryHints.insertTarget.ordinal'] ? `#${target.ordinal} ` : ''
     const detail = prefs['textEditor.queryHints.insertTarget.detail'] === 'detailed'
     const row = scope.valuesRow ? ` · VALUES row ${scope.valuesRow}` : ''
-    const evidence = `INSERT column ${target.ordinal}${row} · Explicit target list`
+    const basis = target.implicit
+      ? target.name && 'evidence' in target.name && target.name.evidence === 'index' ? 'Indexed column order' : 'Declared column order'
+      : 'Explicit target list'
+    const evidence = `INSERT column ${target.ordinal}${row} · ${basis}`
     // When qualification exceeds the label budget, retain the distinguishing column.
     const prefix = `→ ${detail ? 'INSERT ' : ''}${position}`
     const qualified = pathLabels.join('.')

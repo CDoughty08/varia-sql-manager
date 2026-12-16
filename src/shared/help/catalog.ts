@@ -44,7 +44,7 @@ export const guideCatalog = {
   'query-hints': {
     title: 'Read a query without running it',
     summary: 'See output types, nullability and sort positions. Trace INSERT and set operations through wildcards in SQL Server and BigQuery.',
-    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION', 'wildcard', 'Expand *'],
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION', 'wildcard', 'Expand *', 'foreign key', 'composite key', 'EXEC', 'CALL', 'arguments'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
@@ -68,9 +68,13 @@ export const guideCatalog = {
       'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align', 'textEditor.queryHints.insertTarget.mode',
       'textEditor.queryHints.setMapping.mode', 'textEditor.queryHints.trace.mode', 'textEditor.queryHints.trace.trigger',
       'textEditor.queryHints.lineage.mode', 'textEditor.queryHints.setMapping.byName',
-      'textEditor.queryHints.starCount.mode', 'textEditor.queryHints.starPreview.mode', 'textEditor.queryHints.starAction.mode'],
+      'textEditor.queryHints.starCount.mode', 'textEditor.queryHints.starPreview.mode', 'textEditor.queryHints.starAction.mode',
+      'textEditor.queryHints.argument.mode', 'textEditor.queryHints.argument.literalsOnly',
+      'textEditor.queryHints.relationship.mode', 'textEditor.queryHints.partialKey.mode',
+      'textEditor.queryHints.partialKey.predicate', 'textEditor.queryHints.insertTarget.implicit'],
     gestures: [],
     sourceAreas: ['src/renderer/src/editor/QueryHintController.ts', 'src/renderer/src/editor/query-hint-projections.ts',
+      'src/renderer/src/editor/query-hint-relationships.ts', 'backend/Varia.Backend/Language/QueryHintRelationships.cs',
       'src/renderer/src/editor/query-hint-mappings.ts', 'src/renderer/src/editor/query-hint-trace.ts', 'src/renderer/src/editor/query-hint-trace-view.ts',
       'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']
   },

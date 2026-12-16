@@ -29,9 +29,11 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
 
     internal void Bind()
     {
-        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage") && !QueryHintRequest.IsStar(f)))
+        if (request.Families.Any(f => !QueryHintRequest.IsStar(f) && f is not
+            ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage" or
+                "argument" or "relationship" or "partialKey")))
             facts.Incomplete("unsupported");
-        if (!Projections && !inserts && !sets && !trace && !lineage && !stars) return;
+        if (!Projections && !inserts && !sets && !trace && !lineage && !stars && !ReviewEnabled) return;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var tokens = parser.GetTokenStream(new StringReader(request.Text), out var lexErrors);
         token.ThrowIfCancellationRequested();
@@ -91,6 +93,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                     return;
                 }
                 ctes.Clear();
+                var first = slots.Count;
                 switch (statement)
                 {
                     case PredicateSetStatement set when (set.Options & ~(SetOptions.QuotedIdentifier | SetOptions.NoCount)) == 0:
@@ -140,11 +143,18 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                     case SelectStatement { Into: null } select:
                         InvalidateAssignments(select.QueryExpression);
                         if ((Projections || sets || trace || lineage || starLabels) && InFocus(select)) Select(select);
+                        Review(select, first);
                         break;
                     case InsertStatement { InsertSpecification.InsertSource: SelectInsertSource or ValuesInsertSource } insert:
                         if (InFocus(insert)) Insert(insert);
+                        Review(insert, first);
                         InvalidateWrites(insert);
                         break;
+                    case ExecuteStatement execute when arguments:
+                        Review(execute, first);
+                        // A procedure may change the caller's temporary state.
+                        if (statement != batch.Statements[^1] || batch != script.Batches[^1]) facts.Incomplete("unsupported");
+                        return;
                     default:
                         // DDL, dynamic SQL, control flow or an unknown SET may invalidate later bindings.
                         facts.Incomplete("unsupported");

@@ -8,6 +8,7 @@ internal sealed partial class GoogleSqlQueryHints
     private bool Follow => lineage || trace;
     private Dictionary<string, Definition> ctes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Definition?> temporary = new(StringComparer.OrdinalIgnoreCase);
+    private int remainingPrivateColumns = QueryHintBuilder.MaxItems;
 
     // A declaration becomes visible only after its entire body. A null temporary entry is a tombstone:
     // a DROP does not prove the absence or shape of a permanent object or an earlier session table.
@@ -21,6 +22,8 @@ internal sealed partial class GoogleSqlQueryHints
         internal bool Unknown, Written, DeclaredColumns;
         internal HashSet<string>? StarColumns;
         internal bool ShapeOnly => Unknown && StarColumns is not null;
+        // Shadow-only declarations need no published scope. Keep write proof on the declaration itself.
+        internal string[]? DeclaredTargets;
 
         internal void Add(string? name, int output)
         {
@@ -191,13 +194,18 @@ internal sealed partial class GoogleSqlQueryHints
         if (temporary.GetValueOrDefault(key) is { } existing && (create.Modifiers.Count == 1 || existing.Name != path[^1]))
             return Reject("ambiguous");
         var temp = new Definition("temp", path[^1], new(id.Start, id.End));
-        if (!Follow && !Projects)
+        var publish = Follow || Projects;
+        if (!publish)
         {
-            // Mapping and wildcard requests only need the shadow and its lifetime.
+            // Keep shadows private. Only an INSERT can also need the declared column order.
             if (temporary.Count >= QueryHintBuilder.MaxItems && !temporary.ContainsKey(key)) return Reject("budget");
             temp.Unknown = true;
-            temporary[key] = temp;
-            return true;
+            if (!inserts || create.Columns is null)
+            {
+                temporary[key] = temp;
+                return true;
+            }
+            if ((remainingPrivateColumns -= create.Columns.Elements.Count) < 0) return Reject("budget");
         }
         if (create.AsQuery is { } body)
         {
@@ -206,21 +214,44 @@ internal sealed partial class GoogleSqlQueryHints
         else
         {
             temp.DeclaredColumns = true;
-            temp.Scope = next++;
-            if (!facts.Add(new QueryHintItem(temp.Scope, "scope", Span(create), DeclarationKind: temp.Kind,
-                Declaration: temp.Name, Identifier: temp.Identifier))) return false;
+            if (publish)
+            {
+                temp.Scope = next++;
+                if (!facts.Add(new QueryHintItem(temp.Scope, "scope", Span(create), DeclarationKind: temp.Kind,
+                    Declaration: temp.Name, Identifier: temp.Identifier))) return false;
+            }
+            // A case variant can rule out a unique column order, including in
+            // non-ASCII names for which positive bindings require exact spelling.
+            HashSet<string> names = new(StringComparer.OrdinalIgnoreCase);
             foreach (var element in create.Columns!.Elements)
             {
                 token.ThrowIfCancellationRequested();
                 if (element is not GoogleSqlColumnDefinition { Type: not null } column ||
-                    Identifier(column.Name) is not { } name) return Reject("unsupported");
-                if (!temp.Columns.TryAdd(Key(name), next)) return Reject("ambiguous");
-                if (!facts.Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
+                    Identifier(column.Name) is not { } name) return UnknownDeclaration("unsupported");
+                if (!names.Add(name) || !temp.Columns.TryAdd(Key(name), publish ? next : -1))
+                    return UnknownDeclaration("ambiguous");
+                if (publish && !facts.Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
                     Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax")))) return false;
             }
+            if ((inserts || trace) && create.Columns.Elements is [.., GoogleSqlColumnDefinition { TrailingComma: null }] &&
+                create.Columns.Elements.All(item => item is GoogleSqlColumnDefinition
+                    { Type: GoogleSqlSimpleTypeNode { Parameters: null, Collate: null } simple, ConstraintsAndOptions.Count: 0 } column &&
+                    BqNames.IsColumn(Identifier(column.Name)) && Scalar(simple.TypeName.Text) is not null))
+                temp.DeclaredTargets = [.. create.Columns.Elements.Cast<GoogleSqlColumnDefinition>()
+                    .Select(column => Identifier(column.Name)!)];
         }
         temporary[key] = temp;
         return true;
+
+        bool UnknownDeclaration(string reason)
+        {
+            if (publish) return Reject(reason);
+            // Keep the exact shadow without retaining a partial column order. A later
+            // explicit INSERT or function call can still be understood independently.
+            temp.Columns.Clear();
+            temporary[key] = temp;
+            return true;
+        }
     }
 
     private bool DropTemp(GoogleSqlUtilityStatement drop)

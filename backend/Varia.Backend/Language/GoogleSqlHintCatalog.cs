@@ -36,13 +36,12 @@ internal sealed record GoogleSqlHintContext(string? Project, string? Dataset, st
 
 /// <summary>A request-scoped table reader. The caller holds the snapshot lease scope. Never hydrate
 /// metadata or construct index lookup arrays on a background hint request.</summary>
-internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSqlHintContext> readContext,
+internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSqlHintContext> readContext,
     Func<DatabaseIndex, bool> current, QueryHintBuilder facts, CancellationToken token)
 {
     private readonly Dictionary<GoogleSqlTableReference, Source> sources = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<DatabaseIndex> reads = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<(string Project, string Dataset, string Table), Relation> relations = [];
-    private int schemaBytes = BigQueryMetadata.MaxBytes;
+    private readonly Dictionary<(string Project, string Dataset, string Table, string Kind), (Relation?, Value)> owners = [];
     private GoogleSqlHintContext? context;
     private int visits = 250_000;
     private const int MaxSources = 64;
@@ -54,7 +53,8 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
     private sealed record Relation(DatabaseIndex Read, ObjectTable Objects, int Owner, string[] Path)
     {
         internal Dictionary<string, Value>? Columns;
-        internal bool CheckedStar;
+        internal bool CheckedSchema, CheckedStar;
+        internal BigQuerySchema? Schema;
         internal Star? Star;
     }
     internal sealed record Star(QueryHintProjection Projection, HashSet<string> Names);
@@ -82,7 +82,11 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
         var key = Key(column);
         if (qualifier is not null && Key(qualifier) != source.Alias) return Unresolved;
         if (qualifier is null && key == source.Alias) return Ambiguous;
-        relation.Columns ??= ReadColumns(relation);
+        if (relation.Columns is null)
+        {
+            if (!Visit(relation.Objects.Count)) return Budget;
+            relation.Columns = ReadColumns(relation);
+        }
         return relation.Columns.GetValueOrDefault(key, source.Fallback);
     }
 
@@ -102,16 +106,12 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
         return relation.Star;
     }
 
-    // A flattened field list says nothing about skipped fields. Decode only the exact leased owner's
-    // structured metadata, once per path. Bound the total uncompressed input even for rejected sites.
+    // A flattened list cannot prove completeness. Keep the projection specific to this path
+    // even when another table has exactly the same structured metadata.
     private Star? ReadStar(Relation relation, bool preview)
     {
-        if (lookup?.HintMetadata(relation.Read, relation.Objects, relation.Owner, current) is not { } metadata) return null;
-        var bytes = metadata.DecodedBytes;
-        if (bytes > schemaBytes) { facts.Incomplete("budget"); return null; }
-        schemaBytes -= bytes;
-        token.ThrowIfCancellationRequested();
-        if (metadata.Read() is not { PathsComplete: true, Fields: { Length: > 0 } fields }) return null;
+        if (ReadSchema(relation) is not { PathsComplete: true, Fields: { Length: > 0 } fields } ||
+            !Visit(fields.Length)) return null;
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         List<string> columns = [];
         List<string?>? types = preview ? [] : null;
@@ -153,36 +153,56 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
         if (context.Resolve(parts) is not { } path) return new(null, null, Unresolved);
         var alias = table.Alias is { } explicitAlias ? Identifier(explicitAlias.Alias) : path.Table;
         if (alias is null) return new(null, null, Unsupported);
-        if (relations.TryGetValue(path, out var cached)) return new(Key(alias), cached, Missing);
-        if (lookup.ExactHintDataset(path.Project, path.Dataset) is not { } read || !current(read)) return new(null, null, Missing);
+        var (relation, fallback) = FindOwner(path, "table");
+        return new(Key(alias), relation, fallback);
+    }
+
+    // A payload can be shared by multiple owners. Verify each exact path and kind separately,
+    // caching successes and misses across projections, joins and positional routine calls.
+    private (Relation? Relation, Value Fallback) FindOwner((string Project, string Dataset, string Table) path, string kind)
+    {
+        var key = (path.Project, path.Dataset, path.Table, kind);
+        if (owners.TryGetValue(key, out var cached)) return cached;
+        if (owners.Count >= MaxSources) return (null, Budget);
+        return owners[key] = ReadOwner(path, kind);
+    }
+
+    private (Relation?, Value) ReadOwner((string Project, string Dataset, string Table) path, string kind)
+    {
+        if (lookup is null || lookup.ExactHintDataset(path.Project, path.Dataset) is not { } read || !current(read)) return (null, Missing);
         reads.Add(read);
         var (objects, details, namesHot, childrenHot) = lookup.LeaseDatasetForFormatCatalog(read);
         if (!namesHot || !childrenHot || details is null)
         {
             if (lookup.LeasedColdTiers(read, IndexLedgerTier.Names | IndexLedgerTier.Children) != IndexLedgerTier.None)
                 facts.Cold(path.Project, path.Dataset);
-            return new(null, null, Missing);
+            return (null, Missing);
         }
 
-        // Bound total work across the script, including many references into the same large dataset.
-        if (objects.Count > visits / 2) return new(null, null, Budget);
-        visits -= objects.Count * 2;
+        if (!Visit(objects.Count)) return (null, Budget);
         var owner = -1;
         for (var at = 0; at < objects.Count; at++)
         {
             if ((at & 255) == 0) token.ThrowIfCancellationRequested();
-            var kind = objects.Kind(at);
-            if (kind is not ("bqTable" or "bqView" or "bqMaterializedView" or "bqExternalTable") || objects.Name(at) != path.Table) continue;
-            if (owner >= 0 || kind != "bqTable") return new(null, null, Ambiguous);
+            var candidate = objects.Kind(at);
+            if (kind == "table" ? candidate is not ("bqTable" or "bqView" or "bqMaterializedView" or "bqExternalTable")
+                : candidate != "bqRoutine") continue;
+            if (objects.Name(at) != path.Table) continue;
+            if (owner >= 0 || kind == "table" && candidate != "bqTable") return (null, Ambiguous);
             owner = at;
         }
-        if (owner < 0 || details.ShardGroups.ContainsKey(owner) || details.Of(owner) is not
-            { Detailed: true, Whole: true, ColumnsCut: false, Stale: false, Unconfirmed: false, PutBack: false })
-            return new(null, null, Missing);
+        if (owner < 0 || kind != "table" && objects.Subtype(owner) != kind || details.ShardGroups.ContainsKey(owner) ||
+            details.Of(owner) is not { Detailed: true, Whole: true, ColumnsCut: false, Stale: false, Unconfirmed: false, PutBack: false })
+            return (null, Missing);
 
-        var relation = new Relation(read, objects, owner, [path.Project, path.Dataset, path.Table]);
-        relations.Add(path, relation);
-        return new(Key(alias), relation, Missing);
+        return (new Relation(read, objects, owner, [path.Project, path.Dataset, path.Table]), Missing);
+    }
+
+    private bool Visit(int count)
+    {
+        if (count <= visits) { visits -= count; return true; }
+        facts.Incomplete("budget");
+        return false;
     }
 
     private Dictionary<string, Value> ReadColumns(Relation relation)
@@ -229,7 +249,9 @@ internal sealed class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<GoogleSq
                     var pieces = part.Text[1..^1].Split('.');
                     return pieces.Length <= 3 ? pieces : [string.Join('.', pieces[..^2]), pieces[^2], pieces[^1]];
                 }
-                if (Identifier(part) is not { } value) return null;
+                var label = Identifier(part) ?? (part.Kind == GoogleSqlTokenKind.Word && part.Role == GoogleSqlTokenRole.FunctionName
+                    ? part.Text : null);
+                if (label is not { } value) return null;
                 path[at] = value;
             }
             else

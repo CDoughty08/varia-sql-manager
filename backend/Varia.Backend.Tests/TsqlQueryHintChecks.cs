@@ -6,7 +6,7 @@ using Varia.Backend.Search;
 
 namespace Varia.Backend.Tests;
 
-internal static class TsqlQueryHintChecks
+internal static partial class TsqlQueryHintChecks
 {
     private static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web)
     {
@@ -36,6 +36,7 @@ internal static class TsqlQueryHintChecks
         await Mappings(service, check);
         await Scopes(service, check);
         await Indexed(service, check);
+        await Relationships(service, check);
     }
 
     private static async Task Goldens(SqlService service, Action<bool, string> check)
@@ -793,12 +794,16 @@ internal static class TsqlQueryHintChecks
                     "even out-of-focus writes preserve the temp shape but stop prior row provenance: " + insert);
             }
         }
+        foreach (var family in new[] { "insertTarget", "trace" })
         foreach (var columns in new[] { "(a)", "" })
         {
             var shadow = await Bind(service, "CREATE TABLE #t(a int); WITH [#t] AS (SELECT a FROM dbo.Other) " +
-                $"INSERT [#t]{columns} SELECT 1", families: ["lineage", "trace"]);
-            check(shadow.Items.Any(i => i.DeclarationKind == "temp") && shadow.Items.All(i => i.Usage != "write"),
-                "an updatable CTE does not prove a write to the equally named temporary table");
+                $"INSERT [#t]{columns} SELECT 1", families: ["lineage", family]);
+            var expected = columns.Length == 0 ? 0 : 1;
+            check(shadow.Items.Any(i => i.DeclarationKind == "temp") && shadow.Items.Any(i => i.DeclarationKind == "cte") &&
+                shadow.Items.All(i => i.Usage != "write" && i.Implicit is null) &&
+                shadow.Items.Count(i => i.Kind == "target") == expected && shadow.Edges.Count(e => e.Kind == "assigns") == expected,
+                "a CTE shadowing a temporary table keeps only explicit target mappings with " + family);
         }
         foreach (var family in new[] { "lineage", "trace" })
         foreach (var prefix in new[] { "CREATE TABLE #t(a int); INSERT #t", "DECLARE @v TABLE (a int); INSERT @v" })
@@ -807,6 +812,13 @@ internal static class TsqlQueryHintChecks
             var localWrite = await Bind(service, prefix + " " + source, families: [family]);
             check(localWrite.Items.Count(i => i.Usage == "write") == 1 && !localWrite.Edges.Any(e => e.Kind == "assigns"),
                 "retain exactly one proven local write without guessing omitted column assignments: " + family + " " + prefix + " " + source);
+        }
+        foreach (var prefix in new[] { "CREATE TABLE #t(a int NULL); INSERT #t", "DECLARE @v TABLE (a int NULL); INSERT @v" })
+        foreach (var request in new string[][] { ["lineage"], ["trace"], ["lineage", "insertTarget"] })
+        {
+            var defaultWrite = await Bind(service, prefix + " DEFAULT VALUES", families: request);
+            check(defaultWrite.Items.Count(i => i.Usage == "write") == 1 && defaultWrite.Items.All(i => i.Implicit is null) &&
+                defaultWrite.Edges.All(e => e.Kind != "assigns"), "DEFAULT VALUES proves a local write without an assignment list");
         }
         var unmapped = await Bind(service, "CREATE TABLE #t(a int); INSERT #t(a) VALUES(1)", families: ["lineage"]);
         check(unmapped.Items.Any(i => i.Usage == "write") && unmapped.Edges.Count == 0,
@@ -823,8 +835,9 @@ internal static class TsqlQueryHintChecks
             "a nearer relation in a scalar subquery prevents accidental capture of the outer alias");
         var write = await Bind(service, "DECLARE @v TABLE (x int); INSERT @v VALUES (2); INSERT dbo.T(x) SELECT x FROM @v;",
             families: ["trace"]);
-        check(write.Items.Count(i => i.Usage == "write") == 1 && write.Edges.Count(e => e.Kind == "assigns") == 1,
-            "a write without explicit targets has no assignment edge but a later read still maps");
+        check(write.Items.Count(i => i.Usage == "write") == 1 && write.Edges.Count(e => e.Kind == "assigns") == 2 &&
+            write.Items.Any(i => i is { Kind: "target", Implicit: true, Name.Value: "x" }),
+            "a declared plain target and a later explicit write each contribute their own assignment edge");
         var nested = await Bind(service, "WITH c AS (SELECT 1 AS a) INSERT dbo.T(b) SELECT d.x FROM (SELECT a AS x FROM c) d;",
             families: ["trace"]);
         check(nested.Edges.Count(e => e.Kind == "assigns") == 1 && nested.Edges.Count(e => e.Kind == "contributes" && nested.Items[e.From].Kind == "output") == 2 &&
@@ -933,6 +946,18 @@ internal static class TsqlQueryHintChecks
         var selfJoin = await Bind(service, "SELECT t.Id FROM Thing t LEFT JOIN Thing u ON t.Id=u.Id", id);
         check(selfJoin.IsIncomplete && Outputs(selfJoin) is [{ Type: null, Nullable: null, Origin: null }],
             "an indexed self-join cannot borrow metadata from either input");
+        index.Put(RelationshipCatalog());
+        foreach (var family in new[] { "relationship", "partialKey" })
+        {
+            var condition = "o.CustomerId=c.Id" + (family == "relationship" ? " AND o.Tenant=c.Tenant" : "");
+            var sql = "SELECT 1 AS n, c.Id, SUBSTRING('abc', 1, 2) FROM app.Orders o LEFT JOIN app.Customers c ON " +
+                condition + " ORDER BY 1";
+            var reviewed = await Bind(service, sql, id, ["outputType", "nullability", "ordinal", "argument", family], database: "Keys");
+            check(Outputs(reviewed) is [{ Type.Value.Base: "int", Nullable.Value: false } literal, { Type: null, Nullable: null }, _] &&
+                reviewed.Items.Single(i => i.Kind == "ordinal").Output == literal.Id &&
+                reviewed.Items.Single(i => i.Key is not null).Kind == family && reviewed.Items.Count(i => i.Argument is not null) == 3 &&
+                reviewed.Edges.Count == 0, "key and argument hints preserve independent join projections without borrowing nullability");
+        }
         foreach (var text in new[]
         {
             "SELECT t.Id FROM Thing t OUTER APPLY (SELECT 1 AS a) u",

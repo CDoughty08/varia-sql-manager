@@ -115,6 +115,8 @@ internal sealed partial class TsqlQueryHints
                 Name: new(column.Value, "syntax"), Type: type is null ? null : new(type, "syntax")), null));
         }
         definitions[key] = Define(scope, first, fields.Count, null);
+        if ((inserts || trace) && definitions[key] is not null && fields.All(PlainColumn))
+            declaredTargets[scope] = [.. fields.Select(field => field.ColumnIdentifier.Value)];
     }
 
     // The declaration's explicit list replaces SELECT's names by position. A wildcard, unnamed column,

@@ -8,6 +8,11 @@ namespace Varia.Backend.Language;
 internal sealed record QueryHintFacet<T>(T? Value, string? Evidence = null, string? Unknown = null);
 internal sealed record QueryHintCapacity(object Size, string Unit);
 internal sealed record QueryHintType(string Base, QueryHintCapacity? Capacity = null, byte? Precision = null, byte? Scale = null, string? Collation = null);
+internal sealed record QueryHintArgument(string Routine, string Parameter, bool Literal, bool SameName,
+    string? Type = null, string? Mode = null);
+internal sealed record QueryHintKeyPair(string Child, string Parent, bool Matched);
+internal sealed record QueryHintKey(string Child, string Parent, string? Name, string Enforcement,
+    QueryHintKeyPair[] Pairs, bool? Unique = null);
 internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, int? Parent = null, bool? ReturnsRows = null,
     int? Scope = null, int? Source = null, int? Ordinal = null, QueryHintFacet<string>? Name = null,
     QueryHintFacet<QueryHintType>? Type = null, QueryHintFacet<bool?>? Nullable = null,
@@ -15,9 +20,9 @@ internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, in
     string[]? Destination = null, string? SetOperator = null, int? ValuesRow = null,
     string[]? Origin = null, string? Qualifier = null, int? Relation = null, string? DeclarationKind = null,
     string? Declaration = null, QueryHintSpan? Identifier = null, int? DefinitionId = null, string? Usage = null,
-    bool? SourceFree = null,
-    string[]? Path = null, bool? Local = null, int[]? Sources = null,
-    int[]? Replacements = null, string? WildcardMatch = null);
+    bool? SourceFree = null, string[]? Path = null, bool? Local = null, int[]? Sources = null,
+    int[]? Replacements = null, string? WildcardMatch = null,
+    bool? Implicit = null, QueryHintArgument? Argument = null, QueryHintKey? Key = null);
 internal sealed record QueryHintProjection(string[] Path, string[] Columns, string?[]? Types = null);
 internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
 internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
@@ -85,7 +90,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             if (item.ReturnsRows is false || item.Parent is not null && item.ReturnsRows is true ||
                 item.Scope is not null || item.Name is not null || item.Type is not null || item.Nullable is not null) throw Invalid();
         }
-        else if (item.Kind is not ("output" or "expression" or "target" or "source" or "star" or "ordinal") ||
+        else if (item.Kind is not ("output" or "expression" or "target" or "source" or "star" or "ordinal" or "argument" or "relationship" or "partialKey") ||
             item.Parent is not null || item.ReturnsRows is not null || item.Scope is null ||
             item.SetOperator is not null || item.Destination is not null || item.ValuesRow is not null ||
             item.Kind is "source" or "star" or "ordinal" && (item.Type is not null || item.Nullable is not null) ||
@@ -117,6 +122,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             item.Kind is not ("output" or "target") && item.Ordinal is not null ||
             item.Kind == "target" && item.Ordinal is null || item.Ordinal is <= 0 or > TsqlLanguageService.MaxTextCharacters) throw Invalid();
         var bytes = item.Name?.Value is { } name ? LabelBytes(name) : 0;
+        bytes += ReviewBytes(item);
         if (item.WildcardMatch is { } match && (item.Kind != "scope" || item.Parent is null ||
             match is not ("position" or "name") || match == "name" && request.Context.ProviderId != Providers.BigQuery)) throw Invalid();
         if (item.Replacements is { } replacements && (item.Kind != "star" || request.Context.ProviderId != Providers.BigQuery ||
@@ -236,6 +242,38 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             if (!items.TryGetValue(key, out var source) || source.Kind != "source" || source.Scope != item.Scope) throw Invalid();
             if (source.Path is { } path) unreferenced?.Remove((path[0], path[1], path[2]));
         }
+    }
+
+    private int ReviewBytes(QueryHintItem item)
+    {
+        if (item.Implicit is not null && (item.Implicit != true || item.Kind != "target" ||
+            items[item.Scope!.Value].Destination is null || item.Name is not { Evidence: "syntax" or "index", Value: not null } ||
+            request.Context.ProviderId == Providers.BigQuery && item.Name.Evidence != "syntax" ||
+            !(request.Families.Contains("insertTarget") || request.Families.Contains("trace")))) throw Invalid();
+        if ((item.Kind == "argument") != (item.Argument is not null) ||
+            (item.Kind is "relationship" or "partialKey") != (item.Key is not null)) throw Invalid();
+        if (item.Argument is null && item.Key is null) return 0;
+        if (item.Name is not null || item.Type is not null || item.Nullable is not null ||
+            !request.Families.Contains(item.Kind)) throw Invalid();
+        if (item.Argument is { } argument)
+        {
+            if (argument.Routine is not ("procedure" or "udf" or "builtIn") ||
+                argument.Mode is not (null or "IN" or "OUT" or "INOUT") ||
+                argument.Mode is "OUT" or "INOUT" && (argument.Routine != "procedure" ||
+                    request.Context.ProviderId == Providers.BigQuery && argument.Literal) ||
+                argument.Routine != "builtIn" && sequence is null) throw Invalid();
+            return LabelBytes(argument.Parameter) + (argument.Type is null ? 0 : LabelBytes(argument.Type));
+        }
+        var key = item.Key!;
+        var partial = item.Kind == "partialKey";
+        if (sequence is null || key.Pairs.Length is < 1 or > 32 || key.Child == key.Parent ||
+            key.Enforcement is not ("enforced" or "declared" or "unenforced") ||
+            (key.Enforcement == "unenforced") != (request.Context.ProviderId == Providers.BigQuery) ||
+            key.Unique is false || key.Unique is true && (partial || key.Enforcement != "enforced") ||
+            !key.Pairs.Any(p => p.Matched) || key.Pairs.Any(p => !p.Matched) != partial) throw Invalid();
+        var bytes = LabelBytes(key.Child) + LabelBytes(key.Parent) + (key.Name is null ? 0 : LabelBytes(key.Name));
+        foreach (var pair in key.Pairs) bytes += LabelBytes(pair.Child) + LabelBytes(pair.Parent);
+        return bytes;
     }
 
     private bool Fits(int bytes)

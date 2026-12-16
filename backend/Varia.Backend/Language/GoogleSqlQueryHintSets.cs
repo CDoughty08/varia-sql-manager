@@ -67,7 +67,8 @@ internal sealed partial class GoogleSqlQueryHints
         var width = branches[0].Query.Items.Count;
         var known = branches.All(b => !b.Query.Items.Any(Star));
         var named = branches.Any(b => b.Operator?.ColumnMatchKeywords.Count > 0);
-        var stable = known && (insert is null || insert.Columns.Count == width);
+        var destination = insert is null ? 0 : Width(insert);
+        var stable = known && (destination == 0 || destination == width);
         List<(int From, int To)>[]? links = null;
         if (known && named)
         {
@@ -81,7 +82,7 @@ internal sealed partial class GoogleSqlQueryHints
                 facts.Incomplete("unsupported");
             }
             stable &= preservesFirst;
-            if (!stable && insert is not null) facts.Incomplete("unsupported");
+            if (!stable && destination > 0) facts.Incomplete("unsupported");
         }
         else if (known && (!stable || branches.Any(b => b.Query.Items.Count != width)))
         {
@@ -113,7 +114,7 @@ internal sealed partial class GoogleSqlQueryHints
         string? wildcardMatch = null;
         var demand = StarDemand.None;
         if (!known && definition is null &&
-            (insert is not null && (inserts || Follow) || branches.Count > 1 && (sets || Follow)))
+            (destination > 0 && (inserts || Follow) || branches.Count > 1 && (sets || Follow)))
         {
             if (!named) wildcardMatch = "position";
             else if (branches.Skip(1).All(b => b.Operator is
@@ -140,7 +141,7 @@ internal sealed partial class GoogleSqlQueryHints
             foreach (var scope in armScopes) facts.WildcardRoute(scope, wildcardMatch);
         if (!sets && !Follow && (insert is null || !inserts)) return true;
         var first = starts[0];
-        if (stable && insert is not null && (inserts || trace) && !Pair("assigns", first - 1, root!.Value, width)) return false;
+        if (stable && destination > 0 && (inserts || trace) && !Pair("assigns", first - 1, root!.Value, width)) return false;
         for (var index = 1; index < branches.Count; index++)
         {
             token.ThrowIfCancellationRequested();

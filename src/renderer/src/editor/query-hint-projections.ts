@@ -5,10 +5,11 @@ import { mappingLabels } from './query-hint-mappings'
 import { wildcardDetails } from './query-hint-wildcard-mappings'
 import { lineageLabels } from './query-hint-lineage'
 import { hintEvidenceLimit } from './query-hint-layout'
+import { reviewLabel } from './query-hint-relationships'
 
 type Scope = Extract<QueryHintItem, { kind: 'scope' }>
 type Output = Extract<QueryHintItem, { kind: 'output' }>
-type ProjectionId = 'outputType' | 'nullability' | 'ordinal' | 'insertTarget' | 'setMapping' | 'lineage'
+type ProjectionId = 'outputType' | 'nullability' | 'ordinal' | 'insertTarget' | 'setMapping' | 'lineage' | 'argument' | 'relationship' | 'partialKey'
 type Span = { start: number, end: number }
 export interface ProjectionContext {
   readonly text: string
@@ -124,12 +125,18 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
   const selection = selectionState(context.selections)
   const compact = settings['textEditor.queryHints.appearance.compactNames']
   const detailed = (id: ProjectionId) => settings[`${hintPrefix}.${id}.detail`] === 'detailed'
-  const accept = (id: ProjectionId, item: Output | Extract<QueryHintItem, { kind: 'ordinal' }>, smart: boolean, span: Span) =>
+  const accept = (id: ProjectionId, item: { scope: number }, smart: boolean, span: Span) =>
     showsHint(settings, id, view, { smart, current: roots.get(item.scope) === current, hasSelection: selection.hasSelection, selected: selection.selected(span) })
   const add = (id: ProjectionId, span: Span, label: string, evidence: string, projection?: number) => {
     labels.push({ id, span, anchor: span.end, label, evidence, projection, priority: settings[`${hintPrefix}.${id}.priority`] ?? 50 })
   }
   for (const item of graph.items) {
+    if (item.kind === 'argument' || item.kind === 'relationship' || item.kind === 'partialKey') {
+      const review = reviewLabel(item, graph.provider, settings)
+      if (review && accept(item.kind, item, review.smart, item.span))
+        add(item.kind, item.span, short(review.label, compact ? 96 : 384), review.evidence)
+      continue
+    }
     if (item.kind === 'ordinal') {
       if (!settings[`${hintPrefix}.ordinal.${item.clause}`] || !accept('ordinal', item, true, item.span)) continue
       const output = byId.get(item.output)
