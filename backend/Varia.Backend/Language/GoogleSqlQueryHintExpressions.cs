@@ -28,7 +28,7 @@ internal sealed partial class GoogleSqlQueryHints
                     ? Infer(unary.Operand, sources, scope, depth + 1, context) : Read(unary.Operand);
                 return unary.Operator.IsKeyword("NOT") && operand.Type == "BOOL" ||
                     unary.Operator.Kind is GoogleSqlTokenKind.Minus or GoogleSqlTokenKind.Plus && Numeric(operand.Type)
-                    ? new(operand.Type, operand.Nullable) : Unsupported;
+                    ? new(operand.Type, operand.Nullable, LiteralKind: SignedNumber(unary) ? operand.LiteralKind : null) : Unsupported;
             case GoogleSqlParenthesizedExpression parens:
                 return Infer(parens.Inner, sources, scope, depth + 1, context);
             case GoogleSqlCastExpression { FormatClause: null } cast:
