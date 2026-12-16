@@ -148,6 +148,33 @@ describe('inline query projection labels', () => {
     expect(schema.safeParse({ ...input, items: [input.items[0], { ...output, aliasStart: start }] }).success).toBe(false)
   })
 
+  it('prefers names visible inside a CTE and keeps anonymous ORDER BY targets as expressions', () => {
+    const text = 'WITH c(x,z) AS (SELECT TOP (1) a AS y, b + 1 FROM dbo.T ORDER BY 1, 2) SELECT x FROM c'
+    const a = text.indexOf('a AS y'), b = text.indexOf('b + 1'), at = text.indexOf('1, 2')
+    const schema = queryHintGraphSchema(text)
+    const scope = { kind: 'scope', id: 1, parent: 0, span: { start: 5, end: at + 5 }, declarationKind: 'cte',
+      declaration: 'c', identifier: { start: 5, end: 6 } }
+    const output = { kind: 'output', id: 2, scope: 1, ordinal: 1, span: { start: a, end: a + 1 },
+      name: { value: 'x', evidence: 'syntax' } }
+    const ref = { kind: 'ordinal', id: 4, scope: 1, output: 2, clause: 'orderBy', span: { start: at, end: at + 1 } }
+    const items = [
+      { ...graph.items[0], span: { start: 0, end: text.length } }, scope, { ...output, aliasEnd: a + 6 },
+      { ...output, id: 3, ordinal: 2, span: { start: b, end: b + 5 }, name: { value: 'z', evidence: 'syntax' } },
+      { ...ref, name: { value: 'y', evidence: 'syntax' } },
+      { ...ref, id: 5, output: 3, span: { start: at + 3, end: at + 4 }, name: { unknown: 'unresolved' } }
+    ]
+    const input = schema.parse({ ...graph, items })
+    const render = (prefs: HintOverrides) => projectionLabels(input, {
+      settings: { ...activeHintSettings.defaults, ...prefs }, text, caret: at, selections: [], view: { provider: 'sqlserver' }
+    }).map(row => row.label)
+    expect(render({})).toEqual(['y', 'b + 1'])
+    expect(render({ 'textEditor.queryHints.ordinal.expression': 'expression' })).toEqual(['a', 'b + 1'])
+    expect(schema.safeParse({ ...graph, items, provider: 'bigquery' }).success).toBe(false)
+    for (const name of [{ value: 'y', evidence: 'inferred' }, { unknown: 'budget' }]) {
+      expect(schema.safeParse({ ...graph, items: [...items.slice(0, 4), { ...ref, name }] }).success).toBe(false)
+    }
+  })
+
   it('preserves literal spacing in ordinals and ignores a hidden expression limit', () => {
     const expression = "'a  b  c  d'"
     const text = 'SELECT ' + expression + ' ORDER BY 1'

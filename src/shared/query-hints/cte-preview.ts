@@ -46,6 +46,9 @@ function matchesSource(provider: ProviderId, text: string, anchor: QueryCteAncho
 
 /** Main checks every earlier definition against its own validated anchor and transitive dependency set. */
 export function validCteAnchors(provider: ProviderId, text: string, anchors: QueryCteAnchor[], focus?: Span): boolean {
+  // A verified closure can come only from a single isolated statement. Check the whole
+  // list, including when an inspection-only anchor sits on either side of a boundary.
+  if (anchors.some(a => a.verifiedDependencies) && anchors.some(a => !same(a.statement, anchors[0].statement))) return false
   const seen = new Map<number, QueryCteAnchor>()
   const names = new Set<string>()
   let previous: QueryCteAnchor | undefined
@@ -53,7 +56,7 @@ export function validCteAnchors(provider: ProviderId, text: string, anchors: Que
     const { statement, span, definitions, name, verifiedDependencies } = anchor
     if (!matchesSource(provider, text, anchor) || focus && (focus.end <= statement.start || focus.start >= statement.end)) return false
     if (previous && !same(previous.statement, statement)) {
-      if (previous.statement.end > statement.start || previous.verifiedDependencies || verifiedDependencies) return false
+      if (previous.statement.end > statement.start) return false
       seen.clear()
       names.clear()
     }
@@ -90,7 +93,9 @@ export function buildCtePreview(provider: ProviderId, text: string, anchor: Quer
 export function verifiedCteRead(request: ClassifySafetyParams, result: ClassifySafetyResult): boolean {
   const { sql, dialect, ctePreviewRows: rows } = request
   const [statement] = result.statements
-  if (!request.connectionId || !dialect || !rows || result.dialect !== dialect || !result.verifiedCteRead ||
+  if (!request.connectionId || !dialect || !rows || !Number.isInteger(rows) || rows > ctePreviewLimits.rows ||
+      request.allowDeclareInReadOnly || (request.startLine ?? 1) !== 1 || sql.length > ctePreviewLimits.characters ||
+      result.dialect !== dialect || !result.verifiedCteRead ||
       result.hasSyntaxErrors || !result.readOnlySafe || result.statements.length !== 1 || statement.category !== 'readOnly' ||
       !statement.readOnlyAllowed || statement.tempOnly || statement.readOnlyReason !== undefined || statement.targetName !== undefined ||
       statement.batchNumber !== 1 || statement.startLine !== 1 || statement.startColumn !== 1 || !sql.startsWith('WITH\n')) return false

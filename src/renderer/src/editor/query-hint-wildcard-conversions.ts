@@ -21,20 +21,25 @@ export function projectedType(provider: Provider, type?: Type | null): Type | un
   if (googleNumeric.includes(type.base) || type.base === 'STRING' || type.base === 'BYTES') return { base: type.base }
 }
 
-// We have no literals or expression trees here. Restrict the renderer to the subset of
-// nonliteral operands for which a common type follows entirely from the scalar type names.
-export function wildcardSetType(provider: Provider, left: Type, right: Type): Type | undefined {
+// A literal in REPLACE is still a literal at this site. Reading a literal from a CTE or
+// derived table instead produces a column. Match GoogleSqlQueryHintTypes.Common.
+export function wildcardSetType(provider: Provider, left: Type, right: Type, leftLiteral = false, rightLiteral = false): Type | undefined {
   if (identicalType(left, right)) return left
+  if (provider === 'bigquery' && (leftLiteral && left.base === 'FLOAT64' || rightLiteral && right.base === 'FLOAT64')) {
+    if (left.base === 'BIGNUMERIC' || right.base === 'BIGNUMERIC') return
+    if (!leftLiteral && left.base === 'NUMERIC' || !rightLiteral && right.base === 'NUMERIC') return { base: 'NUMERIC' }
+  }
   const order = provider === 'bigquery' ? googleNumeric : fixed
   const a = order.indexOf(left.base), b = order.indexOf(right.base)
   if (a >= 0 && b >= 0) return { base: order[Math.max(a, b)] }
 }
 
 export function wildcardConversion(provider: Provider, from: Type, to: Type, context: 'set' | 'write',
-  column: boolean): QueryHintConversion | undefined {
+  column: boolean, literal = false): QueryHintConversion | undefined {
   if (identicalType(from, to)) return
   if (provider === 'bigquery') {
-    if (from.base !== to.base && (googleNumeric.indexOf(from.base) < 0 ||
+    const coercedLiteral = literal && from.base === 'FLOAT64' && to.base === 'NUMERIC'
+    if (!coercedLiteral && from.base !== to.base && (googleNumeric.indexOf(from.base) < 0 ||
       googleNumeric.indexOf(to.base) <= googleNumeric.indexOf(from.base))) return
   } else {
     if (!(scalar.has(from.base) && scalar.has(to.base) || binary.has(from.base) && binary.has(to.base) ||

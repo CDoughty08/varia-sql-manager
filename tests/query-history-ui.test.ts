@@ -115,12 +115,13 @@ function createFakeHistoryApi(initialMode: QueryHistoryPersistenceMode = 'encryp
     }),
     clear: vi.fn(async (options?: { readonly keepPinned?: boolean }) => {
       const keep = options?.keepPinned ? entries.filter(e => e.pinned) : []
+      const deletedIds = entries.filter(e => !keep.includes(e)).map(e => e.id)
       const deleted = entries.length - keep.length
       entries.splice(0, entries.length, ...keep)
       for (const key of [...payloads.keys()]) {
         if (!keep.some(e => e.id === key)) payloads.delete(key)
       }
-      return { ok: true as const, value: { deleted } }
+      return { ok: true as const, value: { deleted, ...options?.keepPinned && deleted ? { deletedIds } : {} } }
     }),
     status: vi.fn(async () => ({ ok: true as const, value: statusOf() }))
   }
@@ -233,6 +234,35 @@ describe('exact saved entry navigation', () => {
     expect(fixture.queryHistory.getSnapshot().selectedSql).toBeUndefined()
   })
 
+  it.each(['delete', 'expired'])('retires the single-entry SQL before a failed or stale refresh, %s', async reason => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const { api } = createFakeHistoryApi()
+    Object.assign(fixture.api, { queryHistory: api })
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    const saved = await api.record({ sqlText: 'SELECT 5', dialect: 'sqlserver', server: 'test', status: 'succeeded', durationMs: 1 })
+    if (!saved.ok || !saved.value) throw new Error('Missing saved entry')
+    const id = saved.value.id
+    const history = fixture.queryHistory
+    expect(await history.openRecorded(id, () => true)).toBe(true)
+    expect(history.getSnapshot().selectedSql).toBe('SELECT 5')
+    const old = await api.list({ entryId: id }), reply = deferred<typeof old>()
+    vi.mocked(api.list).mockReturnValueOnce(reply.promise)
+    const pending = history.refresh()
+    if (reason === 'delete') {
+      vi.mocked(api.list).mockResolvedValueOnce({ ok: false, error: 'Unavailable' })
+      await history.deleteEntry(id)
+      expect(history.getSnapshot().error).toBe('Unavailable')
+    } else {
+      await api.delete(id)
+      expect(await history.openRecorded(id, () => true)).toBe(false)
+    }
+    reply.resolve(old)
+    await pending
+    expect(history.getSnapshot()).toMatchObject({ entries: [], selectedId: undefined, selectedSql: undefined, loading: false })
+    expect(fixture.releaseHistoryReceipt).toHaveBeenCalledExactlyOnceWith(id)
+  })
+
   it('withholds the link for a missing or mismatched recording receipt', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
@@ -247,6 +277,111 @@ describe('exact saved entry navigation', () => {
     await fixture.queryHistory.recordExecution(input, receipt)
     expect(receipt).not.toHaveBeenCalled()
     expect(api.get).not.toHaveBeenCalled()
+  })
+
+  it.each(['list', 'get'] as const)('keeps a link available after a transient %s failure', async read => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const { api, entries } = createFakeHistoryApi()
+    Object.assign(fixture.api, { queryHistory: api })
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    await fixture.queryHistory.recordExecution({ sqlText: 'SELECT 1', server: 'test', dialect: 'sqlserver', status: 'succeeded', durationMs: 1 })
+    const id = entries[0].id
+    vi.mocked(api[read]).mockResolvedValueOnce({ ok: false, error: 'Unavailable' })
+    expect(await fixture.queryHistory.openRecorded(id, () => true)).toBe(false)
+    expect(fixture.releaseHistoryReceipt).not.toHaveBeenCalled()
+    expect(fixture.queryHistory.getSnapshot().documentId).toBeUndefined()
+    expect(await fixture.queryHistory.openRecorded(id, () => true)).toBe(true)
+  })
+
+  it('retires only the expired ID while two receipts are pending', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const { api } = createFakeHistoryApi()
+    Object.assign(fixture.api, { queryHistory: api })
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    const input = { sqlText: 'SELECT 8', dialect: 'bigquery', server: 'test', status: 'succeeded', durationMs: 2 } as const
+    const expired = await api.record(input), live = await api.record(input)
+    if (!expired.ok || !expired.value || !live.ok || !live.value) throw new Error('Missing saved entries')
+    const first = deferred<typeof expired>(), second = deferred<typeof live>()
+    vi.mocked(api.record).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const receipt = vi.fn()
+    const pending = [fixture.queryHistory.recordExecution(input, receipt), fixture.queryHistory.recordExecution(input, receipt)]
+    await api.delete(expired.value.id)
+    expect(await fixture.queryHistory.openRecorded(expired.value.id, () => true)).toBe(false)
+    expect(fixture.releaseHistoryReceipt).toHaveBeenCalledExactlyOnceWith(expired.value.id)
+    expect(fixture.notifications.getSnapshot().visible.at(-1)?.message).toContain('no longer available')
+    first.resolve(expired)
+    second.resolve(live)
+    await Promise.all(pending)
+    expect(receipt).toHaveBeenCalledExactlyOnceWith(live.value.id)
+  })
+
+  it.each(['retry', 'deleted', 'stale'] as const)('rechecks just the ID after an unavailable payload, %s', async mode => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const { api } = createFakeHistoryApi()
+    Object.assign(fixture.api, { queryHistory: api })
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    const saved = await api.record({ sqlText: 'SELECT 5', dialect: 'sqlserver', server: 'test', status: 'succeeded', durationMs: 1 })
+    if (!saved.ok || !saved.value) throw new Error('Missing saved entry')
+    const entryId = saved.value.id
+    let current = true
+    const list = api.list
+    vi.mocked(api.get).mockImplementationOnce(async () => {
+      if (mode !== 'retry') await api.delete(entryId)
+      if (mode === 'stale') api.list = async params => { current = false; return list(params) }
+      return { ok: true as const, value: null }
+    })
+    expect(await fixture.queryHistory.openRecorded(entryId, () => current)).toBe(false)
+    expect(vi.mocked(list).mock.calls).toEqual([[{ entryId, limit: 1 }], [{ entryId, limit: 1 }]])
+    expect(api.get).toHaveBeenCalledExactlyOnceWith(entryId)
+    expect(fixture.queryHistory.getSnapshot().documentId).toBeUndefined()
+    if (mode === 'deleted') expect(fixture.releaseHistoryReceipt).toHaveBeenCalledExactlyOnceWith(entryId)
+    else expect(fixture.releaseHistoryReceipt).not.toHaveBeenCalled()
+    if (mode === 'retry') expect(await fixture.queryHistory.openRecorded(entryId, () => true)).toBe(true)
+  })
+
+  it('keeps pinned links and retires only deleted IDs, including pending receipts outside the visible page', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const { api } = createFakeHistoryApi()
+    Object.assign(fixture.api, { queryHistory: api })
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    const input = { sqlText: 'SELECT 5', dialect: 'sqlserver', server: 'test', status: 'succeeded', durationMs: 1 } as const
+    const kept = await api.record(input), removed = await api.record(input)
+    if (!kept.ok || !kept.value || !removed.ok || !removed.value) throw new Error('Missing saved entries')
+    const pinned = kept.value.id, deleted = removed.value.id
+    await api.togglePin(pinned, true)
+    const first = deferred<typeof kept>(), second = deferred<typeof removed>()
+    vi.mocked(api.record).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const receipt = vi.fn()
+    const pending = [fixture.queryHistory.recordExecution(input, receipt), fixture.queryHistory.recordExecution(input, receipt)]
+    expect(await fixture.queryHistory.openRecorded(pinned, () => true)).toBe(true)
+    expect(await fixture.queryHistory.clearHistory(true)).toMatchObject({ deleted: 1 })
+    expect(fixture.releaseHistoryReceipt).toHaveBeenCalledExactlyOnceWith(new Set([deleted]))
+    expect(await fixture.queryHistory.clearHistory(true)).toMatchObject({ deleted: 0 })
+    expect(fixture.releaseHistoryReceipt).toHaveBeenCalledTimes(1)
+    fixture.queryHistory.resetFilters()
+    await vi.waitFor(() => expect(fixture.queryHistory.getSnapshot().loading).toBe(false))
+    fixture.queryHistory.setPanelVisible(true)
+    second.resolve(removed)
+    await pending[1]
+    expect(fixture.queryHistory.getSnapshot().entries.map(entry => entry.id)).toEqual([pinned])
+    fixture.queryHistory.setPanelVisible(false)
+    first.resolve(kept)
+    await Promise.all(pending)
+    expect(receipt).toHaveBeenCalledExactlyOnceWith(pinned)
+    expect(fixture.queryHistory.getSnapshot().selectedId).toBe(pinned)
+    expect(api.get).toHaveBeenCalledExactlyOnceWith(pinned)
+
+    const more = await api.record(input)
+    if (!more.ok || !more.value) throw new Error('Missing saved entry')
+    expect(await fixture.queryHistory.openRecorded(more.value.id, () => true)).toBe(true)
+    vi.mocked(api.list).mockResolvedValueOnce({ ok: false, error: 'Unavailable' })
+    await fixture.queryHistory.clearHistory(true)
+    expect(fixture.queryHistory.getSnapshot()).toMatchObject({ entries: [], selectedSql: undefined, selectedId: undefined })
+    expect(fixture.releaseHistoryReceipt).toHaveBeenLastCalledWith(new Set([more.value.id]))
   })
 
   it('does not deliver a pending receipt after pausing and resuming recording', async () => {

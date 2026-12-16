@@ -48,15 +48,9 @@ internal sealed record DescribeOutputResult(string Status, int Version, QueryHin
 /// Work on one isolated connection with a transaction around the identity check and metadata read.</summary>
 internal static class DescribeOutputSql
 {
-    internal const string Batch = """
+    internal const string Batch = SqlService.SessionPrologue + "\n" + """
         SET NOCOUNT ON;
         SET LOCK_TIMEOUT 2000;
-        SET QUOTED_IDENTIFIER ON;
-        SET ANSI_NULLS ON;
-        SET ANSI_WARNINGS ON;
-        SET ARITHABORT ON;
-        SET CONCAT_NULL_YIELDS_NULL ON;
-        SET NUMERIC_ROUNDABORT OFF;
         IF DB_NAME() COLLATE Latin1_General_100_BIN2 <> @database OR DATALENGTH(DB_NAME()) <> DATALENGTH(@database) RETURN;
         IF @object IS NOT NULL
         BEGIN
@@ -92,13 +86,20 @@ internal static class DescribeOutputSql
     {
         var unavailable = DescribeOutputResult.Unavailable(version);
         var columns = new List<DescribedColumn>();
+        // Read in wire order for SequentialAccess. Do not let an incomplete provider row throw
+        // a SqlNullValueException or silently treat unknown visibility as a visible column.
+        T? Field<T>(string name) where T : struct
+        {
+            var at = reader.GetOrdinal(name);
+            return reader.IsDBNull(at) ? null : reader.GetFieldValue<T>(at);
+        }
         var rows = 0;
         while (await reader.ReadAsync(token))
         {
-            if (++rows > DescribeOutputRequest.MaxColumns + 16) return unavailable;
-            if (reader.GetBoolean(reader.GetOrdinal("is_hidden"))) continue;
-            var ordinal = reader.GetInt32(reader.GetOrdinal("column_ordinal"));
-            if (ordinal != columns.Count + 1 || ordinal > read.Columns.Length) return unavailable;
+            if (++rows > DescribeOutputRequest.MaxColumns + 16 || Field<bool>("is_hidden") is not { } hidden) return unavailable;
+            if (hidden) continue;
+            if (Field<int>("column_ordinal") is not { } ordinal || ordinal != columns.Count + 1 || ordinal > read.Columns.Length)
+                return unavailable;
             var at = reader.GetOrdinal("name");
             string? name = null;
             if (!reader.IsDBNull(at))
@@ -108,13 +109,11 @@ internal static class DescribeOutputSql
                 var count = await input.ReadBlockAsync(buffer.AsMemory(), token);
                 if (count > 128 || !QueryHintRequest.SafeLabel(name = new string(buffer, 0, count), 128)) return unavailable;
             }
-            var isNullable = reader.GetOrdinal("is_nullable");
-            bool? nullable = reader.IsDBNull(isNullable) ? null : reader.GetBoolean(isNullable);
-            var id = reader.GetInt32(reader.GetOrdinal("system_type_id"));
-            var bytes = reader.GetInt16(reader.GetOrdinal("max_length"));
-            var precision = reader.GetByte(reader.GetOrdinal("precision"));
-            var scale = reader.GetByte(reader.GetOrdinal("scale"));
-            if (!reader.IsDBNull(reader.GetOrdinal("user_type_id")) || Type(id, bytes, precision, scale) is not { } type) return unavailable;
+            var nullable = Field<bool>("is_nullable");
+            if (Field<int>("system_type_id") is not { } id || Field<short>("max_length") is not { } bytes ||
+                Field<byte>("precision") is not { } precision || Field<byte>("scale") is not { } scale ||
+                !reader.IsDBNull(reader.GetOrdinal("user_type_id")) || Type(id, bytes, precision, scale) is not { } type)
+                return unavailable;
             columns.Add(new(ordinal, read.Columns[ordinal - 1], name, type, nullable));
         }
         if (columns.Count != read.Columns.Length || await reader.NextResultAsync(token)) return unavailable;
