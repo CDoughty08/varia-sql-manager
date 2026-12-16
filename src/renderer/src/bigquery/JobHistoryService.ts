@@ -25,6 +25,7 @@ import type { CustomDocumentProvider, DocumentService } from '../services/docume
 import type { EditorGroupService } from '../services/editor-groups'
 import type { PaneService } from '../services/panes'
 import type { QueryService } from '../services/queries'
+import type { QueryRunJob } from '../services/query-run-evidence'
 import type { QueryOutputService } from '../services/query-output'
 import type { NotificationService } from '../core/notifications'
 import type { ResultsService } from '../results/ResultsService'
@@ -45,8 +46,6 @@ export interface JobDetailsState {
   readonly loading: boolean
   readonly value?: JobHistoryDetails
   readonly error?: { readonly message: string; readonly code?: string }
-  /** Only a run link pins a verified job or script child while the grid catches up. */
-  readonly fromRun?: true
 }
 /** What the last sample said beyond its rows (the probe's status values). */
 /** What BigQuery refused on a connection, remembered for it: listing other users' jobs (All users), reading one (jobs.get) and cancelling one. */
@@ -58,6 +57,8 @@ export interface JobHistoryState {
   readonly project: string
   readonly label: string
   readonly filters: JobHistoryFilters
+  /** The verified View job pin outlives details pane changes, including a visit to a script child. */
+  readonly runPin?: QueryRunJob
   /** The scripts whose statements show under them in the grid, oldest first (at most jobHistoryLimits.expanded). */
   readonly expanded: readonly HistoryJobRef[]
   /** The filter box (job id, user, destination, SQL preview), applied by the backend. */
@@ -153,6 +154,18 @@ function jobFromCells(text: readonly (string | null | undefined)[]): SelectedJob
   }
 }
 
+/** A resumed grid may still show an old All users page. Trust a different key only for a
+ * statement under the expanded script, using the sampler's hidden job and parent columns. */
+function matchesRunPin(state: JobHistoryState, job: SelectedJob): boolean {
+  const pin = state.runPin
+  if (!pin) return true
+  if (!job.mine || job.location !== pin.location || job.type !== 'query' || job.state !== 'done' || job.hidden) return false
+  if (job.jobId !== pin.jobId) return !!pin.script && job.parentJobId === pin.jobId && !job.children && job.statement !== 'SCRIPT'
+    && state.expanded.some(item => item.jobId === pin.jobId && item.location === pin.location)
+  return job.parentJobId === pin.parentJobId && (pin.script ? job.statement === 'SCRIPT'
+    : !job.children && job.statement !== 'SCRIPT' && (!pin.parentJobId || job.statement === 'SELECT'))
+}
+
 /** The context keys of an action on the selected job (JobHistoryKeys): a job still being read keeps every action offered. */
 export function actionKeys(job: SelectedJob | undefined, refused: JobHistoryRefusals, cancelling: readonly string[], usable: boolean): Omit<JobHistoryKeys, 'paused' | 'refreshable' | 'pausable'> {
   const can = (action: JobHistoryAction) => usable && !!job && (!!job.pending || jobHistoryActionState(action, job, refused).enabled)
@@ -236,7 +249,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   // --- Opening ---------------------------------------------------------------------------------------------------------
 
   /** A run link identifies the exact job or verified script child created by this tab. Never widen a details request to All users. */
-  async openOwnJob(job: import('../services/query-run-evidence').QueryRunJob, current: () => boolean): Promise<boolean> {
+  async openOwnJob(job: QueryRunJob, current: () => boolean): Promise<boolean> {
     const { connectionId, project, jobId, location } = job
     const connection = () => this.options.connections.getSnapshot().find(item => item.id === connectionId)
     const bound = connection()
@@ -271,9 +284,9 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const id = this.open(connectionId, existing ? undefined : [{ jobId, location }])
     if (!current() || this.get(id)?.connectionId !== connectionId) return false
     this.bump(id, 'details')
-    this.patch(id, { selected: { jobId, location, state: detail.state, type: detail.type, mine: true, hidden: false,
+    this.patch(id, { runPin: job, selected: { jobId, location, state: detail.state, type: detail.type, mine: true, hidden: false,
       parentJobId: detail.parentJobId, children: detail.childCount ?? 0,
-      statement: detail.statement }, detailsOpen: true, details: { jobId, loading: false, value: result.value, fromRun: true } })
+      statement: detail.statement }, detailsOpen: true, details: { jobId, loading: false, value: result.value } })
     return true
   }
 
@@ -378,7 +391,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       const connectionId = this.options.documents.get(state.id)?.connectionId
       if (connectionId !== state.connectionId) {
         const project = bigQueryProject(this.options.connections.getSnapshot().find(item => item.id === connectionId)) ?? state.project
-        this.patch(state.id, { connectionId, project, selected: undefined, confirm: undefined, cancelling: [], details: undefined })
+        this.patch(state.id, { connectionId, project, runPin: undefined, selected: undefined, confirm: undefined, cancelling: [], details: undefined })
       } else if (!this.usable(state.id) && (state.confirm || state.cancelling.length)) this.patch(state.id, { confirm: undefined, cancelling: [] })
     }
     // Show in Job History waiting for its project's connection.
@@ -421,7 +434,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     // Every state, or every type, chosen is no filter at all.
     const next: JobHistoryFilters = { ...filters, states: filters.states.length === jobHistoryStates.length ? [] : filters.states, types: filters.types.length === jobHistoryTypes.length ? [] : filters.types }
     const needsRefresh = listingChanged(state.filters, next)
-    this.patch(id, { filters: next })
+    this.patch(id, { filters: next, runPin: next.scope === 'mine' && next.jobs === state.filters.jobs ? state.runPin : undefined })
     this.sendArgs(id, needsRefresh)
   }
   update(id: string, change: (filters: JobHistoryFilters) => JobHistoryFilters): void { const state = this.get(id); if (state) this.setFilters(id, change(state.filters)) }
@@ -500,26 +513,20 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const snapshot = entry.grid.getSnapshot()
     const key = snapshot.activeKey, row = snapshot.selection?.active.row, table = snapshot.table
     const state = this.get(id), current = state?.selected
-    // A resumed grid can still contain the previous All users page while the pinned job refreshes.
-    // Keep the verified detail in place and never fetch another row's details from that stale page.
-    const pin = state?.filters.scope === 'mine' && state.filters.jobs?.length === 1 ? state.filters.jobs[0] : undefined
-    const detail = state?.detailsOpen && state.details?.fromRun && state.details.value?.job
-    const verified = pin && detail && detail.referenceVerified && detail.jobId === pin.jobId && detail.location === pin.location
-    if (verified && key !== pin.jobId) return
+    const pin = state?.runPin, read = ++entry.read
+    if (pin && (!key || key !== pin.jobId && (!pin.script || !this.expanded(id, pin.jobId)))) return
     if (key === undefined || row === undefined || !table || !key) {
       if (current) this.patch(id, { selected: undefined })
       return
     }
-    if (current?.jobId !== key) this.patch(id, { selected: { jobId: key, state: 'done', type: 'other', mine: false, hidden: false, children: 0, pending: true } })
-    const read = ++entry.read
+    // Keep the verified selection and its action restrictions until the requested row is proved.
+    if (!pin && current?.jobId !== key) this.patch(id, { selected: { jobId: key, state: 'done', type: 'other', mine: false, hidden: false, children: 0, pending: true } })
     entry.reading = table.handle.getWindow(row, 1, { colStart: 0, colEnd: columns.length, display: false }).then(window => {
       if (this.grids.get(id) !== entry || entry.read !== read || window.count < 1 || window.text[column.job] !== key) return
       const job = jobFromCells(window.text)!
-      if (verified && (!job.mine || job.location !== pin.location || job.parentJobId !== detail.parentJobId
-        || job.type !== 'query' || job.state !== 'done' || job.hidden
-        || (detail.statement === 'SCRIPT' ? job.statement !== 'SCRIPT'
-          : job.children || job.statement === 'SCRIPT' || detail.parentJobId && job.statement !== 'SELECT'))) return
-      const before = this.get(id)?.selected
+      const latest = this.get(id)
+      if (!latest || latest.runPin !== pin || !matchesRunPin(latest, job)) return
+      const before = latest.selected
       if (!before || before.pending || JSON.stringify(before) !== JSON.stringify(job)) this.patch(id, { selected: job })
       // Another job, or the same one in a new state (it finished): its facts changed.
       const changed = this.get(id)?.details?.jobId !== key || !!before && !before.pending && before.jobId === key && before.state !== job.state
@@ -539,7 +546,9 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     if (row === undefined || !entry || snapshot?.selection?.active.row === row) return this.selectedJob(id)
     // The job read as the menu opened: a refresh that lists a new job meanwhile moves every row down one.
     const pressed = this.pressed.get(id)
-    const job = await (pressed?.row === row ? pressed.job : this.readRow(id, row))
+    const candidate = await (pressed?.row === row ? pressed.job : this.readRow(id, row))
+    const state = this.get(id)
+    const job = state && candidate && matchesRunPin(state, candidate) ? candidate : undefined
     // A row that could not be read (the list moved on, or its read failed) says so rather than doing nothing.
     if (!job && this.get(id) && this.usable(id)) this.patch(id, { notice: { tone: 'info', text: jobHistoryText.rowUnread } })
     return job
