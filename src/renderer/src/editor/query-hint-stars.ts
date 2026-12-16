@@ -41,7 +41,7 @@ export async function resolveHotStars(
     const target = parsed.get(star.span.start)
     if (!target || target.inExists || target.span.end !== star.span.end) continue
     if (++attempts > 100 || (work += target.sources.length) > queryHintLimits.edges) break
-    const selected = selectedStarSources(target)
+    const selected = selectedStarSources(target, graph.provider)
     const ids = star.sources ?? [star.source!]
     if (selected?.length !== ids.length) continue
     const bound = new Map<typeof selected[number], QueryHintProjection>()

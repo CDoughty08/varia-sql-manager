@@ -108,13 +108,13 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                             }
                             else if (!variables.TryAdd(name, TsqlQueryHintTypes.Explicit(declaration.DataType, cast: false)))
                                 variables[name] = null;
-                            if (variables[name] is not null && (declaration.Value is null || SourceFree(declaration.Value))) sourceFreeLocals[name] = name;
-                            else sourceFreeLocals.Remove(name);
+                            if (variables[name] is not null && (declaration.Value is null || SourceFree(declaration.Value))) sourceFreeLocals[Key(name)] = name;
+                            else sourceFreeLocals.Remove(Key(name));
                         }
                         break;
                     case SetVariableStatement assignment:
                         // A SET may introduce a scalar subquery. Retain the type but stop claiming a source-free value.
-                        if (!SourceFree(assignment.Expression)) sourceFreeLocals.Remove(assignment.Variable.Name);
+                        if (!SourceFree(assignment.Expression)) sourceFreeLocals.Remove(Key(assignment.Variable.Name));
                         break;
                     case DeclareTableVariableStatement { Body: { } body }:
                         DeclareTable(statement, body.VariableName, body.Definition, variable: true);

@@ -45,6 +45,38 @@ describe('Wildcard column references', () => {
     expect(await expand(sql)).toEqual({ status: 'unresolvedSource', replacement: undefined, paths: [] })
   })
 
+  it('never reinterprets a STRUCT wildcard as another input with a matching table path', async () => {
+    const from = ' FROM (SELECT STRUCT(1 AS inner_col) AS payload) s CROSS JOIN `s.payload`'
+    const nested = 'SELECT s.payload.*' + from
+    for (const sql of [nested, 'SELECT * FROM (' + nested + ') d', 'SELECT * FROM (SELECT 1 AS x, s.payload.*' + from + ') d']) {
+      expect((await expand(sql)).replacement).toBeUndefined()
+    }
+    expect((await expand('SELECT `s.payload`.* FROM (SELECT 1 AS x) AS `s.payload`')).replacement).toBe('`s.payload`.x')
+    const one = 'SELECT k.b.* FROM `k.b`'
+    for (const sql of [one, 'SELECT * FROM (' + one + ') d', 'SELECT * FROM (SELECT 1 AS n, k.b.* FROM `k.b`) d'])
+      expect((await expand(sql)).replacement).toBeUndefined()
+    expect((await expand('SELECT sales.b.* FROM `sales.b`')).replacement).toBe('b.k, b.x')
+  })
+
+  it.each(['INTERVAL 1 DAY', "INTERVAL '1-2' YEAR TO MONTH", "DATE '2000-01-01' + INTERVAL 1 YEAR", 'SUM(x) OVER w'])(
+    'never uses a trailing word of %s as an output alias', async expression => {
+      expect((await expand('SELECT * FROM (SELECT ' + expression + ', 2 AS b) d')).replacement).toBeUndefined()
+      expect((await expand('SELECT * FROM (SELECT ' + expression + ' AS x, 2 AS b) d')).replacement).toBe('x, b')
+    })
+
+  it.each(['NEXT VALUE FOR seq', 'date_col AT TIME ZONE zone_column'])('requires a real SQL Server alias for %s', async expression => {
+    const sql = 'SELECT * FROM (SELECT ' + expression + ', 2 AS b) d'
+    expect((await expandStarAtOffset(sql, sql.indexOf('*'), { dialect: 'sqlserver', defaults: {} })).replacement).toBeUndefined()
+    const named = sql.replace(', 2 AS b', ' AS n, 2 AS b')
+    expect((await expandStarAtOffset(named, named.indexOf('*'), { dialect: 'sqlserver', defaults: {} })).replacement).toBe('n, b')
+  })
+
+  it('applies REPLACE to one coalesced key but not to independent outputs', async () => {
+    const sql = locals + 'SELECT * REPLACE (7 AS k) FROM b JOIN c '
+    expect((await expand(sql + 'USING (k)')).replacement).toBe('7 AS k, b.x, c.y')
+    expect((await expand(sql + 'ON b.k = c.k')).replacement).toBeUndefined()
+  })
+
   it('requires a proven left prefix, even when join indices are missing', async () => {
     const [target] = findStarsInQuery(locals + 'SELECT * FROM b JOIN c USING (k)', 'bigquery')
     const block = { ...target.block, usingJoins: [{ columns: ['unknown'], sourceIndices: [] }] }

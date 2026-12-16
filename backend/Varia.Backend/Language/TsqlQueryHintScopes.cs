@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 
 namespace Varia.Backend.Language;
@@ -25,7 +27,7 @@ internal sealed partial class TsqlQueryHints
 
     private bool SourceFree(ScalarExpression? value) => value is IntegerLiteral or NumericLiteral or StringLiteral or NullLiteral
         or RealLiteral or BinaryLiteral or MoneyLiteral ||
-        value is VariableReference variable && sourceFreeLocals.GetValueOrDefault(variable.Name) == variable.Name;
+        value is VariableReference variable && sourceFreeLocals.GetValueOrDefault(Key(variable.Name)) == variable.Name;
 
     private void InvalidateAssignments(QueryExpression expression)
     {
@@ -39,7 +41,7 @@ internal sealed partial class TsqlQueryHints
             {
                 case QuerySpecification select:
                     foreach (var item in select.SelectElements)
-                        if (item is SelectSetVariable assignment) sourceFreeLocals.Remove(assignment.Variable.Name);
+                        if (item is SelectSetVariable assignment) sourceFreeLocals.Remove(Key(assignment.Variable.Name));
                     break;
                 case QueryParenthesisExpression wrapper: pending.Push(wrapper.QueryExpression); break;
                 case BinaryQueryExpression set:
@@ -50,7 +52,23 @@ internal sealed partial class TsqlQueryHints
         }
     }
 
-    private static string Key(string value) => value.TrimEnd(' ');
+    // Only for possible collisions, shadowing and invalidation. A collision cannot prove
+    // identity. LocalInput, BindField and SourceFree still require the original spelling.
+    private static string Key(string value)
+    {
+        var name = value.TrimEnd(' ');
+        if (Ascii.IsValid(name) || !Safe(name)) return name;
+        var key = new StringBuilder(name.Length);
+        foreach (var rune in name.Normalize(NormalizationForm.FormKD).EnumerateRunes())
+        {
+            if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark or
+                UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark) continue;
+            if (rune.Value == 'ı') key.Append('I');
+            else if (rune.Value is 'ß' or 'ẞ') key.Append("ss");
+            else key.Append(rune);
+        }
+        return key.ToString().TrimEnd(' ');
+    }
     private static bool Safe(string? value) => QueryHintRequest.SafeLabel(value, 128);
     private static bool Temp(SchemaObjectName path) => path.Identifiers is [var name] &&
         name.Value.StartsWith('#') && !name.Value.StartsWith("##", StringComparison.Ordinal) && Safe(name.Value);
@@ -70,7 +88,7 @@ internal sealed partial class TsqlQueryHints
         if (variable && variables.ContainsKey(name.Value))
         {
             variables[name.Value] = null;
-            sourceFreeLocals.Remove(name.Value);
+            sourceFreeLocals.Remove(key);
             definitions[key] = null;
             facts.Incomplete("ambiguous");
             return;
