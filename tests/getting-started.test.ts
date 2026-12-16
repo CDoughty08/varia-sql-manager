@@ -72,10 +72,13 @@ describe('Getting Started registration and dependencies', () => {
       const Page = (await guideLoaders['./guides/run-query.tsx']()).default
       const html = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(Page, { documentId: fixture.help.getSnapshot().documentId! }) }))
       const text = html.replace(/<[^>]+>/g, '')
-      // Only a whole-document format retires the warning, and each Cross-Engine Split pane keeps its own.
-      expect(html).toMatch(/A later <[^>]*data-help-command="edit\.formatDocument"[^>]*>.*? of that script that skips nothing closes its warning/)
-      expect(text).toContain('formatting only a selection or the statement at the caret leaves it open')
-      expect(text).toContain('A Cross-Engine Split query keeps a separate warning for its SQL Server and BigQuery panes, and leaving split view closes the BigQuery pane’s warning')
+      // A whole-document run (Format Document or a format on save) updates or closes the script's warning; a range run that
+      // skips a statement adds its own beside it, which a clean range run over those statements closes.
+      expect(html).toMatch(/A script keeps one warning for its whole text: a later <[^>]*data-help-command="edit\.formatDocument"[^>]*>.*? of that script, or a format on save, updates it, and one that skips nothing closes it/)
+      expect(text).toContain('Formatting only a selection or the statement at the caret leaves that warning open; if it skips a statement, it shows a warning of its own beside it, which a later clean format of a selection covering those statements closes')
+      expect(text).toContain('A Cross-Engine Split query keeps separate warnings for its SQL Server and BigQuery panes, and leaving split view closes the BigQuery pane’s warnings')
+      expect(text).toContain('If formatting fails, its error replaces the script’s previous one, and the next format of the whole script that completes closes it')
+      expect(text).not.toContain('One warning per script')
       expect(text).not.toContain('closes when a later format skips nothing')
     } finally { fixture.dispose() }
   })

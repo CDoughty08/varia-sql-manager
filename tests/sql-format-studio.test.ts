@@ -4754,6 +4754,178 @@ describe('SqlFormattingService notices', () => {
       notifications.dispose()
     }
   })
+
+  it('keeps one formatter failure per editor: its next failure replaces it and its next whole-script run removes it', async () => {
+    const { notifications, formatSql, svc } = setup({ 'textEditor.sqlFormatting.formatOnExecute': true })
+    const errors = () => notifications.getSnapshot().visible.filter(toast => toast.severity === 'error').map(toast => [toast.message, toast.count])
+    const aborted = (size: string) => ({ ok: true, value: makeFormatResult('select 1', { aborted: true, abortReason: `Formatted SQL (${size} characters) exceeds maximum output length.` }) })
+    const first = createFakeModel('select 1')
+    const second = createFakeModel('select 2')
+    const ed = createFakeCodeEditor(first.model)
+    const other = createFakeCodeEditor(second.model)
+    const doc: QueryDocument = { id: 'failure-a', name: 'A.sql', dirty: true, savedVersionId: null, database: 'master' }
+    try {
+      // The abort reason names a size that changes as the script is edited: each run's failure takes the last one's place.
+      formatSql.mockResolvedValueOnce(aborted('1,234,567'))
+      await svc.formatDocument(ed.editor, doc)
+      formatSql.mockResolvedValueOnce(aborted('1,240,002'))
+      await svc.formatDocument(ed.editor, doc)
+      expect(errors()).toEqual([[expect.stringContaining('1,240,002'), undefined]])
+      // So does format on execute's, run after run, and a backend error after it.
+      formatSql.mockResolvedValueOnce(aborted('1,250,000'))
+      await svc.maybeFormatOnExecute(doc, first.model, ed.editor)
+      formatSql.mockResolvedValueOnce(aborted('1,260,000'))
+      await svc.maybeFormatOnExecute(doc, first.model, ed.editor)
+      expect(errors()).toEqual([[expect.stringContaining('1,260,000'), undefined]])
+      // The same failure from another editor counts up on one toast; it stays while either editor still has it.
+      formatSql.mockResolvedValueOnce({ ok: false, error: 'The formatter is restarting.' })
+      await svc.formatDocument(other.editor, undefined)
+      formatSql.mockResolvedValueOnce({ ok: false, error: 'The formatter is restarting.' })
+      await svc.formatDocument(ed.editor, doc)
+      expect(errors()).toEqual([['The formatter is restarting.', 2]])
+      // A range run that completes says nothing about the script, so the failure stays.
+      ed.setSelection({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 9 })
+      formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult('SELECT 1') })
+      await svc.formatSelection(ed.editor, doc)
+      expect(errors()).toEqual([['The formatter is restarting.', 2]])
+      ed.setSelection({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 })
+      formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult('SELECT 1;') })
+      await svc.formatDocument(ed.editor, doc)
+      expect(errors()).toEqual([['The formatter is restarting.', 2]])
+      // The other editor's whole-script run completes, a format on execute included: nobody has the failure now.
+      formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult('SELECT 2') })
+      await svc.maybeFormatOnExecute({ ...doc, id: 'failure-b' }, second.model, other.editor)
+      expect(errors()).toEqual([])
+      // A failure the user dismissed stays gone; the editor's next one is shown as usual.
+      formatSql.mockResolvedValueOnce(aborted('9'))
+      await svc.formatDocument(ed.editor, doc)
+      notifications.dismiss(notifications.getSnapshot().visible[0]!.id)
+      formatSql.mockResolvedValueOnce(aborted('10'))
+      await svc.formatDocument(ed.editor, doc)
+      expect(errors()).toEqual([[expect.stringContaining('(10 characters)'), undefined]])
+    } finally {
+      svc.dispose()
+      notifications.dispose()
+    }
+  })
+
+  it('takes a range run\'s warning away when a clean range run covers every statement it named, where they are now', async () => {
+    const { notifications, formatSql, svc } = setup({ 'textEditor.sqlFormatting.formatOnPaste': true })
+    const keyed = () => notifications.getSnapshot().visible.filter(toast => toast.key !== undefined).map(toast => toast.message)
+    const source = Array.from({ length: 40 }, (_, i) => `select ${i + 1};`).join('\n')
+    const m = createFakeModel(source)
+    // Monaco's decorations follow edits: here, a test moves them by hand.
+    const record = m.model as unknown as Record<string, unknown>
+    const marks = new Map<string, { start: number; end: number }>()
+    let nextMark = 0
+    record.deltaDecorations = vi.fn((old: string[], next: { range: { startLineNumber: number; endLineNumber: number } }[]) => {
+      for (const id of old) marks.delete(id)
+      return next.map(d => { const id = `r${++nextMark}`; marks.set(id, { start: d.range.startLineNumber, end: d.range.endLineNumber }); return id })
+    })
+    record.getDecorationRange = (id: string) => {
+      const mark = marks.get(id)
+      return mark ? { startLineNumber: mark.start, startColumn: 1, endLineNumber: mark.end, endColumn: 1 } : null
+    }
+    const shiftMarks = (lines: number) => { for (const mark of marks.values()) { mark.start += lines; mark.end += lines } }
+    const ed = createFakeCodeEditor(m.model)
+    const doc: QueryDocument = { id: 'range-clean', name: 'RangeClean.sql', dirty: true, savedVersionId: null, database: 'master' }
+    const binding = svc.bindEditor(ed.editor, () => doc)
+    const select = (startLineNumber: number, endLineNumber: number) => ed.setSelection({ startLineNumber, startColumn: 1, endLineNumber, endColumn: 9 })
+    const skipping = (...lines: number[]) => ({ ok: true, value: makeFormatResult(m.model.getValue(), {
+      changed: false,
+      report: { skippedSpans: lines.map(line => ({ kind: 'parseError', startLine: line, endLine: line, reason: 'Unsupported syntax' })) } as unknown as FormatSqlResult['report']
+    }) })
+    const clean = () => ({ ok: true, value: makeFormatResult(m.model.getValue(), { changed: false }) })
+    try {
+      // Format Document warns about line 30, and Format Selection over lines 10-20 about lines 12 and 18.
+      formatSql.mockResolvedValueOnce(skipping(30))
+      await svc.formatDocument(ed.editor, doc)
+      select(10, 20)
+      formatSql.mockResolvedValueOnce(skipping(12, 18))
+      await svc.formatSelection(ed.editor, doc)
+      const documentWarning = expect.stringMatching(/line 30:/)
+      expect(keyed()).toEqual([documentWarning, expect.stringMatching(/lines 12, 18;/)])
+      // A clean run that covers only one of them, or none, leaves the range warning: the other may still be skipped.
+      select(10, 15)
+      formatSql.mockResolvedValueOnce(clean())
+      await svc.formatSelection(ed.editor, doc)
+      select(1, 5)
+      formatSql.mockResolvedValueOnce(clean())
+      await svc.formatSelection(ed.editor, doc)
+      expect(keyed()).toEqual([documentWarning, expect.stringMatching(/lines 12, 18;/)])
+      // Three lines typed above them: lines 10-20 no longer cover both statements, lines 13-23 do.
+      shiftMarks(3)
+      select(10, 20)
+      formatSql.mockResolvedValueOnce(clean())
+      await svc.formatSelection(ed.editor, doc)
+      expect(keyed()).toHaveLength(2)
+      select(13, 23)
+      formatSql.mockResolvedValueOnce(clean())
+      await svc.formatSelection(ed.editor, doc)
+      // The range warning is gone; the whole-document one stays, as a range run never takes it.
+      expect(keyed()).toEqual([documentWarning])
+      expect([...marks.values()]).toHaveLength(1)
+      // A paste formatted clean over the statement a newer range warning names takes it too, and one that skips leaves it.
+      select(5, 8)
+      formatSql.mockResolvedValueOnce(skipping(6))
+      await svc.formatSelection(ed.editor, doc)
+      expect(keyed()).toEqual([documentWarning, expect.stringMatching(/line 6:/)])
+      formatSql.mockResolvedValueOnce(skipping(6))
+      ed.triggerPaste({ startLineNumber: 5, startColumn: 1, endLineNumber: 8, endColumn: 9 })
+      await vi.waitFor(() => expect(formatSql).toHaveBeenCalledTimes(8))
+      expect(keyed()).toEqual([documentWarning, expect.stringMatching(/line 6:/)])
+      formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult(m.model.getValue().replace('select 6;', 'SELECT 6;')) })
+      ed.triggerPaste({ startLineNumber: 5, startColumn: 1, endLineNumber: 8, endColumn: 9 })
+      await vi.waitFor(() => expect(keyed()).toEqual([documentWarning]))
+    } finally {
+      binding.dispose()
+      svc.dispose()
+      notifications.dispose()
+    }
+  })
+
+  it('keeps Go to statement on a warning that a Save All updates for a query no longer in its editor', async () => {
+    const notifications = new NotificationService()
+    const formatSql = vi.fn()
+    const reveal = vi.fn()
+    const svc = new SqlFormattingService({ formatSql } as unknown as SqlFormattingApi, makeSettings({ 'textEditor.sqlFormatting.formatOnSave': true }), notifications, undefined, undefined, undefined, () => {}, reveal)
+    const source = Array.from({ length: 60 }, (_, i) => `select ${i + 1};`).join('\n')
+    const a = createFakeModel(source)
+    const b = createFakeModel('select 2;')
+    const ed = createFakeCodeEditor(a.model)
+    const docA: QueryDocument = { id: 'save-all-a', name: 'A.sql', dirty: true, savedVersionId: null, database: 'master' }
+    const warning = () => {
+      const toast = notifications.getSnapshot().visible.find(item => item.key !== undefined)!
+      return { message: toast.message, labels: toast.actions?.map(action => action.label), goTo: toast.actions?.find(action => action.label === 'Go to statement') }
+    }
+    try {
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult(source, 40, false) })
+      await svc.formatDocument(ed.editor, docA)
+      expect(warning().labels).toEqual(['Go to statement', 'Open Formatter Studio'])
+      // Query B takes the group's editor, and Save All formats A off screen: its statement has moved to line 43.
+      ed.setModel(b.model)
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult(source, 43, false) })
+      await svc.maybeFormatOnSave(docA, a.model, ed.editor)
+      expect(warning().message).toMatch(/lines 43–55.*source left unchanged\.$/)
+      expect(warning().labels).toEqual(['Go to statement', 'Open Formatter Studio'])
+      warning().goTo!.run()
+      expect(reveal).toHaveBeenLastCalledWith('save-all-a', a.model, 43)
+      // A save that formats A off screen rewrites the warning, still with Go to statement.
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult(source.toUpperCase(), 45, true) })
+      await svc.maybeFormatOnSave(docA, a.model, ed.editor)
+      expect(a.model.getValue()).toBe(source.toUpperCase())
+      expect(warning().message).toMatch(/^Formatted SQL \(Skipped 1 .*lines 45–57/)
+      warning().goTo!.run()
+      expect(reveal).toHaveBeenLastCalledWith('save-all-a', a.model, 45)
+      // Back in the editor, Go to statement moves the caret there.
+      ed.setModel(a.model)
+      warning().goTo!.run()
+      expect((ed.editor as unknown as { setPosition: ReturnType<typeof vi.fn> }).setPosition).toHaveBeenLastCalledWith({ lineNumber: 45, column: 1 })
+    } finally {
+      svc.dispose()
+      notifications.dispose()
+    }
+  })
 })
 
 describe('Skipped spans name the lines the user sees (large GoogleSQL scripts)', () => {
