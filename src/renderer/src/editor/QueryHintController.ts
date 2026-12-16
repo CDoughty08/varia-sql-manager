@@ -15,7 +15,7 @@ import { monacoEscapeContextKeys, peekCardContextKey } from '../languages/Editor
 import { QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
 import type { QueryHintAppearance, QueryHintLabel } from './query-hint-layout'
 import { queryHintActions, type QueryHintAction } from './query-hint-actions'
-import { inspectionLabels } from './query-hint-inspection'
+import { inspectionLabels, inspectionReason } from './query-hint-inspection'
 import { activateInspection } from './query-hint-inspection-actions'
 import { WildcardHints } from './query-hint-wildcards'
 import { projectionLabels } from './query-hint-projections'
@@ -217,7 +217,6 @@ export class QueryHintController implements Disposable {
     this.slots.set(instance, slot)
     const refresh = () => {
       if (!slot.stars) return
-      slot.cursor = undefined
       this.queue(slot)
     }
     const subscriptions = [
@@ -418,7 +417,9 @@ export class QueryHintController implements Disposable {
         })
         slot.stars = stars
       }
-      slot.stars.refresh(mappings ? values['textEditor.queryHints.maxItems'] : undefined)
+      // Normal scrolling and reflow are handled by the view. Replacing unchanged actions
+      // would retire an open reference or schema list for the same editor and facts.
+      if (slot.stars.refresh(mappings ? values['textEditor.queryHints.maxItems'] : undefined)) slot.cursor = undefined
     }
     const graph = slot.stars?.graph ?? facts
     // Keep a command waiting for the same snapshot's visible wildcard resolutions.
@@ -535,7 +536,13 @@ export class QueryHintController implements Disposable {
       slot.frame = undefined
       this.paint(slot)
     }
-    return slot.view?.inspect() ?? false
+    const view = slot.view
+    if (!view?.inspect()) return false
+    const { quickInput } = this.deps
+    const reason = slot.facts?.reasons[0]
+    if (reason && view === slot.view && quickInput.purpose === 'queryHints')
+      quickInput.setMessage({ severity: 'info', text: inspectionReason[reason] })
+    return true
   }
 
   canTrace(id: string) {

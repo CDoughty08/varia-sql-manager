@@ -172,8 +172,9 @@ the base source label stays hidden.
 
 In **Options › Text Editor › Query Hints › Statements**, choose each count, list and action independently.
 Smart shows a row for the active statement. A temporary declaration can also show its row when you put
-the caret on a use. Choose a row item or use **Inspect Query Hints** from the keyboard. When space runs
-out, open the **+** menu to see more. **Appearance** controls icons, density and the number of items per row.
+the caret on a use. Choose a row item or use **Inspect Query Hints** from the keyboard. If analysis
+is incomplete, the list explains why some hints are missing. When space runs out, open the **+** menu
+to see more. **Appearance** controls icons, density and the number of items per row.
 
 - **Common table expressions.** Turn on the column count, reference count or **View schema**. Select a
   reference to reveal its exact range. Choose a column in the schema list to see its expression. For

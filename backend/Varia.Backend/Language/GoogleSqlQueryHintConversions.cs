@@ -107,7 +107,7 @@ internal sealed partial class GoogleSqlQueryHints
             var element = a ?? b;
             if (element is not null) element = element with { Nullable = MayBeNull(a?.Nullable, b?.Nullable) };
             values[id] = new(type, MayBeNull(left.Nullable, right.Nullable), Target: new(type), Element: element);
-            if (types || sets) slots[id] = slots[id] with { SetType = new(new(type), "inferred") };
+            if (request.WantsSetType) slots[id] = slots[id] with { SetType = new(new(type), "inferred") };
             if (!Conversions) continue;
             Convert(slots[id], left, new(type), "set");
             Convert(slots[rightId], right, new(type), "set");

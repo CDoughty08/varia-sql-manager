@@ -576,6 +576,13 @@ internal static partial class TsqlQueryHintChecks
                 result.Items.Count(i => i.DefinitionId == owner.Id && i.Usage == "read" && cte[i.Span.Start..i.Span.End] == "c") == 2,
                 $"T-SQL {family} independently certifies the explicit schema or the complete reference list");
         }
+        const string union = "WITH c AS (SELECT 1 AS x) SELECT x FROM c UNION ALL SELECT 2";
+        var schemaOnly = await Bind(service, union, families: ["cteSchema"]);
+        check(schemaOnly.Items.Any(i => i is { DeclarationKind: "cte", ColumnsComplete: true }) &&
+            schemaOnly.Items.Any(i => i is { Name.Value: "x", Type.Value.Base: "int" }) &&
+            schemaOnly.Items.All(i => i.SetType is null) &&
+            (await Bind(service, union, families: ["cteSchema", "setMapping"])).Items.Any(i => i.SetType?.Value?.Base == "int"),
+            "T-SQL schema inspection must not publish an unrequested common set type");
         foreach (var family in new[] { "implicitConversion", "narrowing" })
         {
             var mixed = await Bind(service, "DECLARE @t TABLE (id tinyint); WITH c AS (SELECT CAST(1 AS bigint) AS id) INSERT @t(id) SELECT * FROM c",
@@ -593,7 +600,8 @@ internal static partial class TsqlQueryHintChecks
             "a wildcard leaves a referenceable CTE without a proven column count");
         var missing = await Bind(service, "WITH c AS (SELECT 1 AS x) SELECT x FROM c WHERE EXISTS (SELECT x FROM c)",
             families: ["cteColumns", "cteReferences"]);
-        check(missing.Items.Single(i => i.DeclarationKind == "cte") is { ColumnsComplete: true, ReferencesComplete: null },
+        check(missing.Reasons.Contains("unresolved") &&
+            missing.Items.Single(i => i.DeclarationKind == "cte") is { ColumnsComplete: true, ReferencesComplete: null },
             "a hidden predicate use never becomes a misleading partial reference count");
 
         const string temps = "CREATE TABLE #t (id int); INSERT #t VALUES (1); SELECT id FROM #t; DROP TABLE #t; " +

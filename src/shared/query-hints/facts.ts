@@ -360,13 +360,14 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
         const { kind, path, alias, indexes, columns } = node.object
         if (node.local || node.path || passive && !passive.connected || node.definitionId !== undefined || !node.usage ||
           !node.name || !('value' in node.name) || node.name.value !== path[2] ||
+          node.usage === 'write' && kind !== 'table' && kind !== 'view' ||
           columns !== undefined && (kind === 'procedure' || kind === 'routine') ||
           indexes !== undefined && kind !== 'table' && kind !== 'view') return false
         if (value.provider === 'bigquery') {
           if (kind === 'procedure' || kind === 'function' || indexes !== undefined || !isBigQueryName('project', path[0]) ||
-            !isBigQueryName('dataset', path[1]) || path[1].toUpperCase() === '_SESSION' ||
+            !isBigQueryName('dataset', path[1]) || ['_SESSION', 'INFORMATION_SCHEMA'].includes(path[1].toUpperCase()) ||
             !isBigQueryName(kind === 'routine' ? 'routine' : 'table', path[2])) return false
-        } else if (kind === 'routine' || path.some(part => part.length > 128) || /^[#@]/.test(path[2])) return false
+        } else if (kind === 'routine' || alias && alias.length > 128 || path.some(part => part.length > 128) || /^[#@]/.test(path[2])) return false
         for (const part of path) metadataBytes += encoder.encode(part).length
         if (alias) metadataBytes += encoder.encode(alias).length
       }

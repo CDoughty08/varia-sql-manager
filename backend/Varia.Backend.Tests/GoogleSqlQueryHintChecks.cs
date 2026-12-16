@@ -645,6 +645,13 @@ internal static partial class GoogleSqlQueryHintChecks
                 result.Items.Count(i => i.DefinitionId == owner.Id && i.Usage == "read" && cte[i.Span.Start..i.Span.End] == "c") == 2,
                 $"GoogleSQL {family} separately proves the ordered schema and complete reference list");
         }
+        const string union = "WITH c AS (SELECT 1 AS x) SELECT x FROM c UNION ALL SELECT 2";
+        var schemaOnly = Bind(union, ["cteSchema"]);
+        check(schemaOnly.Items.Any(i => i is { DeclarationKind: "cte", ColumnsComplete: true }) &&
+            schemaOnly.Items.Any(i => i is { Name.Value: "x", Type.Value.Base: "INT64" }) &&
+            schemaOnly.Items.All(i => i.SetType is null) &&
+            Bind(union, ["cteSchema", "setMapping"]).Items.Any(i => i.SetType?.Value?.Base == "INT64"),
+            "GoogleSQL schema inspection must not publish an unrequested common set type");
         const string combined = "CREATE TEMP TABLE dst(n FLOAT64); " +
             "INSERT dst WITH c AS (SELECT 1 AS n) SELECT s.* REPLACE (s.n + 1 AS n) FROM c AS s";
         foreach (var family in new[] { "implicitConversion", "narrowing" })
@@ -664,15 +671,24 @@ internal static partial class GoogleSqlQueryHintChecks
         var declared = Bind("CREATE TEMP TABLE t(label STRING(3)); INSERT t(label) VALUES ('long'); SELECT label FROM t",
             ["tempSchema", "tempReads", "tempWrites", "narrowing"]);
         check(declared.Items[0] is { ColumnsComplete: true, ReferencesComplete: true } &&
-            declared.Items[1].Type?.Value?.Capacity is { Unit: "characters", Size: 3 } &&
+            declared.Items[1] is { Form: null, Type.Value.Capacity: { Unit: "characters", Size: 3 } } &&
             declared.Items.Last(i => i.Kind == "output").Type is { Value: { Base: "STRING", Capacity: null } } &&
             declared.Items.Single(i => i.Kind == "conversion").Conversion is { Context: "write", CertainLoss: true },
             "declared widths remain available in a temporary schema and write conversion but disappear on read");
+        var ddl = Bind("CREATE TEMP TABLE t(label STRING(3)); SELECT label FROM t", ["outputType", "tempSchema"]);
+        check(ddl.Items.Where(i => i.Kind == "output").ToArray() is
+            [{ Form: null, Type.Value.Capacity.Size: 3 }, { Form: "column", Type.Value.Base: "STRING" }],
+            "the schema inspector never turns a DDL identifier into a second output label");
         var gap = Bind("WITH c AS (SELECT * FROM t) SELECT * FROM c", ["cteColumns", "cteReferences"]);
         check(gap.Items.Single(i => i.DeclarationKind == "cte") is { ColumnsComplete: null, ReferencesComplete: true },
             "an opaque CTE can still have proven references");
         var hidden = Bind("WITH c AS (SELECT 1 AS x) SELECT x FROM c WHERE EXISTS(SELECT 1 FROM c)", ["cteReferences"]);
-        check(hidden.Items.All(i => i.ReferencesComplete is null), "an unbound predicate reference suppresses partial counts");
+        check(hidden.Reasons.Contains("unresolved") && hidden.Items.All(i => i.ReferencesComplete is null),
+            "an unbound predicate reference suppresses partial counts and explains the omission");
+        var many = string.Join(" UNION ALL ", Enumerable.Repeat("SELECT 1 FROM c", QueryHintBuilder.MaxItems + 1));
+        var oversized = Bind($"WITH c AS (SELECT 1 AS x) SELECT 1 WHERE EXISTS ({many})", ["cteReferences"]);
+        check(oversized.Reasons.Contains("budget") && oversized.Items.All(i => i.ReferencesComplete is null),
+            "the inspection limit covers hidden references even when the outer graph is tiny");
         const string temps = "CREATE TEMP TABLE t (id INT64); INSERT INTO t VALUES (1); SELECT id FROM t; DROP TABLE t; " +
             "CREATE TEMP TABLE t AS SELECT 'x' AS name; SELECT name FROM t";
         foreach (var family in new[] { "tempReads", "tempWrites", "tempColumns", "tempSchema" })
@@ -752,6 +768,12 @@ internal static partial class GoogleSqlQueryHintChecks
             check(Local($"SELECT 1 FROM Sales.{name}", families: ["objectPeek"]).Items.All(i => i.Object?.Columns is null),
                 "GoogleSQL omits counts when only Peek is enabled");
         }
+        var repeated = Local(string.Concat(Enumerable.Repeat("SELECT 1 FROM Sales.Orders a; ", 64)) +
+            "SELECT o.Id FROM Sales.Orders o", families: ["objectKind", "outputType"]);
+        check(!repeated.IsIncomplete && repeated.Items.Count(i => i.Object?.Alias == "a") == 64 &&
+            repeated.Items.Last(i => i.Kind == "output").Type?.Value?.Base == "INT64" &&
+            repeated.Items.Single(i => i.Object?.Alias == "o").Object?.Path is [Project, Dataset, "Orders"],
+            "repeated references share an exact owner lookup without exhausting the budget for subsequent types");
         var partial = Local("SELECT 1 FROM Sales.Ambiguous", families: ["objectKind", "objectColumns"]);
         check(partial.Items.Single(i => i.Kind == "source").Object is { Kind: "table", Columns: null }
             && partial.Reasons.Contains("incompleteMetadata"), "a path gap suppresses only the column count");

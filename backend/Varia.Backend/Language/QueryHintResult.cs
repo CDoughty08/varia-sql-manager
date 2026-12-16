@@ -96,7 +96,9 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         // counts only when every syntactic table use was accounted for.
         foreach (var item in items.Values)
             if (item.Usage is not null) expected.Remove(item.Span);
-        completeReferences = expected.Count == 0;
+        completeReferences = request.Focus is null && expected.Count == 0;
+        if (!completeReferences && items.Values.Any(item => request.ReferencesFor(item.DeclarationKind)))
+            Incomplete("unresolved");
     }
 
     internal void Incomplete(string reason)
@@ -176,13 +178,15 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                 item.Local is not null || item.Path is not null || item.Usage is null ||
                 obj.Path.Length != 3 || item.Name?.Value != obj.Path[2] ||
                 obj.Kind is not ("table" or "view" or "procedure" or "function" or "routine") ||
+                item.Usage == "write" && obj.Kind is not ("table" or "view") ||
                 obj.Columns is < 0 || obj.Indexes is < 0 ||
                 obj.Columns is not null && (!request.Families.Contains("objectColumns") || obj.Kind is "routine" or "procedure") ||
                 obj.Indexes is not null && (!request.Families.Contains("objectIndexes") || obj.Kind is not ("table" or "view")) ||
                 (bq ? obj.Kind is "function" or "procedure" || !BqNames.IsProject(obj.Path[0]) ||
                     !BqNames.IsDataset(obj.Path[1]) || obj.Path[1].Equals("_SESSION", StringComparison.OrdinalIgnoreCase) ||
+                    obj.Path[1].Equals("INFORMATION_SCHEMA", StringComparison.OrdinalIgnoreCase) ||
                     !(obj.Kind == "routine" ? BqNames.IsRoutine(obj.Path[2]) : BqNames.IsTable(obj.Path[2]))
-                    : obj.Kind == "routine" || obj.Path.Any(s => !QueryHintRequest.SafeLabel(s, 128)) ||
+                    : obj.Kind == "routine" || obj.Alias is { Length: > 128 } || obj.Path.Any(s => !QueryHintRequest.SafeLabel(s, 128)) ||
                         obj.Path[2].StartsWith('#') || obj.Path[2].StartsWith('@'))) throw Invalid();
             bytes += obj.Path.Sum(LabelBytes) + (obj.Alias is null ? 0 : LabelBytes(obj.Alias));
         }
@@ -254,7 +258,8 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             item.NullExtended is not null && (item.NullExtended != true || item.Form != "column" ||
                 item.Nullable is not { Value: true, Evidence: "inferred" })) throw Invalid();
         if (item.SetType is null) return 0;
-        if (item.Kind != "output" || item.Ordinal is null || item.SetType is not { Value: { } common, Evidence: "inferred", Unknown: null } ||
+        if (!request.WantsSetType || item.Kind != "output" || item.Ordinal is null ||
+            item.SetType is not { Value: { } common, Evidence: "inferred", Unknown: null } ||
             items[item.Scope!.Value] is not { Parent: not null, SetOperator: null, ValuesRow: null }) throw Invalid();
         return TypeBytes(common);
     }

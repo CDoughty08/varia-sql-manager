@@ -28,6 +28,8 @@ internal sealed partial class GoogleSqlQueryHints
                     if (!Routine(function.Name, root)) return false;
                     break;
             }
+            // Predicate subqueries can have many more sources than the published graph.
+            if (references?.Count > QueryHintBuilder.MaxItems) return Reject("budget");
             children.Clear();
             node.CollectChildren(children);
             for (var i = children.Count - 1; i >= 0; i--)

@@ -40,6 +40,7 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
     Func<DatabaseIndex, bool> current, QueryHintBuilder facts, CancellationToken token, QueryHintRequest request)
 {
     private readonly Dictionary<GoogleSqlNameNode, Owner> sources = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<(string Project, string Dataset, string Name, bool Routine), Owner> owners = [];
     private readonly bool countsRequested = request.Families.Contains("objectColumns");
     private readonly Dictionary<BigQueryMetadata, int?> counts = new(ReferenceEqualityComparer.Instance);
     private int remainingBytes = BigQueryMetadata.MaxBytes;
@@ -120,7 +121,7 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
     private Owner OwnerOf(GoogleSqlNameNode name, bool routine)
     {
         if (sources.TryGetValue(name, out var owner)) return owner;
-        if (sources.Count >= MaxSources) return new(Budget);
+        if (sources.Count >= QueryHintBuilder.MaxItems) return new(Budget);
         sources.Add(name, owner = Read(name, routine));
         return owner;
     }
@@ -132,12 +133,22 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
         context ??= readContext();
         if (context.Resolve(parts) is not { } path) return new(Unresolved);
 
-        if (lookup.ExactHintDataset(path.Project, path.Dataset) is not { } read || !current(read)) return new(Missing);
+        // Repeated mentions retain their own spans and aliases, but share the same exact
+        // catalog probe. Count distinct lookups against the scan budget, not syntax nodes.
+        var key = (path.Project, path.Dataset, path.Table, routine);
+        if (owners.TryGetValue(key, out var known)) return known;
+        if (owners.Count >= MaxSources) return new(Budget);
+        return owners[key] = Probe(lookup, path, routine);
+    }
+
+    private Owner Probe(BigQueryLookup index, (string Project, string Dataset, string Table) path, bool routine)
+    {
+        if (index.ExactHintDataset(path.Project, path.Dataset) is not { } read || !current(read)) return new(Missing);
         reads.Add(read);
-        var (objects, details, namesHot, childrenHot) = lookup.LeaseDatasetForFormatCatalog(read);
+        var (objects, details, namesHot, childrenHot) = index.LeaseDatasetForFormatCatalog(read);
         if (!namesHot || !childrenHot || details is null)
         {
-            if (lookup.LeasedColdTiers(read, IndexLedgerTier.Names | IndexLedgerTier.Children) != IndexLedgerTier.None)
+            if (index.LeasedColdTiers(read, IndexLedgerTier.Names | IndexLedgerTier.Children) != IndexLedgerTier.None)
                 facts.Cold(path.Project, path.Dataset);
             return new(Missing);
         }
@@ -159,7 +170,7 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
             return new(Missing);
 
         return new(Missing, objects, owner, [path.Project, path.Dataset, path.Table],
-            lookup.HintMetadata(read, objects, owner, current));
+            index.HintMetadata(read, objects, owner, current));
     }
 
     private Source SourceOf(GoogleSqlNameNode name, bool routine)

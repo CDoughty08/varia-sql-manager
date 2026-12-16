@@ -69,8 +69,8 @@ export function matchesQueryHintsRequest(result: QueryHintsResult, request: Quer
       const cte = node.declarationKind === 'cte'
       if (node.columnsComplete && !(cte ? requested.has('cteColumns') || requested.has('cteSchema') :
         requested.has('tempColumns') || requested.has('tempSchema'))) return false
-      if (node.referencesComplete && !(cte ? requested.has('cteReferences') :
-        requested.has('tempReads') || requested.has('tempWrites'))) return false
+      if (node.referencesComplete && (request.focus || !(cte ? requested.has('cteReferences') :
+        requested.has('tempReads') || requested.has('tempWrites')))) return false
     }
   }
   const encoder = new TextEncoder()

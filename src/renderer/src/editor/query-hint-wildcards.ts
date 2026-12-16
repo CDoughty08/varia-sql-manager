@@ -64,7 +64,8 @@ export class WildcardHints {
     this.picker = undefined
   }
 
-  refresh(mappingLimit?: number) {
+  /** Only a change of visible sites or mapping limit invalidates the current actions. */
+  refresh(mappingLimit?: number): boolean {
     const { model, editor, facts, resolver, current, repaint } = this.context
     const ranges = editor.getVisibleRanges()
     const visible = new Set<number>()
@@ -77,7 +78,7 @@ export class WildcardHints {
       if (line >= ranges[range].startLineNumber) visible.add(node.id)
     }
     const key = [mappingLimit, ...visible].join(',')
-    if (key === this.visible) { this.context.budget.touch(this); return }
+    if (key === this.visible) { this.context.budget.touch(this); return false }
     this.visible = key
     const generation = ++this.generation
     this.context.budget.release(this)
@@ -85,7 +86,7 @@ export class WildcardHints {
     this.stitched = undefined
     this.pending = !!visible.size
     this.close()
-    if (!visible.size) return
+    if (!visible.size) return true
     const valid = () => generation === this.generation && current()
     void resolver.resolveQueryHintStars(model, facts, editor, valid, site => visible.has(site.id)).then(sites => {
       if (!valid()) return
@@ -115,6 +116,7 @@ export class WildcardHints {
     }).catch(() => { /* No passive retry or fallback to the foreground lookup path. */ }).finally(() => {
       if (valid()) { this.pending = false; repaint() }
     })
+    return true
   }
 
   labels(settings: SettingsValues, view: HintView, caret: number, selections: readonly Span[], actions: QueryHintAction[]) {

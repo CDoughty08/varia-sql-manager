@@ -96,7 +96,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { t
     editorGroups: { ...signal(), groupOf: () => group }, panes: { ...signal(), getSnapshot: () => ({ editor: true }) },
     backend: { ...signal(), getSnapshot: () => ({ state: { status: 'ready', generation: 1 } }) }, connections: signal(),
     objectSearch: { ...signal(), getSnapshot: () => ({ indexes: {} }) }, editorPeek: { cancelHover: vi.fn(), run: peek },
-    commands: () => ({ execute })
+    commands: () => ({ execute }), sqlQuickFixes: { resolveQueryHintStars: async () => [] }
   } as unknown as ConstructorParameters<typeof QueryHintController>[0])
   const slot = controller.bindEditor(editor)
   onTestFinished(() => {
@@ -195,6 +195,51 @@ describe('inspecting query hints in Monaco', () => {
     quickInput.accept(0, old)
     expect(execute).toHaveBeenCalledTimes(2)
     expect(queryHints).toHaveBeenCalledOnce()
+  })
+
+  it('explains an incomplete reference list without hiding a proven schema or exposing source text', async () => {
+    const partial = queryHintGraphSchema(cte).parse({
+      ...cteGraph, isIncomplete: true, reasons: ['unresolved'],
+      items: cteGraph.items.map(item => item.kind === 'scope' ? { ...item, referencesComplete: undefined } : item)
+    })
+    const { slot, controller, quickInput } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteSchema.mode': 'always',
+      'textEditor.queryHints.cteReferences.mode': 'always'
+    }, 1, { text: cte, graph: partial })
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    expect(quickInput.getSnapshot().message).toEqual({
+      severity: 'info', text: 'Some hints are hidden because the editor could not resolve every reference.'
+    })
+    expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['c · View schema'])
+    quickInput.accept(0)
+    expect(quickInput.getSnapshot().message).toBeUndefined()
+    expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['1. n · int'])
+  })
+
+  it('preserves the schema list across editor reflow when the visible wildcard sites are unchanged', async () => {
+    const sql = cte.replace('a.n', '*  ')
+    const start = sql.indexOf('*')
+    const wildcard = queryHintGraphSchema(sql).parse({
+      ...cteGraph, isIncomplete: true, reasons: ['unknownWidth'],
+      items: [...cteGraph.items, { kind: 'star', id: 5, scope: 0, span: { start, end: start + 1 } }]
+    })
+    const { slot, editor, controller, quickInput } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteSchema.mode': 'always',
+      'textEditor.queryHints.starCount.mode': 'always'
+    }, 1, { text: sql, graph: wildcard })
+    const ranges = vi.spyOn(editor, 'getVisibleRanges').mockReturnValue([new monaco.Range(1, 1, 2, 25)])
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.accept(0)
+    const session = quickInput.getSnapshot().session
+    ranges.mockClear()
+    editor.layout({ width: 740, height: 210 })
+    await tick()
+    expect(ranges).toHaveBeenCalled()
+    expect(quickInput.getSnapshot()).toMatchObject({ session, visible: true, rows: [{ item: { label: '1. n · int' } }] })
   })
 
   it('keeps schema type detail independent from the projection label and from reference navigation', async () => {
