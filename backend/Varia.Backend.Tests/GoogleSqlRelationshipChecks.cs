@@ -17,11 +17,15 @@ internal static partial class GoogleSqlQueryHintChecks
               "columnReferences":[{"referencingColumn":"CustomerId","referencedColumn":"Id"},
                 {"referencingColumn":"TENANT","referencedColumn":"tenant"}]}]}}
             """);
-        if (shadow) table.Schema.Fields.Add(new TableFieldSchema
+        if (shadow)
         {
-            Name = "C", Type = "RECORD", Mode = "NULLABLE",
-            Fields = [new TableFieldSchema { Name = "Id", Type = "INTEGER", Mode = "REQUIRED" }]
-        });
+            foreach (var field in new[] { "C", "Cé" })
+                table.Schema.Fields.Add(new TableFieldSchema
+                {
+                    Name = field, Type = "RECORD", Mode = "NULLABLE",
+                    Fields = [new TableFieldSchema { Name = "Id", Type = "INTEGER", Mode = "REQUIRED" }]
+                });
+        }
         return BigQueryEntries.FromTable(table);
     }
 
@@ -70,6 +74,11 @@ internal static partial class GoogleSqlQueryHintChecks
             run("SELECT 1 FROM Sales.StructOrders o JOIN Sales.Customers buyer ON o.CustomerId=buyer.Id", ["partialKey"])
                 .Items.Any(i => i.Kind == "partialKey"),
             "a same-named STRUCT column can hide an alias but an unrelated STRUCT cannot hide a key");
+        const string mixedAlias = "SELECT 1 FROM Sales.StructOrders o JOIN Sales.Customers `cé` ON o.CustomerId=`cé`.Id";
+        check(run(mixedAlias, ["partialKey"]).Items.All(i => i.Key is null) &&
+            run(mixedAlias + " AND o.Tenant=`cé`.Tenant", ["relationship"]).Items.All(i => i.Key is null) &&
+            run(mixedAlias.Replace("cé", "acheté"), ["partialKey"]).Items.Any(i => i.Kind == "partialKey"),
+            "a case variant of a non-ASCII STRUCT name vetoes both full and partial key claims");
         foreach (var sql in new[] { join + "o.CustomerId=c.Id OR o.Tenant=c.Tenant", join + "CAST(o.CustomerId AS INT64)=c.Id",
             join + "o.CustomerId=c.Id AND o.Tenant=c.Id", join.Replace("KeyOrders", "Listed") + predicate,
             join.Replace("Customers", "customers") + predicate })
@@ -202,6 +211,9 @@ internal static partial class GoogleSqlQueryHintChecks
                 privateOrder.Edges.Count(e => e.Kind == "assigns") == 1 && privateOrder.Items.Count(i => i.Argument is not null) == 2,
                 "an opaque private declaration hides only the omitted column list, preserving explicit targets and arguments");
         }
+        var duplicateOrder = Bind("CREATE TEMP TABLE t(`Cé` INT64, `cé` STRING); INSERT t VALUES (1,'v')", ["insertTarget"]);
+        check(duplicateOrder.Items.All(i => i.Kind != "target") && duplicateOrder.Edges.Count == 0,
+            "case variants of non-ASCII names cannot establish a unique implicit write order");
         foreach (var tail in new[] { "VALUES (1)", "SELECT 1" })
         {
             var separate = Bind(declared + "CREATE TEMP TABLE b AS SELECT 1 AS x; INSERT b " + tail + "; INSERT a " + tail,
