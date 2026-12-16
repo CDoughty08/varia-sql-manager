@@ -83,6 +83,7 @@ internal static partial class BigQueryExecutionChecks
         public long? TableBytes;
         /// <summary>tables.get's type (TABLE, VIEW, ...); none, as the emulator, when null.</summary>
         public string? TableType;
+        public string? InsertResponseProject;
         public readonly ConcurrentQueue<string> InsertedIds = new();
         public readonly ConcurrentQueue<JsonNode> InsertBodies = new();
         public readonly ConcurrentQueue<Uri> Reads = new();
@@ -183,7 +184,9 @@ internal static partial class BigQueryExecutionChecks
                 return new(reply.Value.Status, reply.Value.Body);
             }
             lock (Created) Created.Add(id);
-            return new(200, Job(id, FailsAtInsert ? "DONE" : "RUNNING", FailsAtInsert ? Failure : null, null).ToJsonString());
+            var response = Job(id, FailsAtInsert ? "DONE" : "RUNNING", FailsAtInsert ? Failure : null, null);
+            if (InsertResponseProject is { } project) response["jobReference"]!["projectId"] = project;
+            return new(200, response.ToJsonString());
         }
 
         BigQueryFake.Reply Table(BigQueryFake.Request request)
@@ -392,6 +395,7 @@ internal static partial class BigQueryExecutionChecks
         Trace("PollAndPageAsync");
         await PollAndPageAsync(check);
         await RunEvidenceAsync(check);
+        await ParameterRunEvidenceAsync(check);
         Trace("TruncationAsync");
         await TruncationAsync(check);
         Trace("FailuresAsync");
@@ -775,6 +779,48 @@ internal static partial class BigQueryExecutionChecks
         check(harness.Fake.Unmatched.IsEmpty, "execution sends nothing the scripted BigQuery does not answer: " + string.Join(", ", harness.Fake.Unmatched.Select(request => request.Method + " " + request.Url)));
     }
 
+    static async Task ParameterRunEvidenceAsync(Action<bool, string> check)
+    {
+        const string value = "private-binding";
+        foreach (var (sql, mode) in new[] { ("SELECT @input AS s", "NAMED"), ("SELECT ? AS s", "POSITIONAL") })
+        {
+            var jobs = new Jobs { Schema = Schema(Field("s", "STRING")), Rows = [Row(value)], Location = "US" };
+            using var harness = new Harness(jobs);
+            await harness.ConnectAsync();
+            // This jobs harness uses emulator mode. The dry-run checks cover obtaining this same epoch
+            // from a typed request. Here it must survive validation at the execution queue.
+            var service = harness.Service.BigQuery;
+            var epoch = service.HintEpoch(service.Find(harness.ConnectionId)!, null);
+            void Request(JsonObject args)
+            {
+                var binding = new JsonObject { ["type"] = "STRING", ["value"] = value };
+                if (mode == "NAMED") binding["name"] = "input";
+                args["parameters"] = new JsonArray(binding);
+                args["noSession"] = true;
+                args["noDefaultDataset"] = true;
+                args["runHints"] = new JsonObject
+                {
+                    ["session"] = "fresh", ["guarded"] = true, ["schema"] = true, ["estimateEpoch"] = epoch
+                };
+            }
+            var stale = await harness.Execute(sql, args =>
+            {
+                Request(args);
+                args["runHints"]!["estimateEpoch"] = new string('0', 32);
+            });
+            check(stale.Result is { Status: "failed", Error.Code: "INVALID_PARAMS", RunProof: null } && jobs.InsertBodies.Count == 0,
+                $"a stale estimate refuses a {mode} parameter before job submission: {stale.Code} {stale.Result?.Error?.Code}");
+            var (code, result, message) = await harness.Execute(sql, Request);
+            var sent = jobs.InsertBodies.LastOrDefault()?["configuration"]?["query"];
+            check(code == "ok" && result is { Status: "completed", RunProof: { Kind: "select", Session: "fresh", JobVerified: true,
+                Schema: [{ Name: "s", Type: "STRING", Ordinal: 1 }] } proof } && proof.ResultId == result.ResultSets.Single().ResultId
+                && !JsonSerializer.Serialize(proof, Wire).Contains(value, StringComparison.Ordinal) && jobs.Created.Count == 1
+                && sent?["parameterMode"]?.GetValue<string>() == mode
+                && sent["queryParameters"]?[0]?["parameterValue"]?["value"]?.GetValue<string>() == value,
+                $"one guarded {mode} job sends the value to BigQuery and returns only schema and execution evidence: {code} {message}");
+        }
+    }
+
     static async Task RunEvidenceAsync(Action<bool, string> check)
     {
         var jobs = new Jobs { Schema = Schema(Field("n", "INTEGER")), Rows = [Row("1")], Location = "US" };
@@ -791,6 +837,26 @@ internal static partial class BigQueryExecutionChecks
             Schema: [{ Name: "n", Type: "INT64", Ordinal: 1, Nullable: true }] } proof
             && proof.ResultId == result.ResultSets.Single().ResultId && jobs.Created.Count == 1,
             $"one existing job and its original page supply an exact grid, schema and verified job: {code} {message}");
+        jobs.InsertResponseProject = "another-project";
+        var wrongInsert = await harness.Execute("SELECT 1 AS n", Request);
+        check(wrongInsert.Result is { Status: "completed", RunProof: null },
+            "a different insertion project withholds observation without disrupting execution");
+        jobs.InsertResponseProject = null;
+        // The original page and jobs.insert are in US. Only jobs.get supplies a different location.
+        harness.Fake.Fault = request =>
+        {
+            if (request.Method == "GET" && request.Url.StartsWith(Base + "/jobs/", StringComparison.Ordinal)) jobs.Location = "EU";
+            return null;
+        };
+        var wrongRegion = await harness.Execute("SELECT 1 AS n", Request);
+        check(wrongRegion.Result is { Status: "completed", RunProof: null },
+            "a conflicting completion location withholds the entire receipt, including the grid and schema");
+        harness.Fake.Fault = null;
+        jobs.Location = null;
+        var unspecified = await harness.Execute("SELECT 1 AS n", Request);
+        check(unspecified.Result?.RunProof is { ResultId: > 0, JobVerified: null, Schema: [{ Type: "INT64" }] },
+            "absent location still allows a matching grid and schema without a job link");
+        jobs.Location = "US";
         var unsupported = await harness.Execute("SELECT 1; SELECT 2", Request);
         check(unsupported.Result is { Status: "completed", RunProof: null }, "a successful job is insufficient evidence of a single statement");
         var ordinary = await harness.Execute("SELECT 1 AS n");

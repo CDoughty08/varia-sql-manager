@@ -98,6 +98,7 @@ function withThemeStore(f: ReturnType<typeof workbenchFixture>, allowDuplicateCo
     serverFiles: emptyStore({ open: false }),
     ssisCatalog: emptyStore({ open: false }),
     disconnectPrompts: emptyStore({ pending: undefined }),
+    queryHints: { runReview: emptyStore(undefined), bindEditor: () => ({ setVisible() {}, dispose() {} }) },
     multiExecutePrompts: emptyStore({ pending: undefined }),
     updates: emptyStore({ phase: 'idle' }),
     scripting: emptyStore({ jobs: [] }),

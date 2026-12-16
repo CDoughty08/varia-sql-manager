@@ -516,6 +516,9 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
 
     const listed = await store.list()
     expect(listed.entries.map(item => item.id)).toEqual([e4.id, e3.id, e1.id])
+    expect((await store.list({ entryId: e1.id, limit: 1 })).entries.map(item => item.id)).toEqual([e1.id])
+    expect((await store.list({ entryId: e2.id, limit: 1 })).total).toBe(0)
+    await expect(store.list({ entryId: 'invalid' })).rejects.toThrow()
     const entryFiles = await readdir(join(historyDir, 'entries'))
     expect(entryFiles.sort()).toEqual([`${e1.id}.bin`, `${e3.id}.bin`, `${e4.id}.bin`].sort())
     expect(await store.get(e2.id)).toBeNull()

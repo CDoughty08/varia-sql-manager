@@ -1,12 +1,14 @@
 import { z } from 'zod'
+import { jobIdSchema } from '../bigquery/jobs'
 import type { QueryOptions, QueryResult } from '../contracts'
 import type { QueryHintDataType } from './facts'
 
+const guard = { guarded: z.literal(true).optional(), estimateEpoch: z.string().max(64).regex(/^(?:[0-9a-f]{32}|[0-9a-f]{64})$/).optional() }
 export const queryRunHintsSchema = z.discriminatedUnion('session', [
-  z.object({ session: z.literal('initial'), schema: z.boolean() }).strict(),
-  z.object({ session: z.literal('fresh'), schema: z.boolean() }).strict(),
-  z.object({ session: z.literal('reuse'), schema: z.boolean(), contextEpoch: z.uuid() }).strict()
-])
+  z.object({ session: z.literal('initial'), schema: z.boolean(), ...guard }).strict(),
+  z.object({ session: z.literal('fresh'), schema: z.boolean(), ...guard }).strict(),
+  z.object({ session: z.literal('reuse'), schema: z.boolean(), contextEpoch: z.uuid(), ...guard }).strict()
+]).refine(value => !value.estimateEpoch || value.guarded)
 export type QueryRunHints = z.infer<typeof queryRunHintsSchema>
 
 const maxColumns = 256
@@ -31,10 +33,20 @@ const column = z.object({
   type: z.string().min(1).max(40).refine(value => !!observedType(value)).optional(),
   nullable: z.boolean().optional()
 }).strict()
+const maxParts = 16
+const resultId = z.number().int().min(1).max(0xffffffff)
+const batchNumber = z.number().int().min(1).max(maxParts)
+const columns = z.array(column).min(1).max(maxColumns)
+const resultPart = z.object({
+  start: z.number().int().nonnegative(), end: z.number().int().positive(),
+  index: z.number().int().min(0).max(maxParts - 1), batchNumber, resultId,
+  width: z.number().int().min(1).max(maxColumns), schema: columns.optional(), jobId: jobIdSchema.optional()
+}).strict()
 export const queryRunProofSchema = z.object({
   queryId: z.uuid(), session: z.enum(['initial', 'fresh', 'reuse']), contextEpoch: z.uuid(),
-  kind: z.enum(['select', 'dml']), start: z.number().int().nonnegative(), end: z.number().int().positive(),
-  resultId: z.number().int().min(1).max(0xffffffff).optional(), schema: z.array(column).min(1).max(maxColumns).optional(),
+  kind: z.enum(['select', 'dml', 'batch']), start: z.number().int().nonnegative(), end: z.number().int().positive(),
+  resultId: resultId.optional(), schema: columns.optional(),
+  batches: batchNumber.optional(), parts: z.array(resultPart).min(1).max(maxParts).optional(),
   jobVerified: z.literal(true).optional()
 }).strict()
 export type QueryRunProof = z.infer<typeof queryRunProofSchema>
@@ -42,6 +54,9 @@ export type QueryRunProof = z.infer<typeof queryRunProofSchema>
 /** Discard a malformed optional observation without losing a user's successful result or handles. */
 export function validatedRunProof(value: unknown, request: Pick<QueryOptions, 'runHints' | 'queryId'> & { length: number }): QueryRunProof | undefined {
   if (!request.runHints || (Array.isArray((value as QueryRunProof)?.schema) && (value as QueryRunProof).schema!.length > maxColumns)) return
+  const raw = (value as QueryRunProof)?.parts
+  if (Array.isArray(raw) && (raw.length > maxParts ||
+    raw.reduce((sum, part) => sum + (Array.isArray(part?.schema) ? part.schema.length : 0), 0) > maxColumns)) return
   const parsed = queryRunProofSchema.safeParse(value)
   if (!parsed.success) return
   const data = parsed.data
@@ -49,7 +64,23 @@ export function validatedRunProof(value: unknown, request: Pick<QueryOptions, 'r
     || (request.runHints.session === 'reuse' && data.contextEpoch !== request.runHints.contextEpoch)
     || (data.resultId !== undefined && data.kind !== 'select')
     || (data.schema && (!request.runHints.schema || data.resultId === undefined || data.schema.some((item, i) => item.ordinal !== i + 1)))) return
-  return data
+  if (data.kind !== 'batch') return !data.parts && !data.batches ? data : undefined
+  if (!data.batches || data.jobVerified && data.batches !== 1) return
+  const parts = data.parts ?? []
+  let end = data.start, batch = 1
+  const results = new Set<number>(), positions = new Set<number>(), jobs = new Set<string>()
+  for (const [i, part] of parts.entries()) {
+    if (part.start < end || part.end <= part.start || part.end > data.end || part.batchNumber < batch || part.batchNumber > data.batches
+      || positions.has(part.index) || part.index >= parts.length || results.has(part.resultId)
+      || (data.jobVerified ? !part.jobId || jobs.has(part.jobId) : part.jobId !== undefined || i !== part.index)
+      || part.schema && (!request.runHints.schema || part.schema.length !== part.width || part.schema.some((field, n) => field.ordinal !== n + 1))) return
+    end = part.end
+    batch = part.batchNumber
+    results.add(part.resultId)
+    positions.add(part.index)
+    if (part.jobId) jobs.add(part.jobId)
+  }
+  return !parts.length || end === data.end && batch === data.batches ? data : undefined
 }
 
 export function validateRunResult(value: unknown, params: unknown): unknown {

@@ -1,0 +1,239 @@
+using Varia.Backend.BigQuery;
+
+namespace Varia.Backend.Language;
+
+internal sealed partial class GoogleSqlQueryHints
+{
+    private sealed record Branch(GoogleSqlSelectExpression Query, GoogleSqlSetOperationExpression? Operator);
+
+    private bool MapSelect(GoogleSqlQueryExpression query, QueryHintSpan span, GoogleSqlInsertStatement? insert = null,
+        int? parent = null, Definition? definition = null)
+    {
+        token.ThrowIfCancellationRequested();
+        var enclosing = ctes;
+        try
+        {
+            if (query is GoogleSqlWithQueryExpression with)
+            {
+                if (with.WithClause.RecursiveKeyword is not null)
+                    return Reject("unsupported");
+                // Each WITH has a distinct namespace. Bind a definition before making its name
+                // visible, so a nested definition can still read an enclosing object of that name.
+                var owner = next;
+                if (insert is not null)
+                {
+                    if (!Targets(insert)) return false;
+                }
+                else if (!Add(new QueryHintItem(next++, "scope", span, Parent: parent,
+                    ReturnsRows: parent is null && definition is null ? true : null))) return false;
+                parent = owner;
+                ctes = new(enclosing, StringComparer.Ordinal);
+                var names = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var cte in with.WithClause.Ctes)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (Identifier(cte.Name) is not { } name) return Reject("unsupported");
+                    if (!names.Add(Key(name))) return Reject("ambiguous");
+                    var entry = new Definition("cte", name, new(cte.Name.Start, cte.Name.End));
+                    if (!MapSelect(cte.Query, Span(cte), parent: owner, definition: entry)) return false;
+                    ctes[Key(name)] = entry;
+                }
+                query = with.Body;
+            }
+            return MapBranches(query, span, insert, parent, definition);
+        }
+        finally { ctes = enclosing; }
+    }
+
+    private bool MapBranches(GoogleSqlQueryExpression query, QueryHintSpan span, GoogleSqlInsertStatement? insert,
+        int? parent, Definition? definition)
+    {
+        var branches = new List<Branch>();
+        if (!Branches(query, branches)) return Reject("unsupported");
+        if (insert is not null && !Projects && !Conversions && !inserts && !Track && !stars && branches.Count == 1) return true;
+        var root = parent;
+        if (insert is not null && parent is null)
+        {
+            root = next;
+            if (!Targets(insert)) return false;
+        }
+        else if (branches.Count > 1 && parent is null)
+        {
+            root = next;
+            if (!Add(new QueryHintItem(next++, "scope", span, ReturnsRows: definition is null ? true : null))) return false;
+        }
+
+        // Never pair a prefix of a mismatched positional set. Named sets can have unmatched
+        // columns, but their surviving pairs must each be proven by a unique explicit name.
+        var width = branches[0].Query.Items.Count;
+        var known = branches.All(b => !b.Query.Items.Any(Star));
+        var named = branches.Any(b => b.Operator?.ColumnMatchKeywords.Count > 0);
+        var destination = insert is null ? 0 : Width(insert);
+        var stable = known && (destination == 0 || destination == width);
+        List<(int From, int To)>[]? links = null;
+        if (known && named)
+        {
+            links = NamedRoutes(branches, out var preservesFirst);
+            if (links is null) facts.Incomplete("unsupported");
+            stable &= preservesFirst;
+            if (!stable && destination > 0) facts.Incomplete("unsupported");
+        }
+        else if (known && (!stable || branches.Any(b => b.Query.Items.Count != width)))
+        {
+            stable = false;
+            facts.Incomplete("unsupported");
+        }
+        if (definition is not null)
+        {
+            definition.Unknown = !stable;
+            if (request.WantsStars && stable && branches.Count == 1) definition.StarColumns = Shape(query);
+        }
+        // Let the renderer stitch only full shapes in the original first-arm order.
+        // A nested definition can share a parent with unrelated branches, so it is
+        // not a self-contained route. Never treat a named subset as positional.
+        string? wildcardMatch = null;
+        if (!known && definition is null && (sets || inserts || Follow || Conversions) && (branches.Count > 1 || destination > 0))
+        {
+            if (!named) wildcardMatch = "position";
+            else if (branches.Skip(1).All(b => b.Operator is
+                { MatchMode: null, MatchColumns: null, ColumnMatchKeywords: [var firstKeyword, _] } &&
+                (firstKeyword.IsKeyword("BY") || firstKeyword.IsKeyword("STRICT")))) wildcardMatch = "name";
+        }
+        // A later correlated UNNEST needs the shape of a local array even without type labels.
+        var inferShape = definition is not null && (inserts || Follow || ordinals);
+        var starts = new int[branches.Count];
+        for (var index = 0; index < branches.Count; index++)
+        {
+            token.ThrowIfCancellationRequested();
+            var (select, op) = branches[index];
+            var declares = index == 0 ? definition : null;
+            var site = declares is not null || root is null ? span : Span(select);
+            if (!Project(select, site, root, op?.OperatorKeyword.Text.ToLowerInvariant(), declares,
+                out starts[index], inferShape)) return false;
+        }
+        if (inspect && branches.Count == 1 && definition is { Unknown: false, Columns.Count: > 0 } &&
+            definition.Columns.Values.All(id => id >= 0)) facts.CompleteColumns(definition.Scope);
+        if (wildcardMatch is not null) WildcardRoute(wildcardMatch, root, starts, branches);
+        // A later unsupported FROM expression must not leave an apparently valid route prefix.
+        var first = starts[0];
+        if (stable && destination > 0 && (inserts || trace || Conversions) && !Pair("assigns", first - 1, root!.Value, width)) return false;
+        // Common type and conversion facts require corresponding branch links on the wire.
+        var routes = sets || types || Follow || Conversions || inserts && destination > 0;
+        for (var index = 1; routes && index < branches.Count; index++)
+        {
+            token.ThrowIfCancellationRequested();
+            var start = starts[index];
+            if (links is not null)
+            {
+                foreach (var (from, to) in links[index])
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!Add(new QueryHintEdge("branchByName", start + from, first + to, "syntax"))) return false;
+                }
+            }
+            else if (stable && !named && !Pair("branch", start - 1, first - 1, width)) return false;
+        }
+        if (stable && (Evaluate || inferShape))
+            Results(starts, width, links, destination > 0 ? root : null, branches.Any(b => b.Operator?.MatchMode?.Count > 0));
+        return true;
+    }
+
+    private List<(int From, int To)>[]? NamedRoutes(List<Branch> branches, out bool preservesFirst)
+    {
+        preservesFirst = false;
+        var links = new List<(int From, int To)>[branches.Count];
+        var left = Names(branches[0].Query);
+        if (left is null) return null;
+        var stable = true;
+        for (var i = 1; i < branches.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (branches[i].Operator is not { ColumnMatchKeywords.Count: > 0 } op ||
+                Names(branches[i].Query) is not { } right) return null;
+            var mode = op.MatchMode is [var prefix, ..] ? prefix.Text.ToUpperInvariant() :
+                op.ColumnMatchKeywords[0].IsKeyword("CORRESPONDING") ? "INNER" : "STRICT";
+            // Chained full/inner joins of output names can create a result whose order or
+            // columns differ from every preceding branch. No synthetic slots in this graph.
+            if (branches.Count > 2 && (mode != "STRICT" || op.MatchColumns is not null)) return null;
+            List<string> selected = [];
+            if (op.MatchColumns is { } explicitList)
+            {
+                var used = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var item in explicitList.Columns)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (Identifier(item.Identifier) is not { } name || !used.Add(Key(name))) return null;
+                    var key = Key(name);
+                    if (mode switch
+                    {
+                        "FULL" => !left.ContainsKey(key) && !right.ContainsKey(key),
+                        "LEFT" => !left.ContainsKey(key),
+                        _ => !left.ContainsKey(key) || !right.ContainsKey(key)
+                    }) return null;
+                    selected.Add(key);
+                }
+            }
+            else
+            {
+                if (mode == "STRICT" && (left.Count != right.Count || !left.Keys.All(right.ContainsKey))) return null;
+                foreach (var key in left.Keys)
+                    if (mode != "INNER" || right.ContainsKey(key)) selected.Add(key);
+                if (mode == "FULL") selected.AddRange(right.Keys.Where(key => !left.ContainsKey(key)));
+            }
+            if (selected.Count == 0) return null;
+            stable &= selected.SequenceEqual(left.Keys);
+            links[i] = [];
+            foreach (var key in selected)
+                if (left.TryGetValue(key, out var a) && right.TryGetValue(key, out var b)) links[i].Add((b, a));
+        }
+        preservesFirst = stable;
+        return links;
+    }
+
+    private Dictionary<string, int>? Names(GoogleSqlSelectExpression query)
+    {
+        var names = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var column in query.Items)
+        {
+            token.ThrowIfCancellationRequested();
+            if (column is not GoogleSqlExpressionSelectItem item || OutputName(item) is not { } name ||
+                !names.TryAdd(Key(name), names.Count)) return null;
+        }
+        return names;
+    }
+
+    // Long unparenthesized UNION ALL chains are left-deep, independent of the parser's depth limit.
+    private bool Branches(GoogleSqlQueryExpression query, List<Branch> branches)
+    {
+        var pending = new Stack<(GoogleSqlQueryExpression, GoogleSqlSetOperationExpression?)>();
+        pending.Push((query, null));
+        while (pending.TryPop(out var entry))
+        {
+            token.ThrowIfCancellationRequested();
+            var (node, operation) = entry;
+            switch (node)
+            {
+                case GoogleSqlSelectExpression select when SimpleProjection(select):
+                    branches.Add(new(select, operation));
+                    break;
+                case GoogleSqlParenthesizedQueryExpression parens:
+                    if (ordinals && parens.OrderByClause is not null) facts.Incomplete("unsupported");
+                    pending.Push((parens.Inner, operation));
+                    break;
+                case GoogleSqlSetOperationExpression { ModifierKeyword: { } modifier } set:
+                    if (ordinals && set.OrderByClause is not null) facts.Incomplete("unsupported");
+                    if (set.Left is GoogleSqlSelectExpression { OrderByClause: not null } or
+                        GoogleSqlSelectExpression { LimitClause: not null }) return false;
+                    if (!modifier.IsKeyword("DISTINCT") && !(set.OperatorKeyword.IsKeyword("UNION") && modifier.IsKeyword("ALL"))) return false;
+                    if (set.Left is GoogleSqlSetOperationExpression left &&
+                        (!left.OperatorKeyword.IsKeyword(set.OperatorKeyword.Text) || left.ModifierKeyword?.IsKeyword(modifier.Text) != true)) return false;
+                    pending.Push((set.Right, set));
+                    pending.Push((set.Left, operation));
+                    break;
+                default:
+                    return false;
+            }
+        }
+        return true;
+    }
+}

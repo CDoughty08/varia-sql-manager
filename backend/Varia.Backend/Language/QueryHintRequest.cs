@@ -37,6 +37,34 @@ internal sealed record QueryHintRequest(string RequestId, string DocumentId, int
     internal static readonly string[] SqlFamilies = ["describeSchema", "objectIndexes"];
     internal static readonly string[] BigQueryFamilies = ["viewJob", "scanBytes", "scanCost", "estimateDetails"];
 
+    internal static bool IsInspection(string id) => id is "cteColumns" or "cteSchema" or "cteReferences" or
+        "tempColumns" or "tempSchema" or "tempReads" or "tempWrites" || IsObject(id);
+
+    internal static bool IsObject(string id) => id is "objectKind" or "objectColumns" or "objectIndexes" or "objectPeek";
+    internal bool MayDescribe => Families.Contains("describeSchema") && Focus is null &&
+        Context is { ProviderId: Providers.SqlServer, ConnectionId: not null } &&
+        Text.Length <= DescribeOutputRequest.MaxText && !Text.Contains('\0');
+    internal bool Inspect => Families.Any(IsInspection);
+    internal bool Objects => Families.Any(IsObject);
+    internal bool Schema => Families.Any(id => id is "cteSchema" or "tempSchema");
+    internal bool References => Families.Any(id => id is "cteReferences" or "tempReads" or "tempWrites");
+    internal bool ColumnsFor(string? declaration) => declaration switch
+    {
+        "cte" => Families.Any(id => id is "cteColumns" or "cteSchema"),
+        "temp" or "tableVariable" => Families.Any(id => id is "tempColumns" or "tempSchema"),
+        _ => false
+    };
+    internal bool ReferencesFor(string? declaration) => declaration switch
+    {
+        "cte" => Families.Contains("cteReferences"),
+        "temp" or "tableVariable" => Families.Any(id => id is "tempReads" or "tempWrites"),
+        _ => false
+    };
+
+    internal static bool IsStar(string family) => family is "starCount" or "starPreview" or "starAction";
+    internal bool WantsConversions => Families.Any(id => id is "implicitConversion" or "narrowing");
+    internal bool WantsStars => WantsConversions || Families.Any(id => IsStar(id) || id is "insertTarget" or "setMapping" or "trace" or "lineage");
+
     private static int MaxFamilies => CommonFamilies.Length + Math.Max(SqlFamilies.Length, BigQueryFamilies.Length);
     private static RequestException Invalid() => new("INVALID_PARAMS", "Invalid query analysis request.");
 
@@ -74,7 +102,7 @@ internal sealed record QueryHintRequest(string RequestId, string DocumentId, int
                 throw Invalid();
     }
 
-    private static bool Uuid(string? value) => value is { Length: 36 } && Guid.TryParseExact(value, "D", out var id) &&
+    internal static bool Uuid(string? value) => value is { Length: 36 } && Guid.TryParseExact(value, "D", out var id) &&
         (id == Guid.Empty || id == Guid.AllBitsSet ||
             value[14] is >= '1' and <= '8' && char.ToLowerInvariant(value[19]) is '8' or '9' or 'a' or 'b');
 

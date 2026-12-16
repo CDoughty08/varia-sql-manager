@@ -64,10 +64,16 @@ internal sealed record LookupKeyColumn(string? Name, short ColumnId, bool Descen
 
 /// <summary>An index (Kind index) or primary or unique key (Kind key) of a table, view or table type, with its columns: key
 /// columns in key order, then included ones.</summary>
-internal sealed record LookupIndex(LookupObject Entry, string Kind, string? Subtype, IReadOnlyList<LookupKeyColumn> Columns);
+internal sealed record LookupIndex(LookupObject Entry, string Kind, string? Subtype, IReadOnlyList<LookupKeyColumn> Columns)
+{
+    public SqlKeyFlags Status => Entry.Table.Details?.KeyFlags(Entry.At) ?? SqlKeyFlags.Unknown;
+}
 
 /// <summary>A foreign key: its table, the table it references (null where the index does not hold it) and its column pairs.</summary>
-internal sealed record LookupForeignKey(LookupObject Entry, LookupObject Table, LookupObject? Referenced, IReadOnlyList<(string? Column, string? ReferencedColumn)> Pairs);
+internal sealed record LookupForeignKey(LookupObject Entry, LookupObject Table, LookupObject? Referenced, IReadOnlyList<(string? Column, string? ReferencedColumn)> Pairs)
+{
+    public SqlKeyFlags Status => Entry.Table.Details?.KeyFlags(Entry.At) ?? SqlKeyFlags.Unknown;
+}
 
 /// <summary>An answer with the state of the database it came from, so a caller tells "none" from "not known yet".</summary>
 internal sealed record LookupAnswer<T>(LookupDatabase Database, T Value);

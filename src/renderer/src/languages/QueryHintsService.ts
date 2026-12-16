@@ -31,6 +31,7 @@ interface Plan {
   readonly key: string
   readonly binding: HintBinding
   readonly families: readonly QueryHintId[]
+  typingPause: number
 }
 
 // A single database can attach names and children in separate waves. Charge one recheck per
@@ -43,6 +44,7 @@ interface Entry {
   readonly model: Model
   readonly subscriptions: Disposable[]
   views: number
+  version: number
   plan?: Plan
   result?: QueryHintsResult
   timer?: ReturnType<typeof setTimeout>
@@ -55,6 +57,7 @@ interface Entry {
 /** One dormant scheduler per workbench. Only visible, ordinary query views acquire a reference to their model. */
 export class QueryHintsService extends SnapshotStore<number> implements Disposable {
   private readonly entries = new Map<Model, Entry>()
+  private readonly editedAt = new WeakMap<Model, number>()
   private readonly ready = new Set<Entry>()
   private readonly budget: HintCacheBudget
   // A view can be parked and reacquired while its last cancelled request still occupies a slot.
@@ -83,11 +86,16 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
     if (indexes) this.unsubscribe.push(indexes.subscribe(reconcile))
   }
 
+  /** An On demand editor may receive edits while it has no active watch. */
+  noteEdit(model: Model): void {
+    this.editedAt.set(model, Date.now())
+  }
+
   watch(model: Model): Disposable {
     if (this.disposed || model.isDisposed()) return { dispose() {} }
     let entry = this.entries.get(model)
     if (!entry) {
-      const created: Entry = { model, views: 0, subscriptions: [], retried: false, attached: [], rechecked: attachHistory() }
+      const created: Entry = { model, version: model.getVersionId(), views: 0, subscriptions: [], retried: false, attached: [], rechecked: attachHistory() }
       this.entries.set(model, created)
       created.subscriptions.push(model.onDidChangeContent(() => this.reconcile(created)), model.onWillDispose(() => this.remove(created)))
       if (model.onDidChangeLanguage) created.subscriptions.push(model.onDidChangeLanguage(() => this.reconcile(created)))
@@ -179,24 +187,43 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
     const status = index?.status
     const key = JSON.stringify([binding.documentId, model.getVersionId(), binding.key, binding.epoch, backend.generation,
       doc?.targetId, doc?.bigQueryMode, demand.analysisKey, families, index?.requestId, status?.state, status?.builtAt, status?.indexed, status?.objects])
-    return { key, binding, families }
+    const pause = demand.typingPause
+    const typingPause = pause !== undefined && Number.isSafeInteger(pause) ? Math.max(100, Math.min(pause, 5000)) : hintAnalysisLimits.editMs
+    return { key, binding, families, typingPause }
   }
 
   private reconcile(entry: Entry, force = false): void {
     if (this.entries.get(entry.model) !== entry) return
+    // A document notification can arrive before the model's own content event.
+    const version = entry.model.getVersionId()
+    if (version !== entry.version) {
+      entry.version = version
+      this.noteEdit(entry.model)
+    }
     const plan = this.plan(entry.model)
-    if (!force && plan?.key === entry.plan?.key) return
+    if (!force && plan?.key === entry.plan?.key) {
+      // Retiming queued work must leave a running request and any cached graph intact.
+      if (entry.plan && plan && entry.plan.typingPause !== plan.typingPause) {
+        entry.plan.typingPause = plan.typingPause
+        if (entry.timer !== undefined || this.ready.has(entry)) this.schedule(entry, true)
+      }
+      return
+    }
+    const demandChanged = plan?.families.join() !== entry.plan?.families.join()
     entry.plan = plan
     entry.retried = false
     entry.rechecked = attachHistory()
     this.cancel(entry)
-    if (plan) this.schedule(entry)
+    if (plan) this.schedule(entry, demandChanged)
   }
 
-  private schedule(entry: Entry): void {
+  private schedule(entry: Entry, prompt = false): void {
     if (!entry.plan || this.entries.get(entry.model) !== entry) return
-    const pause = this.demand.read(entry.plan.binding.documentId)?.typingPause
-    const delay = pause !== undefined && Number.isSafeInteger(pause) ? Math.max(100, Math.min(pause, 5000)) : hintAnalysisLimits.editMs
+    const { typingPause } = entry.plan
+    // A reveal, hold or family change on idle SQL should not incur another typing pause.
+    const lastEdit = this.editedAt.get(entry.model)
+    const remaining = lastEdit === undefined ? 0 : typingPause - Math.max(0, Date.now() - lastEdit)
+    const delay = Math.max(remaining, prompt ? 100 : Math.min(typingPause, hintAnalysisLimits.editMs))
     this.ready.delete(entry)
     clearTimeout(entry.timer)
     entry.timer = setTimeout(() => {

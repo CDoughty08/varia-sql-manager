@@ -102,8 +102,9 @@ internal static class GoogleSqlScanner
         var tokens = Tokens(sql);
         var first = tokens.FindIndex(token => token.Kind != Kind.Open);
         if (first < 0 || tokens[first].Kind != Kind.Word || !(Is(sql, tokens[first], "SELECT") || Is(sql, tokens[first], "WITH") || Is(sql, tokens[first], "FROM"))) return false;
-        for (var i = 0; i < tokens.Count; i++)
-            if (tokens[i].Kind == Kind.Semicolon && tokens.Skip(i + 1).Any(next => next.Kind != Kind.Semicolon)) return false;
+        // Stop at the last real token. Repeated trailing semicolons must also cost only one pass.
+        var last = tokens.FindLastIndex(token => token.Kind != Kind.Semicolon);
+        for (var i = first; i < last; i++) if (tokens[i].Kind == Kind.Semicolon) return false;
         return true;
     }
 

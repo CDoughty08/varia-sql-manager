@@ -13,18 +13,18 @@ namespace Varia.Backend.Search;
 /// compare the listings (<see cref="SqlListing"/>) and read only what changed, unless the read left parts out (children for memory,
 /// or definitions below the names' reserve), which is read whole. Equal means the saved read still stands. Empty or unparseable
 /// bytes (a file saved before fingerprints, or by another version) say nothing: read whole.
-/// <code>u8 2 | u8 flags (1 definitions, 2 children, 4 parts left out) | i32 database_id | i64 create_date ticks | 16 bytes broker GUID
+/// <code>u8 4 | u8 flags (1 definitions, 2 children, 4 parts left out) | i32 database_id | i64 create_date ticks | 16 bytes broker GUID
 /// | i32 collation checksum | u8 containment | 16 bytes digest | 16 bytes permissions digest</code>
 /// </summary>
 internal readonly record struct SqlSync(bool Definitions, bool Children, int DatabaseId, long Created, Guid Broker, int Collation, byte[] Digest, byte Containment = 0, byte[]? Permissions = null,
     bool PartsLeftOut = false)
 {
-    /// <summary>3: adds column is_hidden and is_column_set flags to the column batch (older files are read whole once).</summary>
-    public const byte Version = 3;
+    /// <summary>4: adds column proofs, generation, collation and key status (older files are read whole once).</summary>
+    public const byte Version = 4;
     /// <summary>What <see cref="ObjectSearchSql.Batch"/> read when <see cref="Version"/> was last set (the first hex digits of its
     /// SHA-256, pinned by a check): a change to what the batch indexes must raise the version too, or an unchanged fingerprint
     /// would keep files read the old way.</summary>
-    public const string BatchShape = "7C54C4951C9C9908";
+    public const string BatchShape = "8CAD8996C1BED3B5";
     public const int Bytes = 67;
     public const int DigestBytes = 16;
 

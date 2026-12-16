@@ -10,6 +10,12 @@ Open the **Query History** tab from:
 - Command Palette (`F1` / `Ctrl+Shift+P` / `⇧⌘P`) → **View: Query History**
 - Keyboard shortcut: **`Alt+Shift+H`** on Windows and Linux, **`Ctrl+Shift+H`** on macOS
 
+When recording is on, the [View query history hint](language-services.md#query-hints) can open a successful
+SQL Server or BigQuery run directly from its editor. Choose **View in history** to show just the saved entry.
+**Show all entries** returns to the full list. Pausing recording removes the links. If a saved entry has
+expired or been deleted, the link cannot reopen it. Varia checks the saved ID without searching SQL text.
+Switching tabs while the entry loads cancels navigation, even if you return to the original tab.
+
 ## Filtering, preview, and actions
 
 In a narrow pane, use the arrows at either end of the filter, action or details row to see the remaining items.

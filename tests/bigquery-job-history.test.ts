@@ -243,6 +243,37 @@ describe('Job History documents', () => {
       details: { jobId: 'job_1', loading: false, value: { job: { location: 'US' } } } })
   })
 
+  it('accepts only the exact script or child relationship and keeps child restrictions on the selected row', async () => {
+    const { service, api, documents } = history()
+    const child = { ...own, parentJobId: 'script_1' }
+    for (const patch of [{ parentJobId: 'script_2' }, { parentJobId: undefined }, { statement: 'SCRIPT' }, { statement: 'UPDATE' }]) {
+      api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, statement: 'SELECT', parentJobId: child.parentJobId, ...patch }) })
+      expect(await service.openOwnJob(child, () => true)).toBe(false)
+    }
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, statement: 'SELECT', parentJobId: child.parentJobId }) })
+    expect(await service.openOwnJob(child, () => true)).toBe(true)
+    const id = documents.active!.id
+    expect(service.get(id)?.selected).toMatchObject({ jobId: child.jobId, parentJobId: child.parentJobId })
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, statement: 'SCRIPT', childCount: 2, jobId: child.parentJobId }) })
+    expect(await service.openOwnJob({ ...own, jobId: child.parentJobId, script: true }, () => true)).toBe(true)
+    expect(service.get(id)?.selected).toMatchObject({ jobId: child.parentJobId, children: 2 })
+  })
+
+  it('never replaces newer navigation or filters while a job detail lookup is pending', async () => {
+    const { service, api, documents } = history()
+    const id = service.open('bq1')
+    service.setScope(id, 'all')
+    service.setText(id, 'my filter')
+    const source = documents.newQuery().id
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true }) })
+    const opening = service.openOwnJob(own, () => true)
+    documents.activate(id)
+    documents.activate(source)
+    expect(await opening).toBe(false)
+    expect(documents.active?.id).toBe(source)
+    expect(service.get(id)).toMatchObject({ text: 'my filter', filters: { scope: 'all' }, detailsOpen: false })
+  })
+
   it('keeps a pinned execution on delayed grid mount without requesting details for stale All users rows', async () => {
     const { service, grid, api, documents } = history()
     const id = service.open('bq1')

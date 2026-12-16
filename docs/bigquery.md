@@ -21,7 +21,15 @@ In a single GoogleSQL query, [query hints](language-services.md#query-hints) sho
 nullability and the columns referenced by numeric `ORDER BY` and `GROUP BY` positions. Use the BigQuery
 overrides in Options to change visibility just for this dialect. A session default, temporary table or
 incomplete field path can make a column uncertain. The editor skips those labels. Revealing a hint does
-not submit a job, run a dry run or request additional schema data.
+not submit a job, run a dry run or request additional schema data. A complete cached schema lets the editor
+count top-level fields, including one for each record regardless of how many members it contains.
+Choose **Peek** on a table, view or routine to open its metadata.
+
+After a script with several SELECTs, **Script · View job** opens the parent in My jobs. Enable
+**Include verified child jobs** under **View BigQuery job** to see a link for each matching SELECT.
+If BigQuery returns only the final page or omits a child or its source position, Varia skips the
+per-statement links and combined row count. See [query hints](language-services.md#query-hints)
+for result navigation and whole-run options.
 
 ## Connect dialog
 
@@ -765,6 +773,11 @@ Messages).
   parameterized runs also omit raw BigQuery error text from Query History), or disk. Both free dry-run estimates and
   query execution send your typed parameters, and re-running a re-attached parameterized result preserves its original
   parameters. SQL Server tabs reject BigQuery query parameters.
+  With [Output type hints](language-services.md#query-hints) enabled, a direct parameter such as
+  `SELECT @input AS example` can show its bound type. Changing the type or value clears earlier estimates
+  and result links. **Run this statement** requires a fresh estimate using the same bindings as execution.
+  If a binding changes during review, start again. Parameter-dependent hints cover up to 256 occurrences
+  per query, counting repeated names. The usual execution limits still apply when hints are unavailable.
 - **Free cost-hygiene hints.** With **Tools › Options › Text Editor › GoogleSQL › Show free cost-hygiene hints**
   (`textEditor.googleSql.costHygieneHints`, on by default), Varia checks your query against the cached Search Objects
   table metadata (partitioning, `require_partition_filter`, clustering, column count, and table size) at 0 bytes billed.

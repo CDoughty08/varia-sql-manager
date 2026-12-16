@@ -12,6 +12,8 @@ export interface LookupCancellationToken {
 export interface LookupAskOptions {
   readonly wait?: boolean
   readonly token?: LookupCancellationToken
+  /** A dependent editor affordance may consume an existing answer, never refresh it. */
+  readonly cacheOnly?: boolean
 }
 export const lookupCacheLimits = { entries: 256, ttlMs: 15_000 } as const
 
@@ -51,6 +53,7 @@ export class LookupCache {
     const answers: (LanguageLookupAnswer | undefined)[] = requests.map(request => this.find(request, now))
     const missing = requests.filter((_, index) => !answers[index])
     if (!missing.length) return answers as LanguageLookupAnswer[]
+    if (options?.cacheOnly) return undefined
     const generation = this.generation
     const result = await this.ask(missing, caller, options)
     if (!result) return undefined
