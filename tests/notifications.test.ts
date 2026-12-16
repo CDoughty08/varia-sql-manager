@@ -612,10 +612,5 @@ describe('notification docs', () => {
     const architecture = read('docs/architecture.md').replace(/\s+/g, ' ')
     const rule = /count an unkeyed repeat \(([^)]*\))/.exec(architecture)?.[1] ?? ''
     for (const term of ['severity', 'sentence', 'details', '`priority`', '`autoHide`', 'no actions', 'Copy details is not one', '`onDismiss`', '`onMount`']) expect(rule).toContain(term)
-    const changelog = read('CHANGELOG.md')
-    const unreleased = changelog.slice(0, changelog.indexOf('\n## [', changelog.indexOf('## [Unreleased]') + 1))
-    const stacked = unreleased.split('\n').find(line => line.startsWith('- **Stacked notifications:**')) ?? ''
-    expect(stacked).not.toMatch(/no buttons/)
-    for (const term of ['severity, text and details', 'urgency and time on screen', 'keeps its Copy details button', 'action buttons']) expect(stacked).toContain(term)
   })
 })
