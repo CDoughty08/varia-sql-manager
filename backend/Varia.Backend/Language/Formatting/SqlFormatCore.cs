@@ -1130,6 +1130,10 @@ internal static class SqlFormatCore
                         // Print will flush the pending line-comment LineSuffix and break before this text, ending the current line.
                         return remaining >= 0;
                     }
+                    // Print breaks before a comment that began its own line, so the line being measured ends here. Read as a
+                    // comment on this line, one above a final `;` that `finalOptional` drops broke the group before it on
+                    // this pass only: the next pass reads that comment as end-of-script trivia.
+                    if (text.OwnLine) return remaining >= 0;
                     if (text.IsLineComment || text.Value.Contains('\n')) return false;
                     remaining -= VisualWidthOf(text.Value, config.TabWidth);
                     break;

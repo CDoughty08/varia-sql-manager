@@ -699,6 +699,35 @@ internal static class BigQueryFormatterLargeScriptChecks
                 $"A long MATCH_RECOGNIZE puts each clause on its own line and keeps its pattern as written (got:\n{match.FormattedSql})");
         }
 
+        // A line comment after an operator's `)` broke its parentheses on the first pass only (the next pass reads it after
+        // the `;`), and so did an own-line comment above a final `;` that `finalOptional` drops (the next pass reads it as
+        // end-of-script trivia), so a valid statement fell back with a warning.
+        foreach (var (sql, calm) in new[]
+        {
+            ("SELECT * FROM t PIVOT (SUM(v) FOR k IN (1)) -- h\n;", "FROM t PIVOT (SUM(v) FOR k IN (1));  -- h"),
+            ("SELECT * FROM t UNPIVOT (v FOR k IN (a, b)) -- h\n;", "FROM t UNPIVOT (v FOR k IN (a, b));  -- h"),
+            ("SELECT * FROM t MATCH_RECOGNIZE (ORDER BY ts PATTERN (a) DEFINE a AS TRUE) -- h\n;", "MATCH_RECOGNIZE (ORDER BY ts PATTERN (a) DEFINE a AS TRUE);  -- h"),
+            ("SELECT *\nFROM t PIVOT (SUM(v) FOR k IN ('a', 'b')) -- pivoted", "FROM t PIVOT (SUM(v) FOR k IN ('a', 'b'));  -- pivoted"),
+            ("SELECT * FROM t PIVOT (SUM(v) FOR k IN (1) -- in\n) -- h\n;", "    FOR k IN (1)  -- in\n);  -- h"),
+            ("SELECT * FROM t PIVOT (SUM(v) FOR k IN (1)) /* h */;", "FROM t PIVOT (SUM(v) FOR k IN (1)) /* h */;"),
+            ("SELECT * FROM t PIVOT (SUM(v) FOR k IN (1))\n-- h\n;", "FROM t PIVOT (SUM(v) FOR k IN (1))\n-- h\n;"),
+            ("SELECT * FROM t UNPIVOT (v FOR k IN (a, b))\n-- h\n;", "FROM t UNPIVOT (v FOR k IN (a, b))\n-- h\n;"),
+            ("SELECT * FROM t MATCH_RECOGNIZE (ORDER BY ts PATTERN (a) DEFINE a AS TRUE)\n-- h\n;", "MATCH_RECOGNIZE (ORDER BY ts PATTERN (a) DEFINE a AS TRUE)\n-- h\n;"),
+            ("SELECT * FROM t PIVOT (SUM(v) FOR k IN (1)) AS p\n-- h\n;", "PIVOT (SUM(v) FOR k IN (1)) AS p\n-- h\n;")
+        })
+        {
+            foreach (var (name, options, classes) in Profiles.Append(("final-optional", new { semicolons = "finalOptional" }, null)))
+            {
+                foreach (var script in new[] { sql, "SELECT 1;\n" + sql + (sql.EndsWith(';') ? "\nSELECT 2;" : "") })
+                {
+                    var r = Fmt(script, options, classes);
+                    check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                        && (name != "varia-calm" || r.FormattedSql.Contains(calm, StringComparison.Ordinal)),
+                        $"A comment after a PIVOT, UNPIVOT or MATCH_RECOGNIZE formats under '{name}' with no skipped span: {script} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                }
+            }
+        }
+
         // A block comment that starts its own line with code after it (`/* label */ expr`) printed after the text before it
         // (`COALESCE(/* prefer new */ new_val, ...`), which the next pass read as that text's trailing comment, so a valid
         // statement fell back with a warning; so did one alone on the line of the final `;` (`FROM t/* c */ ;`).

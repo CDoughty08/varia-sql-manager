@@ -2048,13 +2048,20 @@ internal static class BqQueryFormatter
 
     private static readonly BqExpressionFormatter.ExprContext PivotExprContext = new(AllowQualifyBareColumns: false);
 
-    /// <summary><c>( body )</c> on one line when it fits, otherwise the body indented on its own lines.</summary>
+    /// <summary>
+    /// <c>( body )</c> on one line when it fits, otherwise the body indented on its own lines. A comment after the <c>)</c>
+    /// stays outside the group: it ends the line wherever the next pass reads it (after a <c>;</c> it moved past), so it
+    /// must not break the parentheses on one pass only.
+    /// </summary>
     private static Doc OperatorParens(BqFormatContext ctx, GoogleSqlToken open, Doc body, GoogleSqlToken close) =>
-        Doc.Group(Doc.Concat(
-            BqLayoutHelpers.EmitToken(ctx, open, "("),
-            Doc.Indent(Doc.Concat(Doc.SoftLine, body)),
-            Doc.SoftLine,
-            BqLayoutHelpers.EmitToken(ctx, close, ")")));
+        Doc.Concat(
+            Doc.Group(Doc.Concat(
+                BqLayoutHelpers.EmitToken(ctx, open, "("),
+                Doc.Indent(Doc.Concat(Doc.SoftLine, body)),
+                Doc.SoftLine,
+                BqLayoutHelpers.EmitLeadingComments(ctx, close),
+                Doc.Text(")"))),
+            BqLayoutHelpers.EmitTrailingComments(ctx, close));
 
     /// <summary>A comma between operator items: a line break when the parentheses break, a space when they do not.</summary>
     private static Doc OperatorComma(BqFormatContext ctx, GoogleSqlToken? comma, GoogleSqlToken? next)
