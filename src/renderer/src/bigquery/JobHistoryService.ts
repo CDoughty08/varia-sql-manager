@@ -57,7 +57,7 @@ export interface JobHistoryState {
   readonly project: string
   readonly label: string
   readonly filters: JobHistoryFilters
-  /** The verified View job pin outlives details pane changes, including a visit to a script child. */
+  /** The verified View job pin outlives the Details pane and the grid mount. */
   readonly runPin?: QueryRunJob
   /** The scripts whose statements show under them in the grid, oldest first (at most jobHistoryLimits.expanded). */
   readonly expanded: readonly HistoryJobRef[]
@@ -154,16 +154,35 @@ function jobFromCells(text: readonly (string | null | undefined)[]): SelectedJob
   }
 }
 
+const changedRunMessage = 'The job details no longer match this run. Open Job History to select a job again.'
+
+type RunPin = NonNullable<JobHistoryState['runPin']>
+
+/** A script pin admits its own expanded statements. A direct child link names only the SELECT that produced its grid. */
+function matchesRunRole(pin: RunPin, job: Pick<SelectedJob, 'jobId' | 'parentJobId' | 'statement'>, hasChildren: boolean): boolean {
+  if (job.jobId !== pin.jobId) return !!pin.script && job.parentJobId === pin.jobId && !hasChildren && job.statement !== 'SCRIPT'
+  if (job.parentJobId !== pin.parentJobId || pin.statement !== undefined && job.statement !== pin.statement) return false
+  if (pin.script) return !pin.parentJobId && job.statement === 'SCRIPT'
+  return !hasChildren && job.statement !== 'SCRIPT' && (!pin.parentJobId || pin.parentJobId !== pin.jobId && job.statement === 'SELECT')
+}
+
+function verifiedRunDetails(pin: RunPin, value: JobHistoryDetails, requested?: SelectedJob): boolean {
+  const detail = value.job
+  // An expanded child and its siblings share a pin. Check the exact selected or pressed job on every response.
+  if (!detail.referenceVerified || detail.jobId !== (requested?.jobId ?? pin.jobId) || detail.location !== pin.location
+    || detail.project !== pin.project || detail.type !== 'query' || detail.state !== 'done' || detail.error || detail.hidden) return false
+  if (detail.jobId !== pin.jobId && requested?.statement !== undefined && detail.statement !== requested.statement) return false
+  return matchesRunRole(pin, detail, !!detail.childCount || !!value.children.length || !!value.childrenMore || value.childrenError !== undefined)
+}
+
 /** A resumed grid may still show an old All users page. Trust a different key only for a
  * statement under the expanded script, using the sampler's hidden job and parent columns. */
 function matchesRunPin(state: JobHistoryState, job: SelectedJob): boolean {
   const pin = state.runPin
   if (!pin) return true
   if (!job.mine || job.location !== pin.location || job.type !== 'query' || job.state !== 'done' || job.hidden) return false
-  if (job.jobId !== pin.jobId) return !!pin.script && job.parentJobId === pin.jobId && !job.children && job.statement !== 'SCRIPT'
-    && state.expanded.some(item => item.jobId === pin.jobId && item.location === pin.location)
-  return job.parentJobId === pin.parentJobId && (pin.script ? job.statement === 'SCRIPT'
-    : !job.children && job.statement !== 'SCRIPT' && (!pin.parentJobId || job.statement === 'SELECT'))
+  return matchesRunRole(pin, job, !!job.children) && (job.jobId === pin.jobId ||
+    state.expanded.some(item => item.jobId === pin.jobId && item.location === pin.location))
 }
 
 /** The context keys of an action on the selected job (JobHistoryKeys): a job still being read keeps every action offered. */
@@ -197,7 +216,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   private readonly stopSettings: () => void
   private readonly handles = new Map<string, LiveHandle>()
   private readonly gridStates = new Map<string, LiveGridState>()
-  private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void> }>()
+  private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; verifiedRead?: number; reading?: Promise<void> }>()
   private readonly watches = new Map<string, () => void>()
   /** Last full sample's status (used to derive held/open accurately on resorted in-memory recompute ticks). */
   private readonly baseStatuses = new Map<string, JobHistoryStatus>()
@@ -257,6 +276,8 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const generation = ++this.navigation
     const { documents } = this.options
     const source = documents.getSnapshot().activeId
+    const target = () => Object.values(this.getSnapshot().documents).find(state => state.connectionId === connectionId)
+    const targetId = target()?.id
     // An explicit tab switch supersedes a pending reveal, even if the user then comes back.
     // Stop watching before our own activation parks the source editor.
     const stop = documents.subscribe(() => {
@@ -267,26 +288,28 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     if (!result.ok || this.disposed || generation !== this.navigation || !current() || !now || !live(now)
       || now.generation !== bound.generation || bigQueryProject(now) !== project) return false
     const detail = result.value.job
-    if (!detail.referenceVerified || detail.jobId !== jobId || detail.location !== location || detail.project !== project
-      || detail.type !== 'query' || detail.state !== 'done' || detail.hidden || detail.error || detail.parentJobId !== job.parentJobId) return false
-    if (job.script ? detail.statement !== 'SCRIPT' || !!job.parentJobId
-      : detail.childCount || detail.statement === 'SCRIPT' || result.value.children.length || result.value.childrenMore
-        || result.value.childrenError !== undefined || job.parentJobId && detail.statement !== 'SELECT') return false
-    const existing = Object.values(this.getSnapshot().documents).find(state => state.connectionId === connectionId)
+    if (!verifiedRunDetails(job, result.value)) return false
+    const existing = target()
+    if (existing?.id !== targetId) return false
     if (existing) {
       this.bump(existing.id, 'details')
-      const grid = this.grids.get(existing.id)
-      if (grid) grid.read++
-      this.patch(existing.id, { expanded: [], selected: undefined, details: undefined, detailsOpen: false })
+      this.bump(existing.id, 'action')
+      this.pressed.delete(existing.id)
+      this.patch(existing.id, { expanded: [], runPin: undefined, selected: undefined, confirm: undefined, details: undefined, detailsOpen: false })
       this.setFilters(existing.id, { ...defaultJobHistoryFilters, scope: 'mine', jobs: [{ jobId, location }] })
       this.setText(existing.id, '')
     }
     const id = this.open(connectionId, existing ? undefined : [{ jobId, location }])
     if (!current() || this.get(id)?.connectionId !== connectionId) return false
+    const grid = this.grids.get(id)
+    if (grid) grid.read++
     this.bump(id, 'details')
-    this.patch(id, { runPin: job, selected: { jobId, location, state: detail.state, type: detail.type, mine: true, hidden: false,
+    this.patch(id, { notice: undefined, runPin: { ...job, statement: detail.statement }, selected: {
+      jobId, location, state: detail.state, type: detail.type, mine: true, hidden: false,
       parentJobId: detail.parentJobId, children: detail.childCount ?? 0,
       statement: detail.statement }, detailsOpen: true, details: { jobId, loading: false, value: result.value } })
+    // Recheck the active row under this pin. A paused grid may not send another selection event.
+    this.selectionChanged(id)
     return true
   }
 
@@ -391,6 +414,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       const connectionId = this.options.documents.get(state.id)?.connectionId
       if (connectionId !== state.connectionId) {
         const project = bigQueryProject(this.options.connections.getSnapshot().find(item => item.id === connectionId)) ?? state.project
+        this.pressed.delete(state.id)
         this.patch(state.id, { connectionId, project, runPin: undefined, selected: undefined, confirm: undefined, cancelling: [], details: undefined })
       } else if (!this.usable(state.id) && (state.confirm || state.cancelling.length)) this.patch(state.id, { confirm: undefined, cancelling: [] })
     }
@@ -434,7 +458,17 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     // Every state, or every type, chosen is no filter at all.
     const next: JobHistoryFilters = { ...filters, states: filters.states.length === jobHistoryStates.length ? [] : filters.states, types: filters.types.length === jobHistoryTypes.length ? [] : filters.types }
     const needsRefresh = listingChanged(state.filters, next)
-    this.patch(id, { filters: next, runPin: next.scope === 'mine' && next.jobs === state.filters.jobs ? state.runPin : undefined })
+    // A link from Messages starts its own listing, even for the same job ID.
+    if (state.runPin && (next.scope !== 'mine' || next.jobs !== state.filters.jobs)) {
+      this.bump(id, 'action')
+      this.pressed.delete(id)
+      const entry = this.grids.get(id)
+      if (entry && entry.verifiedRead === entry.read && !needsRefresh) this.patch(id, { filters: next, runPin: undefined, confirm: undefined })
+      else {
+        this.bump(id, 'details')
+        this.patch(id, { filters: next, runPin: undefined, confirm: undefined, selected: undefined, details: undefined })
+      }
+    } else this.patch(id, { filters: next })
     this.sendArgs(id, needsRefresh)
   }
   update(id: string, change: (filters: JobHistoryFilters) => JobHistoryFilters): void { const state = this.get(id); if (state) this.setFilters(id, change(state.filters)) }
@@ -467,6 +501,19 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.patch(id, { text: trimmed })
     this.handles.get(id)?.setProbe(jobHistoryProbe, { filter: trimmed ? { text: trimmed, columns: [...jobHistoryTextColumns] } : undefined })
   }
+  /** numChildJobs is optional, even when the separate statement listing returned children. */
+  canToggleStatements(id: string): boolean {
+    const state = this.get(id), selected = state?.selected
+    if (!state || !selected) return false
+    if (selected.children > 0) return true
+    if (selected.statement !== 'SCRIPT') return false
+    if (this.expanded(id, selected.jobId)) return true
+    const value = state.details?.value
+    return !!value?.job.referenceVerified && value.job.statement === 'SCRIPT' && value.job.project === state.project
+      && value.job.jobId === selected.jobId && value.job.location === selected.location
+      && (value.children.length > 0 || !!value.job.childCount)
+  }
+
   /** Shows a script's statements under it in the grid, or hides them; at most jobHistoryLimits.expanded scripts at once. */
   toggleExpanded(id: string, job: HistoryJobRef): void {
     const state = this.get(id)
@@ -495,10 +542,12 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
 
   attachGrid(id: string, grid: LiveGrid | undefined): void {
     this.grids.get(id)?.stop()
+    if (this.get(id)?.runPin) this.pressed.delete(id)
     this.grids.delete(id)
     if (!grid) {
-      // No grid, no selection: the toolbar and the details pane stop acting on a row nobody can see.
-      if (this.get(id)?.selected) this.patch(id, { selected: undefined })
+      // A run link owns an independent selection, even when the grid unmounts on a tab switch.
+      const state = this.get(id)
+      if (state?.selected && !state.runPin) this.patch(id, { selected: undefined })
       return
     }
     const entry = { grid, stop: grid.subscribe(() => this.selectionChanged(id)), read: 0 }
@@ -507,6 +556,18 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   }
   grid(id: string): LiveGrid | undefined { return this.grids.get(id)?.grid }
 
+  /** The context menu key and a right-click on the active row normally use the selected job.
+   * During a run pin they must wait for the grid to prove it actually shows that job. */
+  gridMenuTarget(id: string, row?: number): { kind: 'jobHistory'; tabId: string; row?: number } | null {
+    const entry = this.grids.get(id), active = entry?.grid.getSnapshot().selection?.active.row
+    if (row === undefined || row === active) {
+      if (this.get(id)?.runPin && (!entry || entry.verifiedRead !== entry.read)) return null
+      return { kind: 'jobHistory', tabId: id }
+    }
+    this.pressRow(id, row)
+    return { kind: 'jobHistory', tabId: id, row }
+  }
+
   private selectionChanged(id: string): void {
     const entry = this.grids.get(id)
     if (!entry) return
@@ -514,18 +575,19 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const key = snapshot.activeKey, row = snapshot.selection?.active.row, table = snapshot.table
     const state = this.get(id), current = state?.selected
     const pin = state?.runPin, read = ++entry.read
-    if (pin && (!key || key !== pin.jobId && (!pin.script || !this.expanded(id, pin.jobId)))) return
+    entry.reading = undefined
+    if (pin && key !== pin.jobId && (!pin.script || !this.expanded(id, pin.jobId))) return
     if (key === undefined || row === undefined || !table || !key) {
-      if (current) this.patch(id, { selected: undefined })
+      if (!pin && current) this.patch(id, { selected: undefined })
       return
     }
-    // Keep the verified selection and its action restrictions until the requested row is proved.
     if (!pin && current?.jobId !== key) this.patch(id, { selected: { jobId: key, state: 'done', type: 'other', mine: false, hidden: false, children: 0, pending: true } })
     entry.reading = table.handle.getWindow(row, 1, { colStart: 0, colEnd: columns.length, display: false }).then(window => {
       if (this.grids.get(id) !== entry || entry.read !== read || window.count < 1 || window.text[column.job] !== key) return
       const job = jobFromCells(window.text)!
       const latest = this.get(id)
-      if (!latest || latest.runPin !== pin || !matchesRunPin(latest, job)) return
+      if (!latest || latest.connectionId !== state?.connectionId || latest.runPin !== pin || !matchesRunPin(latest, job)) return
+      entry.verifiedRead = read
       const before = latest.selected
       if (!before || before.pending || JSON.stringify(before) !== JSON.stringify(job)) this.patch(id, { selected: job })
       // Another job, or the same one in a new state (it finished): its facts changed.
@@ -535,20 +597,24 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   }
   /** The selected job once its cells are read; undefined when none is selected or the document cannot act. */
   private async selectedJob(id: string): Promise<SelectedJob | undefined> {
+    const before = this.get(id)
     await this.grids.get(id)?.reading
-    const job = this.get(id)?.selected
-    return job && !job.pending && this.usable(id) ? job : undefined
+    const state = this.get(id), job = state?.selected
+    if (!state || state.connectionId !== before?.connectionId || state.runPin !== before?.runPin) return undefined
+    return job && !job.pending && this.usable(id) && matchesRunPin(state, job) ? job : undefined
   }
   /** The job a row action acts on: the pressed row's when its menu was opened on a row other than the active one (a
    *  right-click inside a multi-row selection keeps the selection), else the selected job. */
   private async jobFor(id: string, row?: number): Promise<SelectedJob | undefined> {
     const entry = this.grids.get(id), snapshot = entry?.grid.getSnapshot()
-    if (row === undefined || !entry || snapshot?.selection?.active.row === row) return this.selectedJob(id)
+    const before = this.get(id)
+    if (row === undefined || !before?.runPin && (!entry || snapshot?.selection?.active.row === row)) return this.selectedJob(id)
     // The job read as the menu opened: a refresh that lists a new job meanwhile moves every row down one.
     const pressed = this.pressed.get(id)
     const candidate = await (pressed?.row === row ? pressed.job : this.readRow(id, row))
     const state = this.get(id)
-    const job = state && candidate && matchesRunPin(state, candidate) ? candidate : undefined
+    if (!state || !entry || this.grids.get(id) !== entry || state.connectionId !== before?.connectionId || state.runPin !== before?.runPin) return undefined
+    const job = candidate && this.usable(id) && matchesRunPin(state, candidate) ? candidate : undefined
     // A row that could not be read (the list moved on, or its read failed) says so rather than doing nothing.
     if (!job && this.get(id) && this.usable(id)) this.patch(id, { notice: { tone: 'info', text: jobHistoryText.rowUnread } })
     return job
@@ -598,8 +664,10 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   /** Reads the selected job with bigquery.jobs.get. Another user's job without bigquery.jobs.get is refused once, remembered
    *  for the connection, and its pane shows the listed fields with "details hidden by BigQuery" from then on. */
   async loadDetails(id: string): Promise<void> {
+    const pin = this.get(id)?.runPin
     const job = await this.selectedJob(id)
     const state = this.get(id)
+    if (state?.runPin !== pin) return
     if (!job || !state?.connectionId) {
       // A job is selected but the document cannot read it (its connection is gone): say so rather than "Loading the job…".
       const selected = state?.selected
@@ -619,6 +687,10 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.patch(id, { details: { jobId: job.jobId, loading: true } })
     const result = await this.request(() => this.options.api.bigQueryJob({ connectionId, jobId: job.jobId, ...job.location ? { location: job.location } : {}, ...job.mine ? {} : { allUsers: true } }))
     if (!this.current(id, 'details', generation, connectionId)) return
+    if (result.ok && pin && !verifiedRunDetails(pin, result.value, job)) {
+      this.patch(id, { details: { jobId: job.jobId, loading: false, error: { message: changedRunMessage } } })
+      return
+    }
     if (result.ok) { this.patch(id, { details: { jobId: job.jobId, loading: false, value: result.value } }); return }
     if (isPermissionRefusal(result.code, result.error) && !job.mine) this.refuse(connectionId, { get: jobHistoryText.getDenied(result.error) })
     this.patch(id, { details: { jobId: job.jobId, loading: false, error: { message: isPermissionRefusal(result.code, result.error) && !job.mine ? jobHistoryText.getDenied(result.error) : result.error, ...result.code ? { code: result.code } : {} } } })
@@ -672,6 +744,10 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       const known = state.details?.jobId === job.jobId ? state.details.value : undefined
       const details = known ? { ok: true as const, value: known } : await this.request(() => this.options.api.bigQueryJob({ connectionId, jobId: job.jobId, ...job.location ? { location: job.location } : {} }))
       if (!this.current(id, 'action', generation, connectionId)) return
+      if (details.ok && state.runPin && !verifiedRunDetails(state.runPin, details.value, job)) {
+        this.patch(id, { notice: { tone: 'error', text: changedRunMessage } })
+        return
+      }
       // A tab may have opened the job while jobs.get answered.
       if (this.showHolder(job.jobId, state.project)) return
       if (details?.ok && details.value.job.sql && !details.value.job.sqlTruncated) {
@@ -707,7 +783,8 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     if (!job || !state?.connectionId) return
     const allowed = jobHistoryActionState(run ? 'rerun' : 'openSql', job, this.refused(id))
     if (!allowed.enabled) { this.patch(id, { notice: { tone: 'info', text: allowed.reason! } }); return }
-    if (run && rerunAsks(job)) {
+    // A stale grid cannot turn an unknown statement from jobs.get into an unprompted SELECT.
+    if (run && (rerunAsks(job) || state.runPin && !state.runPin.statement)) {
       this.patch(id, { confirm: { action: 'rerun', job, question: rerunQuestion(job, job.createdAt !== undefined ? agoText(job.createdAt, this.now()) : undefined) }, notice: undefined })
       return
     }
@@ -723,6 +800,10 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     if (!details.ok) {
       if (isPermissionRefusal(details.code, details.error) && !job.mine) this.refuse(connectionId, { get: jobHistoryText.getDenied(details.error) })
       this.patch(id, { notice: { tone: 'error', text: isPermissionRefusal(details.code, details.error) && !job.mine ? jobHistoryText.getDenied(details.error) : details.error, ...details.code ? { code: details.code } : {} } })
+      return
+    }
+    if (state.runPin && !verifiedRunDetails(state.runPin, details.value, job)) {
+      this.patch(id, { notice: { tone: 'error', text: changedRunMessage } })
       return
     }
     const sql = details.value.job.sql

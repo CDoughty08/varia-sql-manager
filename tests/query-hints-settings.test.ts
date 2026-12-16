@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { QueryHintDraft } from '../src/renderer/src/settings/query-hint-draft'
 import { providerIds } from '../src/shared/providers'
-import { queryHintCatalog, queryHintIds } from '../src/shared/query-hints/catalog'
+import { queryHintCatalog, queryHintIds, queryHintSample } from '../src/shared/query-hints/catalog'
 import { requestsHint, resolveHintMode, showsHint, type HintSite } from '../src/shared/query-hints/visibility'
 import { settingDefs, settingKeyPattern, settingsLimits, type SettingDef } from '../src/shared/settings/catalog'
 import { hintModeKey, makeHintSettings, supportsHint, type HintMode, type HintValues } from '../src/shared/settings/query-hints'
@@ -16,6 +16,14 @@ const focused: HintSite = { smart: true, current: true, selected: false, hasSele
 const distant = { ...focused, smart: false, current: false }
 
 describe('independent query hint settings', () => {
+  it('uses the visible schema action and provider-specific temporary table names in examples', () => {
+    expect(queryHintSample('cteSchema')).toBe('sales · View schema')
+    expect(queryHintSample('tempSchema', 'sqlserver')).toBe('#stage · View schema')
+    expect(queryHintSample('tempSchema', 'bigquery')).toBe('stage · View schema')
+    expect(queryHintSample('tempReads', 'bigquery')).toBe('stage · 3 read statements')
+    expect(queryHintSample('objectPeek')).toBe('Peek Orders')
+  })
+
   it('disambiguates conflict titles across providers and can filter indexed views independently', () => {
     const titles = fixtures.rows.filter(row => row.id === 'outputType' && row.def.key.endsWith('.mode'))
       .map(({ def }) => def.title ?? def.label)

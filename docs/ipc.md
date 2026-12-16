@@ -1037,6 +1037,8 @@ server changes, or it is lost.
   one-based ordinals with independently optional `name`, `type` and `nullable`. The metadata fits 256 KiB
   even with escaped names. Missing facets remain unknown. Main drops invalid or unsolicited proof, and
   the renderer separates it from ordinary result events and query history.
+  When the grid omits columns, a BigQuery SELECT with a verified `resultId` carries `columnsTruncated: true`
+  and no `schema`. This flag is independent of job location, row totals and `truncatedCells` on the descriptor.
   For a verified SELECT sequence, `kind: "batch"` adds `batches`. A BigQuery script requires
   `batches: 1` and `jobVerified: true` on the parent even when child details are unavailable.
   Optional `parts` lists all matched results in source order. Each has `start`, `end`, zero-based grid

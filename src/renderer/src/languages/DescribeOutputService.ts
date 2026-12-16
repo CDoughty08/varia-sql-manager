@@ -144,6 +144,12 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
       const consent = await approval
       ticket.picker = undefined
       if (consent?.id !== 'send' || !this.valid(ticket) || quickInput.visible) return
+      const abort = new AbortController()
+      const closing = this.deps.sqlLanguage.waitForDocumentClose(owner.id, abort.signal)
+      if (closing) {
+        ticket.subscriptions.push({ dispose: () => abort.abort() })
+        if (!await closing || !this.valid(ticket) || quickInput.visible) return
+      }
       const request = describeOutputRequestSchema.safeParse({ ...target, requestId: crypto.randomUUID(), text: model.getValue() })
       if (!this.valid(ticket)) return
       if (!request.success) {
@@ -182,10 +188,11 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
     quickInput.show({
       purpose: 'queryHints', title, ariaLabel: title, placeholder: 'Filter by column or type', sort: 'none',
       noun: 'columns', matchOnDescription: true,
-      items: schema.columns.map(({ ordinal, span, type, nullable, name }) => ({
-        id: String(ordinal), label: ordinal + ' · ' + (name ?? 'Unnamed column'), span,
-        description: formatType(type) + (nullable === undefined ? '' : nullable ? ' · May be null' : ' · Not null')
-      })),
+      items: schema.columns.map(({ ordinal, span, type, nullable, name }) => {
+        const label = ordinal + ' · ' + (name ?? 'Unnamed column')
+        const description = formatType(type) + (nullable === undefined ? '' : nullable ? ' · May be null' : ' · Not null')
+        return { id: String(ordinal), label, span, description, tooltip: label + ' · ' + description }
+      }),
       onDidAccept: ({ span }) => {
         if (!this.valid(ticket)) return
         const position = ticket.model.getPositionAt(span.start)

@@ -1052,11 +1052,37 @@ internal static partial class TsqlQueryHintChecks
             check(method.Items.Any(i => i is { Kind: "source", Usage: "read" }) && method.Items.All(i => i.Object?.Kind != "function"),
                 "a column method cannot offer an unrelated catalog function: " + sql);
         }
+        foreach (var sql in new[]
+        {
+            "SELECT 1 FROM (SELECT CAST('<a/>' AS xml) AS app) AS Objects CROSS APPLY Objects.app.nodes('/a') AS t(c)",
+            "SELECT (SELECT COUNT(*) FROM Objects.app.nodes('/a') AS t(c)) FROM (SELECT CAST('<a/>' AS xml) AS app) AS [objects]",
+            "USE Objects; WITH c AS (SELECT CAST('<a>1</a>' AS xml) AS app) SELECT app.value('(/a)[1]', 'int') FROM c",
+            "USE Objects; WITH c AS (SELECT CAST('<a/>' AS xml) AS app, x.* FROM (SELECT 1 AS id) x) SELECT app.value('(/a)[1]', 'int') FROM c",
+            "USE Objects; WITH c(app) AS (SELECT * FROM (SELECT CAST('<a/>' AS xml) AS doc) d) SELECT app.value('(/a)[1]', 'int') FROM c",
+            "USE Objects; WITH c(app) AS (SELECT CAST('<a/>' AS xml) UNION ALL SELECT CAST('<b/>' AS xml)) SELECT app.value('(/a)[1]', 'int') FROM c",
+            "USE Objects; SELECT app.value('(/a)[1]', 'int') FROM (SELECT CAST('<a/>' AS xml) AS app UNION ALL SELECT CAST('<b/>' AS xml)) d",
+            "USE Objects; WITH c AS (SELECT * FROM (SELECT CAST('<a/>' AS xml) AS app) d) SELECT app.value('(/a)[1]', 'int') FROM c",
+            "USE Objects; WITH c(app) AS (SELECT CAST('<a/>' AS xml)) SELECT 1 FROM c CROSS APPLY app.nodes('/a') AS t(c)",
+            "USE Objects; SELECT app.value('(/a)[1]', 'int') FROM (SELECT CAST('<a/>' AS xml) AS app) AS x",
+            "USE Objects; SELECT (SELECT app.value('(/a)[1]', 'int')) FROM (SELECT CAST('<a/>' AS xml)) AS x(app)",
+            "USE Objects; DECLARE @t TABLE (app xml); SELECT app.value('(/a)[1]', 'int') FROM @t",
+            "USE Objects; CREATE TABLE #t (app xml); SELECT app.value('(/a)[1]', 'int') FROM #t"
+        })
+        {
+            var method = await Bind(service, sql, id, ["objectKind", "objectPeek"]);
+            check(method.Items.Any(i => i.Kind == "scope") && method.Items.All(i => i.Object?.Kind != "function"),
+                "neither table nor scalar methods on visible local columns can offer a catalog function: " + sql);
+        }
         foreach (var sql in new[] { "SELECT Objects.app.[value](1)",
             "SELECT (SELECT 1 FROM app.Thing AS Objects), Objects.app.F(1) FROM app.Thing t",
-            "USE Objects; SELECT app.F(1) FROM app.Thing AS app" })
+            "SELECT 1 FROM Objects.app.nodes('/a') AS t(c)",
+            "SELECT 1 FROM Objects.app.nodes('/a') AS Objects(c)",
+            "USE Objects; SELECT app.F(1) FROM app.Thing AS app",
+            "USE Objects; SELECT app.F(1) FROM (SELECT 1 AS app) AS t(other)",
+            "USE Objects; WITH c(other) AS (SELECT * FROM (SELECT 1 AS app) x) SELECT app.F(1) FROM c",
+            "USE Objects; SELECT 1 FROM (SELECT app.F(1) AS app) AS t" })
             check((await Bind(service, sql, id, ["objectPeek"])).Items.Any(i => i.Object?.Kind == "function"),
-                "only a visible source qualifier can veto a database-qualified scalar call: " + sql);
+                "only a visible source qualifier or local column can veto a qualified function call: " + sql);
         foreach (var sql in new[] { "WITH Thing AS (SELECT 1 AS id) SELECT * FROM Thing", "SELECT * FROM [remote].One.app.Thing",
             "SELECT * FROM Objects.app.P", "EXEC Objects.app.Thing", "SELECT * FROM ##shared", "SELECT * FROM Two.app.thing" })
             check((await Bind(service, sql, id, ["objectKind", "objectPeek"])).Items.All(i => i.Object is null),
@@ -1206,7 +1232,7 @@ internal static partial class TsqlQueryHintChecks
         }
         if (inspection)
         {
-            foreach (var (kind, label) in new[] { ("procedure", "P"), ("function", "F"), ("function", "value"), ("view", "V") })
+            foreach (var (kind, label) in new[] { ("procedure", "P"), ("function", "F"), ("function", "value"), ("function", "nodes"), ("view", "V") })
             {
                 b.Text(label);
                 b.Add(kind, "Objects", null, schema, label, null, false);

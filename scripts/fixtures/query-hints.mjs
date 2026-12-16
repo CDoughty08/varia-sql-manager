@@ -2,7 +2,7 @@ import { expect } from './smoke.mjs'
 import { conversionSql, cteInput, cteOutput, fullKeySample, googleStarSample, groupedSample, hintBatch, hintInsert, hintJob, hintRead, hintSamples, hintWrite, implicitSample, keySample, importSample, inferenceSample, inspectionSample, namedSample, nestedSample, scopeSample, scriptJob, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus, peekCard,
-  gridCell, hideOutput, messages, movePane, outputPane, pane, queryHintHistory, queryHintPlanHistory, queryHintJobDetails, resultGrid, resultTab, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
+  gridCell, hideOutput, messages, movePane, outputPane, pane, queryHintHistory, queryHintPlanHistory, queryHintJobDetails, queryHintJobStatements, resultGrid, resultTab, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
   queryRunCost, queryRunReview,
   quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice
 } from './ui.mjs'
@@ -148,6 +148,29 @@ const option = (page, label) => quickInputRows(page).filter({ hasText: label })
 async function captureEditor(page, name, height = 170, width = 720) {
   const box = await editorSurface(page).boundingBox()
   await page.screenshot({ path: imagePath(name), clip: { ...box, width: Math.min(box.width, width), height: Math.min(box.height, height) } })
+}
+
+// Reopening Query Editor can leave half the window for SQL. Give the statement
+// actions room beside the query so these checks exercise each button directly.
+async function withHintWidth(page, minimum, check) {
+  const explorer = pane(page, 'explorer')
+  const width = async () => (await editorSurface(page).boundingBox())?.width ?? 0
+  const restore = await width() < minimum && await explorer.isVisible()
+  try {
+    if (restore) {
+      await movePane(page, 'explorer', 'close')
+      await expect(explorer).toBeHidden()
+    }
+    await expect.poll(width).toBeGreaterThanOrEqual(minimum)
+    await check()
+  } finally {
+    if (restore && !await explorer.isVisible()) {
+      await editorTextbox(page).focus()
+      await page.keyboard.press('F8')
+      await expect(explorer).toBeVisible()
+      await editorTextbox(page).focus()
+    }
+  }
 }
 
 async function settings(page, values) {
@@ -692,11 +715,6 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
   const batch = { 'duration.includeBatch': true, 'viewResults.includeBatch': true, 'viewHistory.includeBatch': true, 'viewJob.children': false }
   // A restored half-width editor folds script history and child jobs into overflow. Make room to test
   // the children setting independently of how many buttons the editor can fit.
-  const restoreExplorer = big && await pane(page, 'explorer').isVisible()
-  if (restoreExplorer) {
-    await movePane(page, 'explorer', 'close')
-    await expect(pane(page, 'explorer')).toBeHidden()
-  }
   await recording(true)
   await settings(page, batch)
   await pasteScript(page, mod, hintBatch[provider])
@@ -742,15 +760,16 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     expect((await languageCalls('bigquery.jobs.get')).at(-1).params).toMatchObject({ jobId: scriptJob.jobId + '_2', location: 'US' })
     await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
     await expect(queryHintJobDetails(page)).toBeHidden()
+    await shows('Script · View job').click()
+    await expect(queryHintJobDetails(page)).toContainText(scriptJob.jobId)
+    await queryHintJobStatements(page, 'Show').click()
+    await expect(queryHintJobStatements(page, 'Hide')).toBeVisible()
+    await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
+    await expect(queryHintJobDetails(page)).toBeHidden()
   }
   await settings(page, { enabled: false, resultSchema: null, ...Object.fromEntries(Object.keys({ ...modes, ...batch }).map(key => [key, null])) })
   await expect(actions).toHaveCount(0)
   await expect(labels(page)).toHaveCount(0)
-  if (restoreExplorer) {
-    await editorTextbox(page).focus()
-    await page.keyboard.press('F8')
-    await expect(pane(page, 'explorer')).toBeVisible()
-  }
   await pasteScript(page, mod, original)
   expect(await runs()).toBe(before + (big ? 2 : 3))
   console.log('Query hints: ' + provider + ' execution metadata, timing, rows, navigation and invalidation passed.')
@@ -779,11 +798,14 @@ async function checkInspection(page, mod, languageCalls, provider) {
     const button = queryHintActions(page)
     await expect(button).toHaveText([label])
     await expect(labels(page)).toHaveCount(0)
+    expect((await languageCalls('language.queryHints')).at(-1).params.families).toEqual([id])
     const file = (sql ? '' : 'bigquery-') + id.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase())
     const box = await editorSurface(page).boundingBox()
     await page.screenshot({ path: imagePath(file), clip: { ...box, width: Math.min(box.width, 720), height: Math.min(box.height, 230) } })
     if (id === 'cteReferences' || id === 'tempReads' || id === 'tempWrites') {
-      const line = id === 'cteReferences' ? 6 : id === 'tempReads' ? 4 : 2
+      const reference = id === 'cteReferences' ? 'FROM sales' : id === 'tempReads' ? 'FROM ' + stage : 'INSERT INTO ' + stage
+      const line = script.split('\n').findIndex(row => row.includes(reference)) + 1
+      expect(line).toBeGreaterThan(0)
       await button.click()
       await expect(quickInputRows(page)).toContainText([`Line ${line}, column`])
       await quickInput(page).screenshot({ path: imagePath(file + '-list') })
@@ -1343,8 +1365,10 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   console.log('Query hints: SQL Server types, keyboard inspection, visibility, presets, conflicts, hold and overflow passed.')
   await checkDescribeHints(page, mod, languageCalls, connectionId)
   await pasteScript(page, mod, hintSamples.sqlserver)
-  await checkRunHints(page, mod, languageCalls, 'sqlserver', connectionId)
-  await checkCtePreview(page, mod, languageCalls, 'sqlserver', connectionId)
+  await withHintWidth(page, 940, async () => {
+    await checkRunHints(page, mod, languageCalls, 'sqlserver', connectionId)
+    await checkCtePreview(page, mod, languageCalls, 'sqlserver', connectionId)
+  })
 }
 
 async function checkDescribeHints(page, mod, languageCalls, connectionId) {
@@ -1491,11 +1515,36 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await expect(quickInput(page)).toBeHidden()
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(googleStarSample)
   expect(await languageCalls('language.lookup')).toHaveLength(lookups)
-  await settings(page, { enabled: false, defaultMode: 'statement', 'starCount.mode': null, 'starPreview.mode': null })
+  await settings(page, { enabled: false, defaultMode: 'statement', 'starCount.mode': null, 'starPreview.mode': null,
+    'outputType.bigquery.mode': 'off' })
   await checkInspection(page, mod, languageCalls, 'bigquery')
+  await settings(page, { 'outputType.bigquery.mode': 'always' })
   await pasteScript(page, mod, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect(await activity(languageCalls)).toEqual(before)
+  await withHintWidth(page, 600, () => checkEstimateHints(page, mod, languageCalls))
+  expect(await page.evaluate(() => window.varia.updateSettings({
+    'textEditor.googleSql.dryRunDiagnostics': null, 'queryExecution.bigQuery.showCost': null, 'textEditor.googleSql.costHygieneHints': null
+  }))).toMatchObject({ ok: true })
+  console.log('Query hints: the saved BigQuery override and GoogleSQL ordinals work in a second session.')
+}
+
+export async function checkBigQueryRunHints(page, mod, languageCalls, connectionId) {
+  expect(await page.evaluate(() => window.varia.updateSettings({
+    'textEditor.googleSql.dryRunDiagnostics': false, 'textEditor.googleSql.costHygieneHints': false
+  }))).toMatchObject({ ok: true })
+  await pasteScript(page, mod, hintSamples.bigquery)
+  await page.keyboard.press('Escape')
+  await withHintWidth(page, 940, async () => {
+    await checkRunHints(page, mod, languageCalls, 'bigquery', connectionId)
+    await checkCtePreview(page, mod, languageCalls, 'bigquery', connectionId)
+  })
+  expect(await page.evaluate(() => window.varia.updateSettings({
+    'textEditor.googleSql.dryRunDiagnostics': null, 'textEditor.googleSql.costHygieneHints': null
+  }))).toMatchObject({ ok: true })
+}
+
+async function checkEstimateHints(page, mod, languageCalls) {
   // A normal edit starts one existing diagnostic. Presentation and inspection cannot add more.
   const actions = queryHintActions(page)
   const dryRuns = async () => (await languageCalls('bigquery.dryRun')).length
@@ -1510,6 +1559,12 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await page.keyboard.press('Backspace')
   await expect(actions).toHaveText(['Estimated 5.00 GiB', 'Estimated $0.03', 'View estimate'])
   await captureEditor(page, 'estimate')
+  await palette(page, 'Inspect Query Hints')
+  await expect(option(page, 'Type STRING')).toContainText('BigQuery estimate')
+  await quickInput(page).screenshot({ path: imagePath('estimate-inspect') })
+  await page.keyboard.press('Escape')
+  await expect(quickInput(page)).toBeHidden()
+  expect(await dryRuns()).toBe(requests + 1)
   await actions.filter({ hasText: 'View estimate' }).click()
   await expect(option(page, 'US on-demand pricing')).toBeVisible()
   await quickInput(page).screenshot({ path: imagePath('estimate-details') })
@@ -1529,17 +1584,26 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await expect(quickInput(page)).not.toContainText(/\$|GiB|MiB|on-demand pricing/)
   await page.keyboard.press('Escape')
   expect(await dryRuns()).toBe(requests + 1)
+  // Taking focus in the details ends the modifier preview. Its verified explanation
+  // must remain readable until the picker closes without sending another request.
+  await expect(quickInput(page)).toBeHidden()
+  await editorTextbox(page).focus()
+  await page.keyboard.down(mod)
+  await page.keyboard.down('Shift')
+  try {
+    await expect(actions).toHaveAttribute('aria-description', /Statement dry run/)
+    await actions.click()
+    await expect(quickInputBox(page)).toBeFocused()
+  } finally {
+    await page.keyboard.up('Shift')
+    await page.keyboard.up(mod)
+  }
+  await expect(option(page, 'Statement dry run')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(quickInput(page)).toBeHidden()
+  await expect(actions).toHaveCount(0)
+  expect(await dryRuns()).toBe(requests + 2)
   await settings(page, { enabled: false, 'scanBytes.mode': null, 'scanCost.mode': null, 'estimateDetails.mode': null,
     'scanBytes.unit': null, 'outputType.detail': null })
   await expect(actions).toHaveCount(0)
-  expect(await page.evaluate(() => window.varia.updateSettings({
-    'textEditor.googleSql.dryRunDiagnostics': false, 'queryExecution.bigQuery.showCost': null
-  }))).toMatchObject({ ok: true })
-  // Leave passive diagnostics off through guarded runs and previews on this tab.
-  await checkRunHints(page, mod, languageCalls, 'bigquery', connectionId)
-  await checkCtePreview(page, mod, languageCalls, 'bigquery', connectionId)
-  expect(await page.evaluate(() => window.varia.updateSettings({
-    'textEditor.googleSql.dryRunDiagnostics': null, 'textEditor.googleSql.costHygieneHints': null
-  }))).toMatchObject({ ok: true })
-  console.log('Query hints: the saved BigQuery override and GoogleSQL ordinals work in a second session.')
 }
