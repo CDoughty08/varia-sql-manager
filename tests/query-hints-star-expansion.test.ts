@@ -76,6 +76,7 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
   const lookup = vi.fn(async ({ requests }: {requests: LanguageLookupPath[]}) => ({
     ok: true, value: { index: 'ready', answers: requests.map(r => answer(r.path, columns, big)) }
   }))
+  const index: { status?: { state: string; stale?: number; staleMark?: number }; requestId?: string; error?: string } = { status: { state: 'ready' } }
   const api = { languageLookup: lookup }
   const notify = vi.fn()
   const fixes = new SqlQuickFixService({ monaco, documents, connections, api, notify, confirmOverCap } as never)
@@ -92,9 +93,10 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
   }
   const advisory = () => new BigQueryCostHygieneService({
     monaco, documents, connections, api, notify, settings: { get: (key: keyof typeof defaultSettings) => defaultSettings[key], subscribe },
+    indexState: { getSnapshot: () => ({ indexes: { [connectionId]: index } }), subscribe },
     confirmExpandStar: (args: object) => fixes.runExpandStarConfirm(args)
   } as never)
-  return { fixes, hints, quick, advisory, notify, model, editor, conn, state, tab, lookup, undo, edit, changed,
+  return { fixes, hints, quick, advisory, notify, model, editor, conn, state, tab, lookup, undo, edit, changed, index,
     detach: () => { for (const fn of attached) fn() },
     replace: () => { active = { ...model } as Monaco.editor.ITextModel } }
 }
@@ -351,6 +353,51 @@ describe('passive stars and Quick Fix parity', () => {
     } finally { clock.mockRestore(); hygiene.dispose(); fx.fixes.dispose() }
   })
 
+  it.each([
+    { status: { state: 'ready', stale: 1 } }, { status: { state: 'ready', staleMark: 42 } },
+    { status: { state: 'building' } }, { status: undefined }, { requestId: 'refresh' }, { error: 'failed' }
+  ])('keeps the advisory but withholds its editor shortcut on an unsettled index %j', async index => {
+    const fx = setup(Array.from({ length: 16 }, (_, i) => 'c' + i), 'SELECT * FROM proj.ds.Orders', true)
+    const hygiene = fx.advisory()
+    try {
+      await hygiene.refreshTab('q')
+      Object.assign(fx.index, index)
+      fx.changed()
+      const [hint] = await hygiene.refreshTab('q')
+      expect(hint.code).toBe('select-star-wide')
+      expect(hygiene.editableStars('q', fx.model, fx.editor)).toEqual([])
+      const lookups = fx.lookup.mock.calls.length
+      expect(await hygiene.expandStarHint('q', hint, () => true)).toBe(false)
+      expect(fx.lookup).toHaveBeenCalledTimes(lookups)
+      expect(fx.edit).not.toHaveBeenCalled()
+      expect(await hygiene.expandStarHint('q', hint)).toBe(true)
+    } finally { hygiene.dispose(); fx.fixes.dispose() }
+  })
+
+  it.each(['elapsed', 'stale', 'replaced'] as const)('checks pending wide approval after the lookup TTL (%s)', async change => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10)
+    let reviewing!: () => void, finish!: (answer: boolean) => void
+    const started = new Promise<void>(resolve => { reviewing = resolve })
+    const confirm = vi.fn(async () => false).mockImplementationOnce(() => new Promise<boolean>(resolve => {
+      finish = resolve
+      reviewing()
+    }))
+    const fx = setup(Array.from({ length: 201 }, (_, i) => 'c' + i), 'SELECT * FROM proj.ds.Orders', true, confirm)
+    const hygiene = fx.advisory()
+    try {
+      const [hint] = await hygiene.refreshTab('q')
+      const pending = hygiene.expandStarHint('q', hint, () => true)
+      await started
+      clock.mockReturnValue(11 + lookupCacheLimits.ttlMs)
+      if (change === 'stale') fx.index.status!.stale = 1
+      if (change === 'replaced') expect(await hygiene.expandStarHint('q', hint)).toBe(false)
+      finish(true)
+      expect(await pending).toBe(change === 'elapsed')
+      expect(fx.lookup).toHaveBeenCalledTimes(change === 'replaced' ? 2 : 1)
+      expect(fx.edit).toHaveBeenCalledTimes(change === 'elapsed' ? 1 : 0)
+    } finally { clock.mockRestore(); hygiene.dispose(); fx.fixes.dispose() }
+  })
+
   it('requires the published column list and the existing confirmation before expanding 201 columns', async () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(10)
     const confirm = vi.fn(async () => true).mockResolvedValueOnce(false)
@@ -430,6 +477,22 @@ describe('passive stars and Quick Fix parity', () => {
     hygiene.dispose()
     fx.fixes.dispose()
   })
+
+  it.each(['CREATE OR REPLACE TABLE proj.ds.A AS SELECT 1 AS replacement', 'CALL proj.ds.change_schema()', 'EXECUTE IMMEDIATE @sql'])(
+    'keeps the warning without using a pre-script schema after %s', async statement => {
+      const read = 'SELECT * FROM proj.ds.A'
+      const fx = setup(Array.from({ length: 16 }, (_, i) => 'c' + i), read + '; ' + statement + '; ' + read, true)
+      const hygiene = fx.advisory()
+      try {
+        const [before, after] = await hygiene.refreshTab('q')
+        expect(before.code).toBe('select-star-wide')
+        expect(after.code).toBe('select-star-wide')
+        expect(hygiene.editableStars('q', fx.model, fx.editor)).toEqual([before])
+        expect(await hygiene.expandStarHint('q', after, () => true)).toBe(false)
+        expect(fx.lookup).toHaveBeenCalledOnce()
+        expect(fx.edit).not.toHaveBeenCalled()
+      } finally { hygiene.dispose(); fx.fixes.dispose() }
+    })
 
   it.each([200, 201])('guards the existing BigQuery wide-table advisory at %i columns', async count => {
     const fx = setup(Array.from({ length: count }, (_, i) => 'c' + i), 'SELECT * FROM ds.Orders', true)

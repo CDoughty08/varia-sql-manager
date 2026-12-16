@@ -3,7 +3,7 @@ import type { VariaApi } from '../../../shared/contracts'
 import { DEFAULT_EXPAND_STAR_CAP, expandStarTarget, findStarsInQuery } from '../../../shared/completion/expand-star'
 import { LookupCache } from '../../../shared/completion/lookup-cache'
 import type { IndexLookup } from '../../../shared/completion/model'
-import { analyzeBigQueryCostHygieneResult, type CostHygieneAnalysisResult, type CostHygieneHint } from '../../../shared/googlesql/cost-hygiene'
+import { analyzeBigQueryCostHygieneResult, resolveTablePath, type CostHygieneAnalysisResult, type CostHygieneHint } from '../../../shared/googlesql/cost-hygiene'
 import type { LanguageLookupAnswer, LanguageLookupPath } from '../../../shared/language-lookup'
 import { languageLimits } from '../../../shared/language-service'
 import type { SettingKey, SettingValue } from '../../../shared/settings/catalog'
@@ -324,6 +324,14 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     this.deps.documents.revealLine(tabId, pos.lineNumber, this.deps.documents.revision(tabId), 'bigquery')
   }
 
+  // A lookup can still serve a detailed table from a dataset marked stale after DDL.
+  // The renderer has only a connection-wide stale count, so require a settled index.
+  private freshIndex(connection: LiveConnection): boolean {
+    const state = this.deps.indexState?.getSnapshot().indexes[connection.id]
+    return state?.status?.state === 'ready' && !state.status.stale && !state.status.staleMark &&
+      !state.requestId && !state.error && this.caches.get(this.cacheKey(connection))?.index === 'ready'
+  }
+
   /** Read an existing publication only. Never refresh the advisory to satisfy an editor hint. */
   editableStars(tabId: string, model: Monaco.editor.ITextModel, editor: Monaco.editor.ICodeEditor): readonly CostHygieneHint[] {
     const entry = this.entries.get(tabId)
@@ -331,7 +339,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
       entry.revision !== entry.published.revision || model.getVersionId() !== entry.published.version ||
       editor.getModel() !== model || starEditor(this.deps.monaco, model) !== editor || isModelReadOnly(this.deps.monaco, model)) return []
     const bound = this.target(tabId)
-    if (!bound || this.keyFor(tabId, bound) !== entry.key) return []
+    if (!bound || this.keyFor(tabId, bound) !== entry.key || !this.freshIndex(bound.connection)) return []
     return this.getSnapshot().get(tabId)?.hints.filter(hint => hint.code === 'select-star-wide' && hint.starSite) ?? []
   }
 
@@ -355,7 +363,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
         (this.deps.documents.modelFor?.(tabId, 'bigquery') ?? this.deps.documents.getModel(tabId)) !== model ||
         !this.getSnapshot().get(tabId)?.hints.includes(hint) || isModelReadOnly(this.deps.monaco, model)) return false
       const bound = this.target(tabId)
-      return !!bound && this.keyFor(tabId, bound) === entry.key
+      return !!bound && this.keyFor(tabId, bound) === entry.key && (!owner || this.freshIndex(bound.connection))
     }
     if (hint.code !== 'select-star-wide' || owner && !hint.starSite || !current()) return false
     const sql = model.getValue()
@@ -393,7 +401,18 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
       this.deps.notify?.(expanded.message ?? 'Could not expand SELECT * right now.', 'warning')
       return false
     }
-    const handle = prepareStarEdit(this.deps.monaco, model, editor, star, sql.slice(star.span.start, star.span.end), expanded, current)
+    // Preserve the normal confirmation window even when the lookup TTL elapses. A replacement
+    // or eviction of any contributing table, including an alias disambiguator, voids the edit.
+    const valid = () => {
+      if (!current()) return false
+      if (!owner) return true
+      const cache = this.caches.get(this.cacheKey(target.connection))
+      return !!published && !!cache && star.sources.every(source => {
+        const path = source.kind === 'object' && resolveTablePath(source.parts, target)
+        return !!path && cache.retainsLatest(path, published.answers)
+      })
+    }
+    const handle = prepareStarEdit(this.deps.monaco, model, editor, star, sql.slice(star.span.start, star.span.end), expanded, valid)
     if (!this.deps.confirmExpandStar) {
       this.deps.notify?.('Use the editor Quick Fix to expand SELECT *.', 'warning')
       return false

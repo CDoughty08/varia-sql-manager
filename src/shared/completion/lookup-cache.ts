@@ -74,6 +74,12 @@ export class LookupCache {
 
   clear(): void { this.entries.clear(); this.count = 0; this.index = undefined; this.generation++ }
 
+  /** Check an already prepared edit for eviction or replacement without extending lookup TTL. */
+  retainsLatest(path: readonly string[], answers: WeakSet<LanguageLookupAnswer>): boolean {
+    const entry = this.entries.get(pathKey(path))?.[0]
+    return !!entry && answers.has(entry.answer)
+  }
+
   private find(request: LanguageLookupPath, now: number): LanguageLookupAnswer | undefined {
     const kept = this.entries.get(pathKey(request.path))
     if (!kept) return

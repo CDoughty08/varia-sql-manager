@@ -713,7 +713,7 @@ function propagateOuterPredicates(nodes: readonly BlockNode[]): void {
   }
 }
 
-function resolveTablePath(parts: readonly string[], defaults: Pick<ExpandStarDefaults, 'project' | 'dataset'>): readonly [string, string, string] | undefined {
+export function resolveTablePath(parts: readonly string[], defaults: Pick<ExpandStarDefaults, 'project' | 'dataset'>): readonly [string, string, string] | undefined {
   if (parts.length === 3) return [parts[0], parts[1], parts[2]]
   if (parts.length === 2 && defaults.project) return [defaults.project, parts[0], parts[1]]
   if (parts.length === 1 && defaults.project && defaults.dataset) return [defaults.project, defaults.dataset, parts[0]]
@@ -865,10 +865,14 @@ export async function analyzeBigQueryCostHygieneResult(
   const ctx: AnalysisContext = { blocks: [], nodes: [] }
   const editableStatements: TextSpan[] = []
   let stmtStart = 0
+  let readsOnly = true
   const statement = (end: number) => {
     const previous = ctx.blocks.length
     analyzeRange(toks, match, stmtStart, end, EMPTY_CTE_SCOPE, ctx)
-    if (ctx.blocks.length === previous) return
+    // Even a fully qualified table may have been replaced by earlier DDL or a procedure.
+    // Keep analyzing the script for warnings, but only grant shortcuts in a read-only prefix.
+    readsOnly &&= isWord(toks[stmtStart], 'SELECT', 'WITH', 'FROM')
+    if (!readsOnly || ctx.blocks.length === previous) return
     // The advisory parser does not decode GoogleSQL hex, octal or Unicode escapes.
     // A different table or an outer alias can share the spelling it approximates.
     for (let i = stmtStart; i < end; i++) {

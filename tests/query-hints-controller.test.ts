@@ -699,6 +699,53 @@ describe('editor query hints', () => {
     expect(current?.()).toBe(false)
   })
 
+  it('keeps a pending wide expansion across a Last run repaint but retires it on a policy or selection change', async () => {
+    const sql = 'SELECT * FROM proj.ds.A'
+    const span = { start: 0, end: sql.length }
+    const hint = { span: { start: 7, end: 8 }, starSite: { ...span, qualified: false, usesDefaults: false } }
+    const sample = queryHintGraphSchema(sql).parse({ provider: 'bigquery', isIncomplete: true, reasons: ['unknownWidth'], edges: [], items: [
+      { kind: 'scope', id: 0, span, returnsRows: true },
+      { kind: 'star', id: 1, scope: 0, span: hint.span }
+    ] })
+    const grants: (() => boolean)[] = []
+    const hygiene = {
+      ...signal(), getSnapshot: () => new Map([[tab, { hints: [hint] }]]), editableStars: () => [hint],
+      expandStarHint: (_id: string, _hint: unknown, current: () => boolean) => { grants.push(current) }
+    }
+    const { slot, doc, controller, editor, quickInput, publishRun, settings } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.starAction.mode': 'always',
+      'textEditor.queryHints.lastRun.mode': 'always', 'textEditor.queryHints.lastRun.relative': true
+    }, 1, { text: sql, graph: sample, connected: true, hygiene })
+    doc.provider = 'bigquery'
+    publishRun({ queryId: 'captured', provider: 'bigquery', kind: 'select', span,
+      completedAt: Date.now() - 59_000, elapsedMs: 42, truncated: false })
+    slot.setVisible(true)
+    await tick()
+    const choose = (time: string) => {
+      expect(controller.inspect(tab)).toBe(true)
+      const rows = quickInput.getSnapshot().rows
+      expect(rows.some(row => row.item.label.includes(time))).toBe(true)
+      quickInput.accept(rows.findIndex(row => row.item.label.startsWith('Expand *')))
+    }
+    choose('just now')
+    expect(grants[0]()).toBe(true)
+    await tick(1100)
+    expect(grants[0]()).toBe(true)
+    choose('1 minute ago')
+    controller.setMode(tab, 'starAction', 'statement')
+    controller.restoreModes(tab)
+    expect(grants[0]()).toBe(false)
+    expect(grants[1]()).toBe(false)
+    await tick()
+    choose('1 minute ago')
+    editor.setPosition({ lineNumber: 1, column: 2 })
+    expect(grants[2]()).toBe(false)
+    await tick()
+    choose('1 minute ago')
+    settings.set({ 'textEditor.queryHints.starAction.bare': false })
+    expect(grants[3]()).toBe(false)
+  })
+
   it.each(['sqlserver', 'bigquery'] as const)('keeps %s Run review distinct from metadata actions and checks the live selection', async provider => {
     const { slot, controller, doc, documents, editor, quickInput, queryHints, send, queries, execute, resolvePositioned } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.run.mode': 'always',

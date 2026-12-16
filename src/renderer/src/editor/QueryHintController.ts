@@ -89,6 +89,7 @@ interface Slot {
   labels?: readonly QueryHintLabel[]
   cteAtCaret?: { current(): boolean, run: QueryHintAction }
   stars?: WildcardHints
+  wideApproval?: object
 }
 
 const appearance = (values: SettingsValues): QueryHintAppearance => ({
@@ -177,6 +178,7 @@ export class QueryHintController implements Disposable {
           const prior = before?.get(slot.binding.id), next = advisory?.get(slot.binding.id)
           // A partition or clustering advisory alone must not dismiss an open inspection.
           if (prior === next || !prior?.hints.some(hint => hint.starSite) && !next?.hints.some(hint => hint.starSite)) continue
+          slot.wideApproval = undefined
           this.refreshLabels(slot)
         }
       }) ?? (() => {}),
@@ -441,6 +443,7 @@ export class QueryHintController implements Disposable {
       if (repaint === slot && previous?.families.includes('trace') && slot.demand?.families.includes('trace')) {
         // A temporary reveal repaints labels. Preserve the origin and hop on the same verified trace.
         // present() still retires the trace if the service replaces or withdraws its graph.
+        slot.wideApproval = undefined
         slot.cursor = undefined
         this.queue(slot)
       } else if (repaint === true || repaint === slot || repaint === next?.id) this.clearView(slot)
@@ -482,6 +485,7 @@ export class QueryHintController implements Disposable {
   }
 
   private clearView(slot: Slot) {
+    slot.wideApproval = undefined
     slot.stars?.dispose()
     slot.stars = undefined
     slot.trace.retire()
@@ -595,14 +599,22 @@ export class QueryHintController implements Disposable {
       return live.length === selections.length && live.every((range, i) =>
         model.getOffsetAt(range.getStartPosition()) === selections[i].start && model.getOffsetAt(range.getEndPosition()) === selections[i].end)
     }
-    const authorized = () => current() && this.deps.documents.getSnapshot().activeId === id && this.target(id) === slot && sameSelection()
+    const activeSelection = () => this.deps.documents.getSnapshot().activeId === id && this.target(id) === slot && sameSelection()
+    const authorized = () => current() && activeSelection()
     if (slot.stars) items.push(...slot.stars.labels(values, view, caret, selections, actions))
     const hygiene = this.deps.hygiene
-    if (hygiene && facts && slot.demand?.families.includes('starAction') && !slot.stars?.resolving &&
+    if (hygiene && binding.provider === 'bigquery' && facts && slot.demand?.families.includes('starAction') && !slot.stars?.resolving &&
       !facts.reasons.includes('budget') && facts.items.length <= limit) {
+      // The command still requires the current rendered label. After that click a clock
+      // tick may repaint it while the user reviews the column count. The grant ends on
+      // a view, policy, graph or advisory change, independently of label identity.
+      const approval = slot.wideApproval ??= {}
       items.push(...wideStarActions(hygiene, {
         id, model, editor, settings: values, view, caret, selections, actions,
-        unverifiedDefaults: binding.unverifiedDefaults, current: authorized,
+        unverifiedDefaults: binding.unverifiedDefaults,
+        current: () => slot.wideApproval === approval && slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
+          model.getVersionId() === version && this.service.get(model) === facts && this.view(slot, binding).reveal === view.reveal &&
+          !this.isMuted(id) && !!slot.demand?.families.includes('starAction') && activeSelection(),
         existing: span => !!slot.stars?.hasExpansion(span)
       }))
     }
