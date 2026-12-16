@@ -1463,6 +1463,31 @@ describe('editor query hints', () => {
     }
   })
 
+  it.each([true, false])('offers a retry only while the history receipt still exists, expired=%s', async expired => {
+    const { slot, controller, quickInput, publishRun, runs, notify } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.viewHistory.mode': 'always',
+      'textEditor.queryHints.duration.mode': 'always', 'environment.queryHistory.enabled': true
+    }, 1, { text, graph, connected: true })
+    const run: QueryRunEvidence = {
+      queryId: 'one', provider: 'sqlserver', kind: 'select', span: { start: 0, end: text.length },
+      completedAt: Date.now(), elapsedMs: 42, historyId: crypto.randomUUID(), truncated: false
+    }
+    slot.setVisible(true)
+    publishRun(run)
+    await tick()
+    runs.openHistory.mockImplementationOnce(async () => {
+      if (expired) publishRun({ ...run, historyId: undefined })
+      return false
+    })
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.accept(quickInput.getSnapshot().rows.findIndex(row => row.item.label === 'View in history'))
+    await tick()
+    expect(runs.openHistory).toHaveBeenCalledOnce()
+    expect(runs.current(tab, run.queryId)).toBe(true)
+    expect(notify).toHaveBeenCalledTimes(expired ? 0 : 1)
+    if (!expired) expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('Try again') }))
+  })
+
   it.each(['View results', 'View job'])('supersedes a delayed BigQuery job reveal without stale feedback after %s', async next => {
     const { slot, controller, doc, quickInput, publishRun, runs, notify } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.viewJob.mode': 'always',

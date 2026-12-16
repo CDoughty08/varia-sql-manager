@@ -1040,6 +1040,63 @@ describe('exact run evidence', () => {
     expect(f.evidence()?.queryId).toBe(prior.queryId)
   })
 
+  it.each(['schema', 'history'] as const)('keeps a synchronous %s revocation when charging a late history receipt', async change => {
+    const limit = 1024, budget = new HintCacheBudget(limit)
+    const f = fixture(select, false, budget)
+    f.options.history = true
+    const record = vi.fn<NonNullable<QueryService['onQueryRecorded']>>()
+    f.queries.onQueryRecorded = record
+    await f.queries.execute(f.id)
+    const receipt = record.mock.calls[0][1]!, id = crypto.randomUUID()
+    const size = (value: object) => new TextEncoder().encode(JSON.stringify(value)).length
+    const pad = (bytes: number) => ({ pad: ' '.repeat(bytes - size({ pad: '' })) })
+    const revoke = vi.fn(() => {
+      f.options[change] = false
+      f.publish()
+      f.options[change] = true
+      f.publish()
+    })
+    expect(budget.retain({}, pad(limit - size(f.evidence()!)), revoke)).toBe(true)
+    receipt(id)
+    expect(revoke).toHaveBeenCalledOnce()
+    const value = f.evidence()!
+    expect(value.historyId).toBe(change === 'history' ? undefined : id)
+    expect(!!value.schema).toBe(change !== 'schema')
+    expect(value.grid).toBeDefined()
+    expect(budget.retain({}, pad(limit - size(value)), vi.fn())).toBe(true)
+    expect(f.evidence()).toBe(value)
+  })
+
+  it('keeps a valid result when its optional receipt would exceed the entire cache', async () => {
+    const f = fixture(select, false, new HintCacheBudget(340))
+    f.options.history = true
+    f.queries.onQueryRecorded = (_input, receipt) => receipt?.(crypto.randomUUID())
+    await f.queries.execute(f.id)
+    expect(f.evidence()?.grid).toBeDefined()
+    expect(f.evidence()?.historyId).toBeUndefined()
+  })
+
+  it.each(['estimate', 'whole run'])('does not let a superseded %s evict the query started by an eviction listener', async kind => {
+    const budget = new HintCacheBudget(512)
+    const f = fixture(select, false, budget)
+    f.options.history = f.options.historyBatch = f.options.estimated = true
+    let newer: Promise<void> | undefined
+    expect(budget.retain({}, { pad: ' '.repeat(500) }, () => { newer = f.queries.execute(f.id) })).toBe(true)
+    if (kind === 'estimate') {
+      f.api.estimatePlan = async req => ({ ok: true, value: {
+        database: 'master', plans: [{ xml: '<plan/>', batchNumber: 1, iteration: 1 }],
+        scope: { requestId: req.requestId, start: 0, end: req.sql.length, wholeRun: false }
+      } })
+      await f.queries.estimate(f.id)
+    } else {
+      f.api.execute.mockImplementationOnce(async req => ({ ok: true, value: f.reply(req, { runProof: undefined }) }))
+      await f.queries.execute(f.id)
+    }
+    expect(newer).toBeDefined()
+    await newer
+    expect(f.evidence()?.queryId).toBe(f.api.execute.mock.calls.at(-1)![0].queryId)
+  })
+
   it.each(['rerun', 'schema', 'grid'])('honors a synchronous %s change during shared-cache eviction', async change => {
     const budget = new HintCacheBudget(570)
     const first = fixture(select, false, budget), second = fixture(select, false, budget)

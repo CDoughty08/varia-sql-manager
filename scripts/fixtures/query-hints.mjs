@@ -674,7 +674,7 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     await expect(shows('42 ms')).toBeVisible()
     await hide()
     await captureEditor(page, 'sqlserver-affected')
-    await pasteScript(page, mod, application, original)
+    await pasteScript(page, mod, original)
     const estimates = (await languageCalls('plans.estimate')).length
     await palette(page, 'Display Estimated Execution Plan')
     await expect(shows('View estimated plan')).toBeVisible()

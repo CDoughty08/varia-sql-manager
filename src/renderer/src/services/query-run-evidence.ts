@@ -229,18 +229,27 @@ export class QueryRunEvidenceService implements Disposable {
     return (entryId: string) => {
       if (!queryHistoryEntryIdPattern.test(entryId) || this.captures.get(id) !== o || !o.history || !o.value
         || o.value.historyId || !this.matches(o) || !this.deps.hintOptions(id).history) return
-      const value = { ...o.value, historyId: entryId }
-      if (!this.budget.retain(o, value, () => this.invalidate(id))) return
-      o.value = value
-      this.emit(id)
+      if (this.retain(o, { ...o.value, historyId: entryId })) this.emit(id)
     }
   }
 
-  executionStarted(id: string) {
-    // Execution version is part of the editor binding even when there is no previous result.
-    const visible = this.captures.get(id)?.value
-    this.invalidate(id)
-    if (!visible) this.emit(id)
+  private retain(o: Origin, value: QueryRunEvidence): boolean {
+    // Evicting a peer can synchronously trim this entry or start a new query. Let those
+    // listeners see the same value the cache charges and never overwrite their changes.
+    const previous = o.value
+    o.value = value
+    const retained = this.budget.retain(o, value, () => this.invalidate(o.tabId))
+    if (this.captures.get(o.tabId) !== o) return false
+    if (!retained && previous) {
+      // An oversized history receipt leaves the original observation in the cache.
+      o.value = previous
+      return false
+    }
+    if (!retained || !this.matches(o)) {
+      this.invalidate(o.tabId)
+      return false
+    }
+    return true
   }
 
   private withoutSchema(o: Origin, value: QueryRunEvidence) {
@@ -401,9 +410,7 @@ export class QueryRunEvidenceService implements Disposable {
     if (!plans.length) return this.invalidate(id)
     const value: QueryRunEvidence = { queryId: requestId, kind: 'estimate', provider: 'sqlserver', truncated: false, plans,
       span: { start: o.start + scope.start, end: o.start + scope.end } }
-    if (!this.budget.retain(o, value, () => this.invalidate(id))) return this.invalidate(id)
-    o.value = value
-    this.emit(id)
+    if (this.retain(o, value)) this.emit(id)
   }
 
   /** Carry forward only the opaque session proof. Generated SQL has no source statement to annotate. */
@@ -467,9 +474,7 @@ export class QueryRunEvidenceService implements Disposable {
       if (!o.history && !plans.length) return this.invalidate(id)
       const value: QueryRunEvidence = { queryId, provider: o.provider, kind: 'run', span: { start: o.start, end: o.start + o.length },
         truncated: false, ...plans.length ? { plans } : {} }
-      if (!this.budget.retain(o, value, () => this.invalidate(id))) return this.invalidate(id)
-      o.value = value
-      this.emit(id)
+      if (this.retain(o, value)) this.emit(id)
       return
     }
     if (session) this.epochs.set(session, proof.contextEpoch)
@@ -504,13 +509,9 @@ export class QueryRunEvidenceService implements Disposable {
       ...!o.omitSchema && set && proof.schema?.length === set.columns.length
         ? { schema: proof.schema.map(({ ordinal: _ordinal, ...facets }) => facets), schemaEnd: schemaTerminator(o, o.start + proof.end) } : {}
     }
-    // Evicting another owner may synchronously start a new run or revoke individual facets.
-    const retained = this.budget.retain(o, value, () => this.invalidate(id))
-    if (this.captures.get(id) !== o) return
-    if (!retained || !this.matches(o)) return this.invalidate(id)
-    o.value = o.omitSchema && value.schema ? this.withoutSchema(o, value) : value
+    if (grid && entry) o.handle = entry.handle
+    if (!this.retain(o, value)) return
     if (grid && entry) {
-      o.handle = entry.handle
       if (!this.gridLive(o)) return this.releaseGrid(o)
       o.stop = entry.handle.subscribe(() => { if (o.value?.grid && !this.gridLive(o)) this.releaseGrid(o) })
     }

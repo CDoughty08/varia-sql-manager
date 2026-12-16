@@ -717,7 +717,9 @@ export class QueryHintController implements Disposable {
           else if (kind === 'viewPlan') opened = !!snapshot && runs.openPlan(id, run.queryId, snapshot, allowed)
           else opened = await (kind === 'viewResults' ? runs.openGrid(id, run.queryId, allowed) : runs.openJob(id, run.queryId, allowed))
         } catch { /* Never expose an underlying provider message or identifiers. */ }
-        if (!opened && allowed() && this.deps.documents.getSnapshot().activeId === id && runs.current(id, run.queryId)) this.deps.notifications.notify({ severity: 'info',
+        // Query History reports expiry itself. A grid or timing can outlive the saved entry.
+        if (!opened && allowed() && this.deps.documents.getSnapshot().activeId === id && runs.current(id, run.queryId) &&
+          (kind !== 'viewHistory' || runs.evidence(id, model)?.historyId === run.historyId)) this.deps.notifications.notify({ severity: 'info',
           message: kind === 'viewHistory' ? 'Could not open this query history entry. Try again.'
             : kind === 'viewPlan' ? 'This plan is unavailable. Close any active Plan History comparison and try again.'
             : kind === 'viewResults' ? 'These results are no longer available.' : 'This BigQuery job is unavailable in Job History.' })
