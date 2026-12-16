@@ -37,6 +37,8 @@ internal static partial class GoogleSqlQueryHintChecks
         ScopedMappings(check);
         Scopes(check);
         Stars(check);
+        NestedShapes(check);
+        OpaqueTables(check);
         PersistentStars(check, connection);
         WildcardMappings(check);
         WildcardLineage(check);
@@ -278,6 +280,100 @@ internal static partial class GoogleSqlQueryHintChecks
             check(Bind(text, ["starCount", "starPreview", "starAction"]) is { Projections: null } result &&
                 result.Items.All(i => i.Source is null && i.Sources is null),
                 "no local GoogleSQL projection proof for an unsupported wildcard: " + text);
+    }
+
+    private static void NestedShapes(Action<bool, string> check)
+    {
+        foreach (var inner in new[]
+        {
+            "SELECT v AS x FROM (SELECT AS VALUE 1) AS v",
+            "SELECT v AS x FROM (WITH c AS (SELECT 1 AS a) SELECT AS VALUE a FROM c) AS v",
+            "SELECT v.n AS x FROM (SELECT AS STRUCT 1 AS n) AS v",
+            "SELECT e AS x FROM (SELECT [1] AS xs) d CROSS JOIN d.xs AS e",
+            "SELECT e AS x FROM (SELECT [1] AS xs) d, D.xs AS e"
+        })
+        foreach (var family in new[] { "starCount", "starPreview", "starAction" })
+        {
+            var isolated = Bind($"SELECT * FROM ({inner}) s", [family]);
+            var mixed = Bind($"WITH s AS ({inner}) SELECT s.*, s.x AS copied FROM s",
+                [family, "outputType", "trace", "lineage"]);
+            foreach (var result in new[] { isolated, mixed })
+                check(result.IsIncomplete && result.Projections is null && result.Edges.Count == 0 &&
+                    result.Items.Single(i => i.Kind == "star").Source is { } read &&
+                    result.Items.Single(i => i.Kind == "source") is { Id: var id, Local: true, Name.Value: "s", Path: null } &&
+                    id == read && result.Items.All(i => i.Origin is null && i.Type is null && i.Usage is null &&
+                        i.DefinitionId is null && i.DeclarationKind is null && i.Relation is null),
+                    family + " uses only the explicitly named local shape over " + inner);
+            check(mixed.Items.Single(i => i.Kind == "output") is { Name.Value: "copied", Ordinal: null, SourceFree: null },
+                "a local name alone cannot prove the origin or type of its value");
+        }
+        foreach (var sql in new[]
+        {
+            "SELECT * FROM (SELECT AS VALUE 1) v",
+            "SELECT * FROM (WITH c AS (SELECT 1 AS a) SELECT AS VALUE a FROM c) v",
+            "SELECT * FROM (SELECT [1] AS xs) d CROSS JOIN d.xs AS e",
+            "SELECT * FROM (SELECT * FROM (SELECT AS VALUE 1) v) s",
+            "SELECT * FROM (SELECT e AS x FROM (SELECT [1] AS xs) d CROSS JOIN d.xs AS e CROSS JOIN ds.T E) s"
+        })
+            check(Bind(sql, ["starAction", "outputType", "trace"]) is { Projections: null } denied &&
+                denied.Items.All(i => i.Source is null && i.Sources is null),
+                "no wildcard proof for a value table, a correlated path or duplicate input aliases: " + sql);
+
+        var nested = Bind("WITH c AS (SELECT CAST(1 AS INT64) AS x) SELECT s.*, s.x AS copied FROM (SELECT c.x FROM c) s",
+            ["starPreview", "trace", "outputType"]);
+        var via = nested.Items.Single(i => i.Origin is ["c", "x"]);
+        var copied = nested.Items.Single(i => i.Name?.Value == "copied");
+        check(copied is { Type.Value.Base: "INT64", Origin: ["s", "x"] } &&
+            nested.Edges.Any(e => e.Kind == "contributes" && e.From == via.Id && e.To == copied.Id) &&
+            nested.Items.Single(i => i.Kind == "star").Source is { } source && nested.Items[source].DefinitionId == via.Scope,
+            "an ordinary nested SELECT retains its cast, CTE lineage and declaration with wildcard hints enabled");
+    }
+
+    private static void OpaqueTables(Action<bool, string> check)
+    {
+        const string table = "`my-proj.ds.events_*`";
+        const string inner = "SELECT 1 AS v FROM " + table;
+        foreach (var extra in new string[][] { [], ["trace"], ["lineage"], ["trace", "lineage"] })
+        {
+            string[] families = ["starAction", "outputType", "ordinal", .. extra];
+            var flat = Bind($"SELECT 3 AS known, * FROM {table} ORDER BY 1", families);
+            check(flat is { Projections: null, Edges.Count: 0, Items: [_, { Name.Value: "known", Type.Value.Base: "INT64", Ordinal: 1 },
+                { Kind: "star", Source: null, Sources: null }, { Kind: "ordinal", Output: 1 }] },
+                "an opaque wildcard table keeps the literal and ordinal without publishing a source");
+            foreach (var text in new[]
+            {
+                $"SELECT 3 AS known, d.* FROM ({inner}) d ORDER BY 1",
+                $"WITH d AS ({inner}) SELECT 3 AS known, d.* FROM d ORDER BY 1"
+            })
+            {
+                var local = Bind(text, families);
+                var known = local.Items.Single(i => i.Name?.Value == "known");
+                check(local.Projections is null && local.Edges.Count == 0 &&
+                    local.Items.Single(i => i.Kind == "star").Source is { } read &&
+                    local.Items.Single(i => i.Kind == "source") is { Id: var id, Local: true, Name.Value: "d", Path: null,
+                        DefinitionId: { } scope } && read == id &&
+                    local.Items.Single(i => i.Scope == scope && i.Kind == "output") is
+                        { Name.Value: "v", Type.Value.Base: "INT64", Origin: null, Relation: null } &&
+                    known.Type?.Value?.Base == "INT64" && local.Items.Single(i => i.Kind == "ordinal").Output == known.Id,
+                    "an explicit local projection remains available over an opaque wildcard table: " + text);
+            }
+            var route = Bind("DECLARE n INT64 DEFAULT 5; INSERT dst(a,b) SELECT d.* FROM (SELECT 1 AS x, 2 AS y) d " +
+                $"UNION ALL SELECT n, s.* FROM {table} s", ["insertTarget", "setMapping", .. families]);
+            var arm = route.Items.Single(i => i.SetOperator == "union");
+            check(route.Items.Where(i => i.Scope == arm.Id).ToArray() is
+                    [{ Name.Value: "n", Type: null, SourceFree: null, Origin: null }, { Kind: "star", Source: null, Sources: null }] &&
+                route.Items.All(i => i.WildcardMatch is null) && route.Edges.Count == 0 && route.Projections is null,
+                "an opaque source cannot turn a column into a script variable or certify a route across a wildcard");
+        }
+        foreach (var sql in new[]
+        {
+            $"WITH {table} AS (SELECT 1 AS v) SELECT 3 AS known, * FROM {table} ORDER BY 1",
+            "SELECT 3 AS known, * FROM `my-proj.ds.events_\\x2a` ORDER BY 1",
+            $"SELECT 3 AS known, * FROM ds.A a JOIN {table} b ON TRUE ORDER BY 1"
+        })
+            check(Bind(sql, ["starAction", "outputType", "ordinal", "trace"]) is { IsIncomplete: true, Projections: null } result &&
+                result.Items.All(i => i.Name?.Value != "known" && i.Kind != "ordinal" && i.Source is null && i.Sources is null),
+                "a dotted shadow, escaped name or partial join cannot take the opaque table fallback: " + sql);
     }
 
     private static void WildcardMappings(Action<bool, string> check)
@@ -911,6 +1007,15 @@ internal static partial class GoogleSqlQueryHintChecks
                 joinedWrite.Items.Any(item => item.Origin is not null) == lineage,
                 "GoogleSQL joined inputs preserve target and set mappings independently of lineage");
         }
+        foreach (var extra in new string[][] { [], ["setMapping"], ["argument"] })
+        {
+            var unprovedInsert = Bind("INSERT ds.Unknown SELECT 1; INSERT ds.D(dest) SELECT 2", ["insertTarget", .. extra]);
+            check(unprovedInsert.IsIncomplete && unprovedInsert.Items.Count == 4 && unprovedInsert.Edges is [{ Kind: "assigns" }] &&
+                unprovedInsert.Items.Any(i => i is { Kind: "target", Name.Value: "dest" }),
+                "an unproved implicit target spends no mapping budget before a later explicit target");
+        }
+        var grouped = Bind("INSERT ds.Unknown SELECT 1 UNION ALL SELECT 2", ["insertTarget", "setMapping"]);
+        check(grouped.Edges is [{ Kind: "branch" }], "an omitted destination preserves requested input set mappings");
         var destinationOnly = Bind(mappingDdl + "INSERT d(x) SELECT 1; DROP TABLE d;", ["insertTarget"]);
         var branchesOnly = Bind(mappingDdl + "DROP TABLE d; SELECT 1 UNION ALL SELECT 2;", ["setMapping"]);
         check(destinationOnly.Edges is [{ Kind: "assigns" }] && branchesOnly.Edges is [{ Kind: "branch" }] &&
@@ -959,6 +1064,28 @@ internal static partial class GoogleSqlQueryHintChecks
         check(omitted.Items.Where(i => i.DefinitionId is not null).Select(i => i.Usage).SequenceEqual(["write", "read"]) &&
             omitted.Edges.All(e => e.Kind == "contributes" && omitted.Items[e.From].Kind == "source"),
             "omitted target lists keep a write without fabricating an assignment or stale row origin");
+        const string rejectedInput = "SELECT COUNT(*) FROM ds.src HAVING COUNT(*) > 0";
+        const string declaredId = "CREATE TEMP TABLE t(id INT64); INSERT ";
+        foreach (var family in new[] { "lineage", "trace" })
+        {
+            foreach (var prefix in new[] { declaredId + "t ", "CREATE TEMP TABLE t AS SELECT s.id FROM ds.S s; INSERT _SESSION.t " })
+            {
+                var unmapped = Bind(prefix + rejectedInput + "; SELECT id FROM t", [family]);
+                var references = unmapped.Items.Where(i => i.DefinitionId is not null).ToArray();
+                var read = unmapped.Items.Last(i => i.Kind == "output");
+                check(unmapped.IsIncomplete && references is [{ Usage: "write" }, { Usage: "read" }] &&
+                    references[0].DefinitionId == references[1].DefinitionId && read.Origin is ["t", "id"] &&
+                    unmapped.Items.All(i => i.Kind != "target") && unmapped.Edges.All(e => e.Kind != "assigns" &&
+                        (e.To != read.Id || unmapped.Items[e.From].Origin is null)),
+                    $"GoogleSQL {family} retains an omitted-list write on a rejected projection without stale row origins");
+            }
+            var earlyTarget = Bind(declaredId + "t WITH c AS (" + rejectedInput + ") SELECT 1", [family]);
+            check(earlyTarget.Items.Count(i => i.Usage == "write") == 1 && earlyTarget.Edges.All(e => e.Kind != "assigns"),
+                $"GoogleSQL {family} records only one write when the input fails after target binding");
+            foreach (var invalid in new[] { "t(id, id)", "ds.t" })
+                check(Bind(declaredId + invalid + " " + rejectedInput, [family]).Items.All(i => i.Usage != "write"),
+                    $"GoogleSQL {family} cannot recover a temporary write for {invalid}");
+        }
         var readAt = rewrite.LastIndexOf("SELECT", StringComparison.Ordinal);
         var refocused = Bind(rewrite, ["lineage"], focus: new(readAt, readAt + 6));
         check(refocused.Items.Last(i => i.Kind == "output").Origin is ["t", "id"] &&

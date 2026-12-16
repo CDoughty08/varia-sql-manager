@@ -60,33 +60,60 @@ internal sealed partial class GoogleSqlQueryHints
     private static string? Single(GoogleSqlNameNode path) =>
         path.Segments is [{ Tokens: [var token] }] ? Identifier(token) : null;
 
-    // Decide before publishing any children. Unsupported clauses and table expressions
-    // do not change explicit output names. Ambiguity and shadowing still go through ReadSources.
+    // Decide before publishing any children. A value table or implicit UNNEST cannot
+    // supply column evidence, but an explicit list above it still has known output names.
     private bool NeedsShapeOnly(GoogleSqlSelectExpression select)
     {
         if (!SimpleProjection(select)) return true;
-        if (select.FromClause is not { } from) return false;
+        if (select.FromClause is not { } from ||
+            from.Source is GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null }) return false;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var opaque = false;
         var pending = new Stack<GoogleSqlTableExpression>();
         pending.Push(from.Source);
-        var remaining = QueryHintBuilder.MaxStarSources * 2 - 1;
+        var remaining = MaxJoinedSources * 2 - 1;
         while (pending.TryPop(out var node))
         {
             token.ThrowIfCancellationRequested();
             if (--remaining < 0) return false;
+            string? name;
             switch (node)
             {
                 case GoogleSqlJoinTableExpression join:
                     pending.Push(join.Right);
                     pending.Push(join.Left);
+                    continue;
+                case GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null } table:
+                    if (TableInput(table, out _) is not { } input) return false;
+                    opaque |= input.Correlated(names);
+                    name = input.KeyName;
                     break;
-                case GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null }:
-                case GoogleSqlSubqueryTableExpression:
+                case GoogleSqlSubqueryTableExpression subquery:
+                    name = null;
+                    if (subquery.Alias is { } alias)
+                    {
+                        if (Identifier(alias.Alias) is not { } label) return false;
+                        name = Key(label);
+                    }
+                    // Only inspect the immediate input. An ordinary nested SELECT can
+                    // still bind its own expressions, even when one child is opaque.
+                    var query = subquery.Query;
+                    while (true)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (query is GoogleSqlParenthesizedQueryExpression group) query = group.Inner;
+                        else if (query is GoogleSqlWithQueryExpression { WithClause.RecursiveKeyword: null } wrapper) query = wrapper.Body;
+                        else break;
+                    }
+                    opaque |= query is GoogleSqlSelectExpression { AsModifier: not null } or
+                        GoogleSqlFromQueryExpression or GoogleSqlPipeQueryExpression;
                     break;
                 default:
                     return true;
             }
+            if (name is not null && !names.Add(name)) return false;
         }
-        return false;
+        return opaque;
     }
 
     private HashSet<string>? Shape(GoogleSqlQueryExpression expression)

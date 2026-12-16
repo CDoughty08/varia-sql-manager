@@ -50,8 +50,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         // SET can change the job's default dataset for the entire script, including preceding statements.
         // Only explicit, unconditional temporary DDL belongs in the lexical environment.
         if (script.Statements.Any(s => s is not (GoogleSqlEmptyStatement or GoogleSqlDeclareStatement or
-            GoogleSqlQueryStatement or GoogleSqlInsertStatement or GoogleSqlCreateStatement or GoogleSqlUtilityStatement)
-            && !(arguments && s is GoogleSqlCallStatement)))
+            GoogleSqlQueryStatement or GoogleSqlInsertStatement or GoogleSqlCreateStatement or GoogleSqlUtilityStatement or
+            GoogleSqlCallStatement)))
         {
             facts.Incomplete("unsupported");
             return;
@@ -83,8 +83,9 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     (focus.End <= statement.Span.Start || focus.Start >= statement.Span.End):
                     declarations = false;
                     break;
-                case GoogleSqlCallStatement when arguments:
-                    if (!Review(statement, first)) return;
+                case GoogleSqlCallStatement:
+                    // Only the argument labels are optional. Never carry assumptions past a procedure.
+                    if (arguments && !Review(statement, first)) return;
                     if (!ReferenceEquals(statement, script.Statements[^1])) facts.Incomplete("unsupported");
                     return;
                 case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression select } query when Flat(select):
@@ -96,11 +97,11 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     break;
                 case GoogleSqlQueryStatement query:
                     declarations = false;
-                    if (Projects || sets || Follow || stars && HasProjectionStar(query.Query)) MapSelect(query.Query, Span(query));
+                    if (Projects || sets || Follow || stars && HasRequestedShape(query.Query)) MapSelect(query.Query, Span(query));
                     break;
                 case GoogleSqlInsertStatement insert:
                     declarations = false;
-                    if (Projects || inserts || sets || Follow || stars && insert.SourceQuery is { } input && HasProjectionStar(input))
+                    if (Projects || inserts || sets || Follow || stars && insert.SourceQuery is { } input && HasRequestedShape(input))
                         Insert(insert);
                     break;
                 default:
@@ -188,19 +189,20 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         return expression is GoogleSqlStarExpression or GoogleSqlMemberAccessExpression { Member.Kind: GoogleSqlTokenKind.Star };
     }
 
-    // A wildcard-only request must not spend its graph on unrelated sets, CTEs or INSERTs.
+    // A request for stars or sets must not spend its graph on unrelated projections.
     // Look through nested FROM bodies, but not multiplication, COUNT(*) or scalar subqueries.
-    private bool HasProjectionStar(GoogleSqlQueryExpression query)
+    private bool HasRequestedShape(GoogleSqlQueryExpression query)
     {
         var span = query.Span;
-        if (!request.Text.AsSpan(span.Start, span.Length).Contains('*')) return false;
+        if (!sets && (!stars || !request.Text.AsSpan(span.Start, span.Length).Contains('*'))) return false;
         List<object> pending = [query];
         while (pending.Count > 0)
         {
             token.ThrowIfCancellationRequested();
             var current = pending[^1];
             pending.RemoveAt(pending.Count - 1);
-            if (current is GoogleSqlSelectItem item && Star(item)) return true;
+            if (sets && current is GoogleSqlSetOperationExpression) return true;
+            if (stars && current is GoogleSqlSelectItem item && Star(item)) return true;
             if (current is GoogleSqlNode node && current is not GoogleSqlExpressionNode) node.CollectChildren(pending);
         }
         return false;
@@ -248,6 +250,22 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
 
     private enum StarDemand { None, LocalOnly, Full }
 
+    // A single opaque table cannot change the positions of explicit outputs. Never detach
+    // a join operand or bypass local identity, alias validation or a temporary tombstone.
+    private bool DetachedTable(GoogleSqlTableReference? table)
+    {
+        if (table is not { ForSystemTime: null, WithOffset: null, TableSample: null } ||
+            table.Alias is { } alias && Identifier(alias.Alias) is null) return false;
+        var single = Single(table.Name);
+        if (single is not null && ctes.ContainsKey(Key(single))) return false;
+        if (TablePath(table.Name) is { } path)
+            return path.Length == 2 && TempPath(path) && !temporary.ContainsKey(Key(path[1]));
+        // A quoted path such as `project.dataset.events_*` is a safe token but cannot
+        // supply a physical schema. Single rejects escapes and unterminated identifiers.
+        return single is not null && !temporary.ContainsKey(Key(single)) &&
+            !single.StartsWith("_SESSION.", StringComparison.OrdinalIgnoreCase);
+    }
+
     private bool Project(GoogleSqlSelectExpression select, QueryHintSpan span, int? parent, GoogleSqlSetOperationExpression? operation,
         Definition? definition, out int start, out bool detachedStar, StarDemand demand = StarDemand.None)
     {
@@ -265,11 +283,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         // A mapping elsewhere in the script must not spend the projection budget here.
         if (stars || Follow) demand = StarDemand.Full;
         var wildcard = demand != StarDemand.None && select.Items.Any(Star);
-        // Keep the projection of an undeclared session table without resolving its columns
-        // as script variables. The FROM clause still exists, even without a binding.
-        var detached = source is { ForSystemTime: null, WithOffset: null, TableSample: null } &&
-            TablePath(source.Name) is { Length: 2 } sessionPath && TempPath(sessionPath) &&
-            !temporary.ContainsKey(Key(sessionPath[1])) && (source.Alias is null || Identifier(source.Alias.Alias) is not null);
+        // The FROM clause still excludes script-variable inference without a binding.
+        var detached = DetachedTable(source);
         if (detached)
         {
             detachedStar = wildcard;
@@ -430,19 +445,13 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             if (insert.OpenColumnsParen is null && insert.SourceQuery is { } source)
             {
                 if (inserts || trace) facts.Incomplete("unsupported");
-                return MapSelect(source, Span(insert), insert);
+                if (!Projects && !Follow && !HasRequestedShape(source)) return true;
+                return MapInput(source);
             }
             facts.Incomplete("unsupported");
-            // A missing column list prevents positional mapping but does not hide a proven write.
-            if (insert.Columns.Count == 0 && Follow && TablePath(insert.Target) is { } path &&
-                TempPath(path) && temporary.GetValueOrDefault(Key(path[^1]))?.Name == path[^1])
-            {
-                var scopeId = next++;
-                return facts.Add(new QueryHintItem(scopeId, "scope", Span(insert))) && TempWrite(insert, scopeId, path);
-            }
-            return true;
+            return UnmappedWrite();
         }
-        if (insert.SourceQuery is { } query) return MapSelect(query, Span(insert), insert);
+        if (insert.SourceQuery is { } query) return MapInput(query);
         if (insert.ValuesRows.Count == 0 || insert.ValuesRows.Any(r => r.Values.Count == 0 ||
             r.Values[^1].TrailingComma is not null || r.Values.Any(v => InvalidScalarStar(v.Expression))))
         {
@@ -472,6 +481,25 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     if (!Trace(row.Values[j].Expression, scope, scope + j + 1)) return false;
         }
         return true;
+
+        bool MapInput(GoogleSqlQueryExpression input)
+        {
+            var before = next;
+            if (MapSelect(input, Span(insert), insert)) return true;
+            // WITH may already have emitted the target before its body failed.
+            return next == before && !facts.Exhausted && UnmappedWrite();
+        }
+
+        bool UnmappedWrite()
+        {
+            // A rejected projection still writes the named temporary table. Never bypass
+            // validation of an explicit column list or infer targets from a failed input.
+            if (!Follow || insert.OpenColumnsParen is not null || insert.Columns.Count != 0 ||
+                TablePath(insert.Target) is not { } path || !TempPath(path) ||
+                temporary.GetValueOrDefault(Key(path[^1]))?.Name != path[^1]) return true;
+            var scopeId = next++;
+            return facts.Add(new QueryHintItem(scopeId, "scope", Span(insert))) && TempWrite(insert, scopeId, path);
+        }
     }
 
     // Validate before allocating the root. If validation fails the statement can be skipped and

@@ -79,6 +79,15 @@ internal static partial class GoogleSqlQueryHintChecks
             [_, { Argument: { Routine: "procedure", Parameter: "amount", Literal: true, Type: "INT64", Mode: "IN" } },
                 { Argument: { Parameter: "result", Mode: "OUT", SameName: true, Literal: false } }],
             "GoogleSQL CALL preserves structured modes and exact argument order");
+        foreach (var showArguments in new[] { false, true })
+        {
+            var barrier = run("SELECT 1 AS n; CALL Sales.SaveAmount(1, result); SELECT 2 AS later",
+                showArguments ? ["outputType", "argument"] : ["outputType"]);
+            check(barrier.IsIncomplete && barrier.Items.Count(i => i.Type is not null) == 1 &&
+                barrier.Items.Any(i => i is { Name.Value: "n", Type: not null }) &&
+                barrier.Items.Count(i => i.Argument is not null) == (showArguments ? 2 : 0),
+                "CALL stops later inference and leaves earlier projections intact independently of argument hints");
+        }
         check(run("SELECT Sales.fee(1)", ["argument"]).Items is
             [_, { Argument: { Routine: "udf", Parameter: "price", Type: "NUMERIC" } }],
             "qualified GoogleSQL functions read structured roles only");

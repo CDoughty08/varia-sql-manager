@@ -433,6 +433,22 @@ describe('wildcard mappings', () => {
     expect(trace(graph, at('o.*').start)?.hops.map(h => h.label)).toEqual(['Output · Id', 'Source · o'])
   })
 
+  it('keeps distinct INSERT destinations after a long shared wildcard prefix and table name', () => {
+    const { facts, site, items } = fixture()
+    items[0] = { kind: 'scope', span: span(0, 90), id: 0, destination: ['dbo', 'VeryLongDestinationTableForOrders'] }
+    for (const column of site.columns)
+      column.name = column.inputs[0].name = 'shared_prefix_'.repeat(5) + column.name
+    const graph = stitchWildcardMappings(facts, [site], 100)
+    const labels = projectionLabels(graph, {
+      text: '', caret: 25, selections: [], view: { provider: graph.provider },
+      settings: { ...defaultSettings, 'textEditor.queryHints.enabled': true, 'textEditor.queryHints.defaultMode': 'off',
+        'textEditor.queryHints.insertTarget.mode': 'always', 'textEditor.queryHints.insertTarget.qualification': 'full',
+        'textEditor.queryHints.appearance.compactNames': true }
+    }).filter(label => label.span.start === 25).map(label => label.label)
+    expect(labels).toEqual([expect.stringMatching(/… → …\.left$/), expect.stringMatching(/… → …\.right$/)])
+    expect(labels.every(label => label.length <= 64)).toBe(true)
+  })
+
   it('preserves the destination and source arrows after a long wildcard name', () => {
     const { facts, site, items } = fixture()
     const path = ['project1', 'ds', 'Orders']
