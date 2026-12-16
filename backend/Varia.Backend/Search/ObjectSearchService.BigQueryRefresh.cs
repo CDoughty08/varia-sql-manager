@@ -332,8 +332,9 @@ internal sealed partial class ObjectSearchService
                         if (!state.Due.ContainsKey(key) && !state.Stale.ContainsKey((project, dataset))
                             && !state.Relist.ContainsKey((project, dataset)) && !state.StaleProjects.ContainsKey(project))
                             state.Due[key] = ++state.StaleMarks;
-                    // A gone object is no failure of the pass, so it does not count toward giving up; a run of them (the dataset
-                    // itself may be gone) ends the pass quietly, as the dataset is already marked.
+                    // A gone object neither counts toward giving up nor breaks a run of failed gets; a run of gone objects (the
+                    // dataset itself may be gone) ends the pass quietly, as the dataset is already marked. It still sets anyFailed
+                    // above: the held unit keeps its out-of-date entry until the re-list, so the pass is not whole.
                     goneCount++;
                     if (++goneRun >= SweepFailures) break;
                 }

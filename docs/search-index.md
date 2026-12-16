@@ -326,13 +326,14 @@ one unit at a time.
   - **Coalesced per dataset.** The job runs for a dataset 2 s after its last queued detail, and at most 10 s after
     its first, so browsing 10 tables of a large dataset in Properties, or hovering 10 of them, costs one cold load and
     one rewrite, not ten. Until then the pending details are an overlay that `EditorLookup` reads first
-    (`bigquery.properties` always gets the object itself and only adds to it; in a copy with `ChildrenLeftOut` the held entry counts as having no details, so a kept detail with
+    (in a copy with `ChildrenLeftOut` the held entry counts as having no details, so a kept detail with
     a matching creation time answers), by the newer-wins rule against the held entry (a higher `detailFetch` and a matching creation time), alone
     for an object the held copy doesn't list, or by a creation time later than the held entry's (a re-created
     table),
     so completion and hover see a fetched detail at once and never an older one; search sees it after
     the save. The
-    overlay is the pending set itself, under its bounds above.
+    overlay is the pending set itself, under its bounds above. `bigquery.properties` does not read the overlay: it always
+    gets the object, and queues what it read when that differs from the held entry.
   - **A held `pendingPass2` dataset comes first.** Its details merge into it in memory and pass 2's save carries
     them, so nothing is saved over a dataset whose first save is still to come.
   - **`Hold` merges again before it reads.** `DetailAsync` snapshots the held dataset (`Known`) and gets
