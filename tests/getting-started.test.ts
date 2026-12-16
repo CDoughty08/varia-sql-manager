@@ -77,6 +77,9 @@ describe('Getting Started registration and dependencies', () => {
       expect(text).toContain('formatting only a selection or the statement at the caret leaves it open')
       expect(text).toContain('A Cross-Engine Split query keeps a separate warning for its SQL Server and BigQuery panes, and leaving split view closes the BigQuery pane’s warning')
       expect(text).not.toContain('closes when a later format skips nothing')
+      // T-SQL re-cases and re-indents the statements it falls back on, so only GoogleSQL's are kept exactly as written.
+      expect(text).toContain('a skipped GoogleSQL statement keeps its text as written, also when you format a selection inside it; a skipped T-SQL statement may still be re-cased and re-indented')
+      expect(text).not.toContain('A statement the formatter cannot handle stays exactly as written')
     } finally { fixture.dispose() }
   })
   it('searches all words across guide metadata and refuses inherited/unknown route names', () => {

@@ -105,11 +105,12 @@ export interface SqlFormattingSnapshot {
 type SkippedSpan = FormatSqlResult['report']['skippedSpans'][number]
 
 // A parseError span is often valid SQL the formatter does not read yet, so the label names the formatter, not the SQL.
+// None claims the text is untouched: T-SQL still re-cases and re-indents a statement it could not lay out.
 function skippedSpanKindLabel(kind: SkippedSpan['kind'], plural: boolean): string {
   switch (kind) {
     case 'parseError': return plural ? 'statements the formatter could not parse' : 'statement the formatter could not parse'
     case 'unsupportedConstruct': return plural ? 'statements the formatter could not lay out safely' : 'statement the formatter could not lay out safely'
-    case 'commentFallback': return plural ? 'statements kept as written around comments' : 'statement kept as written around a comment'
+    case 'commentFallback': return plural ? 'statements the formatter could not lay out around comments' : 'statement the formatter could not lay out around a comment'
     default: return plural ? 'skipped spans' : 'skipped span'
   }
 }

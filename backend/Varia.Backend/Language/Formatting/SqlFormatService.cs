@@ -119,10 +119,15 @@ internal sealed class SqlFormatService
         string dialectString,
         SqlFormatDialect dialect,
         CancellationToken cancellationToken,
-        SqlFormatCatalogMetadata? catalog)
+        SqlFormatCatalogMetadata? catalog,
+        bool splitCutRange = true,
+        bool applyEdits = false)
     {
         var classes = SqlFormatOptionsParser.ParseEnabledClasses(args.EnabledClasses);
         var behavior = SqlFormatOptionsParser.ParseBehavior(args.Behavior);
+        // The complete statements of a range that cuts others format as a range of their own: the caller needs their text
+        // even in lint-only mode, to place what follows them.
+        if (applyEdits) behavior = behavior with { LintOnlyMode = false };
         var options = SqlFormatOptionsParser.ParseOptions(dialect, args.Options, args.BaseVersion);
 
         var hasDialectAst = dialectFormatters.TryGetValue(dialect, out var astFormatter);
@@ -195,7 +200,7 @@ internal sealed class SqlFormatService
         var rangeStatus = StatementRangeStatus.Complete;
         var rangeParseErrorLine = 1;
         string? rangeParseErrorMessage = null;
-        var rangeCutsUnparsedStatement = false;
+        BigQueryRangeCut? bigQueryCut = null;
         if (isRange && astFormatter is TsqlFormatter)
         {
             rangeStatus = TsqlFormatter.CheckCompleteStatementRange(
@@ -218,9 +223,20 @@ internal sealed class SqlFormatService
                 cancellationToken,
                 out rangeParseErrorLine,
                 out rangeParseErrorMessage,
-                out rangeCutsUnparsedStatement);
+                out bigQueryCut);
         }
         var isCompleteStatementRange = rangeStatus == StatementRangeStatus.Complete;
+        var astPassRequested = classes.Layout
+            || (classes.Normalize && (
+                (options.ColAliasAs != "preserve" && options.ColAliasStyle != "equalsLeft" && inactiveDisabledRules?.Contains("colAliasAs") != true)
+                || (options.TableAliasAs != "preserve" && inactiveDisabledRules?.Contains("tableAliasAs") != true)))
+            || (classes.Rewrite && options.QualifyColumns == "qualify" && inactiveDisabledRules?.Contains("qualifyColumns") != true);
+
+        // A BigQuery range that starts or ends inside a statement the formatter cannot parse: that statement is kept as
+        // written (or the format aborts) under its own line and error, not the fragment's, and the complete statements
+        // inside the range format as a range of their own. casingOnly keeps casing the whole range instead.
+        if (splitCutRange && bigQueryCut is not null && rangeStatus == StatementRangeStatus.ParseError && behavior.ParseFailurePolicy != "casingOnly")
+            return FormatAroundCutStatements(args, dialectString, dialect, cancellationToken, catalog, rangeSlice, bigQueryCut, behavior, options, inactiveRules, astPassRequested);
 
         var documentDefaultLineEnding = ResolveLineEnding(args.Sql, behavior.LineEndings);
 
@@ -249,25 +265,20 @@ internal sealed class SqlFormatService
         var run = FirstPass(effectiveAstFormatter);
         // A BigQuery selection inside a statement formats through the AST when it parses on its own (a subquery, a clause
         // body). One that does not (`a, b, c` of a SELECT list) is valid SQL cut mid-statement, not a statement the
-        // formatter failed on: it gets the token pass and the partial-range conflict, as in T-SQL, not a parseError span.
-        // Inside a statement the formatter cannot parse, the fragment's own error is not the statement's: it gets the token
-        // pass too, and the span below names the statement's line and error, as in T-SQL. A selection that covers that
-        // statement whole keeps the AST pass, which formats the statements beside it and reports the statement's error.
-        if ((rangeStatus == StatementRangeStatus.Partial || (rangeStatus == StatementRangeStatus.ParseError && rangeCutsUnparsedStatement))
+        // formatter failed on: no parseError span. The complete statements it holds format as a range of their own and the
+        // cut part stays as written; with none, it gets the token pass, as in T-SQL. Either way with the partial-range conflict.
+        if (rangeStatus == StatementRangeStatus.Partial
             && effectiveAstFormatter is BigQueryFormatter
             && (run.HadParseErrors || run.SkippedSpans.Any(s => s.Kind == "parseError")))
         {
+            if (splitCutRange && bigQueryCut is { HasInner: true })
+                return FormatAroundCutStatements(args, dialectString, dialect, cancellationToken, catalog, rangeSlice, bigQueryCut, behavior, options, inactiveRules, astPassRequested);
             effectiveAstFormatter = null;
             run = FirstPass(null);
         }
 
         if (isRange && rangeStatus != StatementRangeStatus.Complete)
         {
-            var astPassRequested = classes.Layout
-                || (classes.Normalize && (
-                    (options.ColAliasAs != "preserve" && options.ColAliasStyle != "equalsLeft" && inactiveDisabledRules?.Contains("colAliasAs") != true)
-                    || (options.TableAliasAs != "preserve" && inactiveDisabledRules?.Contains("tableAliasAs") != true)))
-                || (classes.Rewrite && options.QualifyColumns == "qualify" && inactiveDisabledRules?.Contains("qualifyColumns") != true);
             if (rangeStatus == StatementRangeStatus.ParseError && !run.SkippedSpans.Any(s => s.Kind == "parseError"))
             {
                 // The range check reads the whole masked document, where a sentinel takes one line for an original that
@@ -1080,6 +1091,151 @@ internal sealed class SqlFormatService
         var merged = new HashSet<string>(sliceRules, StringComparer.OrdinalIgnoreCase);
         merged.UnionWith(inheritedRules);
         return merged;
+    }
+
+    /// <summary>
+    /// Formats a BigQuery range that starts or ends inside a statement by formatting only the complete statements inside it
+    /// (a range of their own); the rest of the range stays as written. A statement the formatter cannot parse there is
+    /// reported under its own lines and error, as a whole-document format would, or aborts the format under
+    /// <c>parseFailurePolicy: abort</c>; code of a valid statement there adds the partial-range conflict.
+    /// </summary>
+    private FormatSqlResult FormatAroundCutStatements(
+        FormatSqlArgs args,
+        string dialectString,
+        SqlFormatDialect dialect,
+        CancellationToken cancellationToken,
+        SqlFormatCatalogMetadata? catalog,
+        RangeSlice rangeSlice,
+        BigQueryRangeCut cut,
+        FormatBehaviorOptions behavior,
+        SqlFormatResolvedOptions options,
+        IReadOnlyList<FormatSqlInactiveRule> inactiveRules,
+        bool astPassRequested)
+    {
+        // The check read the whole masked document, where a sentinel takes one line for an original of several.
+        var fullMaskLines = rangeSlice.FullMaskedSql is { } fullMasked && rangeSlice.FullMaskEntries is { } fullEntries
+            ? MaskedLineMap.Build(fullMasked, fullEntries)
+            : null;
+        var kept = new List<(FormatSqlSkippedSpan Span, bool AfterInner)>(cut.UnparsedOutside.Count);
+        foreach (var statement in cut.UnparsedOutside)
+        {
+            var startLine = fullMaskLines?.ToSliceStartLine(statement.StartLine) ?? statement.StartLine;
+            var endLine = Math.Max(startLine, fullMaskLines?.ToSliceEndLine(statement.EndLine) ?? statement.EndLine);
+            kept.Add((new FormatSqlSkippedSpan("parseError", startLine, endLine, TruncateSurrogateSafe(statement.Reason, MaxReasonChars)), cut.HasInner && statement.Start >= cut.InnerEnd));
+        }
+        IReadOnlyList<FormatSqlConflict> cutConflicts = cut.CutsParsedStatement && astPassRequested
+            ? [new FormatSqlConflict("partialStatementRange", "Selection does not cover complete statements.")]
+            : [];
+        var linesOverWidth = SqlFormatCore.CountLinesOverWidth(args.Sql, options.EffectiveMaxLineWidth(args.EditorRulerColumn), options.TabWidth);
+
+        if (kept.Count > 0 && behavior.ParseFailurePolicy == "abort")
+        {
+            var abortReason = CapOptionalReason(kept[0].Span.Reason);
+            var abortReport = new FormatSqlReport(
+                Verified: false,
+                Idempotent: true,
+                Changed: false,
+                WouldChange: false,
+                LintOnly: behavior.LintOnlyMode,
+                Aborted: true,
+                AbortReason: abortReason,
+                LinesOverWidth: linesOverWidth,
+                ChangedTokensByClass: new FormatSqlClassCounts(0, 0, 0, 0),
+                InactiveRules: inactiveRules,
+                Conflicts: cutConflicts,
+                SkippedSpans: CapSkippedSpans([.. kept.Select(k => k.Span)], MaxSkippedSpans),
+                AmbiguousColumns: [],
+                DirectivesSeen: [],
+                ProfileOverrideDirective: null,
+                SentinelsMasked: 0);
+            return new FormatSqlResult(dialectString, args.Sql, Changed: false, WouldChange: false, Aborted: true, AbortReason: abortReason, abortReport);
+        }
+
+        if (!cut.HasInner)
+        {
+            // Nothing in the range formats: every span keeps its lines.
+            var identity = SqlFormatVerifier.Verify(args.Sql, args.Sql, dialect, SqlFormatOptionsParser.ParseEnabledClasses(args.EnabledClasses), cancellationToken: cancellationToken);
+            var keptReport = new FormatSqlReport(
+                Verified: identity.Verified,
+                Idempotent: true,
+                Changed: false,
+                WouldChange: false,
+                LintOnly: behavior.LintOnlyMode,
+                Aborted: false,
+                AbortReason: null,
+                LinesOverWidth: linesOverWidth,
+                ChangedTokensByClass: identity.ChangedTokensByClass,
+                InactiveRules: inactiveRules,
+                Conflicts: cutConflicts,
+                SkippedSpans: CapSkippedSpans([.. kept.Select(k => k.Span with { FormattedStartLine = k.Span.StartLine, FormattedEndLine = k.Span.EndLine })], MaxSkippedSpans),
+                AmbiguousColumns: [],
+                DirectivesSeen: [],
+                ProfileOverrideDirective: null,
+                SentinelsMasked: 0);
+            return new FormatSqlResult(dialectString, args.Sql, Changed: false, WouldChange: false, Aborted: false, AbortReason: null, keptReport);
+        }
+
+        var entries = rangeSlice.FullMaskEntries;
+        var innerStart = MapMaskedToOriginalOffset(cut.InnerStart, entries);
+        var innerEnd = MapMaskedToOriginalOffset(cut.InnerEnd, entries);
+        var (startLine1, startColumn) = OffsetToLineColumn(args.Sql, innerStart);
+        var (endLine1, endColumn) = OffsetToLineColumn(args.Sql, innerEnd);
+        var inner = FormatCoreInner(
+            args with { Range = new FormatSqlRange(startLine1, startColumn, endLine1, endColumn) },
+            dialectString,
+            dialect,
+            cancellationToken,
+            catalog,
+            splitCutRange: false,
+            applyEdits: true);
+
+        // Only the inner range changed: lines after it move by its change in line count.
+        var shift = inner.Aborted ? 0 : CountLineBreaks(inner.FormattedSql) - CountLineBreaks(args.Sql);
+        var spans = inner.Report.SkippedSpans
+            .Concat(kept.Select(k => k.Span with
+            {
+                FormattedStartLine = k.Span.StartLine + (k.AfterInner ? shift : 0),
+                FormattedEndLine = k.Span.EndLine + (k.AfterInner ? shift : 0)
+            }))
+            .OrderBy(s => s.StartLine)
+            .ToList();
+        var lintOnly = behavior.LintOnlyMode && !inner.Aborted;
+        var report = inner.Report with
+        {
+            Changed = !lintOnly && inner.Report.Changed,
+            LintOnly = behavior.LintOnlyMode,
+            Conflicts = CapConflicts([.. inner.Report.Conflicts, .. cutConflicts], MaxConflicts),
+            SkippedSpans = CapSkippedSpans(spans, MaxSkippedSpans)
+        };
+        return inner with
+        {
+            FormattedSql = lintOnly ? args.Sql : inner.FormattedSql,
+            Changed = !lintOnly && inner.Changed,
+            Report = report
+        };
+    }
+
+    private static int MapMaskedToOriginalOffset(int maskedOffset, IReadOnlyList<SentinelEntry>? entries)
+    {
+        if (entries is null) return maskedOffset;
+        var delta = 0;
+        foreach (var e in entries)
+        {
+            var maskedStart = e.OriginalStart + delta;
+            if (maskedOffset <= maskedStart) break;
+            // Statement boundaries never fall inside a sentinel; were one to, it would take the sentinel whole.
+            if (maskedOffset < maskedStart + e.Token.Length) return e.OriginalStart;
+            delta += e.Token.Length - (e.OriginalEnd - e.OriginalStart);
+        }
+        return maskedOffset - delta;
+    }
+
+    private static (int Line, int Column) OffsetToLineColumn(string sql, int offset)
+    {
+        var line = OffsetToLine(sql, offset);
+        var lineStart = offset;
+        while (lineStart > 0 && sql[lineStart - 1] is not ('\n' or '\r')) lineStart--;
+        return (line, offset - lineStart + 1);
     }
 
     /// <summary>

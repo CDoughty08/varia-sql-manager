@@ -1190,7 +1190,8 @@ internal static class BigQueryFormatterLargeScriptChecks
                 $"A selection in a statement the formatter cannot parse reports that statement's line {line} {label} (spans={Fallbacks(r)})");
         }
         // Inside a multi-line statement the formatter cannot parse, a selection that does not parse on its own reported its
-        // own error at its own line (`line 6: Unsupported or unrecognized statement starter`), not the statement's.
+        // own error at its own line (`line 6: Unsupported or unrecognized statement starter`), not the statement's. That
+        // statement stays as written, and the complete statements after it in the selection still lay out.
         {
             const string script = "SELECT 1;\nSELECT *\nFROM GRAPH_TABLE(\n  g\n  MATCH (n:Person)\n  WHERE n.age > 1\n  COLUMNS (n.x AS y)\n) AS gt;\nSELECT 2;";
             var whole = Fmt(script).Report.SkippedSpans.Single(s => s.Kind == "parseError");
@@ -1203,14 +1204,99 @@ internal static class BigQueryFormatterLargeScriptChecks
             {
                 var r = Fmt(script, range: range);
                 var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
-                check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 2 && spans[0].Reason == whole.Reason,
-                    $"A selection of {label} in a multi-line statement the formatter cannot parse reports that statement's line 2 and error '{whole.Reason}' (spans={Fallbacks(r)})");
+                check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 2 && spans[0].EndLine == 8 && spans[0].FormattedStartLine == 2 && spans[0].Reason == whole.Reason
+                        && r.FormattedSql.StartsWith(script[..script.IndexOf(";\nSELECT 2", StringComparison.Ordinal)], StringComparison.Ordinal),
+                    $"A selection of {label} in a multi-line statement the formatter cannot parse keeps it as written and reports its lines 2-8 and error '{whole.Reason}' (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
             }
             // A selection that covers the statement whole keeps laying out the statements beside it.
             var all = Fmt("select 1;\n" + script[10..], range: new FormatSqlRange(1, 1, 9, 10));
             var allSpans = all.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
             check(!all.Aborted && allSpans.Count == 1 && allSpans[0].StartLine == 2 && allSpans[0].EndLine == 8 && all.FormattedSql.StartsWith("SELECT 1;\n\nSELECT *", StringComparison.Ordinal),
                 $"A selection over the whole statement the formatter cannot parse still lays out the statements beside it (spans={Fallbacks(all)}, got:\n{all.FormattedSql})");
+        }
+        // The cut part of a statement the formatter cannot parse was given the token pass with the rest of the selection: it
+        // re-cased that statement under skipStatement, edited it under abort, and left the valid statements after it unlaid.
+        {
+            const string script = "select 0;\nSELECT *\nFROM GRAPH_TABLE(g MATCH (n) COLUMNS (n.x AS y)) AS gt;\nselect a, b, c, d from t join u on t.id = u.id where a = 1 and b = 2;\nselect x, y from v where z = 3;";
+            var r = Fmt(script, range: new FormatSqlRange(3, 1, 5, 32));
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            const string expected = "select 0;\nSELECT *\nFROM GRAPH_TABLE(g MATCH (n) COLUMNS (n.x AS y)) AS gt;\nSELECT\n    a,\n    b,\n    c,\n    d\nFROM t\nINNER JOIN u ON t.id = u.id\nWHERE a = 1\n    AND b = 2;\n\nSELECT\n    x,\n    y\nFROM v\nWHERE z = 3;";
+            check(!r.Aborted && r.FormattedSql == expected && spans.Count == 1 && spans[0].StartLine == 2 && spans[0].EndLine == 3,
+                $"A selection from inside a statement the formatter cannot parse lays out the statements after it (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+
+            const string tail = "select 1;\nselect *\nfrom graph_table(g match (n) columns (n.x as y))\nwhere   x=1;\nselect 2;";
+            foreach (var policy in new[] { "skipStatement", "abort" })
+            {
+                var kept = service.Format(new FormatSqlArgs(tail, Dialect: Providers.BigQuery, Range: new FormatSqlRange(3, 1, 4, 13),
+                    Behavior: JsonSerializer.SerializeToElement(new { parseFailurePolicy = policy }, WireJson)), null, CancellationToken.None);
+                var keptSpans = kept.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+                check(kept.Aborted == (policy == "abort") && kept.FormattedSql == tail && keptSpans.Count == 1 && keptSpans[0].StartLine == 2 && keptSpans[0].EndLine == 4,
+                    $"Under parseFailurePolicy {policy} a selection inside a statement the formatter cannot parse leaves it as written (aborted={kept.Aborted}, spans={Fallbacks(kept)}, got:\n{kept.FormattedSql})");
+            }
+            var lint = service.Format(new FormatSqlArgs(script, Dialect: Providers.BigQuery, Range: new FormatSqlRange(3, 1, 5, 32),
+                Behavior: JsonSerializer.SerializeToElement(new { lintOnlyMode = true }, WireJson)), null, CancellationToken.None);
+            check(!lint.Aborted && lint.FormattedSql == script && !lint.Changed && lint.WouldChange && lint.Report.LintOnly && Fallbacks(lint) == Fallbacks(r),
+                $"Lint-only mode reports the selection without editing it (changed={lint.Changed}, wouldChange={lint.WouldChange}, spans={Fallbacks(lint)})");
+        }
+        // Every selection over a script that mixes statements the formatter cannot parse with valid ones, whether it starts
+        // or ends inside a statement: each statement it cannot parse that the selection touches stays exactly as written
+        // and is reported under its whole-document lines and error, nothing valid is reported, and only abort aborts.
+        {
+            const string script = "begin\n  select a, b from t;\n  select * from graph_table(g match (n) columns (n.x as y)) as gt;\n  select c,\n         d\n  from u;\nend;\n-- fmt: off\nSELECT   1,\n   2;\n-- fmt: on\nselect *\nfrom graph_table(\n  g\n  match (n)\n  columns (n.id)\n);\nselect e from v where f = 1\n  and g = 2;\nselect *\nfrom graph_table(g match (x) columns (x.id)) where 1=1;\nselect 9;";
+            const string valid = "select a,\n  b from t;\nwith c as (select 1 as x)\nselect x from c where x > 0;\nif true then\n  select 2;\n  update t set a = 1 where b = 2;\nend if;\nselect y,\n  z from w;";
+            foreach (var crlf in new[] { false, true })
+            foreach (var (label, source) in new[] { ("mixed", script), ("valid", valid) })
+            {
+                var sql = crlf ? source.Replace("\n", "\r\n", StringComparison.Ordinal) : source;
+                var lines = source.Split('\n');
+                var unparsed = Fmt(sql).Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+                check(label == "valid" ? unparsed.Count == 0 : unparsed.Count == 3, $"The {label} sweep script reports {(label == "valid" ? 0 : 3)} statements as a whole document (spans={string.Join(",", unparsed.Select(u => $"{u.StartLine}-{u.EndLine}"))})");
+                var failures = new List<string>();
+                foreach (var policy in new[] { "skipStatement", "abort" })
+                for (var start = 1; start <= lines.Length; start++)
+                for (var end = start; end <= Math.Min(lines.Length, start + 5); end++)
+                foreach (var startColumn in new[] { 1, Math.Max(1, lines[start - 1].Length / 2) })
+                foreach (var endColumn in new[] { lines[end - 1].Length + 1, Math.Max(1, lines[end - 1].Length / 2) })
+                {
+                    if (end == start && endColumn <= startColumn) continue;
+                    var r = service.Format(new FormatSqlArgs(sql, Dialect: Providers.BigQuery, Range: new FormatSqlRange(start, startColumn, end, endColumn),
+                        Behavior: JsonSerializer.SerializeToElement(new { parseFailurePolicy = policy, insertFinalNewline = false }, WireJson)), null, CancellationToken.None);
+                    var at = $"{policy} {start}:{startColumn}-{end}:{endColumn}";
+                    var touched = unparsed.Where(u => u.StartLine <= end && u.EndLine >= start).ToList();
+                    var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+                    if (r.Aborted)
+                    {
+                        if (policy != "abort" || touched.Count == 0 || r.FormattedSql != sql) failures.Add($"{at} aborted: {r.AbortReason}");
+                        continue;
+                    }
+                    if (!r.Report.Verified) failures.Add($"{at} unverified");
+                    foreach (var span in spans)
+                        if (!unparsed.Any(u => u.StartLine == span.StartLine && u.EndLine == span.EndLine && u.Reason == span.Reason))
+                            failures.Add($"{at} reported {span.StartLine}-{span.EndLine} '{span.Reason}'");
+                    var outLines = r.FormattedSql.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').Select(l => l.Trim()).ToList();
+                    foreach (var u in touched)
+                    {
+                        var block = lines[(u.StartLine - 1)..u.EndLine].Select(l => l.Trim()).ToList();
+                        var keptAsWritten = Enumerable.Range(0, Math.Max(0, outLines.Count - block.Count + 1)).Any(i => outLines.Skip(i).Take(block.Count).SequenceEqual(block));
+                        if (!keptAsWritten) failures.Add($"{at} changed the statement at lines {u.StartLine}-{u.EndLine}");
+                        var formattedLine = spans.FirstOrDefault(s => s.StartLine == u.StartLine)?.FormattedStartLine;
+                        if (formattedLine is int fl && (fl > outLines.Count || outLines[fl - 1] != lines[u.StartLine - 1].Trim()))
+                            failures.Add($"{at} placed the statement at lines {u.StartLine}-{u.EndLine} on formatted line {fl}");
+                    }
+                }
+                check(failures.Count == 0, $"Every selection over the {label} script{(crlf ? " (CRLF)" : "")} keeps statements the formatter cannot parse as written and reports only them ({failures.Count} failures: {string.Join("; ", failures.Take(5))})");
+            }
+        }
+        // A selection from inside a valid statement through the statements after it lays those out; the cut part stays
+        // as written, with the partial-range conflict and no skipped span, under every parse-failure policy.
+        foreach (var policy in new[] { "skipStatement", "abort", "casingOnly" })
+        {
+            const string sql = "select a, b, c\nfrom t\nwhere x = 1;\nselect d, e from u where f = 2;";
+            var r = service.Format(new FormatSqlArgs(sql, Dialect: Providers.BigQuery, Range: new FormatSqlRange(2, 1, 4, 32),
+                Behavior: JsonSerializer.SerializeToElement(new { parseFailurePolicy = policy, insertFinalNewline = false }, WireJson)), null, CancellationToken.None);
+            check(!r.Aborted && r.FormattedSql == "select a, b, c\nfrom t\nwhere x = 1;\nSELECT\n    d,\n    e\nFROM u\nWHERE f = 2;" && Fallbacks(r).Length == 0
+                    && r.Report.Conflicts.Any(c => c.Rule == "partialStatementRange"),
+                $"Under parseFailurePolicy {policy} a selection from inside a valid statement lays out the statements after it (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
         }
         // A selection of part of a valid statement that does not parse on its own (`a, b, c` of a SELECT list, or its WHERE
         // line) was formatted as a script of its own: it warned that the formatter could not parse valid SQL. It now gets

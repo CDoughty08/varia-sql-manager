@@ -4355,6 +4355,15 @@ describe('Skipped spans name the lines the user sees (large GoogleSQL scripts)',
     expect(describeSkippedFallbackSpans([{ ...span(3, 3, 'C'), kind: 'unsupportedConstruct' }, span(8, 8)])).toBe('Skipped 2 statements (lines 3, 8; first at line 3: C)')
   })
 
+  it('never says a statement was kept as written: T-SQL re-cases and re-indents the ones it falls back on', () => {
+    for (const kind of ['parseError', 'unsupportedConstruct', 'commentFallback'] as const) {
+      for (const spans of [[{ ...span(3, 3, 'C'), kind }], [{ ...span(3, 3, 'C'), kind }, { ...span(8, 8, 'D'), kind }]]) {
+        expect(describeSkippedFallbackSpans(spans)).not.toMatch(/as written|unchanged|untouched/)
+      }
+    }
+    expect(describeSkippedFallbackSpans([{ ...span(3, 3, 'C'), kind: 'commentFallback' }])).toBe('Skipped 1 statement the formatter could not lay out around a comment (line 3: C)')
+  })
+
   it('moves source lines to the formatted text\'s lines', () => {
     const before = 'select a, b, c from t where x = 1 and y = 2;\nCREATE SEARCH INDEX i ON t (ALL COLUMNS);\nselect 1;\n'
     const after = 'SELECT\n    a,\n    b,\n    c\nFROM t\nWHERE x = 1\n    AND y = 2;\n\nCREATE SEARCH INDEX i ON t (ALL COLUMNS);\n\nSELECT 1;\n'

@@ -1279,9 +1279,9 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         out string? parseErrorMessage) =>
         CheckCompleteStatementRange(fullSql, startOffset, endOffset, cancellationToken, out parseErrorLine, out parseErrorMessage, out _);
 
-    /// <param name="cutsUnparsedStatement">
-    /// Set with <see cref="StatementRangeStatus.ParseError"/> when the range starts or ends inside the statement the parser
-    /// could not read: the range's own text is a fragment, whose parse error is not that statement's.
+    /// <param name="cut">
+    /// Set when the range is not whole statements and starts or ends inside one (<see cref="BigQueryRangeCut"/>): its own
+    /// text is then a fragment, whose parse error is not that statement's.
     /// </param>
     internal static StatementRangeStatus CheckCompleteStatementRange(
         string fullSql,
@@ -1290,11 +1290,11 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         CancellationToken cancellationToken,
         out int parseErrorLine,
         out string? parseErrorMessage,
-        out bool cutsUnparsedStatement)
+        out BigQueryRangeCut? cut)
     {
         parseErrorLine = 1;
         parseErrorMessage = null;
-        cutsUnparsedStatement = false;
+        cut = null;
         cancellationToken.ThrowIfCancellationRequested();
         var fullTokens = SqlFormatLexer.Tokenize(fullSql, SqlFormatDialect.BigQuery, cancellationToken);
         var codeStart = -1;
@@ -1362,13 +1362,11 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                 {
                     GoogleSqlToken? firstTok = null;
                     GoogleSqlToken? lastTok = null;
-                    GoogleSqlToken? lastCodeTok = null;
                     foreach (var tok in stmt.DescendantTokens())
                     {
                         if (tok.Kind == GoogleSqlTokenKind.EndOfFile) continue;
                         firstTok ??= tok;
                         lastTok = tok;
-                        if (tok.Kind != GoogleSqlTokenKind.Semicolon) lastCodeTok = tok;
                     }
                     if (firstTok is not null && lastTok is not null && firstTok.Start < codeEnd && lastTok.End > codeStart
                         && (!overlapsUnparsed || firstTok.Start < firstUnparsedStart))
@@ -1378,7 +1376,6 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                         overlapsUnparsed = true;
                         firstUnparsedStart = firstTok.Start;
                         parseErrorLine = Math.Max(1, firstTok.Line);
-                        cutsUnparsedStatement = firstTok.Start < codeStart || (lastCodeTok ?? lastTok).End > codeEnd;
                         parseErrorMessage = script.Diagnostics.FirstOrDefault(d => d.Start >= firstTok.Start && d.Start <= lastTok.End)?.Message
                             ?? "Syntax error prevents formatting this range.";
                     }
@@ -1393,9 +1390,94 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             }
         }
 
+        cut = FindRangeCut(script, fullTokens, codeStart, codeEnd, cancellationToken);
         if (overlapsUnparsed)
             return StatementRangeStatus.ParseError;
         return StatementRangeStatus.Partial;
+    }
+
+    /// <summary>
+    /// The complete statements inside a range that is not whole statements, from the outermost statement list that has
+    /// any (a list's covered statements are contiguous), and what lies outside them: statements the parser could not read
+    /// and code of statements it could. <see langword="null"/> when the range is those statements, give or take
+    /// whitespace and comments.
+    /// </summary>
+    private static BigQueryRangeCut? FindRangeCut(
+        GoogleSqlScript script,
+        IReadOnlyList<SqlFormatToken> fullTokens,
+        int codeStart,
+        int codeEnd,
+        CancellationToken cancellationToken)
+    {
+        var innerStart = -1;
+        var innerEnd = -1;
+        var unparsed = new List<(int Start, int End, GoogleSqlUnparsedStatement Statement)>();
+        var level = new List<IReadOnlyList<GoogleSqlStatementNode>> { script.Statements };
+        var nested = new Stack<IReadOnlyList<GoogleSqlStatementNode>>();
+        while (level.Count > 0)
+        {
+            var nextLevel = new List<IReadOnlyList<GoogleSqlStatementNode>>();
+            foreach (var statements in level)
+            {
+                var listInnerStart = -1;
+                var listInnerEnd = -1;
+                foreach (var stmt in statements)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    GoogleSqlToken? firstTok = null;
+                    GoogleSqlToken? lastTok = null;
+                    GoogleSqlToken? lastCodeTok = null;
+                    foreach (var tok in stmt.DescendantTokens())
+                    {
+                        if (tok.Kind == GoogleSqlTokenKind.EndOfFile) continue;
+                        firstTok ??= tok;
+                        lastTok = tok;
+                        if (tok.Kind != GoogleSqlTokenKind.Semicolon) lastCodeTok = tok;
+                    }
+                    if (firstTok is null || lastTok is null || lastTok.End <= codeStart || firstTok.Start >= codeEnd) continue;
+                    lastCodeTok ??= lastTok;
+                    if (firstTok.Start >= codeStart && lastCodeTok.End <= codeEnd)
+                    {
+                        if (listInnerStart < 0) listInnerStart = firstTok.Start;
+                        listInnerEnd = lastTok.End <= codeEnd ? lastTok.End : lastCodeTok.End;
+                    }
+                    if (stmt is GoogleSqlUnparsedStatement unparsedStmt)
+                        unparsed.Add((firstTok.Start, lastTok.End, unparsedStmt));
+                    nested.Clear();
+                    EnqueueNestedStatementLists(stmt, nested);
+                    // The stack pops the last list first: reversed, the next level keeps document order.
+                    var at = nextLevel.Count;
+                    while (nested.Count > 0) nextLevel.Insert(at, nested.Pop());
+                }
+                if (innerStart < 0 && listInnerStart >= 0)
+                {
+                    innerStart = listInnerStart;
+                    innerEnd = listInnerEnd;
+                }
+            }
+            level = nextLevel;
+        }
+
+        if (innerStart >= 0 && innerStart <= codeStart && innerEnd >= codeEnd)
+            return null;
+
+        var outside = new List<BigQueryCutStatement>();
+        foreach (var (start, end, statement) in unparsed)
+        {
+            if (innerStart >= 0 && start >= innerStart && end <= innerEnd) continue;
+            outside.Add(new BigQueryCutStatement(start, end, statement.Span.StartLine, statement.Span.EndLine, statement.Reason.Message));
+        }
+        var cutsParsed = false;
+        foreach (var tok in fullTokens)
+        {
+            if (tok.Start >= codeEnd) break;
+            if (tok.Start < codeStart || tok.IsTrivia || tok.IsComment) continue;
+            if (innerStart >= 0 && tok.Start >= innerStart && tok.Start < innerEnd) continue;
+            if (outside.Any(o => tok.Start >= o.Start && tok.Start < o.End)) continue;
+            cutsParsed = true;
+            break;
+        }
+        return new BigQueryRangeCut(innerStart, innerEnd, outside, cutsParsed);
     }
 
     internal static bool IsCompleteStatementRange(
@@ -1451,3 +1533,17 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         }
     }
 }
+
+/// <summary>
+/// A range that starts or ends inside a statement, as <c>BigQueryFormatter.CheckCompleteStatementRange</c> finds it: the
+/// complete statements inside it (<see cref="InnerStart"/>..<see cref="InnerEnd"/>, offsets of the checked text, -1 when it
+/// holds none), the statements the parser could not read outside those, and whether code of a statement it could read lies
+/// outside them.
+/// </summary>
+internal sealed record BigQueryRangeCut(int InnerStart, int InnerEnd, IReadOnlyList<BigQueryCutStatement> UnparsedOutside, bool CutsParsedStatement)
+{
+    public bool HasInner => InnerStart >= 0;
+}
+
+/// <summary>A statement the parser could not read, outside a range's complete statements: offsets and lines of the checked text.</summary>
+internal sealed record BigQueryCutStatement(int Start, int End, int StartLine, int EndLine, string Reason);
