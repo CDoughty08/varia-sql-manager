@@ -104,7 +104,7 @@ function ToastView({ toast, notifications, writeClipboard, leave }: { toast: Toa
       </div>}
     </div>
     {toast.count !== undefined && <span id={countId} className="toast-count" title={`Shown ${toast.count} times`}>
-      <span aria-hidden="true">×{toast.count > 99 ? '99+' : toast.count}</span><span className="visually-hidden">{`Shown ${toast.count} times`}</span>
+      <span aria-hidden="true">{toast.count > 99 ? '99+' : toast.count}</span><span className="visually-hidden">{`Shown ${toast.count} times`}</span>
     </span>}
     <button type="button" className="icon-button toast-close" aria-label="Dismiss notification" title="Dismiss (Escape)" onClick={dismiss}><Icon name="close" /></button>
   </div>
@@ -136,7 +136,7 @@ interface Props {
 /**
  * The toast stack, above the status bar at the bottom right: up to three toasts, newest last, and two live regions that
  * read each new toast once (errors at once, the rest politely). With more than one toast, a header above them counts
- * them all (shown and waiting) and offers Clear all; a repeated notice shows its count (×3) instead of stacking copies. It never takes focus by itself; Notifications: Focus
+ * them all (shown and waiting) and offers Clear all; a repeated notice shows how many times it came (a count badge) instead of stacking copies. It never takes focus by itself; Notifications: Focus
  * Notifications moves focus to the newest toast, and Escape there dismisses it.
  */
 export default function Toasts({ snapshot, notifications, writeClipboard = mainClipboard, focusFallback, minimapVisible }: Props) {
@@ -169,7 +169,7 @@ export default function Toasts({ snapshot, notifications, writeClipboard = mainC
   return <div className="toast-layer">
     {showStack && <section className="toast-stack" aria-label="Notifications" data-minimap-inset={minimapVisible ? 'true' : undefined} onFocus={entered}>
       {total > 1 && <div className="toast-stack-header">
-        <span className="toast-stack-count" aria-live="polite" aria-atomic="true">{`${total} notifications`}</span>
+        <span className="toast-stack-count">{`${total} notifications`}</span>
         <button type="button" className="toast-clear-all" aria-label="Clear all notifications" title="Clear All Notifications" onClick={clearAll}><Icon name="clear-all" />Clear all</button>
       </div>}
       {snapshot.visible.map(toast => <ToastView key={toast.id} toast={toast} notifications={notifications} writeClipboard={writeClipboard} leave={leave} />)}

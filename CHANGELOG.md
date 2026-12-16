@@ -6,7 +6,8 @@
 
 #### Workbench
 
-- **Stacked notifications:** When more than one notification is open, a header above them shows how many there are and offers Clear all\. A notice that repeats, such as the same formatter warning after Format Document runs again, counts up on one notification \(×3\) instead of stacking copies\.
+- **Stacked notifications:** When more than one notification is open, a header above them shows how many there are and offers Clear all\. A notice that repeats with the same text counts up on one notification instead of stacking copies\.
+- **Formatter warnings:** Each query editor keeps one formatter notification\. Running Format Document again replaces it, and a clean run removes it, so a warning no longer points at line numbers from an earlier run\.
 
 ## [0.12.0] - 2026-12-15
 

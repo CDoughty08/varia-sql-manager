@@ -36,7 +36,7 @@ import {
   type TextSelection
 } from '../editor/text-ops'
 import { googleSqlLanguageId } from '../languages/googlesql'
-import type { NotificationService } from '../core/notifications'
+import type { NotificationService, ToastInput } from '../core/notifications'
 import type { QuickInputService, QuickPickItem } from '../quickinput/QuickInputService'
 import type { SettingsService } from '../settings/SettingsService'
 
@@ -262,11 +262,13 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   private disposed = false
   private loading?: Promise<void>
   private formattingPaste = false
+  private readonly noticeKeys = new WeakMap<editor.ITextModel, string>()
+  private noticeCount = 0
 
   constructor(
     private readonly api: SqlFormattingApi,
     private readonly settings: Pick<SettingsService, 'getSnapshot'>,
-    private readonly notifications?: Pick<NotificationService, 'notify'>,
+    private readonly notifications?: Pick<NotificationService, 'notify'> & Partial<Pick<NotificationService, 'dismissByKey'>>,
     private readonly quickInput?: Pick<QuickInputService, 'pick'>,
     private readonly connectionOf?: (connectionId: string | undefined) => (ConnectionInfo & ConnectionAvailability) | undefined,
     private readonly readOnlyOptionId?: number,
@@ -402,6 +404,20 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     return true
   }
 
+  /**
+   * One formatter notice per editor: each run's outcome replaces the last one's, whose sentence names lines that may
+   * have moved since (Format Document on a large script reports skipped statements by line).
+   */
+  private formatNoticeKey(model: editor.ITextModel): string {
+    let key = this.noticeKeys.get(model)
+    if (key === undefined) this.noticeKeys.set(model, key = `sql-format:${++this.noticeCount}`)
+    return key
+  }
+
+  private notifyFormat(model: editor.ITextModel, input: ToastInput): void {
+    this.notifications?.notify({ ...input, key: this.formatNoticeKey(model) })
+  }
+
   private async runFormat(
     target: editor.IStandaloneCodeEditor | undefined,
     model: editor.ITextModel,
@@ -425,7 +441,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   ): Promise<FormatDocumentOutcome> {
     if (!this.api.formatSql) {
       const message = 'SQL formatting is unavailable.'
-      this.notifications?.notify({ severity: 'error', message })
+      this.notifyFormat(model, { severity: 'error', message })
       return { status: 'error', message }
     }
     if (this.disposed || model.isDisposed()) return { status: 'stale', message: 'Editor is no longer available.' }
@@ -433,7 +449,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     if (isReadOnlyEditor(target, this.readOnlyOptionId)) {
       const message = 'Cannot format a read-only editor.'
       if (!opts.isAutomatic) {
-        this.notifications?.notify({ severity: 'info', message })
+        this.notifyFormat(model, { severity: 'info', message })
       }
       return { status: 'cancelled', message }
     }
@@ -509,7 +525,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     if (isStale()) return { status: 'stale', message: 'Formatting skipped because the buffer changed.' }
 
     if (!res.ok) {
-      this.notifications?.notify({ severity: 'error', message: res.error })
+      this.notifyFormat(model, { severity: 'error', message: res.error })
       return { status: 'error', message: res.error }
     }
 
@@ -547,7 +563,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     // Hard abort invariant: NEVER mutate editor buffer when verification aborts!
     if (formatted.aborted) {
       const message = `SQL formatting aborted (source preserved): ${formatted.abortReason ?? 'Verification failed.'}`
-      this.notifications?.notify({ severity: 'error', message })
+      this.notifyFormat(model, { severity: 'error', message })
       return { status: 'aborted', message, report: formatted.report }
     }
 
@@ -581,7 +597,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
         : fallbackSpans.length > 0
           ? `Format lint (${resolved.name}): ${describeSkippedFallbackSpans(fallbackSpans)}.`
           : `Format lint (${resolved.name}): no formatting issues found.`
-      this.notifications?.notify({
+      this.notifyFormat(model, {
         severity: fallbackSpans.length > 0 && !wouldChange ? 'warning' : 'info',
         message: msg,
         ...fallbackSpans.length > 0 && this.onOpenStudio ? { actions: [{ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() }] } : {}
@@ -595,13 +611,13 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
         : `Already formatted (${resolved.name}).`
       if (!opts.silentNoChange) {
         if (fallbackSpans.length > 0) {
-          this.notifications?.notify({
+          this.notifyFormat(model, {
             severity: 'warning',
             message: msg,
             ...this.onOpenStudio ? { actions: [{ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() }] } : {}
           })
         } else {
-          this.notifications?.notify({ severity: 'info', message: msg })
+          this.notifyFormat(model, { severity: 'info', message: msg })
         }
       }
       return { status: 'unchanged', message: msg, report: formatted.report }
@@ -610,7 +626,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     // Defense-in-depth: never apply unconfirmed Rewrite-class edits on automatic triggers.
     if (opts.isAutomatic && effectiveBehavior.confirmRewriteDiff && formatted.report.changedTokensByClass.rewrite > 0) {
       const message = 'Skipped automatic SQL formatting: unconfirmed Rewrite changes require manual Format Document.'
-      this.notifications?.notify({ severity: 'warning', message })
+      this.notifyFormat(model, { severity: 'warning', message })
       return { status: 'cancelled', message, report: formatted.report }
     }
 
@@ -619,7 +635,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       if (!opts.confirmRewrite && !this.quickInput) {
         // Fail closed when confirmation UI is unavailable.
         const message = 'SQL formatting cancelled: Rewrite confirmation UI is unavailable.'
-        this.notifications?.notify({ severity: 'warning', message })
+        this.notifyFormat(model, { severity: 'warning', message })
         return { status: 'cancelled', message, report: formatted.report }
       }
       const rewriteCount = formatted.report.changedTokensByClass.rewrite
@@ -797,11 +813,14 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       ? `Formatted SQL (${describeSkippedFallbackSpans(fallbackSpans)}).`
       : `Applied "${resolved.name}" to the active editor.`
     if (!opts.silentNoChange && fallbackSpans.length > 0) {
-      this.notifications?.notify({
+      this.notifyFormat(model, {
         severity: 'warning',
         message: appliedMsg,
         ...this.onOpenStudio ? { actions: [{ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() }] } : {}
       })
+    } else {
+      // The text changed, so an earlier run's warning names lines that have moved; this run raised none in its place.
+      this.notifications?.dismissByKey?.(this.formatNoticeKey(model), { silent: true })
     }
     return { status: 'applied', message: appliedMsg, report: formatted.report }
   }
@@ -877,7 +896,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     const pos = target.getPosition()
     if (!model || !pos || model.isDisposed()) return false
     if (isReadOnlyEditor(target, this.readOnlyOptionId)) {
-      this.notifications?.notify({ severity: 'info', message: 'Cannot format a read-only editor.' })
+      this.notifyFormat(model, { severity: 'info', message: 'Cannot format a read-only editor.' })
       return false
     }
     if (!this.api.resolveStatement) {
@@ -903,7 +922,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       const message = !resolvedStmt.ok
         ? resolvedStmt.error
         : (resolvedStmt.value.notes.join(' ').trim() || 'No statement found at caret.')
-      this.notifications?.notify({ severity: 'warning', message })
+      this.notifyFormat(model, { severity: 'warning', message })
       return false
     }
     const r = resolvedStmt.value.primaryRange

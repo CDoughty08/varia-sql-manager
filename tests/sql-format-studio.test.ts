@@ -51,6 +51,7 @@ import {
 import { googleSqlLanguageId } from '../src/renderer/src/languages/googlesql'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { QueryDocument } from '../src/renderer/src/documents'
+import { NotificationService } from '../src/renderer/src/core/notifications'
 import type { editor } from 'monaco-editor'
 import * as monacoApi from 'monaco-editor/editor/editor.api.js'
 
@@ -4332,6 +4333,50 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       host.remove()
       ;(window as unknown as { varia: unknown }).varia = prevVaria
       svc.dispose()
+    }
+  })
+})
+
+describe('SqlFormattingService notices', () => {
+  // A large script's skipped statements are reported by line, and the lines move as the script is formatted or edited:
+  // each run's outcome replaces the last one's for that editor, and a clean run takes a stale warning away.
+  it('keeps one formatter notice per editor, the latest run\'s', async () => {
+    const spanResult = (formattedSql: string, startLine: number, changed: boolean) => makeFormatResult(formattedSql, {
+      changed,
+      report: {
+        verified: true, idempotent: true, changed, wouldChange: changed, lintOnly: false, aborted: false, linesOverWidth: 0,
+        changedTokensByClass: { layout: changed ? 1 : 0, casing: 0, normalize: 0, rewrite: 0 }, inactiveRules: [], conflicts: [],
+        skippedSpans: [{ kind: 'parseError', startLine, endLine: startLine + 12, reason: 'Unsupported syntax' }],
+        ambiguousColumns: [], directivesSeen: [], sentinelsMasked: 0
+      }
+    })
+    const notifications = new NotificationService()
+    const formatSql = vi.fn()
+    const svc = new SqlFormattingService({ formatSql } as unknown as SqlFormattingApi, makeSettings(), notifications, undefined, undefined, undefined, () => {})
+    const m = createFakeModel('select 1')
+    const ed = createFakeCodeEditor(m.model)
+    const other = createFakeCodeEditor(createFakeModel('select 2').model)
+    const messages = () => notifications.getSnapshot().visible.map(toast => toast.message)
+    try {
+      // The first run formats and skips a statement; running again on the result reports it at its new lines.
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('SELECT 1', 40, true) })
+      expect(await svc.formatDocument(ed.editor, undefined)).toBe(true)
+      expect(messages()).toEqual([expect.stringMatching(/^Formatted SQL \(Skipped 1 .*lines 40–52/)])
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('SELECT 1', 38, false) })
+      expect(await svc.formatDocument(ed.editor, undefined)).toBe(false)
+      expect(messages()).toEqual([expect.stringMatching(/lines 38–50.*source left unchanged\.$/)])
+      // Another editor's notice is its own.
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('select 2', 3, false) })
+      await svc.formatDocument(other.editor, undefined)
+      expect(messages()).toHaveLength(2)
+      // A clean run on the first editor takes its stale warning away and leaves the other's.
+      m.setValue('select 1 -- edited')
+      formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult('SELECT 1 -- edited') })
+      expect(await svc.formatDocument(ed.editor, undefined)).toBe(true)
+      expect(messages()).toEqual([expect.stringMatching(/lines 3–15/)])
+    } finally {
+      svc.dispose()
+      notifications.dispose()
     }
   })
 })

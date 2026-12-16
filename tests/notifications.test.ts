@@ -332,12 +332,15 @@ describe('toast stack', () => {
     expect(repeated).not.toContain('toast-stack-header')
     const [messageId, countId] = /aria-describedby="([^" ]+) ([^"]+)"/.exec(repeated)!.slice(1)
     expect(repeated).toContain(`<p id="${messageId}" class="toast-message">Formatting skipped 2 regions.</p>`)
-    expect(repeated).toContain(`<span id="${countId}" class="toast-count" title="Shown 3 times"><span aria-hidden="true">×3</span><span class="visually-hidden">Shown 3 times</span></span>`)
+    expect(repeated).toContain(`<span id="${countId}" class="toast-count" title="Shown 3 times"><span aria-hidden="true">3</span><span class="visually-hidden">Shown 3 times</span></span>`)
     for (let index = 0; index < 4; index++) notifications.notify({ severity: 'info', message: `I${index}.` })
     const stacked = renderToStaticMarkup(createElement(Toasts, { snapshot: notifications.getSnapshot(), notifications: noop }))
-    expect(stacked).toContain('<section class="toast-stack" aria-label="Notifications"><div class="toast-stack-header"><span class="toast-stack-count" aria-live="polite" aria-atomic="true">5 notifications</span>'
+    expect(stacked).toContain('<section class="toast-stack" aria-label="Notifications"><div class="toast-stack-header"><span class="toast-stack-count">5 notifications</span>'
       + '<button type="button" class="toast-clear-all" aria-label="Clear all notifications" title="Clear All Notifications"><span class="codicon codicon-clear-all" data-icon="clear-all" aria-hidden="true"></span>Clear all</button></div>')
     expect(stacked).toContain('<p class="toast-more">2 more notifications</p>')
+    // The count is read inside the Notifications region, not announced: the live regions already read each new toast,
+    // and an auto-hide the user did not cause should not speak.
+    expect(stacked.slice(stacked.indexOf('toast-stack-header'))).not.toContain('aria-live')
     // The header is no toast: the stack's groups are still only the toasts.
     expect([...stacked.matchAll(/role="group"/g)]).toHaveLength(notificationLimits.visible)
     notifications.setTucked(true)
