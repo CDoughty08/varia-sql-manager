@@ -275,6 +275,18 @@ internal static partial class TsqlQueryHintChecks
             "keep set input, set result and assignment distinct and never pair a partial width");
 
         const string narrow = "SELECT CAST('private' AS varchar(3)), CAST(N'abc ' AS nvarchar(3)), ISNULL(CAST(NULL AS varchar(3)), 'abcdef')";
+        foreach (var (family, sql) in new[]
+        {
+            ("narrowing", "INSERT dbo.Unknown VALUES (CAST('abcdef' AS varchar(3)))"),
+            ("implicitConversion", "DECLARE @n smallint, @b bigint; INSERT dbo.Unknown VALUES (@n + @b)")
+        })
+        {
+            var unboundRow = await Bind(service, sql, families: [family]);
+            check(unboundRow.Edges.Count == 0 && unboundRow.Items.All(i => i.Kind != "target" && i.Destination is null) &&
+                unboundRow.Items.Single(i => i.Kind == "conversion").Conversion is { Context: "expression" } inside &&
+                inside.Explicit == (family == "narrowing"),
+                "a VALUES expression proves its own conversions even when the destination columns are unknown");
+        }
         var explicitResult = await Bind(service, narrow, families: ["narrowing"]);
         var evidence = explicitResult.Items.Where(i => i.Conversion is not null).Select(i => i.Conversion).ToArray();
         check(evidence is [
