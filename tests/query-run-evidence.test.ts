@@ -294,6 +294,59 @@ describe('independent retained execution links', () => {
     expect(f.service.openPlan(f.id, req.requestId, id, () => true)).toBe(false)
     expect(api).toHaveBeenCalledOnce()
   })
+
+  it.each(['off', 'actual only', 'both', 'missing scope', 'disabled during estimate'])('keeps a verified session through a successful estimate, %s', async mode => {
+    const f = fixture()
+    await f.queries.execute(f.id)
+    const reuse = { session: 'reuse', schema: false, contextEpoch: epoch }
+    expect(f.service.executionContext(f.id)?.request).toEqual(reuse)
+    f.options.enabled = false
+    f.options.actual = mode === 'actual only' || mode === 'both'
+    const observe = mode !== 'off' && mode !== 'actual only'
+    f.options.estimated = observe
+    const api = vi.fn<NonNullable<QueryApi['estimatePlan']>>(async req => {
+      if (mode === 'disabled during estimate') { f.options.estimated = false; f.publish() }
+      return { ok: true, value: { database: 'master', session: { spid: 42 },
+        plans: [{ xml: '<plan/>', batchNumber: 1, iteration: 1 }],
+        ...req.observeScope && mode !== 'missing scope' && { scope: { requestId: req.requestId, start: 0, end: req.sql.length, wholeRun: false } } } }
+    })
+    f.api.estimatePlan = api
+    const published: unknown[] = []
+    const stop = f.queries.subscribe(() => {
+      if (f.queries.getSnapshot()[f.id]?.estimated?.result) published.push(f.service.executionContext(f.id)?.request)
+    })
+    await f.queries.estimate(f.id, 'session')
+    stop()
+    expect(api).toHaveBeenCalledOnce()
+    expect(api.mock.calls[0][0].observeScope).toBe(observe ? true : undefined)
+    expect(published).toEqual([reuse])
+    expect(f.service.executionContext(f.id)?.request).toEqual(reuse)
+    expect(f.evidence()?.kind).toBe(mode === 'both' ? 'estimate' : undefined)
+  })
+
+  it.each(['new', 'unverified', 'ended', 'replaced', 'missing', 'spid', 'login', 'generation', 'binding'])('never infers session proof from a plan or a matching SPID, %s', async change => {
+    const f = fixture()
+    if (change === 'unverified') f.api.execute.mockImplementationOnce(async req => ({ ok: true, value: f.reply(req, { runProof: undefined }) }))
+    if (change !== 'new') await f.queries.execute(f.id)
+    const prior = f.queries.getSnapshot()[f.id]?.session
+    if (change !== 'new' && change !== 'unverified') expect(f.service.executionContext(f.id)?.request.session).toBe('reuse')
+    f.options.estimated = true
+    f.api.estimatePlan = async req => {
+      if (change === 'ended') f.queries.sessionEnded(f.id)
+      if (change === 'replaced') Object.assign(f.queries.getSnapshot()[f.id], { session: { ...prior } })
+      if (change === 'generation') f.connection.generation++
+      if (change === 'binding') f.connection.bindingRevision = 2
+      return { ok: true, value: { database: 'master',
+        session: change === 'missing' ? undefined : { spid: change === 'spid' ? 43 : 42, ...change === 'login' && { login: 'other' } },
+        plans: [{ xml: '<plan/>', batchNumber: 1, iteration: 1 }],
+        scope: { requestId: req.requestId, start: 0, end: req.sql.length, wholeRun: false } } }
+    }
+    await f.queries.estimate(f.id, 'session')
+    expect(f.queries.getSnapshot()[f.id].session?.spid).toBe(change === 'missing' ? undefined : change === 'spid' ? 43 : 42)
+    expect(f.service.executionContext(f.id)).toBeUndefined()
+    if (change === 'new' || change === 'unverified') expect(f.evidence()?.kind).toBe('estimate')
+    else expect(f.evidence()).toBeUndefined()
+  })
 })
 
 describe('guarded statement dispatch', () => {

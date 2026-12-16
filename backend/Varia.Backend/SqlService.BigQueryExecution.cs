@@ -983,7 +983,7 @@ internal sealed partial class SqlService
                     && !running.Superseded && !session.ActiveCancelled && KnownDefaults())
                 {
                     // Only a verified first job created by this tab proves initially unset session variables.
-                    // Adopted sessions, scripts and queries mentioning defaults must still read those values.
+                    // Adopted sessions, unverified scripts and queries mentioning defaults must still read those values.
                     if (requestedSession && observedSession is null && session.Id is not null && verifiedJob
                         && !session.HasKnownDefaults && !defaultsUse.Mentions)
                         session.SetDefaults(null, null, false);

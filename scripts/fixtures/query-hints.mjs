@@ -2,7 +2,7 @@ import { expect } from './smoke.mjs'
 import { conversionSql, cteInput, cteOutput, fullKeySample, googleStarSample, groupedSample, hintBatch, hintInsert, hintJob, hintParameter, hintPositional, hintRead, hintSamples, hintWrite, implicitSample, keySample, importSample, inferenceSample, inspectionSample, namedSample, nestedSample, scopeSample, scriptJob, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus, peekCard,
-  gridCell, hideOutput, messages, movePane, outputPane, pane, queryHintHistory, queryHintPlanHistory, queryHintJobDetails, queryHintJobStatements, resultGrid, resultTab, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryHintParameter, queryTraceHighlights,
+  gridCell, hideOutput, liveGrid, messages, movePane, outputPane, pane, queryHintHistory, queryHintPlanHistory, queryHintJobDetails, queryHintJobStatements, resultGrid, resultTab, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryHintParameter, queryTraceHighlights,
   queryRunCost, queryRunReview,
   quickFixMenu, quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice
 } from './ui.mjs'
@@ -655,7 +655,7 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
   expect((await languageCalls('query.execute')).at(-1).params.runHints).toMatchObject({ session: 'reuse', schema: true })
   await hide()
   await expect(shows('View in history')).toBeVisible()
-  await captureEditor(page, provider + '-last-run')
+  await captureEditor(page, provider + '-last-run', 170, 940)
   await openHistory('View in history', original, 'history')
   if (!big) {
     await openPlan('actual')
@@ -675,6 +675,7 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     await shows('View job').click()
     await expect(queryHintJobDetails(page)).toContainText(hintJob.jobId)
     await expect(queryHintJobDetails(page)).toContainText('orders')
+    await expect(gridCell(liveGrid(page, 'Jobs'), 0, 1)).toHaveText(hintJob.jobId)
     await page.screenshot({ path: imagePath('bigquery-view-job') })
     const lookups = (await languageCalls('bigquery.jobs.get')).slice(jobs)
     expect(lookups).toHaveLength(1)
@@ -759,14 +760,31 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     await shows('Result 2 · View job').click()
     await expect(queryHintJobDetails(page)).toContainText(scriptJob.jobId + '_2')
     await expect(queryHintJobDetails(page)).toContainText('returns')
+    await expect(gridCell(liveGrid(page, 'Jobs'), 0, 1)).toHaveText(scriptJob.jobId + '_2')
     await page.screenshot({ path: imagePath('bigquery-child-job') })
     expect((await languageCalls('bigquery.jobs.get')).at(-1).params).toMatchObject({ jobId: scriptJob.jobId + '_2', location: 'US' })
     await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
     await expect(queryHintJobDetails(page)).toBeHidden()
     await shows('Script · View job').click()
     await expect(queryHintJobDetails(page)).toContainText(scriptJob.jobId)
+    const grid = liveGrid(page, 'Jobs')
+    await expect(gridCell(grid, 0, 1)).toHaveText('▸ ' + scriptJob.jobId)
     await queryHintJobStatements(page, 'Show').click()
     await expect(queryHintJobStatements(page, 'Hide')).toBeVisible()
+    await expect(gridCell(grid, 0, 1)).toHaveText('▾ ' + scriptJob.jobId)
+    await expect(gridCell(grid, 1, 1)).toHaveText('↳ ' + scriptJob.jobId + '_1')
+    await expect(gridCell(grid, 2, 1)).toHaveText('↳ ' + scriptJob.jobId + '_2')
+    // The first sample sized Job ID for the parent alone. Fit it again so both suffixes are visible.
+    const header = await grid.getByRole('columnheader', { name: 'Job ID', exact: true }).boundingBox()
+    await page.mouse.dblclick(header.x + header.width - 1, header.y + header.height / 2)
+    await page.mouse.move(0, 0)
+    for (const row of [1, 2]) {
+      await expect.poll(() => gridCell(grid, row, 1).evaluate(cell => cell.scrollWidth <= cell.clientWidth)).toBe(true)
+    }
+    await page.screenshot({ path: imagePath('bigquery-script-statements') })
+    await queryHintJobStatements(page, 'Hide').click()
+    await expect(gridCell(grid, 0, 1)).toHaveText('▸ ' + scriptJob.jobId)
+    await expect(gridCell(grid, 1, 1)).toHaveCount(0)
     await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
     await expect(queryHintJobDetails(page)).toBeHidden()
   }
@@ -1551,7 +1569,7 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await page.keyboard.press(mod + '+Period')
   const fixes = quickFixMenu(page)
   await expect(fixes).toContainText('Expand SELECT *')
-  await page.screenshot({ path: imagePath('bigquery-wide-quick-fix') })
+  await fixes.screenshot({ path: imagePath('bigquery-wide-quick-fix') })
   await page.keyboard.press('Escape')
   await expect(fixes).toBeHidden()
 
@@ -1564,7 +1582,7 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await action.click()
   const { notice: confirm, cancel } = starExpansionNotice(page, 201)
   await expect(confirm).toBeVisible()
-  await page.screenshot({ path: imagePath('bigquery-wide-confirm') })
+  await confirm.screenshot({ path: imagePath('bigquery-wide-confirm') })
   await cancel.click()
   await expect(confirm).toBeHidden()
   expect(await snapshot(page)).toMatchObject({ text, version })

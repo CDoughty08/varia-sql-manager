@@ -1815,11 +1815,18 @@ function sessionTableResult(spec, prefix, rows) {
 }
 function hintJobSample(live, probe) {
   const spec = liveProbes[probe.probe]
-  const pinned = batchJobDetails(live.args.jobs?.[0]?.jobId)?.job ?? hintJobDetails.job
-  const result = sessionTableResult(spec.tables[0], '', [{
-    ...pinned, job: pinned.jobId, parent: pinned.parentJobId, mine: '1', hidden: '0', children: String(pinned.childCount ?? 0), state: 'Done', type: 'Query',
-    statement: pinned.statement, created: '2026-11-21 10:00:00', duration: '42 ms', user: 'ana@example.com'
-  }])
+  const { job, children } = batchJobDetails(live.args.jobs?.[0]?.jobId) ?? hintJobDetails
+  const expanded = live.args.expand?.some(item => item.jobId === job.jobId && item.location === job.location)
+  // The live grid carries text cells, even when Job Details uses numeric bytes and boolean flags.
+  const row = (value, prefix = '') => ({
+    jobId: prefix + value.jobId, job: value.jobId, parent: value.parentJobId, mine: '1', hidden: '0',
+    children: String(value.childCount ?? 0), state: 'Done', type: 'Query', statement: value.statement,
+    created: '2026-11-21 10:00:00', duration: '42 ms', user: 'ana@example.com', location: value.location,
+    processed: '1.00 KiB', billed: '1.00 KiB', varia: 'Yes', sql: value.sql
+  })
+  const rows = [row(job, job.statement === 'SCRIPT' ? expanded ? '▾ ' : '▸ ' : '')]
+  if (expanded) for (const child of children) rows.push(row(batchJobDetails(child.jobId).job, '    ↳ '))
+  const result = sessionTableResult(spec.tables[0], '', rows)
   const retired = live.kept.get(probe.probe)
   if (retired) stored.delete(retired[0])
   live.kept.set(probe.probe, [result.resultId])
@@ -2206,7 +2213,7 @@ function liveUpdate(id, params) {
     if ((patch.view !== undefined || patch.filter !== undefined || patch.clear?.some(item => item === 'view' || item === 'filter')) && !probe.paused) probe.dueAt = Math.min(probe.dueAt, now)
   }
   for (const track of params.track ?? []) live.probes.get(track.probe)?.tracks.set(track.table, track)
-  if (params.args) live.args = live.source === 'ssis.operations' || live.source === 'agent.jobs' || live.source === 'agent.history' || live.source === 'agent.errorLog' || live.source === 'server.errorLog' || live.source === 'agent.overview' ? { ...params.args } : { ...live.args, ...params.args }
+  if (params.args) live.args = live.source === 'bigquery.jobs' || live.source === 'ssis.operations' || live.source === 'agent.jobs' || live.source === 'agent.history' || live.source === 'agent.errorLog' || live.source === 'server.errorLog' || live.source === 'agent.overview' ? { ...params.args } : { ...live.args, ...params.args }
   // New args read again at once, as the backend's Reread of every probe does.
   if (params.args) for (const probe of live.probes.values()) if (!probe.paused) probe.dueAt = Math.min(probe.dueAt, now)
   if (params.paused !== undefined) { if (live.paused && !params.paused) for (const probe of live.probes.values()) resume(probe); live.paused = params.paused }
