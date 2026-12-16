@@ -820,7 +820,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                     mutated.Add(stmt[..at] + " -- c\n" + rest);
                     if (k + 1 < code.Count - 1)
                         mutated.Add(stmt[..at] + " -- c\n" + rest + " -- d\n");
-                    if (k + 1 < code.Count && rest.StartsWith(',')
+                    if (k + 1 < code.Count && rest.StartsWith(','))
                     {
                         mutated.Add(stmt[..at] + " -- c\n  , " + rest[1..].TrimStart(' '));
                         mutated.Add(stmt[..at] + " -- c\n, -- d\n" + rest[1..].TrimStart(' '));
