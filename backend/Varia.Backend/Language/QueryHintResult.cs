@@ -99,7 +99,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             item.Parent is not null || item.ReturnsRows is not null || item.Scope is null ||
             item.SetOperator is not null || item.Destination is not null || item.ValuesRow is not null ||
             item.Kind is "source" or "star" or "ordinal" && (item.Type is not null || item.Nullable is not null) ||
-            item.Kind is "star" or "ordinal" && item.Name is not null) throw Invalid();
+            item.Kind == "star" && item.Name is not null) throw Invalid();
         if (item.Kind != "output" && (item.Form is not null || item.AliasEnd is not null || item.AliasStart is not null) ||
             item.AliasStart is { } aliasStart && (request.Context.ProviderId != Providers.SqlServer ||
                 item.AliasEnd is not null || aliasStart < items[item.Scope!.Value].Span.Start ||
@@ -115,6 +115,9 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                 item.Clause == "groupBy" && request.Context.ProviderId != Providers.BigQuery ||
                 !request.Text.AsSpan(item.Span.Start, item.Span.End - item.Span.Start)
                     .SequenceEqual(number.ToString(System.Globalization.CultureInfo.InvariantCulture))) throw Invalid();
+            if (item.Name is { } local && (request.Context.ProviderId != Providers.SqlServer ||
+                items[item.Scope!.Value].DeclarationKind is not ("cte" or "derived") || output.Name?.Evidence != "syntax" ||
+                local.Evidence != "syntax" && local.Unknown != "unresolved")) throw Invalid();
         }
         else if (item.Output is not null || item.Clause is not null) throw Invalid();
         if (item.Kind != "star" && (item.Source is not null || item.Sources is not null) ||

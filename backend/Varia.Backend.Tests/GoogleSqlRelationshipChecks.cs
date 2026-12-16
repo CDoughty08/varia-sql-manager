@@ -7,14 +7,23 @@ namespace Varia.Backend.Tests;
 
 internal static partial class GoogleSqlQueryHintChecks
 {
-    private static BigQueryDetail OrdersWithKey() => BigQueryEntries.FromTable(NewtonsoftJsonSerializer.Instance.Deserialize<Table>("""
-        {"type":"TABLE","schema":{"fields":[
-          {"name":"CustomerId","type":"INTEGER","mode":"REQUIRED"},{"name":"Tenant","type":"INTEGER","mode":"REQUIRED"}]},
-        "tableConstraints":{"foreignKeys":[{"name":"fk_customer",
-          "referencedTable":{"projectId":"varia-emulator","datasetId":"Sales","tableId":"Customers"},
-          "columnReferences":[{"referencingColumn":"CustomerId","referencedColumn":"Id"},
-            {"referencingColumn":"TENANT","referencedColumn":"tenant"}]}]}}
-        """));
+    private static BigQueryDetail OrdersWithKey(bool shadow = false)
+    {
+        var table = NewtonsoftJsonSerializer.Instance.Deserialize<Table>("""
+            {"type":"TABLE","schema":{"fields":[
+              {"name":"CustomerId","type":"INTEGER","mode":"REQUIRED"},{"name":"Tenant","type":"INTEGER","mode":"REQUIRED"}]},
+            "tableConstraints":{"foreignKeys":[{"name":"fk_customer",
+              "referencedTable":{"projectId":"varia-emulator","datasetId":"Sales","tableId":"Customers"},
+              "columnReferences":[{"referencingColumn":"CustomerId","referencedColumn":"Id"},
+                {"referencingColumn":"TENANT","referencedColumn":"tenant"}]}]}}
+            """);
+        if (shadow) table.Schema.Fields.Add(new TableFieldSchema
+        {
+            Name = "C", Type = "RECORD", Mode = "NULLABLE",
+            Fields = [new TableFieldSchema { Name = "Id", Type = "INTEGER", Mode = "REQUIRED" }]
+        });
+        return BigQueryEntries.FromTable(table);
+    }
 
     private static BigQueryDetail CustomerKey() => BigQueryEntries.FromTable(NewtonsoftJsonSerializer.Instance.Deserialize<Table>("""
         {"type":"TABLE","schema":{"fields":[
@@ -56,6 +65,11 @@ internal static partial class GoogleSqlQueryHintChecks
             run(join + "o.CustomerId=c.Id", ["relationship"]).Items.All(i => i.Key is null) &&
             run(join + predicate, ["partialKey"]).Items.All(i => i.Key is null),
             "a missing GoogleSQL key pair is independent of relationship labels");
+        var shadow = join.Replace("KeyOrders", "StructOrders");
+        check(run(shadow + "o.CustomerId=c.Id", ["partialKey"]).Items.All(i => i.Key is null) &&
+            run("SELECT 1 FROM Sales.StructOrders o JOIN Sales.Customers buyer ON o.CustomerId=buyer.Id", ["partialKey"])
+                .Items.Any(i => i.Kind == "partialKey"),
+            "a same-named STRUCT column can hide an alias but an unrelated STRUCT cannot hide a key");
         foreach (var sql in new[] { join + "o.CustomerId=c.Id OR o.Tenant=c.Tenant", join + "CAST(o.CustomerId AS INT64)=c.Id",
             join + "o.CustomerId=c.Id AND o.Tenant=c.Id", join.Replace("KeyOrders", "Listed") + predicate,
             join.Replace("Customers", "customers") + predicate })
@@ -65,9 +79,29 @@ internal static partial class GoogleSqlQueryHintChecks
             [_, { Argument: { Routine: "procedure", Parameter: "amount", Literal: true, Type: "INT64", Mode: "IN" } },
                 { Argument: { Parameter: "result", Mode: "OUT", SameName: true, Literal: false } }],
             "GoogleSQL CALL preserves structured modes and exact argument order");
+        foreach (var showArguments in new[] { false, true })
+        {
+            var barrier = run("SELECT 1 AS n; CALL Sales.SaveAmount(1, result); SELECT 2 AS later",
+                showArguments ? ["outputType", "argument"] : ["outputType"]);
+            check(barrier.IsIncomplete && barrier.Items.Count(i => i.Type is not null) == 1 &&
+                barrier.Items.Any(i => i is { Name.Value: "n", Type: not null }) &&
+                barrier.Items.Count(i => i.Argument is not null) == (showArguments ? 2 : 0),
+                "CALL stops later inference and leaves earlier projections intact independently of argument hints");
+        }
         check(run("SELECT Sales.fee(1)", ["argument"]).Items is
             [_, { Argument: { Routine: "udf", Parameter: "price", Type: "NUMERIC" } }],
             "qualified GoogleSQL functions read structured roles only");
+        check(run("SELECT NET.HOST('x')", ["argument"]).Items.All(i => i.Argument is null) &&
+            run("SELECT `varia-emulator`.NET.HOST('x')", ["argument"]).Items.Any(i => i.Argument?.Parameter == "userInput"),
+            "a namespaced built-in cannot borrow the signature of an indexed dataset routine");
+        const string wrapped = "SELECT SUBSTR((t.value), (t.position), (3)) FROM t";
+        var args = Bind(wrapped, ["argument"]).Items.Where(i => i.Argument is not null).ToArray();
+        check(args is [{ Argument.SameName: true }, { Argument.SameName: true }, { Argument.Literal: true }] &&
+            wrapped[args[0].Span.Start..args[0].Span.End] == "(t.value)",
+            "argument filters see through parentheses without changing the argument site");
+        check(Bind("SELECT SUBSTR('abc', 1 + *)", ["argument"]).Items.All(i => i.Argument is null) &&
+            Bind("SELECT SUBSTR('abc', COUNT(*), 2 * 3)", ["argument"]).Items.Count(i => i.Argument is not null) == 3,
+            "malformed scalar stars cannot supply arguments, but count and multiplication remain eligible");
         const string nested = "SELECT /* 😀 */ STRPOS(SUBSTR('abc', 2), 'b')";
         var slots = Bind(nested, ["argument"]).Items.Where(i => i.Kind == "argument").ToArray();
         check(slots.Select(i => i.Argument?.Parameter).SequenceEqual(["value", "subvalue", "value", "position"]) &&
@@ -153,6 +187,17 @@ internal static partial class GoogleSqlQueryHintChecks
         check(write.Items.Where(i => i.Kind == "target").ToArray() is [{ Name.Value: "a", Implicit: true },
             { Name.Value: "b", Implicit: true }] && write.Edges.Count(e => e.Kind == "assigns") == 4,
             "GoogleSQL plain script-local target order applies independently to each VALUES row");
+        const string declared = "CREATE TEMP TABLE a(n INT64); ";
+        foreach (var tail in new[] { "VALUES (1)", "SELECT 1" })
+        {
+            var separate = Bind(declared + "CREATE TEMP TABLE b AS SELECT 1 AS x; INSERT b " + tail + "; INSERT a " + tail,
+                ["insertTarget"]);
+            var replaced = Bind(declared + "CREATE OR REPLACE TEMP TABLE a AS SELECT 1 AS x; INSERT a " + tail, ["insertTarget"]);
+            check(separate.Items.Where(i => i.Kind == "target").ToArray() is [{ Name.Value: "n", Scope: { } root }] &&
+                separate.Items[root].Destination is ["a"] && separate.Edges.Count(e => e.Kind == "assigns") == 1 &&
+                replaced.Items.All(i => i.Kind != "target") && replaced.Edges.All(e => e.Kind != "assigns"),
+                "a CTAS shadow cannot borrow the first declaration's implicit columns, even after replacement");
+        }
         check(Bind("CREATE TEMP TABLE temp_rows(a INT64, b STRING); INSERT temp_rows SELECT 1, 'a'", ["insertTarget"]).Edges.Count == 2 &&
             Bind("CREATE TEMP TABLE t(a INT64, b STRING); INSERT t SELECT 1", ["insertTarget"]).Edges.Count == 0 &&
             run("INSERT Sales.Customers VALUES(1,2)", ["insertTarget"]).Edges.Count == 0 &&

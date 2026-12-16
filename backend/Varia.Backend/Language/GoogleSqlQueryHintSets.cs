@@ -48,8 +48,18 @@ internal sealed partial class GoogleSqlQueryHints
     private bool MapBranches(GoogleSqlQueryExpression query, QueryHintSpan span, GoogleSqlInsertStatement? insert,
         int? parent, Definition? definition)
     {
+        // The outer projection may still use a direct, named list even when this body
+        // has no bindable inputs. Do not open a partial scope or give it a declaration ID.
+        if (request.WantsStars && definition is { Kind: "cte" or "derived" or null } &&
+            query is GoogleSqlSelectExpression local && NeedsShapeOnly(local) && Shape(local) is { } columns)
+        {
+            definition.Unknown = true;
+            definition.StarColumns = columns;
+            facts.Incomplete("unsupported");
+            return true;
+        }
         var branches = new List<Branch>();
-        if (!Branches(query, branches, definition is not null)) return Reject("unsupported");
+        if (!Branches(query, branches, definition is not null, insert is not null && inserts)) return Reject("unsupported");
         if (insert is not null && !Projects && !inserts && !Follow && !stars && branches.Count == 1) return true;
 
         // Never pair a prefix of a mismatched positional set. Named sets can have unmatched
@@ -102,12 +112,16 @@ internal sealed partial class GoogleSqlQueryHints
         // A nested definition can share a parent with unrelated branches, so it is
         // not a self-contained route. Never treat a named subset as positional.
         string? wildcardMatch = null;
-        if (!known && definition is null && (sets || inserts || Follow) && (branches.Count > 1 || destination > 0))
+        var demand = StarDemand.None;
+        if (!known && definition is null &&
+            (destination > 0 && (inserts || Follow) || branches.Count > 1 && (sets || Follow)))
         {
             if (!named) wildcardMatch = "position";
             else if (branches.Skip(1).All(b => b.Operator is
                 { MatchMode: null, MatchColumns: null, ColumnMatchKeywords: [var firstKeyword, _] } &&
                 (firstKeyword.IsKeyword("BY") || firstKeyword.IsKeyword("STRICT")))) wildcardMatch = "name";
+            // An unsupported name order can retain direct local sources without requesting a catalog shape.
+            demand = wildcardMatch is null ? StarDemand.LocalOnly : StarDemand.Full;
         }
         var starts = new int[branches.Count];
         var armScopes = wildcardMatch is null ? null : new int[branches.Count];
@@ -118,7 +132,9 @@ internal sealed partial class GoogleSqlQueryHints
             var declares = index == 0 ? definition : null;
             var site = declares is not null || root is null ? span : Span(select);
             if (armScopes is not null) armScopes[index] = next;
-            if (!Project(select, site, root, op, declares, out starts[index])) return false;
+            if (!Project(select, site, root, op, declares, out starts[index], out var detachedStar, demand)) return false;
+            // Keep projecting siblings, but a session star without a binding precludes the entire route.
+            if (detachedStar) wildcardMatch = null;
         }
         // A later unsupported FROM expression must not leave an apparently valid route prefix.
         if (wildcardMatch is not null && armScopes is not null)
@@ -208,8 +224,11 @@ internal sealed partial class GoogleSqlQueryHints
     }
 
     // Long unparenthesized UNION ALL chains are left-deep, independent of the parser's depth limit.
-    private bool Branches(GoogleSqlQueryExpression query, List<Branch> branches, bool local)
+    private bool Branches(GoogleSqlQueryExpression query, List<Branch> branches, bool local, bool mapsInput)
     {
+        // Projection facts survive joins without tracing. A mapping alone still needs an
+        // INSERT input, a set arm or one of their local definitions.
+        mapsInput |= local && (inserts || sets);
         // A trailing ORDER BY or LIMIT belongs at the end of the entire chain. A grouped
         // arm can also have its own clauses inside the parentheses.
         var pending = new Stack<(GoogleSqlQueryExpression, GoogleSqlSetOperationExpression?, bool)>();
@@ -222,7 +241,8 @@ internal sealed partial class GoogleSqlQueryHints
             {
                 case GoogleSqlSelectExpression select when Flat(select) || SimpleProjection(select) &&
                     (Follow || select.FromClause?.Source is GoogleSqlSubqueryTableExpression ||
-                        request.WantsStars && (local || select.Items.Any(Star))):
+                     select.FromClause?.Source is GoogleSqlJoinTableExpression && (mapsInput || Projects) ||
+                     request.WantsStars && (local || select.Items.Any(Star))):
                     if (!allowTail && (select.OrderByClause is not null || select.LimitClause is not null)) return false;
                     if (HasInvalidOperand(select)) return false;
                     branches.Add(new(select, operation));
@@ -233,6 +253,7 @@ internal sealed partial class GoogleSqlQueryHints
                     pending.Push((parens.Inner, operation, true));
                     break;
                 case GoogleSqlSetOperationExpression { ModifierKeyword: { } modifier } set:
+                    mapsInput |= sets;
                     if (!allowTail && (set.OrderByClause is not null || set.LimitClause is not null)) return false;
                     if (ordinals && set.OrderByClause is not null) facts.Incomplete("unsupported");
                     if (!modifier.IsKeyword("DISTINCT") && !(set.OperatorKeyword.IsKeyword("UNION") && modifier.IsKeyword("ALL"))) return false;

@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 
 namespace Varia.Backend.Language;
@@ -16,6 +18,7 @@ internal sealed partial class TsqlQueryHints
     // case-ambiguous use must not fall through to a permanent table. References require exact spelling.
     private readonly Dictionary<string, Definition?> ctes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Definition?> temps = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> droppedTemps = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Definition?> tableVariables = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<int> incompleteOutputs = [];
     private readonly HashSet<int> written = [];
@@ -25,7 +28,7 @@ internal sealed partial class TsqlQueryHints
 
     private bool SourceFree(ScalarExpression? value) => value is IntegerLiteral or NumericLiteral or StringLiteral or NullLiteral
         or RealLiteral or BinaryLiteral or MoneyLiteral ||
-        value is VariableReference variable && sourceFreeLocals.GetValueOrDefault(variable.Name) == variable.Name;
+        value is VariableReference variable && sourceFreeLocals.GetValueOrDefault(Key(variable.Name)) == variable.Name;
 
     private void InvalidateAssignments(QueryExpression expression)
     {
@@ -39,7 +42,7 @@ internal sealed partial class TsqlQueryHints
             {
                 case QuerySpecification select:
                     foreach (var item in select.SelectElements)
-                        if (item is SelectSetVariable assignment) sourceFreeLocals.Remove(assignment.Variable.Name);
+                        if (item is SelectSetVariable assignment) sourceFreeLocals.Remove(Key(assignment.Variable.Name));
                     break;
                 case QueryParenthesisExpression wrapper: pending.Push(wrapper.QueryExpression); break;
                 case BinaryQueryExpression set:
@@ -50,7 +53,26 @@ internal sealed partial class TsqlQueryHints
         }
     }
 
-    private static string Key(string value) => value.TrimEnd(' ');
+    // Only for possible collisions, shadowing and invalidation. A collision cannot prove
+    // identity. LocalInput, BindField and SourceFree still require the original spelling.
+    private static string Key(string value)
+    {
+        var name = value.TrimEnd(' ');
+        if (Ascii.IsValid(name) || !Safe(name)) return name;
+        var key = new StringBuilder(name.Length);
+        foreach (var rune in name.Normalize(NormalizationForm.FormKD).EnumerateRunes())
+        {
+            if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark or
+                UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark) continue;
+            if (rune.Value == 'ı') key.Append('I');
+            else if (rune.Value is 'ß' or 'ẞ') key.Append("ss");
+            // After width and voicing decomposition, fold corresponding katakana
+            // and hiragana (including the iteration mark) for kana-insensitive writes.
+            else if (rune.Value is >= 0x30a1 and <= 0x30f6 or 0x30fd) key.Append((char)(rune.Value - 0x60));
+            else key.Append(rune);
+        }
+        return key.ToString().TrimEnd(' ');
+    }
     private static bool Safe(string? value) => QueryHintRequest.SafeLabel(value, 128);
     private static bool Temp(SchemaObjectName path) => path.Identifiers is [var name] &&
         name.Value.StartsWith('#') && !name.Value.StartsWith("##", StringComparison.Ordinal) && Safe(name.Value);
@@ -70,7 +92,7 @@ internal sealed partial class TsqlQueryHints
         if (variable && variables.ContainsKey(name.Value))
         {
             variables[name.Value] = null;
-            sourceFreeLocals.Remove(name.Value);
+            sourceFreeLocals.Remove(key);
             definitions[key] = null;
             facts.Incomplete("ambiguous");
             return;
@@ -117,11 +139,23 @@ internal sealed partial class TsqlQueryHints
             }
         }
         if (names is { Count: > 0 })
+        {
+            // ORDER BY sees the inner SELECT's names, before a CTE or derived table renames them.
+            // An unnamed expression must keep using its text even once it has a public name.
+            for (var i = first + count; ordinals && i < slots.Count; i++)
+            {
+                var site = slots[i].Item;
+                if (site.Kind != "ordinal" || site.Scope != scope || site.Output is not { } id) continue;
+                var local = slots[id].Item.Name;
+                if (local?.Value != names[id - first].Value)
+                    slots[i] = (site with { Name = local ?? new QueryHintFacet<string>(null, Unknown: "unresolved") }, null);
+            }
             for (var i = 0; i < count; i++)
             {
                 var (item, column) = slots[first + i];
                 slots[first + i] = (item with { Name = new(names[i].Value, "syntax") }, column);
             }
+        }
         return new(scope, slots[scope].Item.Declaration!, fields);
     }
 
@@ -172,10 +206,12 @@ internal sealed partial class TsqlQueryHints
         if (With(select.WithCtesAndXmlNamespaces, scope)) temps[key] = QueryDefinition(select.QueryExpression, null, scope, 0);
     }
 
+    private const int MaxJoinedSources = 32;
+
     private List<Input>? Sources(QuerySpecification query, int scope, int depth)
     {
         if (query.FromClause is null) return [];
-        if (depth >= 16) return null;
+        if (depth >= 16 || query.FromClause.TableReferences.Count > MaxJoinedSources) return null;
         var inputs = new List<Input>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var predicates = new List<BooleanExpression>();
@@ -184,7 +220,7 @@ internal sealed partial class TsqlQueryHints
         {
             var (reference, extend) = next;
             token.ThrowIfCancellationRequested();
-            if (OverBudget || inputs.Count >= 32) return null;
+            if (OverBudget || inputs.Count + pending.Count >= MaxJoinedSources) return null;
             Input? item;
             switch (reference)
             {
@@ -207,7 +243,18 @@ internal sealed partial class TsqlQueryHints
                     if (path.Length == 1 && ctes.TryGetValue(key, out var cte))
                         item = LocalInput(cte, path[0], table.SchemaObject, table.Alias);
                     else if (path[^1].StartsWith('#'))
-                        item = Temp(table.SchemaObject) ? LocalInput(temps.GetValueOrDefault(key), path[0], table.SchemaObject, table.Alias) : null;
+                    {
+                        if (!Temp(table.SchemaObject)) return null;
+                        // Keep explicit expressions in every scope. An undeclared session table
+                        // cannot supply a column, resolve a star or stand in for part of a join.
+                        if (query.FromClause.TableReferences is [NamedTableReference] &&
+                            !temps.ContainsKey(key) && !droppedTemps.Contains(key) && (table.Alias is null || Safe(table.Alias.Value)))
+                        {
+                            facts.Incomplete("unresolved");
+                            return [];
+                        }
+                        item = LocalInput(temps.GetValueOrDefault(key), path[0], table.SchemaObject, table.Alias);
+                    }
                     else item = new(path, Span(table.SchemaObject), table.Alias?.Value, null, table);
                     break;
                 case VariableTableReference variable:
@@ -232,6 +279,10 @@ internal sealed partial class TsqlQueryHints
             definition?.Name == name ? new([name], Span(span), alias?.Value, definition, null) : null;
     }
 
+    private static bool PossibleCteTarget(SchemaObjectName path, WithCtesAndXmlNamespaces? clause) =>
+        path.Identifiers.Count == 1 && clause?.CommonTableExpressions.Any(cte =>
+            Key(cte.ExpressionName.Value).Equals(Key(path.BaseIdentifier.Value), StringComparison.OrdinalIgnoreCase)) == true;
+
     // Bind the SELECT against the old state first. Even skipped and unsupported INSERTs can write
     // a local table through a qualified name, an updatable CTE or a secondary OUTPUT INTO target.
     private void InvalidateWrites(InsertStatement statement)
@@ -241,8 +292,7 @@ internal sealed partial class TsqlQueryHints
         if (insert.OutputIntoClause?.IntoTable is NamedTableReference output) Retire(output.SchemaObject);
         if (insert.Target is not NamedTableReference table) return;
         var path = table.SchemaObject;
-        if (path.Identifiers.Count == 1 && statement.WithCtesAndXmlNamespaces?.CommonTableExpressions.Any(cte =>
-            Key(cte.ExpressionName.Value).Equals(Key(path.BaseIdentifier.Value), StringComparison.OrdinalIgnoreCase)) == true)
+        if (PossibleCteTarget(path, statement.WithCtesAndXmlNamespaces))
         {
             // Resolving a writable CTE's physical target requires more than a SELECT projection.
             foreach (var prior in temps.Values)
@@ -256,12 +306,12 @@ internal sealed partial class TsqlQueryHints
         }
     }
 
-    private void WriteUse(InsertSpecification insert, int root)
+    private void WriteUse(InsertSpecification insert, int root, WithCtesAndXmlNamespaces? clause)
     {
         if (!lineage && !trace) return;
         var variable = (insert.Target as VariableTableReference)?.Variable;
         var table = (insert.Target as NamedTableReference)?.SchemaObject;
-        if (variable is null && (table is null || !Temp(table))) return;
+        if (variable is null && (table is null || !Temp(table) || PossibleCteTarget(table, clause))) return;
         var name = variable?.Name ?? table!.BaseIdentifier.Value;
         var definitions = variable is null ? temps : tableVariables;
         if (definitions.GetValueOrDefault(Key(name)) is not { } local || local.Name != name) return;

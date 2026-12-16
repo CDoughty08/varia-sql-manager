@@ -144,6 +144,14 @@ internal static partial class TsqlQueryHintChecks
         var id = service.Register("Server=unused", profile, "Inference");
         service.Search.Held(id).Put(Catalog("Inference", "app", "Thing"));
         async Task<QueryHintItem[]> Fields(string sql) => Outputs(await Bind(service, sql, id));
+        foreach (var declaration in new[] { "DECLARE @t TABLE", "CREATE TABLE #t" })
+        {
+            var table = declaration.StartsWith("DECLARE", StringComparison.Ordinal) ? "@t" : "#t";
+            var fields = await Fields($"{declaration}(id int NOT NULL, price money NULL); SELECT id,price FROM {table}");
+            check(fields is [{ Form: null, Nullable: null }, { Form: null, Nullable: null },
+                { Form: "column", Nullable.Value: false }, { Form: "column", Nullable.Value: true }],
+                "declared nullability informs later reads without adding inferred labels to the declaration");
+        }
         foreach (var (op, left, right) in new[] { ("LEFT", false, true), ("RIGHT", true, false), ("FULL", true, true), ("INNER", false, false) })
         {
             var joined = await Fields($"SELECT a.Id,b.Id,b.Code,Id FROM Thing a {op} JOIN Thing b ON a.Id=b.Id");

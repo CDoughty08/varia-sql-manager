@@ -18,20 +18,23 @@ internal sealed partial class TsqlQueryHints
             ? OmittedList(statement) : null;
         // An unproved destination list cannot authorize assignments. The SELECT's own star sources,
         // local projection and set positions are independent of the destination order.
-        if (Width(insert) == 0 && (Projections || sets || trace || lineage || starLabels) &&
-            insert.InsertSource is SelectInsertSource input && insert.OutputClause is null && insert.OutputIntoClause is null &&
+        var omittedSource = insert.Columns.Count == 0 ? insert.InsertSource as SelectInsertSource : null;
+        if (omittedSource is not null && (implicitList is not null || Projections || sets || trace || lineage || starLabels) &&
+            insert.OutputClause is null && insert.OutputIntoClause is null &&
             insert.Target is NamedTableReference or VariableTableReference)
         {
-            if (inserts || trace || conversions) facts.Incomplete("unsupported");
-            MapSelect(input.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
-            return;
+            if (implicitList is null && (inserts || trace || conversions)) facts.Incomplete("unsupported");
+            var before = slots.Count;
+            MapSelect(omittedSource.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
+            // Unsupported branches can return before Targets records a known local write.
+            if (slots.Count != before || OverBudget || !lineage && !trace) return;
         }
-        if (Width(insert) == 0 && (lineage || trace))
+        if ((omittedSource is not null || Width(insert) == 0) && (lineage || trace))
         {
             // A known local write is useful even without a proven destination list. Never pair by table order.
             var id = slots.Count;
             slots.Add((new(id, "scope", Span(statement)), null));
-            WriteUse(insert, id);
+            WriteUse(insert, id, statement.WithCtesAndXmlNamespaces);
             if (slots.Count == id + 1) slots.RemoveAt(id);
             facts.Incomplete("unsupported");
             return;
@@ -115,8 +118,7 @@ internal sealed partial class TsqlQueryHints
         var root = slots.Count;
         // Target slots must precede the WITH scopes. Check shadowing before consulting the
         // physical catalog, even when the CTE's own projected columns cannot be proven.
-        var shadowed = table is not null && path.Length == 1 && clause?.CommonTableExpressions.Any(cte =>
-            StringComparer.OrdinalIgnoreCase.Equals(Key(cte.ExpressionName.Value), Key(path[0]))) == true;
+        var shadowed = table is not null && PossibleCteTarget(table, clause);
         slots.Add((new(root, "scope", span, Destination: Width(insert) > 0 ? path : null), null));
         Func<Value>? Probe(string name) => !shadowed && (inserts || conversions) ? Target(insert, name) : null;
         if (implicitList is { } omitted)
@@ -133,7 +135,7 @@ internal sealed partial class TsqlQueryHints
             slots.Add((new(slots.Count, "target", Span(column), Scope: root, Ordinal: slots.Count - root,
                 Name: new(label, "syntax")), Probe(label)));
         }
-        WriteUse(insert, root);
+        WriteUse(insert, root, clause);
         return true;
     }
 
@@ -170,7 +172,7 @@ internal sealed partial class TsqlQueryHints
                 WildcardMatch: route && !known ? "position" : null), null));
             var first = Project(query, scope, 0);
             if (OverBudget) return;
-            if (stars && first >= 0 && HasStar(query))
+            if ((route || starLabels || trace || lineage) && first >= 0 && HasStar(query))
                 PlanStars(clause, query, first);
             // A failed local binding leaves no output list for this branch. Never link a partial route.
             if (first < 0) matches = false;
@@ -288,7 +290,8 @@ internal sealed partial class TsqlQueryHints
                     foreach (var argument in call.Parameters.Reverse()) pending.Push(argument);
                     continue;
                 case ScalarSubquery { QueryExpression: QuerySpecification
-                    { FromClause: null, WhereClause: null, TopRowFilter: null, OrderByClause: null, SelectElements: [SelectScalarExpression { Expression:
+                    { FromClause: null, WhereClause: null, GroupByClause: null, HavingClause: null,
+                        TopRowFilter: null, OrderByClause: null, SelectElements: [SelectScalarExpression { Expression:
                         ColumnReferenceExpression { MultiPartIdentifier.Identifiers.Count: 2 } outer }] } inner } when SimpleProjection(inner):
                     // The only correlated form with no possible nearer relation or extra input.
                     pending.Push(outer);

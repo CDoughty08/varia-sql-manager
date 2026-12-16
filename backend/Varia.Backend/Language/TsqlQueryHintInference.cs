@@ -35,7 +35,7 @@ internal sealed partial class TsqlQueryHints
             slots[i] = (item with
             {
                 Type = (types || targetType) && value.Type is { } type ? new(type, value.Evidence ?? "inferred") : null,
-                Nullable = !targetType && nullability && value.Nullable is { } nullable ?
+                Nullable = !targetType && item.Form is not null && nullability && value.Nullable is { } nullable ?
                     new(nullable, value.Evidence == "index" && value.NullExtended is null ? "index" : "inferred") : null,
                 NullExtended = nullability && value.NullExtended == true && item.Form == "column" ? true : null
             }, null);

@@ -71,6 +71,9 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
 
     private void Plan(TSqlScript script)
     {
+        // PlanStars proves its own inputs and never expands temporary tables. A
+        // wildcard-only request must not spend its graph on unrelated declarations.
+        var bindDeclarations = Projections || inserts || sets || trace || lineage;
         foreach (var batch in script.Batches)
         {
             variables.Clear();
@@ -110,25 +113,30 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                             }
                             else if (!variables.TryAdd(name, TsqlQueryHintTypes.Explicit(declaration.DataType, cast: false)))
                                 variables[name] = null;
-                            if (variables[name] is not null && (declaration.Value is null || SourceFree(declaration.Value))) sourceFreeLocals[name] = name;
-                            else sourceFreeLocals.Remove(name);
+                            if (variables[name] is not null && (declaration.Value is null || SourceFree(declaration.Value))) sourceFreeLocals[Key(name)] = name;
+                            else sourceFreeLocals.Remove(Key(name));
                         }
                         break;
                     case SetVariableStatement assignment:
                         // A SET may introduce a scalar subquery. Retain the type but stop claiming a source-free value.
-                        if (!SourceFree(assignment.Expression)) sourceFreeLocals.Remove(assignment.Variable.Name);
+                        if (!SourceFree(assignment.Expression)) sourceFreeLocals.Remove(Key(assignment.Variable.Name));
                         break;
                     case DeclareTableVariableStatement { Body: { } body }:
-                        DeclareTable(statement, body.VariableName, body.Definition, variable: true);
+                        if (bindDeclarations) DeclareTable(statement, body.VariableName, body.Definition, variable: true);
                         break;
                     case CreateTableStatement create when Temp(create.SchemaObjectName):
-                        DeclareTable(statement, create.SchemaObjectName.BaseIdentifier, create.Definition, variable: false);
+                        if (bindDeclarations) DeclareTable(statement, create.SchemaObjectName.BaseIdentifier, create.Definition, variable: false);
                         break;
                     case DropTableStatement drop when drop.Objects.All(Temp):
-                        foreach (var dropped in drop.Objects) temps.Remove(Key(dropped.BaseIdentifier.Value));
+                        foreach (var dropped in drop.Objects)
+                        {
+                            var key = Key(dropped.BaseIdentifier.Value);
+                            temps.Remove(key);
+                            if (bindDeclarations) droppedTemps.Add(key);
+                        }
                         break;
                     case SelectStatement { Into: { } into } select when Temp(into):
-                        Into(select);
+                        if (bindDeclarations) Into(select);
                         break;
                     case SelectStatement { Into: null } select:
                         InvalidateAssignments(select.QueryExpression);
@@ -247,7 +255,9 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     {
         var parts = expression is ColumnReferenceExpression { ColumnType: ColumnType.Regular } columnRef
             ? columnRef.MultiPartIdentifier?.Identifiers : null;
-        var name = scalar?.ColumnName?.Value ?? (parts is { Count: > 0 } ? parts[^1].Value : null);
+        // COLLATE keeps its operand for lineage but the expression has no implicit column name.
+        var name = scalar?.ColumnName?.Value ??
+            (parts is { Count: > 0 } && expression is ColumnReferenceExpression { Collation: null } ? parts[^1].Value : null);
         if (name is not null && !QueryHintRequest.SafeLabel(name, 128))
         {
             facts.Incomplete("unsupported");
