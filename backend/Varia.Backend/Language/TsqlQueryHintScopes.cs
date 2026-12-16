@@ -206,7 +206,7 @@ internal sealed partial class TsqlQueryHints
 
     // A joined local projection still owns its types and sort positions with trace and lineage off.
     // Inspect just the FROM tree here. Sources still has to prove each input and its exact alias.
-    private bool HasJoinedLocal(FromClause? from)
+    private bool HasJoinedLocal(FromClause? from, WithCtesAndXmlNamespaces? clause)
     {
         if (from?.TableReferences is not { Count: > 0 and <= MaxJoinedSources } tables) return false;
         var pending = new Stack<TableReference>(tables.Reverse());
@@ -231,7 +231,10 @@ internal sealed partial class TsqlQueryHints
                     break;
                 case NamedTableReference table:
                     var path = table.SchemaObject;
-                    local |= Temp(path) && temps.GetValueOrDefault(Key(path.BaseIdentifier.Value))?.Name == path.BaseIdentifier.Value;
+                    var target = path.BaseIdentifier.Value;
+                    local |= path.Identifiers.Count == 1 && clause?.CommonTableExpressions is { Count: <= 32 } declarations &&
+                        declarations.Any(cte => cte.ExpressionName.Value == target);
+                    local |= Temp(path) && temps.GetValueOrDefault(Key(target))?.Name == target;
                     break;
                 default: return false;
             }

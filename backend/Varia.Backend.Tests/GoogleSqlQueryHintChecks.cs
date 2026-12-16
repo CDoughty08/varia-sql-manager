@@ -561,6 +561,13 @@ internal static class GoogleSqlQueryHintChecks
             ["outputType", "ordinal"]);
         check(ordinary.IsIncomplete && ordinary.Items.All(i => i.ReturnsRows != true && i.Kind != "ordinal"),
             "an unrelated temporary table does not enable ordinary GoogleSQL joins");
+        const string plainJoin = "SELECT 1 FROM ds.A a JOIN ds.B b ON a.n=b.n ORDER BY 1";
+        foreach (var mapping in new[] { "insertTarget", "setMapping" })
+        {
+            var independent = Bind(plainJoin, ["outputType", "ordinal", mapping]);
+            check(independent.Items.Count == 0 && Bind(plainJoin, [mapping]).Items.Count == 0,
+                "enabling " + mapping + " does not publish unrelated standalone joins");
+        }
 
         var types = Bind("WITH c AS (SELECT 1 AS x) SELECT x FROM c", ["outputType"]);
         check(!types.IsIncomplete && types.Items.Where(i => i.Kind == "output").ToArray() is

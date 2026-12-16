@@ -174,8 +174,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             // Keep local declarations visible even when their consumer joins another table.
             if (!wildcard && !Flat(query) && !trace && !lineage &&
                 query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference] &&
-                !(select.WithCtesAndXmlNamespaces is not null && query.FromClause?.TableReferences is [QualifiedJoin]) &&
-                !HasJoinedLocal(query.FromClause))
+                !HasJoinedLocal(query.FromClause, select.WithCtesAndXmlNamespaces))
             {
                 facts.Incomplete("unsupported");
                 return;

@@ -499,6 +499,14 @@ internal static class TsqlQueryHintChecks
             check(positions.Items.Count(i => i.Kind == "ordinal") == 1 && positions.Items.All(i => i.Type is null),
                 "a joined T-SQL local keeps its ordinal without requesting types: " + source);
         }
+        foreach (var extra in new string[][] { [], ["lineage"], ["trace"] })
+        {
+            var comma = await Bind(service, "WITH c AS (SELECT 1 AS n) SELECT c.n FROM c, dbo.T AS t ORDER BY 1",
+                families: ["outputType", "ordinal", .. extra]);
+            check(Outputs(comma) is [{ Type.Value.Base: "int" }, { Type.Value.Base: "int" } projected] &&
+                comma.Items.Single(i => i.Kind == "ordinal").Output == projected.Id,
+                "comma-joined CTE types and ordinals are independent of tracing");
+        }
         var ordinary = await Bind(service, "CREATE TABLE #spare (n int); SELECT 1 FROM dbo.A a JOIN dbo.B b ON a.n=b.n ORDER BY 1",
             families: ["outputType", "ordinal"]);
         check(ordinary.IsIncomplete && ordinary.Items.All(i => i.ReturnsRows != true && i.Kind != "ordinal"),
