@@ -321,10 +321,10 @@ function fixture() {
 describe('pinned Monaco hint rendering', () => {
   it('separates open labels from compact SQL without doubling spaces at a shared anchor', () => {
     const { editor, model, input, owner, root } = fixture()
-    const show = (text: string, first: HintStyle, second?: HintStyle) => {
+    const show = (text: string, first: HintStyle, second?: HintStyle, column = 9) => {
       model.setValue(text)
-      const items: QueryHintLabel[] = [{ ...label(1, 9), kind: 'outputType' }]
-      if (second) items.push({ ...label(1, 9, 'nullable'), kind: 'nullability' })
+      const items: QueryHintLabel[] = [{ ...label(1, column), kind: 'outputType' }]
+      if (second) items.push({ ...label(1, column, 'nullable'), kind: 'nullability' })
       renderQueryHints(monaco, editor, input, owner, items, { ...appearance, overrides: {
         'textEditor.queryHints.outputType.appearance.style': first,
         'textEditor.queryHints.nullability.appearance.style': second ?? 'inherit'
@@ -332,6 +332,12 @@ describe('pinned Monaco hint rendering', () => {
       editor.render(true)
       expect(model.getValue()).toBe(text)
       return Array.from(root.querySelectorAll('.query-hint-inline'), node => node.textContent).join('').replaceAll('\u00a0', ' ')
+    }
+    for (const prefix of ['SELECT CAST(1 AS int)', 'SELECT 1 AS [n]']) {
+      const sql = prefix + 'UNION ALL SELECT 2'
+      expect(show(sql, 'plain', undefined, prefix.length + 1)).toBe(' int ')
+      expect(show(sql, 'middleDot', 'plain', prefix.length + 1)).toBe(' · int nullable ')
+      expect(show(prefix + ' UNION ALL SELECT 2', 'plain', undefined, prefix.length + 1)).toBe(' int')
     }
     expect(show('SELECT 1,2', 'middleDot')).toBe(' · int ')
     expect(show('SELECT 1;SELECT 2', 'plain')).toBe(' int ')

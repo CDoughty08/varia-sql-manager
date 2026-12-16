@@ -246,7 +246,7 @@ export function renderQueryHints(
       // A projection on a wrapping line may only spend the remaining cells. Avoid creating new visual lines.
       let cells = wrappingColumn < 0 ? Infinity : wrappingColumn - wrappedCells(text, tabSize, wide)
       const lastTab = wrappingColumn < 0 ? -1 : text.lastIndexOf('\t')
-      // In compact SQL such as SELECT 1,2 the next token needs a separator after an open
+      // In compact SQL like SELECT 1,2 or SELECT 1 AS [n]UNION, leave space after an open
       // label. Only the last label drawn at that anchor needs it, even when others overflow.
       const separators = new Map<number, { after: { content: string }, cells: number }>()
       let gap = row.gap
@@ -257,7 +257,8 @@ export function renderQueryHints(
         if (!content) { row.overflow.push(item); continue }
         const previous = separators.get(column)
         const separate = (look.style === 'plain' || look.style === 'middleDot') &&
-          column !== item.column && /\S/.test(text.charAt(column - 1))
+          (column !== item.column ? /\S/.test(text.charAt(column - 1))
+            : /^[\p{ID_Continue}@#$]/u.test(text.slice(column - 1, column + 1)))
         const shown = separate ? content + '\u00a0' : content
         let reserved = 0
         if (wrappingColumn >= 0) {
