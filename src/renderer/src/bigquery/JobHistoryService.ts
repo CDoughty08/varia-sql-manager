@@ -40,7 +40,14 @@ const typeByLabel = new Map(jobHistoryTypes.map(type => [jobHistoryTypeLabels[ty
 export interface SelectedJob extends JobHistoryRow { readonly createdAt?: number; readonly pending?: true }
 export interface JobHistoryNotice { readonly tone: 'info' | 'error'; readonly text: string; readonly code?: string }
 /** The details pane's job: loading, its details, or why they could not be read. */
-export interface JobDetailsState { readonly jobId: string; readonly loading: boolean; readonly value?: JobHistoryDetails; readonly error?: { readonly message: string; readonly code?: string } }
+export interface JobDetailsState {
+  readonly jobId: string
+  readonly loading: boolean
+  readonly value?: JobHistoryDetails
+  readonly error?: { readonly message: string; readonly code?: string }
+  /** Only a run link pins a verified top-level job while the grid catches up. */
+  readonly fromRun?: true
+}
 /** What the last sample said beyond its rows (the probe's status values). */
 /** What BigQuery refused on a connection, remembered for it: listing other users' jobs (All users), reading one (jobs.get) and cancelling one. */
 export interface JobHistoryRefusals { readonly all?: string; readonly get?: string; readonly cancel?: string }
@@ -248,7 +255,9 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       || now.generation !== bound.generation || bigQueryProject(now) !== project) return false
     const detail = result.value.job
     if (!detail.referenceVerified || detail.jobId !== jobId || detail.location !== location || detail.project !== project
-      || detail.type !== 'query' || detail.state !== 'done' || detail.parentJobId || detail.childCount || detail.hidden) return false
+      || detail.type !== 'query' || detail.state !== 'done' || detail.error || detail.hidden || detail.parentJobId
+      || detail.statement === 'SCRIPT' || detail.childCount || result.value.children.length
+      || result.value.childrenMore || result.value.childrenError !== undefined) return false
     const existing = Object.values(this.getSnapshot().documents).find(state => state.connectionId === connectionId)
     if (existing) {
       this.bump(existing.id, 'details')
@@ -262,7 +271,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     if (!current() || this.get(id)?.connectionId !== connectionId) return false
     this.bump(id, 'details')
     this.patch(id, { selected: { jobId, location, state: detail.state, type: detail.type, mine: true, hidden: false, children: 0,
-      statement: detail.statement }, detailsOpen: true, details: { jobId, loading: false, value: result.value } })
+      statement: detail.statement }, detailsOpen: true, details: { jobId, loading: false, value: result.value, fromRun: true } })
     return true
   }
 
@@ -492,7 +501,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     // A resumed grid can still contain the previous All users page while the pinned job refreshes.
     // Keep the verified detail in place and never fetch another row's details from that stale page.
     const pin = state?.filters.scope === 'mine' && state.filters.jobs?.length === 1 ? state.filters.jobs[0] : undefined
-    const detail = state?.detailsOpen && state.details?.value?.job
+    const detail = state?.detailsOpen && state.details?.fromRun && state.details.value?.job
     const verified = pin && detail && detail.referenceVerified && detail.jobId === pin.jobId && detail.location === pin.location
     if (verified && key !== pin.jobId) return
     if (key === undefined || row === undefined || !table || !key) {
@@ -504,7 +513,8 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     entry.reading = table.handle.getWindow(row, 1, { colStart: 0, colEnd: columns.length, display: false }).then(window => {
       if (this.grids.get(id) !== entry || entry.read !== read || window.count < 1 || window.text[column.job] !== key) return
       const job = jobFromCells(window.text)!
-      if (verified && (!job.mine || job.location !== pin.location || job.parentJobId || job.type !== 'query' || job.state !== 'done')) return
+      if (verified && (!job.mine || job.location !== pin.location || job.parentJobId || job.type !== 'query' || job.state !== 'done'
+        || job.hidden || job.children || job.statement === 'SCRIPT')) return
       const before = this.get(id)?.selected
       if (!before || before.pending || JSON.stringify(before) !== JSON.stringify(job)) this.patch(id, { selected: job })
       // Another job, or the same one in a new state (it finished): its facts changed.

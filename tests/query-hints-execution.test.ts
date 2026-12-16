@@ -57,6 +57,20 @@ describe('positioned execution', () => {
     expect(matchesRunClassification({ ...result, statements: [{ ...statement, category: 'unparsed' }] }, dialect, 'delete', 2)).toBe(false)
   })
 
+  it('accepts a FROM pipe only as a classified read in GoogleSQL', () => {
+    const statement: ClassifiedStatement = {
+      category: 'readOnly', readOnlyAllowed: true, tempOnly: false, kind: 'FROM',
+      startLine: 1, startColumn: 1, endLine: 1, endColumn: 31, batchNumber: 1, summary: 'FROM pipe query'
+    }
+    const result = { dialect: 'bigquery' as const, readOnlySafe: true, hasSyntaxErrors: false, statements: [statement] }
+    expect(matchesRunClassification(result, 'bigquery', 'select', 1)).toBe(true)
+    expect(matchesRunClassification(result, 'bigquery', 'update', 1)).toBe(false)
+    expect(matchesRunClassification({ ...result, dialect: 'sqlserver' }, 'sqlserver', 'select', 1)).toBe(false)
+    expect(matchesRunClassification({ ...result, readOnlySafe: false }, 'bigquery', 'select', 1)).toBe(false)
+    for (const changes of [{ readOnlyAllowed: false }, { category: 'unparsed' as const }, { kind: 'OTHER' }])
+      expect(matchesRunClassification({ ...result, statements: [{ ...statement, ...changes }] }, 'bigquery', 'select', 1)).toBe(false)
+  })
+
   function arrange(change = '') {
     const provider = change === 'project' || change === 'adjacent-bigquery' ? 'bigquery' : 'sqlserver'
     const adjacent = change.startsWith('adjacent-')

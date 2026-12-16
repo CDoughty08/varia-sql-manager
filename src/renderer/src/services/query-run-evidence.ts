@@ -23,6 +23,8 @@ export interface QueryRunEvidence {
   readonly provider: Provider
   readonly kind: 'select' | 'dml'
   readonly span: { readonly start: number; readonly end: number }
+  /** Optional end of the same SELECT including a proved editor terminator, only for schema alignment. */
+  readonly schemaEnd?: number
   readonly completedAt: number
   readonly elapsedMs: number
   readonly returnedRows?: number
@@ -51,6 +53,7 @@ interface Dependencies {
 interface Origin {
   tabId: string; queryId: string; provider: Provider; connectionId: string; generation: number
   project?: string; location?: string; mode: boolean; database: string; targetId?: string; connectionTarget?: string
+  region?: string; backendRevision?: number
   binding: number; model: Model; version: number; execution: number; start: number; length: number
   session?: object; request: QueryRunHints; dispatched?: boolean; omitSchema?: boolean; sessionOnly?: boolean
   value?: QueryRunEvidence; handle?: ResultSetEntry['handle']
@@ -61,6 +64,19 @@ interface Origin {
 const count = (n: number | undefined): n is number => n !== undefined && Number.isSafeInteger(n) && n >= 0
 const maximum = 262_144
 const tokenize = (provider: Provider, text: string) => provider === 'bigquery' ? scanGoogleSql(text) : lexSql(text)
+const delimiter = (provider: Provider, source: string, at: number) => source[at] === ';' &&
+  tokenize(provider, source).some(t => t.start === at && t.end === at + 1)
+
+/** A selection or provider span may stop just before the statement's semicolon. Prove this once
+ * against the unchanged model, without extending the run itself or scanning SQL on every paint. */
+function schemaTerminator(o: Origin, end: number) {
+  if (end >= o.model.getValueLength()) return
+  const source = o.model.getValue()
+  const gap = /^[ \t\r\n]*;/.exec(source.slice(end))
+  if (!gap || source.slice(o.start, end).trimEnd().endsWith(';')) return
+  const at = end + gap[0].length - 1
+  if (delimiter(o.provider, source, at)) return at + 1
+}
 
 function sourceOffset(model: Model, sql: string, line: number, column: number, map?: readonly LineMapSegment[]) {
   if (!sql.length || model.getValueLength() > maximum || line < 1 || line > model.getLineCount()
@@ -89,9 +105,11 @@ function observable(provider: Provider, source: string, sql: string, start: numb
     }
     if (!first) return
   }
-  if (suffix && suffix[0] !== ';') {
-    const trimmed = sql.trimEnd(), last = tokenize(provider, trimmed).at(-1)
-    if (!last || trimmed.slice(last.start) !== ';') return
+  if (suffix) {
+    // The selection may end just before the delimiter, including inside a line comment.
+    // Only a standalone semicolon in the original source separates two statements.
+    const boundary = suffix[0] === ';' ? source.length - suffix.length : start + sql.trimEnd().length - 1
+    if (!delimiter(provider, source, boundary)) return
   }
   return true
 }
@@ -148,13 +166,20 @@ export class QueryRunEvidenceService implements Disposable {
       o.omitSchema = true
       if (!o.dispatched) o.request = { ...o.request, schema: false }
       if (o.value?.schema) {
-        const { schema: _schema, ...summary } = o.value
+        const { schema: _schema, schemaEnd: _end, ...summary } = o.value
         o.value = summary
         this.budget.shrink(o, summary)
         this.emit(id)
       }
     }
     if (o.value?.grid && !this.gridLive(o)) this.releaseGrid(o)
+  }
+
+  executionStarted(id: string) {
+    // Execution version is part of the editor binding even when there is no previous result.
+    const visible = this.captures.get(id)?.value
+    this.invalidate(id)
+    if (!visible) this.emit(id)
   }
 
   invalidate(id: string) {
@@ -205,13 +230,14 @@ export class QueryRunEvidenceService implements Disposable {
     const doc = documents.get(tabId), model = documents.getModel(tabId)
     if (!doc?.connectionId || !model || model.isDisposed() || !isQueryDocument(doc) || doc.multiMode || !connections.isLive(doc.connectionId)) return
     const connection = connections.get(doc.connectionId), provider = doc.provider ?? 'sqlserver'
-    if (!connection || (connection.providerId ?? 'sqlserver') !== provider) return
+    if (!connection || connection.id !== doc.connectionId || (doc.targetId && doc.targetId !== connection.targetId)
+      || (connection.providerId ?? 'sqlserver') !== provider) return
     const big = provider === 'bigquery'
     const project = 'project' in connection.options ? connection.options.project : undefined
     if (big && (!project || (doc.database && !/^\w{1,1024}$/.test(doc.database)))) return
     const state = queries.getSnapshot()[tabId], session = activeSession(state, provider)
     const mode = big && runsFresh(doc, settings.get('queryExecution.bigQuery.queryMode'))
-    if (!knownSession(state) || state?.jobs?.length || (mode && session)) return
+    if (!knownSession(state) || state?.jobs?.length || (session && (mode || session.connectionId !== connection.id))) return
     const epoch = session && this.epochs.get(session)
     if (session && !epoch) return
     const offset = sourceOffset(model, sql, line, column, map)
@@ -227,6 +253,7 @@ export class QueryRunEvidenceService implements Disposable {
       tabId, queryId, model, start, sessionOnly, length: sql.length, version: model.getVersionId(), execution: queries.executionVersion(tabId),
       provider, connectionId: connection.id, project, mode, database: doc.database, targetId: doc.targetId,
       binding: connections.bindingRevision(connection), connectionTarget: connection.targetId, generation: connection.generation,
+      backendRevision: connection.bindingRevision, region: 'project' in connection.options ? connection.options.location : undefined,
       location: big && session ? queries.sessionLocation(tabId) : undefined, session, request
     }
     this.captures.set(tabId, origin)
@@ -244,16 +271,20 @@ export class QueryRunEvidenceService implements Disposable {
     const options = this.deps.hintOptions(id)
     if (!doc || !isQueryDocument(doc) || doc.multiMode || !connection || !connections.isLive(connectionId) || doc.connectionId !== connectionId
       || doc.targetId !== o.targetId || connection.targetId !== o.connectionTarget || connections.bindingRevision(connection) !== o.binding
-      || connection.generation !== o.generation || doc.database !== o.database || (doc.provider ?? 'sqlserver') !== provider
+      || connection.id !== connectionId || connection.bindingRevision !== o.backendRevision || connection.generation !== o.generation
+      || doc.database !== o.database || (doc.provider ?? 'sqlserver') !== provider
       || (connection.providerId ?? 'sqlserver') !== provider || model.isDisposed() || documents.getModel(id) !== model
       || model.getVersionId() !== o.version || queries.executionVersion(id) !== o.execution || !knownSession(state)
       || (!o.sessionOnly && !options.enabled)) return false
     if (provider === 'bigquery' && (runsFresh(doc, settings.get('queryExecution.bigQuery.queryMode')) !== o.mode
       || !('project' in connection.options) || connection.options.project !== o.project
+      || connection.options.location !== o.region
       || (o.location !== undefined && queries.sessionLocation(id) !== o.location))) return false
-    if (state?.running && state.running.queryId !== o.queryId) return false
-    if (o.value && (state?.provenance?.queryId !== o.queryId || state.running)) return false
-    return (!o.value && o.dispatched) || activeSession(state, provider) === o.session
+    if (state?.running && (state.running.queryId !== o.queryId || state.running.connectionId !== connectionId || o.value)) return false
+    const provenance = state?.provenance, session = activeSession(state, provider)
+    if ((state?.running || o.dispatched) && (provenance?.queryId !== o.queryId || provenance.connectionId !== connectionId
+      || provenance.generation !== o.generation || provenance.targetId !== o.connectionTarget || provenance.database !== o.database)) return false
+    return (!session || session.connectionId === connectionId) && ((!o.value && o.dispatched) || session === o.session)
   }
 
   dispatch(id: string, queryId: string, fresh: boolean) {
@@ -293,7 +324,7 @@ export class QueryRunEvidenceService implements Disposable {
   complete(id: string, queryId: string, summary?: QueryResult, raw?: QueryRunProof) {
     const o = this.captures.get(id)
     if (!o || queryId !== o.queryId || o.value) return
-    const proof = raw && validatedRunProof(raw, { queryId, length: o.length, runHints: o.request })
+    const proof = raw && validatedRunProof(raw, { queryId, length: o.length, runHints: o.request, provider: o.provider })
     const { queries, results } = this.deps
     const state = queries.getSnapshot()[id]
     if (!proof || !o.dispatched || !this.matches(o) || !summary || summary.status !== 'completed' || summary.error
@@ -306,8 +337,10 @@ export class QueryRunEvidenceService implements Disposable {
     const big = o.provider === 'bigquery'
     if (big) {
       if (job?.project !== o.project || !job || !jobIdSchema.safeParse(job.jobId).success || !jobProjectSchema.safeParse(job.project).success
+        || job.parentJobId || job.childTables?.length || job.useLegacySql || (job.session !== undefined && job.session === o.mode)
         || (proof.kind === 'select' ? job.statementType !== 'SELECT' : !['INSERT', 'UPDATE', 'DELETE', 'MERGE'].includes(job.statementType ?? ''))
         || (o.mode ? session || summary.bigQuerySession : !summary.bigQuerySession || state.bigQuerySession?.info !== summary.bigQuerySession)
+        || (!o.session && o.region && job.location && job.location.toUpperCase() !== o.region.toUpperCase())
         || (o.location && job.location !== o.location)) return this.invalidate(id)
       o.location = queries.sessionLocation(id)
     } else if (job || !summary.spid || !session || summary.spid !== state.session?.spid
@@ -323,6 +356,11 @@ export class QueryRunEvidenceService implements Disposable {
       : undefined
     const grid = entry && set && entry.handle.getSnapshot().state === 'complete'
       ? { entryKey: entry.key, resultId: set.resultId, generation: o.generation } : undefined
+    // Both BigQuery readers count unrequested pages towards rowsRead when a limit stops the read.
+    // A windowed result has no local rows. Neither path can prove a remote total from rowsRead alone.
+    const local = set && set.residence !== 'remote'
+    const total = big && set && proof.totalVerified && count(set.rowsTotal) && set.rowsTotal === set.rowsRead
+      && set.rowsTotal >= set.rowsStored && set.rowsTotal >= set.rowsAvailable ? set.rowsTotal : undefined
     const value: QueryRunEvidence = {
       queryId, provider: o.provider, kind: proof.kind, span: { start: o.start + proof.start, end: o.start + proof.end },
       completedAt: Date.parse(summary.completedAt), elapsedMs: summary.elapsedMs,
@@ -330,12 +368,12 @@ export class QueryRunEvidenceService implements Disposable {
       ...grid ? { grid } : {},
       ...big && job && proof.jobVerified && job.location && jobLocationSchema.safeParse(job.location).success
         ? { job: { connectionId: o.connectionId, project: job.project, location: job.location, jobId: job.jobId } } : {},
-      ...set && set.residence !== 'remote' && count(set.rowsRead) ? { returnedRows: set.rowsRead } : {},
-      ...set && set.residence !== 'remote' && count(set.rowsStored) ? { retainedRows: set.rowsStored } : {},
-      ...big && set && count(set.rowsTotal) ? { remoteRows: set.rowsTotal } : {},
+      ...local && count(set.rowsRead) && (!big || !set.truncated && set.rowsRead === set.rowsStored) ? { returnedRows: set.rowsRead } : {},
+      ...local && count(set.rowsStored) ? { retainedRows: set.rowsStored } : {},
+      ...total !== undefined ? { remoteRows: total } : {},
       ...proof.kind === 'dml' && count(summary.recordsAffected) ? { affectedRows: summary.recordsAffected } : {},
       ...!o.omitSchema && set && proof.schema?.length === set.columns.length
-        ? { schema: proof.schema.map(({ ordinal: _ordinal, ...facets }) => facets) } : {}
+        ? { schema: proof.schema.map(({ ordinal: _ordinal, ...facets }) => facets), schemaEnd: schemaTerminator(o, o.start + proof.end) } : {}
     }
     if (!this.budget.retain(o, value, () => this.invalidate(id))) return this.invalidate(id)
     o.value = value

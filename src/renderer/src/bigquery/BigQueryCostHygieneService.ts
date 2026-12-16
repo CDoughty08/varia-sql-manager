@@ -10,7 +10,7 @@ import type { SettingKey, SettingValue } from '../../../shared/settings/catalog'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import { documentProvider, isQueryDocument } from '../documents'
-import { isModelReadOnly, prepareStarEdit, starEditor, type ExpandStarConfirmArgs, type QuickFixMonaco } from '../editor/sql-quick-fixes'
+import { bigQueryStarSession, captureStarEditor, isModelReadOnly, prepareStarEdit, starEditor, type BigQueryStarQueries, type ExpandStarConfirmArgs, type QuickFixMonaco } from '../editor/sql-quick-fixes'
 import type { IndexStateStore } from '../languages/IndexCompletionService'
 import type { ConnectionService, LiveConnection } from '../services/connections'
 import { isBigQueryConnection, isLiveConnection } from '../services/connection-availability'
@@ -28,6 +28,7 @@ type HygieneMonaco = Pick<typeof Monaco, 'MarkerSeverity'> & QuickFixMonaco & {
 }
 
 export interface BigQueryCostHygieneDeps {
+  readonly queries?: BigQueryStarQueries
   readonly api: Pick<VariaApi, 'languageLookup'>
   readonly documents: Pick<DocumentService, 'get' | 'getModel' | 'getSnapshot' | 'subscribe' | 'revealLine' | 'revision'> & Partial<Pick<DocumentService, 'modelFor' | 'activeEditors'>>
   readonly connections: Pick<ConnectionService, 'get' | 'isLive' | 'subscribe'> & Partial<Pick<ConnectionService, 'bindingRevision'>>
@@ -88,6 +89,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
       deps.connections.subscribe(reconcile),
       deps.settings.subscribe(reconcile)
     )
+    if (deps.queries) this.subscriptions.push(deps.queries.subscribe(reconcile))
     if (deps.indexState) {
       this.syncIndexState()
       this.subscriptions.push(deps.indexState.subscribe(() => this.syncIndexState()))
@@ -99,7 +101,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     return this.deps.settings.get('textEditor.googleSql.costHygieneHints') !== false
   }
 
-  private target(id: string): { readonly connection: LiveConnection; readonly project: string; readonly dataset?: string } | undefined {
+  private target(id: string) {
     const doc = this.deps.documents.get(id)
     if (!doc || !isQueryDocument(doc) || doc.multiMode || documentProvider(doc) !== 'bigquery') return undefined
     if (!doc.connectionId || !this.deps.connections.isLive(doc.connectionId)) return undefined
@@ -107,7 +109,8 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     if (!connection || !isLiveConnection(connection) || !isBigQueryConnection(connection)) return undefined
     const project = connection.options.provider === 'bigquery' ? connection.options.project : connection.server
     const dataset = /^\w{1,1024}$/.test(doc.database) ? doc.database : undefined
-    return { connection, project, ...dataset ? { dataset } : {} }
+    const session = bigQueryStarSession(this.deps.queries, id, doc.bigQueryMode ?? this.deps.settings.get('queryExecution.bigQuery.queryMode'))
+    return { connection, project, dataset, sessionKey: session.key, defaults: session.implicit ? { project, dataset } : {} }
   }
 
   private cacheKey(connection: LiveConnection): string {
@@ -116,7 +119,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
 
   private keyFor(tabId: string, target: NonNullable<ReturnType<BigQueryCostHygieneService['target']>>): string {
     const doc = this.deps.documents.get(tabId)
-    return JSON.stringify([this.cacheKey(target.connection), target.project, target.dataset, doc?.targetId])
+    return JSON.stringify([this.cacheKey(target.connection), target.project, target.dataset, doc?.targetId, target.sessionKey])
   }
 
   private syncIndexState(): void {
@@ -129,7 +132,8 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
       }
     }
     for (const [connectionId, entry] of Object.entries(indexes)) {
-      const sig = JSON.stringify([entry?.requestId, entry?.status?.state, entry?.status?.objects, entry?.status?.builtAt, entry?.status?.stale, entry?.error])
+      const sig = JSON.stringify([entry?.requestId, entry?.status?.state, entry?.status?.objects, entry?.status?.builtAt,
+        entry?.status?.stale, entry?.status?.staleMark, entry?.error])
       if (this.indexSignatures.get(connectionId) !== sig) {
         this.indexSignatures.set(connectionId, sig)
         this.clearConnectionCache(connectionId)
@@ -255,6 +259,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
       this.clearTab(entry.id, entry.model)
       return []
     }
+    if (this.keyFor(entry.id, target) !== entry.key) return []
     const sql = entry.model.getValue()
     if (!sql.trim() || sql.length > languageLimits.documentCharacters) {
       this.clearTab(entry.id, entry.model)
@@ -265,7 +270,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     const lookup = this.lookupFor(target.connection)
     let result: CostHygieneAnalysisResult
     try {
-      result = await analyzeBigQueryCostHygieneResult(sql, { project: target.project, dataset: target.dataset }, lookup)
+      result = await analyzeBigQueryCostHygieneResult(sql, target.defaults, lookup)
     } catch {
       if (!this.disposed && this.entries.get(entry.id) === entry && !entry.model.isDisposed() && entry.revision === revision && entry.model.getVersionId() === version) {
         this.clearTab(entry.id, entry.model)
@@ -275,10 +280,13 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     if (this.disposed || this.entries.get(entry.id) !== entry || entry.model.isDisposed() || entry.revision !== revision || entry.model.getVersionId() !== version) {
       return []
     }
+    const live = this.target(entry.id)
+    if (!live || this.keyFor(entry.id, live) !== entry.key) return []
     entry.published = { revision, version }
     this.applyMarkers(entry, result.hints, version)
     this.put(entry.id, result)
-    return result.hints
+    // Identical results keep the previous snapshot. Actions are bound to its published entries.
+    return this.getSnapshot().get(entry.id)?.hints ?? []
   }
 
   private applyMarkers(entry: Entry, hints: readonly CostHygieneHint[], version: number): void {
@@ -324,9 +332,11 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
       return false
     }
     const model = entry.model, editor = starEditor(this.deps.monaco, model)
+    if (!editor) return false
+    const sameEditor = captureStarEditor(editor)
     const { published, attachment } = entry
     const current = () => {
-      if (this.disposed || !published || !editor || !this.enabled() || model.isDisposed() ||
+      if (this.disposed || !published || !sameEditor() || !this.enabled() || model.isDisposed() ||
         this.entries.get(tabId) !== entry || entry.attachment !== attachment ||
         entry.revision !== published.revision || model.getVersionId() !== published.version ||
         this.deps.documents.activeEditors && !this.deps.documents.activeEditors(tabId).some(owner => owner === editor) ||
@@ -347,7 +357,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     const lookup = this.lookupFor(target.connection)
     const expanded = await expandStarTarget(star, {
       dialect: 'bigquery',
-      defaults: { project: target.project, dataset: target.dataset },
+      defaults: target.defaults,
       lookup: requests => current() ? lookup(requests) : Promise.resolve(undefined),
       maxColumns: DEFAULT_EXPAND_STAR_CAP,
       maxReplacementCharacters: languageLimits.documentCharacters - sql.length + star.span.end - star.span.start

@@ -71,6 +71,7 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
     internal void ReleaseMutation()
     {
         InvalidateHints();
+        ObservedEpoch = null;
         Queue.Release();
     }
 

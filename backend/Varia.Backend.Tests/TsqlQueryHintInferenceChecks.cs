@@ -74,6 +74,12 @@ internal static partial class TsqlQueryHintChecks
     private static async Task Inference(SqlService service, Action<bool, string> check)
     {
         async Task<QueryHintItem[]> Types(string text) => Outputs(await Bind(service, text, families: ["outputType"]));
+        const string signedLiterals = "SELECT 1, -1, (+2.5), -(3), -(1 + 2)";
+        var signedOutputs = await Types(signedLiterals);
+        check(signedOutputs.Select(i => i.Form).SequenceEqual(["literal", "literal", "literal", "literal", "expression"]) &&
+            signedOutputs.All(i => i.Type is not null) &&
+            signedLiterals[signedOutputs[2].Span.Start..signedOutputs[2].Span.End] == "(+2.5)",
+            "signed numbers obey the literal visibility setting and retain the entire expression span");
         check(DescribedOutputs(await Bind(service, WidthGolden)) is [
                 { Type.Value.Capacity.Size: 8000 }, { Type.Value.Capacity.Size: 4000 }, { Type.Value.Capacity.Size: "max" },
                 { Type.Value.Base: "bigint" }, { Type.Value.Collation: "Latin1_General_100_BIN2" }] &&
@@ -145,6 +151,14 @@ internal static partial class TsqlQueryHintChecks
         var id = service.Register("Server=unused", profile, "Inference");
         service.Search.Held(id).Put(Catalog("Inference", "app", "Thing"));
         async Task<QueryHintItem[]> Fields(string sql) => Outputs(await Bind(service, sql, id));
+        foreach (var declaration in new[] { "DECLARE @t TABLE", "CREATE TABLE #t" })
+        {
+            var table = declaration.StartsWith("DECLARE", StringComparison.Ordinal) ? "@t" : "#t";
+            var fields = await Fields($"{declaration}(id int NOT NULL, price money NULL); SELECT id,price FROM {table}");
+            check(fields is [{ Form: null, Nullable: null }, { Form: null, Nullable: null },
+                { Form: "column", Nullable.Value: false }, { Form: "column", Nullable.Value: true }],
+                "declared nullability informs later reads without adding inferred labels to the declaration");
+        }
         foreach (var (op, left, right) in new[] { ("LEFT", false, true), ("RIGHT", true, false), ("FULL", true, true), ("INNER", false, false) })
         {
             var joined = await Fields($"SELECT a.Id,b.Id,b.Code,Id FROM Thing a {op} JOIN Thing b ON a.Id=b.Id");
@@ -171,6 +185,13 @@ internal static partial class TsqlQueryHintChecks
         check(await Fields("SELECT (b.Id), b.Code FROM Thing a LEFT JOIN Thing b ON a.Id=b.Id") is
             [{ Form: "column", NullExtended: true }, { Nullable: { Value: true, Evidence: "index" }, NullExtended: null }],
             "a nullable source keeps its indexed provenance when a join can also produce nulls");
+        foreach (var sql in new[] { "DECLARE @n int; SELECT @n", "SELECT TRY_CAST('x' AS int)", "SELECT app.TotalPrice(Id) FROM Thing" })
+        {
+            var partial = await Bind(service, sql, id, ["outputType", "nullability"]);
+            check(partial is { IsIncomplete: true, Reasons: ["unsupported"] } && Outputs(partial) is [{ Type: not null, Nullable: null }] &&
+                await Bind(service, sql, id, ["outputType"]) is { IsIncomplete: false },
+                "known syntax and function return types do not prove requested nullability");
+        }
         check(await Fields("SELECT app.AggregateOnly(Id) FROM Thing") is [{ Type: null }],
             "a non-scalar return is not proof of a scalar function type");
         check(await Fields("SELECT a.Uncertain, b.Uncertain FROM Thing a LEFT JOIN Thing b ON a.Id=b.Id") is
@@ -213,8 +234,14 @@ internal static partial class TsqlQueryHintChecks
                 result.Edges.Count == 0 && result.Items.All(i => i.Conversion is null),
                 family + " alone exposes typed origins, siblings and targets without guessing a width or a write");
         }
-        var set = await Bind(service, "SELECT d.* FROM (SELECT CAST(NULL AS smallint) x) d UNION ALL SELECT CAST(NULL AS bigint)",
-            families: ["narrowing", "trace"]);
+        const string positional = "SELECT d.* FROM (SELECT CAST(NULL AS smallint) x) d UNION ALL SELECT CAST(NULL AS bigint)";
+        var standalone = await Bind(service, positional, families: ["implicitConversion"]);
+        check(standalone.Items.Count(i => i.WildcardMatch == "position") == 2 &&
+            Outputs(standalone) is [{ Type.Value.Base: "smallint", Scope: { } definition }, { Kind: "star", Source: { } read },
+                { Type.Value.Base: "bigint" }] && standalone.Items[read].DefinitionId == definition &&
+            standalone.Edges.Count == 0 && standalone.Items.All(i => i.Conversion is null),
+            "a conversion-only set retains the local definition and sibling type pending wildcard resolution");
+        var set = await Bind(service, positional, families: ["narrowing", "trace"]);
         check(set.Items.Count(i => i.WildcardMatch == "position") == 2 &&
             set.Items.Count(i => i is { Kind: "source", DefinitionId: not null, Usage: "read" }) == 1 &&
             Outputs(set) is [{ Type.Value.Base: "smallint" }, { Kind: "star", Source: not null }, { Type.Value.Base: "bigint" }] &&
@@ -292,6 +319,19 @@ internal static partial class TsqlQueryHintChecks
                 [{ Type.Value.Base: "int" }, { Type.Value.Capacity.Size: 32 }],
             "assignment uses target metadata even when the target has lower precedence and output types are off");
 
+        foreach (var definition in new[]
+        {
+            "SELECT CAST(1 AS tinyint) AS n INTO #dst;",
+            "WITH c AS (SELECT CAST(1 AS tinyint) AS n) SELECT d.n INTO #dst FROM (SELECT n FROM c) AS d;"
+        })
+        {
+            var sql = definition + " INSERT #dst(n) VALUES (2)";
+            var local = await Bind(service, sql, families: ["insertTarget"], focus: new(definition.Length, sql.Length));
+            check(!local.IsIncomplete && local.Items.Any(i => i is { Kind: "target", Type: { Value.Base: "tinyint", Evidence: "inferred" } }) &&
+                Outputs(local).All(i => i.Type is null) && local.Edges is [{ Kind: "assigns" }],
+                "a focused INSERT inherits SELECT INTO types through nested scopes even with output type disabled");
+        }
+
         const string shadow = "WITH Thing AS (SELECT Price AS Id FROM app.Thing) INSERT Thing(Id) SELECT CAST(1 AS bigint)";
         var shadowed = await Bind(service, shadow, id, ["insertTarget", "narrowing"]);
         check(shadowed.Items.Any(i => i is { Kind: "target", Type: null }) && shadowed.Edges.Any(e => e.Kind == "assigns") &&
@@ -311,14 +351,36 @@ internal static partial class TsqlQueryHintChecks
             assignmentOnly.Items.Any(i => i is { Kind: "target", Type.Value.Base: "int" }),
             "set and destination types work independently with output type switched off");
         var set = await Bind(service, combined, families: ["outputType", "implicitConversion"]);
-        check(Outputs(set) is [{ Type.Value.Base: "tinyint", SetType.Value.Base: "bigint" }, { Type.Value.Base: "bigint", SetType: null }] &&
+        check(set.Edges is [{ Kind: "branch" }] &&
+            Outputs(set) is [{ Type.Value.Base: "tinyint", SetType.Value.Base: "bigint" }, { Type.Value.Base: "bigint", SetType: null }] &&
             set.Items.Where(i => i.Conversion is not null).ToArray() is
                 [{ Conversion: { Context: "set", From.Base: "tinyint", To.Base: "bigint" } }] &&
             (await Bind(service, "INSERT app.Thing(Id) SELECT * FROM Thing", id, ["narrowing"])).Items.All(i => i.Conversion is null) &&
             (await Bind(service, "SELECT 1 UNION SELECT 2,3", families: ["outputType"])).Items.All(i => i.SetType is null),
             "keep set input, set result and assignment distinct and never pair a partial width");
+        foreach (var family in new[] { "implicitConversion", "narrowing" })
+        {
+            var independent = await Bind(service, combined, families: [family]);
+            check(independent.Edges is [{ Kind: "branch" } link] &&
+                independent.Items.Where(i => i.Conversion?.Context == "set").ToArray() is [var change] &&
+                change.Span == independent.Items[link.To].Span && change.Scope == independent.Items[link.To].Scope &&
+                Outputs(independent).All(i => i.Type is null && i.SetType is null),
+                family + " alone retains the exact set conversion site and branch proof without output labels");
+        }
 
         const string narrow = "SELECT CAST('private' AS varchar(3)), CAST(N'abc ' AS nvarchar(3)), ISNULL(CAST(NULL AS varchar(3)), 'abcdef')";
+        foreach (var (family, sql) in new[]
+        {
+            ("narrowing", "INSERT dbo.Unknown VALUES (CAST('abcdef' AS varchar(3)))"),
+            ("implicitConversion", "DECLARE @n smallint, @b bigint; INSERT dbo.Unknown VALUES (@n + @b)")
+        })
+        {
+            var unboundRow = await Bind(service, sql, families: [family]);
+            check(unboundRow.Edges.Count == 0 && unboundRow.Items.All(i => i.Kind != "target" && i.Destination is null) &&
+                unboundRow.Items.Single(i => i.Kind == "conversion").Conversion is { Context: "expression" } inside &&
+                inside.Explicit == (family == "narrowing"),
+                "a VALUES expression proves its own conversions even when the destination columns are unknown");
+        }
         var explicitResult = await Bind(service, narrow, families: ["narrowing"]);
         var evidence = explicitResult.Items.Where(i => i.Conversion is not null).Select(i => i.Conversion).ToArray();
         check(evidence is [
@@ -333,6 +395,10 @@ internal static partial class TsqlQueryHintChecks
         check((await Bind(service, integer, families: ["narrowing"])).Items.Where(i => i.Conversion is not null)
             .Select(i => i.Conversion).ToArray() is [{ IntegerFits: true }, { IntegerFits: null }, { IntegerFits: null }],
             "only a direct integer in the target range can rule out numeric narrowing");
+        const string money = "SELECT CAST(214748 AS smallmoney), CAST(214749 AS smallmoney), CAST(-214748 AS smallmoney)";
+        check((await Bind(service, money, families: ["narrowing"])).Items.Where(i => i.Conversion is not null)
+            .Select(i => i.Conversion).ToArray() is [{ IntegerFits: true }, { IntegerFits: null }, { IntegerFits: true }],
+            "the integer range of smallmoney excludes both partial endpoints");
         const string setWrite = "DECLARE @t TABLE (x tinyint); INSERT @t(x) SELECT 1 UNION ALL SELECT 999; " +
             "INSERT @t(x) VALUES (1), (999);";
         check((await Bind(service, setWrite, families: ["narrowing"])).Items.Where(i => i.Conversion?.Context == "write")

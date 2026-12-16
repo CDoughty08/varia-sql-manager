@@ -271,19 +271,55 @@ describe('Job History documents', () => {
     await Promise.resolve()
     grid.select(cells({ location: 'EU' }))
     await Promise.resolve()
+    grid.select(cells({ statement: 'SCRIPT' }))
+    await Promise.resolve()
+    grid.select(cells({ children: '1' }))
+    await Promise.resolve()
+    grid.select(cells({ hidden: '1' }))
+    await Promise.resolve()
     expect(service.get(id)?.selected).toMatchObject({ jobId: own.jobId, mine: true, location: 'US' })
+    expect(service.get(id)?.selected?.user).toBeUndefined()
     grid.select(cells())
     await Promise.resolve()
     expect(service.get(id)?.selected).toMatchObject({ jobId: own.jobId, user: 'ana@example.com' })
     expect(api.bigQueryJob).toHaveBeenCalledTimes(1)
   })
 
+  it('refreshes a script pinned from Messages and follows its selected child despite a verified reference', async () => {
+    const { service, grid, api } = history()
+    const script = { jobId: 'job_1', location: 'US' }
+    const id = service.open('bq1', [script])
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select(cells({ state: 'Running', statement: 'SCRIPT' }))
+    await settled()
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, state: 'running', statement: 'SCRIPT' }) })
+    await service.toggleDetails(id)
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, statement: 'SCRIPT', childCount: 1 }) })
+    grid.select(cells({ statement: 'SCRIPT', children: '1' }))
+    await settled()
+    expect(service.get(id)?.selected).toMatchObject({ jobId: script.jobId, state: 'done', children: 1 })
+    expect(service.get(id)?.details?.value?.job.childCount).toBe(1)
+    service.toggleExpanded(id, script)
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, jobId: 'child', parentJobId: script.jobId }) })
+    grid.select(cells({ job: 'child', parent: script.jobId }))
+    await settled()
+    expect(service.get(id)?.selected).toMatchObject({ jobId: 'child', parentJobId: script.jobId })
+    expect(service.get(id)?.details?.value?.job.jobId).toBe('child')
+    expect(api.bigQueryJob).toHaveBeenCalledTimes(3)
+  })
+
   it('drops stale, unverified, child and mismatched job links before opening a history tab', async () => {
     const { service, api, live } = history()
     expect(await service.openOwnJob({ ...own, project: 'other' }, () => true)).toBe(false)
     expect(api.bigQueryJob).not.toHaveBeenCalled()
-    for (const patch of [{ jobId: 'other' }, { project: 'other' }, { location: 'EU' }, { referenceVerified: undefined }, { parentJobId: 'script_2' }]) {
+    for (const patch of [{ jobId: 'other' }, { project: 'other' }, { location: 'EU' }, { referenceVerified: undefined },
+      { parentJobId: 'script_2' }, { statement: 'SCRIPT' }, { childCount: 2 }, { error: { message: 'failed' } }]) {
       api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, ...patch }) })
+      expect(await service.openOwnJob(own, () => true)).toBe(false)
+    }
+    for (const extra of [{ childrenMore: true }, { childrenError: 'No access' },
+      { children: [{ jobId: 'child', hidden: false, state: 'done' as const }] }]) {
+      api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: { ...details({ referenceVerified: true }), ...extra } })
       expect(await service.openOwnJob(own, () => true)).toBe(false)
     }
     let current = true
