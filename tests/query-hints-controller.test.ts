@@ -101,6 +101,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: { te
   const peek = vi.fn<EditorPeekService['run']>(async () => true)
   const sqlLanguage = {
     ...signal(), queryHints, isForegroundBusy: () => false, onForegroundChange: () => () => {},
+    waitForDocumentClose: () => undefined,
     hintBinding: () => ({ documentId: tab, context: { providerId: doc.provider, connectionId }, generation: connectionId ? 1 : undefined, key: doc.provider, epoch: 1 })
   }
   const backend = { ...signal(), getSnapshot: () => ({ state: { status: 'ready', generation: 1 } }) }
