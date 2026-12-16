@@ -116,14 +116,13 @@ describe('argument and declared-key hints', () => {
       expect(validHintGraph({ ...result, provider: 'bigquery' }, sql, request)).toBe(true)
       expect(validHintGraph(result, sql, { ...request, families: ['outputType'] })).toBe(false)
     }
-    const view = { provider: result.provider }
-    const indexed = {
-      ...source,
+    const indexed = { ...source,
       items: source.items.map(node => 'name' in node ? { ...node, name: { ...node.name, evidence: 'index' } } : node),
-      edges: source.edges.map(edge => ({ ...edge, evidence: 'index' }))
-    }
+      edges: source.edges.map(edge => ({ ...edge, evidence: 'index' })) }
     expect(schema.safeParse(indexed).success).toBe(true)
+    expect(schema.safeParse({ ...source, provider: 'bigquery' }).success).toBe(true)
     expect(schema.safeParse({ ...indexed, provider: 'bigquery' }).success).toBe(false)
+    const view = { provider: result.provider }
     expect(columnTrace(result, { settings: defaultSettings, view, caret: 7, selection: range(7, 7), explicit: true })).toBeUndefined()
     expect(labels(result, {}, sql).map(item => item.label)).toEqual(['→ a', '→ b'])
     expect(labels(result, { 'textEditor.queryHints.insertTarget.implicit': false }, sql)).toEqual([])

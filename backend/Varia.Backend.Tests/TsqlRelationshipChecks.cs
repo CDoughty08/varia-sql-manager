@@ -82,6 +82,16 @@ internal static partial class TsqlQueryHintChecks
             mapped.Items[src].Path is ["Keys", "app", "Orders"] &&
             mapped.Projections is [{ Columns: ["CustomerId", "Tenant"] }] && mapped.Edges.Count == 0,
             "implicit INSERT keeps an ordered hot projection and waits for the entire wildcard before assigning");
+        var mixed = await Run(projected + " UNION ALL SELECT SUBSTRING('abc', 1, 2), 7", "insertTarget", "argument");
+        check(mixed.Items.Count(i => i.Implicit == true && i.Name?.Evidence == "index") == 2 &&
+            mixed.Items.Count(i => i.WildcardMatch == "position") == 2 &&
+            mixed.Items.Count(i => i.Argument is not null) == 3 && mixed.Edges.Count == 0 &&
+            mixed.Projections is [{ Path: ["Keys", "app", "Orders"], Columns: ["CustomerId", "Tenant"], Types: null }],
+            "an implicit target and argument roles keep the wildcard route without pairing a partial set or enabling preview types");
+        var independent = await Run("INSERT app.IdentityTable SELECT 1 AS n", "outputType", "argument");
+        check(Outputs(independent) is [{ Type.Value.Base: "int" }] && independent.Edges.Count == 0 &&
+            independent.Items.All(i => i.Kind != "target" && i.Destination is null),
+            "projection hints remain available when omitted target mapping is disabled");
         foreach (var unpaired in new[] { await Run(projected, "starCount"),
             await Run(projected.Replace("app.Plain", "app.IdentityTable"), "insertTarget", "starCount") })
             check(unpaired.Projections is [{ Columns: ["CustomerId", "Tenant"] }] &&

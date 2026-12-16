@@ -18,8 +18,8 @@ internal sealed partial class GoogleSqlQueryHints
     private readonly List<QueryHintItem> changes = [];
     private readonly Dictionary<int, Value> values = [];
 
-    private int starReferences;
-    private bool OverBudget => slots.Count + changes.Count > QueryHintBuilder.MaxItems ||
+    private int starReferences, projectedColumns;
+    private bool OverBudget => projectedColumns > QueryHintBuilder.MaxItems || slots.Count + changes.Count > QueryHintBuilder.MaxItems ||
         links.Count > QueryHintBuilder.MaxEdges - starReferences;
 
     private bool Add(QueryHintItem item)
@@ -39,6 +39,11 @@ internal sealed partial class GoogleSqlQueryHints
     {
         // Never expose a prefix with dangling forward references or partial traces.
         if (OverBudget) { facts.Incomplete("budget"); return; }
+        foreach (var projection in projected)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!facts.Project(projection)) return;
+        }
         foreach (var item in slots)
         {
             token.ThrowIfCancellationRequested();
@@ -107,7 +112,7 @@ internal sealed partial class GoogleSqlQueryHints
             var element = a ?? b;
             if (element is not null) element = element with { Nullable = MayBeNull(a?.Nullable, b?.Nullable) };
             values[id] = new(type, MayBeNull(left.Nullable, right.Nullable), Target: new(type), Element: element);
-            if (types || sets) slots[id] = slots[id] with { SetType = new(new(type), "inferred") };
+            if (request.WantsSetType) slots[id] = slots[id] with { SetType = new(new(type), "inferred") };
             if (!Conversions) continue;
             Convert(slots[id], left, new(type), "set");
             Convert(slots[rightId], right, new(type), "set");

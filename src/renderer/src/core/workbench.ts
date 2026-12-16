@@ -1751,11 +1751,15 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     const bar = menus.controller.view.menubar
     if (bar.open === 'query' || bar.focused === 'query') menus.close('command')
   })
+  const hintPaletteCommands = new Set([
+    'editor.inspectQueryHints', 'editor.showQueryHints', 'editor.traceQueryColumn', 'editor.inspectQueryTrace',
+    'editor.nextQueryTrace', 'editor.previousQueryTrace', 'editor.returnQueryTrace', 'editor.clearQueryTrace'
+  ])
   const listeners = [
     workspaceFocusListeners,
     queryHints.trackMenus(menus),
     commands.onWillExecute(({ id, source }) => {
-      if (source === 'palette' && id !== 'editor.inspectQueryHints' && id !== 'editor.showQueryHints') queryHints.blur()
+      if (source === 'palette' && !hintPaletteCommands.has(id)) queryHints.blur()
     }),
     bindMainChannel(api, { commands, files }, () => shellFaulted),
     menuState.start(),

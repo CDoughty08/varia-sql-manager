@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { ApiResult, VariaApi } from '../src/shared/contracts'
+import type { ObjectIndexStatus } from '../src/shared/explorer/search'
 import { languageLimits } from '../src/shared/language-service'
 import type { ProviderId } from '../src/shared/providers'
 import { hintAnalysisLimits, type QueryHintsRequest, type QueryHintsResult } from '../src/shared/query-hints/ipc'
@@ -53,7 +54,8 @@ async function fixture(hintBudget = new HintCacheBudget()) {
   const language = new SqlLanguageService(monaco, api, docs.documents, connections)
   await language.refresh()
   const backend = new State(ready(1)), demand = new State<ReturnType<QueryHintDemand['read']>>(config)
-  const hints = new QueryHintsService(language, docs.documents, connections, backend, { read: demand.getSnapshot, subscribe: demand.subscribe }, undefined, { hintBudget })
+  const indexes = new State<{ indexes: Record<string, { status: ObjectIndexStatus }> }>({ indexes: {} })
+  const hints = new QueryHintsService(language, docs.documents, connections, backend, { read: demand.getSnapshot, subscribe: demand.subscribe }, indexes, { hintBudget })
   cleanup.push(() => { hints.dispose(); language.dispose(); docs.documents.dispose(); connections.dispose() })
   const connect = (providerId: ProviderId) => {
     const id = crypto.randomUUID()
@@ -68,7 +70,7 @@ async function fixture(hintBudget = new HintCacheBudget()) {
   }
   const token: Monaco.CancellationToken = { isCancellationRequested: false, onCancellationRequested: register }
   const foreground = (model: Monaco.editor.ITextModel) => hover.provideHover(model, { lineNumber: 1, column: 1 } as Monaco.Position, token)
-  return { ...docs, api, hints, query, language, demand, connect, backend, token, foreground, send: api.languageQueryHints }
+  return { ...docs, api, hints, query, language, demand, connect, backend, token, foreground, indexes, send: api.languageQueryHints }
 }
 
 describe('QueryHintsService', () => {
@@ -120,6 +122,50 @@ describe('QueryHintsService', () => {
     expect(f.api.languageClose).not.toHaveBeenCalled()
     await f.documents.close(id)
     expect(f.api.languageClose).toHaveBeenCalledWith(id)
+  })
+
+  it('retires the snapshot when the stale count or the newest stale mark changes without a rebuild', async () => {
+    const f = await fixture()
+    const id = f.connect('sqlserver')
+    const status: ObjectIndexStatus = {
+      state: 'ready', databases: 1, indexed: 1, objects: 1, modules: 0, cut: 0, skipped: [], definitions: false
+    }
+    f.indexes.set({ indexes: { [id]: { status } } })
+    const { model } = f.query('SELECT 1', 'sqlserver', id)
+    for (const change of [{ stale: 1 }, { stale: 1, staleMark: 2 }, { stale: 1, staleMark: 3 }]) {
+      await tick()
+      expect(f.hints.get(model)).toBeDefined()
+      f.indexes.set({ indexes: { [id]: { status: { ...status, ...change } } } })
+      expect(f.hints.get(model)).toBeUndefined()
+    }
+  })
+
+  it('leaves ready, active, cached, and unwatched work alone on explicit retry', async () => {
+    const f = await fixture()
+    const hover = deferred<Awaited<ReturnType<VariaApi['languageHover']>>>()
+    f.api.languageHover.mockReturnValueOnce(hover.promise)
+    const held = deferred<ApiResult<QueryHintsResult>>()
+    f.send.mockReturnValueOnce(held.promise)
+    const { model, view } = f.query()
+    const foreground = f.foreground(model)
+    await tick()
+    expect(f.send).not.toHaveBeenCalled()
+    f.hints.requestMissing(model)
+    hover.resolve({ ok: true, value: null })
+    await foreground
+    await tick(0)
+    expect(f.send).toHaveBeenCalledOnce()
+    f.hints.requestMissing(model)
+    await tick()
+    held.resolve(answer(f.send.mock.calls[0][0]))
+    await tick()
+    expect(f.hints.get(model)).toBeDefined()
+    f.hints.requestMissing(model)
+    await tick()
+    view.dispose()
+    f.hints.requestMissing(model)
+    await tick()
+    expect(f.send).toHaveBeenCalledOnce()
   })
 
   it('excludes welcome queries, blanks, large and unmanaged models, and both multi-target modes', async () => {

@@ -129,7 +129,8 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
       }
     }
     for (const [connectionId, entry] of Object.entries(indexes)) {
-      const sig = JSON.stringify([entry?.requestId, entry?.status?.state, entry?.status?.objects, entry?.status?.builtAt, entry?.status?.stale, entry?.error])
+      const sig = JSON.stringify([entry?.requestId, entry?.status?.state, entry?.status?.objects, entry?.status?.builtAt,
+        entry?.status?.stale, entry?.status?.staleMark, entry?.error])
       if (this.indexSignatures.get(connectionId) !== sig) {
         this.indexSignatures.set(connectionId, sig)
         this.clearConnectionCache(connectionId)

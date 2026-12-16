@@ -34,6 +34,16 @@ function group<T>(map: Map<number, T[]>, id: number, value: T) {
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : noun === 'index' ? 'es' : 's'}`
 const objectIds: readonly ObjectId[] = ['objectKind', 'objectColumns', 'objectIndexes', 'objectPeek']
 
+/** Explain omissions without including SQL, identifiers or provider errors in the message. */
+export const inspectionReason: Record<QueryHintGraph['reasons'][number], string> = {
+  ambiguous: 'Some hints are hidden because a name has more than one possible match.',
+  unresolved: 'Some hints are hidden because the editor could not resolve every reference.',
+  unsupported: 'Some parts of this SQL do not support hints.',
+  incompleteMetadata: 'The object index lacks some of the details needed for these hints.',
+  unknownWidth: 'The initial analysis could not determine every wildcard’s column count.',
+  budget: 'Some hints are hidden because the query exceeded an analysis limit.'
+}
+
 /** These rows never cause a lookup. Every count needs a positive completeness proof for that
  * declaration or object, even when some other parts of the analysis are complete. */
 export function inspectionLabels(graph: QueryHintGraph, context: ProjectionContext): InspectionLabel[] {

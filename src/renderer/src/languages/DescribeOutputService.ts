@@ -80,7 +80,7 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
     const index = this.deps.objectSearch.getSnapshot().indexes[connection.id]
     const status = index?.status
     const key = JSON.stringify([target, doc.targetId, connection.server, binding.key, binding.epoch, queries.executionVersion(id),
-      index?.requestId, status?.state, status?.builtAt, status?.indexed, status?.objects])
+      index?.requestId, status?.state, status?.builtAt, status?.indexed, status?.objects, status?.stale, status?.staleMark])
     return { target, key, model, server: connection.server, settingsRevision: prefs.revision }
   }
 

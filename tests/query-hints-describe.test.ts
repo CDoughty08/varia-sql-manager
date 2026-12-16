@@ -85,7 +85,7 @@ function fixture(budget = new HintCacheBudget()) {
   }
   const owner: DescribeOwner = { editor: editor as unknown as DescribeOwner['editor'], id, current: () => state.owner }
   const notifications = { notify: vi.fn() }
-  const indexes: Record<string, { requestId?: string, status?: { builtAt: string } }> = {}
+  const indexes: Record<string, { requestId?: string, status?: { builtAt: string, stale?: number, staleMark?: number } }> = {}
   const indexSignal = new Emitter<void>()
   const service = new DescribeOutputService({
     objectSearch: {
@@ -170,6 +170,25 @@ describe('explicit SQL Server schema requests', () => {
     await fresh
     expect(describe).toHaveBeenCalledExactlyOnceWith({ ...request, bindingRevision: 7, requestId: expect.any(String) })
     expect(service.evidence(owner)).toEqual(schema)
+  })
+
+  it('retires consent and retained schemas when the same index snapshot becomes stale again', async () => {
+    const { service, quickInput, owner, describe, indexes, indexSignal } = fixture()
+    const status = { builtAt: '2026-01-01T00:00:00Z', stale: 1, staleMark: 2 }
+    indexes[connectionId] = { status }
+    const pending = service.describe(owner)
+    indexes[connectionId] = { status: { ...status, staleMark: 3 } }
+    indexSignal.emit()
+    expect(quickInput.visible).toBe(false)
+    await pending
+    expect(describe).not.toHaveBeenCalled()
+    const approved = service.describe(owner)
+    quickInput.accept(1)
+    await approved
+    expect(service.evidence(owner)).toEqual(schema)
+    indexes[connectionId] = { status: { ...status, stale: 2, staleMark: 3 } }
+    indexSignal.emit()
+    expect(service.evidence(owner)).toBeUndefined()
   })
 
   it('drops only the affected schema on a rebuild and cancels a description racing a new index snapshot', async () => {

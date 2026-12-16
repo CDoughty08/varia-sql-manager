@@ -40,7 +40,7 @@ export function mappingLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
     const path = owner.destination ?? []
     const parts = qualification === 'full' ? path : qualification === 'alias' ? path.slice(-1) : []
     // Keep dots inside quoted identifiers distinct from qualification.
-    const targetName = [...parts, name].map(part => /[."\s]/.test(part) ? '"' + part.replaceAll('"', '""') + '"' : part).join('.')
+    const pathLabels = [...parts, name].map(part => /[."\s]/.test(part) ? '"' + part.replaceAll('"', '""') + '"' : part)
     const position = prefs['textEditor.queryHints.insertTarget.ordinal'] ? `#${target.ordinal} ` : ''
     const detail = prefs['textEditor.queryHints.insertTarget.detail'] === 'detailed'
     const row = scope.valuesRow ? ` · VALUES row ${scope.valuesRow}` : ''
@@ -48,7 +48,12 @@ export function mappingLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
       ? target.name && 'evidence' in target.name && target.name.evidence === 'index' ? 'Indexed column order' : 'Declared column order'
       : 'Explicit target list'
     const evidence = `INSERT column ${target.ordinal}${row} · ${basis}`
-    return { id: 'insertTarget', label: `→ ${detail ? 'INSERT ' : ''}${position}${targetName}`, smart: true, evidence }
+    // When qualification exceeds the label budget, retain the distinguishing column.
+    const prefix = `→ ${detail ? 'INSERT ' : ''}${position}`
+    const qualified = pathLabels.join('.')
+    const limit = prefs['textEditor.queryHints.appearance.compactNames'] ? 64 : 384
+    const targetName = parts.length && prefix.length + qualified.length > limit ? '….' + pathLabels.at(-1) : qualified
+    return { id: 'insertTarget', label: prefix + targetName, smart: true, evidence }
   }
   function set(item: Output, link: SetLink): Mapping | undefined {
     const { operation, first, different } = link

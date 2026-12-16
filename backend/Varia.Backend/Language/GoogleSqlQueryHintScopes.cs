@@ -6,8 +6,8 @@ internal sealed partial class GoogleSqlQueryHints
 {
     private readonly bool lineage = request.Families.Contains("lineage");
     private bool Follow => lineage || trace;
-    private Dictionary<string, Definition> ctes = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Definition?> temporary = new(StringComparer.Ordinal);
+    private Dictionary<string, Definition> ctes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Definition?> temporary = new(StringComparer.OrdinalIgnoreCase);
 
     // A declaration becomes visible only after its entire body. A null temporary entry is a tombstone:
     // a DROP does not prove the absence or shape of a permanent object or an earlier session table.
@@ -32,6 +32,8 @@ internal sealed partial class GoogleSqlQueryHints
         GoogleSqlTableReference? Table, GoogleSqlTableFunctionExpression? Function = null)
     {
         internal string? KeyName { get; } = Alias is not null ? Key(Alias) : Path.Length == 0 ? null : Key(Path[^1]);
+        internal GoogleSqlHintCatalog.Star? HotStar;
+        internal bool Selected;
         internal int Id;
         internal Value? Element;
         internal string? Offset;
@@ -48,7 +50,7 @@ internal sealed partial class GoogleSqlQueryHints
         bool Visit(GoogleSqlTableExpression node, int depth)
         {
             token.ThrowIfCancellationRequested();
-            if (depth > 64 || sources.Count >= 64) return Reject("budget");
+            if (depth > 64 || sources.Count >= QueryHintBuilder.MaxStarSources) return Reject("budget");
             switch (node)
             {
                 case GoogleSqlJoinTableExpression join:
@@ -78,7 +80,15 @@ internal sealed partial class GoogleSqlQueryHints
                     var alias = table.Alias is { } a ? Identifier(a.Alias) : null;
                     if (alias is null && table.Alias is not null) return Reject("unsupported");
                     Definition? definition = null;
-                    if (path.Length == 1) ctes.TryGetValue(Key(path[0]), out definition);
+                    if (path.Length == 1)
+                    {
+                        // A possible Unicode case collision can rule out a permanent table without
+                        // proving an exact (or ASCII-insensitive) reference to the declaration.
+                        if (ctes.TryGetValue(Key(path[0]), out definition) && Key(definition.Name!) != Key(path[0]))
+                            return Reject("ambiguous");
+                    }
+                    else if (Single(table.Name) is { } quoted && ctes.ContainsKey(Key(quoted)))
+                        return Reject("ambiguous");
                     if (definition is null && TempPath(path))
                     {
                         if (temporary.TryGetValue(Key(path[^1]), out definition))
@@ -196,6 +206,14 @@ internal sealed partial class GoogleSqlQueryHints
         if (temporary.GetValueOrDefault(key) is { } existing && (create.Modifiers.Count == 1 || existing.Name != path[^1]))
             return Reject("ambiguous");
         var temp = new Definition("temp", path[^1], new(id.Start, id.End));
+        if (!Track && !Projects && !Conversions && !inserts && !sets)
+        {
+            // Outside projection and mapping requests, only the shadow and its lifetime are needed.
+            if (temporary.Count >= QueryHintBuilder.MaxItems && !temporary.ContainsKey(key)) return Reject("budget");
+            temp.Unknown = true;
+            temporary[key] = temp;
+            return true;
+        }
         if (create.AsQuery is { } body)
         {
             if (!MapSelect(body.Query, Span(create), definition: temp)) return false;
@@ -211,11 +229,12 @@ internal sealed partial class GoogleSqlQueryHints
                 if (element is not GoogleSqlColumnDefinition { Type: not null } column ||
                     Identifier(column.Name) is not { } name) return Reject("unsupported");
                 if (!temp.Columns.TryAdd(Key(name), next)) return Reject("ambiguous");
-                var declared = Evaluate || inserts || Follow || ordinals ? Declared(column.Type, parameters: true) : Unsupported;
+                var declared = Evaluate || inserts || Follow || ordinals || request.Schema ? Declared(column.Type, parameters: true) : Unsupported;
                 values[next] = declared;
                 var type = request.Families.Contains("tempSchema") && declared.Type is not null ? declared.Target ?? Display(declared) : null;
+                // A declared field belongs to the schema inspector, not the SELECT projection labels.
                 if (!Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
-                    Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax"), Form: "column",
+                    Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax"),
                     Type: type is null ? null : new(type, "syntax")))) return false;
             }
             if (inspect && temp.Columns.Count > 0) facts.CompleteColumns(temp.Scope);

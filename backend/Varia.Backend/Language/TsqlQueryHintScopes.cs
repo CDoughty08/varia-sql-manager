@@ -236,6 +236,30 @@ internal sealed partial class TsqlQueryHints
             definition?.Name == name ? new([name], Span(span), alias?.Value, definition, null) : null;
     }
 
+    // Bind the SELECT against the old state first. Even skipped and unsupported INSERTs can write
+    // a local table through a qualified name, an updatable CTE or a secondary OUTPUT INTO target.
+    private void InvalidateWrites(InsertStatement statement)
+    {
+        if (temps.Count == 0 || !lineage && !trace) return;
+        var insert = statement.InsertSpecification;
+        if (insert.OutputIntoClause?.IntoTable is NamedTableReference output) Retire(output.SchemaObject);
+        if (insert.Target is not NamedTableReference table) return;
+        var path = table.SchemaObject;
+        if (path.Identifiers.Count == 1 && statement.WithCtesAndXmlNamespaces?.CommonTableExpressions.Any(cte =>
+            Key(cte.ExpressionName.Value).Equals(Key(path.BaseIdentifier.Value), StringComparison.OrdinalIgnoreCase)) == true)
+        {
+            // Resolving a writable CTE's physical target requires more than a SELECT projection.
+            foreach (var prior in temps.Values)
+                if (prior is not null) written.Add(prior.Id);
+        }
+        else Retire(path);
+
+        void Retire(SchemaObjectName name)
+        {
+            if (temps.GetValueOrDefault(Key(name.BaseIdentifier.Value)) is { } prior) written.Add(prior.Id);
+        }
+    }
+
     private void WriteUse(InsertSpecification insert, int root)
     {
         if (!Track) return;
@@ -291,6 +315,8 @@ internal sealed partial class TsqlQueryHints
         if (from is null || !trace && !lineage) return true;
         var (item, probe) = slots[operand];
         slots[operand] = (item with { Origin = [.. input.Path, field], Relation = input.Source, Qualifier = input.Alias }, probe);
+        // Keep the local read site navigable in addition to its defining column, as in GoogleSQL.
+        if (input.Source is { } read && read != from.Value) edges.Add(new("contributes", read, operand, "syntax"));
         edges.Add(new("contributes", from.Value, operand, "syntax"));
         return true;
     }
