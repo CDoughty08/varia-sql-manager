@@ -202,6 +202,43 @@ internal sealed partial class TsqlQueryHints
         if (With(select.WithCtesAndXmlNamespaces, scope)) temps[key] = QueryDefinition(select.QueryExpression, null, scope, 0);
     }
 
+    private const int MaxJoinedSources = 32;
+
+    // A joined local projection still owns its types and sort positions with trace and lineage off.
+    // Inspect just the FROM tree here. Sources still has to prove each input and its exact alias.
+    private bool HasJoinedLocal(FromClause? from)
+    {
+        if (from?.TableReferences is not { Count: > 0 and <= MaxJoinedSources } tables) return false;
+        var pending = new Stack<TableReference>(tables.Reverse());
+        var width = pending.Count;
+        var local = false;
+        while (pending.TryPop(out var node))
+        {
+            token.ThrowIfCancellationRequested();
+            switch (node)
+            {
+                case QualifiedJoin join:
+                    if (++width > MaxJoinedSources) return false;
+                    pending.Push(join.SecondTableReference);
+                    pending.Push(join.FirstTableReference);
+                    break;
+                case QueryDerivedTable:
+                    local = true;
+                    break;
+                case VariableTableReference variable:
+                    var name = variable.Variable.Name;
+                    local |= tableVariables.GetValueOrDefault(Key(name))?.Name == name;
+                    break;
+                case NamedTableReference table:
+                    var path = table.SchemaObject;
+                    local |= Temp(path) && temps.GetValueOrDefault(Key(path.BaseIdentifier.Value))?.Name == path.BaseIdentifier.Value;
+                    break;
+                default: return false;
+            }
+        }
+        return width > 1 && local;
+    }
+
     private List<Input>? Sources(QuerySpecification query, int scope, int depth)
     {
         if (query.FromClause is null) return [];
@@ -212,11 +249,11 @@ internal sealed partial class TsqlQueryHints
         while (pending.TryPop(out var reference))
         {
             token.ThrowIfCancellationRequested();
-            if (OverBudget || inputs.Count >= 32) return null;
+            if (OverBudget || inputs.Count >= MaxJoinedSources) return null;
             Input? item;
             switch (reference)
             {
-                case QualifiedJoin join when trace || lineage || Projections:
+                case QualifiedJoin join:
                     pending.Push(join.SecondTableReference);
                     pending.Push(join.FirstTableReference);
                     continue;
@@ -250,6 +287,10 @@ internal sealed partial class TsqlQueryHints
             definition?.Name == name ? new([name], Span(span), alias?.Value, definition, null) : null;
     }
 
+    private static bool PossibleCteTarget(SchemaObjectName path, WithCtesAndXmlNamespaces? clause) =>
+        path.Identifiers.Count == 1 && clause?.CommonTableExpressions.Any(cte =>
+            Key(cte.ExpressionName.Value).Equals(Key(path.BaseIdentifier.Value), StringComparison.OrdinalIgnoreCase)) == true;
+
     // Bind the SELECT against the old state first. Even skipped and unsupported INSERTs can write
     // a local table through a qualified name, an updatable CTE or a secondary OUTPUT INTO target.
     private void InvalidateWrites(InsertStatement statement)
@@ -259,8 +300,7 @@ internal sealed partial class TsqlQueryHints
         if (insert.OutputIntoClause?.IntoTable is NamedTableReference output) Retire(output.SchemaObject);
         if (insert.Target is not NamedTableReference table) return;
         var path = table.SchemaObject;
-        if (path.Identifiers.Count == 1 && statement.WithCtesAndXmlNamespaces?.CommonTableExpressions.Any(cte =>
-            Key(cte.ExpressionName.Value).Equals(Key(path.BaseIdentifier.Value), StringComparison.OrdinalIgnoreCase)) == true)
+        if (PossibleCteTarget(path, statement.WithCtesAndXmlNamespaces))
         {
             // Resolving a writable CTE's physical target requires more than a SELECT projection.
             foreach (var prior in temps.Values)
@@ -274,12 +314,12 @@ internal sealed partial class TsqlQueryHints
         }
     }
 
-    private void WriteUse(InsertSpecification insert, int root)
+    private void WriteUse(InsertSpecification insert, int root, WithCtesAndXmlNamespaces? clause)
     {
         if (!lineage && !trace) return;
         var variable = (insert.Target as VariableTableReference)?.Variable;
         var table = (insert.Target as NamedTableReference)?.SchemaObject;
-        if (variable is null && (table is null || !Temp(table))) return;
+        if (variable is null && (table is null || !Temp(table) || PossibleCteTarget(table, clause))) return;
         var name = variable?.Name ?? table!.BaseIdentifier.Value;
         var definitions = variable is null ? temps : tableVariables;
         if (definitions.GetValueOrDefault(Key(name)) is not { } local || local.Name != name) return;

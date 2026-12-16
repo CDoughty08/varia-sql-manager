@@ -212,8 +212,8 @@ internal sealed partial class GoogleSqlQueryHints
             {
                 case GoogleSqlSelectExpression select when Flat(select) || SimpleProjection(select) &&
                     (Follow || select.FromClause?.Source is GoogleSqlSubqueryTableExpression ||
-                     (inserts || sets || Projects && (local || ctes.Count > 0)) &&
-                         select.FromClause?.Source is GoogleSqlJoinTableExpression ||
+                     select.FromClause?.Source is GoogleSqlJoinTableExpression join &&
+                         (inserts || sets || Projects && (local || ctes.Count > 0 || HasJoinedLocal(join))) ||
                      stars && (local || select.Items.Any(Star))):
                     if (!allowTail && (select.OrderByClause is not null || select.LimitClause is not null)) return false;
                     if (HasInvalidOperand(select)) return false;

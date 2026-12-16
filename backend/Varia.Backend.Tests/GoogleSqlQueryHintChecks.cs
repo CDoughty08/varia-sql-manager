@@ -536,6 +536,32 @@ internal static class GoogleSqlQueryHintChecks
 
     private static void Scopes(Action<bool, string> check)
     {
+        foreach (var (prefix, source) in new[]
+        {
+            ("", "(SELECT 1 AS n)"), ("CREATE TEMP TABLE tmp AS SELECT 1 AS n; ", "tmp"),
+            ("CREATE TEMP TABLE tmp AS SELECT 1 AS n; ", "_SESSION.tmp")
+        })
+        {
+            var sql = prefix + $"SELECT d.n FROM ds.T AS t JOIN {source} AS d ON t.n=d.n ORDER BY 1";
+            foreach (var extra in new string[][] { [], ["lineage"], ["trace"], ["setMapping"] })
+            {
+                var result = Bind(sql, ["outputType", "ordinal", .. extra]);
+                var follow = extra is ["trace" or "lineage"];
+                check(result.Items.Where(i => i.Kind == "output").ToArray() is
+                        [{ Type.Value.Base: "INT64" }, { Type: null } field] &&
+                    result.Items.Single(i => i.Kind == "ordinal").Output == field.Id &&
+                    (field.Origin is not null) == follow && (follow || result.Edges.Count == 0),
+                    "joined GoogleSQL local fields and positions are independent of tracing and mapping: " + source);
+            }
+            var positions = Bind(sql, ["ordinal"]);
+            check(positions.Items.Count(i => i.Kind == "ordinal") == 1 && positions.Items.All(i => i.Type is null),
+                "a joined GoogleSQL local keeps its ordinal without requesting types: " + source);
+        }
+        var ordinary = Bind("CREATE TEMP TABLE spare (n INT64); SELECT 1 FROM ds.A a JOIN ds.B b ON a.n=b.n ORDER BY 1",
+            ["outputType", "ordinal"]);
+        check(ordinary.IsIncomplete && ordinary.Items.All(i => i.ReturnsRows != true && i.Kind != "ordinal"),
+            "an unrelated temporary table does not enable ordinary GoogleSQL joins");
+
         var types = Bind("WITH c AS (SELECT 1 AS x) SELECT x FROM c", ["outputType"]);
         check(!types.IsIncomplete && types.Items.Where(i => i.Kind == "output").ToArray() is
             [{ Type.Value.Base: "INT64" }, { Type.Value.Base: "INT64", Type.Evidence: "inferred" }] &&

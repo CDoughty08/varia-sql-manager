@@ -36,6 +36,39 @@ internal sealed partial class GoogleSqlQueryHints
     }
     private sealed record Origin(Relation Input, string[] Path, int? Output);
 
+    private const int MaxJoinedSources = 64;
+
+    // Keep the projection-only path open for local sources, without admitting unrelated table joins
+    // just because some other statement defined a temporary table. ReadSources verifies the binding.
+    private bool HasJoinedLocal(GoogleSqlJoinTableExpression root)
+    {
+        var pending = new Stack<GoogleSqlTableExpression>();
+        pending.Push(root);
+        var width = 1;
+        var local = false;
+        while (pending.TryPop(out var node))
+        {
+            token.ThrowIfCancellationRequested();
+            switch (node)
+            {
+                case GoogleSqlJoinTableExpression join:
+                    if (++width > MaxJoinedSources) return false;
+                    pending.Push(join.Right);
+                    pending.Push(join.Left);
+                    break;
+                case GoogleSqlSubqueryTableExpression:
+                    local = true;
+                    break;
+                case GoogleSqlTableReference table:
+                    local |= temporary.Count > 0 && TablePath(table.Name) is { } path && TempPath(path) &&
+                        temporary.GetValueOrDefault(Key(path[^1]))?.Name == path[^1];
+                    break;
+                default: return false;
+            }
+        }
+        return local;
+    }
+
     private bool ReadSources(GoogleSqlTableExpression? from, int scope, List<Relation> sources)
     {
         if (from is null) return true;
@@ -92,7 +125,7 @@ internal sealed partial class GoogleSqlQueryHints
                 default:
                     return Reject("unsupported");
             }
-            if (sources.Count > 64) return Reject("budget");
+            if (sources.Count > MaxJoinedSources) return Reject("budget");
             if (sources[^1].KeyName is { } key && !names.Add(key)) return Reject("ambiguous");
         }
         return true;

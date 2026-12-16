@@ -238,7 +238,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         List<Relation> sources = [];
         var source = skipRelations ? null : select.FromClause?.Source as GoogleSqlTableReference;
         if (!skipRelations && (Follow || ctes.Count > 0 ||
-            (inserts || sets || Projects && definition is not null) && select.FromClause?.Source is GoogleSqlJoinTableExpression ||
+            (inserts || sets || Projects) && select.FromClause?.Source is GoogleSqlJoinTableExpression ||
             (inputs is null || Projects) && (temporary.Count > 0 || select.FromClause?.Source is GoogleSqlSubqueryTableExpression)))
         {
             if (!ReadSources(select.FromClause?.Source, scope, sources))

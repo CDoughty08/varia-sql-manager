@@ -185,6 +185,11 @@ internal static class TsqlQueryHintChecks
                 { Kind: "star", Source: 3 }, { Kind: "source", Local: true, Path: null, Name.Value: "p" }] } &&
                 local[shape.Items[1].Span.Start..shape.Items[1].Span.End] == "p.*",
                 family + " identifies a local T-SQL CTE once, leaving the expansion and width to Quick Fix");
+            const string unrelated = "CREATE TABLE #scratch (x int); DECLARE @scratch TABLE (y int); SELECT 1 AS z INTO #copy; ";
+            var compact = await Bind(service, unrelated + "SELECT d.* FROM (SELECT 1 AS x) d", families: [family]);
+            check(compact is { Reasons: ["unknownWidth"], Items: [_, { Kind: "star", Source: 2 }, { Kind: "source", Local: true }] } &&
+                compact.Items.All(item => item.Span.Start >= unrelated.Length),
+                family + " spends no graph slots on unrelated temporary declarations or SELECT INTO");
         }
         const string mixedSql = "WITH c AS (SELECT 1 AS x) SELECT p.x AS before_star, p.*, p.x AS after_star FROM c p ORDER BY 1, 3";
         var mixed = await Bind(service, mixedSql, families: ["starPreview", "lineage", "trace", "ordinal", "outputType"]);
@@ -475,7 +480,42 @@ internal static class TsqlQueryHintChecks
 
     private static async Task Scopes(SqlService service, Action<bool, string> check)
     {
+        foreach (var (prefix, source) in new[]
+        {
+            ("", "(SELECT 1 AS n)"), ("CREATE TABLE #local (n int); ", "#local"),
+            ("DECLARE @local TABLE (n int); ", "@local")
+        })
+        {
+            var sql = prefix + $"SELECT d.n FROM dbo.T AS t JOIN {source} AS d ON t.n=d.n ORDER BY 1";
+            foreach (var extra in new string[][] { [], ["lineage"], ["trace"] })
+            {
+                var result = await Bind(service, sql, families: ["outputType", "ordinal", .. extra]);
+                check(Outputs(result) is [{ Type.Value.Base: "int" }, { Type.Value.Base: "int" } field] &&
+                    result.Items.Single(i => i.Kind == "ordinal").Output == field.Id &&
+                    (field.Origin is not null) == (extra.Length != 0) && (extra.Length != 0 || result.Edges.Count == 0),
+                    "joined T-SQL local types and positions are independent of tracing and lineage: " + source);
+            }
+            var positions = await Bind(service, sql, families: ["ordinal"]);
+            check(positions.Items.Count(i => i.Kind == "ordinal") == 1 && positions.Items.All(i => i.Type is null),
+                "a joined T-SQL local keeps its ordinal without requesting types: " + source);
+        }
+        var ordinary = await Bind(service, "CREATE TABLE #spare (n int); SELECT 1 FROM dbo.A a JOIN dbo.B b ON a.n=b.n ORDER BY 1",
+            families: ["outputType", "ordinal"]);
+        check(ordinary.IsIncomplete && ordinary.Items.All(i => i.ReturnsRows != true && i.Kind != "ordinal"),
+            "an unrelated temporary table does not enable ordinary T-SQL joins");
+
         const string joinedBody = "SELECT 1 AS x FROM dbo.A a JOIN dbo.B b ON a.id=b.id";
+        foreach (var body in new[] { joinedBody, $"SELECT d.x FROM ({joinedBody}) d" })
+        {
+            var prefix = $"WITH c AS ({body}) ";
+            foreach (var extra in new string[][] { [], ["ordinal"], ["lineage"] })
+            {
+                var insert = await Bind(service, prefix + "INSERT dbo.T(x) SELECT x FROM c", families: ["insertTarget", .. extra]);
+                var union = await Bind(service, prefix + "SELECT x FROM c UNION ALL SELECT 2", families: ["setMapping", .. extra]);
+                check(insert.Edges.Count(e => e.Kind == "assigns") == 1 && union.Edges.Count(e => e.Kind == "branch") == 1,
+                    "joined local inputs keep INSERT and set mappings independently of projection and tracing requests");
+            }
+        }
         foreach (var sql in new[] { $"WITH c AS ({joinedBody}) SELECT c.x FROM c", $"SELECT c.x FROM ({joinedBody}) c" })
         {
             var joinedTypes = await Bind(service, sql, families: ["outputType"]);
@@ -617,6 +657,13 @@ internal static class TsqlQueryHintChecks
                     read.From == result.Relation && updated.Items[read.From].Usage == "read",
                     "even out-of-focus writes preserve the temp shape but stop prior row provenance: " + insert);
             }
+        }
+        foreach (var columns in new[] { "(a)", "" })
+        {
+            var shadow = await Bind(service, "CREATE TABLE #t(a int); WITH [#t] AS (SELECT a FROM dbo.Other) " +
+                $"INSERT [#t]{columns} SELECT 1", families: ["lineage", "trace"]);
+            check(shadow.Items.Any(i => i.DeclarationKind == "temp") && shadow.Items.All(i => i.Usage != "write"),
+                "an updatable CTE does not prove a write to the equally named temporary table");
         }
         var unmapped = await Bind(service, "CREATE TABLE #t(a int); INSERT #t(a) VALUES(1)", families: ["lineage"]);
         check(unmapped.Items.Any(i => i.Usage == "write") && unmapped.Edges.Count == 0,

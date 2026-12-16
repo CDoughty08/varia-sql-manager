@@ -636,8 +636,11 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
 }
 
 export async function checkBigQueryHints(page, mod, application, languageCalls, connectionId) {
-  // Isolate hints from the existing independent dry-run diagnostics feature.
-  expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.dryRunDiagnostics': false }))).toMatchObject({ ok: true })
+  // Isolate hint activity before the first edit. Cost hygiene debounces its own
+  // language.lookup and could otherwise run between the two wildcard checks.
+  expect(await page.evaluate(() => window.varia.updateSettings({
+    'textEditor.googleSql.dryRunDiagnostics': false, 'textEditor.googleSql.costHygieneHints': false
+  }))).toMatchObject({ ok: true })
   const before = await activity(languageCalls)
   const disabled = (await languageCalls('language.queryHints')).length
   await pasteScript(page, mod, application, hintSamples.bigquery)
@@ -658,12 +661,14 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await expect(labels(page)).toHaveCount(0)
   await pasteScript(page, mod, application, namedSample)
   await page.keyboard.press('Escape')
-  await settings(page, { enabled: true, 'setMapping.mode': 'always', 'setMapping.positions': false })
+  // Isolate name-based mappings from the saved literal type override.
+  await settings(page, { enabled: true, 'outputType.bigquery.mode': 'off', 'setMapping.mode': 'always', 'setMapping.positions': false })
   await expect(labels(page)).toHaveText(['[→ #2 amount]', '[→ #1 id]'])
   await captureEditor(page, 'set-by-name')
   await settings(page, { 'setMapping.byName': false })
   await expect(labels(page)).toHaveCount(0)
-  await settings(page, { enabled: false, 'setMapping.mode': null, 'setMapping.positions': null, 'setMapping.byName': null })
+  await settings(page, { enabled: false, 'outputType.bigquery.mode': 'always', 'setMapping.mode': null,
+    'setMapping.positions': null, 'setMapping.byName': null })
   await pasteScript(page, mod, application, googleStarSample)
   await page.keyboard.press('Escape')
   const lookups = (await languageCalls('language.lookup')).length
@@ -683,6 +688,8 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await pasteScript(page, mod, application, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect(await activity(languageCalls)).toEqual(before)
-  expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.dryRunDiagnostics': null }))).toMatchObject({ ok: true })
+  expect(await page.evaluate(() => window.varia.updateSettings({
+    'textEditor.googleSql.dryRunDiagnostics': null, 'textEditor.googleSql.costHygieneHints': null
+  }))).toMatchObject({ ok: true })
   console.log('Query hints: the saved BigQuery override and GoogleSQL ordinals work in a second session.')
 }
