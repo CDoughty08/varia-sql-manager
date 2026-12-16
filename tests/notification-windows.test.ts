@@ -117,6 +117,31 @@ it.each(['main', 'SSIS popout'])('Clear all in %s empties the stack and returns 
   } finally { stop(); act(() => root.unmount()); notifications.dispose() }
 })
 
+it('moves focus from a dismissed toast to a neighbouring toast, past the stack header and the waiting count', () => {
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  const notifications = new NotificationService()
+  for (const message of ['First failed.', 'Second failed.', 'Third failed.', 'Fourth failed.']) notifications.notify({ severity: 'error', message })
+  const focusFallback = vi.fn()
+  const render = () => act(() => root.render(createElement(Toasts, { notifications, snapshot: notifications.getSnapshot(), focusFallback })))
+  const stop = notifications.subscribe(render)
+  const toastOf = (message: string) => [...holder.querySelectorAll<HTMLElement>('.toast')].find(toast => toast.textContent?.includes(message))!
+  const dismiss = (toast: HTMLElement) => act(() => { toast.focus(); toast.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+  try {
+    render()
+    // The newest shown toast sits above the waiting count, and the oldest below the header.
+    const stack = holder.querySelector('.toast-stack')!
+    expect(stack.firstElementChild?.className).toBe('toast-stack-header')
+    expect(stack.lastElementChild?.className).toBe('toast-more')
+    dismiss(toastOf('Third failed.'))
+    expect(document.activeElement).toBe(toastOf('Second failed.'))
+    dismiss(toastOf('First failed.'))
+    expect(document.activeElement).toBe(toastOf('Second failed.'))
+    expect(focusFallback).not.toHaveBeenCalled()
+  } finally { stop(); act(() => root.unmount()); notifications.dispose() }
+})
+
 it('returns to the local SQL editor only while its workspace is visible', () => {
   const node = document.createElement('div')
   document.body.append(node)
