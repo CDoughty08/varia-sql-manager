@@ -22,6 +22,7 @@ const general = {
   estimatedSchema: toggle('Use BigQuery dry-run schemas'),
   resultSchema: toggle('Use exact result metadata')
 }
+export const minimumHintTypingPause = general.typingPause.min
 const appearance = {
   inlineDensity: choice('Inline density', density, 'compact'),
   statementDensity: choice('Statement density', density, 'compact'),
@@ -33,7 +34,7 @@ const appearance = {
   maxWidth: range('Maximum hint width', 40, 800, 280, 'px'),
   hover: toggle('Show details on hover'),
   hideCaret: toggle('Hide on the caret line', false),
-  hideEditing: toggle('Hide while editing'),
+  hideEditing: toggle('Wait for typing pause'),
   icons: toggle('Show action icons'),
   actionCap: range('Actions per statement row', 1, 12, 4),
   objectSite: choice('Object information', { statement: 'Statement row', source: 'FROM or JOIN line' }, 'statement')
@@ -62,7 +63,7 @@ const pageDescriptions: Partial<Record<keyof typeof pages, string>> = {
 const help: Record<string, string> = {
   enabled: 'Turn query hints on or off for all editors. Turning them off keeps your preferences.',
   defaultMode: 'Smart picks useful sites for each hint. On demand waits for Show hints now or the hold gesture.',
-  typingPause: 'Wait this long after typing before refreshing hints.',
+  typingPause: 'Wait this long after the last edit before checking for new hints.',
   hold: 'Temporarily reveal eligible hints while holding these keys. Show hints now also works without a gesture.',
   maxItems: 'Hide hints when the local analysis contains more items than this limit. Also cap the number of visible labels.',
   localInference: 'Infer types, conversions and narrowing risks locally from the SQL and metadata already available to the editor.',
@@ -89,7 +90,7 @@ const help: Record<string, string> = {
   'appearance.lightColor': 'Enter a six-digit hex color such as #265584 or leave this empty to use the light theme color for this hint.',
   hover: 'Show details when the pointer rests on a hint.',
   hideCaret: 'Keep the line containing the text cursor clear of hints.',
-  hideEditing: 'Temporarily hide hints during edits.',
+  hideEditing: `Each edit clears old hints. Use the typing pause set in General, or turn this off to check for new hints after ${minimumHintTypingPause} ms. Your saved pause stays the same.`,
   'viewPlan.mode': 'Open a retained SQL Server plan or check the matching BigQuery job for execution stages. Check plan reads job metadata on demand. Some jobs have no stages.',
   'viewPlan.showJobId': 'Include the BigQuery job ID in the plan link independently of the View job label.',
   mode: 'Inherit uses the general visibility setting unless a provider overrides it.',
@@ -248,7 +249,6 @@ export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.describeSchema.scope',
   'textEditor.queryHints.viewPlan.children',
-  'textEditor.queryHints.appearance.hideEditing',
   'textEditor.queryHints.trace.priority'
 ])
 

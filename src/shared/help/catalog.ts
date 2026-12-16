@@ -74,6 +74,7 @@ export const guideCatalog = {
       { id: 'editor.clearQueryTrace', context: 'queryEditor' }
     ],
     settings: ['textEditor.queryHints.enabled', 'textEditor.queryHints.outputType.mode', 'textEditor.queryHints.nullability.mode',
+      'textEditor.queryHints.appearance.hideEditing', 'textEditor.queryHints.typingPause',
       'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align', 'textEditor.queryHints.appearance.style', 'textEditor.queryHints.insertTarget.mode',
       'textEditor.queryHints.setMapping.mode', 'textEditor.queryHints.trace.mode', 'textEditor.queryHints.trace.trigger',
       'textEditor.queryHints.lineage.mode', 'textEditor.queryHints.setMapping.byName',

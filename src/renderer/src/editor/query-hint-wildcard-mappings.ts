@@ -10,7 +10,9 @@ type Item<K extends QueryHintItem['kind']> = Extract<QueryHintItem, { kind: K }>
 type Output = Item<'output'>
 type Origin = Pick<Output, 'origin' | 'qualifier' | 'relation'> & { output?: number }
 // A USING key can have several nearest relations, including two aliases of the same definition.
-const expandedNodes = new WeakMap<Output, { width: number, sources: Origin[] }>()
+const expandedNodes = new WeakMap<Output, {
+  width: number, sources: Origin[], replacementSpan?: Output['span'], starPrefix?: Output['span']
+}>()
 const conversions = new WeakMap<Output, QueryHintConversion[]>()
 export const mappedConversions = (node: Output) => conversions.get(node)
 export const wildcardDetails = (node: Output) => expandedNodes.get(node)
@@ -101,6 +103,10 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
       })
       const firstIndexed = indexed.indexOf(true)
       const expanded: Output[] = []
+      // Selecting a REPLACE operand or alias must not select the untouched columns as well.
+      // Projection order can differ from the order written in the REPLACE list.
+      const firstReplacement = site.columns.reduce((at, c) => Math.min(at, c.replacementSpan?.start ?? at), slot.span.end)
+      const starPrefix = firstReplacement < slot.span.end ? { start: slot.span.start, end: firstReplacement } : undefined
       for (const column of site.columns) {
         if (!hintLabelSchema.safeParse(column.name).success) return facts
         // USING keeps the first input's spelling. REPLACE writes a new alias, but retains the old position.
@@ -110,7 +116,7 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
           name: { value: column.name, evidence: indexedName ? 'index' : 'syntax' } }
         if (indexedName) indexedNames.add(node.id)
         if (indexedWidth || firstIndexed >= 0 && (source === undefined || source >= firstIndexed)) indexedPositions.add(node.id)
-        expandedNodes.set(node, { width: site.columns.length, sources: [] })
+        expandedNodes.set(node, { width: site.columns.length, sources: [], starPrefix: column.replaced ? undefined : starPrefix })
         row.push(node)
         expanded.push(node)
         origins.push({ node, star: slot, column })
@@ -139,6 +145,7 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
         if (expr?.kind === 'expression' && expr.span.start === span.start && expr.span.end === span.end &&
           expr.scope === node.scope && value(expr) === column.name) {
           node.form = 'expression'
+          expandedNodes.get(node)!.replacementSpan = expr.span
           link(id, node.id, 'contributes', 'syntax')
           const type = projectedType(facts.provider, typeOf(expr))
           if (type) types.set(node.id, type)

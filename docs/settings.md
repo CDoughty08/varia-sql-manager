@@ -344,7 +344,7 @@ Show information alongside SQL without changing the query. Hints use local analy
 | --- | --- | --- | --- | --- | --- | --- |
 | `textEditor.queryHints.enabled` | Enable query hints | Boolean | True | All | At once | Turn query hints on or off for all editors. Turning them off keeps your preferences. |
 | `textEditor.queryHints.defaultMode` | Default visibility | One of `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Smart | All | At once | Smart picks useful sites for each hint. On demand waits for Show hints now or the hold gesture. |
-| `textEditor.queryHints.typingPause` | Typing pause | Integer 100–5,000 ms | 500 ms | All | At once | Wait this long after typing before refreshing hints. |
+| `textEditor.queryHints.typingPause` | Typing pause | Integer 100–5,000 ms | 500 ms | All | At once | Wait this long after the last edit before checking for new hints. |
 | `textEditor.queryHints.hold` | Hold to reveal | One of `none` (Use the command only), `altShift` (Alt + Shift), `ctrlAlt` (Ctrl + Alt) | Use the command only | All | At once | Temporarily reveal eligible hints while holding these keys. Show hints now also works without a gesture. |
 | `textEditor.queryHints.maxItems` | Maximum items to display | Integer 100–2,000 | 2,000 | All | At once | Hide hints when the local analysis contains more items than this limit. Also cap the number of visible labels. |
 | `textEditor.queryHints.localInference` | Use local type inference | Boolean | True | All | At once | Infer types, conversions and narrowing risks locally from the SQL and metadata already available to the editor. |
@@ -705,6 +705,7 @@ Choose a shared style, size and opacity for labels. Override them and set colors
 | `textEditor.queryHints.appearance.maxWidth` | Maximum hint width | Integer 40–800 px | 280 px | All | At once | Limit the width of each label in pixels. |
 | `textEditor.queryHints.appearance.hover` | Show details on hover | Boolean | True | All | At once | Show details when the pointer rests on a hint. |
 | `textEditor.queryHints.appearance.hideCaret` | Hide on the caret line | Boolean | False | All | At once | Keep the line containing the text cursor clear of hints. |
+| `textEditor.queryHints.appearance.hideEditing` | Wait for typing pause | Boolean | True | All | At once | Each edit clears old hints. Use the typing pause set in General, or turn this off to check for new hints after 100 ms. Your saved pause stays the same. |
 | `textEditor.queryHints.appearance.icons` | Show action icons | Boolean | True | All | At once | Add an icon to actions on statement rows. |
 | `textEditor.queryHints.appearance.actionCap` | Actions per statement row | Integer 1–12 | 4 | All | At once | Move excess labels to the statement row’s overflow menu. |
 | `textEditor.queryHints.appearance.objectSite` | Object information | One of `statement` (Statement row), `source` (FROM or JOIN line) | Statement row | All | At once | Place indexed object facts on the statement’s first line or the line containing each reference. |
@@ -1233,4 +1234,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (854 today).
+A patch holds at most one entry per setting (855 today).

@@ -126,7 +126,9 @@ independently under **Query Hints › Inline**. Both work with output types and 
   `varchar(64)` can show `Risk · varchar(128) → varchar(64) · bytes`. The actual value might fit.
   Choose width, encoding, precision and scale changes separately. Include explicit casts to review
   expressions such as `CAST('west' AS varchar(2))`. Turn off **Include possible loss** to keep only
-  literals known to exceed a width.
+  literals known to exceed a width. Different SQL Server collations on `char` or `varchar` can mean
+  different code pages, even when the destination is wider. The editor flags possible encoding loss
+  when both collations are known and at least one uses a legacy encoding.
 
 Each hint has filters for predicates, joins, writes, expressions and set operations. **Only on columns**
 excludes changes to literals or computed expressions. If both hints apply to one operand, the higher-priority
@@ -251,6 +253,7 @@ appears as a numeric zero. These choices leave execution prompts and billing lim
 **Use BigQuery dry-run schemas** can supplement type and nullability hints when the returned schema matches
 every output. Turning it off drops the schema and keeps any matching scan estimate. Turning it back on
 waits for the next ordinary dry run. A single statement preview can supply a schema for that SELECT alone.
+Open **View estimate** during a preview to keep reading its details after releasing the preview keys.
 An edit, target change, session change or unverifiable statement removes stale evidence. The hints stay
 hidden when the session defaults are unknown. Script estimates, remote result estimates and ambiguous
 output lists cannot establish a schema for an individual SELECT.
@@ -288,7 +291,7 @@ visibility, level of detail and priority separately. The **Appearance** page lim
 | --- | --- |
 | Last run | Switch between relative time and the completion date and time. |
 | Duration | Show elapsed time in milliseconds or seconds, or let Varia choose the unit. |
-| Row count | Choose returned rows, affected rows or both. For truncated results, the detailed label shows how many rows Varia kept in memory. It can also show rows read from SQL Server or the total BigQuery reported. Windowed results use the BigQuery total without fetching pages. Changes made by triggers can contribute to the affected count. An unknown count stays blank. |
+| Row count | Choose returned rows, affected rows or both. For truncated results, the detailed label shows how many rows Varia kept in memory. It can also show rows read from SQL Server or the total BigQuery reported. Windowed results use the BigQuery total without fetching pages. On SQL Server, the affected count can include changes made by triggers. An unknown count stays blank. |
 | View results | Return to the [retained grid](results-tools.md#output-travels-with-the-query), even after hiding output. Closing the grid removes the link. Timing and counts can remain. Choose separately whether to include truncated grids and counts. |
 | View query history | With [Query History](query-history.md#opening-query-history) recording on, **View in history** opens just this entry. Choose **Show all entries** to clear that filter. **Include whole-run summaries** also allows a link to the saved entry for an entire batch or script. |
 | View execution plan | Choose actual plans, estimates or both for SQL Server. Each link opens its retained snapshot in [Plan History](execution-plans.md#plan-history). A **Batch**, **Run** or **Estimate** prefix marks a whole submission. Detailed labels include the batch and iteration. For BigQuery, choose **Check plan** to look for [execution stages](bigquery.md#query-plan-stages--slot-timeline). The job ID option is independent of View BigQuery job. A job may have no stages. |
@@ -316,6 +319,10 @@ These links never run the query again or start recording history. An INSERT, UPD
 without a grid link. When the editor can match every output of one SELECT to the result in order,
 **Use exact result metadata** on the General page lets returned types and nullability take precedence. Look for **Execution result**
 in the inspector. Turning this option off drops those details. Turning it back on applies to future runs.
+
+**Row count** and **View results** each have an **Include truncated results** switch. It also applies when
+the grid omits BigQuery columns or shortens individual cell values, even if it keeps every row. Inspect
+either hint for details. A grid with missing columns cannot supply types or nullability to the editor.
 
 Run hints last only in memory. Editing the text, changing targets or sessions, or starting another run can
 clear them. Undoing an edit cannot restore them. A selection must contain complete statements in the editor.
@@ -359,6 +366,10 @@ it for either provider. The first explicit choice wins, in order from tab to pro
 Off stays off during reveal. On demand waits for reveal or a configured modifier hold. Current statement
 follows the caret. Always includes every eligible site within the configured limits. Selection and statement
 filters apply even during reveal. Turning off the master switch stops hint analysis and clears visible labels.
+
+Each edit clears the old hints immediately. With **Appearance › Wait for typing pause** on, set
+**General › Typing pause** to choose how long to wait after the last edit before checking for new hints.
+Turn it off to use the 100 ms minimum. Turning it back on restores your saved delay.
 
 Choose **Per-hint settings** to apply a preset across both providers, or target the overrides
 for one provider. Preview the changes and include existing customizations only when you want to change them.

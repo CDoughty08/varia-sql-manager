@@ -32,9 +32,12 @@ function risks({ from, to, literalLength }: QueryHintConversion, google: boolean
   } else if (left && right) {
     if (left.unit === right.unit && right.size !== 'max' && (left.size === 'max' || left.size > right.size)) reasons.push('width')
     const text = /^(var)?char$/
+    // A wider byte string can still lose characters when a different code page
+    // is used. Collation names alone do not establish distinct legacy code pages.
+    const bothUtf8 = /_UTF8$/i.test(from.collation ?? '') && /_UTF8$/i.test(to.collation ?? '')
     if (left.unit === 'utf16' && text.test(to.base) ||
       text.test(from.base) && text.test(to.base) && from.collation && to.collation &&
-      /_UTF8$/i.test(from.collation) !== /_UTF8$/i.test(to.collation)) reasons.push('encoding')
+      !bothUtf8 && from.collation.toLowerCase() !== to.collation.toLowerCase()) reasons.push('encoding')
   }
   const a = places(from), b = places(to)
   if (a && b) {
@@ -78,7 +81,7 @@ export function conversionLabels(change: QueryHintConversion, provider: QueryHin
   const reasons = risks(change, google)
   const before = display(from), after = display(to)
   if (before === after && !reasons.includes('encoding')) return []
-  const arrow = before + ' → ' + after + (before === after ? ' · encoding change' : '')
+  const arrow = before + ' → ' + after + (before === after ? ' · collation change' : '')
   const cause = explicit ? 'Explicit cast' : 'Implicit ' + kinds[context]
   const labels: Label[] = []
 

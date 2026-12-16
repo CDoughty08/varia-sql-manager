@@ -57,6 +57,7 @@ it('registers the working projection and inspection controls and no future setti
   expect(defaultSettings['textEditor.queryHints.appearance.actionCap']).toBe(4)
   expect(defaultSettings['textEditor.queryHints.appearance.objectSite']).toBe('statement')
   expect(defaultSettings['textEditor.queryHints.enabled']).toBe(true)
+  expect(defaultSettings['textEditor.queryHints.appearance.hideEditing']).toBe(true)
   expect(defaultSettings['textEditor.queryHints.defaultMode']).toBe('smart')
   expectTypeOf<SettingsValues[typeof align]>().toEqualTypeOf<'off' | 'projection' | 'statement' | 'editor'>()
   expect(defaultSettings[align]).toBe('statement')
@@ -417,6 +418,23 @@ describe('Query Hints in Tools › Options', () => {
     expect(button('Modified (0)')).toBeDefined()
     expect(button('Apply').disabled).toBe(true)
     expect(update).not.toHaveBeenCalled()
+  })
+
+  it('keeps the saved typing pause while the faster refresh option hides it in General and Search', async () => {
+    const wait = 'textEditor.queryHints.appearance.hideEditing', pause = 'textEditor.queryHints.typingPause'
+    const { update } = await mount('appearance', { [pause]: 750 })
+    await click(field(wait)!)
+    await page('general')
+    expect(field(pause)).toBeNull()
+    await search('typing pause')
+    expect(field(pause)).toBeNull()
+    expect(field(wait)).not.toBeNull()
+    await click(button('Apply'))
+    expect(update).toHaveBeenCalledExactlyOnceWith({ [wait]: false }, { [wait]: true })
+    await click(field(wait)!)
+    await search('')
+    await page('general')
+    expect(field(pause)?.value).toBe('750')
   })
 
   it('protects the draft through a pending keyboard save and restores editing and focus on failure', async () => {

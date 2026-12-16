@@ -293,6 +293,25 @@ internal static partial class GoogleSqlQueryHintChecks
 
     private static void WildcardConversions(Action<bool, string> check)
     {
+        foreach (var projection in new[] { "s.*", "s.x" })
+        {
+            var fieldSet = Bind("DECLARE v STRUCT<x INT64>; SELECT v.x AS x UNION ALL SELECT " + projection +
+                " FROM (SELECT CAST(2 AS FLOAT64) AS x) s", ["implicitConversion", "narrowing"]);
+            check(fieldSet.Items.Any(i => i is { Kind: "output", Form: "local" }) &&
+                (projection == "s.*" ? fieldSet.Items.Any(i => i.WildcardMatch == "position") &&
+                    fieldSet.Items.Any(i => i is { Form: "local", Type.Value.Base: "INT64" }) :
+                    fieldSet.Items.Any(i => i.Conversion is { Context: "set", Column: false, From.Base: "INT64", To.Base: "FLOAT64" })),
+                "a script variable field is not a column when paired with " + projection);
+        }
+        foreach (var number in new[] { "-1.5", "-(1.5)", "+((1.5))" })
+        {
+            const string tail = " UNION ALL SELECT CAST(2 AS NUMERIC) AS x";
+            var literalSet = Bind("SELECT " + number + " AS x" + tail, ["implicitConversion"]);
+            var replaced = Bind("SELECT * REPLACE (" + number + " AS x) FROM (SELECT 0 AS x) t" + tail, ["implicitConversion"]);
+            check(literalSet.Items.Any(i => i.Conversion is { Context: "set", From.Base: "FLOAT64", To.Base: "NUMERIC" }) &&
+                replaced.Items.Any(i => i is { Kind: "expression", SourceFree: true, Type.Value.Base: "FLOAT64" }),
+                "direct and replacement set expressions agree on signed floating literal coercion for " + number);
+        }
         foreach (var (family, operand, replacementSql) in new[]
         {
             ("implicitConversion", "s.n", "s.n + NUMERIC '2'"),

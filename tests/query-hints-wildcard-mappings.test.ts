@@ -294,6 +294,51 @@ describe('wildcard mappings', () => {
       .toEqual(['#2 b · Too long · STRING → STRING(3) · characters'])
     expect(risks(literal("'🌊abc'"), { 'textEditor.queryHints.narrowing.certain': false })).toEqual([])
   })
+
+  it('selects each REPLACE conversion on its operand without selecting an alias or an untouched sibling', async () => {
+    const star = "o.* REPLACE ('bb' AS b, 42 AS a)"
+    const table = 'project1.ds.Orders'
+    const select = 'SELECT ' + star + ' FROM ' + table + ' o'
+    const sql = 'INSERT dst(first_col, second_col, third_col) ' + select
+    const at = locate(sql)
+    const path = table.split('.')
+    const string = { base: 'STRING' }
+    const short = { ...string, capacity: { size: 1, unit: 'characters' as const } }
+    const facts: QueryHintsResult = {
+      provider: 'bigquery', attachSequence: 1, version: 1, reasons: ['unknownWidth'], isIncomplete: true, edges: [],
+      projections: [{ path, columns: ['a', 'b', 'c'], dataTypes: [string, string, string] }],
+      items: [
+        { id: 0, kind: 'scope', span: at(sql), destination: ['dst'] },
+        ...['first_col', 'second_col', 'third_col'].map((col, i) => ({
+          id: i + 1, kind: 'target' as const, scope: 0, ordinal: i + 1, name: name(col), span: at(col),
+          type: { evidence: 'index' as const, value: i === 0 ? { base: 'NUMERIC' } : short }
+        })),
+        { id: 4, kind: 'scope', parent: 0, span: at(select), wildcardMatch: 'position' },
+        { id: 5, kind: 'star', scope: 4, span: at(star), source: 6, replacements: [7, 8] },
+        { id: 6, kind: 'source', scope: 4, span: at(table), name: name('o'), path, usage: 'read' },
+        { id: 7, kind: 'expression', scope: 4, name: name('b'), span: at("'bb'"), sourceFree: true,
+          type: { evidence: 'inferred', value: string } },
+        { id: 8, kind: 'expression', scope: 4, name: name('a'), span: at('42'), sourceFree: true,
+          type: { evidence: 'inferred', value: { base: 'INT64' } } }
+      ]
+    }
+    expect(validHintGraph(facts, sql)).toBe(true)
+    const sites = await resolveHotStars(facts, findStarsInQuery(sql, 'bigquery'), {}, sql.length, 200, () => true)
+    const graph = stitchWildcardMappings(facts, sites, 100, () => sql)
+    const selected = (token: string) => projectionLabels(graph, {
+      text: sql, caret: at(token).start, selections: [at(token)], view: { provider: 'bigquery' },
+      settings: { ...defaultSettings, 'textEditor.queryHints.enabled': true, 'textEditor.queryHints.defaultMode': 'off',
+        'textEditor.queryHints.implicitConversion.mode': 'always', 'textEditor.queryHints.implicitConversion.scope': 'selection',
+        'textEditor.queryHints.narrowing.mode': 'always', 'textEditor.queryHints.narrowing.scope': 'selection' }
+    })
+    expect(selected("'bb'")).toMatchObject([{ span: at("'bb'"), anchor: at("'bb'").end,
+      label: '#2 b · Too long · STRING → STRING(1) · characters' }])
+    expect(selected('42')).toMatchObject([{ span: at('42'), anchor: at('42').end, label: '#1 a · INT64 → NUMERIC' }])
+    expect(selected('AS b')).toEqual([])
+    expect(selected('o.*')).toMatchObject([{ span: at(star), label: '#3 c · Risk · STRING → STRING(1) · characters' }])
+    expect(graph.items.filter(i => i.kind === 'output').map(i => i.span)).toEqual([at(star), at(star), at(star)])
+  })
+
   it.each(['syntax', 'index'] as const)('keeps %s evidence on implicit destinations without navigating to the shared span', evidence => {
     const { facts, site } = fixture()
     const items = facts.items.map(node => node.kind === 'target' ? {
