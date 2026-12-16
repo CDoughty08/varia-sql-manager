@@ -958,7 +958,8 @@ internal static partial class GoogleSqlQueryHintChecks
         BigQueryEntry Entry(string name, BigQueryDetail? value) => new("bqTable", "bqTables", null, name, 1, null, Detail: value);
         var customer = CustomerKey();
         var read = new BigQueryReader(search.Limits, search.Pool, null).Read(Project, Dataset, [
-            Entry("KeyOrders", OrdersWithKey()), Entry("Customers", customer), Entry("Twin", customer),
+            Entry("KeyOrders", OrdersWithKey()), Entry("StructOrders", OrdersWithKey(shadow: true)),
+            Entry("Customers", customer), Entry("Twin", customer),
             .. Enumerable.Range(1, 6).Select(i => Entry("Clients" + i, CustomerKey())),
             Entry("NodeLimit", Nested(8187, "field")), Entry("LargeA", Nested(620, new string('\u00e9', 290))),
             Entry("LargeB", Nested(620, new string('\u00fc', 290))),
@@ -985,9 +986,15 @@ internal static partial class GoogleSqlQueryHintChecks
             Entry("Orders", detail), Entry("Listed", null), Entry("Bulk", detail with { Bulk = true }),
             Entry("Prior", detail with { Carried = true, Stale = true }), Entry("Cut", detail with { ColumnsCut = true })
         ], children: true, definitions: true)!;
+        var net = new BigQueryReader(search.Limits, search.Pool, null).Read(Project, "NET", [
+            CallEntry("HOST", "scalar", """
+                {"routineType":"SCALAR_FUNCTION","arguments":[{"name":"userInput","dataType":{"typeKind":"STRING"}}]}
+                """)
+        ], children: true, definitions: true)!;
+        index.Put(net);
         index.Put(read);
         read.MarkStored(1);
-        var lookup = new BigQueryLookup(Project, [], [read], null, [], false, true, search.Budget,
+        var lookup = new BigQueryLookup(Project, [], [read, net], null, [], false, true, search.Budget,
             arraysBuilt: () => throw new Exception("hint requests must not build lookup arrays"),
             onUsed: _ => throw new Exception("hint requests must not touch recency"), ledger: search.Ledger);
         BigQueryTabSession? session = null;

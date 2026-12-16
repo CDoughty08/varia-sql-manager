@@ -20,6 +20,8 @@ internal sealed partial class GoogleSqlQueryHints
         internal int Scope;
         internal bool Unknown, Written;
         internal HashSet<string>? StarColumns;
+        // Shadow-only declarations need no published scope. Keep write proof on the declaration itself.
+        internal string[]? DeclaredTargets;
 
         internal void Add(string? name, int output)
         {
@@ -199,7 +201,7 @@ internal sealed partial class GoogleSqlQueryHints
                 create.Columns.Elements.All(item => item is GoogleSqlColumnDefinition
                     { Type: GoogleSqlSimpleTypeNode { Parameters: null, Collate: null } simple, ConstraintsAndOptions.Count: 0 } column &&
                     BqNames.IsColumn(Identifier(column.Name)) && Scalar(simple.TypeName.Text) is not null))
-                declaredTargets[temp.Scope] = [.. create.Columns.Elements.Cast<GoogleSqlColumnDefinition>()
+                temp.DeclaredTargets = [.. create.Columns.Elements.Cast<GoogleSqlColumnDefinition>()
                     .Select(column => Identifier(column.Name)!)];
         }
         temporary[key] = temp;
