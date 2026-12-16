@@ -752,7 +752,7 @@ export class QueryHintController implements Disposable {
         const inside = caret >= start && caret < end
         const selected = selections.some(s => s.start !== s.end && s.start < end && s.end > start)
         const current = anchor.statement.start <= caret && (caret < anchor.statement.end ||
-          caret === anchor.statement.end && (caret === text.length || text[caret] === '\r' || text[caret] === '\n'))
+          caret === anchor.statement.end && (caret === text.length || /[\s;]/.test(text[caret])))
         if (!showsHint(values, 'ctePreview', view, { smart: inside, current, hasSelection, selected })) continue
         const { lineNumber: line, column } = model.getPositionAt(start)
         const rows = values['textEditor.queryHints.ctePreview.rows']
