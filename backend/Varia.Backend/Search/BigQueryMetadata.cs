@@ -49,11 +49,17 @@ internal sealed class BigQueryMetadata : IEquatable<BigQueryMetadata>
     internal static long Charge(int length) => 128L + ((length + 7L) & ~7L); // byte[], object and sparse map entry
     internal long Bytes => Charge(bytes.Length);
     internal ReadOnlySpan<byte> Encoded => bytes;
-    internal int DecodedBytes => BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(1));
+    internal int DecodedBytes
+    {
+        get
+        {
+            var length = bytes.Length < 5 ? 0 : BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(1));
+            return length is > 0 and <= MaxBytes ? length : throw IndexFileContainer.Refused(IndexFileProblem.Corrupt);
+        }
+    }
+
     private ReadOnlySpan<byte> Unpack()
     {
-        if (bytes.Length < 5 || BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(1)) is not (> 0 and <= MaxBytes))
-            throw IndexFileContainer.Refused(IndexFileProblem.Corrupt);
         var length = DecodedBytes;
         var buffer = bytes[0] == 1 ? new byte[length] : Array.Empty<byte>();
         if (!IndexUnitCodec.TryUnframeInto(bytes, buffer, out _, out var inPlace)) throw IndexFileContainer.Refused(IndexFileProblem.Corrupt);

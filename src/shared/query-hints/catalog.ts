@@ -29,7 +29,7 @@ export const queryHintCatalog = {
   starCount: { ...inline, topic: 'exploreSchema', label: 'Wildcard column count', sample: '[24 columns]' },
   starPreview: { ...inline, topic: 'exploreSchema', label: 'Wildcard column list', sample: '[OrderId, Total, Status]' },
   starAction: { ...inline, topic: 'exploreSchema', label: 'Expand wildcard', sample: '[Expand *]' },
-  relationship: { ...inline, topic: 'exploreSchema', label: 'Join relationship', sample: '[Orders.CustomerId → Customers.Id]' },
+  relationship: { ...inline, topic: 'exploreSchema', label: 'Join relationship', sample: '[Enforced FK · o → c]' },
   partialKey: { ...inline, topic: 'exploreSchema', label: 'Partial composite key', sample: '[FK also uses TenantId]' },
   setMapping: { ...inline, topic: 'reviewImports', label: 'Set operation mapping', sample: '[→ CustomerId]' },
   trace: { ...inline, topic: 'reviewImports', label: 'Trace column references', sample: 'Orders.Total → Revenue' },
@@ -62,7 +62,14 @@ export const queryHintCatalog = {
 
 export type QueryHintId = keyof typeof queryHintCatalog
 export function queryHintSample(id: QueryHintId, provider?: ProviderId): string {
-  return id === 'outputType' && provider === 'bigquery' ? '[INT64]' : queryHintCatalog[id].sample
+  if (provider === 'bigquery') {
+    if (id === 'outputType') return '[INT64]'
+    if (id === 'relationship') return '[Unenforced FK · o → c]'
+    if (id === 'partialKey') return '[Unenforced FK also uses TenantId]'
+    if (id === 'implicitConversion') return '[INT64 → NUMERIC]'
+    if (id === 'narrowing') return '[Risk · STRING → STRING(3) · characters]'
+  }
+  return queryHintCatalog[id].sample
 }
 
 export const queryHintIds = Object.keys(queryHintCatalog) as readonly QueryHintId[]

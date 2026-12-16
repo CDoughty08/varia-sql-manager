@@ -68,7 +68,7 @@ function fixture(budget = new HintCacheBudget()) {
   const cancel = vi.fn<VariaApi['languageCancel']>(async () => ({ ok: true, value: { cancelled: 1 } }))
   const state = {
     owner: true, live: true, generation: 1, epoch: 0, revision: 1, bindingRevision: 0, version: 1, enabled: true, selected: false, activeId: id,
-    provider: 'sqlserver', query: {} as object, multiMode: undefined as string | undefined, database: request.database
+    provider: 'sqlserver', query: {} as object, multiMode: undefined as string | undefined, database: request.database, server: 'Example'
   }
   const signal = new Emitter<void>()
   const store = { subscribe(f: () => void) { const sub = signal.subscribe(f); return () => sub.dispose() } }
@@ -85,7 +85,7 @@ function fixture(budget = new HintCacheBudget()) {
   }
   const owner: DescribeOwner = { editor: editor as unknown as DescribeOwner['editor'], id, current: () => state.owner }
   const notifications = { notify: vi.fn() }
-  const indexes: Record<string, { requestId?: string, status?: { builtAt: string } }> = {}
+  const indexes: Record<string, { requestId?: string, status?: { builtAt: string, stale?: number, staleMark?: number } }> = {}
   const indexSignal = new Emitter<void>()
   const service = new DescribeOutputService({
     objectSearch: {
@@ -100,7 +100,7 @@ function fixture(budget = new HintCacheBudget()) {
     backend: { ...store, getSnapshot: () => ({ state: { status: 'ready', generation: state.generation } }) },
     queries: { ...store, executionVersion: () => 0, getSnapshot: () => ({ [id]: state.query }) },
     connections: {
-      ...store, isLiveSqlServer: () => state.live, get: () => ({ id: connectionId, generation: 1, server: 'Example', database: request.database, bindingRevision: state.bindingRevision })
+      ...store, isLiveSqlServer: () => state.live, get: () => ({ id: connectionId, generation: 1, server: state.server, database: request.database, bindingRevision: state.bindingRevision })
     },
     sqlLanguage: { ...store, hintBinding: () => ({
       key: 'key', epoch: state.epoch, documentId: id, generation: 1,
@@ -140,6 +140,52 @@ describe('explicit SQL Server schema requests', () => {
     expect(describe).toHaveBeenCalledOnce()
   })
 
+  it('keeps the full server and database visible through filtering and keyboard selection before consent', async () => {
+    const { service, state, quickInput, owner, describe } = fixture()
+    state.server = 's'.repeat(252) + '\\sql'
+    state.database = 'd'.repeat(128)
+    const pending = service.describe(owner)
+    const target = 'Server "' + state.server + '" · Database "' + state.database + '"'
+    expect(quickInput.getSnapshot().activeIndex).toBe(0)
+    expect(quickInput.getSnapshot().message?.text).toBe(target)
+    quickInput.move('next')
+    quickInput.filter('Send')
+    expect(quickInput.getSnapshot().message?.text).toBe(target)
+    expect(quickInput.getSnapshot().rows[0].item.ariaLabel).toContain(target)
+    quickInput.hide('cancel')
+    await pending
+    expect(describe).not.toHaveBeenCalled()
+  })
+
+  it('keeps significant spaces visible during approval and sends the unchanged database name', async () => {
+    const { service, state, quickInput, owner, describe } = fixture()
+    state.database = 'Sales  QA'
+    const pending = service.describe(owner)
+    quickInput.filter('Send')
+    const view = quickInput.getSnapshot()
+    expect(view.message?.text).toBe('Server "Example" · Database "Sales\u00a0\u00a0QA"')
+    expect(view.rows[0].item.tooltip).toContain('"Sales  QA"')
+    quickInput.accept(0)
+    await pending
+    expect(describe).toHaveBeenCalledExactlyOnceWith({ ...request, database: state.database, requestId: expect.any(String) })
+  })
+
+  it.each([
+    { reason: 'blank', invalid: '  \r\n ' }, { reason: 'invalid', invalid: "SELECT N'secret'\0" }
+  ])('reports a $reason document after consent without disclosing its contents', async ({ invalid }) => {
+    const { service, quickInput, owner, model, describe, notifications } = fixture()
+    model.getValue.mockReturnValue(invalid)
+    const pending = service.describe(owner)
+    expect(model.getValue).not.toHaveBeenCalled()
+    quickInput.accept(1)
+    await pending
+    expect(describe).not.toHaveBeenCalled()
+    expect(notifications.notify).toHaveBeenCalledExactlyOnceWith({
+      severity: 'warning', message: 'No text was sent. Enter one SELECT statement and remove any invalid characters.'
+    })
+    expect(service.evidence(owner)).toBeUndefined()
+  })
+
   it('rechecks the backend binding revision and allows fresh consent after a binding change', async () => {
     const { service, state, quickInput, owner, describe, signal } = fixture()
     const stale = service.describe(owner)
@@ -153,6 +199,25 @@ describe('explicit SQL Server schema requests', () => {
     await fresh
     expect(describe).toHaveBeenCalledExactlyOnceWith({ ...request, bindingRevision: 7, requestId: expect.any(String) })
     expect(service.evidence(owner)).toEqual(schema)
+  })
+
+  it('retires consent and retained schemas when the same index snapshot becomes stale again', async () => {
+    const { service, quickInput, owner, describe, indexes, indexSignal } = fixture()
+    const status = { builtAt: '2026-01-01T00:00:00Z', stale: 1, staleMark: 2 }
+    indexes[connectionId] = { status }
+    const pending = service.describe(owner)
+    indexes[connectionId] = { status: { ...status, staleMark: 3 } }
+    indexSignal.emit()
+    expect(quickInput.visible).toBe(false)
+    await pending
+    expect(describe).not.toHaveBeenCalled()
+    const approved = service.describe(owner)
+    quickInput.accept(1)
+    await approved
+    expect(service.evidence(owner)).toEqual(schema)
+    indexes[connectionId] = { status: { ...status, stale: 2, staleMark: 3 } }
+    indexSignal.emit()
+    expect(service.evidence(owner)).toBeUndefined()
   })
 
   it('drops only the affected schema on a rebuild and cancels a description racing a new index snapshot', async () => {

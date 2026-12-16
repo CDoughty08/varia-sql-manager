@@ -80,7 +80,7 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
     const index = this.deps.objectSearch.getSnapshot().indexes[connection.id]
     const status = index?.status
     const key = JSON.stringify([target, doc.targetId, connection.server, binding.key, binding.epoch, queries.executionVersion(id),
-      index?.requestId, status?.state, status?.builtAt, status?.indexed, status?.objects])
+      index?.requestId, status?.state, status?.builtAt, status?.indexed, status?.objects, status?.stale, status?.staleMark])
     return { target, key, model, server: connection.server, settingsRevision: prefs.revision }
   }
 
@@ -123,21 +123,33 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
       if (!this.valid(ticket)) return
       const title = 'Describe output schema'
       const destination = server + ' · ' + target.database
+      // Quote ambiguous names and keep long targets visible even while filtering.
+      const wrapTarget = destination.length > 40 || [server, target.database].some(name => name.trim() !== name || name.includes('  ') || name.includes('·'))
+      const fullTarget = 'Server "' + server.replaceAll('"', '""') + '" · Database "' + target.database.replaceAll('"', '""') + '"'
       const approval = quickInput.pick({
         purpose: 'queryHints', title, ariaLabel: title, placeholder: 'Send the entire document, including literals, for metadata only?',
         sort: 'none', noun: 'choices', activeId: 'cancel',
         items: [
           { id: 'cancel', label: 'Cancel', description: 'Keep the query local' },
-          { id: 'send', label: 'Send to SQL Server', description: destination, tooltip: destination,
-            ariaLabel: 'Send the entire document to ' + destination + ' for metadata only' }
+          { id: 'send', label: 'Send to SQL Server', description: wrapTarget ? 'Request output metadata only' : destination,
+            tooltip: fullTarget, ariaLabel: 'Send the entire document, including literals, for metadata only. ' + fullTarget }
         ]
       })
       ticket.picker = quickInput.getSnapshot().session
+      if (wrapTarget && this.ticket === ticket) {
+        // HTML collapses consecutive spaces that can distinguish two database names.
+        const text = fullTarget.replace(/ {2,}/g, spaces => '\u00a0'.repeat(spaces.length))
+        quickInput.setAnswer({ items: [], message: { severity: 'info', text } })
+      }
       const consent = await approval
       ticket.picker = undefined
       if (consent?.id !== 'send' || !this.valid(ticket) || quickInput.visible) return
       const request = describeOutputRequestSchema.safeParse({ ...target, requestId: crypto.randomUUID(), text: model.getValue() })
-      if (!request.success || !this.valid(ticket)) return
+      if (!this.valid(ticket)) return
+      if (!request.success) {
+        notifications.notify({ severity: 'warning', message: 'No text was sent. Enter one SELECT statement and remove any invalid characters.' })
+        return
+      }
       ticket.sent = request.data.requestId
       const response = await api.languageDescribeOutput(request.data)
       ticket.sent = undefined

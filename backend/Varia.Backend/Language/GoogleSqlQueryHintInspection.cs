@@ -5,6 +5,8 @@ namespace Varia.Backend.Language;
 internal sealed partial class GoogleSqlQueryHints
 {
     private HashSet<QueryHintSpan>? completedReferences;
+    // A provisional scope may still be discarded and its ID reused.
+    private readonly HashSet<int> inspectedColumns = [];
 
     // Verify coverage outside the projections, too. A subquery in a predicate
     // can consume a CTE even when the outer query has no FROM clause.
@@ -28,6 +30,8 @@ internal sealed partial class GoogleSqlQueryHints
                     if (!Routine(function.Name, root)) return false;
                     break;
             }
+            // Predicate subqueries can have many more sources than the published graph.
+            if (references?.Count > QueryHintBuilder.MaxItems) return Reject("budget");
             children.Clear();
             node.CollectChildren(children);
             for (var i = children.Count - 1; i >= 0; i--)

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { bindDefinitionPointer } from '../src/renderer/src/editor/create-editor'
-import { hintColumn, hintOpacity, hintRows, inlineLabel, prepareHints, type QueryHintAppearance, type QueryHintLabel } from '../src/renderer/src/editor/query-hint-layout'
+import { hintColumn, hintOpacity, hintRows, inlineLabel, limitHintLabels, prepareHints, type QueryHintAppearance, type QueryHintLabel } from '../src/renderer/src/editor/query-hint-layout'
 import { queryHintTag, queryHintViews } from '../src/renderer/src/editor/query-hint-target'
 import { renderQueryHints } from '../src/renderer/src/editor/query-hint-renderer'
 import { queryHintTestHook } from '../src/renderer/src/editor/query-hint-test'
@@ -65,6 +65,36 @@ describe('query hint layout', () => {
     expect(row.labels).toEqual([b])
     expect(row.actions.map(action => action.column)).toEqual([1, 2])
     expect(row.overflow).toEqual([a, actions[2]])
+  })
+
+  it('shares the display cap across action and projection labels and preserves the chosen callback', () => {
+    const low = vi.fn(), high = vi.fn()
+    const actions = [low, high]
+    const mixed: QueryHintLabel[] = [
+      { ...label(1), action: 0, priority: 10 }, ...Array.from({ length: 100 }, (_, i) => label(i + 2)),
+      { ...label(102), action: 1, priority: 90 }
+    ]
+    limitHintLabels(mixed, actions, 100)
+    expect(mixed).toHaveLength(100)
+    expect(mixed.at(-1)).toMatchObject({ line: 102, action: 0 })
+    expect(actions).toEqual([high])
+    actions[mixed.at(-1)!.action!]()
+    expect(high).toHaveBeenCalledOnce()
+    expect(low).not.toHaveBeenCalled()
+    const maximum = Array.from({ length: 2001 }, (_, i) => label(i + 1))
+    limitHintLabels(maximum, [], 2000)
+    expect(maximum).toHaveLength(2000)
+    expect(maximum.at(-1)?.line).toBe(2000)
+  })
+
+  it('keeps exactly 256 KiB of complete labels and skips a Unicode entry that does not fit', () => {
+    const full = { ...label(1, 1, '列'.repeat(170)), evidence: 'OK' }
+    const items = Array(511).fill(full) as QueryHintLabel[]
+    items.push({ ...full, label: full.label + '列' }, full)
+    limitHintLabels(items, [], 2000)
+    expect(items).toHaveLength(512)
+    expect(items.at(-1)).toBe(full)
+    expect(prepareHints({ getLineCount: () => 1, getLineContent: () => 'x' }, items)).toHaveLength(512)
   })
 
   it('rejects unsafe labels, invalid positions, and unbounded inputs; clips whole Unicode code points', () => {
