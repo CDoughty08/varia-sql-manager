@@ -4446,7 +4446,7 @@ describe('Skipped spans name the lines the user sees (large GoogleSQL scripts)',
     expect(toast.severity).toBe('warning')
     expect(toast.message).toContain(`line ${formattedLine}:`)
     expect(toast.message).not.toContain('line 61')
-    expect(toast.key).toBe('sql-formatting.skipped:bq-long')
+    expect(toast.key).toMatch(/^sql-formatting\.skipped:bq-long:/)
     expect(svc.getSnapshot().lastReport?.skippedSpans[0]).toMatchObject({ startLine: formattedLine, endLine: formattedLine })
     const goTo = toast.actions.find((a: { label: string }) => a.label === 'Go to statement')
     expect(goTo).toBeDefined()
@@ -4540,7 +4540,7 @@ describe('Skipped spans name the lines the user sees (large GoogleSQL scripts)',
     expect(await svc.formatDocument(ed.editor, doc)).toBe(true)
     const toast = notifications.notify.mock.calls.at(-1)![0]
     expect(toast.message).toContain('line 6:')
-    expect(toast.key).toBe('sql-formatting.skipped:bq-stale')
+    expect(toast.key).toMatch(/^sql-formatting\.skipped:bq-stale:/)
     markedLine = 8 // two lines typed above the statement
     toast.actions.find((a: { label: string }) => a.label === 'Go to statement').run()
     const fakeEditor = ed.editor as unknown as { setPosition: ReturnType<typeof vi.fn> }
@@ -4553,7 +4553,58 @@ describe('Skipped spans name the lines the user sees (large GoogleSQL scripts)',
     m.model.setValue(source)
     next = makeFormatResult(clean, { dialect: 'bigquery' })
     expect(await svc.formatDocument(ed.editor, doc)).toBe(true)
-    expect(notifications.dismissByKey).toHaveBeenCalledWith('sql-formatting.skipped:bq-stale', { silent: true })
+    expect(notifications.dismissByKey).toHaveBeenCalledWith(toast.key, { silent: true })
     expect(fakeModel.deltaDecorations).toHaveBeenLastCalledWith(['mark-0'], [])
+  })
+
+  it('keeps a Cross-Engine Split tab\'s SQL Server and BigQuery warnings apart, and closing the tab takes down both', async () => {
+    const notifications = { notify: vi.fn(), dismissByKey: vi.fn() }
+    const markModel = (fake: ReturnType<typeof createFakeModel>, prefix: string) => {
+      const record = fake.model as unknown as Record<string, unknown>
+      record.deltaDecorations = vi.fn((_old: string[], next: unknown[]) => next.map((_, i) => `${prefix}-${i}`))
+      record.getDecorationRange = vi.fn(() => ({ startLineNumber: 6, startColumn: 1, endLineNumber: 6, endColumn: 1 }))
+      return record.deltaDecorations as ReturnType<typeof vi.fn>
+    }
+    const bq = createFakeModel('select a, b from t;\nKEEP x;\nselect 1;\n', googleSqlLanguageId)
+    const ss = createFakeModel('select 1;\nKEEP y;\n', 'sql')
+    const bqMarks = markModel(bq, 'bq')
+    const ssMarks = markModel(ss, 'ss')
+    const bqEditor = createFakeCodeEditor(bq.model)
+    const ssEditor = createFakeCodeEditor(ss.model)
+    const doc: QueryDocument = { id: 'split-1', name: 'Split.sql', dirty: false, savedVersionId: null, database: '' }
+    const skipping = (formatted: string, dialect: 'bigquery' | 'sqlserver') => makeFormatResult(formatted, {
+      dialect,
+      report: { skippedSpans: [{ ...span(2, 2), formattedStartLine: 6, formattedEndLine: 6 }] } as unknown as FormatSqlResult['report']
+    })
+    let next = skipping('SELECT\n    a,\n    b\nFROM t;\n\nKEEP x;\n\nSELECT 1;\n', 'bigquery')
+    const svc = new SqlFormattingService({ formatSql: vi.fn(async () => ({ ok: true as const, value: next })) }, makeSettings(), notifications)
+
+    expect(await svc.formatDocument(bqEditor.editor, doc)).toBe(true)
+    const bqToast = notifications.notify.mock.calls.at(-1)![0]
+    expect(bqToast.key).toContain('split-1')
+
+    // The SQL Server pane formats clean: the BigQuery pane's warning and its Go to statement mark stay.
+    next = makeFormatResult('SELECT 1;\n\nKEEP y;\n', { dialect: 'sqlserver' })
+    expect(await svc.formatDocument(ssEditor.editor, doc)).toBe(true)
+    expect(notifications.dismissByKey).not.toHaveBeenCalledWith(bqToast.key, expect.anything())
+    expect(bqMarks).not.toHaveBeenCalledWith(['bq-0'], [])
+    bqToast.actions.find((a: { label: string }) => a.label === 'Go to statement').run()
+    expect((bqEditor.editor as unknown as { setPosition: ReturnType<typeof vi.fn> }).setPosition).toHaveBeenCalledWith({ lineNumber: 6, column: 1 })
+
+    // A SQL Server warning gets its own key rather than replacing the BigQuery one.
+    ss.model.setValue('select 1;\nKEEP y;\n')
+    next = skipping('SELECT 1;\n\nKEEP y;\n', 'sqlserver')
+    expect(await svc.formatDocument(ssEditor.editor, doc)).toBe(true)
+    const ssToast = notifications.notify.mock.calls.at(-1)![0]
+    expect(ssToast.key).toContain('split-1')
+    expect(ssToast.key).not.toBe(bqToast.key)
+    expect(bqMarks).not.toHaveBeenCalledWith(['bq-0'], [])
+
+    // Closing the tab takes down both panes' warnings and marks.
+    svc.clearDocumentReport('split-1')
+    expect(notifications.dismissByKey).toHaveBeenCalledWith(bqToast.key, { silent: true })
+    expect(notifications.dismissByKey).toHaveBeenCalledWith(ssToast.key, { silent: true })
+    expect(bqMarks).toHaveBeenLastCalledWith(['bq-0'], [])
+    expect(ssMarks).toHaveBeenLastCalledWith(['ss-0'], [])
   })
 })

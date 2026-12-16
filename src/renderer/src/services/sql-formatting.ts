@@ -371,6 +371,10 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   private loading?: Promise<void>
   private formattingPaste = false
   private readonly skippedSpanMarks = new Map<string, SkippedSpanMark>()
+  /** Every skipped-span warning key issued, with its document, so closing the tab takes down each of its panes' warnings. */
+  private readonly skippedSpanKeys = new Map<string, string | undefined>()
+  private readonly modelSerials = new WeakMap<editor.ITextModel, number>()
+  private nextModelSerial = 0
 
   constructor(
     private readonly api: SqlFormattingApi,
@@ -927,12 +931,22 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     return { status: 'applied', message: appliedMsg, report: appliedReport }
   }
 
+  /**
+   * One warning per script: a Cross-Engine Split tab holds a SQL Server and a BigQuery model under one document, so the key
+   * names the model too, and a clean format of one pane leaves the other pane's warning and mark alone.
+   */
   private skippedSpanKey(model: editor.ITextModel, doc: QueryDocument | undefined): string {
-    return `sql-formatting.skipped:${doc?.id ?? (model as { id?: string }).id ?? 'editor'}`
+    let serial = this.modelSerials.get(model)
+    if (serial === undefined) {
+      serial = ++this.nextModelSerial
+      this.modelSerials.set(model, serial)
+    }
+    return `sql-formatting.skipped:${doc?.id ?? 'editor'}:${serial}`
   }
 
-  /** Takes down a document's skipped-span warning and the mark its Go to statement uses. */
+  /** Takes down a script's skipped-span warning and the mark its Go to statement uses. */
   private clearSkippedSpanWarning(key: string): void {
+    this.skippedSpanKeys.delete(key)
     this.releaseSkippedSpanMark(key)
     this.notifications?.dismissByKey?.(key, { silent: true })
   }
@@ -945,7 +959,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   }
 
   /**
-   * The skipped-span warning's key and actions: one warning per document (a new format replaces the last one rather than
+   * The skipped-span warning's key and actions: one warning per script (a new format replaces the last one rather than
    * stacking), Go to statement for the first span, tracked by a decoration so it still lands on the statement after
    * edits, and Open Formatter Studio.
    */
@@ -956,6 +970,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     spans: readonly SkippedSpan[]
   ): Pick<ToastInput, 'key' | 'actions' | 'onDismiss'> {
     const key = this.skippedSpanKey(model, doc)
+    this.skippedSpanKeys.set(key, doc?.id)
     this.releaseSkippedSpanMark(key)
     const firstLine = Math.min(Math.max(1, spans.reduce((min, s) => Math.min(min, s.startLine), Number.POSITIVE_INFINITY)), model.getLineCount())
     const actions: ToastAction[] = []
@@ -1224,7 +1239,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
 
   /** Removes any cached per-document formatting report when a query tab closes. */
   clearDocumentReport(docId: string): void {
-    this.clearSkippedSpanWarning(`sql-formatting.skipped:${docId}`)
+    for (const [key, keyDocId] of [...this.skippedSpanKeys]) if (keyDocId === docId) this.clearSkippedSpanWarning(key)
     const prev = this.getSnapshot()
     const hasScoped = prev.lastReportsByDocId
       ? Object.prototype.hasOwnProperty.call(prev.lastReportsByDocId, docId)
