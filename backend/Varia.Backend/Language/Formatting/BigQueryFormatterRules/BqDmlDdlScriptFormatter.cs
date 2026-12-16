@@ -496,10 +496,11 @@ internal static class BqDmlDdlScriptFormatter
         var semiPreview = EmitStatementSemicolon(ctx, stmt.Semicolon, isFinalTopLevel, bodyLastToken, nextToken, nextTokenStartsWithProtectedSpan, codeBeforeSemi);
         ctx.Rollback(cp);
         var outerBeforeSemi = ctx.TokenBeforeStatementSemicolon;
+        var outerCodeBeforeSemi = ctx.CodeBeforeStatementSemicolonToken;
         var outerBreak = ctx.BreakBeforeStatementSemicolon;
-        ctx.TokenBeforeStatementSemicolon = BqLayoutHelpers.StartsWithSemicolon(semiPreview)
-            ? (stmt.Semicolon is null ? BqLayoutHelpers.LastToken(stmt) : BqLayoutHelpers.TokenBeforeLast(stmt))
-            : null;
+        var semiFollows = BqLayoutHelpers.StartsWithSemicolon(semiPreview);
+        ctx.TokenBeforeStatementSemicolon = semiFollows ? BqLayoutHelpers.LastToken(stmt, skip: stmt.Semicolon is null ? 0 : 1) : null;
+        ctx.CodeBeforeStatementSemicolonToken = semiFollows ? BqLayoutHelpers.LastToken(stmt, skip: stmt.Semicolon is null ? 1 : 2) : null;
         ctx.BreakBeforeStatementSemicolon = false;
         Doc body;
         bool breakBeforeSemi;
@@ -511,6 +512,7 @@ internal static class BqDmlDdlScriptFormatter
         finally
         {
             ctx.TokenBeforeStatementSemicolon = outerBeforeSemi;
+            ctx.CodeBeforeStatementSemicolonToken = outerCodeBeforeSemi;
             ctx.BreakBeforeStatementSemicolon = outerBreak;
         }
 
@@ -1463,10 +1465,7 @@ internal static class BqDmlDdlScriptFormatter
 
             var isLast = i == built.Count - 1;
             var prefix = (i > 0 && commaPos == "leading") ? leadingPrefix : "";
-            var canRemoveLast = ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove"
-                && b.TrailingComma is { } lastDdlTc
-                && !BqLayoutHelpers.EndsWithProtectedSpan(ctx, lastDdlTc)
-                && !ctx.IsAtUnclosedRangeEnd(lastDdlTc);
+            var canRemoveLast = BqLayoutHelpers.RemovesFinalComma(ctx, b.TrailingComma);
             var hasComma = !isLast
                 ? commaPos != "leading"
                 : (b.TrailingComma is not null && !canRemoveLast);
@@ -1513,9 +1512,7 @@ internal static class BqDmlDdlScriptFormatter
             ctx.RecordEdit("normalize", rule, before, after);
 
         var lastTc = built[^1].TrailingComma;
-        if (lastTc is not null && ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove"
-            && !BqLayoutHelpers.EndsWithProtectedSpan(ctx, lastTc)
-            && !ctx.IsAtUnclosedRangeEnd(lastTc))
+        if (BqLayoutHelpers.RemovesFinalComma(ctx, lastTc))
             ctx.RecordEdit("normalize", "bqTrailingComma", ",", null);
 
         result = Doc.AlignTable(rows, ctx.Options.MaxAlignmentPadding, ctx.Options.AlignOutlierPolicy);
@@ -1756,10 +1753,7 @@ internal static class BqDmlDdlScriptFormatter
             }
             var isLast = i == built.Count - 1;
             var prefix = (i > 0 && commaPos == "leading") ? leadingPrefix : "";
-            var canRemoveLastOpt = ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove"
-                && b.Item.TrailingComma is { } lastOptTc
-                && !BqLayoutHelpers.EndsWithProtectedSpan(ctx, lastOptTc)
-                && !ctx.IsAtUnclosedRangeEnd(lastOptTc);
+            var canRemoveLastOpt = BqLayoutHelpers.RemovesFinalComma(ctx, b.Item.TrailingComma);
             var hasComma = !isLast
                 ? commaPos != "leading"
                 : (b.Item.TrailingComma is not null && !canRemoveLastOpt);
@@ -1769,10 +1763,7 @@ internal static class BqDmlDdlScriptFormatter
         foreach (var (rule, before, after) in pendingBlockEdits)
             ctx.RecordEdit("normalize", rule, before, after);
 
-        if (built[^1].Item.TrailingComma is { } finalOptTc
-            && ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove"
-            && !BqLayoutHelpers.EndsWithProtectedSpan(ctx, finalOptTc)
-            && !ctx.IsAtUnclosedRangeEnd(finalOptTc))
+        if (BqLayoutHelpers.RemovesFinalComma(ctx, built[^1].Item.TrailingComma))
             ctx.RecordEdit("normalize", "bqTrailingComma", ",", null);
 
         result = Doc.AlignTable(rows, ctx.Options.MaxAlignmentPadding, ctx.Options.AlignOutlierPolicy);

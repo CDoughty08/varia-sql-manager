@@ -237,7 +237,7 @@ internal static class BqLayoutHelpers
     /// <summary>The token before <paramref name="node"/>'s last one: the code before a statement's <c>;</c>.</summary>
     public static GoogleSqlToken? TokenBeforeLast(GoogleSqlNode node) => LastToken(node, skip: 1);
 
-    private static GoogleSqlToken? LastToken(GoogleSqlNode node, int skip)
+    public static GoogleSqlToken? LastToken(GoogleSqlNode node, int skip)
     {
         // Walk right-to-left iteratively so deep left-leaning spines find their rightmost token in O(right-edge depth)!
         var stack = new Stack<object>();
@@ -1659,13 +1659,14 @@ internal static class BqLayoutHelpers
 
     /// <summary>
     /// Whether the final trailing comma's comments are only a line comment that moves past the statement's <c>;</c>
-    /// (<c>b, -- d</c> then <c>;</c> prints <c>b,;  -- d</c>): the next pass reads it as the <c>;</c>'s, so it does not break the list.
+    /// (<c>b, -- d</c> then <c>;</c> prints <c>b,;  -- d</c>, or <c>b;  -- d</c> when <c>bqTrailingComma: 'remove'</c> drops the
+    /// comma): the next pass reads it as the <c>;</c>'s, so it does not break the list.
     /// </summary>
     private static bool FinalCommaCommentMovesPastSemicolon(BqFormatContext ctx, ListItemSpec item) =>
         FinalCommaCommentMovesPastSemicolon(ctx, item.Content, item.SourceComma);
 
     internal static bool FinalCommaCommentMovesPastSemicolon(BqFormatContext ctx, Doc lastItem, GoogleSqlToken? finalComma) =>
-        finalComma is not null && FinalCommaKept(ctx, finalComma) && ctx.SemicolonFollows(finalComma) && !HasLeadingComment(finalComma)
+        finalComma is not null && ctx.SemicolonFollows(finalComma) && !HasLeadingComment(finalComma)
         && !EndsWithLineSuffix(lastItem) && TrailingCommentsPrintAsLineComment(ctx, finalComma, only: true);
 
     /// <summary>
@@ -1690,8 +1691,21 @@ internal static class BqLayoutHelpers
         && (FinalCommaStartsLine(ctx, item) || HasStandaloneLeadingComment(comma))
         && TrailingCommentsPrintAsLineComment(ctx, comma, only: false);
 
-    private static bool FinalCommaKept(BqFormatContext ctx, GoogleSqlToken comma) =>
-        !(ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove" && !EndsWithProtectedSpan(ctx, comma) && !ctx.IsAtUnclosedRangeEnd(comma));
+    private static bool FinalCommaKept(BqFormatContext ctx, GoogleSqlToken comma) => !RemovesFinalComma(ctx, comma);
+
+    /// <summary>
+    /// Whether <c>bqTrailingComma: 'remove'</c> drops a list's final comma. One before a protected span or at an unclosed
+    /// range end stays, and so does one with comments of its own: dropped, its comments became the last item's on the next
+    /// pass, which laid the list out differently (inline, or aligned) and the statement fell back with a warning. A line
+    /// comment the statement's <c>;</c> takes either way (<c>b, -- c</c> then <c>;</c>) does not keep it, unless the last item ends
+    /// in a line comment, which the <c>;</c> takes instead, leaving the comma's below the <c>;</c> as the next statement's.
+    /// </summary>
+    public static bool RemovesFinalComma(BqFormatContext ctx, GoogleSqlToken? comma) =>
+        comma is not null && ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove"
+        && !EndsWithProtectedSpan(ctx, comma) && !ctx.IsAtUnclosedRangeEnd(comma)
+        && (!HasAnyComment(comma)
+            || (ctx.SemicolonFollows(comma) && !HasLeadingComment(comma) && TrailingCommentsPrintAsLineComment(ctx, comma, only: true)
+                && !(ctx.CodeBeforeStatementSemicolonToken is { } lastItemEnd && EndsWithLineComment(lastItemEnd))));
 
     private static bool EndsWithLineSuffix(ListItemSpec item) => EndsWithLineSuffix(item.Content);
 
@@ -2050,8 +2064,9 @@ internal static class BqLayoutHelpers
         if (ctx.Options.BqTrailingComma == "remove")
         {
             if (!hasExisting) return Doc.Empty;
-            // C1: Never drop an interior comma sitting before a protected span (`-- fmt: skip` / `{% if %}`) or an unclosed range end!
-            if (EndsWithProtectedSpan(ctx, sourceTrailingComma) || ctx.IsAtUnclosedRangeEnd(sourceTrailingComma))
+            // C1: Never drop an interior comma sitting before a protected span (`-- fmt: skip` / `{% if %}`) or an unclosed range
+            // end, nor one with comments of its own (RemovesFinalComma).
+            if (!RemovesFinalComma(ctx, sourceTrailingComma))
             {
                 return Doc.Concat(
                     EmitLeadingComments(ctx, sourceTrailingComma!),

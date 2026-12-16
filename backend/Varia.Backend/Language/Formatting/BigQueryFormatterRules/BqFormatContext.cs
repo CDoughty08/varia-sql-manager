@@ -233,6 +233,9 @@ internal sealed class BqFormatContext
     /// </summary>
     public GoogleSqlToken? TokenBeforeStatementSemicolon { get; set; }
 
+    /// <summary>The code token before <see cref="TokenBeforeStatementSemicolon"/>: where a list's last item ends when that is its final comma.</summary>
+    public GoogleSqlToken? CodeBeforeStatementSemicolonToken { get; set; }
+
     /// <summary>Set while a statement lays out when its <c>;</c> takes a line of its own (a list's final comma and its comments).</summary>
     public bool BreakBeforeStatementSemicolon { get; set; }
 

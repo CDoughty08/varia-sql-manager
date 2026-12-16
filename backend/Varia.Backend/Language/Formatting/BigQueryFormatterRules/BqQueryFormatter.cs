@@ -717,11 +717,7 @@ internal static class BqQueryFormatter
             else if (builtItems[i].TrailingComma is { } finalTc)
             {
                 // Preserve existing trailing comma if Normalize off, preserve, or comma is at protected span / unclosed range end (C1)
-                var canRemoveFinal = ctx.CanNormalize("bqTrailingComma")
-                    && ctx.Options.BqTrailingComma == "remove"
-                    && !BqLayoutHelpers.EndsWithProtectedSpan(ctx, finalTc)
-                    && !ctx.IsAtUnclosedRangeEnd(finalTc);
-                if (!canRemoveFinal)
+                if (!BqLayoutHelpers.RemovesFinalComma(ctx, finalTc))
                 {
                     flatParts.Add(Doc.Text(","));
                 }
@@ -782,10 +778,7 @@ internal static class BqQueryFormatter
             if (fullFlat.Length <= limit)
             {
                 // Commit final trailing comma removal edit only when inline fits and comma is not protected (C1)
-                if (builtItems.Count > 0 && builtItems[^1].TrailingComma is { } commitTc
-                    && ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove"
-                    && !BqLayoutHelpers.EndsWithProtectedSpan(ctx, commitTc)
-                    && !ctx.IsAtUnclosedRangeEnd(commitTc))
+                if (builtItems.Count > 0 && BqLayoutHelpers.RemovesFinalComma(ctx, builtItems[^1].TrailingComma))
                     ctx.RecordEdit("normalize", "bqTrailingComma", ",", null);
                 result = selectLeadComments is not EmptyDoc ? Doc.Concat(selectLeadComments, candidate) : candidate;
                 return true;
@@ -832,12 +825,21 @@ internal static class BqQueryFormatter
         var nlAfterSelect = ctx.Options.NlAfterSelect && (colLayout != "inline");
         if (colLayout == "preserve" && builtItems.Count > 0 && builtItems[0].FirstToken is { } firstColTok)
             nlAfterSelect = BqLayoutHelpers.HasNewlineBetween(headerEndTok, firstColTok);
+        var listCheckpoint = ctx.Checkpoint();
         var listDoc = FormatSelectItemList(ctx, sel, builtItems, colLayout, isRiver: false, nlAfterSelect: nlAfterSelect);
         var listBreaks = BqLayoutHelpers.HasInternalForcedBreak(listDoc, ctx);
         var headerHasTrailingComment = BqLayoutHelpers.HasTrailingComment(headerEndTok);
         var firstItemHasStandaloneLeadingComment = builtItems.Count > 0 && BqLayoutHelpers.HasStandaloneLeadingComment(builtItems[0].FirstToken);
+        var breakAfterSelect = nlAfterSelect || (listBreaks && ctx.Options.NlAfterSelect) || headerHasTrailingComment || firstItemHasStandaloneLeadingComment;
+        if (breakAfterSelect && !nlAfterSelect && colLayout == "preserve")
+        {
+            // colLayout 'preserve' reads nlAfterSelect from the source, so the next pass reads the line break printed here as
+            // the source's: lay the list out as it will then (a one-item list that breaks takes bqTrailingComma 'add').
+            ctx.Rollback(listCheckpoint);
+            listDoc = FormatSelectItemList(ctx, sel, builtItems, colLayout, isRiver: false, nlAfterSelect: true);
+        }
 
-        if (nlAfterSelect || (listBreaks && ctx.Options.NlAfterSelect) || headerHasTrailingComment || firstItemHasStandaloneLeadingComment)
+        if (breakAfterSelect)
         {
             parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, listDoc)));
         }
@@ -916,10 +918,14 @@ internal static class BqQueryFormatter
 
     private static void AddRiverLeadingComments(BqFormatContext ctx, GoogleSqlToken tok, List<RiverEntry> entries)
     {
-        if (!BqLayoutHelpers.HasLeadingComment(tok)) return;
-        for (var i = 0; i < tok.LeadingTrivia.Count; i++)
+        if (BqLayoutHelpers.HasLeadingComment(tok)) AddRiverCommentEntries(ctx, tok.LeadingTrivia, entries);
+    }
+
+    private static void AddRiverCommentEntries(BqFormatContext ctx, IReadOnlyList<GoogleSqlTrivia> trivia, List<RiverEntry> entries)
+    {
+        for (var i = 0; i < trivia.Count; i++)
         {
-            var tr = tok.LeadingTrivia[i];
+            var tr = trivia[i];
             if (!BqLayoutHelpers.IsCommentTrivia(tr)) continue;
             var isSentinel = ctx.IsSentinelText(tr.Text);
             var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: true);
@@ -932,40 +938,79 @@ internal static class BqQueryFormatter
     }
 
     /// <summary>
-    /// H7: Emits trailing comments attached to a River clause keyword directly (no stray leading space, no double spaces,
-    /// newline between consecutive comments) because River clause bodies follow on the next line cleanly.
+    /// The comments of the words River prints together as one clause keyword (<c>GROUP BY</c>, <c>LEFT OUTER JOIN</c>,
+    /// <c>WHERE</c> and an anchor it drops). The next pass reads every comment printed on the keyword's line as the last
+    /// word's, and one on a line below it as the body's first token's, which can lay the body out differently. So the
+    /// words' trailing comments share the keyword's line when only the last of them is a line comment; when a line comment
+    /// comes before another of them (<c>LEFT -- a</c> then <c>JOIN /* b */</c>), they go above the clause in source order
+    /// with the words' leading comments, where the next pass reads them all as the first word's. Leading comments are added
+    /// to <paramref name="entries"/>; the returned doc goes on the keyword's line.
     /// </summary>
-    private static Doc EmitRiverClauseTrailingComments(BqFormatContext ctx, GoogleSqlToken tok)
+    private static Doc AddRiverClauseWordComments(BqFormatContext ctx, IReadOnlyList<GoogleSqlToken> words, List<RiverEntry> entries)
     {
-        if (!BqLayoutHelpers.HasTrailingComment(tok)) return Doc.Empty;
-        var parts = new List<Doc>(4);
-        var emitted = false;
-        for (var i = 0; i < tok.TrailingTrivia.Count; i++)
+        if (!RiverClauseCommentsShareLine(words))
         {
-            var tr = tok.TrailingTrivia[i];
-            if (!BqLayoutHelpers.IsCommentTrivia(tr)) continue;
+            foreach (var w in words)
+            {
+                AddRiverLeadingComments(ctx, w, entries);
+                AddRiverCommentEntries(ctx, w.TrailingTrivia, entries);
+            }
+            return Doc.Empty;
+        }
+        foreach (var w in words)
+            AddRiverLeadingComments(ctx, w, entries);
+        return EmitRiverClauseTrailingComments(ctx, words);
+    }
+
+    private static bool RiverClauseCommentsShareLine(IReadOnlyList<GoogleSqlToken> words)
+    {
+        var afterLineComment = false;
+        foreach (var w in words)
+        {
+            foreach (var tr in w.TrailingTrivia)
+            {
+                if (!BqLayoutHelpers.IsCommentTrivia(tr)) continue;
+                if (afterLineComment) return false;
+                afterLineComment = tr.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// H7: Emits the trailing comments of a River clause keyword's words on the keyword's line (no stray leading space, no
+    /// double spaces), spaced as EmitTrailingComments spaces them: on lines of their own (`BY /* a */` then `-- t`), the next
+    /// pass read the later ones as the body's first token's and laid the clause out differently. Callers with more than one
+    /// word check <see cref="RiverClauseCommentsShareLine"/> first.
+    /// </summary>
+    private static Doc EmitRiverClauseTrailingComments(BqFormatContext ctx, IReadOnlyList<GoogleSqlToken> words)
+    {
+        var comments = new List<GoogleSqlTrivia>(4);
+        foreach (var w in words)
+            foreach (var tr in w.TrailingTrivia)
+                if (BqLayoutHelpers.IsCommentTrivia(tr)) comments.Add(tr);
+        if (comments.Count == 0) return Doc.Empty;
+        var parts = new List<Doc>(comments.Count * 2);
+        for (var i = 0; i < comments.Count; i++)
+        {
+            var tr = comments[i];
             var isSentinel = ctx.IsSentinelText(tr.Text);
             // Output always emits a HardLine after the last comment, so a single-line block comment there converts cleanly.
-            var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: !BqLayoutHelpers.HasCommentAfter(tok.TrailingTrivia, i + 1));
+            var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: i == comments.Count - 1);
             var isLine = formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#');
-            // Trailing comments share the keyword's line: split onto lines of their own (`BY /* a */` then `-- t`), the next
-            // pass read the second as the next word's comment and laid the clause out differently. They are spaced as
-            // EmitTrailingComments spaces them.
-            if (emitted) parts.Add(Doc.Text(isLine ? new string(' ', ctx.Options.TrailCommentGap) : " "));
+            if (i > 0) parts.Add(Doc.Text(isLine ? new string(' ', ctx.Options.TrailCommentGap) : " "));
             parts.Add(isSentinel || formatted.Contains('\n')
                 ? Doc.Verbatim(formatted)
                 : Doc.Text(formatted, isLineComment: isLine));
-            emitted = true;
         }
         return Doc.Concat(parts);
     }
 
-    private static Doc PrependTrailingClauseComments(BqFormatContext ctx, GoogleSqlToken tok, Doc body)
-    {
-        var trail = EmitRiverClauseTrailingComments(ctx, tok);
-        if (trail is EmptyDoc) return body;
-        return Doc.Concat(trail, Doc.HardLine, body);
-    }
+    private static Doc PrependTrailingClauseComments(BqFormatContext ctx, GoogleSqlToken tok, Doc body) =>
+        PrependRiverClauseComments(EmitRiverClauseTrailingComments(ctx, [tok]), body);
+
+    private static Doc PrependRiverClauseComments(Doc trail, Doc body) =>
+        trail is EmptyDoc ? body : Doc.Concat(trail, Doc.HardLine, body);
 
     private static Doc FormatSelectRiver(
         BqFormatContext ctx,
@@ -1056,10 +1101,9 @@ internal static class BqQueryFormatter
 
         if (sel.GroupByClause is { } grpC)
         {
-            AddRiverLeadingComments(ctx, grpC.GroupKeyword, entries);
-            AddRiverLeadingComments(ctx, grpC.ByKeyword, entries);
+            var grpTrail = AddRiverClauseWordComments(ctx, [grpC.GroupKeyword, grpC.ByKeyword], entries);
             var grpKw = BqTokenRules.FormatKeyword(ctx, grpC.GroupKeyword) + " " + BqTokenRules.FormatKeyword(ctx, grpC.ByKeyword);
-            var grpBody = PrependTrailingClauseComments(ctx, grpC.GroupKeyword, PrependTrailingClauseComments(ctx, grpC.ByKeyword, FormatGroupByBody(ctx, grpC, exprCtx)));
+            var grpBody = PrependRiverClauseComments(grpTrail, FormatGroupByBody(ctx, grpC, exprCtx));
             entries.Add(new RiverEntry(grpKw, grpBody));
         }
 
@@ -1083,10 +1127,9 @@ internal static class BqQueryFormatter
 
         if (sel.OrderByClause is { } ordC)
         {
-            AddRiverLeadingComments(ctx, ordC.OrderKeyword, entries);
-            AddRiverLeadingComments(ctx, ordC.ByKeyword, entries);
+            var ordTrail = AddRiverClauseWordComments(ctx, [ordC.OrderKeyword, ordC.ByKeyword], entries);
             var ordKw = BqTokenRules.FormatKeyword(ctx, ordC.OrderKeyword) + " " + BqTokenRules.FormatKeyword(ctx, ordC.ByKeyword);
-            var ordBody = PrependTrailingClauseComments(ctx, ordC.OrderKeyword, PrependTrailingClauseComments(ctx, ordC.ByKeyword, FormatOrderByBody(ctx, ordC, exprCtx)));
+            var ordBody = PrependRiverClauseComments(ordTrail, FormatOrderByBody(ctx, ordC, exprCtx));
             entries.Add(new RiverEntry(ordKw, ordBody));
         }
 
@@ -1260,10 +1303,8 @@ internal static class BqQueryFormatter
         (string Comment, int Gap)? lastTrail = null;
         var lastEndsWithProtected = BqLayoutHelpers.EndsWithProtectedSpan(ctx, items[^1].LastToken)
             || ctx.IsAtUnclosedRangeEnd(items[^1].LastToken);
-        var lastCommaProtected = items[^1].TrailingComma is { } ltc
-            && (BqLayoutHelpers.EndsWithProtectedSpan(ctx, ltc) || ctx.IsAtUnclosedRangeEnd(ltc));
         var addFinalComma = ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "add" && commaPos != "leading" && !lastEndsWithProtected;
-        var removeFinalComma = ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove" && !lastCommaProtected;
+        var removeFinalComma = BqLayoutHelpers.RemovesFinalComma(ctx, items[^1].TrailingComma);
 
         for (var i = 0; i < items.Count; i++)
         {
@@ -1469,10 +1510,8 @@ internal static class BqQueryFormatter
         var leadingPrefix = BqLayoutHelpers.LeadingCommaPrefix(ctx);
         var lastEndsWithProtected = BqLayoutHelpers.EndsWithProtectedSpan(ctx, items[^1].LastToken)
             || ctx.IsAtUnclosedRangeEnd(items[^1].LastToken);
-        var lastCommaProtected = items[^1].TrailingComma is { } ltc
-            && (BqLayoutHelpers.EndsWithProtectedSpan(ctx, ltc) || ctx.IsAtUnclosedRangeEnd(ltc));
         var addFinalComma = ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "add" && commaPos != "leading" && !lastEndsWithProtected;
-        var removeFinalComma = ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove" && !lastCommaProtected;
+        var removeFinalComma = BqLayoutHelpers.RemovesFinalComma(ctx, items[^1].TrailingComma);
 
         var parts = new List<Doc>(items.Count * 4);
         var idx = 0;
@@ -1834,34 +1873,23 @@ internal static class BqQueryFormatter
         List<RiverEntry> entries)
     {
         var words = new List<string>(4);
-        var trailDocs = new List<Doc>();
+        var trailComments = AddRiverClauseWordComments(ctx, [.. modifiers, joinKw], entries);
         var hasOuterDir = modifiers.Any(m => m.IsKeyword("LEFT") || m.IsKeyword("RIGHT") || m.IsKeyword("FULL"));
         var hasOuter = modifiers.Any(m => m.IsKeyword("OUTER"));
         var isBareJoin = modifiers.Count == 0;
 
         if (isBareJoin && ctx.CanNormalize("joinInner") && ctx.Options.JoinInner == "explicit")
         {
-            AddRiverLeadingComments(ctx, joinKw, entries);
             var insertedInner = BqTokenRules.FormatInsertedKeyword(ctx, "INNER");
             ctx.RecordEdit("normalize", "joinInner", null, insertedInner);
             words.Add(insertedInner);
             words.Add(BqTokenRules.FormatKeyword(ctx, joinKw));
-            var tr = EmitRiverClauseTrailingComments(ctx, joinKw);
-            if (tr is not EmptyDoc) trailDocs.Add(tr);
-            return (string.Join(' ', words), Doc.Concat(trailDocs));
+            return (string.Join(' ', words), trailComments);
         }
 
         for (var i = 0; i < modifiers.Count; i++)
         {
             var m = modifiers[i];
-            AddRiverLeadingComments(ctx, m, entries);
-            var tr = EmitRiverClauseTrailingComments(ctx, m);
-            if (tr is not EmptyDoc)
-            {
-                if (trailDocs.Count > 0) trailDocs.Add(Doc.HardLine);
-                trailDocs.Add(tr);
-            }
-
             if (m.IsKeyword("INNER") && ctx.CanNormalize("joinInner") && ctx.Options.JoinInner == "implicit")
             {
                 ctx.RecordEdit("normalize", "joinInner", m.Text, null);
@@ -1886,16 +1914,9 @@ internal static class BqQueryFormatter
             }
         }
 
-        AddRiverLeadingComments(ctx, joinKw, entries);
-        var joinTrail = EmitRiverClauseTrailingComments(ctx, joinKw);
-        if (joinTrail is not EmptyDoc)
-        {
-            if (trailDocs.Count > 0) trailDocs.Add(Doc.HardLine);
-            trailDocs.Add(joinTrail);
-        }
         words.Add(BqTokenRules.FormatKeyword(ctx, joinKw));
 
-        return (string.Join(' ', words), Doc.Concat(trailDocs));
+        return (string.Join(' ', words), trailComments);
     }
 
     private static Doc FormatUsingCondition(BqFormatContext ctx, GoogleSqlUsingJoinCondition usingC)
@@ -2339,16 +2360,12 @@ internal static class BqQueryFormatter
         List<RiverEntry> entries)
     {
         var anchor = BqRewriteRules.PlanClauseAnchor(ctx, anchorRuleName, anchorMode, predicate, isDmlWhere);
-        AddRiverLeadingComments(ctx, clauseKw, entries);
-        foreach (var rt in anchor.RemovedTokens)
-            AddRiverLeadingComments(ctx, rt, entries);
+        var clauseTrail = AddRiverClauseWordComments(ctx, [clauseKw, .. anchor.RemovedTokens], entries);
 
         var kwText = BqTokenRules.FormatKeyword(ctx, clauseKw);
         var segments = BqExpressionFormatter.FlattenBooleanSegments(ctx, anchor.EffectivePredicate, exprCtx, anchor);
 
-        var firstBody = PrependTrailingClauseComments(ctx, clauseKw, segments[0].OperandDoc);
-        foreach (var rt in anchor.RemovedTokens)
-            firstBody = PrependTrailingClauseComments(ctx, rt, firstBody);
+        var firstBody = PrependRiverClauseComments(clauseTrail, segments[0].OperandDoc);
 
         entries.Add(new RiverEntry(kwText, firstBody));
         for (var i = 1; i < segments.Count; i++)

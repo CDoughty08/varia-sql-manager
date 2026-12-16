@@ -1197,6 +1197,107 @@ internal static class BigQueryFormatterLargeScriptChecks
             }
         }
         {
+            // River prints a clause keyword's words (`GROUP BY`, `LEFT OUTER JOIN`, `WHERE` and a dropped anchor) on one line,
+            // and the next pass reads a comment on that line as the last word's and one below it as the body's. Comments on
+            // two of the words printed one word's per line, so `ORDER /* h */ BY /* a */ -- b` or `LEFT -- x` then
+            // `JOIN /* a */ -- b` fell back with a warning, and one spilled below the keyword broke an inline list on the
+            // next pass. Every pair of comment shapes on the words of each multi-word clause keyword must format.
+            var river = Profiles.Single(p => p.Name == "river").Options!;
+            var riverProfiles = new (string Name, object Options)[]
+            {
+                ("river", river),
+                ("river-aligned-comments", TrailingCommentProfiles.Single(p => p.Name == "river-aligned-comments").Options!),
+                ("riverIndent, dropped and inserted words", new { clauseAlign = "riverIndent", joinOuter = "omit", joinInner = "explicit", whereAnchor = "removeExisting", trailCommentGap = 3 }),
+                ("river, implicit inner, line comments", new { clauseAlign = "river", joinOuter = "explicit", joinInner = "implicit", commentStyle = "line" }),
+                ("river, block comments", new { clauseAlign = "river", commentStyle = "block" })
+            };
+            string[] templates =
+            [
+                "SELECT a, b FROM t ORDER{A}BY{B}a, b",
+                "SELECT a FROM t GROUP{A}BY{B}CUBE (a, b)",
+                "SELECT o.id FROM orders o LEFT{A}JOIN{B}customers c ON c.id = o.cid",
+                "SELECT a FROM t FULL{A}OUTER{B}JOIN u ON u.id = t.id",
+                "SELECT a FROM t INNER{A}JOIN{B}u USING (id)",
+                "SELECT a FROM t WHERE{A}TRUE AND{B}a = 1 AND b = 2"
+            ];
+            string[] shapes = [" ", " /* a */ ", " -- a\n", "\n/* a */ -- b\n", " /* a */ -- b\n"];
+            var failures = new List<string>();
+            foreach (var template in templates)
+            foreach (var first in shapes)
+            foreach (var last in shapes)
+            {
+                var stmt = template.Replace("{A}", first, StringComparison.Ordinal).Replace("{B}", last.Replace('a', 'c').Replace('b', 'd'), StringComparison.Ordinal);
+                foreach (var eol in new[] { "\n", "\r\n" })
+                foreach (var (name, options) in riverProfiles)
+                {
+                    var script = ("SELECT 0;\n" + stmt + ";\nSELECT 9;\n").Replace("\n", eol, StringComparison.Ordinal);
+                    var r = Fmt(script, options);
+                    if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
+                        failures.Add($"[{name}] {JsonSerializer.Serialize(script)} (abort={r.AbortReason}, spans={Fallbacks(r)})");
+                }
+            }
+            check(failures.Count == 0,
+                $"Comments on two words of a River clause keyword format without a skipped span ({failures.Count} failed, first: {failures.FirstOrDefault()})");
+            foreach (var (sql, expected) in new[]
+            {
+                ("SELECT a FROM t ORDER /* h */ BY /* a */ -- b\n  a;", "ORDER BY /* h */ /* a */  -- b\n"),
+                ("SELECT o.id\nFROM orders o\nLEFT -- legacy\nJOIN /* hint */ -- reason\n  customers c ON c.id = o.cid;", "-- legacy\n/* hint */\n-- reason\nLEFT JOIN customers c\n")
+            })
+            {
+                var r = Fmt("SELECT 1;\n" + sql, river);
+                check(Fallbacks(r).Length == 0 && r.Report.Verified && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
+                    $"River keeps comments on two words of a clause keyword on its line, or above it when a line comment comes first: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+        {
+            // bqTrailingComma 'remove' dropped a final comma with comments of its own, which then became the last item's on
+            // the next pass: that pass kept the list inline (Compact) or aligned it (River) and the statement fell back with a
+            // warning; and a line comment on both the last item and the comma before a `;` aborted the script. A comma with
+            // its own comment is kept now, unless its only comment is a line comment that moves past the `;` either way.
+            // Under colLayout 'preserve' a one-item SELECT list that breaks onto the line after SELECT took 'add' only on
+            // the next pass, which read that line break as the source's.
+            var optionSets = new (string Name, object Options)[]
+            {
+                ("remove", new { bqTrailingComma = "remove" }),
+                ("remove, compact", new { maxLineWidth = 120, indentSize = 2, colLayout = "inlineIfFits", cteColLayout = "inlineIfFits", nlAfterSelect = false, blankBetweenStatements = 0, blankBetweenCtes = 0, andBreakPolicy = "inlineIfFits", orBreakPolicy = "inlineIfFits", updateSetLayout = "inlineIfFits", bqTrailingComma = "remove" }),
+                ("remove, river", new { clauseAlign = "river", commaPos = "leading", alignAs = true, alignOnEquals = true, alignCaseThen = true, bqTrailingComma = "remove" }),
+                ("remove, aligned", new { bqTrailingComma = "remove", alignAs = true, alignEquals = true, alignDdl = true, alignTrailComments = true }),
+                ("remove, preserve", new { bqTrailingComma = "remove", colLayout = "preserve", commaPos = "preserve" }),
+                ("add, preserve", new { bqTrailingComma = "add", colLayout = "preserve", commaPos = "preserve" })
+            };
+            string[] lists =
+            [
+                "SELECT\n  a,\n  b{C}FROM t",
+                "SELECT a AS x, b AS y{C}FROM t",
+                "SELECT\n  a,\n  b{C}",
+                "SELECT STRUCT(\n  1 AS a,\n  2 AS b{C}) AS s",
+                "CREATE TABLE ds.t (\n  a INT64,\n  b STRING{C})",
+                "CREATE TABLE ds.t (a INT64)\nOPTIONS (\n  description = 'x',\n  friendly_name = 'y'{C})"
+            ];
+            string[] finalCommas = [", -- last\n", ", /* last */\n", ", /* a */ -- b\n", "\n  , -- last\n", "\n  -- above\n  ,\n", " -- x\n  , -- y\n", " /* x */, -- y\n", " -- x\n  , /* y */\n"];
+            var failures = new List<string>();
+            foreach (var list in lists)
+            foreach (var finalComma in finalCommas)
+            foreach (var tail in new[] { ";\n", ";\nSELECT 2;\n" })
+            foreach (var eol in new[] { "\n", "\r\n" })
+            foreach (var (name, options) in optionSets)
+            {
+                var script = ("SELECT 1;\n" + list.Replace("{C}", finalComma, StringComparison.Ordinal) + tail).Replace("\n", eol, StringComparison.Ordinal);
+                var r = Fmt(script, options);
+                if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
+                    failures.Add($"[{name}] {JsonSerializer.Serialize(script)} (abort={r.AbortReason}, spans={Fallbacks(r)})");
+            }
+            check(failures.Count == 0,
+                $"A list's final comma with comments formats under bqTrailingComma remove and add without a skipped span or abort ({failures.Count} failed, first: {failures.FirstOrDefault()})");
+            var kept = Fmt("SELECT 1;\nSELECT\n  a,\n  b, -- last\nFROM t;", new { bqTrailingComma = "remove" });
+            var dropped = Fmt("SELECT 1;\nSELECT\n  a,\n  b,\nFROM t;", new { bqTrailingComma = "remove" });
+            check(kept.FormattedSql.Contains("b,  -- last\n", StringComparison.Ordinal) && dropped.FormattedSql.Contains("    b\nFROM t;", StringComparison.Ordinal),
+                $"bqTrailingComma 'remove' keeps a final comma that has its own comment and drops one that has none (got:\n{kept.FormattedSql}\nand\n{dropped.FormattedSql})");
+            var single = Fmt("SELECT 1;\nSELECT STRUCT(\n  1 AS a,\n  2 AS b -- last\n) AS s;", new { bqTrailingComma = "add", colLayout = "preserve", commaPos = "preserve" });
+            check(Fallbacks(single).Length == 0 && single.FormattedSql.Contains(") AS s,;", StringComparison.Ordinal),
+                $"colLayout 'preserve' lays out a one-item SELECT list the formatter breaks as the next pass reads it (spans={Fallbacks(single)}, got:\n{single.FormattedSql})");
+        }
+        {
             // A same-line block comment before the first of aligned SET statements stays in the first row.
             var r = Fmt("-- header\n/* note */ SET a = 1;\nSET longer_var_b = 2;", new { alignEquals = true });
             check(!r.Aborted && r.Report.Verified && Fallbacks(r).Length == 0
