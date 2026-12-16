@@ -29,7 +29,7 @@ export function mappingLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
     if (!(named ? prefs['textEditor.queryHints.setMapping.byName'] : prefs['textEditor.queryHints.setMapping.positions'])) continue
     if (prefs[`textEditor.queryHints.setMapping.${operation}`] && (different || !firsts.has(to.id))) firsts.set(to.id, link)
   }
-  function assignment(item: Output, target: Target): Mapping | undefined {
+  function assignment(item: Output, target: Target, limit: number): Mapping | undefined {
     const name = nameOf(target)
     if (!name || prefs['textEditor.queryHints.insertTarget.skipIdentical'] && nameOf(item) === name) return
     const owner = nodes.get(target.scope), scope = nodes.get(item.scope)
@@ -47,7 +47,6 @@ export function mappingLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
     // When qualification exceeds the label budget, retain the distinguishing column.
     const prefix = `→ ${detail ? 'INSERT ' : ''}${position}`
     const qualified = pathLabels.join('.')
-    const limit = prefs['textEditor.queryHints.appearance.compactNames'] ? 64 : 384
     const targetName = parts.length && prefix.length + qualified.length > limit ? '….' + pathLabels.at(-1) : qualified
     return { id: 'insertTarget', label: prefix + targetName, smart: true, evidence }
   }
@@ -69,9 +68,9 @@ export function mappingLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
     return { id: 'setMapping', label: initial ? `${kind} #${first.ordinal}` : `${position}→ ${label}`, evidence,
       smart: initial || !nameOf(item) || !nameOf(first) || different }
   }
-  return (item: Output): (Mapping | undefined)[] => {
+  return (item: Output, limit: number): (Mapping | undefined)[] => {
     const link = branches.get(item.id) ?? firsts.get(item.id)
     const target = targets.get(link?.first.id ?? item.id)
-    return [target && assignment(item, target), link && set(item, link)]
+    return [target && assignment(item, target, limit), link && set(item, link)]
   }
 }

@@ -37,6 +37,7 @@ internal static class GoogleSqlQueryHintChecks
         ScopedMappings(check);
         Scopes(check);
         Stars(check);
+        NestedShapes(check);
         OpaqueTables(check);
         PersistentStars(check, connection);
         WildcardMappings(check);
@@ -279,6 +280,53 @@ internal static class GoogleSqlQueryHintChecks
             check(Bind(text, ["starCount", "starPreview", "starAction"]) is { Projections: null } result &&
                 result.Items.All(i => i.Source is null && i.Sources is null),
                 "no local GoogleSQL projection proof for an unsupported wildcard: " + text);
+    }
+
+    private static void NestedShapes(Action<bool, string> check)
+    {
+        foreach (var inner in new[]
+        {
+            "SELECT v AS x FROM (SELECT AS VALUE 1) AS v",
+            "SELECT v AS x FROM (WITH c AS (SELECT 1 AS a) SELECT AS VALUE a FROM c) AS v",
+            "SELECT v.n AS x FROM (SELECT AS STRUCT 1 AS n) AS v",
+            "SELECT e AS x FROM (SELECT [1] AS xs) d CROSS JOIN d.xs AS e",
+            "SELECT e AS x FROM (SELECT [1] AS xs) d, D.xs AS e"
+        })
+        foreach (var family in new[] { "starCount", "starPreview", "starAction" })
+        {
+            var isolated = Bind($"SELECT * FROM ({inner}) s", [family]);
+            var mixed = Bind($"WITH s AS ({inner}) SELECT s.*, s.x AS copied FROM s",
+                [family, "outputType", "trace", "lineage"]);
+            foreach (var result in new[] { isolated, mixed })
+                check(result.IsIncomplete && result.Projections is null && result.Edges.Count == 0 &&
+                    result.Items.Single(i => i.Kind == "star").Source is { } read &&
+                    result.Items.Single(i => i.Kind == "source") is { Id: var id, Local: true, Name.Value: "s", Path: null } &&
+                    id == read && result.Items.All(i => i.Origin is null && i.Type is null && i.Usage is null &&
+                        i.DefinitionId is null && i.DeclarationKind is null && i.Relation is null),
+                    family + " uses only the explicitly named local shape over " + inner);
+            check(mixed.Items.Single(i => i.Kind == "output") is { Name.Value: "copied", Ordinal: null, SourceFree: null },
+                "a local name alone cannot prove the origin or type of its value");
+        }
+        foreach (var sql in new[]
+        {
+            "SELECT * FROM (SELECT AS VALUE 1) v",
+            "SELECT * FROM (WITH c AS (SELECT 1 AS a) SELECT AS VALUE a FROM c) v",
+            "SELECT * FROM (SELECT [1] AS xs) d CROSS JOIN d.xs AS e",
+            "SELECT * FROM (SELECT * FROM (SELECT AS VALUE 1) v) s",
+            "SELECT * FROM (SELECT e AS x FROM (SELECT [1] AS xs) d CROSS JOIN d.xs AS e CROSS JOIN ds.T E) s"
+        })
+            check(Bind(sql, ["starAction", "outputType", "trace"]) is { Projections: null } denied &&
+                denied.Items.All(i => i.Source is null && i.Sources is null),
+                "no wildcard proof for a value table, a correlated path or duplicate input aliases: " + sql);
+
+        var nested = Bind("WITH c AS (SELECT CAST(1 AS INT64) AS x) SELECT s.*, s.x AS copied FROM (SELECT c.x FROM c) s",
+            ["starPreview", "trace", "outputType"]);
+        var via = nested.Items.Single(i => i.Origin is ["c", "x"]);
+        var copied = nested.Items.Single(i => i.Name?.Value == "copied");
+        check(copied is { Type.Value.Base: "INT64", Origin: ["s", "x"] } &&
+            nested.Edges.Any(e => e.Kind == "contributes" && e.From == via.Id && e.To == copied.Id) &&
+            nested.Items.Single(i => i.Kind == "star").Source is { } source && nested.Items[source].DefinitionId == via.Scope,
+            "an ordinary nested SELECT retains its cast, CTE lineage and declaration with wildcard hints enabled");
     }
 
     private static void OpaqueTables(Action<bool, string> check)

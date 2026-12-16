@@ -162,7 +162,9 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
         add('lineage', span, prefixed(source.label), short(source.evidence, hintEvidenceLimit), item.scope)
       }
     }
-    for (const mapping of mappings(item)) {
+    // Let qualification yield to the destination column before the combined label is shortened.
+    const available = input ? limit - Math.min(input.length, limit / 2) - 1 : limit
+    for (const mapping of mappings(item, available)) {
       if (!mapping || !accept(mapping.id, item, mapping.smart, span)) continue
       add(mapping.id, span, prefixed(mapping.label), mapping.evidence, item.scope)
     }
