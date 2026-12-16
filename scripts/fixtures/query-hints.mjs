@@ -2,7 +2,7 @@ import { expect } from './smoke.mjs'
 import { conversionSql, fullKeySample, googleStarSample, groupedSample, hintSamples, implicitSample, keySample, importSample, inferenceSample, inspectionSample, namedSample, nestedSample, scopeSample, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus, peekCard,
-  queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
+  movePane, pane, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
   quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice
 } from './ui.mjs'
 
@@ -147,6 +147,29 @@ const option = (page, label) => quickInputRows(page).filter({ hasText: label })
 async function captureEditor(page, name) {
   const box = await editorSurface(page).boundingBox()
   await page.screenshot({ path: imagePath(name), clip: { ...box, width: Math.min(box.width, 720), height: Math.min(box.height, 170) } })
+}
+
+// Reopening Query Editor can leave half the window for SQL. Give the statement
+// actions room beside the query so these checks exercise each button directly.
+async function withHintWidth(page, minimum, check) {
+  const explorer = pane(page, 'explorer')
+  const width = async () => (await editorSurface(page).boundingBox())?.width ?? 0
+  const restore = await width() < minimum && await explorer.isVisible()
+  try {
+    if (restore) {
+      await movePane(page, 'explorer', 'close')
+      await expect(explorer).toBeHidden()
+    }
+    await expect.poll(width).toBeGreaterThanOrEqual(minimum)
+    await check()
+  } finally {
+    if (restore && !await explorer.isVisible()) {
+      await editorTextbox(page).focus()
+      await page.keyboard.press('F8')
+      await expect(explorer).toBeVisible()
+      await editorTextbox(page).focus()
+    }
+  }
 }
 
 async function settings(page, values) {
@@ -1044,6 +1067,14 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await pasteScript(page, mod, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect(await activity(languageCalls)).toEqual(before)
+  await withHintWidth(page, 600, () => checkEstimateHints(page, mod, languageCalls))
+  expect(await page.evaluate(() => window.varia.updateSettings({
+    'textEditor.googleSql.dryRunDiagnostics': null, 'queryExecution.bigQuery.showCost': null, 'textEditor.googleSql.costHygieneHints': null
+  }))).toMatchObject({ ok: true })
+  console.log('Query hints: the saved BigQuery override and GoogleSQL ordinals work in a second session.')
+}
+
+async function checkEstimateHints(page, mod, languageCalls) {
   // A normal edit starts one existing diagnostic. Presentation and inspection cannot add more.
   const actions = queryHintActions(page)
   const dryRuns = async () => (await languageCalls('bigquery.dryRun')).length
@@ -1080,8 +1111,4 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await settings(page, { enabled: false, 'scanBytes.mode': null, 'scanCost.mode': null, 'estimateDetails.mode': null,
     'scanBytes.unit': null, 'outputType.detail': null })
   await expect(actions).toHaveCount(0)
-  expect(await page.evaluate(() => window.varia.updateSettings({
-    'textEditor.googleSql.dryRunDiagnostics': null, 'queryExecution.bigQuery.showCost': null, 'textEditor.googleSql.costHygieneHints': null
-  }))).toMatchObject({ ok: true })
-  console.log('Query hints: the saved BigQuery override and GoogleSQL ordinals work in a second session.')
 }
