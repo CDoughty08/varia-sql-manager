@@ -48,8 +48,12 @@ describe('Options search', () => {
     expect(searchPages('transact-sql', 'win32')!.pages).toEqual(['textEditor.transactSql.general', 'textEditor.transactSql.intelliSense', 'textEditor.transactSql.tabs', 'textEditor.monacoAdvanced'])
     expect(searchPages('color theme', 'win32')!.pages).toContain('environment.general')
     // SSMS calls the page Keyboard; it also answers to Visual Studio Code's and other tools' words, and to mouse gestures.
-    for (const word of ['shortcut', 'keybinding', 'hotkey', 'keymap', 'chord', 'mapping'])
+    for (const word of ['shortcut', 'keybinding', 'hotkey', 'keymap', 'chord'])
       expect(searchPages(word, 'win32')!.pages, word).toEqual(['environment.shortcuts'])
+    expect(searchPages('mapping', 'win32')!.pages).toEqual([
+      'environment.shortcuts', 'textEditor.queryHints.inline', 'textEditor.queryHints.appearance',
+      'textEditor.queryHints.sqlserver', 'textEditor.queryHints.bigquery'
+    ])
     // The execution plan outline setting also describes its keyboard support.
     expect(searchPages('Keyboard', 'win32')!.pages).toEqual(['environment.shortcuts', 'queryResults.sqlServer.grid'])
     // Text Editor › General has a mouse gesture setting too.

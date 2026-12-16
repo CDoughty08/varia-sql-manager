@@ -373,15 +373,21 @@ it('fits the longest hint overrides alongside unrelated preferences and preserve
   const unknown = Object.fromEntries(Array.from({ length: settingsLimits.unknownKeys }, (_, i) => ['future.label' + i, 'Résumé'.repeat(16)]))
   const file = storedSettings({ ...existing, ...overrides, 'environment.network.proxyServer': 'http://proxy.example.com:8080' }, unknown)
   expect(Buffer.byteLength(JSON.stringify(file, null, 2) + '\n')).toBeLessThanOrEqual(settingsLimits.fileBytes)
-  // This build understands the shipped subset and treats later hints as unknown.
-  const downgraded = parseStoredSettings(storedSettings(overrides))!
+  // Keep one recognized family and simulate an older reader by moving the rest into a
+  // future namespace. The downgrade still reaches its limit as more families ship.
+  const future = Object.fromEntries(Object.entries(overrides).map(([key, value]) => [
+    key.startsWith('textEditor.queryHints.outputType.') ? key : key.replace('.queryHints.', '.futureHints.'), value
+  ]))
+  const downgraded = parseStoredSettings(storedSettings(future))!
   const retained = Object.entries(downgraded.unknown)
   expect(retained).toHaveLength(settingsLimits.unknownKeys)
   const rewritten = JSON.parse(JSON.stringify(storedSettings({ ...downgraded.overrides, 'textEditor.sql.tabSize': 2 }, downgraded.unknown)))
-  const upgraded = new QueryHintDraft(fixtures, rewritten.values)
+  const knownKey = (key: string) => key.replace('.futureHints.', '.queryHints.')
+  const restored = Object.fromEntries(Object.entries(rewritten.values).map(([key, value]) => [knownKey(key), value]))
+  const upgraded = new QueryHintDraft(fixtures, restored)
   expect(upgraded.values[output]).toBe(overrides[output])
-  for (const [key, value] of retained) expect(upgraded.values[key as keyof HintValues]).toBe(value)
-  const discarded = Object.keys(overrides).filter(key => key.endsWith('.mode') && !Object.hasOwn(rewritten.values, key)) as (keyof HintValues)[]
+  for (const [key, value] of retained) expect(upgraded.values[knownKey(key) as keyof HintValues]).toBe(value)
+  const discarded = Object.keys(overrides).filter(key => key.endsWith('.mode') && !Object.hasOwn(restored, key)) as (keyof HintValues)[]
   expect(discarded.length).toBeGreaterThan(0)
   for (const key of discarded) expect(upgraded.values[key]).toBe(defaults[key])
   expect(upgraded.values).not.toHaveProperty(['textEditor.sql.tabSize'])

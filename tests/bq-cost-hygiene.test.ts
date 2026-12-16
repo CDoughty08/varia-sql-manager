@@ -316,6 +316,35 @@ describe('BigQuery free Cost-Hygiene analyzer (Section 6.3)', () => {
     expect(filtered).toEqual([])
   })
 
+  it('retains the wide advisory without proposing catalog columns for an implicit UNNEST', async () => {
+    const catalog = makeLookup({
+      'proj.ds.sales': { object: { name: 'sales', kind: 'bqTable', detailed: true }, columns: ['items', 'items.id', 'items.price'] },
+      'proj.sales.items': { object: { name: 'items', kind: 'bqTable', detailed: true, bytes: 100 * MiB }, columns: wideColumns }
+    })
+    for (const [source, editable] of [
+      ['proj.ds.sales', false], ['proj.ds.sales AS SaLeS', false],
+      ['proj.ds.sales AS `sal\\x65s`', false], ['proj.ds.sales AS orders', true]
+    ] as const) {
+      for (const sql of [
+        `SELECT i.* FROM ${source}, sales.items AS i`,
+        `SELECT ARRAY(SELECT AS STRUCT i.* FROM sales.items AS i) FROM ${source}`
+      ]) {
+        const hints = await analyzeBigQueryCostHygiene(sql, { project: 'proj' }, catalog)
+        expect(hints.map(h => h.code), sql).toEqual(['select-star-wide'])
+        expect(!!hints[0].starSite, sql).toBe(editable)
+      }
+    }
+  })
+
+  it('withholds the edit only in the statement with an escaped identifier', async () => {
+    const catalog = makeLookup({
+      'proj.ds.orx64ers': { object: { name: 'orx64ers', kind: 'bqTable', detailed: true, bytes: 100 * MiB }, columns: wideColumns }
+    })
+    const sql = 'SELECT * FROM `proj.ds.or\\x64ers`; SELECT * FROM `proj.ds.orx64ers`'
+    const hints = await analyzeBigQueryCostHygiene(sql, { project: 'proj' }, catalog)
+    expect(hints.map(h => [h.code, !!h.starSite])).toEqual([['select-star-wide', false], ['select-star-wide', true]])
+  })
+
   it('skips struct wildcards (payload.*) and small tables below byte thresholds', async () => {
     const structSql = 'SELECT payload.* FROM analytics.events WHERE event_date = "2026-01-01"'
     const structHints = await analyzeBigQueryCostHygiene(structSql, { project: 'proj', dataset: 'analytics' }, lookup)
@@ -691,6 +720,8 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     const model = {
       uri: { toString: () => 'file:///tab-1.sql' },
       getValue: () => modelText,
+      getLanguageId: () => 'googlesql',
+      getValueLength: () => modelText.length,
       getVersionId: () => 1,
       isDisposed: () => false,
       onDidChangeContent: () => ({ dispose: () => {} }),
@@ -704,6 +735,7 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
       providerId: 'bigquery',
       options: { provider: 'bigquery', project: 'proj' }
     }
+    const editor = { getModel: () => model }
     const service = new BigQueryCostHygieneService({
       api: {
         languageLookup: async () => ({
@@ -741,7 +773,7 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
         MarkerSeverity: { Hint: 1, Info: 2, Warning: 4, Error: 8 } as never,
         editor: {
           setModelMarkers: () => {},
-          getEditors: () => []
+          getEditors: () => [editor]
         } as never
       } as never,
       confirmExpandStar,

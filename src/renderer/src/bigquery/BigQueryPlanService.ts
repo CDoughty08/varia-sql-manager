@@ -28,7 +28,7 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
   private readonly registration: Disposable
 
   private navigation = 0
-  private reading?: QueryRunJob
+  private reading?: { job: QueryRunJob; statement: PlanStatement; response: ReturnType<VariaApi['bigQueryJobPlan']> }
   private readonly stop: () => void
   private disposed = false
   // The existing LRU skips large plans. Hand one response straight to the next viewer, never keep a plan per tab.
@@ -36,7 +36,11 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
 
   constructor(
     private readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'activate' | 'subscribe'> & { getSnapshot(): { activeId: string } },
-    private readonly options?: { readonly focus?: (id: string, current: () => boolean) => void; readonly api?: Pick<VariaApi, 'bigQueryJobPlan'> }
+    private readonly options?: {
+      readonly focus?: (id: string, current: () => boolean) => void
+      readonly api?: Pick<VariaApi, 'bigQueryJobPlan'>
+      readonly unavailable?: () => void
+    }
   ) {
     super({ tabs: {} })
     this.registration = documents.registerProvider(this)
@@ -66,18 +70,30 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
     if (!this.options?.api || this.disposed || !current()) return false
     const revision = ++this.navigation
     const { connectionId, project, jobId, location } = job
-    this.reading = job
-    let result: Awaited<ReturnType<VariaApi['bigQueryJobPlan']>>
+    // A second click can share the pending read only for this exact run receipt. The newest
+    // activation still owns navigation, and a later click after settlement always reads again.
+    let result: Awaited<ReturnType<VariaApi['bigQueryJobPlan']>> | undefined
     try {
-      result = await this.options.api.bigQueryJobPlan({ connectionId, jobId, location, statement, allUsers: false })
+      if (this.reading?.job !== job || this.reading.statement !== statement) {
+        const response = this.options.api.bigQueryJobPlan({ connectionId, jobId, location, statement, allUsers: false })
+        this.reading = { job, statement, response }
+      }
+      result = await this.reading.response
+    } catch {
+      // An active request gets the same generic notice for provider and transport failures.
     } finally {
       if (revision === this.navigation) this.reading = undefined
     }
-    if (!result.ok || this.disposed || revision !== this.navigation || !current()) return false
-    const plan = result.value
-    if (plan.project !== project || plan.jobId !== jobId || plan.location !== location || plan.statementType !== statement
+    // The source editor can remain visible after closing a plan in a split. Only this service
+    // knows whether the user dismissed the request while it was pending.
+    if (this.disposed || revision !== this.navigation || !current()) return false
+    const plan = result?.ok ? result.value : undefined
+    if (!plan || plan.project !== project || plan.jobId !== jobId || plan.location !== location || plan.statementType !== statement
       || plan.state !== 'done' || plan.error || plan.cacheHit || plan.numChildJobs || plan.childJobs?.length
-      || plan.childJobsTruncated || !plan.stages.length) return false
+      || plan.childJobsTruncated || !plan.stages.length) {
+      this.options.unavailable?.()
+      return false
+    }
 
     // Only the strict route proves the raw reference. Never accept a normal history or output cache entry here.
     const key = 'statement|' + project + '|' + statement + '|' + bigQueryPlanCacheKey(connectionId, jobId, location, false)
@@ -98,7 +114,7 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
   }
 
   disconnected(connectionId: string) {
-    if (this.reading?.connectionId === connectionId || this.get(this.documents.getSnapshot().activeId)?.connectionId === connectionId)
+    if (this.reading?.job.connectionId === connectionId || this.get(this.documents.getSnapshot().activeId)?.connectionId === connectionId)
       this.retire()
     if (this.pending?.connectionId === connectionId) this.pending = undefined
     clearBigQueryPlanCacheForConnection(connectionId)
@@ -148,7 +164,7 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
   closed(id: string): void {
     const current = this.getSnapshot().tabs
     if (!(id in current)) return
-    const tab = current[id], job = this.reading
+    const tab = current[id], job = this.reading?.job
     if (job && !tab.allUsers && tab.connectionId === job.connectionId && tab.jobId === job.jobId && tab.location === job.location)
       this.retire()
     if (tab.reveal) this.mounted(tab.reveal.revision)

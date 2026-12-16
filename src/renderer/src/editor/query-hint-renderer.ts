@@ -222,6 +222,7 @@ export function renderQueryHints(
     })
     const decorations: Monaco.editor.IModelDeltaDecoration[] = []
     const css: string[] = []
+    const slots = new Set<string>()
     const painted = new Map<ReturnType<typeof styleOf>, string>()
     function inlineClass(look: ReturnType<typeof styleOf>, px: number) {
       const existing = painted.get(look)
@@ -252,7 +253,8 @@ export function renderQueryHints(
           if (cost > cells) { row.overflow.push(item); continue }
           cells -= cost
         }
-        const key = `${id}-${decorations.length}`
+        const key = `${id}-${decorations.length}`, slot = `${id}-slot-${index}`
+        slots.add(slot)
         // An independent spacer leaves the original caret at the left edge, even when remeasuring after scroll.
         const tag = { cursorStops: monaco.editor.InjectedTextCursorStops.None, attachedData: queryHintTag, inlineClassNameAffectsLetterSpacing: true }
         if (gap) css.push(`.monaco-editor .${key}.query-hint-gap { display: inline-block; width: ${gap}px; }`)
@@ -263,11 +265,17 @@ export function renderQueryHints(
           options: {
             showIfCollapsed: true,
             before: gap ? { ...tag, content: '\u00a0', inlineClassName: `query-hint-gap ${key}` } : undefined,
-            after: { ...tag, content, inlineClassName: `query-hint-inline ${id} ${key} ${inlineClass(look, px)}${look.style === 'softFill' ? ' query-hint-soft' : ''}` }
+            after: { ...tag, content, inlineClassName: `query-hint-inline ${id} ${key} ${slot} ${inlineClass(look, px)}${look.style === 'softFill' ? ' query-hint-soft' : ''}` }
           }
         })
         gap = 0
       }
+    }
+    // Monaco can split one injection into adjacent spans. Each slot occurs once per line,
+    // so only its outside edges get rounded and inset, even beside another hint of the same kind.
+    for (const slot of slots) {
+      css.push(`.monaco-editor .${slot} + .${slot} { margin-inline-start: 0; --hint-left-inset: 0px; --hint-left-radius: 0px; }`,
+        `.monaco-editor .${slot}:has(+ .${slot}) { --hint-right-inset: 0px; --hint-right-radius: 0px; }`)
     }
     const rules = css.join('\n')
     if (style.textContent !== rules) style.textContent = rules

@@ -97,6 +97,28 @@ describe('query hint layout', () => {
     expect(hintRows(mixed, appearance, view).map(row => row.gap)).toEqual([0, 0, 0, 0])
   })
 
+  it.each(['projection', 'statement', 'editor'] as const)('checks every inline owner before the %s label cap', align => {
+    const settings = { ...appearance, align, labels: 1 }
+    const view = { ...viewport, text: (line: number) => line === 1 ? 'amount,' : 'a;' }
+    const first: QueryHintLabel = { ...label(1, 7), kind: 'outputType', statementScope: 0 }
+    const second: QueryHintLabel = { ...label(2), kind: 'outputType', statementScope: 0, priority: 90 }
+    const operand: QueryHintLabel = { ...label(2), kind: 'implicitConversion', projection: undefined, priority: 10 }
+    expect(hintColumn('a;', operand)).toBe(2)
+    expect(hintColumn('a;', second)).toBe(3)
+    expect(hintRows([first, second], settings, view).map(row => row.gap)).toEqual([8, 48])
+    for (const peer of [operand, { ...operand, projection: 1 }, { ...operand, statementScope: 0 }]) {
+      const rows = hintRows([first, second, peer], settings, view)
+      expect(rows.map(row => row.gap)).toEqual([0, 0])
+      expect(rows[1].labels).toEqual([second])
+      expect(rows[1].overflow).toEqual([peer])
+    }
+    const argument: QueryHintLabel = { ...operand, kind: 'argument', column: 6 }
+    const call = { ...second, column: 7 }
+    const rows = hintRows([first, argument, call], settings, { ...view, text: line => line === 1 ? 'amount,' : 'ABS(1)' })
+    expect(rows.map(row => row.gap)).toEqual([0, 0])
+    expect(rows[1].overflow).toEqual([argument])
+  })
+
   it('keeps a pair of hints compact when alignment would push the second one offscreen', () => {
     const items = [label(1, 31, 'varchar(64)'), label(1, 31, 'nullable'), label(2, 41)]
     const settings = { ...appearance, maxWidth: 100 }
@@ -267,6 +289,23 @@ function fixture() {
 }
 
 describe('pinned Monaco hint rendering', () => {
+  it('preserves both ends of adjacent labels when Monaco splits a long secondary hint', () => {
+    const { editor, input, owner, root } = fixture()
+    const long = 'c'.repeat(55)
+    const items: QueryHintLabel[] = ['a', long, 'b'].map(text => ({ ...label(1, 19, text), kind: 'lineage' }))
+    renderQueryHints(monaco, editor, input, owner, items, { ...appearance, style: 'softFill', maxWidth: 800 })
+    editor.render(true)
+    const pieces = [...root.querySelectorAll<HTMLElement>('.query-hint-inline')]
+    expect(pieces.map(node => node.textContent).join('').replaceAll('\u00a0', ' ')).toBe(` a  ${long}  b `)
+    // On an ASCII model Monaco splits a token at 50 characters. No margin or clip belongs at that boundary.
+    expect(pieces).toHaveLength(4)
+    const values = (key: string) => pieces.map(node => getComputedStyle(node).getPropertyValue(key))
+    expect(values('--hint-left-inset')).toEqual(['', '', '0px', ''])
+    expect(values('--hint-right-inset')).toEqual(['', '0px', '', ''])
+    expect(values('--hint-left-radius')[2]).toBe('0px')
+    expect(values('--hint-right-radius')[1]).toBe('0px')
+  })
+
   it('applies independent text styles to adjacent labels and actions without changing model text', async () => {
     const { editor, input, owner, root, model } = fixture()
     const text = model.getValue()
@@ -416,6 +455,21 @@ describe('pinned Monaco hint rendering', () => {
     editor.trigger('keyboard', 'type', { text: '0' })
     expect(model.getValue()).toBe('SELECT 10; SELECT 20')
     expect(fresh.rendered).toBe(0)
+  })
+
+  it('uses only registered action icons and keeps the action name accessible', () => {
+    const { editor, input, owner, root } = fixture()
+    const items: QueryHintLabel[] = [
+      { ...label(1, 1, 'Describe'), kind: 'describeSchema', statement: true, icon: 'symbol-structure' },
+      { ...label(1, 11, 'Result'), kind: 'viewResults', statement: true, icon: 'icon onclick' as never }
+    ]
+    const view = renderQueryHints(monaco, editor, input, owner, items, appearance)!
+    const buttons = root.querySelectorAll<HTMLButtonElement>('.query-hint-action')
+    expect(buttons[0].textContent).toBe('[Describe]')
+    expect(buttons[0].getAttribute('aria-label')).toBe('Describe')
+    expect(buttons[0].querySelector('[data-icon="symbol-structure"]')?.getAttribute('aria-hidden')).toBe('true')
+    expect(buttons[1].childElementCount).toBe(0)
+    view.dispose()
   })
 
   it('keeps keyboard focus, accessible descriptions and disabled tooltips on layout changes', async () => {

@@ -27,6 +27,14 @@ editor.context, for the query editor
   Query &Hints >
     &Inspect Query Hints  ----
     &Show Hints Now  ----
+    Pr&eview CTE at Caret  ----
+    ---
+    Tr&ace Query Column  ----
+    Inspect C&olumn Trace…  ----
+    &Next Trace Hop  ----
+    &Previous Trace Hop  ----
+    Return to Trace Ori&gin  ----
+    C&lear Column Trace  ----
     ---
     &Toggle Hints for This Tab  ----
     Set &Visibility for This Tab…  ----

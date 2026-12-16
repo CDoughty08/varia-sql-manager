@@ -61,6 +61,8 @@ export class QueryHintDraft {
     return draft
   }
 
+  get hasEdits() { return this.edits.size > 0 || this.unfinished.size > 0 }
+
   get canUndoPreset() { return !!this.previous }
 
   clearPresetUndo() { this.previous = undefined }

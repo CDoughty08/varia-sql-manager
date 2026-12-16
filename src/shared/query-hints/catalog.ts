@@ -21,13 +21,13 @@ export const queryHintCatalog = {
   outputType: { ...inline, topic: 'exploreSchema', label: 'Output type', sample: 'tinyint' },
   nullability: { ...inline, topic: 'exploreSchema', label: 'Nullability', sample: 'nullable' },
   insertTarget: { ...inline, topic: 'reviewImports', label: 'INSERT destination', sample: '→ FirstName' },
-  implicitConversion: { ...inline, topic: 'reviewImports', label: 'Implicit conversion', sample: 'varchar → int' },
-  narrowing: { ...inline, topic: 'reviewImports', label: 'Narrowing risk', sample: 'varchar(128) → varchar(64)' },
+  implicitConversion: { ...inline, topic: 'reviewImports', label: 'Implicit conversion', sample: 'varchar(12) → int' },
+  narrowing: { ...inline, topic: 'reviewImports', label: 'Narrowing risk', sample: 'Risk · varchar(128) → varchar(64) · bytes' },
   lineage: { ...inline, topic: 'exploreSchema', label: 'Column source', sample: '← Orders.Total' },
   ordinal: { ...inline, topic: null, label: 'Ordinal column references', sample: 'Revenue' },
   argument: { ...inline, topic: 'exploreSchema', label: 'Positional argument names', sample: 'startDate' },
   starCount: { ...inline, topic: 'exploreSchema', label: 'Wildcard column count', sample: '24 columns' },
-  starPreview: { ...inline, topic: 'exploreSchema', label: 'Wildcard column list', sample: 'OrderId, Total, Status' },
+  starPreview: { ...inline, topic: 'exploreSchema', label: 'Wildcard column list', sample: 'Preview columns' },
   starAction: { ...inline, topic: 'exploreSchema', label: 'Expand wildcard', sample: 'Expand *' },
   relationship: { ...inline, topic: 'exploreSchema', label: 'Join relationship', sample: 'Orders.CustomerId → Customers.Id' },
   partialKey: { ...inline, topic: 'exploreSchema', label: 'Partial composite key', sample: 'FK also uses TenantId' },
@@ -41,7 +41,7 @@ export const queryHintCatalog = {
   rowCount: { ...statement, topic: 'reviewExecution', label: 'Row count', sample: '120 rows returned' },
   viewResults: { ...statement, topic: 'reviewExecution', label: 'View results', sample: 'View results' },
   viewHistory: { ...statement, topic: 'reviewExecution', label: 'View query history', sample: 'View in history' },
-  viewPlan: { ...statement, topic: 'reviewExecution', label: 'View execution plan', sample: 'Check plan' },
+  viewPlan: { ...statement, topic: 'reviewExecution', label: 'View execution plan', sample: 'View actual plan' },
   viewJob: { ...statement, topic: 'reviewExecution', providers: bigQueryOnly, label: 'View BigQuery job', sample: 'View job' },
   cteColumns: { ...statement, topic: 'exploreSchema', label: 'CTE column count', sample: '4 columns' },
   cteReferences: { ...statement, topic: 'exploreSchema', label: 'CTE references', sample: '2 references' },
@@ -61,4 +61,9 @@ export const queryHintCatalog = {
 } as const satisfies Record<string, QueryHintDescriptor>
 
 export type QueryHintId = keyof typeof queryHintCatalog
+export function queryHintSample(id: QueryHintId, provider?: ProviderId): string {
+  if (id === 'viewPlan' && provider === 'bigquery') return 'Check plan'
+  return id === 'outputType' && provider === 'bigquery' ? 'INT64' : queryHintCatalog[id].sample
+}
+
 export const queryHintIds = Object.keys(queryHintCatalog) as readonly QueryHintId[]

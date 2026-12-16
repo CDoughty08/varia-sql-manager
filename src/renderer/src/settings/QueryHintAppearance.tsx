@@ -128,7 +128,7 @@ export function QueryHintAppearance({ id, hints, draft, errors, onSelect, onChan
   return <section className="options-group options-hint-appearance" role="group" aria-label="Customize a hint">
     <div className="options-section-head">
       <h4 className="options-category">Customize a hint</h4>
-      <p className="options-section-description">Inherit uses the defaults above. Clear a color to follow the theme.</p>
+      <p className="options-section-description">Inherit uses the defaults above. Clear a color to follow the theme. The editor fits labels to the SQL line height.</p>
     </div>
     <div className="options-hint-selector">
       <label htmlFor="options-hint-kind">Hint to customize</label>

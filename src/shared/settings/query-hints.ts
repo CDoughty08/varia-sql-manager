@@ -1,5 +1,5 @@
 import { bothProviders, providerIds, type ProviderId } from '../providers'
-import { queryHintCatalog, type QueryHintId } from '../query-hints/catalog'
+import { queryHintCatalog, queryHintSample, type QueryHintId } from '../query-hints/catalog'
 import { hintAppearanceControls, hintAppearanceKey, hintAppearanceOptions, sharedHintText, type HintAppearanceId, type HintAppearanceOption } from './query-hint-appearance'
 import { choice, hintControls, hintPrefix, range, toggle } from './query-hint-controls'
 import type { SettingDef, SettingPage } from './types'
@@ -52,10 +52,11 @@ const pages = {
 
 const pageDescriptions: Partial<Record<keyof typeof pages, string>> = {
   general: 'Show information alongside SQL without changing the query. Hints use local analysis and available metadata.',
+  statement: 'Inspect local declarations and indexed objects. A reference list opens at the original source range.',
   inline: 'Choose what to show beside each expression. Complex expressions can have unknown types and receive no label.',
   appearance: 'Choose a shared style, size and opacity for labels. Override them and set colors for each hint.',
-  sqlserver: 'Override visibility for SQL Server. Inherit follows each inline setting, then the general default.',
-  bigquery: 'Override visibility for BigQuery. Inherit follows each inline setting, then the general default.'
+  sqlserver: 'Override visibility for SQL Server. Inherit follows each hint setting, then the general default.',
+  bigquery: 'Override visibility for BigQuery. Inherit follows each hint setting, then the general default.'
 }
 
 const help: Record<string, string> = {
@@ -64,36 +65,62 @@ const help: Record<string, string> = {
   typingPause: 'Wait this long after typing before refreshing hints.',
   hold: 'Temporarily reveal eligible hints while holding these keys. Show hints now also works without a gesture.',
   maxItems: 'Hide hints when the local analysis contains more items than this limit. Also cap the number of visible labels.',
-  localInference: 'Infer types locally from the SQL and metadata already available to the editor.',
+  localInference: 'Infer types, conversions and narrowing risks locally from the SQL and metadata already available to the editor.',
   inlineDensity: 'Choose how much space inline labels use.',
+  statementDensity: 'Use compact rows or include more context in statement labels.',
+  icons: 'Add an icon to actions on statement rows.',
+  actionCap: 'Move excess labels to the statement row’s overflow menu.',
+  objectSite: 'Place indexed object facts on the statement’s first line or the line containing each reference.',
+  countDetail: 'Include available names or explain which items were counted when inspecting a hint.',
+  countBy: 'Count distinct statements or individual references. The list always includes each original reference.',
+  firstOnly: 'Show only the first eligible mention of each object in a statement.',
   compactNames: 'Shorten names in labels where possible.',
   style: 'Choose how inline and statement labels appear by default.',
   align: 'Line up consecutive outputs within a projection, align outputs and ORDER BY or GROUP BY positions per statement, or align across queries in the editor. Additional labels line up where space allows.',
   maxGap: 'Skip alignment when the gap would be wider than this many columns.',
   labels: 'Show the highest priority labels first. Additional labels are available through overflow.',
   maxWidth: 'Limit the width of each label in pixels.',
-  fontSize: 'Choose the size of inline and statement labels independently of the SQL text.',
+  fontSize: 'Choose a size for inline and statement labels. The editor fits labels to the SQL line height.',
   opacity: 'Adjust label opacity while preserving readable contrast.',
   'appearance.style': 'Choose a style for this hint. Inherit follows the shared hint style.',
-  'appearance.fontSize': 'Choose a size for this hint. Inherit follows the shared hint font size.',
+  'appearance.fontSize': 'Choose a size for this hint or inherit the shared size. The editor fits labels to the SQL line height.',
   'appearance.opacity': 'Choose an opacity for this hint. Inherit follows the shared text opacity.',
   'appearance.darkColor': 'Enter a six-digit hex color such as #B4D8FA or leave this empty to use the dark theme color for this hint.',
   'appearance.lightColor': 'Enter a six-digit hex color such as #265584 or leave this empty to use the light theme color for this hint.',
   hover: 'Show details when the pointer rests on a hint.',
   hideCaret: 'Keep the line containing the text cursor clear of hints.',
   hideEditing: 'Temporarily hide hints during edits.',
-  'viewPlan.mode': 'Check for stages of the exact BigQuery job. Choosing the action reads job metadata. Some jobs have no stages.',
+  'viewPlan.mode': 'Open a retained SQL Server plan or check the matching BigQuery job for execution stages. Check plan reads job metadata on demand. Some jobs have no stages.',
+  'viewPlan.showJobId': 'Include the BigQuery job ID in the plan link independently of the View job label.',
   mode: 'Inherit uses the general visibility setting unless a provider overrides it.',
   scope: 'Narrow the eligible sites. Selection shows nothing when there is no selection.',
   priority: 'Higher values take precedence when labels compete for space.',
   detail: 'Choose a brief or detailed label.',
+  columnOnly: 'Show only conversions on a column, skipping literals, parameters and computed expressions.',
+  'implicitConversion.widening': 'Include type changes that preserve the source range.',
+  'implicitConversion.lossy': 'Include changes that can lose information or reject a value.',
+  'narrowing.precision': 'Include smaller integer ranges or potential precision loss in floating-point conversions.',
+  'narrowing.scale': 'Include destinations that keep fewer fractional digits.',
+  'narrowing.width': 'Include shorter text and binary destinations. Unknown sizes never prove overflow.',
+  'narrowing.encoding': 'Include text conversions where a change of encoding can affect the value.',
+  'narrowing.explicitCasts': 'Include narrowing caused by a written cast in a supported expression.',
+  'narrowing.certain': 'Include literals proven to exceed a destination width.',
+  'narrowing.potential': 'Include type-level risks where individual values could still fit.',
+  'narrowing.units': 'Identify bytes, UTF-16 code units and GoogleSQL characters in narrowing hints.',
   'outputType.direct': 'Include direct column references where the type is known.',
   'outputType.casts': 'Include explicit casts with a known target type.',
   'outputType.literals': 'Include literals where the dialect determines their type.',
   'outputType.numericFacets': 'Show numeric precision and scale when known.',
   'outputType.length': 'Include known lengths, such as varchar(64).',
   'outputType.casing': 'Use the dialect’s type names or force uppercase or lowercase.',
-  'nullability.states': 'Choose Both states to include known non-nullable results.',
+  'outputType.depth': 'Choose how many levels of GoogleSQL ARRAY and STRUCT types to show. Zero shows only the outer type.',
+  'insertTarget.implicit': 'Use declared table order only when every writable target is known.',
+  'relationship.multiplicity': 'Mark a referenced key as unique only when a usable unique index covers all matched columns.',
+  'relationship.unenforced': 'Include declared-only keys and unenforced BigQuery constraints.',
+  'partialKey.predicate': 'Show a read-only preview of missing comparisons in the hint details.',
+  'partialKey.declared': 'Include declared-only keys and unenforced BigQuery constraints.',
+  'argument.literalsOnly': 'Show parameter names only beside literal values.',
+  'nullability.states': 'Choose Changed only for columns made nullable by a join, or Both states to include known non-nullable results.',
   'nullability.style': 'Use words or a compact symbol to indicate nullability.',
   'trace.style': 'Highlight traced SQL ranges with a background, outline or underline.',
   'ordinal.orderBy': 'Identify the projected column referenced by a position in ORDER BY.',
@@ -104,6 +131,7 @@ const help: Record<string, string> = {
 
 type HintSpec = typeof queryHintCatalog
 const dependencies = {
+  actionCap: ['starAction', 'starPreview', ...Object.keys(queryHintCatalog).filter(id => queryHintCatalog[id as QueryHintId].surface === 'statement') as StatementId[]],
   describedSchema: ['describeSchema'], estimatedSchema: ['estimateDetails'], resultSchema: ['viewResults'],
   objectSite: ['objectKind', 'objectColumns', 'objectIndexes', 'objectPeek']
 } as const satisfies Record<string, readonly QueryHintId[]>
@@ -159,10 +187,16 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
     const option = key.split('.').at(-1)!
     const section = id && (page === 'appearance' ? page : id)
     const guidance = provider ? pageDescriptions[provider] : (section && help[`${section}.${option}`]) || help[option]
-    const description = `${guidance ?? label + ' in the query editor.'}${hint && page !== 'appearance' ? ' The editor can show ' + hint.sample + '.' : ''}`
+    const sample = id === 'viewPlan' && option === 'showJobId' ? queryHintSample(id, 'bigquery') + ' · job_123'
+      : id === 'outputType' && option === 'depth' ? 'ARRAY<STRUCT<INT64>>'
+        : id && page !== 'appearance' && queryHintSample(id, provider)
+    const description = `${guidance ?? label + ' in the query editor.'}${sample ? ' The editor can show ' + sample + '.' : ''}`
     const group = provider ? 'Visibility overrides' : hint?.label
     const title = provider ? `${pages[provider]} · ${label}` : undefined
-    const def = { ...control, key, page: `${hintPrefix}.${page}`, group, label, title, description, keywords: ['CodeLens', 'inlay', id ?? page, key] }
+    const keywords = ['CodeLens', 'inlay', id ?? page, key]
+    if (page === 'appearance' && control.type === 'enum' && (option === 'style' || option === 'align'))
+      keywords.push(...control.values.map(choice => choice.label))
+    const def = { ...control, key, page: `${hintPrefix}.${page}`, group, label, title, description, keywords }
     rows.push({ def, id, provider })
   }
   const active = (key: string) => {
@@ -205,19 +239,19 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
   return { rows: rows as readonly HintRow[], definitions, pages: settingsPages, defaults }
 }
 
-export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob', 'viewPlan'] as const
+export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage',
+  'starCount', 'starPreview', 'starAction', 'argument', 'relationship', 'partialKey', 'implicitConversion', 'narrowing',
+  'cteColumns', 'cteReferences', 'cteSchema', 'tempColumns', 'tempReads', 'tempWrites', 'tempSchema',
+  'objectKind', 'objectColumns', 'objectIndexes', 'objectPeek', 'describeSchema', 'scanBytes', 'scanCost', 'estimateDetails',
+  'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewHistory', 'viewPlan', 'viewJob', 'ctePreview'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
-  'textEditor.queryHints.lastRun.includeBatch', 'textEditor.queryHints.duration.includeBatch',
-  'textEditor.queryHints.rowCount.includeBatch', 'textEditor.queryHints.viewResults.includeBatch',
-  'textEditor.queryHints.viewJob.children',
-  'textEditor.queryHints.viewPlan.children', 'textEditor.queryHints.viewPlan.kind', 'textEditor.queryHints.viewPlan.sqlserver.mode',
+  'textEditor.queryHints.describeSchema.scope',
+  'textEditor.queryHints.viewPlan.children',
   'textEditor.queryHints.appearance.hideEditing',
-  'textEditor.queryHints.outputType.computed', 'textEditor.queryHints.outputType.aggregates',
-  'textEditor.queryHints.outputType.windows', 'textEditor.queryHints.outputType.ctes',
-  'textEditor.queryHints.outputType.depth', 'textEditor.queryHints.nullability.origin'
+  'textEditor.queryHints.trace.priority'
 ])
-/** The full inventory includes planned provider support. Only registered overrides are actionable. */
+
 export function supportsActiveHint(id: ActiveHintId, provider: ProviderId) {
   return supportsHint(id, provider) && Object.hasOwn(activeHintSettings.defaults, hintModeKey(id, provider))
 }

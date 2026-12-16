@@ -7,6 +7,9 @@ import { formatHint, queryHintColors } from '../../../shared/theme/query-hints'
 import { spaceScale } from '../../../shared/theme/metrics'
 import { quickInputLimits } from '../quickinput/QuickInputService'
 
+// The inspector includes a line and column before the explanation.
+export const hintEvidenceLimit = quickInputLimits.description - 40
+
 /** An already eligible label with a one-based Monaco anchor. For a projection, anchor after the expression or alias. */
 export interface QueryHintLabel {
   /** The local producer owns this identifier. It is never inferred from SQL or label text. */
@@ -52,7 +55,7 @@ export function prepareHints(model: Pick<editor.ITextModel, 'getLineCount' | 'ge
   for (const item of items) {
     if (!item) continue
     const { line, column, label, evidence, projection, statementScope, statement, priority, action } = item
-    if (!safe(label, quickInputLimits.label) || !safe(evidence, quickInputLimits.description - 40)
+    if (!safe(label, quickInputLimits.label) || !safe(evidence, hintEvidenceLimit)
       || !Number.isInteger(line) || line < 1 || line > model.getLineCount() || !Number.isInteger(column) || column < 1
       || (priority !== undefined && (!Number.isInteger(priority) || priority < 0 || priority > 100))
       || (projection !== undefined && !Number.isSafeInteger(projection))
@@ -207,8 +210,7 @@ export function hintRows(sorted: readonly QueryHintLabel[], appearance: QueryHin
       item.projection !== undefined || shared && item.kind === 'ordinal')
     const owner = shared ? anchor?.statementScope : anchor?.projection
     const eligible = anchor && owner !== undefined && row.labels.every(item => item.column === anchor.column &&
-      (item.projection === undefined || item.projection === anchor.projection) &&
-      (item.statementScope === undefined || item.statementScope === anchor.statementScope))
+      item.projection === anchor.projection && item.statementScope === anchor.statementScope)
     row.overflow.push(...row.labels.sort(order).splice(appearance.labels), ...row.actions.sort(order).splice(appearance.actionCap))
     row.labels.sort(byPosition)
     if (!eligible || !anchor || owner === undefined) continue
