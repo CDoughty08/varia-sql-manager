@@ -10,7 +10,8 @@ import { extractBigQueryRefreshScopes, formatBigQueryProjectDetail, hydrateTable
 import { definitionErrors } from '../src/renderer/src/languages/definition'
 import { ObjectSearchService } from '../src/renderer/src/search/ObjectSearchService'
 import { ConnectionService } from '../src/renderer/src/services/connections'
-import { liveBigQueryTempTables, type QueryState } from '../src/renderer/src/services/queries'
+import { bigQueryTabTempTables, type QueryState } from '../src/renderer/src/services/queries'
+import type { BigQueryMode } from '../src/renderer/src/documents'
 import { deferred, documentFixture } from './fixtures/documents'
 // @ts-expect-error Monaco ships its internals without declarations; the suggest widget scores with this function.
 import { fuzzyScore } from 'monaco-editor/base/common/filters.js'
@@ -1915,18 +1916,13 @@ describe('IndexCompletionService', () => {
 
 describe('IndexCompletionService session temp tables', () => {
   const info = (tempTables: string[]): BigQuerySessionInfo => ({ tempTables, tempTableCount: tempTables.length, transaction: 'none' })
-  /** The fixture wired as the workbench wires it: each tab's query state, its live connection and its mode. */
+  /** The fixture wired as the workbench wires it: each tab's query state, its live connection and the New query tabs run setting. */
   function sessionFixture() {
     const states: Record<string, QueryState> = {}
-    const fresh = new Set<string>()
-    const f = createFixture({
-      sessionTempTables: id => {
-        const tab = f.documents.get(id) as { readonly connectionId?: string } | undefined
-        return liveBigQueryTempTables(states[id], tab?.connectionId ? f.connections.get(tab.connectionId) : undefined, fresh.has(id))
-      }
-    })
+    const setting: { mode: BigQueryMode } = { mode: 'session' }
+    const f = createFixture({ sessionTempTables: id => bigQueryTabTempTables(id, f.documents, states, f.connections, setting.mode) })
     const labels = async (tabId: string, source: string) => (await f.completeAt(tabId, source)).suggestions.map(item => labelText(item.label))
-    return { f, states, fresh, labels }
+    return { f, states, setting, labels }
   }
 
   it('lists the tab session temp tables where a table name goes, bare and after _SESSION.', async () => {
@@ -1952,6 +1948,17 @@ describe('IndexCompletionService session temp tables', () => {
     expect(await labels(tab.id, 'SELECT * FROM sales.|')).not.toContain('tmp_orders')
   })
 
+  it('keeps a session temp table named as a dataset, and drops one a CTE shadows whatever its case', async () => {
+    const { f, states } = sessionFixture()
+    const tab = f.documents.create('q1.sql', '', 'sales', bqConnId)
+    states[tab.id] = { bigQuerySession: { connectionId: bqConnId, info: info(['staging', 'tmp_orders']) } }
+    const temps = async (source: string) => (await f.completeAt(tab.id, source)).suggestions.filter(item => item.detail === 'Session temp table').map(item => labelText(item.label))
+    // The project's dataset `staging` is another object: the temp table is still listed beside it.
+    expect(await temps('SELECT * FROM st|')).toEqual(['staging'])
+    // BigQuery resolves a bare name to the CTE first, and CTE names ignore case.
+    expect(await temps('WITH TMP_ORDERS AS (SELECT 1) SELECT * FROM |')).not.toContain('tmp_orders')
+  })
+
   it('leaves session temp tables out of column and keyword sites', async () => {
     const { f, states, labels } = sessionFixture()
     const tab = f.documents.create('q1.sql', '', 'sales', bqConnId)
@@ -1964,7 +1971,7 @@ describe('IndexCompletionService session temp tables', () => {
   })
 
   it('lists only the owning tab session temp tables, and drops them when the session ends or changes', async () => {
-    const { f, states, fresh, labels } = sessionFixture()
+    const { f, states, setting, labels } = sessionFixture()
     const tab = f.documents.create('q1.sql', '', 'sales', bqConnId)
     const other = f.documents.create('q2.sql', '', 'sales', bqConnId)
     states[tab.id] = { bigQuerySession: { connectionId: bqConnId, info: info(['tmp_orders']) } }
@@ -1976,10 +1983,15 @@ describe('IndexCompletionService session temp tables', () => {
     expect(await labels(tab.id, 'SELECT * FROM |')).toEqual(expect.arrayContaining(['tmp_totals']))
     expect(await labels(tab.id, 'SELECT * FROM |')).not.toContain('tmp_orders')
 
-    // A tab that runs fresh has no session.
-    fresh.add(tab.id)
+    // A tab that runs fresh, by its own mode or by the setting it follows, has no session.
+    f.documents.update(tab.id, { bigQueryMode: 'fresh' })
     expect(await labels(tab.id, 'SELECT * FROM |')).not.toContain('tmp_totals')
-    fresh.delete(tab.id)
+    f.documents.update(tab.id, { bigQueryMode: 'session' })
+    setting.mode = 'fresh'
+    expect(await labels(tab.id, 'SELECT * FROM |')).toContain('tmp_totals')
+    f.documents.update(tab.id, { bigQueryMode: undefined })
+    expect(await labels(tab.id, 'SELECT * FROM |')).not.toContain('tmp_totals')
+    setting.mode = 'session'
     expect(await labels(tab.id, 'SELECT * FROM |')).toContain('tmp_totals')
 
     // The session belongs to the connection it was reported on: the tab moved elsewhere, or the session ended, lists none.

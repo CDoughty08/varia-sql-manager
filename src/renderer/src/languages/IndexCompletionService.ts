@@ -325,10 +325,12 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
         const tempQualifier = read.site.kind === 'object' ? read.site.qualifier : undefined
         if (tempQualifier && (!tempQualifier.length || (tempQualifier.length === 1 && tempQualifier[0].toUpperCase() === '_SESSION'))) {
           const typedLower = typedUnquoted.toLowerCase()
-          // A name already listed (a default-dataset table or CTE) inserts the same text, so it stays once.
-          const listed = new Set(list.items.map(item => item.label))
+          // A default-dataset table or view of the same name inserts the same text, so it stays once; a CTE (named
+          // case-insensitively) shadows the temp table. Datasets and routines of that name are other objects.
+          const tables = new Set(list.items.filter(item => item.kind === 'table' || item.kind === 'view').map(item => item.label))
+          const ctes = new Set(list.items.filter(item => item.kind === 'cte').map(item => item.label.toLowerCase()))
           for (const name of this.options.sessionTempTables?.(target.documentId) ?? []) {
-            if (listed.has(name) || !name.toLowerCase().startsWith(typedLower)) continue
+            if (tables.has(name) || ctes.has(name.toLowerCase()) || !name.toLowerCase().startsWith(typedLower)) continue
             const insertText = read.word.quoted ? name.replace(/[\\`]/g, '\\$&') : quoteGoogleSqlName(name)
             suggestions.push(suggestion(monaco, model, { label: name, kind: 'table', insertText, detail: 'Session temp table', sortText: `300:${name.toLowerCase()}`, filterText: name }, { insert, replace }, read.word, canExitBacktick))
           }
