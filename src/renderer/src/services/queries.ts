@@ -146,6 +146,10 @@ export function liveBigQuerySession(query: QueryState | undefined, connection: {
   const session = query?.bigQuerySession
   if (connection && !connection.lost && session?.connectionId === connection.id) return session.info
 }
+/** The temp tables a BigQuery tab's session holds, as its Session chip lists them: none in a tab that runs fresh. */
+export function liveBigQueryTempTables(query: QueryState | undefined, connection: { readonly id: string; readonly lost?: true } | undefined, fresh: boolean): readonly string[] {
+  return fresh ? [] : liveBigQuerySession(query, connection)?.tempTables ?? []
+}
 /** How each tab's session ends after the user answered: its open transaction committed or rolled back first, or its
  *  BigQuery job left running or cancelled. Tabs it does not name have nothing to end. */
 export type SessionPlan = ReadonlyMap<string, SessionPlanEntry>

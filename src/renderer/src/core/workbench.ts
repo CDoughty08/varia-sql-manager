@@ -20,9 +20,9 @@ import { platformLineEnding } from '../../../shared/files/encoding'
 import { blockPrimaryPaste } from './primary-selection'
 import { guardNumberWheel } from './number-wheel'
 import { guardModals } from './modal-guard'
-import { documentProvider, isQueryDocument } from '../documents'
+import { documentProvider, isQueryDocument, runsFresh } from '../documents'
 import { DocumentService, settingsDocumentOptions, welcomeQueryText } from '../services/documents'
-import { QueryService } from '../services/queries'
+import { liveBigQueryTempTables, QueryService } from '../services/queries'
 import { QueryHistoryService } from '../services/query-history'
 import { queryHistoryContribution } from '../contributions/query-history'
 import { ConnectionService } from '../services/connections'
@@ -1067,6 +1067,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     indexState: objectSearch,
     jitHydrateEnabled: () => settings.get('textEditor.googleSql.jitHydrate'),
     reportError: message => commands.reportError(message),
+    sessionTempTables: id => {
+      const tab = documents.get(id)
+      if (!tab || !isQueryDocument(tab)) return []
+      return liveBigQueryTempTables(queries.getSnapshot()[id], tab.connectionId ? connections.get(tab.connectionId) : undefined, runsFresh(tab, settings.get('queryExecution.bigQuery.queryMode')))
+    },
     starProject: async (connectionId, project) => {
       const connection = connections.get(connectionId)
       const principal = connection?.authentication?.principal.provider === 'bigquery' ? connection.authentication.principal.principal : connection?.principalId

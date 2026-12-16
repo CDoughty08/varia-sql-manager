@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### New and improved
+
+#### BigQuery
+
+- Completion in a BigQuery tab suggests the temp tables its session created, bare or after `_SESSION.`.
+
 ## [0.12.0] - 2026-12-15
 
 Keep results beside the query that produced them, run one statement at a time and preview formatting for T\-SQL and GoogleSQL\. Compare results across tabs, investigate slow queries in Query Store and follow Agent jobs and SSIS executions across servers\. On upgrade, Varia copies your work into a separate profile for 0\.12\.
