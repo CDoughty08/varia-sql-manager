@@ -87,7 +87,6 @@ interface Slot {
   inspection?: { session: number, local: boolean }
   labels?: readonly QueryHintLabel[]
   cteAtCaret?: { current(): boolean, run: QueryHintAction }
-  cteReview?: { current(): boolean, stop(): void }
   stars?: WildcardHints
 }
 
@@ -263,7 +262,6 @@ export class QueryHintController implements Disposable {
     const release = () => {
       if (this.slots.get(instance) !== slot) return
       this.slots.delete(instance)
-      slot.cteReview?.stop()
       if (this.runIntent?.slot === slot) this.runIntent.stop.abort()
       if (this.focused === slot) this.focused = undefined
       page.removeEventListener('visibilitychange', sync)
@@ -426,7 +424,6 @@ export class QueryHintController implements Disposable {
     let changed = false
     for (const slot of this.slots.values()) {
       const next = this.binding(slot)
-      if (slot.cteReview && !slot.cteReview.current()) slot.cteReview.stop()
       if (next?.id !== this.deps.documents.getSnapshot().activeId) {
         this.closePicker(slot)
         slot.trace.closePicker()
@@ -504,8 +501,22 @@ export class QueryHintController implements Disposable {
     slot.watch = undefined
   }
 
+  // Run and Preview CTE share the same review. A newer gesture also retires a pending
+  // resolution or dispatch approval, even if the new review is cancelled.
+  private async reviewExecution(slot: Slot, current: () => boolean, review: (signal: AbortSignal) => Promise<void>) {
+    const previous = this.runIntent
+    const intent = { slot, current, stop: new AbortController() }
+    this.runIntent = intent
+    previous?.stop.abort()
+    try {
+      if (!intent.stop.signal.aborted) await review(intent.stop.signal)
+    } finally {
+      if (this.runIntent === intent) this.runIntent = undefined
+    }
+  }
+
   private edited(slot: Slot) {
-    slot.cteReview?.stop()
+    if (this.runIntent?.slot === slot) this.runIntent.stop.abort()
     const model = slot.editor.getModel()
     if (model) this.service.noteEdit(model)
     if (!slot.binding) { this.sync(); return }
@@ -728,18 +739,11 @@ export class QueryHintController implements Disposable {
           priority: values['textEditor.queryHints.run.priority'],
           action: actions.push(() => {
             const revision = this.tabs.get(id)?.runRevision ?? 0, execution = this.deps.queries.executionVersion(id)
-            // Only a new click may replace a pending resolution. Parking an editor retires the
-            // old gesture, even if it returns with the same model and connection.
-            this.runIntent?.stop.abort()
-            const intent = { slot, stop: new AbortController(),
-              current: () => this.slots.get(editor) === slot && sameBinding(binding, this.binding(slot, execution)) &&
-                (this.tabs.get(id)?.runRevision ?? 0) === revision &&
-                resolveHintMode(this.deps.settings.getSnapshot().values, 'run', this.view(slot, binding)).mode !== 'off' }
-            this.runIntent = intent
-            return reviewAndRun(this.deps, tools, this.runReview, runs, id, binding.provider, editor, model,
-              anchor, intent.current, intent.stop.signal).finally(() => {
-              if (this.runIntent === intent) this.runIntent = undefined
-            })
+            const owned = () => this.slots.get(editor) === slot && sameBinding(binding, this.binding(slot, execution)) &&
+              (this.tabs.get(id)?.runRevision ?? 0) === revision &&
+              resolveHintMode(this.deps.settings.getSnapshot().values, 'run', this.view(slot, binding)).mode !== 'off'
+            return this.reviewExecution(slot, owned, signal => reviewAndRun(this.deps, tools, this.runReview,
+              runs, id, binding.provider, editor, model, anchor, owned, signal))
           }) - 1 })
       }
     }
@@ -762,20 +766,13 @@ export class QueryHintController implements Disposable {
           evidence: 'Review the generated SQL for ' + anchor.name + ' without running it',
           priority: values['textEditor.queryHints.ctePreview.priority'],
           icon: values['textEditor.queryHints.appearance.icons'] ? 'eye' : undefined,
-          action: actions.push(async () => {
+          action: actions.push(() => {
             const owned = (execution: number) => this.slots.get(editor) === slot && sameBinding(binding, this.binding(slot, execution)) &&
               this.mode(id, 'ctePreview') === mode && this.tabs.get(id)?.cteRevision === revision &&
               this.deps.documents.getSnapshot().activeId === id && !this.disposed && !this.isMuted(id)
             const execution = this.deps.queries.executionVersion(id)
-            const abort = new AbortController()
-            slot.cteReview?.stop()
-            const owner = { current: () => owned(execution), stop: () => abort.abort() }
-            slot.cteReview = owner
-            try {
-              await reviewCte(this.deps, tools, this.runReview, runs, id, binding.provider, editor, model, anchor, owned, abort.signal)
-            } finally {
-              if (slot.cteReview === owner) slot.cteReview = undefined
-            }
+            return this.reviewExecution(slot, () => owned(execution), signal => reviewCte(this.deps, tools, this.runReview,
+              runs, id, binding.provider, editor, model, anchor, owned, signal))
           }) - 1
         }
         // Trimming the combined list below recreates action labels with new indices.

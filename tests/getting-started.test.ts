@@ -50,6 +50,7 @@ describe('Getting Started registration and dependencies', () => {
         expect(guide.related.every(related => isGuideId(related) && related !== id)).toBe(true)
         expect(guide.commands.every(ref => commandIds.includes(ref.id))).toBe(true)
         expect(guide.settings.every(key => settingKeys.includes(key))).toBe(true)
+        expect(new Set(guide.settings).size, id).toBe(guide.settings.length)
         expect(guide.gestures.every(key => gestureIds.includes(key))).toBe(true)
         expect(guide.sourceAreas.every(path => existsSync(path))).toBe(true)
         fixture.help.open(id)
