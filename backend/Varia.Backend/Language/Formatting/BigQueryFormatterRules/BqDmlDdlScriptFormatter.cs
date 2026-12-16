@@ -1411,7 +1411,11 @@ internal static class BqDmlDdlScriptFormatter
         for (var i = 0; i < built.Count; i++)
         {
             var b = built[i];
-            if (b.HasNameComments || (commaPos != "trailing" && b.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead)))
+            // A comment before a later element (`/* c */ PRIMARY KEY (a)`) prints after its leading comma, where the next
+            // pass reads it as the comma's comment and does not align: it does not align here either.
+            if (b.HasNameComments
+                || (commaPos != "trailing" && b.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead))
+                || (commaPos == "leading" && i > 0 && BqLayoutHelpers.FirstToken(b.Element) is { } elementFirst && BqLayoutHelpers.HasLeadingComment(elementFirst)))
             {
                 ctx.Rollback(cp);
                 return false;

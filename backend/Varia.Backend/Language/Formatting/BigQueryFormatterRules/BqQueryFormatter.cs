@@ -1185,16 +1185,20 @@ internal static class BqQueryFormatter
         var riverHeaderHasTrail = isRiver && (BqLayoutHelpers.HasTrailingComment(openHeaderTok) || BqLayoutHelpers.HasTrailingComment(sel.SelectKeyword));
 
         // Optional `alignAs` on multi-line SELECT lists (using Doc.AlignTable with maxAlignmentPadding & alignOutlierPolicy!)
+        // Row 0 follows the SELECT header on its line under river or without nlAfterSelect: a comment that began its own line
+        // before the first item (`/* label */ a`) breaks that line, as it does in a list that is not aligned, so the next
+        // pass does not read it as the header's trailing comment.
+        var firstRowBreak = builtItems.Count > 0 && BqLayoutHelpers.StartsWithOwnLineComment(builtItems[0].FullDoc) ? BqLayoutHelpers.OwnLineBreak : Doc.Empty;
         if (!riverHeaderHasTrail && isMultiLine && ctx.Options.AlignAs && builtItems.Count > 1 && TryBuildAlignedSelectList(ctx, builtItems, commaPos, out var alignedSelect))
         {
-            return alignedSelect;
+            return Doc.Concat(firstRowBreak, alignedSelect);
         }
 
         // Optional `alignTrailComments` on multi-line SELECT lists when alignAs is off
         if (!riverHeaderHasTrail && isMultiLine && ctx.Options.AlignTrailComments && !ctx.Options.AlignAs && builtItems.Count > 1
             && TryBuildTrailCommentAlignedSelectList(ctx, builtItems, commaPos, out var trailAlignedSelect))
         {
-            return trailAlignedSelect;
+            return Doc.Concat(firstRowBreak, trailAlignedSelect);
         }
 
         var specs = new List<BqLayoutHelpers.ListItemSpec>(builtItems.Count);

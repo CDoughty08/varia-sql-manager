@@ -222,13 +222,13 @@ internal sealed class SqlFormatService
 
         var documentDefaultLineEnding = ResolveLineEnding(args.Sql, behavior.LineEndings);
 
-        var run = RunSinglePass(
+        SinglePassOutput FirstPass(ISqlDialectFormatter? formatter) => RunSinglePass(
             targetSlice,
             dialect,
             options,
             classes,
             behavior,
-            effectiveAstFormatter,
+            formatter,
             inactiveDisabledRules,
             baseIndent,
             isRange,
@@ -244,6 +244,16 @@ internal sealed class SqlFormatService
             cancellationToken,
             documentLineEnding: documentDefaultLineEnding,
             isCompleteStatementRange: isCompleteStatementRange);
+        var run = FirstPass(effectiveAstFormatter);
+        // A BigQuery selection inside a statement formats through the AST when it parses on its own (a subquery, a clause
+        // body). One that does not (`a, b, c` of a SELECT list) is valid SQL cut mid-statement, not a statement the
+        // formatter failed on: it gets the token pass and the partial-range conflict, as in T-SQL, not a parseError span.
+        if (rangeStatus == StatementRangeStatus.Partial && effectiveAstFormatter is BigQueryFormatter
+            && (run.HadParseErrors || run.SkippedSpans.Any(s => s.Kind == "parseError")))
+        {
+            effectiveAstFormatter = null;
+            run = FirstPass(null);
+        }
 
         if (isRange && rangeStatus != StatementRangeStatus.Complete)
         {

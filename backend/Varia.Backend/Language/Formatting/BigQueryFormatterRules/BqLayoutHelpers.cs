@@ -405,6 +405,45 @@ internal static class BqLayoutHelpers
     private static bool IsSameLineOwnLineBlockComment(Doc doc) =>
         doc is TextDoc { OwnLine: true, IsLineComment: false } text && !text.Value.Contains('\n');
 
+    /// <summary>
+    /// Whether <paramref name="doc"/> starts with a comment that began its own line (<c>/* label */ expr</c>). Flattened into
+    /// an aligned row it loses that, so the row is printed after the text before it unless the line breaks first.
+    /// </summary>
+    public static bool StartsWithOwnLineComment(Doc doc)
+    {
+        var cur = doc;
+        while (true)
+        {
+            switch (cur)
+            {
+                case TextDoc { OwnLine: true }:
+                    return true;
+                case ConcatDoc c:
+                    var next = c.Parts.FirstOrDefault(part => part is not EmptyDoc);
+                    if (next is null) return false;
+                    cur = next;
+                    continue;
+                case GroupDoc g:
+                    cur = g.Content;
+                    continue;
+                case IndentDoc ind:
+                    cur = ind.Content;
+                    continue;
+                case AlignDoc al:
+                    cur = al.Content;
+                    continue;
+                default:
+                    return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// A line break where an aligned list's first row starts with a comment that began its own line
+    /// (<see cref="StartsWithOwnLineComment"/>): none at a line start, else one, as the comment itself breaks before it.
+    /// </summary>
+    public static readonly Doc OwnLineBreak = new TextDoc("", OwnLine: true);
+
     private static bool HasNewlineBeforeNextNonWs(IReadOnlyList<GoogleSqlTrivia> trivia, int startIndex)
     {
         for (var i = startIndex; i < trivia.Count; i++)

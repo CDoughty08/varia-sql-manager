@@ -755,6 +755,66 @@ internal static class BigQueryFormatterLargeScriptChecks
                     $"A block comment that starts its own line before code keeps its line under '{name}' with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
             }
         }
+        // The same comment flattened into an aligned list lost its line: before the first SELECT item under river with alignAs
+        // (or without nlAfterSelect), row 0 printed beside the header, which the next pass read as the header's trailing
+        // comment; and before a CREATE TABLE constraint under leading commas, the columns aligned around it while the next
+        // pass read it as the comma's comment and did not align. Either way the valid statement fell back with a warning.
+        foreach (var (sql, options, expected) in new (string, object, string)[]
+        {
+            ("SELECT\n  /* b */ a,\n  b AS c\nFROM t;", new { clauseAlign = "river", alignAs = true }, "SELECT\n       /* b */ a,\n"),
+            ("SELECT\n  /* b */ a,\n  b AS c\nFROM t;", new { nlAfterSelect = false, alignAs = true }, "SELECT\n    /* b */ a,\n"),
+            ("SELECT\n  /* b */ a,\n  b AS c\nFROM t;", new { clauseAlign = "river", alignTrailComments = true }, "SELECT\n       /* b */ a,\n"),
+            ("CREATE TABLE t (\n  a INT64,\n  b INT64 DEFAULT 0,\n  /* b */ PRIMARY KEY (a) NOT ENFORCED\n);", new { commaPos = "leading" }, "    , /* b */ PRIMARY KEY(a) NOT ENFORCED\n")
+        })
+        {
+            var r = Fmt(sql, options);
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
+                $"A block comment that starts the line of an aligned list's item keeps its line: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+        var commentedScripts = new[]
+        {
+            ("rollup", RollupScript.Replace("SELECT\n  o.order_id,", "SELECT\n  /* b */ o.order_id,", StringComparison.Ordinal)),
+            ("warehouse", WarehouseScript.Replace("  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP()\n)", "  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP(),\n  /* b */ PRIMARY KEY (event_id) NOT ENFORCED\n)", StringComparison.Ordinal))
+        };
+        check(commentedScripts.All(p => p.Item2.Contains("/* b */", StringComparison.Ordinal)), "The large scripts take the inserted block comments");
+        foreach (var (label, script) in commentedScripts)
+        {
+            foreach (var (name, options, classes) in Profiles.Append(("leading", new { commaPos = "leading" }, null)))
+            {
+                var r = Fmt(script, options, classes);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
+                    $"Large {label} script with a block comment starting a list item's line formats under '{name}' with no skipped span (abort={r.AbortReason}, spans={Fallbacks(r)})");
+            }
+        }
+        // Every item line of aligned lists, prefixed with a block comment, under the profiles and each alignment option.
+        var alignOptions = Profiles.Select(p => (p.Name, p.Options, p.Classes)).Concat(new (string, object?, object?)[]
+        {
+            ("river+alignAs", new { clauseAlign = "river", alignAs = true }, null),
+            ("nlAfterSelect off+alignAs", new { nlAfterSelect = false, alignAs = true }, null),
+            ("river+alignTrailComments", new { clauseAlign = "river", alignTrailComments = true }, null),
+            ("leading+alignDdl", new { commaPos = "leading", alignDdl = true }, null),
+            ("leading+alignEquals", new { commaPos = "leading", alignEquals = true, alignOnEquals = true }, null)
+        }).ToArray();
+        foreach (var list in new[]
+        {
+            "SELECT\n  a,\n  b AS c,\n  d AS ee\nFROM t;",
+            "CREATE TABLE t (\n  a INT64,\n  bb INT64 DEFAULT 0,\n  PRIMARY KEY (a) NOT ENFORCED,\n  c STRING\n);",
+            "UPDATE t\nSET\n  a = 1,\n  bb = 2\nWHERE x = 1;"
+        })
+        {
+            var lines = list.Split('\n');
+            for (var li = 1; li < lines.Length; li++)
+            {
+                if (!lines[li].StartsWith("  ", StringComparison.Ordinal)) continue;
+                var sql = string.Join('\n', lines.Select((l, k) => k == li ? "  /* b */ " + l[2..] : l));
+                foreach (var (name, options, classes) in alignOptions)
+                {
+                    var r = Fmt(sql, options, classes);
+                    check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
+                        $"A block comment starting line {li + 1} of an aligned list formats under '{name}' with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                }
+            }
+        }
         {
             // A same-line block comment before the first of aligned SET statements stays in the first row.
             var r = Fmt("-- header\n/* note */ SET a = 1;\nSET longer_var_b = 2;", new { alignEquals = true });
@@ -1012,6 +1072,29 @@ internal static class BigQueryFormatterLargeScriptChecks
             var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
             check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == line && spans[0].EndLine == line,
                 $"A selection in a statement the formatter cannot parse reports that statement's line {line} {label} (spans={Fallbacks(r)})");
+        }
+        // A selection of part of a valid statement that does not parse on its own (`a, b, c` of a SELECT list, or its WHERE
+        // line) was formatted as a script of its own: it warned that the formatter could not parse valid SQL. It now gets
+        // the token pass and the partial-range conflict, as in T-SQL; a part that parses on its own still lays out.
+        foreach (var (label, sql, range) in new (string, string, FormatSqlRange)[]
+        {
+            ("select-list items", "SELECT a, b, c\nFROM t\nWHERE x = 1;\nSELECT 2;", new FormatSqlRange(1, 8, 1, 15)),
+            ("WHERE line", "SELECT a, b, c\nFROM t\nWHERE x = 1;\nSELECT 2;", new FormatSqlRange(3, 1, 3, 13)),
+            ("FROM and WHERE lines", "select a, b, c\nfrom t\nwhere x = 1;\nselect 2;", new FormatSqlRange(2, 1, 3, 13)),
+            ("items of a long script", RollupScript + ";\nSELECT a, b, c\nFROM t;", new FormatSqlRange(LineOf(RollupScript, "o.order_id,") , 1, LineOf(RollupScript, "o.amount,"), 12))
+        })
+        {
+            var r = Fmt(sql, range: range);
+            check(!r.Aborted && r.Report.Verified && Fallbacks(r).Length == 0 && r.Report.Conflicts.Any(c => c.Rule == "partialStatementRange"),
+                $"Format Selection of {label} inside a valid statement reports no skipped span (spans={Fallbacks(r)}, conflicts={string.Join(",", r.Report.Conflicts.Select(c => c.Rule))}, got:\n{r.FormattedSql})");
+        }
+        {
+            var r = Fmt("select a, b, c\nfrom t\nwhere x = 1;\nselect 2;", range: new FormatSqlRange(2, 1, 3, 13));
+            check(r.FormattedSql.StartsWith("select a, b, c\nFROM t\nWHERE x = 1;", StringComparison.Ordinal),
+                $"Format Selection of a partial range still cases its keywords (got:\n{r.FormattedSql})");
+            var sub = Fmt("SELECT * FROM (select a,b from t) AS s;", range: new FormatSqlRange(1, 16, 1, 32));
+            check(!sub.Aborted && Fallbacks(sub).Length == 0 && sub.FormattedSql.Contains("SELECT", StringComparison.Ordinal) && !sub.FormattedSql.Contains("select a,b", StringComparison.Ordinal),
+                $"Format Selection of a subquery that parses on its own still lays it out (spans={Fallbacks(sub)}, got:\n{sub.FormattedSql})");
         }
         {
             const string tsql = "-- fmt: off\nSELECT   1,\n   2,\n   3;\n-- fmt: on\nGO\nselect 1\nGO\nselect a,\n  b\nfrom t\nwhere x fromm 3\n  and y = 2\nGO\n";
