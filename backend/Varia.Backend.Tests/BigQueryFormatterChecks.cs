@@ -2251,7 +2251,7 @@ internal static class BigQueryFormatterChecks
             var m4River = Fmt("select distinct\n  /* col comment */\n  a as col_a,\n  long_col as col_b\nfrom t;",
                 options: new { clauseAlign = "river", commaPos = "leading", alignAs = true, alignOnEquals = true, alignCaseThen = true });
             check(!m4River.Aborted && m4River.Report.Verified && m4River.Report.Idempotent
-                && m4River.FormattedSql.Contains("SELECT DISTINCT /* col comment */", StringComparison.Ordinal),
+                && m4River.FormattedSql.Contains("SELECT DISTINCT\n                /* col comment */\n                a AS col_a", StringComparison.Ordinal),
                 $"PR987-Adv3-M4: River SELECT DISTINCT with item-0 block comment is 2nd-pass idempotent (abort={m4River.AbortReason}, got:\n{m4River.FormattedSql})");
 
             // M5: explicitAsc='always' and whereAnchor='TRUE' do not insert before protected spans (`{% if %}` / `-- fmt: skip`)

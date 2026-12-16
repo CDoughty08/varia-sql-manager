@@ -37,6 +37,7 @@ import {
   MAX_SCOPED_LAST_REPORTS,
   selectRewriteConfirmationHunks,
   SqlFormattingService,
+  skippedSpansOnShownLines,
   type ActiveTabProfileResolution,
   type SqlFormattingApi
 } from '../src/renderer/src/services/sql-formatting'
@@ -4378,6 +4379,19 @@ describe('Skipped spans name the lines the user sees (large GoogleSQL scripts)',
       'SELECT\n    1;\n\nKEEP x;\n\nSELECT\n    2;\n',
       [{ ...span(3, 3), formattedStartLine: 6, formattedEndLine: 7 }, span(2, 2)])
     expect(mixed).toEqual([span(6, 7), span(4, 4)])
+  })
+
+  it('Formatter Studio\'s preview report names the lines of the preview it sits beside', () => {
+    const statements = Array.from({ length: 60 }, (_, i) => `select a, b from ds.t${i};`)
+    const source = [...statements, 'SELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);'].join('\r\n') + '\r\n'
+    const formatted = [...statements.map((_, i) => `SELECT\n    a,\n    b\nFROM ds.t${i};\n`), 'SELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);'].join('\n') + '\n'
+    expect(formatted.split('\n').indexOf('SELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);') + 1).toBe(301)
+    const placed = { ...span(61, 61), formattedStartLine: 301, formattedEndLine: 301 }
+    expect(skippedSpansOnShownLines(source, formatted, [placed], false)).toEqual([span(301, 301)])
+    // A T-SQL span carries no formatted lines and maps through the diff, across a line-ending change.
+    expect(skippedSpansOnShownLines('select 1;\r\nKEEP x;\r\n', 'SELECT\n    1;\n\nKEEP x;\n', [span(2, 2)], false)).toEqual([span(4, 4)])
+    // An aborted run shows the source, so the report keeps source lines.
+    expect(skippedSpansOnShownLines(source, source, [placed], true)).toEqual([span(61, 61)])
   })
 
   it('a long script\'s warning after Format Document names the formatted lines, replaces the last warning, and goes to the line', async () => {

@@ -1527,7 +1527,10 @@ internal static class BqQueryFormatter
                 var right = chain[i].Table;
                 if (join.CommaToken is not null)
                 {
-                    var commaBody = Doc.Concat(BqLayoutHelpers.EmitToken(ctx, join.CommaToken, ","), Doc.Text(" "), FormatTablePrimary(ctx, right, scope, join.CommaToken));
+                    var commaDoc = BqLayoutHelpers.TryEmitCommaBesideOwnLineComment(ctx, join.CommaToken, ", ", out var besideComment)
+                        ? Doc.Concat(BqLayoutHelpers.EmitLeadingComments(ctx, join.CommaToken), besideComment)
+                        : Doc.Concat(BqLayoutHelpers.EmitToken(ctx, join.CommaToken, ","), Doc.Text(" "));
+                    var commaBody = Doc.Concat(commaDoc, FormatTablePrimary(ctx, right, scope, join.CommaToken));
                     RegisterSingleTableRangeVariable(right, fromRangeVars);
                     entries.Add(new RiverEntry("", commaBody));
                     continue;
@@ -1694,9 +1697,12 @@ internal static class BqQueryFormatter
         {
             var insertedInner = BqTokenRules.FormatInsertedKeyword(ctx, "INNER");
             ctx.RecordEdit("normalize", "joinInner", null, insertedInner);
+            // A comment above `JOIN` stays above the whole `INNER JOIN`, not between the two words.
+            parts.Add(BqLayoutHelpers.EmitLeadingComments(ctx, joinKw));
             parts.Add(Doc.Text(insertedInner));
             parts.Add(Doc.Text(" "));
-            parts.Add(BqLayoutHelpers.EmitToken(ctx, joinKw, BqTokenRules.FormatKeyword(ctx, joinKw)));
+            parts.Add(Doc.Text(BqTokenRules.FormatKeyword(ctx, joinKw)));
+            parts.Add(BqLayoutHelpers.EmitTrailingComments(ctx, joinKw));
             return Doc.Concat(parts);
         }
 
@@ -1715,7 +1721,7 @@ internal static class BqQueryFormatter
                 parts.Add(BqLayoutHelpers.EmitOmittedTokenComments(ctx, m));
                 continue;
             }
-            if (parts.Count > 0) parts.Add(Doc.Text(" "));
+            if (parts.Count > 0 && !EndsWithHardLine(parts[^1])) parts.Add(Doc.Text(" "));
             parts.Add(BqLayoutHelpers.EmitToken(ctx, m, BqTokenRules.FormatKeyword(ctx, m)));
 
             if ((m.IsKeyword("LEFT") || m.IsKeyword("RIGHT") || m.IsKeyword("FULL"))
@@ -1730,11 +1736,19 @@ internal static class BqQueryFormatter
             }
         }
 
-        if (parts.Count > 0) parts.Add(Doc.Text(" "));
+        if (parts.Count > 0 && !EndsWithHardLine(parts[^1])) parts.Add(Doc.Text(" "));
         parts.Add(BqLayoutHelpers.EmitToken(ctx, joinKw, BqTokenRules.FormatKeyword(ctx, joinKw)));
         _ = hasInner;
         return Doc.Concat(parts);
     }
+
+    // A dropped INNER/OUTER leaves its own-line comment and the line break after it; a space there would indent the next word.
+    private static bool EndsWithHardLine(Doc doc) => doc switch
+    {
+        LineDoc { Hard: true } or BlankLinesDoc => true,
+        ConcatDoc c => c.Parts.Count > 0 && EndsWithHardLine(c.Parts[^1]),
+        _ => false
+    };
 
     /// <summary>
     /// C3: Builds the exact River JOIN keyword phrase directly (never falling back to bare <c>JOIN</c> when comments exist)
@@ -2214,8 +2228,10 @@ internal static class BqQueryFormatter
             forceLeadingBool: anchor.ForceLeadingBool,
             anchor: anchor);
 
-        // M3: Honor `shortWhereInline: false` by breaking the predicate onto an indented new line when not anchored
-        if (!ctx.Options.ShortWhereInline && anchor.PrependAnchorText is null && !anchor.ForceLeadingBool)
+        // M3: Honor `shortWhereInline: false` by breaking the predicate onto an indented new line when not anchored;
+        // a comment on its own line above the predicate moves it there too, so the comment keeps its line.
+        if ((!ctx.Options.ShortWhereInline || BqLayoutHelpers.HasStandaloneLeadingComment(BqLayoutHelpers.FirstToken(anchor.EffectivePredicate)))
+            && anchor.PrependAnchorText is null && !anchor.ForceLeadingBool)
         {
             return Doc.Concat(kwDoc, Doc.Concat(removedComments), Doc.Indent(Doc.Concat(Doc.HardLine, bodyDoc)));
         }

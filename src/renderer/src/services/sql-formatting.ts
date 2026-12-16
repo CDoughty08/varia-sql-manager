@@ -169,6 +169,21 @@ export function mapSkippedSpansThroughFormat<T extends SkippedSpan>(before: stri
   })
 }
 
+/**
+ * A preview result's skipped spans on the lines of the text the preview shows: the formatted output, or the source when
+ * the run aborted and the preview falls back to it.
+ */
+export function skippedSpansOnShownLines<T extends SkippedSpan>(sourceSql: string, shownSql: string, spans: readonly T[], aborted: boolean): T[] {
+  if (aborted) {
+    return spans.map(span => {
+      const { formattedStartLine: _start, formattedEndLine: _end, ...rest } = span
+      return rest as T
+    })
+  }
+  const lf = (text: string) => text.replace(/\r\n|\r/g, '\n')
+  return mapSkippedSpansThroughFormat(lf(sourceSql), lf(shownSql), spans)
+}
+
 /** Where a skipped-span warning's Go to statement lands: a decoration, so it follows edits made after the format. */
 interface SkippedSpanMark {
   readonly model: editor.ITextModel

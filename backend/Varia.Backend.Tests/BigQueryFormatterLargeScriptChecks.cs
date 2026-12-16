@@ -450,6 +450,79 @@ internal static class BigQueryFormatterLargeScriptChecks
             }
         }
 
+        // A comment on its own line beside a clause keyword printed after the keyword (`WHERE -- c`, `INNER -- c` once
+        // JOIN gained INNER, `SELECT 1-- c` before a `;` on the next line); the next pass read it as the keyword's trailing
+        // comment and padded it by trailCommentGap, so the statement fell back verbatim with a warning. A comment that
+        // trailed the last item of an aligned list moved past the `;` on the next pass and lost its alignment padding.
+        foreach (var (sql, kept) in new[]
+        {
+            ("SELECT a FROM t\n-- join\nJOIN u ON t.a = u.a;", "-- join"),
+            ("SELECT a FROM t\nJOIN u ON t.a = u.a\n-- second join\nJOIN v ON v.a = u.a;", "-- second join"),
+            ("SELECT a FROM t\nLEFT JOIN u\n-- c\nON t.a = u.a;", "-- c"),
+            ("SELECT a FROM t WHERE\n  -- first\n  a = 1;", "-- first"),
+            ("SELECT a FROM t WHERE\n  /* first */\n  a = 1;", "/* first */"),
+            ("SELECT a\nFROM\n  -- src\n  t;", "-- src"),
+            ("WITH\n-- first\na AS (SELECT 1 AS x)\nSELECT * FROM a;", "-- first"),
+            ("INSERT INTO t\n-- cols\n(a) VALUES (1);", "-- cols"),
+            ("SELECT 1\n-- tail\n;", "-- tail"),
+            ("SELECT a, b FROM t\n# grouping\nGROUP BY a, b\nHAVING\n  -- only many\n  COUNT(*) > 1;", "-- only many"),
+            ("SELECT * FROM t1 JOIN t2 USING (id) FULL\n-- outer\nOUTER JOIN t3 ON t2.id = t3.id;", "-- outer"),
+            ("SELECT * FROM t1 AS a LEFT\n-- outer\nOUTER JOIN t2 AS b USING (id);", "-- outer"),
+            ("SELECT\n    a\n\n-- before\n   , -- after\n    b\nFROM t;", "-- before")
+        })
+        {
+            foreach (var (name, options, classes) in Profiles)
+            {
+                foreach (var gap in new[] { 2, 1, 4 })
+                {
+                    var merged = JsonSerializer.SerializeToElement(options ?? new { }, WireJson).Deserialize<Dictionary<string, object>>(WireJson)!;
+                    merged["trailCommentGap"] = gap;
+                    var r = Fmt(sql, merged, classes);
+                    check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                        && r.FormattedSql.Split('\n').Any(l => l.Trim() == kept),
+                        $"An own-line comment beside a clause keyword formats in place under {name}, trailCommentGap {gap}: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                }
+            }
+        }
+        {
+            var r = Fmt("SELECT a FROM t\n-- join\nJOIN u ON t.a = u.a;");
+            check(r.FormattedSql.Contains("-- join\nINNER JOIN u", StringComparison.Ordinal),
+                $"A comment above JOIN stays above the INNER JOIN it becomes (got:\n{r.FormattedSql})");
+            var where = Fmt("SELECT a FROM t WHERE\n  -- first\n  a = 1;");
+            check(where.FormattedSql.Contains("WHERE\n    -- first\n    a = 1;", StringComparison.Ordinal),
+                $"A comment above a WHERE predicate keeps its own line, indented with the predicate (got:\n{where.FormattedSql})");
+        }
+        // Under leading commas a comment after a comma prints beside it (`, -- note`), and the next pass reads it as the
+        // comma's own: a river comma join padded it by trailCommentGap, and in a list that keeps no blank lines (function
+        // arguments, array literals) the blank line after it was dropped.
+        foreach (var sql in new[]
+        {
+            "SELECT * FROM a,\n-- note\nb;",
+            "SELECT f(a,\n  -- note\n\n  b) FROM t;",
+            "SELECT f(a,\n  -- one\n\n  -- two\n  b) FROM t;",
+            "SELECT [1,\n  -- one\n\n  -- two\n  2] AS a FROM t;"
+        })
+        {
+            foreach (var options in new object[] { new { commaPos = "leading" }, new { clauseAlign = "river" }, new { clauseAlign = "river", commaPos = "leading", alignAs = true } })
+            {
+                var r = Fmt(sql, options);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
+                    $"A comment after a comma formats idempotently: {sql} {JsonSerializer.Serialize(options)} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+        foreach (var (sql, options) in new (string, object)[]
+        {
+            ("INSERT INTO t (\n  a, -- a\n  b -- b\n)\nSELECT\n  1, -- x\n  2 -- y\n;", new { alignTrailComments = true }),
+            ("SELECT\n  1000, -- x\n  2 -- y\n;", new { alignTrailComments = true }),
+            ("SELECT\n  1000 AS aaaa, -- x\n  2 AS b -- y\n;", new { alignTrailComments = true, alignAs = true }),
+            ("UPDATE t SET\n  aaaa = 1, -- x\n  b = 2 -- y\n;", new { alignTrailComments = true, alignEquals = true })
+        })
+        {
+            var r = Fmt(sql, options);
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
+                $"An aligned trailing comment before a final `;` formats idempotently: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
         // A blank line next to that comment moved across the comma on the next pass (a leading comma's blank line was not
         // seen at all), and a comment inside an inline list (a window's PARTITION BY) gained a space: both fell back.
         foreach (var sql in new[]
@@ -526,6 +599,27 @@ internal static class BigQueryFormatterLargeScriptChecks
                 && spans.Select(s => s.FormattedStartLine ?? -1).SequenceEqual(expected)
                 && spans.All(s => s.FormattedEndLine == s.FormattedStartLine),
                 $"A kept statement {label} is reported at its formatted line(s) {string.Join(",", expected)} (got {string.Join(",", spans.Select(s => s.FormattedStartLine))}; formatted:\n{r.FormattedSql})");
+        }
+        // The kept statement was found by its text with whitespace removed, comments and literals included, so a
+        // commented-out or quoted copy above it took the span (and pushed a later real copy onto the wrong one).
+        var bare = unsupported.TrimEnd(';');
+        foreach (var (label, script, real) in new[]
+        {
+            ("below a line comment holding it", "-- old: " + unsupported + "\nselect a, b from t;\nselect c from u;\n" + unsupported + "\nselect 1;", 1),
+            ("below a block comment holding it", "/* old:\n" + unsupported + "\n*/\nselect a, b from t;\nselect c from u;\n" + unsupported + "\nselect 1;", 1),
+            ("below a trailing comment holding it", "select a, b from t; -- " + unsupported + "\nselect c from u;\n" + unsupported + "\nselect 1;", 1),
+            ("below a string holding it", "EXECUTE IMMEDIATE '" + bare + "';\nselect a, b from t;\nselect c from u;\n" + unsupported + "\nselect 1;", 1),
+            ("twice below a comment holding it", "# " + unsupported + "\nselect a from t;\n" + unsupported + "\nselect b from u;\n" + unsupported + "\nselect 1;", 2)
+        })
+        {
+            var r = Fmt(script);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            var lines = r.FormattedSql.Split('\n');
+            // The real copies are the last lines that hold the statement alone (a block comment's copy is above them).
+            var expected = Enumerable.Range(1, lines.Length).Where(n => lines[n - 1].Trim() == unsupported).TakeLast(real).ToList();
+            check(!r.Aborted && expected.Count == real && spans.Count == real
+                && spans.Select(s => s.FormattedStartLine ?? -1).SequenceEqual(expected),
+                $"A kept statement {label} is reported at its own formatted line(s) {string.Join(",", expected)} (got {string.Join(",", spans.Select(s => s.FormattedStartLine))}; formatted:\n{r.FormattedSql})");
         }
         {
             // A statement that fails verification falls back verbatim, leading comment and all; its formatted line is

@@ -88,7 +88,13 @@ internal static class BqLayoutHelpers
                 else leadComment = IsCommentTrivia(t);
             }
             nl += sepIsPrevLast && lead > 0 ? lead + 1 : lead;
-            if (leadComment) return nl >= 2;
+            if (leadComment)
+            {
+                if (nl >= 2) return true;
+                // A blank line before a comment above the comma prints after the comma's line, so on the next pass it is
+                // found there: count from the comment on.
+                nl = 0;
+            }
             for (var i = 0; i < sepToken.TrailingTrivia.Count; i++)
             {
                 // M2: Keep counting newlines after trailing comments on the comma (`a, -- note\n\n    b`)!
@@ -323,7 +329,10 @@ internal static class BqLayoutHelpers
             }
             else if (nowLine || hasNewlineAfter || formatted.Contains('\n'))
             {
-                parts.Add(formatted.Contains('\n') ? Doc.Verbatim(formatted) : Doc.Text(formatted, isLineComment: nowLine));
+                // Leading trivia starts after the previous token's line break, so a comment here began its own line
+                // unless an earlier comment shares that line.
+                var ownLine = !emittedAny || pendingNewlines > 0;
+                parts.Add(formatted.Contains('\n') ? Doc.Verbatim(formatted) : Doc.Text(formatted, isLineComment: nowLine, ownLine: ownLine));
                 parts.Add(Doc.HardLine);
             }
             else
@@ -702,11 +711,9 @@ internal static class BqLayoutHelpers
 
         // `a,\n -- note\n b` first prints as `, -- note` (the comment leads `b`); on the next pass the comment trails the
         // comma, so print it the same way or the output is not idempotent and the statement falls back verbatim.
-        if (TryGetSoleOwnLineTrailingComment(prevComma, out var ownLine) && !ctx.IsSentinelText(ownLine.Text))
+        if (TryEmitCommaBesideOwnLineComment(ctx, prevComma, LeadingCommaPrefix(ctx), out var beside, blankAfterOwnLineComment))
         {
-            parts.Add(Doc.Text(LeadingCommaPrefix(ctx)));
-            parts.Add(Doc.Text(BqTokenRules.FormatComment(ctx, ownLine, canConvertToLineComment: true)));
-            parts.Add(blankAfterOwnLineComment ? Doc.BlankLines(1) : Doc.HardLine);
+            parts.Add(beside);
             return Doc.Concat(parts);
         }
 
@@ -718,6 +725,23 @@ internal static class BqLayoutHelpers
         else if (ctx.Options.CommaSpacing != "none")
             parts.Add(Doc.Text(" "));
         return Doc.Concat(parts);
+    }
+
+    /// <summary>
+    /// A comma that starts a line and whose only trailing comment ends that line prints as <c>, -- note</c>: the shape the
+    /// first pass gives a comment that sat on its own line after the comma, so both passes agree. Leading comments are
+    /// the caller's.
+    /// </summary>
+    public static bool TryEmitCommaBesideOwnLineComment(BqFormatContext ctx, GoogleSqlToken comma, string prefix, out Doc doc, bool blankAfter = false)
+    {
+        doc = Doc.Empty;
+        if (!TryGetSoleOwnLineTrailingComment(comma, out var ownLine) || ctx.IsSentinelText(ownLine.Text))
+            return false;
+        doc = Doc.Concat(
+            Doc.Text(prefix),
+            Doc.Text(BqTokenRules.FormatComment(ctx, ownLine, canConvertToLineComment: true)),
+            blankAfter ? Doc.BlankLines(1) : Doc.HardLine);
+        return true;
     }
 
     /// <summary>
@@ -739,7 +763,9 @@ internal static class BqLayoutHelpers
         if (prevComma is not null && TryGetSoleOwnLineTrailingComment(prevComma, out var ownLine) && !ctx.IsSentinelText(ownLine.Text))
         {
             var before = allowBlank && NewlinesBeforeComment(prevComma.LeadingTrivia) > 0;
-            var after = allowBlank && nextFirst is not null && NewlinesBeforeContent(nextFirst.LeadingTrivia) > 0;
+            // A blank line between leading comments is kept whatever the list's own blank-line policy (EmitLeadingComments),
+            // so the one after this comment, which led the item on the first pass, is kept the same way.
+            var after = ctx.Options.MaxBlankLines > 0 && nextFirst is not null && NewlinesBeforeContent(nextFirst.LeadingTrivia) > 0;
             return Doc.Concat(before ? Doc.BlankLines(1) : Doc.HardLine, EmitLeadingComma(ctx, prevComma, blankAfterOwnLineComment: after));
         }
         return Doc.Concat(allowBlank && hasLeadingBlankLine ? Doc.BlankLines(1) : Doc.HardLine, EmitLeadingComma(ctx, prevComma));
@@ -1093,7 +1119,7 @@ internal static class BqLayoutHelpers
                         }
                     }
                     trailingComment = suf.Value;
-                    trailingGap = suf.MinGap;
+                    trailingGap = suf.MinGap + suf.AlignPad;
                     break;
                 case ConcatDoc c:
                     for (var i = c.Parts.Count - 1; i >= 0; i--)
@@ -1725,7 +1751,7 @@ internal static class BqLayoutHelpers
                 var code = lines[lineIdx].Code;
                 var extraPad = aligned[k] ? Math.Max(0, targetCol - SqlFormatCore.VisualWidthOf(code, ctx.PrintConfig.TabWidth)) : 0;
                 result.Add(Doc.Text(code));
-                result.Add(Doc.LineSuffix(lines[lineIdx].Comment!, ctx.Options.TrailCommentGap + extraPad, isLineComment: true));
+                result.Add(Doc.LineSuffix(lines[lineIdx].Comment!, ctx.Options.TrailCommentGap, isLineComment: true, alignPad: extraPad));
             }
         }
 

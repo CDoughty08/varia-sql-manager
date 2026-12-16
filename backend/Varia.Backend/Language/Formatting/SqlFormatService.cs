@@ -956,7 +956,7 @@ internal sealed class SqlFormatService
             }
         }
 
-        ResolveFormattedSpanLines(skippedSpans, formattedMasked, mask, boundary.LineOffset, linesPreserved, cancellationToken);
+        ResolveFormattedSpanLines(skippedSpans, formattedMasked, mask, dialect, boundary.LineOffset, linesPreserved, cancellationToken);
         var restored = SqlFormatSentinels.Restore(formattedMasked, mask, cancellationToken);
         if (!restored.AllRestored)
         {
@@ -1049,14 +1049,16 @@ internal sealed class SqlFormatService
     }
 
     /// <summary>
-    /// Sets each span's lines in the formatted text. A statement a dialect formatter kept verbatim is found by the text it
-    /// emitted (whitespace aside: the first line is re-indented and the ends trimmed), searching in source order so a
-    /// repeated statement matches its own copy; sentinels that hide lines in the masked output are then expanded.
+    /// Sets each span's lines in the formatted text. A statement a dialect formatter kept verbatim is found by the code
+    /// tokens it emitted, searching in source order so a repeated statement matches its own copy. Comments and whitespace
+    /// are skipped and a string literal is one token, so a commented-out or quoted copy of the statement never matches;
+    /// sentinels that hide lines in the masked output are then expanded.
     /// </summary>
     private static void ResolveFormattedSpanLines(
         List<FormatSqlSkippedSpan> spans,
         string formattedMasked,
         SentinelMaskResult mask,
+        SqlFormatDialect dialect,
         int lineOffset,
         bool linesPreserved,
         CancellationToken cancellationToken)
@@ -1075,50 +1077,61 @@ internal sealed class SqlFormatService
             .ToList();
         if (anchored.Count == 0) return;
 
-        var compact = new StringBuilder(formattedMasked.Length);
-        var offsets = new int[formattedMasked.Length];
-        for (var i = 0; i < formattedMasked.Length; i++)
-        {
-            if (char.IsWhiteSpace(formattedMasked[i])) continue;
-            offsets[compact.Length] = i;
-            compact.Append(formattedMasked[i]);
-        }
-        var haystack = compact.ToString();
+        var haystack = CodeTokens(formattedMasked, dialect, cancellationToken);
         var outputLines = MaskedLineMap.Build(formattedMasked, mask.Entries);
         var searchFrom = 0;
-        var linePos = 0;
-        var line = 1;
-        int LineAt(int offset)
-        {
-            for (; linePos < offset; linePos++)
-            {
-                var c = formattedMasked[linePos];
-                if (c == '\n' || (c == '\r' && (linePos + 1 >= formattedMasked.Length || formattedMasked[linePos + 1] != '\n'))) line++;
-            }
-            return line;
-        }
-
         foreach (var index in anchored)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var span = spans[index];
-            var needle = string.Concat(span.OutputAnchor!.Where(c => !char.IsWhiteSpace(c)));
-            var at = needle.Length == 0 ? -1 : haystack.IndexOf(needle, searchFrom, StringComparison.Ordinal);
+            var needle = CodeTokens(span.OutputAnchor!, dialect, cancellationToken);
+            var at = needle.Count == 0 ? -1 : FindTokenRun(haystack, needle, searchFrom, cancellationToken);
             if (at < 0)
             {
                 spans[index] = span with { OutputAnchor = null };
                 continue;
             }
-            searchFrom = at + needle.Length;
-            var startLine = LineAt(offsets[at]);
-            var endLine = LineAt(offsets[at + needle.Length - 1]);
+            searchFrom = at + needle.Count;
+            var first = haystack[at];
+            var last = haystack[at + needle.Count - 1];
+            var endLine = last.Line + CountLineBreaks(last.Text);
             spans[index] = span with
             {
-                FormattedStartLine = outputLines.ToSliceStartLine(startLine) + lineOffset,
+                FormattedStartLine = outputLines.ToSliceStartLine(first.Line) + lineOffset,
                 FormattedEndLine = outputLines.ToSliceEndLine(endLine) + lineOffset,
                 OutputAnchor = null
             };
         }
+    }
+
+    private static List<SqlFormatToken> CodeTokens(string sql, SqlFormatDialect dialect, CancellationToken cancellationToken) =>
+        SqlFormatLexer.Tokenize(sql, dialect, cancellationToken).Where(t => !t.IsTrivia && !t.IsComment).ToList();
+
+    private static int FindTokenRun(List<SqlFormatToken> haystack, List<SqlFormatToken> needle, int from, CancellationToken cancellationToken)
+    {
+        for (var at = from; at + needle.Count <= haystack.Count; at++)
+        {
+            if ((at & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var k = 0;
+            while (k < needle.Count && SameTokenText(haystack[at + k].Text, needle[k].Text)) k++;
+            if (k == needle.Count) return at;
+        }
+        return -1;
+    }
+
+    // A multi-line literal may have had its line endings rewritten by the lineEndings setting.
+    private static bool SameTokenText(string a, string b) =>
+        string.Equals(a, b, StringComparison.Ordinal)
+        || ((a.Contains('\r') || b.Contains('\r')) && string.Equals(a.Replace("\r\n", "\n"), b.Replace("\r\n", "\n"), StringComparison.Ordinal));
+
+    private static int CountLineBreaks(string text)
+    {
+        var count = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\n' || (text[i] == '\r' && (i + 1 >= text.Length || text[i + 1] != '\n'))) count++;
+        }
+        return count;
     }
 
     private static IEnumerable<FormatSqlSkippedSpan> MapMaskedSkippedSpans(IReadOnlyList<FormatSqlSkippedSpan> spans, MaskedLineMap maskLines, int lineOffset)

@@ -19,8 +19,8 @@ internal abstract record Doc
     /// <summary>Precomputed O(1) bottom-up indicator of whether flattening this doc is impossible.</summary>
     public abstract bool HasForcedBreak { get; }
 
-    public static Doc Text(string value, bool isLineComment = false) =>
-        string.IsNullOrEmpty(value) ? Empty : new TextDoc(value, isLineComment);
+    public static Doc Text(string value, bool isLineComment = false, bool ownLine = false) =>
+        string.IsNullOrEmpty(value) ? Empty : new TextDoc(value, isLineComment, ownLine);
 
     /// <summary>Emits text byte-for-byte verbatim (multi-line string literals, <c>-- fmt: off</c> blocks) without re-indenting, EOL-rewriting, or trimming interior lines.</summary>
     public static Doc Verbatim(string value) =>
@@ -76,8 +76,8 @@ internal abstract record Doc
         return new FillDoc(parts, hasBreak);
     }
 
-    public static Doc LineSuffix(string text, int minGap = 2, bool isLineComment = true) =>
-        string.IsNullOrEmpty(text) ? Empty : new LineSuffixDoc(text, Math.Max(1, minGap), isLineComment);
+    public static Doc LineSuffix(string text, int minGap = 2, bool isLineComment = true, int alignPad = 0) =>
+        string.IsNullOrEmpty(text) ? Empty : new LineSuffixDoc(text, Math.Max(1, minGap), isLineComment, Math.Max(0, alignPad));
 
     public static Doc RiverBlock(
         IReadOnlyList<RiverEntry> entries,
@@ -103,9 +103,13 @@ internal sealed record EmptyDoc : Doc
     public override bool HasForcedBreak => false;
 }
 
-internal sealed record TextDoc(string Value, bool IsLineComment = false) : Doc
+/// <summary>
+/// Text, or a comment. <paramref name="OwnLine"/> marks a comment that began its own source line: printed after other
+/// text it starts a new line, as the source had it, so the next pass does not read it as a trailing comment.
+/// </summary>
+internal sealed record TextDoc(string Value, bool IsLineComment = false, bool OwnLine = false) : Doc
 {
-    public override bool HasForcedBreak { get; } = IsLineComment || Value.Contains('\n');
+    public override bool HasForcedBreak { get; } = IsLineComment || OwnLine || Value.Contains('\n');
 }
 
 internal sealed record VerbatimDoc(string Value) : Doc
@@ -158,7 +162,11 @@ internal sealed record FillSliceDoc(IReadOnlyList<Doc> Parts, int Offset) : Doc
     public override bool HasForcedBreak => false;
 }
 
-internal sealed record LineSuffixDoc(string Value, int MinGap, bool IsLineComment) : Doc
+/// <summary>
+/// A trailing comment deferred to the end of the line, <paramref name="MinGap"/> spaces after the code plus
+/// <paramref name="AlignPad"/> spaces that line it up with the comments of neighbouring lines.
+/// </summary>
+internal sealed record LineSuffixDoc(string Value, int MinGap, bool IsLineComment, int AlignPad = 0) : Doc
 {
     public override bool HasForcedBreak { get; } = IsLineComment || Value.Contains('\n');
 }
@@ -382,6 +390,13 @@ internal static class SqlFormatCore
                     break;
 
                 case TextDoc text:
+                    // Beside a leading comma the comment stays put: the next pass reads it as the comma's trailing comment.
+                    if (text.OwnLine && !atLineStart && !CurrentLineIsLeadingComma(sb))
+                    {
+                        stack.Add(cmd with { Doc = text with { OwnLine = false } });
+                        stack.Add(cmd with { Doc = Doc.HardLine });
+                        break;
+                    }
                     if (HasPendingLineComment(pendingSuffixes))
                     {
                         if (string.IsNullOrWhiteSpace(text.Value))
@@ -394,6 +409,12 @@ internal static class SqlFormatCore
                         {
                             // Keep separating `,` and terminating `;` immediately before the pending trailing line comment.
                             CommitPendingBlockAsBlock();
+                            if (text.Value == ";")
+                            {
+                                // The next pass reads the comment as the `;`'s own, outside the aligned run it was padded for.
+                                for (var k = 0; k < pendingSuffixes.Count; k++)
+                                    if (pendingSuffixes[k].AlignPad > 0) pendingSuffixes[k] = pendingSuffixes[k] with { AlignPad = 0 };
+                            }
                             EmitText(sb, text.Value, cmd.Indent, config, ref currentCol, ref atLineStart);
                             lastWasVerbatim = false;
                             break;
@@ -971,7 +992,7 @@ internal static class SqlFormatCore
                     return false;
                 case LineSuffixDoc suffix:
                     if (suffix.IsLineComment || suffix.Value.Contains('\n')) return false;
-                    width += suffix.MinGap + VisualWidthOf(suffix.Value, tabWidth);
+                    width += suffix.MinGap + suffix.AlignPad + VisualWidthOf(suffix.Value, tabWidth);
                     if (width > maxWidth) return false;
                     break;
                 case ConcatDoc concat:
@@ -1089,7 +1110,7 @@ internal static class SqlFormatCore
                     // Outer trailing comments measure their width on the same line rather than blindly forcing a break;
                     // inner line comments inside the group are already rejected by `group.Content.HasForcedBreak`.
                     if (suffix.Value.Contains('\n')) return false;
-                    remaining -= suffix.MinGap + VisualWidthOf(suffix.Value, config.TabWidth);
+                    remaining -= suffix.MinGap + suffix.AlignPad + VisualWidthOf(suffix.Value, config.TabWidth);
                     if (suffix.IsLineComment || EndsWithLineComment(suffix.Value))
                         sawLineCommentSuffix = true;
                     break;
@@ -1239,7 +1260,7 @@ internal static class SqlFormatCore
                     return false;
                 case LineSuffixDoc suffix:
                     if (suffix.IsLineComment || suffix.Value.Contains('\n')) return false;
-                    remaining -= suffix.MinGap + VisualWidthOf(suffix.Value, config.TabWidth);
+                    remaining -= suffix.MinGap + suffix.AlignPad + VisualWidthOf(suffix.Value, config.TabWidth);
                     break;
                 case ConcatDoc concat:
                     for (var i = concat.Parts.Count - 1; i >= 0; i--) probe.Push(concat.Parts[i]);
@@ -1292,6 +1313,20 @@ internal static class SqlFormatCore
     }
 
     /// <summary>Appends verbatim text untouched (no re-indent, no EOL rewrite, no interior trailing-space trim).</summary>
+    private static bool CurrentLineIsLeadingComma(StringBuilder sb)
+    {
+        var sawComma = false;
+        for (var i = sb.Length - 1; i >= 0; i--)
+        {
+            var c = sb[i];
+            if (c is '\n' or '\r') return sawComma;
+            if (c is ' ' or '\t') continue;
+            if (c != ',' || sawComma) return false;
+            sawComma = true;
+        }
+        return sawComma;
+    }
+
     private static void EmitVerbatim(StringBuilder sb, string value, int tabWidth, ref int currentCol, ref bool atLineStart)
     {
         sb.Append(value);
@@ -1351,8 +1386,8 @@ internal static class SqlFormatCore
             }
             if (!atLineStart)
             {
-                sb.Append(' ', suffix.MinGap);
-                currentCol += suffix.MinGap;
+                sb.Append(' ', suffix.MinGap + suffix.AlignPad);
+                currentCol += suffix.MinGap + suffix.AlignPad;
             }
             sb.Append(suffix.Value);
             currentCol = AdvanceVisualColumn(currentCol, suffix.Value, config.TabWidth);
