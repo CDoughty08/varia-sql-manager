@@ -101,21 +101,26 @@ internal sealed partial class TsqlQueryHints
             VariableTableReference variable => tableVariables.GetValueOrDefault(Key(variable.Variable.Name)),
             _ => null
         };
-        if (definition is not null) return definition.Columns.ContainsKey;
+        if (definition is not null) return definition.MayHaveColumn ?? definition.Columns.ContainsKey;
         if (table is not TableReferenceWithAliasAndColumns local) return null;
+        return InspectionNames(local.Columns, (local as QueryDerivedTable)?.QueryExpression);
+    }
+
+    private Func<string, bool> InspectionNames(IList<Identifier>? declared, QueryExpression? expression)
+    {
         // An explicit list replaces the SELECT names. A derived table may not have
         // been bound by Sources, for example on the left of an APPLY to a method.
         var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (local.Columns.Count is > 0 and <= QueryHintBuilder.MaxItems)
+        if (declared is { Count: > 0 and <= QueryHintBuilder.MaxItems })
         {
-            foreach (var column in local.Columns)
+            foreach (var column in declared)
             {
                 token.ThrowIfCancellationRequested();
                 if (Safe(column.Value)) columns.Add(Key(column.Value));
             }
         }
-        else if (local is QueryDerivedTable { Columns.Count: 0, QueryExpression: QuerySpecification
-            { SelectElements.Count: <= QueryHintBuilder.MaxItems } query })
+        else if (declared is not { Count: > 0 } && expression is QuerySpecification
+            { SelectElements.Count: <= QueryHintBuilder.MaxItems } query)
         {
             foreach (var element in query.SelectElements)
             {

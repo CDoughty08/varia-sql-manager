@@ -1032,6 +1032,8 @@ internal static partial class TsqlQueryHintChecks
             "SELECT 1 FROM (SELECT CAST('<a/>' AS xml) AS app) AS Objects CROSS APPLY Objects.app.nodes('/a') AS t(c)",
             "SELECT (SELECT COUNT(*) FROM Objects.app.nodes('/a') AS t(c)) FROM (SELECT CAST('<a/>' AS xml) AS app) AS [objects]",
             "USE Objects; WITH c AS (SELECT CAST('<a>1</a>' AS xml) AS app) SELECT app.value('(/a)[1]', 'int') FROM c",
+            "USE Objects; WITH c AS (SELECT CAST('<a/>' AS xml) AS app, x.* FROM (SELECT 1 AS id) x) SELECT app.value('(/a)[1]', 'int') FROM c",
+            "USE Objects; WITH c(app) AS (SELECT * FROM (SELECT CAST('<a/>' AS xml) AS doc) d) SELECT app.value('(/a)[1]', 'int') FROM c",
             "USE Objects; WITH c(app) AS (SELECT CAST('<a/>' AS xml)) SELECT 1 FROM c CROSS APPLY app.nodes('/a') AS t(c)",
             "USE Objects; SELECT app.value('(/a)[1]', 'int') FROM (SELECT CAST('<a/>' AS xml) AS app) AS x",
             "USE Objects; SELECT (SELECT app.value('(/a)[1]', 'int')) FROM (SELECT CAST('<a/>' AS xml)) AS x(app)",
@@ -1049,6 +1051,7 @@ internal static partial class TsqlQueryHintChecks
             "SELECT 1 FROM Objects.app.nodes('/a') AS Objects(c)",
             "USE Objects; SELECT app.F(1) FROM app.Thing AS app",
             "USE Objects; SELECT app.F(1) FROM (SELECT 1 AS app) AS t(other)",
+            "USE Objects; WITH c(other) AS (SELECT * FROM (SELECT 1 AS app) x) SELECT app.F(1) FROM c",
             "USE Objects; SELECT 1 FROM (SELECT app.F(1) AS app) AS t" })
             check((await Bind(service, sql, id, ["objectPeek"])).Items.Any(i => i.Object?.Kind == "function"),
                 "only a visible source qualifier or local column can veto a qualified function call: " + sql);
