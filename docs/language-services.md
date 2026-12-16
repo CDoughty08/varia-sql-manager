@@ -39,6 +39,80 @@ to move to the expression or an action to open its grid or job details.
 | Nullability | Show nullable expressions or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
 | Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
 
+### Find the source of an output
+
+Turn on **Column source** for aliases or all supported outputs. If a common table expression (CTE) named
+`sales` renames `Orders.Total` to `amount`, a query that selects `sales.amount AS Revenue` can show
+`← sales.amount` for **Nearest** or `← Orders.Total` for **Base**. Choose how much of the name to include
+and how many steps to follow. An origin comes from the SQL and can be visible even without a connection.
+It does not verify that the source exists or describe the data returned.
+
+Follow supported CTEs, derived tables and temporary objects using the same column trace commands. Set a
+source limit or summarize several inputs with a count. Ambiguous names, incomplete expressions and paths
+beyond the hop limit can leave an output unlabelled. The output type option for CTEs controls labels
+inside the definition separately from types in the outer query.
+
+GoogleSQL **Name-based mapping** shows the matching name and position in the first branch of a supported
+`BY NAME` or `CORRESPONDING` operation. A name match can change position. Disable **Positional mapping**
+to concentrate on those sets, or choose **Only mismatches** to focus on reordered columns.
+
+### Ask SQL Server for the output schema
+
+Open a new connected SQL Server tab with a simple SELECT and clear any selection. Choose **Describe Output
+Schema…** from the Command Palette or reveal the statement action. Check the server, database and full text
+before choosing **Send to SQL Server**. Cancel is the default. For a supported query, Varia sends the
+**entire document**, including literals. SQL Server compiles it for metadata. Varia never runs the query
+to discover its schema.
+
+The action supports one restricted SELECT, optionally preceded by simple local declarations, in a document
+of at most 32,768 characters. Omit comments and wildcards. An active query session, a transaction or an
+unverified table can prevent a description. For a table, use the schema and table name and a login with
+database **VIEW DEFINITION**. The inspector lists up to 128 verified outputs. Choose one to return to its
+expression. **May be null** means SQL Server could not guarantee a non-null value.
+
+Under **Query Hints › Statements**, turn on **Use verified output facts inline** to apply the response to
+matching output types and nullability. Keep **Use SQL Server described schemas** enabled in General.
+An inspection identifies conflicts with local inference. Editing, reconnecting, changing the target or
+rebuilding its index discards the response. Revealing hints and turning on either setting never send a
+description request.
+### Read a BigQuery estimate
+
+With dry-run diagnostics enabled, pause after editing a single GoogleSQL query. **Estimated bytes scanned**,
+**Estimated scan cost** and **Estimate details** reuse a matching dry run. Turning on a hint or opening
+**View estimate** never requests another dry run. A price uses the existing US on-demand rate and can differ
+from actual charges. **Query Execution › BigQuery › Cost › Bytes only** hides prices, including in details.
+
+Choose units for the scan size. For each hint, decide whether to require an estimate above the warning
+threshold or include incomplete estimates. Lower bounds are labelled. A missing or simulated estimate never
+appears as a numeric zero. These choices leave execution prompts and billing limits unchanged.
+
+**Use BigQuery dry-run schemas** can supplement type and nullability hints when the returned schema matches
+every output. Turning it off drops the schema and keeps any matching scan estimate. Turning it back on
+waits for the next ordinary dry run. A single statement preview can supply a schema for that SELECT alone.
+An edit, target change, session change or unverifiable statement removes stale evidence. The hints stay
+hidden when the session defaults are unknown. Script estimates, remote result estimates and ambiguous
+output lists cannot establish a schema for an individual SELECT.
+
+### Review a statement before running it
+
+On a connected tab, clear any selections and choose **Show Query Hints Now**. Next to a statement
+such as `SELECT 42`, choose **Run this statement**. Review the destination, starting position and
+complete SQL. Choose **Cancel** or press Escape to leave the query alone. Choosing **Run statement**
+continues through the usual read-only and safety checks. BigQuery also requires a fresh dry run.
+A change to the selection, tab, connection or settings cancels that approval. Start again on the
+intended tab. The action also stops if a safety check fails or the SQL contains directional
+controls that could rearrange the preview.
+
+In **Options › Text Editor › Query Hints › Statements**, **Run statement** starts on demand.
+Change the label to **Run** or include the statement kind. Compact and expanded previews both
+show all the SQL. **Only verified reads** limits the action to simple expressions without table or
+function dependencies. Turning it off also allows supported top-level reads and writes. Always
+review what a `WITH` clause feeds. The action shows the statement that consumes it.
+
+Run stays hidden when the session or statement scope is uncertain. A script with multiple SQL Server
+batches, a selection, an earlier context change or a required declaration can prevent an exact match.
+If format on execute changes the text, choose the action again to review the new version.
+
 ### Revisit a completed statement
 
 In **Options › Text Editor › Query Hints › Statements**, enable the hints you want before running SQL.
@@ -66,10 +140,31 @@ clear them. Undoing an edit cannot restore them. A selection must match a comple
 Scripts, parameterized BigQuery jobs, previews and sessions with uncertain defaults can have no run hints.
 If an earlier run changed the session in ways Varia cannot verify, use a new query tab for your next run.
 
+### Preview one common table expression
+
+Use **Show Query Hints Now** to reveal **Preview CTE** beside a supported definition. Place the caret in
+the definition and choose **Preview CTE at Caret** or use **Inspect Query Hints** to choose a label.
+The review shows the target, the required earlier definitions and a generated SELECT with TOP in SQL
+Server or LIMIT in BigQuery. It leaves out the consuming statement, even when it writes data. Inspection
+creates no tab, runs no query or dry run and records no history.
+
+Set **Preview CTE data** separately under **Text Editor › Query Hints › Statements**. Choose a compact or
+expanded SQL review and a row limit from 1 to 1,000. A row limit does not cap BigQuery bytes scanned.
+A disconnected tab, an uncertain session, a selection or an unverified table, view or function can limit
+a preview to inspection. Execution requires each referenced column to resolve to a single local input.
+Joins, set operations, duplicate output names and unresolved columns stay inspection-only. Recursive
+definitions, parameters and ambiguous table references can hide the preview entirely.
+
+For a verified, self-contained read, choose **Run preview** to submit the displayed SQL in Read-Only mode.
+It uses the source tab’s connection and replaces that tab’s output. Safety checks, BigQuery estimates,
+billing limits and query history settings apply as for other executions. Cancel in the source tab or close
+its results as usual. Error lines refer to the generated SQL. A changed editor or target requires a fresh review.
+
 ### Control what appears
 
 Right-click in the editor and open **Query Hints**. **Show Hints Now** temporarily reveals eligible hints
 for that editor. Press Escape, edit, leave the editor or use the command again to hide the temporary labels.
+Escape dismisses an active editor widget, Peek or a selection first.
 Use **Set Visibility for This Tab** for one kind, **Restore Inherited Visibility** to clear those choices,
 or **Toggle Hints for This Tab** to mute all kinds. Closing the tab or changing dialect clears the temporary
 choices. You can assign shortcuts in Keyboard Shortcuts.
@@ -81,9 +176,26 @@ follows the caret. Always includes every eligible site within the configured lim
 filters apply even during reveal. Turning off the master switch stops hint analysis and clears visible labels.
 
 Preview a preset before applying it. Include existing customizations only when you want to change them.
-Undo a preset in the draft, or cancel to discard pending changes. **Appearance** controls alignment,
+Undo a preset in the draft, or cancel to discard pending changes. If another option hides an edited field,
+**Modified** still lists its pending value and lets you revert it. **Appearance** controls alignment,
 spacing, font size, opacity and label limits. See [the settings reference](settings.md) for individual controls.
 The existing **Expand `*`** Quick Fix remains available independently.
+
+### Review INSERT and set operations
+
+Use **INSERT destination** to see the name of the target beside each SELECT expression or VALUES item.
+For example, `INSERT INTO T (city, state) SELECT state, city FROM Staging` puts `state` into `city`.
+Add target numbers or table names, hide exact matches and choose whether to label the first VALUES row
+or all rows. **Set operation mapping** compares each branch with the first one. Choose which operators
+and branches to include, or show only mismatched names. A type on a branch describes that expression
+before the set operation combines inputs. An unknown wildcard width, a missing target list or unequal
+column counts can leave positions blank.
+
+Under **Query Hints › Tracing**, choose caret, selection or command activation. **Trace Query Column**
+follows the focused column through proven inputs, set branches and destinations. Use **Inspect Column Trace**
+to choose a location, or use **Next Trace Hop** and **Previous Trace Hop**. **Return to Trace Origin**
+restores the starting selection. You can pin the highlight, limit the walk, hide sibling branches and
+change the highlight style. Escape, **Clear Column Trace** or an edit clears a pinned trace.
 
 ## Using IntelliSense
 
@@ -338,7 +450,8 @@ when the bookmark takes the lightbulb’s place in the margin.
   names; BigQuery `JOIN ... USING (...)` emits coalesced join keys once, unqualified and first (failing closed if a
   later `ON`-joined table exposes a colliding column name); BigQuery `* EXCEPT (...)`
   exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place; SQL Server `HIDDEN` temporal columns,
-  nested BigQuery `STRUCT` fields, and pseudo-columns are excluded; sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
+  nested BigQuery `STRUCT` fields, and pseudo-columns are excluded. SQL Server expansion requires known hidden and
+  column-set status for every indexed column. Sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
   after `JOIN ... ON` or `CROSS JOIN`), ambiguous multi-schema 1-part names, CTE/derived-table nesting deeper than 16
   levels (a CTE wrapping a derived table counts as two levels), and queries exceeding the 64-path lookup or 4,096-source
   traversal cap fail closed with a non-refreshable advisory; identifiers are quoted per dialect (`[col]` on SQL Server,

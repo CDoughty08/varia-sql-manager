@@ -83,6 +83,7 @@ internal static partial class BigQueryExecutionChecks
         public long? TableBytes;
         /// <summary>tables.get's type (TABLE, VIEW, ...); none, as the emulator, when null.</summary>
         public string? TableType;
+        public string? InsertResponseProject;
         public readonly ConcurrentQueue<string> InsertedIds = new();
         public readonly ConcurrentQueue<JsonNode> InsertBodies = new();
         public readonly ConcurrentQueue<Uri> Reads = new();
@@ -183,7 +184,9 @@ internal static partial class BigQueryExecutionChecks
                 return new(reply.Value.Status, reply.Value.Body);
             }
             lock (Created) Created.Add(id);
-            return new(200, Job(id, FailsAtInsert ? "DONE" : "RUNNING", FailsAtInsert ? Failure : null, null).ToJsonString());
+            var response = Job(id, FailsAtInsert ? "DONE" : "RUNNING", FailsAtInsert ? Failure : null, null);
+            if (InsertResponseProject is { } project) response["jobReference"]!["projectId"] = project;
+            return new(200, response.ToJsonString());
         }
 
         BigQueryFake.Reply Table(BigQueryFake.Request request)
@@ -791,6 +794,26 @@ internal static partial class BigQueryExecutionChecks
             Schema: [{ Name: "n", Type: "INT64", Ordinal: 1, Nullable: true }] } proof
             && proof.ResultId == result.ResultSets.Single().ResultId && jobs.Created.Count == 1,
             $"one existing job and its original page supply an exact grid, schema and verified job: {code} {message}");
+        jobs.InsertResponseProject = "another-project";
+        var wrongInsert = await harness.Execute("SELECT 1 AS n", Request);
+        check(wrongInsert.Result is { Status: "completed", RunProof: null },
+            "a different insertion project withholds observation without disrupting execution");
+        jobs.InsertResponseProject = null;
+        // The original page and jobs.insert are in US. Only jobs.get supplies a different location.
+        harness.Fake.Fault = request =>
+        {
+            if (request.Method == "GET" && request.Url.StartsWith(Base + "/jobs/", StringComparison.Ordinal)) jobs.Location = "EU";
+            return null;
+        };
+        var wrongRegion = await harness.Execute("SELECT 1 AS n", Request);
+        check(wrongRegion.Result is { Status: "completed", RunProof: null },
+            "a conflicting completion location withholds the entire receipt, including the grid and schema");
+        harness.Fake.Fault = null;
+        jobs.Location = null;
+        var unspecified = await harness.Execute("SELECT 1 AS n", Request);
+        check(unspecified.Result?.RunProof is { ResultId: > 0, JobVerified: null, Schema: [{ Type: "INT64" }] },
+            "absent location still allows a matching grid and schema without a job link");
+        jobs.Location = "US";
         var unsupported = await harness.Execute("SELECT 1; SELECT 2", Request);
         check(unsupported.Result is { Status: "completed", RunProof: null }, "a successful job is insufficient evidence of a single statement");
         var ordinary = await harness.Execute("SELECT 1 AS n");

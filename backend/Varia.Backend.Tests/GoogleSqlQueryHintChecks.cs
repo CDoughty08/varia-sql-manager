@@ -31,6 +31,9 @@ internal static class GoogleSqlQueryHintChecks
         Fixtures(check);
         Expressions(check);
         ProjectionSites(check);
+        Mappings(check);
+        NameBasedSets(check);
+        Scopes(check);
         Limits(check);
         Metadata(check, connection);
     }
@@ -59,6 +62,15 @@ internal static class GoogleSqlQueryHintChecks
 
     private static void Expressions(Action<bool, string> check)
     {
+        foreach (var fn in new[] { "CURRENT_DATE", "CURRENT_DATETIME", "CURRENT_TIME", "CURRENT_TIMESTAMP" })
+        {
+            var query = $"DECLARE `{fn}` STRING; SELECT {fn}, {fn} AS stamp, `{fn}`";
+            check(Bind(query).Items is [_, { Name: null, Type: null, Nullable: null },
+                    { Name.Value: "stamp", Type: null, Nullable: null }, { Type.Value.Base: "STRING" } last] &&
+                last.Name?.Value == fn, "niladic calls cannot bind to an identically named local " + fn);
+        }
+        check(Bind("SELECT t.CURRENT_TIMESTAMP FROM t").Items is [_, { Name.Value: "CURRENT_TIMESTAMP" }],
+            "qualified CURRENT_TIMESTAMP is still a column");
         var result = Bind("SELECT 1");
         check(result is { IsIncomplete: false, Items: [{ Id: 0, ReturnsRows: true },
             { Id: 1, Scope: 0, Span.Start: 7, Span.End: 8, Ordinal: 1, Type.Value.Base: "INT64", Type.Evidence: "inferred",
@@ -66,8 +78,8 @@ internal static class GoogleSqlQueryHintChecks
         check(Bind("SELECT TRUE", ["outputType"]).Items is [_, { Type.Value.Base: "BOOL", Nullable: null }] &&
             Bind("SELECT NULL", ["nullability"]) is { IsIncomplete: false, Items: [_, { Type: null, Nullable.Value: true }] } &&
             Bind("SELECT mystery FROM Orders", ["ordinal"]) is { IsIncomplete: false, Items: [_, { Ordinal: 1, Type: null, Nullable: null }] } &&
-            Bind("SELECT 1", ["trace"]) is { Items.Count: 0, Reasons: ["unsupported"] } &&
-            Bind("SELECT 1", ["outputType", "trace"]) is { Reasons: ["unsupported"], Items: [_, { Type.Value.Base: "INT64" }] },
+            Bind("SELECT 1", ["lineage"]) is { Items.Count: 2, IsIncomplete: false } &&
+            Bind("SELECT 1", ["outputType", "lineage", "argument"]) is { Reasons: ["unsupported"], Items: [_, { Type.Value.Base: "INT64" }] },
             "GoogleSQL supports independent families and marks partial family coverage");
         const string focused = "DECLARE x INT64; SELECT 1; SELECT x; SELECT 2;";
         var at = focused.IndexOf("SELECT x", StringComparison.Ordinal);
@@ -127,6 +139,11 @@ internal static class GoogleSqlQueryHintChecks
         check(Bind("SELECT 1 AS n GROUP BY 1", ["ordinal", "outputType", "nullability"]) is
             { IsIncomplete: true, Items: [_, { Form: "literal", Type: null, Nullable: null }, { Clause: "groupBy", Output: 1 }] },
             "grouped slots support ordinal references without assuming grouped result facets");
+        const string afterGroup = "SELECT 1 AS n GROUP BY 1; SELECT 2 AS m;";
+        check(Bind(afterGroup) is { IsIncomplete: true, Items: [_, { Name.Value: "m", Type.Value.Base: "INT64", Nullable.Value: false }] } &&
+            Bind(afterGroup, ["ordinal", "outputType", "nullability"]).Items is
+                [_, { Type: null, Nullable: null }, { Clause: "groupBy" }, _, { Name.Value: "m", Type.Value.Base: "INT64", Nullable.Value: false }],
+            "toggling ordinal references cannot change type or nullability evidence for the next statement");
         check(Bind("SELECT 10 AS n ORDER BY 1").Items is [_, { Form: "literal", Type.Value.Base: "INT64" }] &&
             Bind("SELECT s.Id FROM Sales.Orders s ORDER BY 1", ["ordinal"]).Items is
                 [_, { Form: "column", AliasEnd: null, Type: null }, { Clause: "orderBy", Output: 1 }],
@@ -147,6 +164,266 @@ internal static class GoogleSqlQueryHintChecks
         var repeated = "SELECT 1 ORDER BY " + string.Join(',', Enumerable.Repeat("1", QueryHintBuilder.MaxItems));
         check(Bind(repeated, ["ordinal"]) is { Reasons: ["budget"], Items.Count: 0 },
             "ordinal references share the graph limit and cannot leave a truncated projection");
+    }
+
+    private static void Mappings(Action<bool, string> check)
+    {
+        var targets = Enumerable.Range(1, 80).Select(n => $"c{n}").ToArray();
+        var inputs = targets.ToArray();
+        (inputs[58], inputs[59]) = (inputs[59], inputs[58]);
+        var sql = $"INSERT INTO `varia-emulator.Sales.Orders` ({string.Join(", ", targets)})\r\n" +
+            $"SELECT /* 🧭 */ {string.Join(", ", inputs.Select(c => "s." + c))} FROM staging AS s;";
+        var wide = Bind(sql, ["insertTarget"]);
+        check(!wide.IsIncomplete && wide.Items[0] is { ReturnsRows: null, Destination: ["varia-emulator", "Sales", "Orders"] } &&
+            wide.Items[81] is { Kind: "scope", Parent: 0, ReturnsRows: null } && wide.Edges.Count == 80 &&
+            wide.Edges.Select((edge, i) => edge is { Kind: "assigns", Evidence: "syntax" } &&
+                wide.Items[edge.From] is { Kind: "output", Scope: 81, Type: null } input && input.Ordinal == i + 1 &&
+                input.Name?.Value == inputs[i] && sql[input.Span.Start..input.Span.End] == "s." + inputs[i] &&
+                wide.Items[edge.To] is { Kind: "target", Scope: 0 } target && target.Ordinal == i + 1 &&
+                target.Name?.Value == targets[i] && sql[target.Span.Start..target.Span.End] == targets[i]).All(x => x),
+            "GoogleSQL maps each written destination by position across an 80-column import with swapped names");
+
+        foreach (var op in new[] { "UNION ALL", "UNION DISTINCT", "INTERSECT DISTINCT", "EXCEPT DISTINCT" })
+        {
+            var set = $"SELECT 1 AS x, 2 AS y {op} SELECT 3 AS y, 4 AS x {op} SELECT 5 AS z, 6 AS z";
+            var result = Bind(set, ["setMapping"]);
+            var kind = op.Split(' ')[0].ToLowerInvariant();
+            check(!result.IsIncomplete && result.Items[0] is { ReturnsRows: true } &&
+                result.Items.Where(i => i.Parent == 0).Select(i => i.SetOperator).SequenceEqual([null, kind, kind]) &&
+                result.Edges.Count == 4 && result.Edges.All(edge => edge is { Kind: "branch", Evidence: "syntax" } &&
+                    result.Items[edge.From].Scope > 1 && result.Items[edge.To].Scope == 1 &&
+                    result.Items[edge.From].Ordinal == result.Items[edge.To].Ordinal),
+                "GoogleSQL " + op + " maps by position despite reversed or repeated aliases");
+        }
+        var grouped = Bind("SELECT 1 UNION ALL (SELECT 2 EXCEPT DISTINCT SELECT 3)", ["setMapping"]);
+        check(!grouped.IsIncomplete && grouped.Items.Where(i => i.Parent == 0).Select(i => i.SetOperator).ToArray()
+            is [null, "union", "except"] && grouped.Edges is [{ From: 4, To: 2 }, { From: 6, To: 2 }],
+            "GoogleSQL respects explicit grouping for mixed operations and traces in source order");
+        const string insert = "INSERT Sales.Target (a, b) SELECT 1, 2 UNION ALL SELECT 3, 4";
+        foreach (var family in new[] { "trace", "setMapping", "insertTarget" })
+        {
+            var result = Bind(insert, [family]);
+            var assignments = result.Edges.Where(e => e.Kind == "assigns").ToArray();
+            check(!result.IsIncomplete && result.Edges.Where(e => e.Kind == "branch").ToArray() is
+                [{ From: 7, To: 4 }, { From: 8, To: 5 }] && (family == "setMapping" ? assignments.Length == 0 :
+                    assignments is [{ From: 4, To: 1 }, { From: 5, To: 2 }]),
+                "GoogleSQL " + family + " works alone and never assigns later branches directly to the destination");
+        }
+        var ordered = Bind("SELECT 1 AS n UNION ALL SELECT 1.5 AS f ORDER BY 1", ["ordinal", "outputType", "setMapping"]);
+        check(ordered.Items is [_, _, { Type.Value.Base: "INT64" }, _, { Type.Value.Base: "FLOAT64" }] &&
+            ordered.Edges is [{ Kind: "branch" }], "GoogleSQL keeps types local and never binds a set-wide ORDER BY to a branch");
+
+        const string values = "INSERT INTO Sales.Orders (`first name`, total) VALUES ('🧭', CAST(NULL AS INT64)),\r\n('x', 8 + 9);";
+        var rows = Bind(values, ["insertTarget", "trace", "outputType", "nullability"]);
+        var scopes = rows.Items.Where(i => i.Parent == 0).ToArray();
+        check(rows.Items[0].Destination is ["Sales", "Orders"] && rows.Items[1].Name?.Value == "first name" &&
+            scopes is [{ ValuesRow: 1 }, { ValuesRow: 2 }] &&
+            values[scopes[0].Span.Start..scopes[0].Span.End] == "('🧭', CAST(NULL AS INT64))" &&
+            values[scopes[1].Span.Start..scopes[1].Span.End] == "('x', 8 + 9)" &&
+            rows.Items.Where(i => i.Kind == "output").ToArray() is [{ Ordinal: 1, Type.Value.Base: "STRING" },
+                { Ordinal: 2, Nullable.Value: true }, { Ordinal: 1 }, { Ordinal: 2, Type: null }] &&
+            rows.Edges.Where(e => e.Kind == "assigns").Select(e => e.To).ToArray() is [1, 2, 1, 2] &&
+            rows.Items.Where(i => i.Kind == "expression").Select(i => values[i.Span.Start..i.Span.End]).ToArray() is ["NULL", "8", "9"],
+            "GoogleSQL VALUES preserves independent row ordinals, UTF-16 spans and the operands of each calculation");
+
+        const string trace = "INSERT T (amount, code) SELECT CAST(s.price * (s.qty + 1) AS INT64) AS cost, s.code FROM Sales.S AS s";
+        var traced = Bind(trace, ["trace"]);
+        var parts = traced.Items.Where(item => item.Kind == "expression").ToArray();
+        var source = traced.Items.Single(i => i.Kind == "source");
+        check(!traced.IsIncomplete && trace[source.Span.Start..source.Span.End] == "Sales.S" &&
+            parts.Select(i => trace[i.Span.Start..i.Span.End]).ToArray() is ["s.price", "s.qty", "1"] &&
+            parts.Select(i => i.Name?.Value).ToArray() is ["price", "qty", null] &&
+            parts.All(i => traced.Edges.Contains(new QueryHintEdge("contributes", i.Id, 4, "syntax"))) &&
+            traced.Edges.Where(e => e.From == source.Id).Select(e => e.To).SequenceEqual([parts[0].Id, parts[1].Id, 5]) &&
+            traced.Edges.Count(e => e.Kind == "assigns") == 2,
+            "GoogleSQL trace follows only the input leaves and direct column to their own output and target");
+        var alias = Bind("DECLARE id INT64; SELECT src.id, id, s, S.code FROM src AS s ORDER BY 4", ["trace", "ordinal"]);
+        check(alias.Reasons.Contains("ambiguous") && alias.Reasons.Contains("unresolved") &&
+            alias.Items.Any(i => i is { Kind: "ordinal", Output: 4 }) && alias.Edges is [{ Kind: "contributes", To: 4 }],
+            "GoogleSQL excludes shadowed, ambiguous and hidden names from source links");
+
+        var star = Bind("INSERT T (a,b) SELECT 1,2 UNION ALL SELECT s.*, 3 FROM S AS s", ["insertTarget", "trace", "outputType"]);
+        check(star.Reasons.Contains("unknownWidth") && star.Edges.Count == 0 &&
+            star.Items.Any(i => i.Kind == "star") && star.Items.Any(i => i is { Kind: "output", Ordinal: null, Type.Value.Base: "INT64" }),
+            "GoogleSQL suppresses the entire route across an unknown wildcard without losing independent local types");
+
+        foreach (var malformed in new[]
+        {
+            "INSERT T (a,b) VALUES (1,2),(3)", "INSERT T (a,b) SELECT 1", "INSERT T (a,b) SELECT 1,2 UNION ALL SELECT 3",
+            "INSERT T (a,) VALUES (1)", "INSERT T (a) VALUES (1,)", "INSERT T (a) VALUES (1),", "INSERT T (a,A) SELECT 1,2",
+            "INSERT T (a) VALUES (*)", "INSERT T (a) VALUES (s.*)", "INSERT T (a) SELECT (*)", "INSERT T (`d.a`) VALUES (1)",
+            "SELECT 1 ORDER BY 1 UNION ALL SELECT 2", "SELECT 1 LIMIT 1 UNION ALL SELECT 2",
+            "INSERT T VALUES (1)", "INSERT `bad\u202ename` (a) VALUES (1)", "INSERT T (`bad\u202ename`) VALUES (1)",
+            "SELECT 1 AS x UNION ALL BY NAME SELECT 2 AS y", "SELECT 1 AS x UNION DISTINCT CORRESPONDING SELECT 2 AS y",
+            "SELECT 1 EXCEPT ALL SELECT 2", "SELECT 1 UNION SELECT 2", "SELECT 1 UNION ALL SELECT 2 INTERSECT DISTINCT SELECT 3"
+        })
+            check(Bind(malformed, ["insertTarget", "setMapping", "trace"]) is { IsIncomplete: true, Edges.Count: 0 },
+                "GoogleSQL withholds all positional links for " + malformed);
+
+        var defaults = Bind("DECLARE `DEFAULT` STRING; INSERT T (n) VALUES (DEFAULT)", ["insertTarget", "outputType"]);
+        check(defaults.Items is [_, _, _, { Kind: "output", Form: "expression", Name: null, Type: null }] &&
+            defaults.Edges is [{ Kind: "assigns" }], "a DEFAULT placeholder cannot inherit an unrelated local's name or type");
+        const string focus = "SELECT 1 UNION ALL SELECT 2; INSERT T (a) VALUES (3), (4);";
+        var offset = focus.IndexOf("INSERT", StringComparison.Ordinal);
+        var focused = Bind(focus, ["setMapping", "insertTarget"], focus: new(offset, offset + 6));
+        check(!focused.IsIncomplete && focused.Items[0] is { Destination: ["T"] } &&
+            focused.Edges is [{ Kind: "assigns", To: 1 }, { Kind: "assigns", To: 1 }],
+            "GoogleSQL mapping stays within the requested statement and follows all of its rows");
+
+        var huge = string.Join(" UNION ALL ", Enumerable.Repeat("SELECT 1", QueryHintBuilder.MaxItems / 2 + 1));
+        check(Bind(huge, ["setMapping"]) is { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"] },
+            "a long left-deep GoogleSQL set cannot leak an earlier prefix when the graph overflows");
+    }
+
+    private static void NameBasedSets(Action<bool, string> check)
+    {
+        foreach (var rule in new[] { "BY NAME", "STRICT CORRESPONDING" })
+        {
+            var text = $"SELECT 1 AS x, 2 AS y UNION ALL {rule} SELECT 3 AS Y, 4 AS X";
+            foreach (var family in new[] { "setMapping", "trace", "lineage" })
+            {
+                var result = Bind(text, [family]);
+                check(!result.IsIncomplete && result.Edges.Count == 2 &&
+                    result.Edges.All(e => e.Kind == "branchByName" &&
+                        result.Items[e.From].Ordinal != result.Items[e.To].Ordinal &&
+                        string.Equals(result.Items[e.From].Name?.Value, result.Items[e.To].Name?.Value, StringComparison.OrdinalIgnoreCase)),
+                    $"GoogleSQL {family} matches {rule} by name across reversed positions");
+            }
+        }
+        foreach (var (mode, keyword) in new[]
+        {
+            ("", "CORRESPONDING"), ("INNER ", "BY NAME"), ("LEFT OUTER ", "BY NAME"),
+            ("FULL ", "CORRESPONDING"), ("FULL OUTER ", "BY NAME ON (a, b, c)"), ("LEFT ", "CORRESPONDING BY (a, b)")
+        })
+        {
+            var text = $"SELECT 1 AS a, 2 AS b /* match */ {mode}UNION ALL {keyword} SELECT 3 AS b, 4 AS c";
+            var parsed = GoogleSqlParser.Parse(text, new(ExtendedSetMatching: true));
+            var result = Bind(text, ["setMapping"]);
+            check(!parsed.HasErrors && parsed.ToFullText() == text && !result.IsIncomplete &&
+                result.Edges is [{ Kind: "branchByName", From: 5, To: 3 }],
+                $"GoogleSQL {mode} {keyword} preserves tokens and maps only the shared column");
+        }
+        const string prefix = "INSERT T (one, two) SELECT 1 AS x, 2 AS y UNION ALL BY NAME ";
+        var ordered = Bind(prefix + "SELECT 3 AS y, 4 AS x", ["insertTarget"]);
+        check(ordered.Edges.Count(e => e.Kind == "assigns") == 2 && ordered.Edges.Count(e => e.Kind == "branchByName") == 2,
+            "a name-based insert still writes in result order");
+        var reordered = Bind(prefix + "ON (y,x) SELECT 3 AS y, 4 AS x", ["insertTarget"]);
+        check(reordered.IsIncomplete && reordered.Edges.Count == 2 && reordered.Edges.All(e => e.Kind == "branchByName"),
+            "a reordered name list cannot be assigned by first-branch ordinal");
+        foreach (var sql in new[]
+        {
+            "SELECT 1 AS a UNION ALL BY NAME SELECT 2 AS b", "SELECT 1 AS a UNION ALL CORRESPONDING SELECT 2 AS b",
+            "SELECT 1 AS a, 2 AS A UNION ALL BY NAME SELECT 3 AS a, 4 AS b",
+            "SELECT 1 UNION ALL BY NAME SELECT 2", "SELECT 1 AS a UNION ALL BY NAME SELECT * FROM t",
+            "SELECT 1 AS a UNION ALL BY NAME ON (a,A) SELECT 2 AS a",
+            "SELECT 1 AS a UNION ALL BY NAME ON (a,) SELECT 2 AS a",
+            "SELECT 1 AS a UNION ALL BY NAME ON (b) SELECT 2 AS a",
+            "SELECT 1 AS a FULL OUTER UNION ALL SELECT 2 AS a",
+            "SELECT 1 AS a LEFT UNION ALL STRICT CORRESPONDING SELECT 2 AS a",
+            "SELECT 1 AS a UNION ALL BY NAME SELECT 2 AS a UNION ALL SELECT 3 AS a"
+        })
+            check(Bind(sql, ["setMapping"]) is { IsIncomplete: true, Edges.Count: 0 },
+                "GoogleSQL rejects incomplete, duplicated or mixed correspondence for " + sql);
+    }
+
+    private static void Scopes(Action<bool, string> check)
+    {
+        const string hops = "WITH c AS (SELECT /* 🧭 */ s.amount AS net FROM Sales.Orders s),\r\n" +
+            "d AS (SELECT c.net AS cost FROM c) SELECT t.cost AS final FROM (SELECT d.cost FROM d) t";
+        foreach (var family in new[] { "lineage", "trace" })
+        {
+            var result = Bind(hops, [family]);
+            var declarations = result.Items.Where(i => i.DeclarationKind is not null).ToArray();
+            var outputs = result.Items.Where(i => i.Kind == "output").ToArray();
+            check(!result.IsIncomplete && declarations.Select(i => i.DeclarationKind).SequenceEqual(["cte", "cte", "derived"]) &&
+                declarations.All(i => i.Identifier is { } id && hops[id.Start..id.End] == i.Declaration) &&
+                outputs is [{ Origin: ["Sales", "Orders", "amount"], Qualifier: "s" }, { Origin: ["c", "net"] },
+                    { Origin: ["d", "cost"] }, { Origin: ["t", "cost"] }] &&
+                outputs.All(i => i.Relation is { } relation && result.Items[relation].Scope == i.Scope && i.Type is null) &&
+                outputs.Zip(outputs.Skip(1)).All(pair =>
+                    result.Edges.Contains(new QueryHintEdge("contributes", pair.First.Id, pair.Second.Id, "syntax"))),
+                $"GoogleSQL {family} walks a CTE chain and a derived alias with exact UTF-16 declaration ranges");
+        }
+        var joined = Bind("WITH c AS (SELECT i.x AS p FROM ds.Items i) SELECT a.p + b.p AS total FROM c a JOIN c b ON a.p=b.p",
+            ["lineage"]);
+        var inputs = joined.Items.Where(i => i.Kind == "expression").ToArray();
+        check(!joined.IsIncomplete && inputs is [{ Origin: ["c", "p"], Qualifier: "a" }, { Origin: ["c", "p"], Qualifier: "b" }] &&
+            inputs[0].Relation != inputs[1].Relation &&
+            joined.Items[inputs[0].Relation!.Value].DefinitionId == joined.Items[inputs[1].Relation!.Value].DefinitionId &&
+            joined.Edges.Count(e => joined.Items[e.From].Kind == "expression" && joined.Items[e.To].Name?.Value == "total") == 2,
+            "repeated references retain their own aliases and both contributors to a calculation");
+        var nested = Bind("WITH c AS (SELECT 1 AS x) SELECT c.x, t.x FROM c CROSS JOIN " +
+            "(WITH c AS (SELECT 2 AS x) SELECT x FROM c) t", ["trace"]);
+        var reads = nested.Items.Where(i => i is { Kind: "source", Name.Value: "c" }).ToArray();
+        check(!nested.IsIncomplete && reads.Length == 2 && reads.Select(i => i.DefinitionId).Distinct().Count() == 2 &&
+            reads.All(i => i.DefinitionId is { } id && nested.Items[id].Declaration == "c"),
+            "a derived WITH shadows an outer CTE only inside its own lexical scope");
+        var anonymous = Bind("SELECT x AS z FROM (SELECT s.id AS x FROM ds.Source s)", ["lineage"]);
+        check(!anonymous.IsIncomplete && anonymous.Items.Last(i => i.Kind == "output").Origin is ["x"] &&
+            anonymous.Edges.Any(e => anonymous.Items[e.From].Origin is ["ds", "Source", "id"] &&
+                anonymous.Items[e.To].Name?.Value == "z"),
+            "anonymous GoogleSQL derived columns keep their underlying output without fabricating an alias");
+        foreach (var partial in new[] { "a.x + b.x", "a.x + @unknown", "a.x + (SELECT b.x FROM t b)" })
+        {
+            var result = Bind("SELECT " + partial + " AS incomplete, a.y AS known FROM ds.A a", ["lineage", "trace"]);
+            check(result.IsIncomplete && result.Items.All(i => i.Kind != "expression") &&
+                result.Edges is [{ Kind: "contributes" } link] && result.Items[link.To].Name?.Value == "known",
+                "unresolved operands retire only the incomplete calculation, never a subset of its origins");
+        }
+        var scalar = Bind("SELECT COALESCE((SELECT a.id), b.id) AS n FROM ds.A a JOIN ds.B b ON a.id=b.id", ["lineage"]);
+        check(scalar.Items.Where(i => i.Kind == "expression").ToArray() is
+            [{ Origin: ["ds", "A", "id"] }, { Origin: ["ds", "B", "id"] }],
+            "a source-free scalar subquery resolves through the enclosing aliases");
+
+        const string temp = "CREATE TEMP TABLE t AS SELECT s.id FROM ds.Source s; INSERT t (id) VALUES (1); " +
+            "SELECT id FROM _SESSION.t; DROP TABLE IF EXISTS _SESSION.t; CREATE TEMP TABLE t (v INT64); SELECT v FROM t;";
+        var script = Bind(temp, ["lineage", "trace"]);
+        var temps = script.Items.Where(i => i.DeclarationKind == "temp").ToArray();
+        var uses = script.Items.Where(i => i.DefinitionId is not null).ToArray();
+        check(!script.IsIncomplete && temps.Length == 2 &&
+            uses.Select(i => i.Usage).SequenceEqual(["write", "read", "read"]) &&
+            uses.Select(i => i.DefinitionId).SequenceEqual([temps[0].Id, temps[0].Id, temps[1].Id]) &&
+            script.Edges.Count(e => script.Items[e.From].Kind == "output" && script.Items[e.To].Kind == "output") == 1 &&
+            script.Edges.All(e => script.Items[e.From].Scope != temps[0].Id || script.Items[e.To].Scope == temps[0].Id),
+            "temporary writes, session-qualified reads, DROP and redefinition bind in script order");
+        const string rewrite = "CREATE TEMP TABLE t AS SELECT s.id FROM ds.S s; INSERT t (id) SELECT id FROM t; SELECT id FROM t;";
+        var written = Bind(rewrite, ["trace"]);
+        var readers = written.Items.Where(i => i.Origin is ["t", "id"]).ToArray();
+        check(readers.Length == 2 && written.Edges.Single(e => written.Items[e.From].Origin is ["ds", "S", "id"]).To == readers[0].Id &&
+            written.Edges.All(e => e.To != readers[1].Id || written.Items[e.From].Kind == "source"),
+            "a temporary write no longer exposes the creating projection as the only source after the write");
+        var readAt = rewrite.LastIndexOf("SELECT", StringComparison.Ordinal);
+        var refocused = Bind(rewrite, ["lineage"], focus: new(readAt, readAt + 6));
+        check(refocused.Items.Last(i => i.Kind == "output").Origin is ["t", "id"] &&
+            refocused.Edges.All(e => refocused.Items[e.From].Kind != "output"),
+            "focus cannot skip a temporary write when proving the base source");
+        var local = Bind("DECLARE n INT64; SELECT n, 3 AS three; SELECT a.x + 1 AS more FROM ds.A a", ["lineage"]);
+        check(local.Items.Where(i => i.SourceFree == true).ToArray() is
+            [{ Form: "local" }, { Form: "literal" }, { Kind: "expression" }] &&
+            local.Items.Where(i => i.Origin is not null).All(i => i.SourceFree is null),
+            "literal and script-local inputs do not erase another operand's lineage");
+        var at = temp.LastIndexOf("SELECT", StringComparison.Ordinal);
+        var focused = Bind(temp, ["trace"], focus: new(at, at + 6));
+        check(focused.Items.Where(i => i.DefinitionId is not null).ToArray() is [{ Usage: "read" }] &&
+            focused.Items.Last(i => i.Kind == "output").Origin is ["t", "v"],
+            "focused reads retain earlier definition lifetimes without unrelated statements");
+        foreach (var bad in new[]
+        {
+            "WITH c AS (SELECT 1 AS x, 2 AS X) SELECT x FROM c",
+            "WITH c AS (SELECT 1 AS x), C AS (SELECT 2 AS x) SELECT x FROM c",
+            "WITH c(x) AS (SELECT 1) SELECT x FROM c",
+            "WITH RECURSIVE c AS (SELECT 1 AS x UNION ALL SELECT x FROM c) SELECT x FROM c",
+            "WITH c AS (SELECT * FROM t) SELECT x FROM c",
+            "SELECT x FROM ds.A a JOIN ds.B b ON a.x=b.x",
+            "SELECT a.x FROM ds.A a JOIN ds.B A ON a.x=A.x",
+            "SELECT x FROM _SESSION.t",
+            "CREATE TEMP TABLE t (x INT64); DROP TABLE t; SELECT x FROM t",
+            "CREATE TEMP TABLE IF NOT EXISTS t (x INT64); SELECT x FROM t",
+            "EXECUTE IMMEDIATE 'SELECT 1'; SELECT x FROM t"
+        })
+            check(Bind(bad, ["lineage"]) is { IsIncomplete: true } result &&
+                result.Items.All(i => i.Origin is null) && result.Edges.All(e => result.Items[e.From].Kind != "output"),
+                "GoogleSQL withholds ambiguous, recursive or unverifiable origins for " + bad);
     }
 
     private static void Limits(Action<bool, string> check)
@@ -196,6 +473,13 @@ internal static class GoogleSqlQueryHintChecks
                 { Type.Value.Base: "STRING", Type.Value.Capacity: null, Nullable: null },
                 { Type.Value.Base: "NUMERIC", Type.Value.Precision: null, Nullable: null }] },
             "indexed expressions drop target parameters, and flattened nullability does not prove mode");
+        foreach (var shadow in new[] { "WITH Orders AS (SELECT 'a' AS Id) SELECT Id FROM Orders",
+            "CREATE TEMP TABLE Orders AS SELECT 'a' AS Id; SELECT Id FROM Orders" })
+        {
+            var result = Local(shadow, families: ["lineage", "outputType"]);
+            check(result.Items.Last(i => i.Kind == "output") is { Type: null, Origin: ["Orders", "Id"] } &&
+                result.Items.All(i => i.Type?.Evidence != "index"), "a local definition cannot inherit a permanent table's type");
+        }
         check(Local("SELECT Id FROM Orders", null).Items.All(i => i.Type is null) &&
             Local("SELECT Id FROM Sales.Orders", null) is { IsIncomplete: false },
             "one-part paths need a dataset while two-part paths only need the billing project");

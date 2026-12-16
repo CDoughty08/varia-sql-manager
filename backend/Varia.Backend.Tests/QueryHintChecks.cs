@@ -52,6 +52,7 @@ internal static class QueryHintChecks
             credential = new { source = "anonymous" } }, "connections.connect");
         var seen = fake.Seen.Count;
         GoogleSqlQueryHintChecks.Run(check, service.BigQuery.Find(bq.Id)!);
+        await QueryCtePreviewChecks.Run(check, service, sqlId, bq.Id, Wire);
         check(service.Methods.Contains("language.queryHints") && service.LaneOf("language.queryHints") == RequestLane.Metadata &&
             ((LanguageStatus)await Invoke(new { }, "language.status")).Providers is [{ Id: Providers.SqlServer }],
             "HELLO advertises background hints for both providers without advertising GoogleSQL IntelliSense");
@@ -93,6 +94,45 @@ internal static class QueryHintChecks
                 type == (provider == Providers.SqlServer ? "int" : "INT64") &&
                 await Invoke(new { local.DocumentId }, "language.close") is LanguageCloseResult { Closed: true },
                 "disconnected hints need no index and release the shared document");
+            async Task<QueryHintResult> Actions(string text, string[] families, QueryHintSpan? focus = null)
+            {
+                var input = Request(provider, id) with { Text = text, Families = families, Focus = focus };
+                var answer = (QueryHintResult)await Invoke(input);
+                await Invoke(new { input.DocumentId }, "language.close");
+                return answer;
+            }
+            async Task<IReadOnlyList<QueryRunAnchor>?> Anchors(string text) => (await Actions(text, ["run"], new(0, 1))).Executions;
+            check(await Anchors("DELETE FROM t WHERE id = 1; SELECT 2") is
+                    [{ Kind: "delete", VerifiedRead: false }, { Kind: "select", VerifiedRead: true, Span.Start: 28 }] &&
+                await Anchors("SELECT a FROM v") is [{ Kind: "select", VerifiedRead: false }] &&
+                await Anchors("WITH x AS (SELECT 1 AS a) SELECT a FROM x") is [{ Kind: "select", VerifiedRead: false, Span.Start: 0 }],
+                "one top-level action per statement and no unverified source is a proved read");
+            if (provider == Providers.SqlServer)
+            {
+                check(await Anchors("USE Two;\nGO\nDELETE FROM t") is null &&
+                    await Anchors("USE Two; SELECT 2") is null &&
+                    await Anchors("SET NOCOUNT ON; SELECT 2") is null &&
+                    await Anchors("IF 1 = 1 SELECT 2") is null &&
+                    await Anchors("SELECT 1 AS a INTO t") is null &&
+                    await Anchors("WITH x AS (SELECT 1 AS a) DELETE FROM t") is [{ Kind: "delete", VerifiedRead: false }],
+                    "never promote batch, SET, conditional or SELECT INTO execution and name the WITH consumer");
+                string[] both = ["run", "describeSchema"];
+                check(await Actions("SELECT a FROM dbo.T", both) is
+                    { IsIncomplete: false, Items: [{ DescribeCandidate: true }, { Ordinal: 1 }], Executions: [{ VerifiedRead: false }] } &&
+                    await Actions("DECLARE @n int=1; SELECT @n", both) is
+                    { Items: [{ DescribeCandidate: true }, { Ordinal: 1 }], Executions: null } &&
+                    await Actions("DELETE FROM t; SELECT 1", both) is
+                    { Items.Count: 0, Executions: [{ Kind: "delete", VerifiedRead: false }, { Kind: "select", VerifiedRead: true }] } &&
+                    await Actions("SELECT 1", both, new(0, 1)) is { Items.Count: 0, Executions: [{ VerifiedRead: true }] },
+                    "Describe and Run are independent and eligibility for description never proves a read");
+            }
+            else
+            {
+                check(await Anchors("SELECT dataset.fn(1)") is not [{ VerifiedRead: true }] &&
+                    await Anchors("SELECT * FROM EXTERNAL_QUERY('c', 'SELECT 1')") is not [{ VerifiedRead: true }] &&
+                    await Anchors("DECLARE a INT64 DEFAULT 1; SELECT a") is null,
+                    "do not auto-approve remote or user functions or infer the effects of a DECLARE preamble");
+            }
             var connected = Request(provider, id);
             check(await Invoke(connected) is QueryHintResult { AttachSequence: 0 } &&
                 await Code(() => Invoke(connected with { Text = "SELECT y" })) == "STALE" &&
@@ -324,6 +364,8 @@ internal static class QueryHintChecks
             new(1, "source", new(7, 8), Scope: 0, Name: new("a\u202eb", "syntax")),
             new(1, "source", new(7, 8), Scope: 0, Name: new("x", "index")),
             new(1, "output", new(7, 8), Scope: 0, Ordinal: 1, Type: new(new("int"), "observed")),
+            new(1, "scope", new(0, 8), ReturnsRows: true, DescribeCandidate: true),
+            new(1, "output", new(7, 8), Scope: 0, DescribeCandidate: true),
             new(1, "output", new(7, 8), Scope: 0, Form: "unknown"),
             new(1, "output", new(7, 8), Scope: 0, Form: "literal", AliasEnd: 9),
             new(1, "output", new(7, 8), Scope: 0, Form: "column", AliasEnd: 7),

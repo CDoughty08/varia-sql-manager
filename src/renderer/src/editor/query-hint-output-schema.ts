@@ -41,9 +41,9 @@ export function mergeOutputSchema(facts: QueryHintsResult, schema: Schema): Outp
   const { provider, version, statement, columns, evidence } = schema
   if (provider !== facts.provider || version !== facts.version || !columns.length ||
       evidence === 'described' && provider !== 'sqlserver' || evidence === 'estimated' && provider !== 'bigquery') return
-  // An observed statement may be an exact selection inside a longer document.
+  // Executions and dry runs may target exact slices. SQL Server descriptions cover the whole document.
   const roots = facts.items.filter(item => item.kind === 'scope' && item.parent === undefined && item.returnsRows &&
-    (evidence !== 'observed' || sameSpan(item.span, statement)))
+    (evidence === 'described' || sameSpan(item.span, statement)))
   if (roots.length !== 1 || !sameSpan(roots[0].span, statement)) return
   const scope = roots[0].id
   const outputs: Output[] = []

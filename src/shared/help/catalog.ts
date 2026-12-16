@@ -43,13 +43,16 @@ export const guideCatalog = {
   },
   'query-hints': {
     title: 'Read query hints and revisit results',
-    summary: 'Inspect SQL Server and BigQuery types and sort positions, check row counts and reopen results.',
-    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'last run', 'duration', 'view results', 'view job', 'result metadata', 'view in history', 'actual plan', 'estimated plan'],
+    summary: 'Inspect SQL Server and BigQuery types and sort positions, trace columns, preview CTEs, check row counts and reopen results.',
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'last run', 'duration', 'view results', 'view job', 'result metadata', 'trace', 'INSERT', 'VALUES', 'UNION', 'CTE preview', 'describe output schema', 'dry run', 'scan cost', 'scan size', 'view in history', 'actual plan', 'estimated plan'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
+      { id: 'review', title: 'Review and run one statement' },
       { id: 'revisit', title: 'Revisit a completed statement' },
-      { id: 'inspect', title: 'Inspect labels from the keyboard' }
+      { id: 'inspect', title: 'Inspect labels from the keyboard' },
+      { id: 'trace', title: 'Check the order of imported columns' },
+      { id: 'preview', title: 'Preview a common table expression' }
     ],
     related: ['run-query', 'query-output', 'bigquery'],
     commands: [
@@ -58,18 +61,36 @@ export const guideCatalog = {
       { id: 'query.execute', context: 'queryEditor' },
       { id: 'editor.setQueryHintMode', context: 'queryEditor' },
       { id: 'editor.toggleQueryHints', context: 'queryEditor' },
-      { id: 'editor.inspectQueryHints', context: 'queryEditor' }
+      { id: 'editor.describeOutputSchema', context: 'queryEditor' },
+      { id: 'editor.inspectQueryHints', context: 'queryEditor' },
+      { id: 'editor.previewQueryCte', context: 'queryEditor' },
+      { id: 'editor.traceQueryColumn', context: 'queryEditor' },
+      { id: 'editor.inspectQueryTrace', context: 'queryEditor' },
+      { id: 'editor.nextQueryTrace', context: 'queryEditor' },
+      { id: 'editor.previousQueryTrace', context: 'queryEditor' },
+      { id: 'editor.returnQueryTrace', context: 'queryEditor' },
+      { id: 'editor.clearQueryTrace', context: 'queryEditor' }
     ],
     settings: ['textEditor.queryHints.enabled', 'textEditor.queryHints.outputType.mode', 'textEditor.queryHints.nullability.mode',
       'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align', 'textEditor.queryHints.resultSchema',
+      'textEditor.queryHints.run.mode', 'textEditor.queryHints.run.readsOnly',
       'textEditor.queryHints.lastRun.mode', 'textEditor.queryHints.duration.mode', 'textEditor.queryHints.rowCount.mode',
       'textEditor.queryHints.viewResults.mode', 'textEditor.queryHints.viewJob.mode', 'environment.queryHistory.enabled',
       'textEditor.queryHints.viewHistory.mode', 'textEditor.queryHints.viewHistory.includeBatch',
-      'textEditor.queryHints.viewPlan.mode', 'textEditor.queryHints.viewPlan.kind'],
+      'textEditor.queryHints.viewPlan.mode', 'textEditor.queryHints.viewPlan.kind',
+      'textEditor.queryHints.describeSchema.mode', 'textEditor.queryHints.describeSchema.inline', 'textEditor.queryHints.describedSchema',
+      'textEditor.queryHints.scanBytes.mode', 'textEditor.queryHints.scanCost.mode', 'textEditor.queryHints.estimateDetails.mode',
+      'textEditor.queryHints.estimatedSchema', 'textEditor.queryHints.insertTarget.mode',
+      'textEditor.queryHints.setMapping.mode', 'textEditor.queryHints.trace.mode', 'textEditor.queryHints.trace.trigger',
+      'textEditor.queryHints.lineage.mode', 'textEditor.queryHints.setMapping.byName',
+      'textEditor.queryHints.ctePreview.mode', 'textEditor.queryHints.ctePreview.rows', 'textEditor.queryHints.ctePreview.review'],
     gestures: [],
     sourceAreas: ['src/renderer/src/editor/QueryHintController.ts', 'src/renderer/src/editor/query-hint-projections.ts',
+      'src/renderer/src/languages/DescribeOutputService.ts', 'src/renderer/src/editor/query-hint-estimates.ts',
       'src/renderer/src/services/query-run-plans.ts', 'src/renderer/src/services/query-history.ts', 'backend/Varia.Backend/SqlService.EstimatedPlans.cs',
       'src/renderer/src/editor/query-hint-runs.ts', 'src/renderer/src/services/query-run-evidence.ts', 'backend/Varia.Backend/QueryRunEvidence.cs',
+      'src/renderer/src/editor/query-hint-mappings.ts', 'src/renderer/src/editor/query-hint-trace.ts', 'src/renderer/src/editor/query-hint-trace-view.ts',
+      'src/renderer/src/editor/query-hint-cte.ts', 'src/shared/query-hints/cte-preview.ts',
       'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']
   },
   'query-output': {

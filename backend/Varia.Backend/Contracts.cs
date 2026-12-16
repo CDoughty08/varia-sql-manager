@@ -909,7 +909,7 @@ internal sealed record LanguageLookupItem(string Name, string Kind, string? Subt
 /// <summary>An object's facts: Detailed is false until the index has read its details (columns, size, layout).</summary>
 internal sealed record LanguageLookupObject(string Name, string Kind, string? Subtype, bool Detailed, long? Rows = null, long? Bytes = null, string? Partitioning = null,
     string? Clustering = null, string? Signature = null, BigQueryShardsDto? Shards = null, bool? ColumnsCut = null, DateTime? Modified = null, string? Description = null,
-    bool? RequirePartitionFilter = null, bool? Ambiguous = null);
+    bool? RequirePartitionFilter = null, bool? Ambiguous = null, bool? StarVisibilityKnown = null);
 /// <summary>language.hydrate: free on-demand REST tables.get / routines.get hydration of referenced BigQuery objects into the in-memory index under the shared memory budget.</summary>
 internal sealed record LanguageHydrateTarget(string Project, string Dataset, string Name, string? Kind = null, bool? AllowExternal = null);
 internal sealed record LanguageHydrateArgs(string ConnectionId, List<LanguageHydrateTarget> Targets);
@@ -918,7 +918,8 @@ internal sealed record LanguageHydrateResult(List<LanguageHydrateOutcome> Outcom
 internal sealed record LanguageParseError(int Line, int Column, int Number, string Message);
 internal sealed record LanguageParseResult(IReadOnlyList<LanguageParseError> Errors, bool Truncated);
 /// <summary>language.classifySafety (QOL-02): static safety &amp; read-only classification for T-SQL and GoogleSQL scripts.</summary>
-internal sealed record ClassifySafetyArgs(string Sql, string? Dialect = null, string? ConnectionId = null, int StartLine = 1, bool AllowDeclareInReadOnly = false);
+internal sealed record ClassifySafetyArgs(string Sql, string? Dialect = null, string? ConnectionId = null, int StartLine = 1,
+    bool AllowDeclareInReadOnly = false, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? CtePreviewRows = null);
 internal sealed record ClassifiedStatement(
     string Category,
     string Kind,
@@ -932,7 +933,8 @@ internal sealed record ClassifiedStatement(
     string Summary,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetName = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReadOnlyReason = null);
-internal sealed record ClassifySafetyResult(string Dialect, IReadOnlyList<ClassifiedStatement> Statements, bool HasSyntaxErrors, bool ReadOnlySafe);
+internal sealed record ClassifySafetyResult(string Dialect, IReadOnlyList<ClassifiedStatement> Statements, bool HasSyntaxErrors, bool ReadOnlySafe,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? VerifiedCteRead = null);
 /// <summary>Compact line-mapping segment translating effective (synthesized) SQL lines back to 1-based source editor lines.
 /// Bounded to <see cref="QueryMessages.MaxLineMapSegments"/> (256) segments in both Zod and C#.</summary>
 internal sealed record LineMapSegment(

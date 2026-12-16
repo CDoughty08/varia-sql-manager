@@ -11,11 +11,16 @@ internal sealed record QueryHintType(string Base, QueryHintCapacity? Capacity = 
 internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, int? Parent = null, bool? ReturnsRows = null,
     int? Scope = null, int? Source = null, int? Ordinal = null, QueryHintFacet<string>? Name = null,
     QueryHintFacet<QueryHintType>? Type = null, QueryHintFacet<bool?>? Nullable = null,
-    string? Form = null, int? AliasEnd = null, int? Output = null, string? Clause = null, int? AliasStart = null);
+    string? Form = null, int? AliasEnd = null, int? Output = null, string? Clause = null, int? AliasStart = null,
+    string[]? Destination = null, string? SetOperator = null, int? ValuesRow = null,
+    string[]? Origin = null, string? Qualifier = null, int? Relation = null, string? DeclarationKind = null,
+    string? Declaration = null, QueryHintSpan? Identifier = null, int? DefinitionId = null, string? Usage = null,
+    bool? SourceFree = null, bool? DescribeCandidate = null);
 internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
 internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
     bool IsIncomplete, IReadOnlyList<string> Reasons, IReadOnlyList<string>? ColdDatabases = null, bool? ColdTruncated = null,
-    int? ColdCount = null, long? AttachSequence = null) : IBoundedResponse
+    int? ColdCount = null, long? AttachSequence = null, IReadOnlyList<QueryRunAnchor>? Executions = null,
+    IReadOnlyList<QueryCteAnchor>? CtePreviews = null) : IBoundedResponse
 {
     int IBoundedResponse.MaxFrameBytes => 1024 * 1024;
     object IBoundedResponse.Truncated() => Budget(Version, Provider, AttachSequence);
@@ -32,7 +37,17 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
     internal const int MaxItems = 2_000, MaxEdges = 4_000, MaxMetadataBytes = 256 * 1024;
     private const int MaxCold = TsqlDiagnosticService.MaxColdDatabases;
     private readonly Dictionary<int, QueryHintItem> items = [];
+    private readonly List<QueryRunAnchor> executions = [];
+
+    internal bool RunAnchor(QueryRunAnchor candidate)
+    {
+        if (sequence is null || !candidate.Span.Valid(request.Text)) return false;
+        if (executions.Count >= QueryRunAnchors.Limit) { executions.Clear(); Incomplete("budget"); return false; }
+        executions.Add(candidate);
+        return true;
+    }
     private readonly List<QueryHintEdge> edges = [];
+    private readonly List<QueryCteAnchor> previews = [];
     private readonly HashSet<string> reasons = new(StringComparer.Ordinal);
     private readonly HashSet<string> cold = new(StringComparer.Ordinal);
     private int metadata;
@@ -57,21 +72,39 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         Incomplete("incompleteMetadata");
     }
 
+    internal bool Preview(QueryCteAnchor anchor)
+    {
+        if (previews.Count >= QueryCtePreviews.MaxDefinitions) { Incomplete("budget"); return false; }
+        if (exhausted || items.Count + previews.Count >= MaxItems || !Fits(LabelBytes(anchor.Name) + 8 * anchor.Definitions.Length))
+        { exhausted = true; return false; }
+        previews.Add(anchor);
+        return true;
+    }
+
     internal bool Add(QueryHintItem item)
     {
-        if (exhausted || items.Count >= MaxItems) { exhausted = true; return false; }
+        if (exhausted || items.Count + previews.Count >= MaxItems) { exhausted = true; return false; }
         if (item.Id < 0 || !item.Span.Valid(request.Text) || items.ContainsKey(item.Id) ||
             !Facet(item.Name) || !Facet(item.Type) || !Facet(item.Nullable)) throw Invalid();
+        if (item.DescribeCandidate is not null && (item.DescribeCandidate != true || item.Kind != "scope" ||
+            item.ReturnsRows != true || item.Parent is not null || request.Context.ProviderId != Providers.SqlServer ||
+            sequence is null || request.Focus is not null || !request.Families.Contains("describeSchema"))) throw Invalid();
         var owner = item.Kind == "scope" ? item.Parent : item.Scope;
         if (owner is { } id && (!items.TryGetValue(id, out var parent) || parent.Kind != "scope" ||
                 item.Span.Start < parent.Span.Start || item.Span.End > parent.Span.End)) throw Invalid();
         if (item.Kind == "scope")
         {
+            if (item.Destination is { } path && (path.Length is < 1 or > 4 || item.Parent is not null || item.ReturnsRows is true) ||
+                item.SetOperator is not null && (item.SetOperator is not ("union" or "intersect" or "except") ||
+                    item.Parent is null || item.ValuesRow is not null) ||
+                item.ValuesRow is { } row && (row is < 1 or > MaxItems || item.Parent is null ||
+                    items[item.Parent.Value].ReturnsRows is true)) throw Invalid();
             if (item.ReturnsRows is false || item.Parent is not null && item.ReturnsRows is true ||
                 item.Scope is not null || item.Name is not null || item.Type is not null || item.Nullable is not null) throw Invalid();
         }
         else if (item.Kind is not ("output" or "expression" or "target" or "source" or "star" or "ordinal") ||
             item.Parent is not null || item.ReturnsRows is not null || item.Scope is null ||
+            item.SetOperator is not null || item.Destination is not null || item.ValuesRow is not null ||
             item.Kind is "source" or "star" or "ordinal" && (item.Type is not null || item.Nullable is not null) ||
             item.Kind is "star" or "ordinal" && item.Name is not null) throw Invalid();
         if (item.Kind != "output" && (item.Form is not null || item.AliasEnd is not null || item.AliasStart is not null) ||
@@ -95,6 +128,27 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             item.Kind is not ("output" or "target") && item.Ordinal is not null ||
             item.Kind == "target" && item.Ordinal is null || item.Ordinal is <= 0 or > TsqlLanguageService.MaxTextCharacters) throw Invalid();
         var bytes = item.Name?.Value is { } name ? LabelBytes(name) : 0;
+        if (item.SourceFree is not null && (item.SourceFree != true || item.Kind is not ("expression" or "output") ||
+            item.Origin is not null || item.Relation is not null)) throw Invalid();
+        if (item.Origin is not null || item.Qualifier is not null || item.Relation is not null)
+        {
+            if (item.Kind is not ("expression" or "output") || item.Origin is { Length: < 1 or > 5 } ||
+                item.Qualifier is not null && item.Origin is null) throw Invalid();
+            if (item.Origin is not null) foreach (var segment in item.Origin) bytes += LabelBytes(segment);
+            if (item.Qualifier is not null) bytes += LabelBytes(item.Qualifier);
+        }
+        if (item.DeclarationKind is not null || item.Declaration is not null || item.Identifier is not null)
+        {
+            if (item.Kind != "scope" || item.DeclarationKind is not ("cte" or "derived" or "temp" or "tableVariable") ||
+                item.Declaration is null || item.Identifier is not { } identifier || !identifier.Valid(request.Text) ||
+                identifier.Start < item.Span.Start || identifier.End > item.Span.End ||
+                item.DeclarationKind == "tableVariable" && request.Context.ProviderId != Providers.SqlServer) throw Invalid();
+            bytes += LabelBytes(item.Declaration);
+        }
+        if ((item.DefinitionId is not null || item.Usage is not null) &&
+            (item.Kind != "source" || item.Usage is not (null or "read" or "write"))) throw Invalid();
+        if (item.Destination is not null)
+            foreach (var part in item.Destination) bytes += LabelBytes(part);
         if (item.Type?.Value is { } type)
         {
             if (type.Precision == 0 || type.Scale > type.Precision || type.Capacity is { } capacity &&
@@ -120,12 +174,20 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
 
     internal QueryHintResult Build()
     {
-        if (exhausted) return QueryHintResult.Budget(request.Version, request.Context.ProviderId, sequence);
+        if (exhausted || items.Count + executions.Count + previews.Count > MaxItems)
+            return QueryHintResult.Budget(request.Version, request.Context.ProviderId, sequence);
         foreach (var item in items.Values)
+        {
             if (item.Source is { } id && (!items.TryGetValue(id, out var source) || source.Kind != "source" || source.Scope != item.Scope))
                 throw Invalid();
+            if (item.Relation is { } relation && (!items.TryGetValue(relation, out var input) || input.Kind != "source" || input.Scope != item.Scope))
+                throw Invalid();
+            if (item.DefinitionId is { } definition && (!items.TryGetValue(definition, out var scope) ||
+                scope.Kind != "scope" || scope.DeclarationKind is null)) throw Invalid();
+        }
         return new(request.Version, request.Context.ProviderId, [.. items.Values], edges, reasons.Count != 0, [.. reasons],
-            cold.Count == 0 ? null : [.. cold.Take(MaxCold)], cold.Count > MaxCold ? true : null, cold.Count > 0 ? cold.Count : null, sequence);
+            cold.Count == 0 ? null : [.. cold.Take(MaxCold)], cold.Count > MaxCold ? true : null, cold.Count > 0 ? cold.Count : null,
+            sequence, executions.Count == 0 ? null : executions, previews.Count == 0 ? null : previews);
     }
 
     private bool Fits(int bytes)

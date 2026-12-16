@@ -259,10 +259,37 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     limits concurrent requests to two across windows. The backend separately holds two reservations at most
     until the actual workers finish, even when cancellation releases a caller first. Validate responses against
     the originating text and binding. A missing dialect binder yields incomplete analysis with no fabricated facts.
+  - A local source links to its declaration scope by ID. Only a proven earlier temporary definition can
+    contribute across statement boundaries. Keep source paths segmented until presentation. Publish operand
+    links atomically per expression so unknown inputs cannot masquerade as a single base column. Bound
+    traversal depth and total work, and follow name-based set edges separately from ordinal matches.
+  - `DescribeOutputService` captures a single SQL Server editor before consent and verifies that owner at
+    every step. `language.describeOutput` has its own request limits, restricted batch grammar and metadata
+    SQL. Pass the approved text only as a parameter to `sys.sp_describe_first_result_set`. Fail closed on
+    unsupported source shapes, metadata permission, context or evidence. Never fall back to execution.
+    `mergeOutputSchema` verifies every ordinal, span and known name without mutating local analysis. Charge
+    descriptions, BigQuery estimates, execution observations and local graphs to one `HintCacheBudget`.
+    Discard a description on a target index rebuild or binding change. Keep SQL Server’s backend binding
+    revision distinct from main’s event sequence.
+  - Editor-only BigQuery estimates can opt into bounded evidence on an existing dry run. The cost service
+    owns live request identity, model revision, connection, session and parameter eligibility. Keep evidence
+    out of the execution approval cache, drop it on invalidation and share the in-memory limit with local
+    hint analysis. Render only validated fields from the exact source span. The visible labels, inspector and
+    accessibility text share per-kind filters. Provider errors and raw chip tooltips never supply hint text.
+  - CTE review is a transient, read-only SQL view. Generate only from a bounded set of dependency spans for
+    the exact source revision. Keep inspection independent of query dispatch and remote estimates. An
+    explicit Run preview must independently prove the regenerated outer limit and closed read, then run under
+    the source tab's verified session, standard safety and cost gates, forced Read-Only and ordinary result
+    lifecycle. Route line references into the generated SQL. Never attach preview observations to the source.
   - `TsqlQueryHints` uses guarded ScriptDom parsing to keep source spans and ordered projection slots. Resolve
     literals, explicit casts and batch-local declarations without a connection. Bind direct columns only against
     verified hot metadata. `TsqlQueryHintCatalog` groups lookups by database and bounds fallback work if the index
     cannot admit a lookup array. An unknown-width wildcard stops ordinal assignment for later columns.
+  - An explicit INSERT owns its target slots. Each VALUES row and positional set branch owns a separate
+    projection scope. Publish `assigns` and `branch` edges only for fully proven widths. Later branches point
+    to their first counterpart. `query-hint-mappings.ts` follows those links without inferring a common type.
+    `query-hint-trace.ts` walks upstream and downstream separately so unrelated outputs with a shared input
+    stay distinct. Its editor-owned highlights and keyboard navigation expire with the analysis.
   - Diagnostics carry their model version and a dedicated marker owner; edits, context changes and backend loss clear
     obsolete markers at once. Diagnostics never block waiting for an index build (running syntax-only immediately while
     building, and re-running automatically when `indexStateStore` signals completion/refresh), and never wait in the
