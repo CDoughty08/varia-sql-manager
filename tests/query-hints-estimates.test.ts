@@ -105,6 +105,20 @@ describe('BigQuery estimate labels', () => {
     expect(estimateOverlay(pair, 2, { ...preview, span: { start: 0, end: text.length } })).toBeUndefined()
   })
 
+  it('matches the verified closing delimiter in both directions for labels and schemas', () => {
+    const end = span.end + 1
+    const terminated = { ...facts, items: facts.items.map(item => item.kind === 'scope' ? { ...item, span: { ...span, end } } : item) }
+    const selected = { ...estimate, kind: 'execution' as const, span, schema: [{ name: 'a', type: 'INT64', mode: 'REQUIRED' as const }] }
+    const matched = { ...selected, span: { ...span, terminatorEnd: end } }
+    expect(estimateStatement(terminated, selected.span, sql)).toBeUndefined()
+    expect(estimateOverlay(terminated, 0, selected)).toBeUndefined()
+    expect(estimateStatement(terminated, matched.span, sql)?.id).toBe(0)
+    expect(estimateOverlay(terminated, 0, matched)?.get(1)?.nullable?.value).toBe(false)
+    const inclusive = { ...selected, span: { ...span, end } }
+    expect(estimateStatement(facts, inclusive.span, sql)?.id).toBe(0)
+    expect(estimateOverlay(facts, 0, inclusive)?.get(1)?.type.value.base).toBe('INT64')
+  })
+
   it('rejects siblings, unrelated trivia, incompletely covered inputs and a non-SELECT root', () => {
     expect(estimateStatement(facts, full, sql)?.id).toBe(0)
     expect(estimateStatement(facts, { ...full, start: 13 }, sql)).toBeUndefined()

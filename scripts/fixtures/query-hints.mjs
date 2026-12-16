@@ -1113,6 +1113,25 @@ async function checkEstimateHints(page, mod, languageCalls) {
   await expect(quickInput(page)).not.toContainText(/\$|GiB|MiB|on-demand pricing/)
   await page.keyboard.press('Escape')
   expect(await dryRuns()).toBe(requests + 1)
+  // Taking focus in the details ends the modifier preview. Its verified explanation
+  // must remain readable until the picker closes without sending another request.
+  await expect(quickInput(page)).toBeHidden()
+  await editorTextbox(page).focus()
+  await page.keyboard.down(mod)
+  await page.keyboard.down('Shift')
+  try {
+    await expect(actions).toHaveAttribute('aria-description', /Statement dry run/)
+    await actions.click()
+    await expect(quickInputBox(page)).toBeFocused()
+  } finally {
+    await page.keyboard.up('Shift')
+    await page.keyboard.up(mod)
+  }
+  await expect(option(page, 'Statement dry run')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(quickInput(page)).toBeHidden()
+  await expect(actions).toHaveCount(0)
+  expect(await dryRuns()).toBe(requests + 2)
   await settings(page, { enabled: false, 'scanBytes.mode': null, 'scanCost.mode': null, 'estimateDetails.mode': null,
     'scanBytes.unit': null, 'outputType.detail': null })
   await expect(actions).toHaveCount(0)

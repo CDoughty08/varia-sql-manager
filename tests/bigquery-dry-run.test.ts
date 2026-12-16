@@ -327,6 +327,59 @@ describe('matching BigQuery query hint evidence', () => {
     expect(f.evidence()).toBeUndefined()
   })
 
+  it('proves an adjacent delimiter without extending the execution slice or accepting a comment', async () => {
+    for (const [selected, after, extra] of [
+      ['SELECT 1', '; SELECT 2', 1],
+      ['SELECT 1', ' \r\n; SELECT 2', 4],
+      ['SELECT 1', '0; SELECT 2', 0],
+      ['SELECT 1', ' FROM orders;', 0],
+      ['SELECT 1 -- comment', '; SELECT 2', 0],
+      ['SELECT 1;', '; SELECT 2', 0]
+    ] as const) {
+      const f = fixture({}, enabled)
+      f.model.edit(selected + after)
+      f.replies.push(ok())
+      expect(await f.service.beforeExecute(f.tab.id, selected)).toBe(true)
+      expect(f.api.bigQueryDryRun.mock.calls[0][0]).toMatchObject({ sql: selected })
+      expect(f.evidence()?.span).toEqual({ start: 0, end: selected.length, ...extra ? { terminatorEnd: selected.length + extra } : {} })
+      f.service.dispose()
+    }
+  })
+
+  it.each(['close', 'edit', 'session', 'settings', 'replacement'] as const)('holds only the inspected preview across blur until %s', async change => {
+    const f = fixture({}, enabled)
+    const id = f.tab.id, model = f.docs.documents.getModel(id)!
+    f.model.edit('SELECT 1; SELECT 2')
+    f.replies.push(ok())
+    f.service.previewStatement(id, 'SELECT 1;', undefined, 1, 1)
+    await f.settle()
+    const estimate = f.evidence()!
+    expect(estimate.kind).toBe('statement')
+    expect(f.service.holdStatementEstimate(id, model, { ...estimate })).toBeUndefined()
+    const list = f.service.holdStatementEstimate(id, model, estimate)!
+    f.service.clearStatementPreview(id)
+    expect(f.service.getSnapshot().get(id)).toBeUndefined()
+    expect(f.evidence()).toBe(estimate)
+    const details = f.service.holdStatementEstimate(id, model, estimate)!
+    list()
+    expect(f.evidence()).toBe(estimate)
+    if (change === 'close') details()
+    if (change === 'edit') f.model.edit('SELECT 3')
+    if (change === 'session') f.docs.events.emit({ type: 'session.ended', tabId: id })
+    if (change === 'settings') { f.values['textEditor.googleSql.dryRunDiagnostics'] = false; f.notify() }
+    if (change === 'replacement') {
+      f.replies.push(ok({ bytesProcessed: 99 }))
+      f.service.previewStatement(id, 'SELECT 2', undefined, 11, 1)
+    }
+    expect(f.evidence()).toBeUndefined()
+    await f.settle()
+    details()
+    if (change === 'replacement') expect(f.evidence()?.bytesProcessed).toBe(99)
+    else expect(f.evidence()).toBeUndefined()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(change === 'replacement' ? 2 : 1)
+    f.service.dispose()
+  })
+
   it('requires the latest issue and the exact occurrence, even if the published chip cache matches the text', async () => {
     const f = fixture({}, enabled)
     const sql = 'SELECT 2'
