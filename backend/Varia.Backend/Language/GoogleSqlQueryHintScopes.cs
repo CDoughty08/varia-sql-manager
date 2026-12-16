@@ -18,8 +18,9 @@ internal sealed partial class GoogleSqlQueryHints
         internal readonly Dictionary<string, int> Columns = new(StringComparer.Ordinal);
         internal Dictionary<int, string>? Types;
         internal int Scope;
-        internal bool Unknown, Written;
+        internal bool Unknown, Written, DeclaredColumns;
         internal HashSet<string>? StarColumns;
+        internal bool ShapeOnly => Unknown && StarColumns is not null;
 
         internal void Add(string? name, int output)
         {
@@ -140,7 +141,9 @@ internal sealed partial class GoogleSqlQueryHints
         {
             if (def.Unknown || !def.Columns.TryGetValue(key, out var slot)) return Missing("unresolved");
             if (slot < 0) return Missing("ambiguous");
-            if (!def.Written) output = slot;
+            // A write retires the rows of a CTAS as the sole origin, but a declared
+            // column is still a valid navigation target regardless of its contents.
+            if (!def.Written || def.DeclaredColumns) output = slot;
         }
         return new(chosen, [.. chosen.Path, column], output);
 
@@ -173,7 +176,7 @@ internal sealed partial class GoogleSqlQueryHints
         var temp = new Definition("temp", path[^1], new(id.Start, id.End));
         if (!Follow && !Projects)
         {
-            // Wildcards only need the shadow and its lifetime. Do not publish the declaration's outputs.
+            // Mapping and wildcard requests only need the shadow and its lifetime.
             if (temporary.Count >= QueryHintBuilder.MaxItems && !temporary.ContainsKey(key)) return Reject("budget");
             temp.Unknown = true;
             temporary[key] = temp;
@@ -185,6 +188,7 @@ internal sealed partial class GoogleSqlQueryHints
         }
         else
         {
+            temp.DeclaredColumns = true;
             temp.Scope = next++;
             if (!facts.Add(new QueryHintItem(temp.Scope, "scope", Span(create), DeclarationKind: temp.Kind,
                 Declaration: temp.Name, Identifier: temp.Identifier))) return false;

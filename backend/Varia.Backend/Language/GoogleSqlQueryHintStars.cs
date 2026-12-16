@@ -20,7 +20,7 @@ internal sealed partial class GoogleSqlQueryHints
             // a STRUCT column with the same name. Never fall through a local shadow.
             if (input.Definition is { } definition)
             {
-                if (definition is not { StarColumns: not null, Unknown: false, Written: false } ||
+                if (definition is not { StarColumns: not null, Written: false } ||
                     definition.Kind == "temp" || input.Path.LastOrDefault() != definition.Name ||
                     definition.Name is null && inputs.Count > 1) return false;
             }
@@ -58,6 +58,35 @@ internal sealed partial class GoogleSqlQueryHints
 
     private static string? Single(GoogleSqlNameNode path) =>
         path.Segments is [{ Tokens: [var token] }] ? Identifier(token) : null;
+
+    // Decide before publishing any children. Unsupported clauses and table expressions
+    // do not change explicit output names. Ambiguity and shadowing still go through ReadSources.
+    private bool NeedsShapeOnly(GoogleSqlSelectExpression select)
+    {
+        if (!SimpleProjection(select)) return true;
+        if (select.FromClause is not { } from) return false;
+        var pending = new Stack<GoogleSqlTableExpression>();
+        pending.Push(from.Source);
+        var remaining = QueryHintBuilder.MaxStarSources * 2 - 1;
+        while (pending.TryPop(out var node))
+        {
+            token.ThrowIfCancellationRequested();
+            if (--remaining < 0) return false;
+            switch (node)
+            {
+                case GoogleSqlJoinTableExpression join:
+                    pending.Push(join.Right);
+                    pending.Push(join.Left);
+                    break;
+                case GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null }:
+                case GoogleSqlSubqueryTableExpression:
+                    break;
+                default:
+                    return true;
+            }
+        }
+        return false;
+    }
 
     private HashSet<string>? Shape(GoogleSqlQueryExpression expression)
     {

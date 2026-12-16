@@ -240,8 +240,13 @@ internal static class TsqlQueryHintChecks
             await Bind(service, manyStars + ", c0.*" + from, families: ["trace", "starCount"]) is
                 { Items.Count: 0, Edges.Count: 0, Projections: null, Reasons: ["budget"] },
             "one more wildcard cannot exceed the combined limit alongside local read and declaration links");
+        const string collated = "SELECT * FROM (SELECT t.name COLLATE Latin1_General_CI_AS";
+        foreach (var tail in new[] { " AS n FROM dbo.T t) d", " FROM dbo.T t) d(n)" })
+            check((await Bind(service, collated + tail, families: ["starAction"])).Items.Any(i => i.Source is not null),
+                "an explicit alias or column list names a collated expression");
         foreach (var sql in new[]
         {
+            collated + " FROM dbo.T t) d",
             "SELECT COUNT(*), 2 * 3", "SELECT 1 WHERE EXISTS (SELECT * FROM t)", "SELECT * FROM dbo.T",
             "SELECT * FROM (SELECT *) x", "SELECT * FROM (SELECT 1, 2) x", "SELECT * FROM (SELECT 1 AS n, 2 AS n) x",
             "WITH x AS (SELECT 1 AS a) SELECT * FROM X", "SELECT x.* FROM (SELECT 1 AS code) X",

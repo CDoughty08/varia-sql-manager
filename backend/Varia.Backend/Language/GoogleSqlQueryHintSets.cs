@@ -48,6 +48,16 @@ internal sealed partial class GoogleSqlQueryHints
     private bool MapBranches(GoogleSqlQueryExpression query, QueryHintSpan span, GoogleSqlInsertStatement? insert,
         int? parent, Definition? definition)
     {
+        // The outer projection may still use a direct, named list even when this body
+        // has no bindable inputs. Do not open a partial scope or give it a declaration ID.
+        if (request.WantsStars && definition is { Kind: "cte" or "derived" or null } &&
+            query is GoogleSqlSelectExpression local && NeedsShapeOnly(local) && Shape(local) is { } columns)
+        {
+            definition.Unknown = true;
+            definition.StarColumns = columns;
+            facts.Incomplete("unsupported");
+            return true;
+        }
         var branches = new List<Branch>();
         if (!Branches(query, branches, definition is not null)) return Reject("unsupported");
         if (insert is not null && !Projects && !inserts && !Follow && !stars && branches.Count == 1) return true;
@@ -221,6 +231,7 @@ internal sealed partial class GoogleSqlQueryHints
             {
                 case GoogleSqlSelectExpression select when Flat(select) || SimpleProjection(select) &&
                     (Follow || select.FromClause?.Source is GoogleSqlSubqueryTableExpression ||
+                        (inserts || sets) && select.FromClause?.Source is GoogleSqlJoinTableExpression ||
                         request.WantsStars && (local || select.Items.Any(Star))):
                     if (!allowTail && (select.OrderByClause is not null || select.LimitClause is not null)) return false;
                     if (HasInvalidOperand(select)) return false;

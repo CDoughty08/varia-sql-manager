@@ -179,6 +179,30 @@ internal static class GoogleSqlQueryHintChecks
             check(Bind($"SELECT * REPLACE ({expression} AS a) FROM (SELECT {expression} AS a) d", ["starAction"])
                 is { Items: [_, { DeclarationKind: "derived" }, { Name.Value: "a" }, { Source: 4 }, { Local: true, DefinitionId: 1 }] },
                 "valid GoogleSQL star operand in a local shape and REPLACE: " + expression);
+        foreach (var inner in new[] { "SELECT x AS v FROM UNNEST([1]) AS x", "SELECT COUNT(*) AS v FROM ds.T HAVING TRUE" })
+        foreach (var text in new[]
+        {
+            $"SELECT 3 AS known, d.*, d.v AS copied FROM ({inner}) d ORDER BY 1",
+            $"WITH d AS ({inner}) SELECT 3 AS known, d.*, d.v AS copied FROM d ORDER BY 1"
+        })
+        foreach (var request in new[]
+        {
+            new[] { "starAction" }, new[] { "starAction", "lineage" }, new[] { "starAction", "outputType" },
+            new[] { "starAction", "trace", "lineage", "outputType", "ordinal" }
+        })
+        {
+            var result = Bind(text, request);
+            var site = result.Items.Single(i => i.Kind == "star");
+            var known = result.Items.Single(i => i.Name?.Value == "known");
+            check(result.Items.Count(i => i.ReturnsRows == true) == 1 && result.Projections is null &&
+                site.Source is { } id && result.Items[id] is { Local: true, Name.Value: "d" } &&
+                text[site.Span.Start..site.Span.End] == "d.*" && result.Edges.Count == 0 &&
+                result.Items.All(i => i.Origin is null && i.Usage is null && i.DefinitionId is null) &&
+                result.Items.Single(i => i.Name?.Value == "copied") is { Type: null, Ordinal: null } &&
+                (known.Type?.Value?.Base == "INT64") == request.Contains("outputType") &&
+                (!request.Contains("ordinal") || result.Items.Single(i => i.Kind == "ordinal").Output == known.Id),
+                "a named wildcard shape is independent of unsupported inner scopes and preserves other slots: " + text);
+        }
         foreach (var text in new[]
         {
             "SELECT COUNT(*), 7 * 3", "SELECT * FROM Sales.Orders", "SELECT * FROM (SELECT * FROM Sales.Orders) s",
@@ -246,6 +270,14 @@ internal static class GoogleSqlQueryHintChecks
         check(unknown.Reasons.Contains("unknownWidth") && unknown.Edges.Count == 0 &&
             unknown.Items.Single(i => i.Kind == "star") is { Source: null, Sources: null, Replacements: null },
             "an unverified persistent wildcard never supplies positions or source proofs");
+        var unsupported = Bind("INSERT T (x) WITH d AS (SELECT n AS v FROM UNNEST([1]) n) " +
+            "SELECT q.* REPLACE (q.v AS v) FROM d q", ["trace", "insertTarget"]);
+        check(unsupported.Items.Single(i => i.Kind == "star") is { Source: { } local, Replacements: [var replacement] } star &&
+            unsupported.Items[star.Scope!.Value].WildcardMatch == "position" &&
+            unsupported.Items[local] is { Local: true, Name.Value: "q", DefinitionId: null, Usage: null } &&
+            unsupported.Items[replacement] is { Name.Value: "v", Origin: null, Relation: null, SourceFree: null } &&
+            unsupported.Edges.Count == 0 && unsupported.Projections is null,
+            "a shape-only INSERT can stitch positions without claiming a source for its replacement");
     }
 
     private static void WildcardLineage(Action<bool, string> check)
@@ -693,7 +725,43 @@ internal static class GoogleSqlQueryHintChecks
         check(scalar.Items.Where(i => i.Kind == "expression").ToArray() is
             [{ Origin: ["ds", "A", "id"] }, { Origin: ["ds", "B", "id"] }],
             "a source-free scalar subquery resolves through the enclosing aliases");
+        foreach (var family in new[] { "lineage", "trace" })
+        {
+            var functions = Bind("SELECT DATE_TRUNC(o.created_at, MONTH), DATE_DIFF(o.to_date, o.from_date, WEEK(MONDAY)), " +
+                "TIMESTAMP_TRUNC(o.posted_at, HOUR, o.zone_name), LAST_DAY(o.placed_at, YEAR), " +
+                "NORMALIZE(o.code, NFC), NORMALIZE_AND_CASEFOLD(o.label, NFKC), o.month FROM ds.Orders o", [family]);
+            check(!functions.IsIncomplete && functions.Items.Where(i => i.Origin is not null).Select(i => i.Origin![^1])
+                    .Order().SequenceEqual(new[] { "created_at", "to_date", "from_date", "posted_at", "zone_name",
+                        "placed_at", "code", "label", "month" }.Order()) &&
+                functions.Items.Count(i => i.Kind == "expression") == 8,
+                "date parts and normalization modes are syntax, while a time zone or an actual month column remains a value");
+            var invalid = Bind("SELECT DATE_TRUNC(o.created_at, o.grain), o.id FROM ds.Orders o", [family]);
+            check(invalid.IsIncomplete && invalid.Items.All(i => i.Kind != "expression") &&
+                invalid.Items.Where(i => i.Origin is not null).ToArray() is [{ Origin: ["ds", "Orders", "id"] }],
+                "an unrecognized syntax argument cannot leave an apparently complete source list");
+        }
 
+        const string mappingDdl = "CREATE TEMP TABLE d (x INT64); ";
+        const string joinedInput = "SELECT a.id FROM A a JOIN B b ON a.id=b.id";
+        foreach (var lineage in new[] { false, true })
+        {
+            var joinedWrite = Bind("INSERT INTO Contacts (id) " + joinedInput,
+                lineage ? ["insertTarget", "lineage"] : ["insertTarget"]);
+            var joinedSet = Bind(joinedInput + " UNION ALL SELECT 1",
+                lineage ? ["setMapping", "lineage"] : ["setMapping"]);
+            check(joinedWrite.Edges.Count(e => e.Kind == "assigns") == 1 &&
+                joinedSet.Edges.Count(e => e.Kind == "branch") == 1 &&
+                joinedWrite.Items.Any(item => item.Origin is not null) == lineage,
+                "GoogleSQL joined inputs preserve target and set mappings independently of lineage");
+        }
+        var destinationOnly = Bind(mappingDdl + "INSERT d(x) SELECT 1; DROP TABLE d;", ["insertTarget"]);
+        var branchesOnly = Bind(mappingDdl + "DROP TABLE d; SELECT 1 UNION ALL SELECT 2;", ["setMapping"]);
+        check(destinationOnly.Edges is [{ Kind: "assigns" }] && branchesOnly.Edges is [{ Kind: "branch" }] &&
+            destinationOnly.Items.Concat(branchesOnly.Items).All(item => item.DeclarationKind is null && item.Origin is null),
+            "GoogleSQL explicit targets and positional sets survive temporary DDL without unrelated hints");
+        check(Bind("DROP TABLE real_table; SELECT 1 UNION ALL SELECT 2;", ["setMapping"]).Edges.Count == 0 &&
+            Bind("CREATE TABLE real_table (x INT64); INSERT real_table(x) SELECT 1;", ["insertTarget"]).Edges.Count == 0,
+            "unsupported DDL still stops mapping-only requests");
         const string temp = "CREATE TEMP TABLE t AS SELECT s.id FROM ds.Source s; INSERT t (id) VALUES (1); " +
             "SELECT id FROM _SESSION.t; DROP TABLE IF EXISTS _SESSION.t; CREATE TEMP TABLE t (v INT64); SELECT v FROM t;";
         var script = Bind(temp, ["lineage", "trace"]);
@@ -711,6 +779,18 @@ internal static class GoogleSqlQueryHintChecks
         check(readers.Length == 2 && written.Edges.Single(e => written.Items[e.From].Origin is ["ds", "S", "id"]).To == readers[0].Id &&
             written.Edges.All(e => e.To != readers[1].Id || written.Items[e.From].Kind == "source"),
             "a temporary write no longer exposes the creating projection as the only source after the write");
+        const string declared = "CREATE TEMP TABLE t(n INT64); INSERT t(n) VALUES(1); SELECT n FROM t";
+        var readOffset = declared.LastIndexOf("SELECT", StringComparison.Ordinal);
+        foreach (var focus in new QueryHintSpan?[] { null, new(readOffset, readOffset + 6) })
+        {
+            var declaredGraph = Bind(declared, ["trace", "lineage"], focus: focus);
+            var column = declaredGraph.Items.Single(i => i is { Kind: "output", Form: null });
+            var consumer = declaredGraph.Items.Single(i => i.Origin is not null);
+            check(consumer.Origin is ["t", "n"] &&
+                declaredGraph.Edges.Contains(new QueryHintEdge("contributes", column.Id, consumer.Id, "syntax")) &&
+                declaredGraph.Items[consumer.Relation!.Value].DefinitionId == column.Scope,
+                "a written temporary table retains the column declaration as a trace site, including after a skipped write");
+        }
         var omitted = Bind("CREATE TEMP TABLE t AS SELECT s.id FROM ds.S s; INSERT t VALUES (9); SELECT id FROM t", ["lineage"]);
         check(omitted.Items.Where(i => i.DefinitionId is not null).Select(i => i.Usage).SequenceEqual(["write", "read"]) &&
             omitted.Edges.All(e => e.Kind == "contributes" && omitted.Items[e.From].Kind == "source"),
@@ -882,6 +962,20 @@ internal static class GoogleSqlQueryHintChecks
         check(Stars("SELECT * FROM Sales.FullWidth; SELECT * FROM Sales.orders") is
             { Reasons: ["budget"], Projections: null, Items.Count: 0, Edges.Count: 0 },
             "a second projection exceeding the cumulative column budget retires the whole graph");
+
+        const string mixedTemp = "CREATE TEMP TABLE `Té` AS SELECT 'x' AS Id; ";
+        foreach (var prefix in new[] { "WITH `Té` AS (SELECT 'x' AS Id) ", mixedTemp, mixedTemp + "DROP TABLE `Té`; " })
+        {
+            var scalar = Stars(prefix + "SELECT Id FROM `té`", "outputType", "lineage");
+            var combined = Stars(prefix + "SELECT Id, * FROM `té`", "outputType", "lineage", "starAction");
+            check(scalar.IsIncomplete && scalar.Items.All(i => i.Type?.Evidence != "index" && i.Origin is null) &&
+                combined.Projections is null && combined.Items.All(i => i.Type?.Evidence != "index" && i.Source is null) &&
+                Stars(prefix + "SELECT * FROM `té`").Projections is null,
+                "an uncertain mixed-case Unicode local name never falls back to an indexed table");
+        }
+        check(Stars("SELECT Id FROM `té`", "outputType").Items.Any(i => i.Type?.Evidence == "index") &&
+            Stars(mixedTemp + "SELECT * FROM Sales.`té`").Projections is [{ Path: [Project, Dataset, "té"] }],
+            "a mixed-case local guard does not hide independent exact catalog paths");
 
         const string create = "CREATE TEMP TABLE Orders AS SELECT 1 AS Id; ";
         foreach (var script in new[] { create + "SELECT * FROM Orders", create + "SELECT * FROM orders",

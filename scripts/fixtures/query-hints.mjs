@@ -192,7 +192,7 @@ async function configure(page, application, failures) {
   const mode = ui.control('outputType.mode')
   await expect(mode).toHaveValue('inherit')
   await mode.selectOption('always')
-  await expect(mode).toHaveAttribute('aria-description', /SQL Server · Always \(inline setting\)/)
+  await expect(mode).toHaveAttribute('aria-description', /SQL Server · Always \(per-hint setting\)/)
   await capture('inline')
   for (const [control, name] of [['starCount.duplicates', 'star-count'], ['starPreview.maxColumns', 'star-preview'], ['starAction.qualified', 'star-action']]) {
     await ui.control(control).focus()

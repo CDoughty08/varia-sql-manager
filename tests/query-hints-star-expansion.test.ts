@@ -100,6 +100,36 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
 }
 
 describe('query hint wildcard contract', () => {
+  it.each(['sqlserver', 'bigquery'] as const)('preserves token boundaries when expanding compact %s SQL', async provider => {
+    for (const [prefix, star, column] of [['SELECT', '*', 'id'], ['SELECT ', 'd.*', 'd.id']]) {
+      const text = prefix + star + 'FROM (SELECT 1 AS id) d'
+      for (const caller of ['hint', 'quick']) {
+        const fx = setup([], text, provider === 'bigquery')
+        if (caller === 'quick') await (await fx.quick())()
+        else {
+          const [site] = await fx.hints({
+            version: 1, provider, isIncomplete: true, reasons: ['unknownWidth'], edges: [],
+            items: [
+              { kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true },
+              { kind: 'source', id: 1, scope: 0, span: { start: text.indexOf('('), end: text.length },
+                name: { value: 'd', evidence: 'syntax' }, local: true },
+              { kind: 'star', id: 2, scope: 0, span: { start: prefix.length, end: prefix.length + star.length }, source: 1 }
+            ]
+          })
+          expect(site.columns.map(c => c.sql)).toEqual([column])
+          await site.invoke!()
+        }
+        expect(fx.state.text).toBe('SELECT ' + column + ' FROM (SELECT 1 AS id) d')
+        expect(fx.edit).toHaveBeenCalledOnce()
+        fx.fixes.dispose()
+      }
+    }
+    const [target] = findStarsInQuery('SELECT*FROM (SELECT 1 AS id) d', provider)
+    const options = { dialect: provider, defaults: {} }
+    expect((await expandStarTarget(target, { ...options, maxReplacementCharacters: 3 })).budgetExceeded).toBe(true)
+    expect((await expandStarTarget(target, { ...options, maxReplacementCharacters: 4 })).replacement).toBe(' id ')
+  })
+
   const accepts = (value: unknown, input: QueryHintsRequest = request) => {
     const result = queryHintsResultSchema.safeParse(value)
     return result.success && matchesQueryHintsRequest(result.data, input)
@@ -327,6 +357,17 @@ describe('passive stars and Quick Fix parity', () => {
         fx.fixes.dispose()
       }
     })
+
+  it('does not mistake a SQL Server collation for a projection alias', async () => {
+    for (const [tail, expected] of [
+      [' FROM dbo.T t) d', undefined], [' AS n FROM dbo.T t) d', 'n'], [' FROM dbo.T t) d(n)', 'n']
+    ] as const) {
+      const [target] = findStarsInQuery('SELECT * FROM (SELECT t.name COLLATE Latin1_General_CI_AS' + tail, 'sqlserver')
+      const lookup = vi.fn()
+      expect((await expandStarTarget(target, { dialect: 'sqlserver', defaults: {}, lookup })).replacement).toBe(expected)
+      expect(lookup).not.toHaveBeenCalled()
+    }
+  })
 
   it.each(['sqlserver', 'bigquery'] as const)('rejects an unnamed expression ending in a dotted path for %s', async dialect => {
     const [star] = findStarsInQuery('SELECT * FROM (SELECT 1 + s.value FROM (SELECT 1 AS value) s) d', dialect)
