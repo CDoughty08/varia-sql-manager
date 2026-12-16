@@ -160,13 +160,14 @@ function sliceLabels(run: QueryRunEvidence | RunPart, context: RunPresentation, 
       }
     }
   }
+  const resultsLabel = detailed('viewResults') ? 'View retained results' : 'View results'
   if (run.kind === 'select' && run.grid && visible('viewResults') && (!run.truncated || settings['textEditor.queryHints.viewResults.truncated'])) {
-    add('viewResults', (detailed('viewResults') ? 'View retained results' : 'View results') + truncation,
+    add('viewResults', resultsLabel + truncation,
       'Open the retained result grid' + truncation + limits)
   }
   if (run.kind === 'batch' && visible('viewResults')) {
     const count = batchResults(run, settings).length
-    if (count) add('viewResults', 'View results (' + count + ')', 'Choose a retained result grid')
+    if (count) add('viewResults', resultsLabel + ' (' + count + ')', 'Choose a retained result grid')
   }
   if ('historyId' in run && run.historyId && run.kind !== 'estimate' && visible('viewHistory') && settings['environment.queryHistory.enabled']
     && (run.kind !== 'run' || settings['textEditor.queryHints.viewHistory.includeBatch'])) {

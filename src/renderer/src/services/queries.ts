@@ -301,6 +301,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
    *  run starts and restores rebuild. */
   private readonly resetting = new Set<string>()
   private readonly gated = new Map<string, { readonly queryId: string; readonly stop: AbortController; readonly before: QueryState | undefined }>()
+  // Once Results begins, cancellation must finish the local run instead of restoring the previous grid.
+  private readonly dispatchingStatements = new Map<string, AbortController>()
   /** Each tab's re-attaches tried, by job and connection generation: a job is re-attached once per connection. */
   private readonly attachTried = new Map<string, Map<string, number>>()
   // A Job History request belongs to one tab and attach key. Held jobs and retries never carry it.
@@ -1620,7 +1622,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       }
       builtParams = built
       queryParameters = built.parameters
-      if (lens && queryParameters?.length && (cte || !built.proof?.slots.length)) return
+      if (lens && queryParameters?.length && (cte || !built.proof?.slots.length)) {
+        this.notify?.('Use Execute to run a statement with unverified BigQuery parameters.')
+        return
+      }
     }
     if (this.executionVersion(tabId) !== version) return
     const queryId = crypto.randomUUID(), before = withoutEstimate(this.getSnapshot()[tabId]), previous = before?.session, previousBigQuery = before?.bigQuerySession
@@ -1652,6 +1657,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     this.clearTxnWarningTimer(tabId)
     const previousTxn = before?.transaction?.connectionId === connection.id ? { ...before.transaction, actionError: undefined } : undefined
     const willGate = !preview && !attach && (this.safetyGate || bigQuery && this.costGate)
+    // Publishing running may synchronously trigger Cancel before the safety gate starts.
+    const reservation = lens ? new AbortController() : undefined
+    if (reservation) this.gated.set(tabId, { queryId, stop: reservation, before })
     const atGate = this.getSnapshot()[tabId]
     this.update(tabId, {
       ...willGate ? estimateDuringGate(atGate) : {},
@@ -1662,6 +1670,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       session: previous, ...previousBigQuery ? { bigQuerySession: previousBigQuery } : {}, ...previousTxn ? { transaction: previousTxn } : {},
       ...atGate?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...held?.length ? { jobs: held } : {}
     })
+    if (reservation && (reservation.signal.aborted || this.disposed || this.getSnapshot()[tabId]?.running?.queryId !== queryId)) return
     // The text's version and scope as sent, read before the gate: an edit while it waits must not make the run's error
     // locations point into the edited text.
     const revision = this.documents.revision(tabId)
@@ -1671,8 +1680,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       : 'selection' as const
     // Safety & Read-Only pre-flight runs BEFORE BigQuery dry-run / cost prompts so blocked or cancelled queries cost nothing.
     if (this.safetyGate && !preview && !attach) {
-      const stop = new AbortController()
-      this.gated.set(tabId, { queryId, stop, before })
+      const stop = reservation ?? new AbortController()
+      if (!reservation) this.gated.set(tabId, { queryId, stop, before })
       const stopped = new Promise<undefined>(resolve => { stop.signal.addEventListener('abort', () => resolve(undefined), { once: true }) })
       let safetyResult: SafetyGateResult = { allowed: true }
       try {
@@ -1734,6 +1743,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       if (!run || lens && (!lens.current() || !approved?.current())) { this.stopGated(tabId, queryId); return }
       this.gated.delete(tabId)
     }
+    // Snapshot, result and query.started listeners may cancel before the first IPC send.
+    if (reservation) this.dispatchingStatements.set(queryId, reservation)
     // The estimate the job prompt names: the dry run of the text sent (the gate's), never the whole document's or an
     // earlier text's.
     // The mode as it is now: the user may have switched it while the cost prompt waited (the switch ended the session then).
@@ -1779,6 +1790,13 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         throw new Error('The statement context changed. Review the query and try again.')
       const runHints = lens ? { ...lens.request, schema: observation?.schema ?? false, guarded: true as const,
         ...approved && { estimateEpoch: approved.epoch } } : observation
+      if (reservation) {
+        this.dispatchingStatements.delete(queryId)
+        if (reservation.signal.aborted || this.disposed || this.getSnapshot()[tabId]?.running?.queryId !== queryId) {
+          code = 'CANCELLED'
+          throw new Error('Statement cancelled before execution.')
+        }
+      }
       submitted = true
       const response = attach ? await this.attachRequest(tabId, queryId, connection.id, jobKey!, attach, options, origin === 'recover')
         : await this.api.execute({ connectionId: connection.id, sessionId: tabId, ...target, sql, startLine, ...bigQuery && startColumn > 1 ? { startColumn } : {}, queryId, ...jobKey ? { jobKey } : {},
@@ -1802,7 +1820,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         error = response.error; code = response.code
         if (code === 'READ_ONLY_VIOLATION' && readOnly && !cte) this.setReadOnlyBlocked(tabId, [], error)
       }
-    } catch (failure) { error = errorText(failure) }
+    } catch (failure) {
+      if (reservation) this.dispatchingStatements.delete(queryId)
+      error = errorText(failure)
+    }
     if (this.disposed) return
     let singleHistoryRecorded = false
     const recordSingleHistory = (): void => {
@@ -2068,6 +2089,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     this.runEvidence?.invalidate(tabId)
     // Still waiting on its estimate or cost prompt: nothing was sent, so stopping it is local.
     if (this.stopGated(tabId, running.queryId)) return
+    const pending = this.dispatchingStatements.get(running.queryId)
+    if (pending) { pending.abort(); return }
     try {
       const response = await this.api.cancel(running.queryId)
       if (!response.ok) throw new Error(response.error)
