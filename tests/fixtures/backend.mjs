@@ -87,7 +87,7 @@ import { decodeControl, encodeControl } from '../../src/shared/ipc/wire/msgpack.
 import { decodePage, encodePage } from '../../src/shared/ipc/wire/pages.ts'
 import { copyText, exportText, isHidden, validTurn } from '../../src/shared/results/text-writer.ts'
 import { parseDirective, shapes } from './backend/shapes.mjs'
-import { hintJob, hintJobDetails, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
+import { batchJobDetails, cteOutput, describeOutputReply, hintBatch, hintJob, hintJobDetails, hintRead, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
 import { backendMethods } from '../../src/shared/ipc/methods.ts'
 import { nameKey } from '../../src/shared/ordinal-casing.ts'
 import { gunzipSync } from 'node:zlib'
@@ -324,6 +324,8 @@ const waitingScripts = new Map()
 // Each tab's session: its SPID, open transaction count and compile-only options, until query.session.close or its
 // connection's disconnect.
 const sessions = new Map()
+// Only a completed hint run proves reuse. A BigQuery dry run carries the tab ID even before the first job.
+const hintSessions = new Map()
 let nextSpid = controlDirectory && existsSync(join(controlDirectory, 'wide-session-ids')) ? 10000 : 51
 /** Applies a script's BEGIN TRAN, COMMIT and ROLLBACK to its session, as SQL Server would count them in @@TRANCOUNT. */
 function runInSession({ sessionId, connectionId, sql }) {
@@ -408,6 +410,13 @@ function bigQueryLookup(request, tierMode = false) {
   if (!dataset) return { state: 'absent', path: request.path, items: [], truncated: false }
   const objects = bigQueryIndex[project][dataset]
   if (objectName === undefined) return answer([project, dataset], Object.keys(objects).sort().map(name => ({ name, kind: objects[name].kind })))
+  // Resolve these exact wide-table fixtures without changing the ordinary catalog list.
+  if (project === 'varia-fake' && dataset === 'sales' && (objectName === 'daily_metrics' || objectName === 'daily_metrics_archive')) {
+    const length = objectName === 'daily_metrics' ? 18 : 201
+    return answer([project, dataset, objectName], Array.from({ length }, (_, index) => ({
+      name: 'measure_' + (index + 1), kind: 'bqColumn', type: 'INT64'
+    })), { name: objectName, kind: 'bqTable', detailed: true, bytes: 128 * 1024 * 1024 })
+  }
   const name = bigQueryNamed(Object.keys(objects), objectName)
   if (!name) return { state: 'ready', path: [project, dataset], items: [], truncated: false }
   const { columns, kind, ...facts } = objects[name]
@@ -459,7 +468,8 @@ function sqlServerLookup(request) {
   const key = Object.keys(sqlServerLookupTables).find(name => name.toLowerCase() === objectName.toLowerCase())
   if (!key || resolvedSchema.toLowerCase() !== 'dbo') return { state: 'ready', path: [database, resolvedSchema], items: [], truncated: false }
   const entry = sqlServerLookupTables[key]
-  return { state: 'ready', path: [database, 'dbo', entry.object.name], items: entry.items, truncated: false, object: entry.object }
+  return { state: 'ready', path: [database, 'dbo', entry.object.name], items: entry.items, truncated: false,
+    object: request.prefix ? entry.object : { ...entry.object, starVisibilityKnown: true } }
 }
 const databaseRows = async () => await controlled('spaced-databases') ? [...workbenchDatabases, ...spacedDatabases] : workbenchDatabases
 const serverRoles = ['##MS_DatabaseConnector##', '##MS_LoginManager##', 'bulkadmin', 'dbcreator', 'public', 'securityadmin', 'serveradmin', 'sysadmin']
@@ -1803,9 +1813,10 @@ function sessionTableResult(spec, prefix, rows) {
 }
 function hintJobSample(live, probe) {
   const spec = liveProbes[probe.probe]
+  const pinned = batchJobDetails(live.args.jobs?.[0]?.jobId)?.job ?? hintJobDetails.job
   const result = sessionTableResult(spec.tables[0], '', [{
-    ...hintJob, job: hintJob.jobId, mine: '1', hidden: '0', children: '0', state: 'Done', type: 'Query',
-    statement: 'SELECT', created: '2026-11-21 10:00:00', duration: '42 ms', user: 'ana@example.com'
+    ...pinned, job: pinned.jobId, parent: pinned.parentJobId, mine: '1', hidden: '0', children: String(pinned.childCount ?? 0), state: 'Done', type: 'Query',
+    statement: pinned.statement, created: '2026-11-21 10:00:00', duration: '42 ms', user: 'ana@example.com'
   }])
   const retired = live.kept.get(probe.probe)
   if (retired) stored.delete(retired[0])
@@ -2978,11 +2989,21 @@ async function workbench(id, method, params, credit) {
   switch (method) {
     case 'system.health': return respond(id, { protocolVersion: 2, runtime: 'fake', platform: process.platform, smoVersion: 'fake', sqlClientVersion: 'fake', sqliteVersion: '3.0.0' })
     case 'bigquery.dryRun': {
-      if (!params.hintEvidence || params.sql.replaceAll('\r\n', '\n') !== hintSamples.bigquery) {
-        return respond(id, { faked: true, bytesProcessed: 0 })
+      if (!workbenchConnections.get(params.connectionId)?.bigQuery) return respond(id, { faked: true, bytesProcessed: 0 })
+      const inSession = !!params.sessionId && hintSessions.get(params.sessionId)?.connectionId === params.connectionId
+      const sql = params.sql?.replaceAll('\r\n', '\n')
+      if (sql === hintBatch.bigquery) return respond(id, { bytesProcessed: 1024, bytesPresent: true, statementType: 'SCRIPT', inSession })
+      if (params.hintEvidence === 'execute' && (sql === cteOutput('bigquery') || sql === cteOutput('bigquery', 'basis')))
+        return respond(id, { bytesProcessed: 1024, bytesPresent: true, statementType: 'SELECT', inSession,
+          contextEpoch: 'c'.repeat(params.sessionId ? 64 : 32) })
+      if (params.hintEvidence === 'execute' && sql === hintRead.bigquery) {
+        return respond(id, { bytesProcessed: 5 * 2 ** 30, statementType: 'SELECT', bytesPresent: true,
+          inSession, contextEpoch: 'b'.repeat(params.sessionId ? 64 : 32) })
       }
+      if (sql !== hintSamples.bigquery) return respond(id, { faked: true, bytesProcessed: 0 })
+      if (!params.hintEvidence) return respond(id, { bytesProcessed: 1024, statementType: 'SELECT' })
       return respond(id, {
-        bytesProcessed: 5 * 2 ** 30, statementType: 'SELECT', bytesPresent: true, inSession: false,
+        bytesProcessed: 5 * 2 ** 30, statementType: 'SELECT', bytesPresent: true, inSession,
         contextEpoch: 'a'.repeat(params.sessionId ? 64 : 32),
         ...params.hintEvidence === 'schema' ? { schemaComplete: true, schema: [
           { name: 'id', type: 'INT64', mode: 'REQUIRED' }, { name: 'customer', type: 'STRING', mode: 'NULLABLE' }
@@ -3121,6 +3142,13 @@ async function workbench(id, method, params, credit) {
     case 'language.classifySafety': {
       const sql = String(params?.sql ?? '')
       const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
+      const generated = sql.replaceAll('\r\n', '\n')
+      if (params.ctePreviewRows === 7 && (generated === cteOutput(dialect) || generated === cteOutput(dialect, 'basis')))
+        return respond(id, { dialect, readOnlySafe: true, hasSyntaxErrors: false, verifiedCteRead: true, statements: [
+          { kind: dialect === 'bigquery' ? 'WITH ... SELECT' : 'SELECT', category: 'readOnly', readOnlyAllowed: true, tempOnly: false,
+            startLine: 1, endLine: generated.split('\n').length, startColumn: 1, endColumn: generated.split('\n').at(-1).length + 1,
+            batchNumber: 1, summary: 'CTE SELECT query' }
+        ] })
       const baseLine = Math.max(1, Number(params?.startLine) || 1)
       const allowDeclare = !!params?.allowDeclareInReadOnly
       const statements = []
@@ -3277,6 +3305,7 @@ async function workbench(id, method, params, credit) {
       })
     }
     case 'language.queryHints': return respond(id, queryHintReply(params))
+    case 'language.describeOutput': return respond(id, describeOutputReply(params, workbenchConnections.get(params.connectionId)))
     case 'language.status': {
       if (await controlled('language-status-fail')) return fail(id, 'BACKEND_UNAVAILABLE', 'SQL language provider availability check failed.')
       const configured = await controlled('language-enabled')
@@ -3352,7 +3381,9 @@ async function workbench(id, method, params, credit) {
     }
     case 'plans.estimate': {
       const xml = await controlled('estimate-notice', true) ? fixturePlanXml + '<!-- estimate-notice -->' : fixturePlanXml
-      return respond(id, { plans: [{ xml, batchNumber: 1, iteration: 1 }], database: params.database })
+      const observed = params.observeScope && params.sql?.replaceAll('\r\n', '\n') === hintSamples.sqlserver
+      return respond(id, { plans: [{ xml, batchNumber: 1, iteration: 1 }], database: params.database,
+        ...observed ? { scope: { requestId: params.requestId, start: 0, end: params.sql.length, wholeRun: false } } : {} })
     }
     case 'query.parse': {
       const startLine = params.startLine ?? 1
@@ -3479,6 +3510,7 @@ async function workbench(id, method, params, credit) {
     case 'connections.preview': return respond(id, { connectionString: 'Data Source=' + params.server })
     case 'connections.disconnect':
       for (const [sessionId, session] of sessions) if (session.connectionId === params.connectionId) sessions.delete(sessionId)
+      for (const [sessionId, session] of hintSessions) if (session.connectionId === params.connectionId) hintSessions.delete(sessionId)
       for (const live of [...lives.values()]) if (live.connectionId === params.connectionId) endLive(live, 'disconnected')
       if (indexedConnections.delete(params.connectionId)) reportIndexMemory()
       return respond(id, { disconnected: workbenchConnections.delete(params.connectionId) })
@@ -3486,6 +3518,7 @@ async function workbench(id, method, params, credit) {
       if (params.transaction === 'commit' && sessions.get(params.sessionId)?.transactions && await controlled('fail-commit')) {
         return fail(id, 'SQL_ERROR', 'The transaction was not committed, and the query stays open. Msg 3930, Level 16, State 1\nThe current transaction cannot be committed.')
       }
+      hintSessions.delete(params.sessionId)
       return respond(id, { closed: sessions.delete(params.sessionId) })
     }
     case 'query.session.state': {
@@ -3748,13 +3781,12 @@ async function workbench(id, method, params, credit) {
   const connection = workbenchConnections.get(params.connectionId)
   if (!connection) return fail(id, 'NOT_CONNECTED', 'Connect to a SQL Server first.')
   switch (method) {
-    case 'bigquery.dryRun':
-      if (connection.bigQuery && params.sql?.replaceAll('\r\n', '\n') === hintSamples.bigquery)
-        return respond(id, { bytesProcessed: 1024, statementType: 'SELECT' })
-      break
+
     case 'bigquery.jobs.get':
       if (connection.bigQuery && params.jobId === hintJob.jobId && params.location === hintJob.location)
         return respond(id, hintJobDetails)
+      if (connection.bigQuery && params.location === hintJob.location && batchJobDetails(params.jobId))
+        return respond(id, batchJobDetails(params.jobId))
       break
     case 'databases.list': return respond(id, await databaseRows())
     case 'scripting.script': return respond(id, { text: 'CREATE TABLE dbo.Orders (Id int);', database: params.targets[0].database ?? 'master', warnings: [], commands: 1, elapsedMs: 1 })
@@ -3904,12 +3936,26 @@ GO
       beginQuery(params.sessionId)
       const hint = runHintFixture(params, connection.bigQuery, column)
       if (hint) {
+        const previous = hintSessions.get(params.sessionId)
+        if (params.runHints.session === 'reuse' &&
+            (previous?.connectionId !== params.connectionId || previous.epoch !== params.runHints.contextEpoch))
+          return fail(id, 'STALE', 'The query hint session changed.')
         if (!connection.bigQuery) {
           runInSession(params)
           write(FrameKind.EVENT, id, 0, { type: 'session.opened', ...probe(params.sessionId) })
         }
+        if (params.includeActualPlan && !connection.bigQuery) {
+          const plan = { columns: [{ ...column('Microsoft SQL Server 2005 XML Showplan', 'xml'), role: 'plan' }],
+            rows: [[fixturePlanXml]], kind: 'executionPlan' }
+          hint.patch.planSets = [describe(storeResult(plan, 0))]
+        }
         const result = summary(id, params.database ?? params.dataset ?? '', hint.sets, { ...hint.patch, ...connection.bigQuery ? {} : probe(params.sessionId) })
-        return respond(id, { ...result, runProof: { ...hint.proof, resultId: result.resultSets[0]?.resultId } })
+        if (!hint.proof) return respond(id, result)
+        if (!params.noSession) hintSessions.set(params.sessionId, { connectionId: params.connectionId, epoch: hint.proof.contextEpoch })
+        const runProof = hint.proof.parts
+          ? { ...hint.proof, parts: hint.proof.parts.map(part => ({ ...part, resultId: result.resultSets[part.index].resultId })) }
+          : { ...hint.proof, resultId: result.resultSets[0]?.resultId }
+        return respond(id, { ...result, runProof })
       }
       runInSession(params)
       write(FrameKind.EVENT, id, 0, { type: 'session.opened', ...probe(params.sessionId) })

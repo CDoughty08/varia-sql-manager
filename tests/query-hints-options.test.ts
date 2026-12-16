@@ -22,18 +22,40 @@ const gap = 'textEditor.queryHints.appearance.maxGap'
 const width = 'textEditor.queryHints.appearance.maxWidth'
 const size = 'textEditor.sql.tabSize'
 
-it('registers the working projection controls and no future settings', () => {
+it('registers the working projection and inspection controls and no future settings', () => {
   expectTypeOf<Extract<SettingKey, `textEditor.queryHints.${string}`>>().toEqualTypeOf<ActiveHintKey>()
   expectTypeOf<SettingsValues[typeof output]>().toEqualTypeOf<'inherit' | 'off' | 'smart' | 'onDemand' | 'statement' | 'always'>()
-  expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.outputType.windows' | 'textEditor.queryHints.ctePreview.mode'>>().toBeNever()
-  expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal', 'scanBytes', 'scanCost', 'estimateDetails', 'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob'])
+  expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.viewPlan.bigquery.mode' | 'textEditor.queryHints.viewPlan.children'>>().toBeNever()
+  expect(settingsPatchSchema.safeParse({ 'textEditor.queryHints.nullability.states': 'changed' }).success).toBe(true)
+  expect(defaultSettings['textEditor.queryHints.nullability.states']).toBe('nullable')
+  expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage', 'starCount', 'starPreview', 'starAction', 'argument', 'relationship', 'partialKey', 'implicitConversion', 'narrowing',
+    'cteColumns', 'cteReferences', 'cteSchema', 'tempColumns', 'tempReads', 'tempWrites', 'tempSchema',
+    'objectKind', 'objectColumns', 'objectIndexes', 'objectPeek', 'describeSchema', 'scanBytes', 'scanCost', 'estimateDetails',
+    'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewHistory', 'viewPlan', 'viewJob', 'ctePreview'])
   expect(settingKeys.filter(key => key.startsWith('textEditor.queryHints.'))).toEqual(activeHintSettings.definitions.map(def => def.key))
-  for (const key of ['outputType.computed', 'outputType.aggregates', 'outputType.windows', 'outputType.ctes', 'nullability.origin', 'ctePreview.mode']) {
+  for (const key of ['outputType.computed', 'outputType.aggregates', 'outputType.windows', 'nullability.origin',
+    'setMapping.typeDetail', 'insertTarget.targetType', 'implicitConversion.writes', 'narrowing.encoding', 'narrowing.certain']) {
+    expect(settingsPatchSchema.safeParse({ ['textEditor.queryHints.' + key]: true }).success).toBe(true)
+  }
+  const depth = 'textEditor.queryHints.outputType.depth'
+  expectTypeOf<SettingsValues[typeof depth]>().toEqualTypeOf<number>()
+  for (const value of [-1, 0, 1, 8, 9, 1.5]) {
+    expect(settingsPatchSchema.safeParse({ [depth]: value }).success).toBe(Number.isInteger(value) && value >= 0 && value <= 8)
+  }
+  for (const key of ['viewPlan.bigquery.mode', 'viewPlan.children', 'viewPlan.showJobId', 'objectIndexes.bigquery.mode']) {
     expect(settingsPatchSchema.safeParse({ ['textEditor.queryHints.' + key]: true }).success).toBe(false)
     expect(Object.hasOwn(defaultSettings, 'textEditor.queryHints.' + key)).toBe(false)
   }
+  for (const id of ['lastRun', 'duration', 'rowCount', 'viewResults'] as const)
+    expect(defaultSettings[`textEditor.queryHints.${id}.includeBatch`]).toBe(false)
+  expect(defaultSettings['textEditor.queryHints.viewJob.children']).toBe(true)
+  expect(defaultSettings['textEditor.queryHints.appearance.statementDensity']).toBe('compact')
+  expect(defaultSettings['textEditor.queryHints.appearance.actionCap']).toBe(4)
+  expect(defaultSettings['textEditor.queryHints.appearance.objectSite']).toBe('statement')
   expect(defaultSettings['textEditor.queryHints.enabled']).toBe(true)
   expect(defaultSettings['textEditor.queryHints.defaultMode']).toBe('smart')
+  expect(defaultSettings['textEditor.queryHints.viewHistory.includeBatch']).toBe(false)
+  expect(defaultSettings['textEditor.queryHints.viewPlan.kind']).toBe('both')
 })
 
 it('guards all keys in a mixed save from first touch, including unfinished numbers, and skips session fallbacks', () => {
@@ -126,6 +148,24 @@ describe('Query Hints in Tools › Options', () => {
     expect(button('Modified (0)')).toBeDefined()
   })
 
+  it('saves statement settings independently and gates SQL Server index counts by provider', async () => {
+    const { update } = await mount('statement')
+    const read = 'textEditor.queryHints.tempReads.countBy', list = 'textEditor.queryHints.cteReferences.list'
+    const peek = 'textEditor.queryHints.objectPeek.mode'
+    await enter(field(read)!, 'reference')
+    expect(field('textEditor.queryHints.tempWrites.countBy')?.value).toBe('statement')
+    await click(field(list)!)
+    await enter(field(peek)!, 'always')
+    expect(field(peek)?.getAttribute('aria-description')).toContain('Always (statement setting)')
+    await page('bigquery')
+    expect(field('textEditor.queryHints.objectIndexes.bigquery.mode')).toBeNull()
+    await page('sqlserver')
+    expect(field('textEditor.queryHints.objectIndexes.sqlserver.mode')?.value).toBe('inherit')
+    await click(button('Apply'))
+    expect(update).toHaveBeenCalledExactlyOnceWith({ [read]: 'reference', [list]: false, [peek]: 'always' },
+      { [read]: 'statement', [list]: true, [peek]: 'inherit' })
+  })
+
   it('focuses an individual option, resets that hint and its overrides, then resets just one provider', async () => {
     const { update } = await mount('inline', { [output]: 'always', [engine]: 'off', [nulls]: 'smart', [ordinal]: 'off' }, output)
     expect(document.activeElement).toBe(field(output))
@@ -134,6 +174,7 @@ describe('Query Hints in Tools › Options', () => {
     await click(button('Apply'))
     expect(update).toHaveBeenCalledExactlyOnceWith({ [output]: null, [engine]: null }, { [output]: 'always', [engine]: 'off' })
     await page('bigquery')
+    expect(field(engine)?.getAttribute('aria-description')).toContain('[INT64]')
     await enter(field(engine)!, 'off')
     await click(button('Reset Page'))
     expect(button('Apply').disabled).toBe(true)
@@ -175,8 +216,95 @@ describe('Query Hints in Tools › Options', () => {
     await enter(field(gap)!, '')
     await click(field(align)!)
     expect(field(gap)).toBeNull()
+    expect(button('Modified (1)')).toBeDefined()
+    expect(host.textContent).toContain('Maximum alignment gap · 12 (pending while hidden)')
     await click(button('Apply'))
     expect(update).toHaveBeenCalledExactlyOnceWith({ [gap]: 12 }, { [gap]: 20 })
+  })
+
+  it('lets Modified revert a page reset on a hidden field without exposing an inapplicable control', async () => {
+    const { update } = await mount('appearance', { [gap]: 12 })
+    await click(button('Reset Page'))
+    await click(button('Modified (1)'))
+    expect(field(gap)).toBeNull()
+    expect(host.textContent).toContain('Maximum alignment gap · 20 (pending while hidden)')
+    await click(button('Revert Maximum alignment gap'))
+    expect(button('Modified (0)')).toBeDefined()
+    expect(button('Apply').disabled).toBe(true)
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it('protects the draft through a pending keyboard save and restores editing and focus on failure', async () => {
+    const { settings, update } = await mount('general')
+    let fail!: () => void
+    update.mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject(new Error('Could not save preferences')) }))
+    const pause = field('textEditor.queryHints.typingPause')!
+    const form = pause.closest('form')!
+    const press = async (target: HTMLElement, key: string) => {
+      await act(async () => { target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+    }
+    await act(async () => pause.focus())
+    await enter(pause, '300')
+    await press(pause, 'Enter')
+    expect(document.activeElement).toBe(form)
+    expect(pause.closest('[inert]')).not.toBeNull()
+    expect(button('Use preset').closest('[inert]')).not.toBeNull()
+    expect(button('Reset Page').disabled).toBe(true)
+    await press(form, 'Enter')
+    await press(form, 'Escape')
+    expect(update).toHaveBeenCalledOnce()
+    expect(settings.dialog.getSnapshot().open).toBe(true)
+    await act(async () => fail())
+    expect(pause.closest('[inert]')).toBeNull()
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Could not save preferences')
+    expect(document.activeElement).toBe(pause)
+    expect(pause.value).toBe('300')
+    await enter(pause, '350')
+    await click(button('Apply'))
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(button('Modified (0)')).toBeDefined()
+    expect(button('Reset Page').disabled).toBe(false)
+  })
+
+  it('retains an ordinary conflict through reverting the last hint until the user explicitly resolves it', async () => {
+    const { update, push } = await mount('inline')
+    await enter(field(output)!, 'always')
+    await search('Tab size')
+    await enter(field(size)!, '3')
+    await search('')
+    await push({ [size]: 8 })
+    await click(button('Apply'))
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Tab size')
+    await enter(field(output)!, 'inherit')
+    await click(button('Apply'))
+    expect(update).toHaveBeenLastCalledWith({ [size]: 3 }, { [size]: defaultSettings[size] })
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Tab size')
+    await click(button('Keep my changes'))
+    await click(button('Apply'))
+    expect(update).toHaveBeenLastCalledWith({ [size]: 3 }, { [size]: 8 })
+    await search('Tab size')
+    await enter(field(size)!, '5')
+    await click(button('Apply'))
+    expect(update).toHaveBeenLastCalledWith({ [size]: 5 })
+  })
+
+  it('retires resolved conflicts before accepting saved values for the remaining fields', async () => {
+    const { update, push } = await mount('inline')
+    await enter(field(output)!, 'always')
+    await enter(field(ordinal)!, 'off')
+    await push({ [output]: 'statement', [ordinal]: 'onDemand' })
+    await click(button('Apply'))
+    const alert = () => host.querySelector('[role="alert"]')
+    expect(alert()?.textContent).toContain('Output type · Visibility')
+    await enter(field(output)!, 'statement')
+    expect(alert()?.textContent).not.toContain('Output type · Visibility')
+    expect(alert()?.textContent).toContain('Ordinal column references · Visibility')
+    await enter(field(output)!, 'smart')
+    await click(button('Use saved values'))
+    expect(field(output)?.value).toBe('smart')
+    expect(field(ordinal)?.value).toBe('onDemand')
+    await click(button('Apply'))
+    expect(update).toHaveBeenLastCalledWith({ [output]: 'smart' }, { [output]: 'statement' })
   })
 
   it.each([true, false])('keeps unrelated edits when choosing whether to retain a conflicting draft (%s)', async keep => {

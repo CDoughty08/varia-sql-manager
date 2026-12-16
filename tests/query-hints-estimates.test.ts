@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { estimateLabels, estimateOverlay, estimateStatement, type EstimatePresentation } from '../src/renderer/src/editor/query-hint-estimates'
+import { activeScope } from '../src/renderer/src/editor/query-hint-projections'
 import type { BigQueryEstimateEvidence } from '../src/renderer/src/services/bigquery-estimate-evidence'
 import type { QueryHintsResult } from '../src/shared/query-hints/ipc'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
@@ -19,7 +20,7 @@ const estimate: BigQueryEstimateEvidence = { id: 1, contextEpoch: 'e'.repeat(32)
 function render(prefs: Partial<SettingsValues> = {}, change: Partial<BigQueryEstimateEvidence> = {}, context: Partial<EstimatePresentation> = {}) {
   let details: readonly string[] | undefined
   const items = estimateLabels({ ...estimate, ...change }, {
-    anchor: { lineNumber: 1, column: 12 }, caret: 12, span, view: { provider: 'bigquery' }, selections: [], thresholdGiB: 4,
+    anchor: { lineNumber: 1, column: 12 }, current: true, span, view: { provider: 'bigquery' }, selections: [], thresholdGiB: 4,
     settings: {
       ...defaultSettings, 'textEditor.googleSql.dryRunDiagnostics': true, 'textEditor.queryHints.defaultMode': 'always',
       ...prefs
@@ -55,7 +56,7 @@ describe('BigQuery estimate labels', () => {
     expect(render({ 'textEditor.queryHints.enabled': false }).items).toEqual([])
     expect(render({}, {}, { view: { provider: 'sqlserver' } }).items).toEqual([])
     expect(render({}, {}, { view: { provider: 'bigquery', muted: true } }).items).toEqual([])
-    expect(render({ 'textEditor.queryHints.defaultMode': 'statement' }, {}, { caret: 0 }).items).toEqual([])
+    expect(render({ 'textEditor.queryHints.defaultMode': 'statement' }, {}, { current: false }).items).toEqual([])
     expect(render({ 'textEditor.queryHints.scanBytes.scope': 'selection' }).labels).toEqual(['Estimated $0.03', 'View estimate'])
     expect(render({ 'textEditor.queryHints.scanBytes.scope': 'selection' }, {}, { selections: [span] }).items).toHaveLength(3)
   })
@@ -67,6 +68,29 @@ describe('BigQuery estimate labels', () => {
     expect(render({ 'textEditor.queryHints.scanCost.thresholdOnly': true, 'textEditor.queryHints.estimateDetails.thresholdOnly': true },
       {}, { thresholdGiB: 5 }).labels).toEqual(['Estimated 5.00 GiB'])
     expect(render({ 'textEditor.queryHints.scanBytes.unit': 'tib' }, { bytesProcessed: 1 }).labels[0]).toBe('Estimated < 0.01 TiB')
+    const small = render({ 'textEditor.queryHints.scanBytes.unit': 'tib' }, { bytesProcessed: 1, incomplete: 'lowerBound' })
+    expect(small.labels).toEqual(['Lower bound · < 0.01 TiB', 'Lower bound · < $0.01', 'View estimate'])
+    expect(small.details?.join(' ')).not.toContain('At least <')
+  })
+
+  it('uses only the verified statement slice, including when two SELECTs share a caret boundary', () => {
+    const text = 'SELECT a;SELECT a'
+    const first = { start: 0, end: 9 }, second = { start: 9, end: text.length }
+    const pair: QueryHintsResult = { ...facts, items: [
+      { kind: 'scope', id: 0, span: first, returnsRows: true },
+      { kind: 'output', id: 1, form: 'column', scope: 0, ordinal: 1, span: { start: 7, end: 8 } },
+      { kind: 'scope', id: 2, span: second, returnsRows: true },
+      { kind: 'output', id: 3, form: 'column', scope: 2, ordinal: 1, span: { start: 16, end: 17 } }
+    ] }
+    const scopes = pair.items.filter(item => item.kind === 'scope')
+    expect(activeScope(scopes, second.start)).toBe(2)
+    expect(activeScope(scopes.slice(0, 1), first.end)).toBe(0)
+    expect(activeScope(scopes, second.end)).toBe(2)
+    const preview = { ...estimate, kind: 'statement' as const, span: second, schema: [{ name: 'a', type: 'INT64', mode: 'REQUIRED' as const }] }
+    expect(estimateStatement(pair, second, text)?.id).toBe(2)
+    expect([...estimateOverlay(pair, 2, preview, 1)!.keys()]).toEqual([3])
+    expect(estimateOverlay(pair, 0, preview, 1)).toBeUndefined()
+    expect(estimateOverlay(pair, 2, { ...preview, span: { start: 0, end: text.length } }, 1)).toBeUndefined()
   })
 
   it('rejects siblings, unrelated trivia, incompletely covered inputs and a non-SELECT root', () => {

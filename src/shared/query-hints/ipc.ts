@@ -2,7 +2,10 @@ import { z } from 'zod'
 import { bigQueryNameRules, isBigQueryName } from '../bigquery/names'
 import { languageLimits, languageRefreshRequestSchema } from '../language-service'
 import { queryHintCatalog, queryHintIds } from './catalog'
+import { describeLimits } from './describe'
+import { ctePreviewLimits, queryCteAnchorSchema, validCteAnchors } from './cte-preview'
 import { hintBoundary, hintGraphShape, hintLabelSchema, hintSpanSchema, queryHintLimits, validHintGraph } from './facts'
+export type { QueryCteAnchor } from './cte-preview'
 
 export const hintAnalysisLimits = { concurrent: 2, editMs: 500, cacheBytes: 16 * 1024 * 1024 } as const
 
@@ -42,6 +45,7 @@ export const queryHintsResultSchema = hintGraphShape.extend({
   executions: z.array(execution).min(1).max(100).optional(),
   version: languageRefreshRequestSchema.shape.version,
   attachSequence: z.int().nonnegative().optional(),
+  ctePreviews: z.array(queryCteAnchorSchema).min(1).max(ctePreviewLimits.definitions).optional(),
   coldDatabases: z.array(coldKey).min(1).max(languageLimits.coldDatabases).optional(),
   coldTruncated: z.literal(true).optional(),
   coldCount: z.int().positive().max(queryHintLimits.items).optional()
@@ -69,7 +73,38 @@ export function matchesQueryHintsRequest(result: QueryHintsResult, request: Quer
   }
   if (result.version !== request.version || result.provider !== request.context.providerId ||
     (!connected && result.attachSequence !== undefined)) return false
+  if ((request.focus || result.attachSequence === undefined || !request.families.includes('describeSchema') ||
+      request.text.length > describeLimits.characters || request.text.includes('\0')) &&
+      result.items.some(item => item.kind === 'scope' && item.describeCandidate)) return false
+  if (result.projections && (result.attachSequence === undefined || !request.families.some(id =>
+    id === 'starPreview' || id === 'starCount' || id === 'starAction' || id === 'insertTarget' ||
+    id === 'setMapping' || id === 'trace' || id === 'lineage' || id === 'implicitConversion' || id === 'narrowing') ||
+    !request.families.includes('starPreview') && result.projections.some(p => p.types))) return false
+  const requested = new Set(request.families)
+  for (const node of result.items) {
+    if (node.kind === 'source' && node.object) {
+      if (result.attachSequence === undefined || !request.families.some(id => id === 'objectKind' || id === 'objectPeek' ||
+        id === 'objectColumns' || id === 'objectIndexes') || node.object.columns !== undefined && !requested.has('objectColumns') ||
+        node.object.indexes !== undefined && !requested.has('objectIndexes')) return false
+    }
+    if (node.kind === 'scope') {
+      const cte = node.declarationKind === 'cte'
+      if (node.columnsComplete && !(cte ? requested.has('cteColumns') || requested.has('cteSchema') :
+        requested.has('tempColumns') || requested.has('tempSchema'))) return false
+      if (node.referencesComplete && !(cte ? requested.has('cteReferences') :
+        requested.has('tempReads') || requested.has('tempWrites'))) return false
+    }
+  }
   const encoder = new TextEncoder()
-  const metadataBytes = result.coldDatabases?.reduce((size, key) => size + encoder.encode(key).length, 0) ?? 0
-  return validHintGraph(result, request.text, { connected, metadataBytes })
+  let metadataBytes = result.coldDatabases?.reduce((size, key) => size + encoder.encode(key).length, 0) ?? 0
+  const anchors = result.ctePreviews
+  if (anchors) {
+    const namespace = request.context.providerId === 'sqlserver' ? request.context.database : request.context.project
+    if (!request.families.includes('ctePreview') || result.items.length + anchors.length + (result.executions?.length ?? 0) > queryHintLimits.items ||
+      (!connected || !namespace || result.attachSequence === undefined) && anchors.some(a => a.verifiedDependencies) ||
+      !validCteAnchors(result.provider, request.text, anchors, request.focus)) return false
+    for (const anchor of anchors) metadataBytes += anchor.name.length + 8 * anchor.definitions.length
+    if (metadataBytes > queryHintLimits.metadataBytes) return false
+  }
+  return validHintGraph(result, request.text, { connected, metadataBytes, families: request.families })
 }

@@ -72,6 +72,28 @@ async function fixture(hintBudget = new HintCacheBudget()) {
 }
 
 describe('QueryHintsService', () => {
+  it('preserves the incoming observation when a shared-cache eviction synchronously reads other entries', () => {
+    const graph = {}, description = {}, estimate = {}, run = {}
+    const evicted: string[] = []
+    const sample = { x: 'a'.repeat(32) }
+    const size = JSON.stringify(sample).length
+    const budget = new HintCacheBudget(3 * size)
+    budget.retain(graph, sample, () => {
+      evicted.push('graph')
+      // A renderer repaints on graph eviction while more space is still needed.
+      budget.touch(description)
+      budget.touch(estimate)
+    })
+    budget.retain(description, sample, () => evicted.push('description'))
+    budget.retain(estimate, sample, () => evicted.push('estimate'))
+    expect(budget.retain(run, { ...sample, schema: sample }, () => evicted.push('run'))).toBe(true)
+    expect(evicted).toEqual(['graph', 'description', 'estimate'])
+    budget.shrink(run, sample)
+    expect(budget.retain(graph, sample, () => evicted.push('graph'))).toBe(true)
+    expect(budget.retain(estimate, sample, () => evicted.push('estimate'))).toBe(true)
+    expect(evicted).not.toContain('run')
+  })
+
   it('charges local analysis and supplemental estimates to the same LRU, releasing a model on hide', async () => {
     const budget = new HintCacheBudget(800), supplement = {}, evicted = vi.fn()
     const f = await fixture(budget)
@@ -103,7 +125,7 @@ describe('QueryHintsService', () => {
     await tick()
     expect(f.send).not.toHaveBeenCalled()
     f.demand.set({ ...config, families: ['scanCost', 'objectIndexes', 'outputType', 'outputType'] })
-    await tick(499)
+    await tick(99)
     expect(f.send).not.toHaveBeenCalled()
     await tick(1)
     expect(f.send).toHaveBeenCalledTimes(1)
@@ -132,6 +154,38 @@ describe('QueryHintsService', () => {
     }
     await tick()
     expect(f.send).not.toHaveBeenCalled()
+  })
+
+  it('retimes a pending edit from the last keystroke without invalidating cached or in-flight work', async () => {
+    const f = await fixture()
+    const { test, model } = f.query()
+    await tick()
+    const cached = f.hints.get(model)
+    f.demand.set({ ...config, typingPause: 5000 })
+    await tick()
+    expect(f.hints.get(model)).toBe(cached)
+    expect(f.send).toHaveBeenCalledOnce()
+    test.edit('SELECT 2')
+    await tick(200)
+    f.demand.set({ ...config, typingPause: 1000 })
+    await tick(799)
+    expect(f.send).toHaveBeenCalledOnce()
+    const held = deferred<ApiResult<QueryHintsResult>>()
+    f.send.mockReturnValueOnce(held.promise)
+    await tick(1)
+    expect(f.send).toHaveBeenCalledTimes(2)
+    f.demand.set({ ...config, typingPause: 100 })
+    held.resolve(answer(f.send.mock.calls[1][0]))
+    await tick()
+    expect(f.hints.get(model)?.version).toBe(model.getVersionId())
+    expect(f.send).toHaveBeenCalledTimes(2)
+    test.edit('SELECT 3')
+    await tick(50)
+    f.demand.set({ ...config, typingPause: 5000 })
+    await tick(4949)
+    expect(f.send).toHaveBeenCalledTimes(2)
+    await tick(1)
+    expect(f.send).toHaveBeenCalledTimes(3)
   })
 
   it('cancels obsolete analysis, holds two slots until IPC settles and sends just the latest edit', async () => {

@@ -286,6 +286,13 @@ Choose **Window › Plan History**, search for **Plan History** in the Command P
 SQL Workbench, even after all query tabs close. From a popout, the main window comes forward and the query stays
 in its own window. Return to the query tab to execute again.
 
+To open a SQL Server snapshot from the editor, enable **View execution plan** under
+[Query Hints](language-services.md#query-hints) before capturing a plan. Choose **View actual plan** after running
+with actual capture on or **View estimated plan** after requesting an estimate. A numbered link marked
+**Run** or **Estimate** refers to the whole submission. You can close the results grid and still use the plan
+link. Removing the snapshot removes its link. Turning off a plan hint clears its links and leaves the snapshots
+in Plan History. Turn it back on before the next capture. Finish an active comparison before following another plan link.
+
 The workbench copies the original XML of completed Actual captures, Showplan results returned by SQL and successful
 estimates, whether or not you opened their viewer. Transient live samples are not retained.
 

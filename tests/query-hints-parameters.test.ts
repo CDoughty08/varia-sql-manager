@@ -96,6 +96,30 @@ describe('mapping effective parameter slots without retaining bindings', () => {
     } finally { owner.dispose() }
   })
 
+  it('validates repeated JSON once per scan and counts its size separately for each statement', () => {
+    const text = 'SELECT @p;\n'.repeat(97) + 'SELECT @unset;\nSELECT @large;\nSELECT @large, @P;'
+    const statements = Array.from(text.matchAll(/SELECT [^;]+;/g), match => ({ start: match.index!, end: match.index! + match[0].length }))
+    const { owner, id } = parameterTab(text)
+    const value = JSON.stringify(Array(4096).fill(42))
+    const parse = vi.spyOn(JSON, 'parse')
+    try {
+      owner.updateBinding(id, 'named:p', { type: 'JSON', value })
+      owner.updateBinding(id, 'named:large', { isArray: true, arrayValues: Array(4).fill('x'.repeat(65_536)) })
+      parse.mockClear()
+      const result = owner.describeHintParameters(id, text, statements)
+      expect(parse.mock.calls.filter(([sql]) => sql === value)).toHaveLength(1)
+      expect(result.verified).toEqual(new Set(statements.filter((_, i) => i < 97 || i === 98).map(s => s.start)))
+      owner.updateBinding(id, 'named:p', { value: '{invalid' })
+      parse.mockClear()
+      const invalid = owner.describeHintParameters(id, text, statements)
+      expect(parse.mock.calls.filter(([sql]) => sql === '{invalid')).toHaveLength(1)
+      expect(invalid.verified).toEqual(new Set([statements[98].start]))
+    } finally {
+      parse.mockRestore()
+      owner.dispose()
+    }
+  })
+
   it.each(['named', 'positional'])('checks 100 %s anchors against one extraction of a pending edit', mode => {
     const { owner, id, edit, extract } = parameterTab('SELECT 1')
     try {

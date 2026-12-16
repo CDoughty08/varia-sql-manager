@@ -80,6 +80,8 @@ export type BuiltParametersResult =
   | { readonly ok: true; readonly parameters?: BigQueryQueryParameter[]; readonly signature: string; readonly proof?: ParameterProof }
   | { readonly ok: false; readonly error: string; readonly reason?: 'unset' | 'invalid'; readonly parameterKey?: string }
 
+type BindingChecks = Map<string, { error: string | undefined; chars: number }>
+
 export interface BigQueryParameterSliceContext {
   readonly startLine?: number
   readonly startColumn?: number
@@ -707,7 +709,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
   }
 
   private bind(tabId: string, sql: string, slice: BigQueryParameterSliceContext | undefined, exact: boolean | 'describe' | 'observe',
-    extracted: ExtractedGoogleSqlParameters, mapping?: Map<number, number>): BuiltParametersResult {
+    extracted: ExtractedGoogleSqlParameters, mapping?: Map<number, number>, checks?: BindingChecks): BuiltParametersResult {
     const owner = exact ? this.entries.get(tabId) : undefined
     if (exact && exact !== 'observe' && (!owner || !mapping)) return { ok: false, reason: 'invalid', error: 'Cannot verify the query parameter positions.' }
     const slots: ParameterSlot[] = []
@@ -727,26 +729,32 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     const wire: BigQueryQueryParameter[] = []
     let totalValueChars = 0
     let overLimitKey: string | undefined
-    const append = (key: string, param: BigQueryQueryParameter) => {
-      totalValueChars += wireValueChars(param)
+    const append = (key: string, binding: BigQueryParameterBinding, name?: string) => {
+      let check = checks?.get(key)
+      if (!check) {
+        const param = toWireParameter({ name, binding })
+        const error = validateRowParameter(param)?.error
+        check = { error, chars: error ? 0 : wireValueChars(param) }
+        if (checks) checks.set(key, check)
+        else wire.push(param)
+      }
+      totalValueChars += check.chars
       if (totalValueChars > bigQueryParameterLimits.maxTotalValueChars) overLimitKey ??= key
-      wire.push(param)
+      return check.error
     }
     if (extracted.mode === 'named') {
-      for (const item of extracted.named) {
+      for (const [ordinal, item] of extracted.named.entries()) {
         const key = `named:${item.key}`
         if (item.name.length > bigQueryParameterLimits.maxNameChars) {
           return { ok: false, error: `Parameter @${item.name.slice(0, 32)}…: name exceeds ${bigQueryParameterLimits.maxNameChars} characters.`, reason: 'invalid', parameterKey: key }
         }
         const binding = bindings?.get(key)
-        if (!isBigQueryBindingSet(binding)) {
+        if (!binding || !isBigQueryBindingSet(binding)) {
           return { ok: false, error: `Parameter @${item.name} has no value`, reason: 'unset', parameterKey: key }
         }
-        const param = toWireParameter({ name: item.name, binding: binding! })
-        if (proof) for (const span of item.spans) slots.push({ ...span, ordinal: wire.length, type: param.type, array: !!param.isArray })
-        const err = validateRowParameter(param)?.error
+        const err = append(key, binding, item.name)
         if (err) return { ok: false, error: `Parameter @${item.name}: ${err}`, reason: 'invalid', parameterKey: key }
-        append(key, param)
+        if (proof) for (const span of item.spans) slots.push({ ...span, ordinal, type: binding.type, array: binding.isArray })
       }
     } else {
       const fullSql = !mapping && entry?.model && !entry.model.isDisposed() ? entry.model.getValue() : undefined
@@ -787,17 +795,16 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
         const key = `pos:${docIndex}`
         const label = `?${docIndex + 1}`
         const binding = bindings?.get(key)
-        if (!isBigQueryBindingSet(binding)) {
+        if (!binding || !isBigQueryBindingSet(binding)) {
           return { ok: false, error: `Positional parameter #${docIndex + 1} has no value`, reason: 'unset', parameterKey: key }
         }
-        const param = toWireParameter({ binding: binding! })
-        if (proof) slots.push({ ...item.span, ordinal: docIndex, type: param.type, array: !!param.isArray })
-        const err = validateRowParameter(param)?.error
+        const err = append(key, binding)
         if (err) return { ok: false, error: `Parameter ${label}: ${err}`, reason: 'invalid', parameterKey: key }
-        append(key, param)
+        if (proof) slots.push({ ...item.span, ordinal: docIndex, type: binding.type, array: binding.isArray })
       }
     }
     if (overLimitKey) return { ok: false, error: totalValueError(), reason: 'invalid', parameterKey: overLimitKey }
+    if (checks) return { ok: true, signature: '', proof }
     return { ok: true, parameters: wire, signature: exact === 'describe' ? '' : JSON.stringify(wire), ...proof && { proof } }
   }
 
@@ -814,7 +821,10 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
       owner.model.getValue() !== source) return { verified }
     const all = owner.dirty || owner.stale ? this.extract(source) : owner.extracted
     const map = parameterMapper(all)
-    const whole = this.bind(id, source, undefined, 'describe', all, map(all, offset => offset))
+    // A partially bound script can reuse the same large JSON or array in every statement.
+    // Validate once per key in this synchronous pass, counting its size afresh per statement.
+    const checks: BindingChecks = new Map()
+    const whole = this.bind(id, source, undefined, 'describe', all, map(all, offset => offset), checks)
     if (whole.ok && whole.proof) return { proof: whole.proof, verified }
     if (all.mode === 'mixed') return { verified }
     for (const { start, end } of statements) {
@@ -822,7 +832,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
       if (sql === source) continue
       if (!/[@?]/.test(sql)) { verified.add(start); continue }
       const used = this.extract(sql)
-      if (this.bind(id, sql, undefined, 'describe', used, map(used, offset => start + offset)).ok) verified.add(start)
+      if (this.bind(id, sql, undefined, 'describe', used, map(used, offset => start + offset), checks).ok) verified.add(start)
     }
     return { verified }
   }

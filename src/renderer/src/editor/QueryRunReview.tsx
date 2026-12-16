@@ -12,7 +12,8 @@ export interface Review {
   readonly detail: string
   readonly sql: string
   readonly expanded: boolean
-  readonly action: string
+  readonly action?: string
+  readonly line?: number
 }
 
 /** A single transient preview. Never publish its text to the document, recovery or history services. */
@@ -33,7 +34,7 @@ export class StatementReview extends SnapshotStore<Review | undefined> {
     const finish = this.finish
     this.finish = undefined
     this.publish(undefined)
-    finish?.(ok)
+    finish?.(!!review.action && ok)
   }
 
   cancel() {
@@ -49,9 +50,12 @@ export function QueryRunReview({ service }: { service: StatementReview }) {
 
 function Preview({ review, answer }: { review: Review, answer: (ok: boolean) => void }) {
   const title = useId(), description = useId(), cancel = useRef<HTMLButtonElement>(null)
+  const highlighted = useRef<HTMLElement>(null)
+  const lines = review.line ? review.sql.split(/\r\n?|\n/) : undefined
   const origin = useRef(focusToReturn())
   useEffect(() => {
     cancel.current?.focus()
+    highlighted.current?.scrollIntoView({ block: 'center' })
     return () => returnFocusTo(origin.current)
   }, [])
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -66,11 +70,13 @@ function Preview({ review, answer }: { review: Review, answer: (ok: boolean) => 
       <div className="connection-scroll" id={description}>
         <strong>{review.target}</strong>
         <p>{review.detail}</p>
-        <pre className={review.expanded ? 'expanded' : undefined} tabIndex={0} aria-label="SQL to execute">{review.sql}</pre>
+        <pre className={review.expanded ? 'expanded' : undefined} tabIndex={0} aria-label={review.action ? 'SQL to execute' : 'SQL preview'}>{lines && review.line
+          ? <>{lines.slice(0, review.line - 1).join('\n')}{review.line > 1 && '\n'}<mark ref={highlighted}>{lines[review.line - 1]}</mark>{review.line < lines.length && '\n'}{lines.slice(review.line).join('\n')}</>
+          : review.sql}</pre>
       </div>
       <DialogFooter wrap trailing={<>
-        <button type="button" ref={cancel} onClick={() => answer(false)}>Cancel</button>
-        <button type="button" className="primary" onClick={() => answer(true)}>{review.action}</button>
+        <button type="button" ref={cancel} onClick={() => answer(false)}>{review.action ? 'Cancel' : 'Close'}</button>
+        {review.action && <button type="button" className="primary" onClick={() => answer(true)}>{review.action}</button>}
       </>} />
     </div>
   </div>, document.body)

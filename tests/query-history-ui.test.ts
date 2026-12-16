@@ -41,6 +41,7 @@ function createFakeHistoryApi(initialMode: QueryHistoryPersistenceMode = 'encryp
     list: vi.fn(async (params?: QueryHistoryListParams) => {
       const needle = params?.search?.trim().toLowerCase()
       const filtered = entries.filter(entry => {
+        if (params?.entryId && entry.id !== params.entryId) return false
         if (params?.dialect && entry.dialect !== params.dialect) return false
         if (params?.server && entry.server !== params.server) return false
         if (params?.environment && entry.environment !== params.environment) return false
@@ -173,6 +174,100 @@ async function delayedHistoryInsert() {
   vi.mocked(api.get).mockClear().mockReturnValue(read.promise)
   return { fixture, api, entryId: recorded.value.id, finish: () => read.resolve(sql) }
 }
+
+describe('exact saved entry navigation', () => {
+  it('returns only the ID with the panel closed and opens exactly the older saved entry on demand', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const { api, entries } = createFakeHistoryApi()
+    Object.assign(fixture.api, { queryHistory: api })
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    const receipt = vi.fn()
+    const input = { sqlText: 'SELECT 5', dialect: 'sqlserver', server: 'test', status: 'succeeded', durationMs: 20 } as const
+    await fixture.queryHistory.recordExecution(input, receipt)
+    const id = entries[0].id
+    await fixture.queryHistory.recordExecution({ ...input, sqlText: 'SELECT 6' })
+    expect(receipt).toHaveBeenCalledExactlyOnceWith(id)
+    expect(api.list).not.toHaveBeenCalled()
+    expect(api.get).not.toHaveBeenCalled()
+    expect(await fixture.queryHistory.openRecorded(id, () => true)).toBe(true)
+    expect(api.list).toHaveBeenCalledExactlyOnceWith({ entryId: id, limit: 1 })
+    expect(api.get).toHaveBeenCalledExactlyOnceWith(id)
+    expect(fixture.queryHistory.getSnapshot()).toMatchObject({ selectedId: id, selectedSql: input.sqlText, filters: { entryId: id }, total: 1 })
+    fixture.queryHistory.resetFilters()
+    await vi.waitFor(() => expect(fixture.queryHistory.getSnapshot().total).toBe(2))
+    await api.delete(id)
+    expect(await fixture.queryHistory.openRecorded(id, () => true)).toBe(false)
+  })
+
+  it.each(['pause', 'edit', 'switch', 'switch back'])('checks access again after fetching the saved text on %s', async change => {
+    const { fixture, api, entryId, finish } = await delayedHistoryInsert()
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    let current = true
+    const open = fixture.queryHistory.openRecorded(entryId, () => current)
+    await vi.waitFor(() => expect(api.get).toHaveBeenCalledExactlyOnceWith(entryId))
+    if (change === 'pause') await fixture.settings.update({ 'environment.queryHistory.enabled': false })
+    if (change === 'edit') current = false
+    if (change === 'switch' || change === 'switch back') {
+      const previous = fixture.documents.getSnapshot().activeId
+      fixture.documents.create('Other.sql', 'SELECT 1;', 'master')
+      if (change === 'switch back') fixture.documents.activate(previous)
+    }
+    finish()
+    expect(await open).toBe(false)
+    expect(fixture.queryHistory.getSnapshot().documentId).toBeUndefined()
+  })
+
+  it('retires a saved link when a filtered refresh proves it has expired', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const { api, entries } = createFakeHistoryApi()
+    Object.assign(fixture.api, { queryHistory: api })
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    await fixture.queryHistory.recordExecution({ sqlText: 'SELECT 1', server: 'test', dialect: 'sqlserver', status: 'succeeded', durationMs: 1 })
+    const id = entries[0].id
+    expect(await fixture.queryHistory.openRecorded(id, () => true)).toBe(true)
+    await api.delete(id)
+    await fixture.queryHistory.refresh()
+    expect(fixture.releaseHistoryReceipt).toHaveBeenCalledExactlyOnceWith(id)
+    expect(fixture.queryHistory.getSnapshot().selectedSql).toBeUndefined()
+  })
+
+  it('withholds the link for a missing or mismatched recording receipt', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const { api } = createFakeHistoryApi()
+    Object.assign(fixture.api, { queryHistory: api })
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    const input = { sqlText: 'SELECT 1', dialect: 'sqlserver', server: 'test', database: 'a', status: 'succeeded', durationMs: 1, executedAt: 125 } as const
+    const other = await api.record({ ...input, database: 'b' })
+    vi.mocked(api.record).mockResolvedValueOnce(other).mockResolvedValueOnce({ ok: true, value: null })
+    const receipt = vi.fn()
+    await fixture.queryHistory.recordExecution(input, receipt)
+    await fixture.queryHistory.recordExecution(input, receipt)
+    expect(receipt).not.toHaveBeenCalled()
+    expect(api.get).not.toHaveBeenCalled()
+  })
+
+  it('does not deliver a pending receipt after pausing and resuming recording', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const { api } = createFakeHistoryApi()
+    Object.assign(fixture.api, { queryHistory: api })
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    const input = { sqlText: 'SELECT 8', dialect: 'bigquery', server: 'test', status: 'succeeded', durationMs: 2 } as const
+    const saved = await api.record(input)
+    const delay = deferred<typeof saved>()
+    vi.mocked(api.record).mockReturnValueOnce(delay.promise)
+    const receipt = vi.fn()
+    const save = fixture.queryHistory.recordExecution(input, receipt)
+    await fixture.settings.update({ 'environment.queryHistory.enabled': false })
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    delay.resolve(saved)
+    await save
+    expect(receipt).not.toHaveBeenCalled()
+  })
+})
 
 describe('QueryHistoryPanel and QueryHistoryService', () => {
   it.each([

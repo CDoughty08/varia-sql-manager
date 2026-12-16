@@ -42,7 +42,7 @@ internal sealed class BigQueryTail(string jobId, string? location, bool cancelle
 /// frame's SQL text is never read or kept) for binding #Name result markers.</summary>
 internal sealed record BigQueryChild(string Id, string? Location, long Created, bool Done, string? StatementType, ErrorProto? Error, long? DmlAffected, string? Ddl,
     string? TargetProject = null, string? TargetDataset = null, int? ScriptStartLine = null, int? ScriptStartColumn = null, int ScriptFrameCount = 0, bool InProcedure = false,
-    string? ScriptEvaluationKind = null, BigQueryDestinationTable? Destination = null, long? BytesProcessed = null, string? TempTable = null);
+    string? ScriptEvaluationKind = null, BigQueryDestinationTable? Destination = null, long? BytesProcessed = null, string? TempTable = null, string? Project = null);
 
 /// <summary>
 /// A query tab's BigQuery session (docs/bigquery.md, Sessions), keyed by Varia's tab id. BigQuery's own session id never
@@ -434,7 +434,8 @@ internal sealed partial class BigQueryService
             StatementOf(new JobStatistics { Query = new JobStatistics2 { StatementType = BigQueryJobHistory.Text(query, "statementType") } }), error,
             BigQueryJobHistory.Number(query, "numDmlAffectedRows"), Bounded(BigQueryJobHistory.Text(query, "ddlOperationPerformed"), 64),
             Bounded(BigQueryJobHistory.Text(target, "projectId"), 128), Bounded(BigQueryJobHistory.Text(target, "datasetId"), 1024),
-            scriptStartLine, scriptStartColumn, scriptFrameCount, inProcedure, evaluationKind, destination, bytesProcessed, tempTable);
+            scriptStartLine, scriptStartColumn, scriptFrameCount, inProcedure, evaluationKind, destination, bytesProcessed, tempTable,
+            Bounded(BigQueryJobHistory.Text(reference, "projectId"), 128));
 
         static string? Bounded(string? name, int max) => name is { Length: > 0 } && name.Length <= max ? name : null;
     }

@@ -313,7 +313,8 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
 
   useEffect(() => {
     setSearchInput(state.filters.search)
-  }, [state.filters.search])
+    if (state.filters.entryId && searchTimerRef.current) clearTimeout(searchTimerRef.current)
+  }, [state.filters.search, state.filters.entryId])
 
   // Close error details popover whenever selection changes.
   useEffect(() => {
@@ -356,7 +357,8 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
     [state.entries, state.selectedId]
   )
   const hasFilters = Boolean(
-    state.filters.search.trim()
+    state.filters.entryId
+    || state.filters.search.trim()
     || state.filters.dialect
     || state.filters.server
     || state.filters.environment
@@ -635,7 +637,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         disabled={!hasFilters}
         onClick={() => { setSearchInput(''); queryHistory.resetFilters() }}
       >
-        Reset
+        {state.filters.entryId ? 'Show all entries' : 'Reset'}
       </button>
     </ScrollStrip>
 

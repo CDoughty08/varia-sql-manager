@@ -165,6 +165,7 @@ internal sealed class ObjectTable
         {
             foreach (var group in facts.ShardGroups.Values) shardBytes += IndexFileUnit.ShardBytesOf(group);
             foreach (var desc in facts.Descriptions.Values) descriptionBytes += IndexFileUnit.DescriptionBytesOf(desc);
+            foreach (var schema in facts.Metadata.Values) descriptionBytes += schema.Bytes;
         }
         var namesBytes = NamesCount * IndexMemory.RecordBytes + nameSlots * IndexMemory.SlotBytes + (facts?.SlotsBytes ?? 0) + shardBytes;
         var childrenBytes = childEntries * IndexMemory.RecordBytes + childSlots * IndexMemory.SlotBytes + (details?.Bytes ?? 0) + descriptionBytes;

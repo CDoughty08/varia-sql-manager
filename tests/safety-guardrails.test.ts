@@ -317,7 +317,7 @@ describe('Read-Only Lock, SafetyGuardService, and multi-target evaluation', () =
       safetyPrompts,
       events
     })
-    queries.setSafetyGate((tabId, sql, origin, signal) => safetyGuard.beforeExecute(tabId, sql, origin, signal))
+    queries.setSafetyGate((tabId, sql, origin, signal, map, guard) => safetyGuard.beforeExecute(tabId, sql, origin, signal, map, guard))
 
     const tab = docs.newQuery('DELETE FROM dbo.Orders;', 'Test.sql', '11111111-1111-4111-8111-111111111111')
     expect(tab.readOnlyLock).toBe(true)
@@ -332,6 +332,23 @@ describe('Read-Only Lock, SafetyGuardService, and multi-target evaluation', () =
     expect(docs.get(tab.id)?.readOnlyLock).toBe(false)
     expect(queries.getSnapshot()[tab.id]?.readOnlyBlocked).toBeUndefined()
     expect(markers.at(-1)).toEqual({ owner: safetyReadOnlyMarkerOwner, count: 0 })
+
+    // An initial review cannot substitute for the normal safety check at the point of execution.
+    // Staging's ordinary policy does not prompt for unparsed text.
+    connections.get(tab.connectionId!)!.environment = 'Staging'
+    const lens = { kind: 'delete' as const, current: () => true, request: { session: 'initial' as const, schema: false } }
+    for (const response of [{ ok: false, error: 'Classify failed' }, { ok: true, value: {
+      dialect: 'sqlserver', statements: [makeStatement({})], hasSyntaxErrors: false, readOnlySafe: true
+    } }]) {
+      api.classifySafety.mockResolvedValueOnce(response)
+      await queries.execute(tab.id, undefined, undefined, { sql: 'DELETE FROM dbo.Orders;', startLine: 1, startColumn: 1, lens })
+      expect(api.execute).not.toHaveBeenCalled()
+    }
+
+    api.classifySafety.mockResolvedValueOnce({ ok: false, error: 'Classify failed' })
+    expect(await safetyGuard.beforeExecute(tab.id, 'DELETE FROM dbo.Orders;', { line: 1, column: 1 },
+      new AbortController().signal)).toEqual({ allowed: true })
+    connections.get(tab.connectionId!)!.environment = 'Production'
 
     // Re-lock and run a clean SELECT -> passes readOnly: true to backend execute.
     docs.update(tab.id, { readOnlyLock: true })
