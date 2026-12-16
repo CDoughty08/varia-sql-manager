@@ -789,7 +789,7 @@ internal static class SqlFormatVerifier
             if ((k & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
             var tok = origTokens[k];
             if (tok.IsTrivia) continue;
-            if (tok.IsComment) { origComments.Add(tok.Text); continue; }
+            if (tok.IsComment) { origComments.Add(CommentKey(tok.Text)); continue; }
             if (!hasDeclaredStringEdit && tok.Kind == SqlTokenKind.StringLiteral) origStrings.Add(tok.Text);
             origCode.Add(tok);
         }
@@ -798,7 +798,7 @@ internal static class SqlFormatVerifier
             if ((k & CancelCheckMask) == 0) cancellationToken.ThrowIfCancellationRequested();
             var tok = fmtTokens[k];
             if (tok.IsTrivia) continue;
-            if (tok.IsComment) { fmtComments.Add(tok.Text); continue; }
+            if (tok.IsComment) { fmtComments.Add(CommentKey(tok.Text)); continue; }
             if (!hasDeclaredStringEdit && tok.Kind == SqlTokenKind.StringLiteral) fmtStrings.Add(tok.Text);
             fmtCode.Add(tok);
         }
@@ -859,6 +859,13 @@ internal static class SqlFormatVerifier
         return new SqlVerificationResult(true, true, null, counts);
     }
 
+    /// <summary>
+    /// A comment as the verifier compares it: a line comment runs to the end of its line, so the spaces and tabs that end
+    /// it are line-end whitespace that <c>trimTrailingWhitespace</c> removes, not part of what it says. Block comments end
+    /// in <c>*/</c> or <c>#}</c>, so trimming leaves them as they are.
+    /// </summary>
+    private static string CommentKey(string text) => text.TrimEnd(' ', '\t');
+
     private static bool VerifyCommentsWithDeclaredEdits(
         List<string> origComments,
         List<string> fmtComments,
@@ -874,17 +881,19 @@ internal static class SqlFormatVerifier
         {
             if (!string.IsNullOrEmpty(edit.OriginalText))
             {
-                if (!expected.TryGetValue(edit.OriginalText, out var n) || n <= 0)
+                var originalKey = CommentKey(edit.OriginalText);
+                if (!expected.TryGetValue(originalKey, out var n) || n <= 0)
                 {
                     error = "Declared comment edit referenced a comment not present in source SQL.";
                     return false;
                 }
-                if (n == 1) expected.Remove(edit.OriginalText);
-                else expected[edit.OriginalText] = n - 1;
+                if (n == 1) expected.Remove(originalKey);
+                else expected[originalKey] = n - 1;
             }
             if (!string.IsNullOrEmpty(edit.NewText))
             {
-                expected[edit.NewText] = expected.TryGetValue(edit.NewText, out var n) ? n + 1 : 1;
+                var newKey = CommentKey(edit.NewText);
+                expected[newKey] = expected.TryGetValue(newKey, out var n) ? n + 1 : 1;
             }
         }
 
@@ -1772,8 +1781,8 @@ internal static class SqlFormatVerifier
                 return false;
             }
         }
-        var origComments = orig.Where(t => t.IsComment).Select(t => t.Text).OrderBy(s => s, StringComparer.Ordinal).ToList();
-        var fmtComments = fmt.Where(t => t.IsComment).Select(t => t.Text).OrderBy(s => s, StringComparer.Ordinal).ToList();
+        var origComments = orig.Where(t => t.IsComment).Select(t => CommentKey(t.Text)).OrderBy(s => s, StringComparer.Ordinal).ToList();
+        var fmtComments = fmt.Where(t => t.IsComment).Select(t => CommentKey(t.Text)).OrderBy(s => s, StringComparer.Ordinal).ToList();
         if (!origComments.SequenceEqual(fmtComments, StringComparer.Ordinal))
         {
             reason = "Comments were modified or lost under Layout mode.";

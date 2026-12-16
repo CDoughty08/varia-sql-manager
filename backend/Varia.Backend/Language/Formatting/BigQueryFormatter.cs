@@ -138,6 +138,35 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             }
         }
 
+        // Final commas `bqTrailingComma: 'remove'` drops with comments of their own come out of the text first, so the list
+        // lays out with those comments as its last item's, as the next pass reads them.
+        // A removal that changes how the script parses (a comma that was not a final one) is not made.
+        if (RemoveCommentedFinalCommas(ctx, script, maskedSql, cancellationToken) is { } removed
+            && GoogleSqlParser.Parse(
+                removed.Sql,
+                new GoogleSqlParserOptions(MaxInputLength: Math.Max(GoogleSqlParser.DefaultMaxInputLength, removed.Sql.Length))) is var reparsed
+            && reparsed.Diagnostics.Count == script.Diagnostics.Count
+            && reparsed.Statements.Count == script.Statements.Count
+            && reparsed.Statements.Count(st => st is GoogleSqlUnparsedStatement) == script.Statements.Count(st => st is GoogleSqlUnparsedStatement))
+        {
+            script = reparsed;
+            ctx = new BqFormatContext(
+                script,
+                sentinelPrefix,
+                options,
+                enabledClasses,
+                behavior,
+                disabledRules,
+                printConfig,
+                cancellationToken,
+                metadata,
+                sentinelMask,
+                verifyPerStatement,
+                _testStatementOverride);
+            for (var i = 0; i < removed.Count; i++)
+                ctx.RecordEdit("normalize", "bqTrailingComma", ",", null);
+        }
+
         // Full Layout + CST/Doc-IR mode (fail closed if pathological AST nesting exhausts execution stack)
         try
         {
@@ -151,10 +180,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             if (BqLayoutHelpers.HasLeadingComment(script.EndOfFile))
             {
                 if (script.Statements.Count > 0)
-                {
-                    var eofBlank = options.MaxBlankLines > 0 && BqLayoutHelpers.HasBlankLineBeforeEofComment(script);
-                    parts.Add(eofBlank ? Doc.BlankLines(1) : Doc.HardLine);
-                }
+                    parts.Add(BqLayoutHelpers.BreakBeforeEofComments(ctx, script));
                 var eofComments = EmitEofComments(ctx, script.EndOfFile);
                 parts.Add(eofComments);
             }
@@ -201,11 +227,100 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         }
     }
 
+    /// <summary>
+    /// The text without the final commas that <c>bqTrailingComma: 'remove'</c> drops with comments of their own, or
+    /// <see langword="null"/> when there are none. A first run over the script collects them
+    /// (<see cref="BqLayoutHelpers.RemovesFinalComma"/>). Printed after the last item, such a comma's comments became that
+    /// item's on the next pass, which laid the list out differently, and the statement fell back with a warning; laid out
+    /// from this text, the list is what the next pass reads. Every line stays where it was, so lines the formatter reports
+    /// are the source's: a comma that starts its line hands its comments up to the end of the last item's line (unless that
+    /// ends in a line comment), leaving its own line empty, and any other comma becomes a space.
+    /// </summary>
+    private static (string Sql, int Count)? RemoveCommentedFinalCommas(BqFormatContext ctx, GoogleSqlScript script, string sql, CancellationToken cancellationToken)
+    {
+        if (!ctx.CanNormalize("bqTrailingComma") || ctx.Options.BqTrailingComma != "remove" || script.Statements.Count == 0)
+            return null;
+        var tokenBefore = new Dictionary<GoogleSqlToken, GoogleSqlToken>(ReferenceEqualityComparer.Instance);
+        foreach (var stmt in script.Statements)
+        {
+            if (stmt is GoogleSqlUnparsedStatement) continue;
+            GoogleSqlToken? previous = null;
+            foreach (var tok in stmt.DescendantTokens())
+            {
+                if (tok.Kind == GoogleSqlTokenKind.Comma && previous is not null && BqLayoutHelpers.HasAnyComment(tok))
+                    tokenBefore[tok] = previous;
+                previous = tok;
+            }
+        }
+        if (tokenBefore.Count == 0) return null;
+
+        var collect = new BqFormatContext(
+            script,
+            ctx.SentinelPrefix,
+            ctx.Options,
+            ctx.Classes,
+            ctx.Behavior,
+            ctx.DisabledRules,
+            ctx.PrintConfig,
+            cancellationToken,
+            ctx.Metadata,
+            ctx.SentinelMask,
+            verifyPerStatement: false)
+        {
+            CommentedFinalCommas = new HashSet<GoogleSqlToken>(ReferenceEqualityComparer.Instance)
+        };
+        try
+        {
+            BqDmlDdlScriptFormatter.FormatStatementSequence(collect, script.Statements, isTopLevel: true, nextTokenAfterSequence: script.EndOfFile);
+        }
+        catch (Exception ex) when (ex is BqStackDepthExceededException or SqlFormatOutputLimitException)
+        {
+            return null;
+        }
+        var commas = collect.CommentedFinalCommas.Where(tokenBefore.ContainsKey).OrderByDescending(c => c.Start).ToList();
+        if (commas.Count == 0) return null;
+
+        var text = sql;
+        foreach (var comma in commas)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var before = tokenBefore[comma];
+            var lineBreak = text.LastIndexOf('\n', comma.Start - 1);
+            var commentsEnd = comma.End;
+            var startsLine = lineBreak >= before.End && string.IsNullOrWhiteSpace(text[(lineBreak + 1)..comma.Start])
+                && !before.TrailingTrivia.Concat(comma.LeadingTrivia).Any(t => t.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment);
+            foreach (var tr in comma.TrailingTrivia)
+            {
+                if (tr.Kind == GoogleSqlTriviaKind.NewLine) break;
+                if (tr.Text.Contains('\n')) startsLine = false;
+                if (BqLayoutHelpers.IsCommentTrivia(tr)) commentsEnd = tr.End;
+            }
+            if (startsLine)
+            {
+                var itemLineEnd = lineBreak > 0 && text[lineBreak - 1] == '\r' ? lineBreak - 1 : lineBreak;
+                while (itemLineEnd > before.End && text[itemLineEnd - 1] is ' ' or '\t') itemLineEnd--;
+                text = new StringBuilder(text.Length)
+                    .Append(text, 0, itemLineEnd)
+                    .Append(' ')
+                    .Append(text.AsSpan(comma.End, commentsEnd - comma.End).Trim())
+                    .Append(text, itemLineEnd, comma.Start - itemLineEnd)
+                    .Append(text, commentsEnd, text.Length - commentsEnd)
+                    .ToString();
+            }
+            else
+            {
+                text = string.Concat(text.AsSpan(0, comma.Start), " ".AsSpan(), text.AsSpan(comma.End));
+            }
+        }
+        return (text, commas.Count);
+    }
+
     internal static Doc EmitEofComments(BqFormatContext ctx, GoogleSqlToken eof)
     {
         var parts = new List<Doc>();
         var pendingNewlines = 0;
         var emittedAny = false;
+        var previousIsLine = false;
 
         for (var i = 0; i < eof.LeadingTrivia.Count; i++)
         {
@@ -219,15 +334,20 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
 
             if (emittedAny)
             {
+                // Comments that shared a line keep sharing it, as they do before any other token, unless the earlier one
+                // became a line comment (commentStyle 'line'), which ends its line.
                 parts.Add(pendingNewlines >= 2 && ctx.Options.MaxBlankLines > 0
                     ? Doc.BlankLines(Math.Min(pendingNewlines - 1, ctx.Options.MaxBlankLines))
-                    : Doc.HardLine);
+                    : pendingNewlines >= 1 || previousIsLine ? Doc.HardLine : Doc.CommentGap);
             }
 
             var isSentinel = ctx.IsSentinelText(tr.Text);
-            // C2 & H4: EmitEofComments emits a HardLine before every subsequent comment;
-            // only the final EOF comment has no emitted newline after it, so it may convert iff AllowEofLineComment is true!
-            var canConvert = BqLayoutHelpers.HasCommentAfter(eof.LeadingTrivia, i + 1) || ctx.PrintConfig.AllowEofLineComment;
+            // C2 & H4: a comment followed by another converts when a line break follows it, or when it can end the line it
+            // shares (BqLayoutHelpers.SharedLineCommentConverts); the final EOF comment has no emitted newline after it, so
+            // it may convert iff AllowEofLineComment is true!
+            var canConvert = BqLayoutHelpers.HasCommentAfter(eof.LeadingTrivia, i + 1)
+                ? BqLayoutHelpers.HasNewlineBeforeNextNonWs(eof.LeadingTrivia, i + 1) || BqLayoutHelpers.SharedLineCommentConverts(ctx, tr)
+                : ctx.PrintConfig.AllowEofLineComment;
             var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: canConvert);
             var isLine = formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#');
             if (isSentinel || formatted.Contains('\n'))
@@ -237,6 +357,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
 
             pendingNewlines = 0;
             emittedAny = true;
+            previousIsLine = isLine && !isSentinel;
         }
         return Doc.Concat(parts);
     }
@@ -1276,10 +1397,25 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         int endOffset,
         CancellationToken cancellationToken,
         out int parseErrorLine,
-        out string? parseErrorMessage)
+        out string? parseErrorMessage) =>
+        CheckCompleteStatementRange(fullSql, startOffset, endOffset, cancellationToken, out parseErrorLine, out parseErrorMessage, out _);
+
+    /// <param name="cut">
+    /// Set when the range is not whole statements and starts or ends inside one (<see cref="BigQueryRangeCut"/>): its own
+    /// text is then a fragment, whose parse error is not that statement's.
+    /// </param>
+    internal static StatementRangeStatus CheckCompleteStatementRange(
+        string fullSql,
+        int startOffset,
+        int endOffset,
+        CancellationToken cancellationToken,
+        out int parseErrorLine,
+        out string? parseErrorMessage,
+        out BigQueryRangeCut? cut)
     {
         parseErrorLine = 1;
         parseErrorMessage = null;
+        cut = null;
         cancellationToken.ThrowIfCancellationRequested();
         var fullTokens = SqlFormatLexer.Tokenize(fullSql, SqlFormatDialect.BigQuery, cancellationToken);
         var codeStart = -1;
@@ -1375,9 +1511,95 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             }
         }
 
+        cut = FindRangeCut(script, fullTokens, codeStart, codeEnd, cancellationToken);
         if (overlapsUnparsed)
             return StatementRangeStatus.ParseError;
         return StatementRangeStatus.Partial;
+    }
+
+    /// <summary>
+    /// The complete statements inside a range that is not whole statements, from the outermost statement list that has
+    /// any (a list's covered statements are contiguous), and what lies outside them: statements the parser could not read
+    /// and code of statements it could. <see langword="null"/> when the range is those statements, give or take
+    /// whitespace and comments.
+    /// </summary>
+    private static BigQueryRangeCut? FindRangeCut(
+        GoogleSqlScript script,
+        IReadOnlyList<SqlFormatToken> fullTokens,
+        int codeStart,
+        int codeEnd,
+        CancellationToken cancellationToken)
+    {
+        var innerStart = -1;
+        var innerEnd = -1;
+        var unparsed = new List<(int Start, int CodeEnd, int End, GoogleSqlUnparsedStatement Statement)>();
+        var level = new List<IReadOnlyList<GoogleSqlStatementNode>> { script.Statements };
+        var nested = new Stack<IReadOnlyList<GoogleSqlStatementNode>>();
+        while (level.Count > 0)
+        {
+            var nextLevel = new List<IReadOnlyList<GoogleSqlStatementNode>>();
+            foreach (var statements in level)
+            {
+                var listInnerStart = -1;
+                var listInnerEnd = -1;
+                foreach (var stmt in statements)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    GoogleSqlToken? firstTok = null;
+                    GoogleSqlToken? lastTok = null;
+                    GoogleSqlToken? lastCodeTok = null;
+                    foreach (var tok in stmt.DescendantTokens())
+                    {
+                        if (tok.Kind == GoogleSqlTokenKind.EndOfFile) continue;
+                        firstTok ??= tok;
+                        lastTok = tok;
+                        if (tok.Kind != GoogleSqlTokenKind.Semicolon) lastCodeTok = tok;
+                    }
+                    if (firstTok is null || lastTok is null || lastTok.End <= codeStart || firstTok.Start >= codeEnd) continue;
+                    lastCodeTok ??= lastTok;
+                    if (firstTok.Start >= codeStart && lastCodeTok.End <= codeEnd)
+                    {
+                        if (listInnerStart < 0) listInnerStart = firstTok.Start;
+                        listInnerEnd = lastTok.End <= codeEnd ? lastTok.End : lastCodeTok.End;
+                    }
+                    if (stmt is GoogleSqlUnparsedStatement unparsedStmt)
+                        unparsed.Add((firstTok.Start, lastCodeTok.End, lastTok.End, unparsedStmt));
+                    nested.Clear();
+                    EnqueueNestedStatementLists(stmt, nested);
+                    // The stack pops the last list first: reversed, the next level keeps document order.
+                    var at = nextLevel.Count;
+                    while (nested.Count > 0) nextLevel.Insert(at, nested.Pop());
+                }
+                if (innerStart < 0 && listInnerStart >= 0)
+                {
+                    innerStart = listInnerStart;
+                    innerEnd = listInnerEnd;
+                }
+            }
+            level = nextLevel;
+        }
+
+        if (innerStart >= 0 && innerStart <= codeStart && innerEnd >= codeEnd)
+            return null;
+
+        var outside = new List<BigQueryCutStatement>();
+        foreach (var (start, codeEndOfStatement, end, statement) in unparsed)
+        {
+            // Inside on the terms that put it in the inner range: its code, not its `;`, which a selection can stop short of.
+            if (innerStart >= 0 && start >= innerStart && codeEndOfStatement <= innerEnd) continue;
+            outside.Add(new BigQueryCutStatement(start, end, statement.Span.StartLine, statement.Span.EndLine, statement.Reason.Message));
+        }
+        var cutsParsed = false;
+        foreach (var tok in fullTokens)
+        {
+            if (tok.Start >= codeEnd) break;
+            if (tok.Start < codeStart || tok.IsTrivia || tok.IsComment) continue;
+            if (innerStart >= 0 && tok.Start >= innerStart && tok.Start < innerEnd) continue;
+            if (outside.Any(o => tok.Start >= o.Start && tok.Start < o.End)) continue;
+            cutsParsed = true;
+            break;
+        }
+        return new BigQueryRangeCut(innerStart, innerEnd, outside, cutsParsed);
     }
 
     internal static bool IsCompleteStatementRange(
@@ -1433,3 +1655,17 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         }
     }
 }
+
+/// <summary>
+/// A range that starts or ends inside a statement, as <c>BigQueryFormatter.CheckCompleteStatementRange</c> finds it: the
+/// complete statements inside it (<see cref="InnerStart"/>..<see cref="InnerEnd"/>, offsets of the checked text, -1 when it
+/// holds none), the statements the parser could not read outside those, and whether code of a statement it could read lies
+/// outside them.
+/// </summary>
+internal sealed record BigQueryRangeCut(int InnerStart, int InnerEnd, IReadOnlyList<BigQueryCutStatement> UnparsedOutside, bool CutsParsedStatement)
+{
+    public bool HasInner => InnerStart >= 0;
+}
+
+/// <summary>A statement the parser could not read, outside a range's complete statements: offsets and lines of the checked text.</summary>
+internal sealed record BigQueryCutStatement(int Start, int End, int StartLine, int EndLine, string Reason);

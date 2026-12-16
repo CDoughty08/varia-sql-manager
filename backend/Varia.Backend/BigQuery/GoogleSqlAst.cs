@@ -1797,13 +1797,15 @@ internal sealed record GoogleSqlTableReference(
     GoogleSqlForSystemTimeClause? ForSystemTime,
     GoogleSqlAliasClause? Alias,
     GoogleSqlWithOffsetClause? WithOffset,
-    GoogleSqlTableSampleClause? TableSample) : GoogleSqlTableExpression
+    GoogleSqlTableSampleClause? TableSample,
+    bool ForSystemTimeAfterAlias = false) : GoogleSqlTableExpression
 {
     internal override void CollectChildren(List<object> children)
     {
         children.Add(Name);
-        AddChild(children, ForSystemTime);
+        if (!ForSystemTimeAfterAlias) AddChild(children, ForSystemTime);
         AddChild(children, Alias);
+        if (ForSystemTimeAfterAlias) AddChild(children, ForSystemTime);
         AddChild(children, WithOffset);
         AddChild(children, TableSample);
     }

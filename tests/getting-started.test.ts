@@ -80,6 +80,9 @@ describe('Getting Started registration and dependencies', () => {
       expect(text).toContain('If formatting fails, its error replaces the script’s previous one, and the next format of the whole script that completes closes it')
       expect(text).not.toContain('One warning per script')
       expect(text).not.toContain('closes when a later format skips nothing')
+      // T-SQL re-cases and re-indents the statements it falls back on, so only GoogleSQL's are kept exactly as written.
+      expect(text).toContain('a skipped GoogleSQL statement keeps its text as written, also when you format a selection inside it; a skipped T-SQL statement may still be re-cased and re-indented')
+      expect(text).not.toContain('A statement the formatter cannot handle stays exactly as written')
     } finally { fixture.dispose() }
   })
   it('searches all words across guide metadata and refuses inherited/unknown route names', () => {

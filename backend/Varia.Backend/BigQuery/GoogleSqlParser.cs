@@ -1945,22 +1945,31 @@ internal static class GoogleSqlParser
                 return new GoogleSqlTableFunctionExpression(fnName, open, args, close, alias);
             }
 
-            GoogleSqlForSystemTimeClause? forSysTime = null;
-            if (Current.IsKeyword("FOR") && Peek(1).IsKeyword("SYSTEM_TIME"))
-            {
-                var forKw = Consume(GoogleSqlTokenRole.Keyword);
-                var sysTimeKw = Consume(GoogleSqlTokenRole.Keyword);
-                var asKw = ConsumeKeyword("AS");
-                var ofKw = ConsumeKeyword("OF");
-                var tsExpr = ParseExpression();
-                forSysTime = new(forKw, sysTimeKw, asKw, ofKw, tsExpr);
-            }
-
+            // BigQuery's grammar puts FOR SYSTEM_TIME AS OF after the alias (`t AS o FOR SYSTEM_TIME AS OF ts`); the form
+            // before it is accepted too.
+            var forSysTime = TryParseForSystemTimeClause();
             var tblAlias = TryParseAlias();
+            var forSysTimeAfterAlias = false;
+            if (forSysTime is null && tblAlias is not null)
+            {
+                forSysTime = TryParseForSystemTimeClause();
+                forSysTimeAfterAlias = forSysTime is not null;
+            }
             var withOffset = TryParseWithOffsetClause();
             var sample = Current.IsKeyword("TABLESAMPLE") ? ParseTableSampleClause() : null;
 
-            return new GoogleSqlTableReference(name, forSysTime, tblAlias, withOffset, sample);
+            return new GoogleSqlTableReference(name, forSysTime, tblAlias, withOffset, sample, forSysTimeAfterAlias);
+        }
+
+        GoogleSqlForSystemTimeClause? TryParseForSystemTimeClause()
+        {
+            if (!Current.IsKeyword("FOR") || !Peek(1).IsKeyword("SYSTEM_TIME")) return null;
+            var forKw = Consume(GoogleSqlTokenRole.Keyword);
+            var sysTimeKw = Consume(GoogleSqlTokenRole.Keyword);
+            var asKw = ConsumeKeyword("AS");
+            var ofKw = ConsumeKeyword("OF");
+            var tsExpr = ParseExpression();
+            return new(forKw, sysTimeKw, asKw, ofKw, tsExpr);
         }
 
         static GoogleSqlNameNode ReclassifyCallableName(GoogleSqlNameNode name)

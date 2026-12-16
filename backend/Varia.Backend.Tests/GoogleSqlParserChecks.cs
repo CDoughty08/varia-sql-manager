@@ -614,6 +614,24 @@ internal static class GoogleSqlParserChecks
                 && edge.Statements[1] is GoogleSqlQueryStatement,
                 "edge-case GoogleSQL constructs parse cleanly");
 
+            // BigQuery's grammar puts FOR SYSTEM_TIME AS OF after the table's alias (`t AS o FOR SYSTEM_TIME AS OF ts`), which
+            // failed to parse, so the formatter skipped the statement with a warning; the form before the alias still parses.
+            foreach (var (sql, afterAlias) in new[]
+            {
+                ("SELECT o.id FROM `p.raw.orders` AS o FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR) WHERE o.x = 1;", true),
+                ("SELECT * FROM t t1 FOR SYSTEM_TIME AS OF '2024-01-01' TABLESAMPLE SYSTEM (10 PERCENT);", true),
+                ("SELECT * FROM t FOR SYSTEM_TIME AS OF '2024-01-01' AS t1;", false)
+            })
+            {
+                var parsed = ParseAndAssertRoundTrip(sql, $"FOR SYSTEM_TIME AS OF beside an alias: {sql}");
+                check(parsed.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression { FromClause.Source: GoogleSqlTableReference { ForSystemTime: not null, Alias: not null } tr } }]
+                    && tr.ForSystemTimeAfterAlias == afterAlias,
+                    $"FOR SYSTEM_TIME AS OF parses {(afterAlias ? "after" : "before")} the alias: {sql}");
+            }
+            var twice = ParseAndAssertRoundTrip("SELECT * FROM t AS t1 FOR SYSTEM_TIME AS OF '2024-01-01' FOR SYSTEM_TIME AS OF '2024-01-02';",
+                "two FOR SYSTEM_TIME AS OF clauses", expectClean: false);
+            check(twice.HasErrors || twice.HasUnparsedStatements, "A table takes one FOR SYSTEM_TIME AS OF, before or after its alias");
+
             // Oversized input (> 1,000,000 chars) + consistent EOF offset/line/column
             var oversizedSql = "SELECT '" + new string('a', GoogleSqlParser.DefaultMaxInputLength) + "';";
             var oversized = ParseAndAssertRoundTrip(oversizedSql, "oversized > 1,000,000 chars", expectClean: false);
