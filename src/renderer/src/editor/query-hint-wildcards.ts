@@ -5,7 +5,7 @@ import type { SettingsValues } from '../../../shared/settings/catalog'
 import type { QuickInputService } from '../quickinput/QuickInputService'
 import type { QueryHintAction } from './query-hint-actions'
 import type { QueryHintLabel } from './query-hint-layout'
-import { stitchWildcardMappings, wildcardDetails } from './query-hint-wildcard-mappings'
+import { mappedConversions, stitchWildcardMappings, wildcardDetails } from './query-hint-wildcard-mappings'
 import type { QueryHintStar, SqlQuickFixService } from './sql-quick-fixes'
 import type { HintCacheBudget } from '../languages/HintCacheBudget'
 
@@ -93,7 +93,7 @@ export class WildcardHints {
     void resolver.resolveQueryHintStars(model, facts, editor, valid, site => visible.has(site.id)).then(sites => {
       if (!valid()) return
       if (!sites.length) return
-      const graph = mappingLimit === undefined ? facts : stitchWildcardMappings(facts, sites, mappingLimit)
+      const graph = mappingLimit === undefined ? facts : stitchWildcardMappings(facts, sites, mappingLimit, () => model.getValue())
       // Source paths and spans are inputs to stitching only. Keep just the preview
       // fields and the replacement SQL for checking a fresh ticket on click.
       const retained = sites.map(({ star, columns, qualified, invoke }) => ({
@@ -104,7 +104,7 @@ export class WildcardHints {
       const original = new Set(facts.items)
       const additions = graph === facts ? undefined : {
         items: graph.items.filter(item => !original.has(item)).map(item =>
-          item.kind === 'output' ? { ...item, wildcard: wildcardDetails(item) } : item),
+          item.kind === 'output' ? { ...item, wildcard: wildcardDetails(item), conversions: mappedConversions(item) } : item),
         edges: graph.edges.slice(facts.edges.length)
       }
       if (!this.context.budget.retain(this, { retained, additions }, () => {

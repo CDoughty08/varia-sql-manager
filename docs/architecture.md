@@ -273,6 +273,15 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     cannot admit a lookup array. After the grouped lookup, `TsqlQueryHintInference` evaluates supported
     expressions with explicit limits on depth and work. Only conversion requests collect directional
     conversion facts. An unknown-width wildcard stops ordinal assignment for later columns.
+  - Conversion hints use the binder's exact operand span. A write or set conversion needs a matching
+    assignment or branch edge. Keep implicit conversion visibility independent of narrowing filters.
+    For a wildcard, use structured types aligned to the complete source projection or a declaration's
+    exact output slots. Charge the structured array against the metadata limit. Only compare after
+    every branch maps successfully. Keep this evidence in the budgeted renderer graph and never
+    reconstruct an operand from preview labels, generated SQL or the first arm of a mixed set.
+    Compare only like units and distinguish source type capacity from a measured literal length. A
+    GoogleSQL write to a narrower parameterized type can reject a value. Omit the literal text and
+    numeric value from evidence.
   - An INSERT owns its target slots. Each VALUES row and positional set branch owns a separate
     projection scope. Publish `assigns` and `branch` edges only for fully proven widths. Later branches point
     to their first counterpart. `query-hint-mappings.ts` uses `setType` from the first output for the

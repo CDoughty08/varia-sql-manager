@@ -21,8 +21,8 @@ export const queryHintCatalog = {
   outputType: { ...inline, topic: 'exploreSchema', label: 'Output type', sample: '[tinyint]' },
   nullability: { ...inline, topic: 'exploreSchema', label: 'Nullability', sample: '[nullable]' },
   insertTarget: { ...inline, topic: 'reviewImports', label: 'INSERT destination', sample: '[→ FirstName]' },
-  implicitConversion: { ...inline, topic: 'reviewImports', label: 'Implicit conversion', sample: '[varchar → int]' },
-  narrowing: { ...inline, topic: 'reviewImports', label: 'Narrowing risk', sample: '[varchar(128) → varchar(64)]' },
+  implicitConversion: { ...inline, topic: 'reviewImports', label: 'Implicit conversion', sample: '[varchar(12) → int]' },
+  narrowing: { ...inline, topic: 'reviewImports', label: 'Narrowing risk', sample: '[Risk · varchar(128) → varchar(64) · bytes]' },
   lineage: { ...inline, topic: 'exploreSchema', label: 'Column source', sample: '[← Orders.Total]' },
   ordinal: { ...inline, topic: null, label: 'Ordinal column references', sample: '[Revenue]' },
   argument: { ...inline, topic: 'exploreSchema', label: 'Positional argument names', sample: '[startDate]' },
@@ -66,6 +66,8 @@ export function queryHintSample(id: QueryHintId, provider?: ProviderId): string 
     if (id === 'outputType') return '[INT64]'
     if (id === 'relationship') return '[Unenforced FK · o → c]'
     if (id === 'partialKey') return '[Unenforced FK also uses TenantId]'
+    if (id === 'implicitConversion') return '[INT64 → NUMERIC]'
+    if (id === 'narrowing') return '[Risk · STRING → STRING(3) · characters]'
   }
   return queryHintCatalog[id].sample
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { expandStarTarget, findStarsInQuery } from '../src/shared/completion/expand-star'
-import { queryHintLimits, type QueryHintItem } from '../src/shared/query-hints/facts'
+import { queryHintLimits, validHintGraph, type QueryHintItem } from '../src/shared/query-hints/facts'
 import type { QueryHintsResult } from '../src/shared/query-hints/ipc'
 import { stitchWildcardMappings } from '../src/renderer/src/editor/query-hint-wildcard-mappings'
 import { columnTrace } from '../src/renderer/src/editor/query-hint-trace'
@@ -54,6 +54,291 @@ function fixture(named = false, firstName = 'a', matchedName = firstName) {
 }
 
 describe('wildcard mappings', () => {
+  function risks(graph: QueryHintsResult, settings: HintOverrides = {}) {
+    return projectionLabels(graph, {
+      text: '', caret: 0, selections: [], view: { provider: graph.provider },
+      settings: { ...defaultSettings, 'textEditor.queryHints.enabled': true, 'textEditor.queryHints.defaultMode': 'off',
+        'textEditor.queryHints.implicitConversion.mode': 'always', 'textEditor.queryHints.narrowing.mode': 'always', ...settings }
+    }).map(x => x.label)
+  }
+
+  it('maps an indexed wildcard into narrower SQL Server columns with independent filters and no guessed type', () => {
+    const { items, facts, site } = fixture()
+    const path = ['db', 'dbo', 'incoming']
+    const capacity = (size: number) => ({ base: 'varchar', capacity: { size, unit: 'bytes' as const } })
+    const source = items[5]
+    if (source.kind !== 'source') throw Error('Missing source')
+    const mapped: QueryHintsResult = {
+      ...facts, provider: 'sqlserver', attachSequence: 1,
+      items: [...items.slice(0, 5).map(node => node.kind === 'target'
+        ? { ...node, type: { value: capacity(3), evidence: 'index' as const } } : node), { ...source, local: undefined, path }],
+      projections: [{ path, columns: ['a', 'b'], dataTypes: [capacity(6), null], types: ['varchar(90)', 'int'] }]
+    }
+    const expand = (parts: string[]) => ({ ...site, columns: site.columns.map(c => ({
+      ...c, inputs: c.inputs.map(input => ({ ...input, sourceKind: 'object' as const, path: parts }))
+    })) })
+    const joined = stitchWildcardMappings(mapped, [expand(path)], 100)
+    expect(risks(joined, { 'textEditor.queryHints.implicitConversion.mode': 'off' })).toEqual(['#1 a · Risk · varchar(6) → varchar(3) · bytes'])
+    expect(risks(joined, { 'textEditor.queryHints.narrowing.mode': 'off' })).toEqual(['#1 a · varchar(6) → varchar(3)'])
+    expect(risks(joined, { 'textEditor.queryHints.localInference': false })).toEqual([])
+    expect(risks(stitchWildcardMappings(mapped, [expand(['db', 'dbo', 'Incoming'])], 100))).toEqual([])
+    expect(risks(stitchWildcardMappings(mapped, [expand(path)], 6))).toEqual([])
+    expect(risks(mapped)).toEqual([])
+    const money = stitchWildcardMappings({
+      ...mapped, projections: [{ path, columns: ['a', 'b'], dataTypes: [{ base: 'money' }, null] }],
+      items: mapped.items.map(node => node.kind === 'target'
+        ? { ...node, type: { value: { base: 'smallmoney' }, evidence: 'index' as const } } : node)
+    }, [expand(path)], 100)
+    expect(risks(money, { 'textEditor.queryHints.implicitConversion.mode': 'off' })).toEqual(['#1 a · Risk · money → smallmoney'])
+  })
+
+  it('uses syntax-proven casts beside and opposite a SQL Server star without calling the cast a column', () => {
+    const { items, facts, site } = fixture()
+    const path = ['db', 'dbo', 'incoming']
+    const source = items[5]
+    if (source.kind !== 'source') throw Error('Missing source')
+    const type = (base: string) => ({ value: { base }, evidence: 'syntax' as const })
+    const cast = { kind: 'output' as const, span: span(60), id: 7, scope: 6, ordinal: 1,
+      type: type('bigint'), form: 'cast' as const }
+    const mapped: QueryHintsResult = { ...facts, provider: 'sqlserver', attachSequence: 1,
+      items: [...items.slice(0, 2), ...items.slice(3, 5), { ...source, local: undefined, path }, items[6], cast],
+      projections: [{ path, columns: ['a'], dataTypes: [{ base: 'smallint' }] }] }
+    const expanded = [{ ...site, columns: [{ ...site.columns[0], inputs: [
+      { ...site.columns[0].inputs[0], sourceKind: 'object' as const, path }
+    ] }] }]
+    expect(risks(stitchWildcardMappings(mapped, expanded, 100))).toEqual(['#1 a · smallint → bigint'])
+    const beside: QueryHintsResult = { ...mapped, items: [
+      ...items.slice(0, 5).map(node => node.kind === 'target' && node.ordinal === 2 ? { ...node, type: type('tinyint') } : node),
+      { ...cast, scope: 3, span: span(28), ordinal: undefined }, { ...source, local: undefined, path }
+    ] }
+    const write = stitchWildcardMappings(beside, expanded, 100)
+    expect(risks(write, { 'textEditor.queryHints.implicitConversion.mode': 'off' })).toEqual(['Risk · bigint → tinyint'])
+    expect(risks(write, { 'textEditor.queryHints.implicitConversion.columnOnly': true,
+      'textEditor.queryHints.narrowing.columnOnly': true })).toEqual([])
+  })
+
+  async function googleWrite(qualified: boolean, idType: string | null, replace = false) {
+    const path = ['sample-project', 'db', 'Items']
+    const table = '`sample-project.db.Items`'
+    const cte = 'Items AS (SELECT 1 AS id)'
+    const star = (qualified ? 'r.* EXCEPT (dropme, id)' : '* EXCEPT (dropme)') + (replace ? " REPLACE ('ok' AS title)" : '')
+    const select = 'SELECT ' + star + ' FROM Items l JOIN ' + table + ' r USING (id)'
+    const columns = qualified ? ['short_name', 'qty'] : ['key_col', 'short_name', 'qty']
+    const sql = 'INSERT INTO dst (' + columns.join(', ') + ') WITH ' + cte + ' ' + select
+    const at = locate(sql)
+    const facts: QueryHintsResult = {
+      provider: 'bigquery', attachSequence: 1, version: 1, reasons: ['unknownWidth'], isIncomplete: true, edges: [],
+      items: [
+        { id: 0, kind: 'scope', span: at(sql), destination: ['dst'] },
+        ...columns.map((col, i) => ({
+          id: i + 1, kind: 'target' as const, scope: 0, span: at(col), ordinal: i + 1, name: name(col),
+          type: { evidence: 'index' as const, value: col === 'short_name'
+            ? { base: 'STRING', capacity: { unit: 'characters' as const, size: 3 } } : { base: 'NUMERIC' } }
+        })),
+        { id: 4, kind: 'scope', parent: 0, span: at(cte), declarationKind: 'cte', declaration: 'Items', identifier: at('Items') },
+        { id: 5, kind: 'output', scope: 4, ordinal: 1, name: name('id'), span: at('1'), form: 'literal',
+          type: { evidence: 'syntax', value: { base: 'INT64' } } },
+        { id: 6, kind: 'scope', parent: 0, span: at(select), wildcardMatch: 'position' },
+        { id: 7, kind: 'star', scope: 6, span: at(star), ...qualified ? { source: 9 } : { sources: [8, 9] },
+          ...replace && { replacements: [10] } },
+        { id: 8, kind: 'source', scope: 6, span: span(at('Items l').start, 5), name: name('l'),
+          definitionId: 4, local: true, usage: 'read' },
+        { id: 9, kind: 'source', scope: 6, span: at(table), name: name('r'), path, usage: 'read' }
+      ],
+      projections: [{ path, columns: ['dropme', 'title', 'id', 'other'], types: ['STRING', 'BYTES', 'INT64', 'INT64'],
+        dataTypes: [{ base: 'BYTES' }, { base: 'STRING' }, idType ? { base: idType } : null, null] }]
+    }
+    if (replace) facts.items.push({ id: 10, kind: 'expression', scope: 6, name: name('title'), span: at("'ok'"),
+      sourceFree: true, type: { evidence: 'syntax', value: { base: 'STRING' } } })
+    expect(validHintGraph(facts, sql)).toBe(true)
+    const sites = await resolveHotStars(facts, findStarsInQuery(sql, 'bigquery'), {}, sql.length, 200, () => true)
+    expect(sites).toHaveLength(1)
+    const graph = stitchWildcardMappings(facts, sites, 100, () => sql)
+    return { graph, facts, site: sites[0] }
+  }
+
+  it('uses the selected second relation and pre-EXCEPT ordinal, never preview strings or a nearby input', async () => {
+    const { graph, facts, site } = await googleWrite(true, 'INT64')
+    expect(site.columns[0].inputs).toMatchObject([{ sourceIndex: 0, ordinal: 2, name: 'title' }])
+    expect(risks(graph)).toEqual(['#1 title · Risk · STRING → STRING(3) · characters'])
+    expect(lineage(graph, site.star.span.start)).toContain('title ← Items.title')
+    const input = site.columns[0].inputs![0]
+    for (const bad of [{ ordinal: 1 }, { sourceIndex: 1 }, { span: span(0) }, { path: ['sample-project', 'db', 'items'] }]) {
+      const columns = [{ ...site.columns[0], inputs: [{ ...input, ...bad }] }, site.columns[1]]
+      const unbound = stitchWildcardMappings(facts, [{ ...site, columns }], 100)
+      expect(risks(unbound)).toEqual([])
+      expect(lineage(unbound, site.star.span.start)).toEqual(['other ← Items.other'])
+    }
+    expect(risks((await googleWrite(true, 'INT64', true)).graph)).toEqual([])
+  })
+
+  it('requires agreement across a shadowing CTE and the indexed USING input without hiding unrelated risks', async () => {
+    const title = '#2 title · Risk · STRING → STRING(3) · characters'
+    expect(risks((await googleWrite(false, 'INT64')).graph)).toEqual(['#1 id · INT64 → NUMERIC', title])
+    expect(risks((await googleWrite(false, null)).graph)).toEqual([title])
+    expect(risks((await googleWrite(false, 'NUMERIC')).graph)).toEqual([title])
+  })
+
+  it('uses a unique anonymous GoogleSQL input for a write only at its exact source span', async () => {
+    const body = '(SELECT 1 AS units)'
+    const sql = 'INSERT INTO dst (amount) SELECT * FROM ' + body
+    const at = locate(sql)
+    const items: QueryHintItem[] = [
+      { id: 0, kind: 'scope', span: at(sql), destination: ['dst'] },
+      { id: 1, kind: 'target', scope: 0, span: at('amount'), ordinal: 1, name: name('amount'),
+        type: { value: { base: 'NUMERIC' }, evidence: 'index' } },
+      { id: 2, kind: 'scope', parent: 0, span: at('SELECT * FROM ' + body), wildcardMatch: 'position' },
+      { id: 3, kind: 'scope', parent: 2, span: at(body) },
+      { id: 4, kind: 'output', scope: 3, span: at('1'), ordinal: 1, name: name('units'), form: 'literal',
+        type: { value: { base: 'INT64' }, evidence: 'syntax' } },
+      { id: 5, kind: 'star', scope: 2, span: at('*'), source: 6 },
+      { id: 6, kind: 'source', scope: 2, span: at(body), local: true, usage: 'read' }
+    ]
+    const write = () => resolve(sql, { provider: 'bigquery', version: 1, items, edges: [], attachSequence: 1,
+      reasons: ['unknownWidth'], isIncomplete: true })
+    expect(risks(await write())).toEqual(['#1 units · INT64 → NUMERIC'])
+    items[3] = { ...items[3], span: at('SELECT 1 AS units') }
+    expect(risks(await write())).toEqual([])
+  })
+
+  it('uses a local column after BY NAME alignment and refuses an unproved branch or literal', () => {
+    const { items, facts, site } = fixture(true)
+    const type = (base: string) => ({ value: { base }, evidence: 'inferred' as const })
+    const decl: QueryHintItem[] = [
+      { kind: 'scope', id: 10, span: span(1, 10), parent: 0, declaration: 'src', declarationKind: 'cte', identifier: span(1) },
+      { kind: 'output', id: 11, span: span(5), scope: 10, ordinal: 1, name: name('a'), type: type('INT64'), form: 'literal' },
+      { kind: 'output', id: 12, span: span(7), scope: 10, ordinal: 2, name: name('b'), type: type('NUMERIC'), form: 'literal' }
+    ]
+    const result = (form: 'column' | 'literal', duplicate = false) => stitchWildcardMappings({
+      ...facts, items: [...decl, ...items.map(node => node.kind === 'source'
+        ? { ...node, usage: 'read' as const, definitionId: 10 }
+        : node.kind === 'output' ? { ...node, type: type('NUMERIC'), form, name: duplicate ? name('b') : node.name } : node)]
+    }, [site], 100)
+    expect(risks(result('column'))).toEqual(['#1 a · INT64 → NUMERIC'])
+    expect(risks(result('literal'))).toEqual([])
+    expect(risks(result('column', true))).toEqual([])
+    // The ordinary column can be the converted operand. The shared graph stays unmodified.
+    const reverse: QueryHintsResult = { ...facts, items: [
+      ...decl.map(node => node.kind === 'output' ? { ...node, type: type('NUMERIC') } : node),
+      ...items.map(node => node.kind === 'source' ? { ...node, usage: 'read' as const, definitionId: 10 } :
+        node.kind === 'output' ? { ...node, type: type(node.id === 8 ? 'INT64' : 'NUMERIC'), form: 'column' as const,
+          aliasEnd: node.span.end + 5 } : node)
+    ] }
+    const reversed = stitchWildcardMappings(reverse, [site], 100)
+    expect(risks(reversed, { 'textEditor.queryHints.implicitConversion.columnOnly': true })).toEqual(['INT64 → NUMERIC'])
+    const selection = (start: number) => projectionLabels(reversed, {
+      text: '', caret: start, selections: [span(start)], view: { provider: 'bigquery' },
+      settings: { ...defaultSettings, 'textEditor.queryHints.enabled': true, 'textEditor.queryHints.defaultMode': 'off',
+        'textEditor.queryHints.implicitConversion.mode': 'always', 'textEditor.queryHints.implicitConversion.scope': 'selection' }
+    })
+    expect(selection(75)).toMatchObject([{ span: span(75), anchor: 76, label: 'INT64 → NUMERIC' }])
+    expect(selection(80)).toEqual([]) // Selecting only the alias is not selecting the operand.
+    expect(risks(reverse)).toEqual([])
+    expect(risks(stitchWildcardMappings(reverse, [], 100))).toEqual([])
+  })
+
+  it('preserves GoogleSQL REPLACE literal coercion and integer fit through a BY NAME set', () => {
+    const { items, facts, site } = fixture(true)
+    const type = (base: string) => ({ value: { base }, evidence: 'inferred' as const })
+    const set = (text: string, operand: string, other: string, literal = true) => {
+      const location = span(25, text.length)
+      const star = { ...site.star, span: location, replacements: [9] }
+      const data: QueryHintsResult = { ...facts, items: [
+        ...items.map(node => node.kind === 'star' ? star : node.kind === 'output' && node.id === 8
+          ? { ...node, form: 'column' as const, type: type(other) } : node),
+        { kind: 'expression', id: 9, scope: 3, span: location, name: name('a'),
+          type: type(operand), sourceFree: literal ? true : undefined }
+      ] }
+      return stitchWildcardMappings(data, [{ ...site, star, columns: [
+        { ...site.columns[0], replaced: true, replacementSpan: location }, site.columns[1]
+      ] }], 100, () => ' '.repeat(25) + text)
+    }
+    const arrows = { 'textEditor.queryHints.narrowing.mode': 'off' } as const
+    expect(risks(set('1.5', 'FLOAT64', 'NUMERIC'), arrows)).toEqual(['#1 a · FLOAT64 → NUMERIC'])
+    expect(risks(set('1.5', 'FLOAT64', 'BIGNUMERIC'))).toEqual([])
+    expect(risks(set('s.f', 'FLOAT64', 'NUMERIC', false), arrows)).toEqual(['NUMERIC → FLOAT64'])
+    expect(risks(set('1', 'INT64', 'FLOAT64'))).toEqual(['#1 a · INT64 → FLOAT64'])
+  })
+
+  it('uses the exact REPLACE expression for a BigQuery STRING limit and never reuses a replaced type', () => {
+    const { items, facts, site } = fixture()
+    const star = { ...site.star, replacements: [11] }
+    const target = { value: { base: 'STRING', capacity: { unit: 'characters' as const, size: 3 } }, evidence: 'syntax' as const }
+    const data: QueryHintsResult = { ...facts, items: [
+      ...items.slice(0, 4).map(node => node.kind === 'target' ? { ...node, type: target } : node), star, items[5],
+      { kind: 'expression', id: 11, scope: 3, name: name('b'), span: span(25), type: { value: { base: 'STRING' }, evidence: 'inferred' } }
+    ] }
+    const render = (at: number, column = false) => stitchWildcardMappings(column ? {
+      ...data, items: data.items.map(node => node.kind === 'expression' ? { ...node, form: 'column' as const } : node)
+    } : data, [{ ...site, star, columns: [
+      site.columns[0], { ...site.columns[1], replaced: true, replacementSpan: span(at) }
+    ] }], 100)
+    expect(risks(render(25))).toEqual(['#2 b · Risk · STRING → STRING(3) · characters'])
+    expect(risks(render(25), { 'textEditor.queryHints.narrowing.columnOnly': true })).toEqual([])
+    expect(risks(render(25, true), { 'textEditor.queryHints.narrowing.columnOnly': true }))
+      .toEqual(['#2 b · Risk · STRING → STRING(3) · characters'])
+    expect(risks(render(24, true), { 'textEditor.queryHints.narrowing.columnOnly': true })).toEqual([])
+    expect(risks(render(24))).toEqual([])
+    const literal = (text: string) => {
+      const location = span(25, text.length)
+      const literalStar = { ...star, span: location }
+      return stitchWildcardMappings({
+        ...data, items: data.items.map(node => node.kind === 'expression'
+          ? { ...node, span: location, sourceFree: true as const } : node.kind === 'star' ? literalStar : node)
+      }, [{ ...site, star: literalStar, columns: [
+        site.columns[0], { ...site.columns[1], replaced: true, replacementSpan: location }
+      ] }], 100, () => ' '.repeat(25) + text)
+    }
+    expect(risks(literal("'🌊ab'"))).toEqual([])
+    expect(risks(literal("'🌊abc'"), { 'textEditor.queryHints.narrowing.potential': false }))
+      .toEqual(['#2 b · Too long · STRING → STRING(3) · characters'])
+    expect(risks(literal("'🌊abc'"), { 'textEditor.queryHints.narrowing.certain': false })).toEqual([])
+  })
+
+  it('selects each REPLACE conversion on its operand without selecting an alias or an untouched sibling', async () => {
+    const star = "o.* REPLACE ('bb' AS b, 42 AS a)"
+    const table = 'project1.ds.Orders'
+    const select = 'SELECT ' + star + ' FROM ' + table + ' o'
+    const sql = 'INSERT dst(first_col, second_col, third_col) ' + select
+    const at = locate(sql)
+    const path = table.split('.')
+    const string = { base: 'STRING' }
+    const short = { ...string, capacity: { size: 1, unit: 'characters' as const } }
+    const facts: QueryHintsResult = {
+      provider: 'bigquery', attachSequence: 1, version: 1, reasons: ['unknownWidth'], isIncomplete: true, edges: [],
+      projections: [{ path, columns: ['a', 'b', 'c'], dataTypes: [string, string, string] }],
+      items: [
+        { id: 0, kind: 'scope', span: at(sql), destination: ['dst'] },
+        ...['first_col', 'second_col', 'third_col'].map((col, i) => ({
+          id: i + 1, kind: 'target' as const, scope: 0, ordinal: i + 1, name: name(col), span: at(col),
+          type: { evidence: 'index' as const, value: i === 0 ? { base: 'NUMERIC' } : short }
+        })),
+        { id: 4, kind: 'scope', parent: 0, span: at(select), wildcardMatch: 'position' },
+        { id: 5, kind: 'star', scope: 4, span: at(star), source: 6, replacements: [7, 8] },
+        { id: 6, kind: 'source', scope: 4, span: at(table), name: name('o'), path, usage: 'read' },
+        { id: 7, kind: 'expression', scope: 4, name: name('b'), span: at("'bb'"), sourceFree: true,
+          type: { evidence: 'inferred', value: string } },
+        { id: 8, kind: 'expression', scope: 4, name: name('a'), span: at('42'), sourceFree: true,
+          type: { evidence: 'inferred', value: { base: 'INT64' } } }
+      ]
+    }
+    expect(validHintGraph(facts, sql)).toBe(true)
+    const sites = await resolveHotStars(facts, findStarsInQuery(sql, 'bigquery'), {}, sql.length, 200, () => true)
+    const graph = stitchWildcardMappings(facts, sites, 100, () => sql)
+    const selected = (token: string) => projectionLabels(graph, {
+      text: sql, caret: at(token).start, selections: [at(token)], view: { provider: 'bigquery' },
+      settings: { ...defaultSettings, 'textEditor.queryHints.enabled': true, 'textEditor.queryHints.defaultMode': 'off',
+        'textEditor.queryHints.implicitConversion.mode': 'always', 'textEditor.queryHints.implicitConversion.scope': 'selection',
+        'textEditor.queryHints.narrowing.mode': 'always', 'textEditor.queryHints.narrowing.scope': 'selection' }
+    })
+    expect(selected("'bb'")).toMatchObject([{ span: at("'bb'"), anchor: at("'bb'").end,
+      label: '#2 b · Too long · STRING → STRING(1) · characters' }])
+    expect(selected('42')).toMatchObject([{ span: at('42'), anchor: at('42').end, label: '#1 a · INT64 → NUMERIC' }])
+    expect(selected('AS b')).toEqual([])
+    expect(selected('o.*')).toMatchObject([{ span: at(star), label: '#3 c · Risk · STRING → STRING(1) · characters' }])
+    expect(graph.items.filter(i => i.kind === 'output').map(i => i.span)).toEqual([at(star), at(star), at(star)])
+  })
+
   it.each(['syntax', 'index'] as const)('keeps %s evidence on implicit destinations without navigating to the shared span', evidence => {
     const { facts, site } = fixture()
     const items = facts.items.map(node => node.kind === 'target' ? {
@@ -106,7 +391,8 @@ describe('wildcard mappings', () => {
       reasons: ['unsupported', 'unknownWidth'], edges: [], items: [
         { id: 0, kind: 'scope', span: at(sql), destination: ['dst'] },
         { id: 1, kind: 'target', span: at('alpha'), scope: 0, ordinal: 1, name: name('alpha') },
-        { id: 2, kind: 'target', span: at('beta'), scope: 0, ordinal: 2, name: name('beta') },
+        { id: 2, kind: 'target', span: at('beta'), scope: 0, ordinal: 2, name: name('beta'),
+          type: { value: { base: 'NUMERIC' }, evidence: 'index' } },
         { id: 3, kind: 'scope', span: at(select), parent: 0, wildcardMatch: 'position' },
         { id: 4, kind: 'star', span: at('*'), scope: 3, source: 5 },
         { id: 5, kind: 'source', span: at(body), scope: 3, name: name('s'), local: true }
@@ -115,6 +401,7 @@ describe('wildcard mappings', () => {
     expect(trace(graph, at('alpha').start)?.hops.map(h => h.label)).toEqual(['Destination 1 · alpha', 'Output 1 · x'])
     expect(trace(graph, at('beta').start)?.hops.map(h => h.label)).toEqual(['Destination 2 · beta', 'Output 2 · fixed_col'])
     expect(lineage(graph, at('*').start)).toEqual([])
+    expect(risks(graph)).toEqual([])
   })
 
   it('distinguishes a shape-only SQL Server subquery from a narrow CTE read', async () => {
@@ -140,11 +427,13 @@ describe('wildcard mappings', () => {
     const at = locate(sql)
     const items: QueryHintItem[] = [
       { id: 0, kind: 'scope', span: at(sql), destination: ['dst'] },
-      { id: 1, kind: 'target', span: at('total'), scope: 0, ordinal: 1, name: name('total') },
+      { id: 1, kind: 'target', span: at('total'), scope: 0, ordinal: 1, name: name('total'),
+        type: { value: { base: 'int' }, evidence: 'index' } },
       { id: 2, kind: 'scope', span: at('SELECT d.* FROM ' + body), parent: 0, wildcardMatch: 'position' },
       { id: 3, kind: 'scope', span: at(body), parent: 2, declarationKind: 'derived', declaration: 'd', identifier: span(sql.length - 1) },
       { id: 4, kind: 'output', span: at('o.Amount'), scope: 3, ordinal: 1, form: 'column', aliasEnd: at('parsed').end,
-        name: name('parsed'), origin: ['dbo', 'Orders', 'Amount'], qualifier: 'o', relation: 5 },
+        name: name('parsed'), origin: ['dbo', 'Orders', 'Amount'], qualifier: 'o', relation: 5,
+        type: { value: { base: 'smallint' }, evidence: 'index' } },
       { id: 5, kind: 'source', span: at('dbo.Orders'), scope: 3, name: name('Orders'), usage: 'read' },
       { id: 6, kind: 'star', span: at('d.*'), scope: 2, source: 8 },
       { id: 7, kind: 'source', span: span(sql.length - 1), scope: 2, name: name('d'), definitionId: 3, usage: 'read' },
@@ -160,6 +449,7 @@ describe('wildcard mappings', () => {
       sql.length - 1, star, at('total').start, at('o.Amount').start, at('dbo.Orders').start
     ])
     expect(lineage(graph, star)).toEqual(['parsed ← Orders.Amount'])
+    expect(risks(graph)).toEqual(['#1 parsed · smallint → int'])
     expect(lineage(graph, star, { 'textEditor.queryHints.lineage.source': 'nearest' })).toEqual(['parsed ← d.parsed'])
     expect(lineage(graph, star, { 'textEditor.queryHints.lineage.aliasesOnly': true })).toEqual([])
   })
@@ -455,7 +745,10 @@ describe('wildcard mappings', () => {
     items[5] = { kind: 'source', span: span(35), id: 5, scope: 3, name: name('s'), path }
     const field = 'x'.repeat(65)
     site.columns[0].name = site.columns[0].inputs[0].name = field
-    const graph = stitchWildcardMappings({ ...facts, projections: [{ path, columns: [field, 'b'] }] }, [site], 100)
+    const columns = site.columns.map(column => ({ ...column,
+      inputs: column.inputs.map(input => ({ ...input, sourceKind: 'object' as const, path }))
+    }))
+    const graph = stitchWildcardMappings({ ...facts, projections: [{ path, columns: [field, 'b'] }] }, [{ ...site, columns }], 100)
     const labels = projectionLabels(graph, {
       text: '', caret: 25, selections: [], view: { provider: graph.provider },
       settings: { ...defaultSettings, 'textEditor.queryHints.enabled': true, 'textEditor.queryHints.defaultMode': 'off',

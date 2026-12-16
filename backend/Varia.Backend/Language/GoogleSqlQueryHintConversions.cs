@@ -44,7 +44,11 @@ internal sealed partial class GoogleSqlQueryHints
     private bool DiscardGraph(GraphStart start)
     {
         if (OverBudget) return false;
-        while (next > start.Slot) values.Remove(--next);
+        while (next > start.Slot)
+        {
+            values.Remove(--next);
+            wildcardTypes.Remove(next);
+        }
         slots.RemoveRange(start.Slot, slots.Count - start.Slot);
         links.RemoveRange(start.Links, links.Count - start.Links);
         changes.RemoveRange(start.Changes, changes.Count - start.Changes);
@@ -66,7 +70,7 @@ internal sealed partial class GoogleSqlQueryHints
         foreach (var item in slots)
         {
             token.ThrowIfCancellationRequested();
-            if (!facts.Add(item)) return;
+            if (!facts.Add(WildcardType(item))) return;
         }
         foreach (var edge in links)
         {
@@ -178,27 +182,28 @@ internal sealed partial class GoogleSqlQueryHints
             new QueryHintType(from) == target) return;
         // A direct literal is the only expression whose length can be proven without evaluating SQL.
         // Escapes, chunking and raw-string prefixes have separate decoding rules. Never guess a length.
-        var loss = false;
-        if (source.LiteralKind == "string" && target.Base == from && target.Capacity is { Size: int capacity })
+        int? length = null;
+        if (source.LiteralKind == "string" && target.Base == from && target.Capacity?.Size is int)
         {
             var text = request.Text.AsSpan(site.Start, site.End - site.Start);
             if (from == "BYTES" && text.Length > 0 && text[0] is 'b' or 'B') text = text[1..];
             if (text.Length >= 2 && text[0] is '\'' or '"' && text[^1] == text[0] &&
                 !text[1..^1].ContainsAny('\\', text[0]))
             {
-                var contents = text[1..^1];
-                if (from == "BYTES")
-                    loss = !contents.ContainsAnyExceptInRange(' ', '~') && contents.Length > capacity;
-                else if (contents.Length > capacity)
+                var content = text[1..^1];
+                if (from == "BYTES" && !content.ContainsAnyExceptInRange(' ', '~')) length = content.Length;
+                if (from == "STRING")
                 {
-                    // STRING limits count Unicode code points. An astral character occupies two UTF-16 units.
-                    var length = 0;
-                    foreach (var _ in contents.EnumerateRunes()) length++;
-                    loss = length > capacity;
+                    // GoogleSQL measures STRING in Unicode code points, not UTF-16 units.
+                    var count = 0;
+                    foreach (var rune in content.EnumerateRunes()) count++;
+                    length = count;
                 }
             }
         }
+        var loss = target.Capacity?.Size is int capacity && length > capacity;
         changes.Add(new(0, "conversion", site, Scope: scope, Conversion: new(new(from), target, context, column,
-            explicitCast, loss ? true : null)));
+            explicitCast, loss ? true : null, length,
+            source.LiteralKind == "integer" && !column ? QueryHintConversion.Fits(request.Text, site, from, target) : null)));
     }
 }

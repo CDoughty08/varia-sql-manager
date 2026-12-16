@@ -115,7 +115,7 @@ internal sealed partial class GoogleSqlQueryHints
         string? wildcardMatch = null;
         var demand = StarDemand.None;
         if (!known && definition is null &&
-            (destination > 0 && (inserts || Follow) || branches.Count > 1 && (sets || Follow)))
+            (destination > 0 && (inserts || Follow || Conversions) || branches.Count > 1 && (sets || Follow || Conversions)))
         {
             if (!named) wildcardMatch = "position";
             else if (branches.Skip(1).All(b => b.Operator is
@@ -127,22 +127,18 @@ internal sealed partial class GoogleSqlQueryHints
         // A later correlated UNNEST needs the shape of a local array even without type labels.
         var inferShape = definition is not null && (inserts || Follow || ordinals || stars);
         var starts = new int[branches.Count];
-        var armScopes = wildcardMatch is null ? null : new int[branches.Count];
         for (var index = 0; index < branches.Count; index++)
         {
             token.ThrowIfCancellationRequested();
             var (select, op) = branches[index];
             var declares = index == 0 ? definition : null;
             var site = declares is not null || root is null ? span : Span(select);
-            if (armScopes is not null) armScopes[index] = next;
             if (!Project(select, site, root, op, declares, out starts[index], out var detachedStar, demand, inferShape)) return false;
             if (declares?.ShapeOnly == true) return true;
             // Keep projecting siblings, but a session star without a binding precludes the entire route.
             if (detachedStar) wildcardMatch = null;
         }
-        // A later unsupported FROM expression must not leave an apparently valid route prefix.
-        if (wildcardMatch is not null && armScopes is not null)
-            foreach (var scope in armScopes) slots[scope] = slots[scope] with { WildcardMatch = wildcardMatch };
+        if (wildcardMatch is not null) WildcardRoute(wildcardMatch, root, starts, branches);
         var first = starts[0];
         if (stable && destination > 0 && (inserts || trace || Conversions) && !Pair("assigns", first - 1, root!.Value, width)) return false;
         // Common type and conversion facts require corresponding branch links on the wire.

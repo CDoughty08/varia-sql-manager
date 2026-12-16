@@ -1,4 +1,6 @@
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Varia.Backend.BigQuery;
 using Varia.Backend.Protocol;
 
@@ -9,7 +11,30 @@ internal sealed record QueryHintFacet<T>(T? Value, string? Evidence = null, stri
 internal sealed record QueryHintCapacity(object Size, string Unit);
 internal sealed record QueryHintType(string Base, QueryHintCapacity? Capacity = null, byte? Precision = null, byte? Scale = null, string? Collation = null);
 internal sealed record QueryHintConversion(QueryHintType From, QueryHintType To, string Context, bool Column, bool Explicit,
-    bool? CertainLoss = null);
+    bool? CertainLoss = null, int? LiteralLength = null, bool? IntegerFits = null)
+{
+    // Prove the simple value can survive a narrower numeric domain without sending its contents.
+    // Columns, compound expressions, decimals, and non-decimal literal syntax stay type-level risks.
+    internal static bool? Fits(string text, QueryHintSpan span, string from, QueryHintType to)
+    {
+        if (from is not ("INT64" or "int") || span.End - span.Start > 20 ||
+            !long.TryParse(text.AsSpan(span.Start, span.End - span.Start), System.Globalization.NumberStyles.AllowLeadingSign,
+                System.Globalization.CultureInfo.InvariantCulture, out var value)) return null;
+        var fits = to.Base switch
+        {
+            "tinyint" => value is >= 0 and <= byte.MaxValue,
+            "smallint" => value is >= short.MinValue and <= short.MaxValue,
+            "smallmoney" => value is >= -214_748 and <= 214_748,
+            // Some larger integers are still exact. Use a wider integer for the round trip
+            // because long.MaxValue rounds up to 2^63 in binary64.
+            "FLOAT64" => (Int128)(double)value == value,
+            "numeric" or "decimal" or "NUMERIC" or "BIGNUMERIC" when to.Precision is { } p && to.Scale is { } s =>
+                value == 0 || p - s >= value.ToString(System.Globalization.CultureInfo.InvariantCulture).TrimStart('-').Length,
+            _ => false
+        };
+        return fits ? true : null;
+    }
+}
 internal sealed record QueryHintArgument(string Routine, string Parameter, bool Literal, bool SameName,
     string? Type = null, string? Mode = null);
 internal sealed record QueryHintKeyPair(string Child, string Parent, bool Matched);
@@ -27,7 +52,7 @@ internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, in
     bool? Implicit = null, QueryHintArgument? Argument = null, QueryHintKey? Key = null,
     string? Computation = null, bool? NullExtended = null,
     QueryHintFacet<QueryHintType>? SetType = null, QueryHintConversion? Conversion = null);
-internal sealed record QueryHintProjection(string[] Path, string[] Columns, string?[]? Types = null);
+internal sealed record QueryHintProjection(string[] Path, string[] Columns, string?[]? Types = null, QueryHintType?[]? DataTypes = null);
 internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
 internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
     bool IsIncomplete, IReadOnlyList<string> Reasons, IReadOnlyList<string>? ColdDatabases = null, bool? ColdTruncated = null,
@@ -48,6 +73,10 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
     internal const int MaxItems = 2_000, MaxEdges = 4_000, MaxMetadataBytes = 256 * 1024;
     internal const int MaxStarSources = 64;
     private const int MaxCold = TsqlDiagnosticService.MaxColdDatabases;
+    private static readonly JsonSerializerOptions ProjectionJson = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
     private readonly Dictionary<int, QueryHintItem> items = [];
     private readonly List<QueryHintEdge> edges = [];
     private readonly HashSet<string> reasons = new(StringComparer.Ordinal);
@@ -100,7 +129,11 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             item.SetOperator is not null || item.Destination is not null || item.ValuesRow is not null ||
             item.Kind is "source" or "star" or "ordinal" && (item.Type is not null || item.Nullable is not null) ||
             item.Kind == "star" && item.Name is not null) throw Invalid();
-        if (item.Kind != "output" && (item.Form is not null || item.AliasEnd is not null || item.AliasStart is not null) ||
+        if (item.Kind != "output" && (item.AliasEnd is not null || item.AliasStart is not null || item.NullExtended is not null) ||
+            item.Kind != "output" && item.Form is not null && (item is not
+                { Kind: "expression", Form: "column", Type.Value: not null, Name.Evidence: "syntax", SourceFree: null } ||
+                request.Context.ProviderId != Providers.BigQuery ||
+                !request.Families.Any(f => f is "implicitConversion" or "narrowing")) ||
             item.AliasStart is { } aliasStart && (request.Context.ProviderId != Providers.SqlServer ||
                 item.AliasEnd is not null || aliasStart < items[item.Scope!.Value].Span.Start ||
                 !new QueryHintSpan(aliasStart, item.Span.Start).Valid(request.Text)) ||
@@ -181,6 +214,12 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                 item.NullExtended is not null || item.SetType is not null || item.Computation is not null ||
                 change.Context is not ("predicate" or "join" or "expression" or "set" or "write") ||
                 change.Explicit && change.Context != "expression" || change.CertainLoss == false || change.From == change.To ||
+                change.IntegerFits is not null && (change.IntegerFits != true || change.Column ||
+                    change.CertainLoss is not null || change.LiteralLength is not null) ||
+                change.LiteralLength is { } length && (request.Context.ProviderId != Providers.BigQuery ||
+                    change.Context != "write" || change.Column || length < 0 || length > item.Span.End - item.Span.Start - 2 ||
+                    change.From.Base != change.To.Base || change.To.Capacity?.Size is not int capacity ||
+                    (length > capacity) != (change.CertainLoss == true)) ||
                 !request.Families.Contains("narrowing") && (change.Explicit || !request.Families.Contains("implicitConversion")))
                 throw Invalid();
             return TypeBytes(change.From) + TypeBytes(change.To);
@@ -214,8 +253,10 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
     // One complete visible list per exact path. Nested calls never duplicate or split a projection.
     internal bool Project(QueryHintProjection projection)
     {
-        var (path, columns, types) = projection;
-        if (!ProjectionPath(path) || columns.Length == 0 || types is not null && (types.Length != columns.Length || !request.Families.Contains("starPreview")))
+        var (path, columns, types, dataTypes) = projection;
+        if (!ProjectionPath(path) || columns.Length == 0 ||
+            types is not null && (types.Length != columns.Length || !request.Families.Contains("starPreview")) ||
+            dataTypes is not null && (dataTypes.Length != columns.Length || !request.WantsConversions))
             throw Invalid();
         var key = (path[0], path[1], path[2]);
         if (exhausted || columns.Length > MaxItems - projectedColumns) { exhausted = true; return false; }
@@ -227,6 +268,20 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         if (types is not null)
             foreach (var type in types)
                 if (type is not null) bytes += LabelBytes(type);
+        if (dataTypes is not null)
+        {
+            // Match JSON.stringify in main, including null placeholders and punctuation.
+            // BigQuery drops parameterized facets from expressions read from a table.
+            foreach (var type in dataTypes)
+            {
+                if (type is null) continue;
+                if (bigQuery
+                    ? type.Base is not ("INT64" or "NUMERIC" or "BIGNUMERIC" or "FLOAT64" or "STRING" or "BYTES") ||
+                        type != new QueryHintType(type.Base)
+                    : !TsqlQueryHintTypes.ValidProjection(type)) throw Invalid();
+            }
+            bytes += JsonSerializer.SerializeToUtf8Bytes(dataTypes, ProjectionJson).Length;
+        }
         if (!Fits(bytes)) return false;
         projections.Add(key, projection);
         return true;
@@ -236,6 +291,8 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
     {
         if (exhausted) return QueryHintResult.Budget(request.Version, request.Context.ProviderId, sequence);
         var unreferenced = projections.Count > 0 ? projections.Keys.ToHashSet() : null;
+        var replacementColumns = items.Values.Where(i => i is { Kind: "expression", Form: "column" })
+            .Select(i => i.Id).ToHashSet();
         foreach (var item in items.Values)
         {
             if (item.Relation is { } relation && (!items.TryGetValue(relation, out var input) || input.Kind != "source" || input.Scope != item.Scope))
@@ -250,9 +307,10 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                 foreach (var key in item.Replacements)
                     if (!items.TryGetValue(key, out var expression) || expression.Kind != "expression" ||
                         expression.Scope != item.Scope || expression.Name?.Value is null ||
-                        expression.Span.Start < item.Span.Start || expression.Span.End > item.Span.End) throw Invalid();
+                        expression.Span.Start < item.Span.Start || expression.Span.End > item.Span.End ||
+                        expression.Form == "column" && !replacementColumns.Remove(key)) throw Invalid();
         }
-        if (unreferenced is { Count: > 0 }) throw Invalid();
+        if (unreferenced is { Count: > 0 } || replacementColumns.Count != 0) throw Invalid();
         return new(request.Version, request.Context.ProviderId, [.. items.Values], edges, reasons.Count != 0, [.. reasons],
             cold.Count == 0 ? null : [.. cold.Take(MaxCold)], cold.Count > MaxCold ? true : null, cold.Count > 0 ? cold.Count : null, sequence,
             projections.Count > 0 ? [.. projections.Values] : null);

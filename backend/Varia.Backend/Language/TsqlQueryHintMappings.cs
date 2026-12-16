@@ -167,7 +167,8 @@ internal sealed partial class TsqlQueryHints
         // write conversions stay separate from the original branch expressions.
         var destination = insert is null ? 0 : Width(insert);
         var width = destination > 0 ? destination : branches[0].Query.SelectElements.Count;
-        var route = destination > 0 && (inserts || trace) || branches.Count > 1 && (sets || trace || lineage);
+        var assignment = destination > 0 && (inserts || trace || conversions);
+        var route = assignment || branches.Count > 1 && (sets || trace || lineage || conversions);
         var matches = known && branches.All(b => b.Query.SelectElements.Count == width);
         if (known && !matches) facts.Incomplete("unsupported");
         var starts = new List<int>();
@@ -177,19 +178,19 @@ internal sealed partial class TsqlQueryHints
             var scope = slots.Count;
             slots.Add((new(scope, "scope", Span(query), Parent: root, SetOperator: operation,
                 WildcardMatch: route && !known ? "position" : null), null));
-            var first = Project(query, scope, 0);
+            var first = Project(query, scope, 0, out var inputs);
             if (OverBudget) return;
             if ((route || starLabels || trace || lineage) && first >= 0 && HasStar(query))
-                PlanStars(clause, query, first);
+                PlanStars(clause, query, first, inputs);
             // A failed local binding leaves no output list for this branch. Never link a partial route.
             if (first < 0) matches = false;
             starts.Add(first);
         }
         if (!matches) return;
-        if (destination > 0 && (inserts || trace || conversions)) Pair("assigns", starts[0], root + 1, width);
+        if (assignment) Pair("assigns", starts[0], root + 1, width);
         if (types || sets || conversions) afterValues.Add(() => Results(starts, width, destination > 0 ? root + 1 : null));
         // A combined type or set conversion needs the exact branch links that prove its result slot.
-        if (!route && !types && !conversions) return;
+        if (!route && !types) return;
         foreach (var other in starts.Skip(1)) Pair("branch", other, starts[0], width);
     }
 

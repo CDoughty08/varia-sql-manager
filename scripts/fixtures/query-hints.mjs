@@ -1,5 +1,5 @@
 import { expect } from './smoke.mjs'
-import { fullKeySample, googleStarSample, groupedSample, hintSamples, implicitSample, keySample, importSample, inferenceSample, namedSample, nestedSample, scopeSample, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
+import { conversionSql, fullKeySample, googleStarSample, groupedSample, hintSamples, implicitSample, keySample, importSample, inferenceSample, namedSample, nestedSample, scopeSample, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus,
   queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
@@ -218,6 +218,10 @@ async function configure(page, application, failures) {
   await ui.control('ordinal.maxLength').focus()
   await capture('ordinal')
   await ui.control('ordinal.expression').selectOption('alias')
+  await ui.control('implicitConversion.lossy').focus()
+  await capture('implicit-conversion')
+  await ui.control('narrowing.explicitCasts').focus()
+  await capture('narrowing')
   await ui.control('insertTarget.rows').focus()
   await capture('insert-target')
   await ui.control('setMapping.positions').focus()
@@ -292,6 +296,52 @@ async function configure(page, application, failures) {
   await dialogClosed(view, 'Options')
   await page.bringToFront()
   await editorTextbox(page).focus()
+}
+
+async function checkConversions(page, mod, provider, languageCalls) {
+  const google = provider === 'bigquery'
+  const sql = conversionSql[provider]
+  const predicate = google ? '[INT64 → NUMERIC]' : '[smallint → int]'
+  const risk = google ? '[Too long · STRING → STRING(3) · characters]' : '[Risk · varchar(12) → varchar(3) · bytes]'
+  await pasteScript(page, mod, sql)
+  await page.keyboard.press('Escape')
+  await settings(page, { enabled: true, defaultMode: 'off', 'implicitConversion.mode': 'always',
+    'narrowing.mode': 'off', 'appearance.maxWidth': 490 })
+  await expect(labels(page)).toHaveText(google ? [predicate] : ['[varchar(12) → varchar(3)]', predicate])
+  if (google) expect((await languageCalls('language.queryHints')).at(-1).params.families).toEqual(['implicitConversion'])
+  await captureEditor(page, provider + '-implicit-conversion')
+  await settings(page, { 'implicitConversion.predicates': false, 'implicitConversion.writes': false })
+  await expect(labels(page)).toHaveCount(0)
+  await settings(page, { 'implicitConversion.mode': 'off', 'narrowing.mode': 'always' })
+  await expect(labels(page)).toHaveText([risk])
+  await captureEditor(page, provider + '-narrowing')
+  await palette(page, 'Inspect Query Hints')
+  await expect(quickInputRows(page)).toContainText(google ? 'exceeds the write limit' : 'shortened or rejected')
+  await quickInput(page).screenshot({ path: imagePath(provider + '-narrowing-inspector') })
+  await page.keyboard.press('Escape')
+  if (google) {
+    await settings(page, { 'narrowing.certain': false })
+    await expect(labels(page)).toHaveCount(0)
+  } else {
+    await settings(page, { 'narrowing.explicitCasts': true, 'narrowing.potential': false })
+    await expect(labels(page)).toHaveText(['[Too long · varchar(4) → varchar(2) · bytes]'])
+    await captureEditor(page, 'explicit-cast-overflow')
+    await settings(page, { 'narrowing.explicitCasts': false, 'narrowing.potential': true,
+      'implicitConversion.writes': true, 'implicitConversion.mode': 'always', 'appearance.labels': 2 })
+    await expect(labels(page)).toHaveText([risk, '[Implicit write]'])
+    await captureEditor(page, 'conversion-shared-operand')
+    await settings(page, { 'appearance.labels': 1, 'implicitConversion.priority': 90 })
+    await expect(labels(page)).toHaveText(['[varchar(12) → varchar(3)]'])
+    await expect(queryHintOverflow(page)).toBeVisible()
+    await captureEditor(page, 'conversion-priority')
+  }
+  await settings(page, { localInference: false })
+  await expect(labels(page)).toHaveCount(0)
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(sql)
+  await settings(page, { enabled: !google, defaultMode: 'statement', 'implicitConversion.mode': null, 'narrowing.mode': null,
+    'implicitConversion.predicates': null, 'implicitConversion.writes': null, 'implicitConversion.priority': null,
+    'narrowing.explicitCasts': null, 'narrowing.potential': null, 'narrowing.certain': null, localInference: null,
+    'appearance.labels': null, 'appearance.maxWidth': null })
 }
 
 async function checkInference(page, mod) {
@@ -557,6 +607,13 @@ async function checkWildcards(page, mod, languageCalls) {
   await expect(queryTraceHighlights(page, 'background')).toHaveCount(3)
   await captureEditor(page, 'star-trace')
   await page.keyboard.press('Escape')
+  await settings(page, { 'trace.mode': 'off', 'narrowing.mode': 'always', 'appearance.maxWidth': 600 })
+  // Monaco can split one long label into multiple spans. Verify its complete text.
+  await expect.poll(async () => (await labels(page).allTextContents()).join('').replaceAll('\u00a0', ' ').trim())
+    .toBe('[#2 CustomerId · Risk · varchar(64) → varchar(8) · bytes]')
+  await expect(actions).toHaveCount(0)
+  await captureEditor(page, 'star-narrowing')
+  await settings(page, { 'narrowing.mode': null, 'appearance.maxWidth': null })
   await settings(page, { enabled: false, defaultMode: 'statement', 'starPreview.mode': null, 'starCount.mode': null,
     'starAction.mode': null, 'starAction.detail': null, 'trace.mode': null, 'trace.trigger': null })
   await expect(actions).toHaveCount(0)
@@ -692,6 +749,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await settings(page, {
     defaultMode: 'always', 'outputType.mode': null, 'nullability.mode': null, 'ordinal.mode': null, 'appearance.labels': null,
     'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null, 'lineage.mode': null,
+    'implicitConversion.mode': null, 'narrowing.mode': null,
     'starCount.mode': null, 'starPreview.mode': null, 'starAction.mode': null,
     'argument.mode': null, 'partialKey.mode': null, 'relationship.mode': null
   })
@@ -751,6 +809,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.sqlserver)
   await checkInference(page, mod)
   await checkKeyHints(page, mod)
+  await checkConversions(page, mod, 'sqlserver')
   await checkMappings(page, mod)
   await expect(labels(page)).toHaveCount(0)
   await checkWildcards(page, mod, languageCalls)
@@ -773,7 +832,7 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await expect(labels(page)).toHaveText(['[INT64]', '[STRING]', '[customer]'])
   await captureEditor(page, 'bigquery')
   const calls = (await languageCalls('language.queryHints')).slice(disabled)
-  expect(calls.at(-1).params).toMatchObject({ families: ['argument', 'insertTarget', 'lineage', 'ordinal', 'outputType', 'partialKey', 'relationship', 'setMapping', 'starAction', 'starCount', 'starPreview', 'trace'], context: { providerId: 'bigquery', connectionId } })
+  expect(calls.at(-1).params).toMatchObject({ families: ['argument', 'implicitConversion', 'insertTarget', 'lineage', 'narrowing', 'ordinal', 'outputType', 'partialKey', 'relationship', 'setMapping', 'starAction', 'starCount', 'starPreview', 'trace'], context: { providerId: 'bigquery', connectionId } })
   expect(calls.every(call => call.params.context.providerId === 'bigquery')).toBe(true)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.bigquery)
   await settings(page, { 'trace.mode': 'off' })
@@ -811,7 +870,9 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await settings(page, { 'outputType.windows': false })
   await expect(labels(page)).toHaveText(['[INT64]'])
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(nestedSample)
-  await settings(page, { enabled: false, 'outputType.depth': null, 'outputType.computed': null, 'outputType.windows': null })
+  await settings(page, { enabled: false, 'outputType.bigquery.mode': 'off', 'outputType.depth': null,
+    'outputType.computed': null, 'outputType.windows': null })
+  await checkConversions(page, mod, 'bigquery', languageCalls)
   await expect(labels(page)).toHaveCount(0)
   await checkKeyHints(page, mod, true)
   await settings(page, { 'outputType.bigquery.mode': 'always' })

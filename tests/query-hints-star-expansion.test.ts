@@ -4,6 +4,7 @@ import * as expandStar from '../src/shared/completion/expand-star'
 import { expandStarTarget, findStarsInQuery } from '../src/shared/completion/expand-star'
 import type { LanguageLookupAnswer, LanguageLookupPath } from '../src/shared/language-lookup'
 import { analyzeBigQueryCostHygiene } from '../src/shared/googlesql/cost-hygiene'
+import { queryHintLimits } from '../src/shared/query-hints/facts'
 import { matchesQueryHintsRequest, queryHintsResultSchema, type QueryHintsRequest, type QueryHintsResult } from '../src/shared/query-hints/ipc'
 import { SqlQuickFixService, quickFixExpandStarConfirmCommand, starEditLifetimeMs } from '../src/renderer/src/editor/sql-quick-fixes'
 import { BigQueryCostHygieneService } from '../src/renderer/src/bigquery/BigQueryCostHygieneService'
@@ -169,6 +170,24 @@ describe('query hint wildcard contract', () => {
     const result = queryHintsResultSchema.safeParse(value)
     return result.success && matchesQueryHintsRequest(result.data, input)
   }
+  it('only accepts aligned structured wildcard types for conversion requests within metadata limits', () => {
+    const typed = (dataTypes: unknown[], columns = names) => ({ ...graph(columns), projections: [{ path, columns, dataTypes }] })
+    const valid = typed([{ base: 'int' }, null, null, null])
+    for (const kind of ['narrowing', 'implicitConversion'] as const) {
+      const input = { ...request, families: [kind] }
+      expect(accepts(valid, input)).toBe(true)
+      expect(accepts(typed([{ base: 'int' }]), input)).toBe(false)
+      for (const bad of [{ base: 'int', precision: 38, scale: 3 }, { base: 'numeric', precision: 39, scale: 5 },
+        { base: 'char' }, { base: 'datetime2', scale: 8 }, { base: 'money', collation: 'Latin1' },
+        { base: 'varchar', capacity: { size: 8001, unit: 'bytes' } }, { base: 'nvarchar', capacity: { size: 4001, unit: 'utf16' } }])
+        expect(accepts(typed([bad, null, null, null]), input)).toBe(false)
+      expect(accepts(typed([{ base: 'varchar', capacity: { size: 3, unit: 'characters' } }, null, null, null]), input)).toBe(false)
+      const huge = Array.from({ length: 280 }, (_, i) => 'c' + i)
+      expect(accepts(typed(huge.map(() => ({ base: 'varchar', collation: 'x'.repeat(1000) })), huge), input)).toBe(false)
+    }
+    expect(accepts(valid)).toBe(false)
+    expect(accepts(valid, { ...request, families: ['lineage'] })).toBe(false)
+  })
   it('requires connected, requested SQL Server projections with complete types and an exact referenced path', () => {
     const base = graph(), p = base.projections![0]
     expect(accepts(base)).toBe(true)
@@ -201,6 +220,39 @@ describe('query hint wildcard contract', () => {
     const context = { providerId: 'bigquery' as const, connectionId }
     return { text, site, path, columns, input: { ...request, context, text } }
   }
+
+  it('accepts only aligned, facet-free GoogleSQL scalar evidence for the requested conversion families', () => {
+    const { site, input, path, columns } = bigTable()
+    const typed = (type: unknown) => ({ ...site, projections: [{ path, columns, dataTypes: [type, null, { base: 'STRING' }] }] })
+    for (const kind of ['implicitConversion', 'narrowing'] as const) {
+      const conversion = { ...input, families: [kind] }
+      for (const base of ['INT64', 'NUMERIC', 'BIGNUMERIC', 'FLOAT64', 'STRING', 'BYTES'])
+        expect(accepts(typed({ base }), conversion)).toBe(true)
+      for (const bad of ['INT64', { base: 'int64' }, { base: 'DECIMAL' }, { base: 'BOOL' }, { base: 'ARRAY<INT64>' },
+        { base: 'NUMERIC', precision: 12, scale: 4 }, { base: 'BYTES', capacity: { size: 8, unit: 'bytes' } },
+        { base: 'STRING', collation: 'und_ci' }, { base: 'INT64', mode: 'REPEATED' }])
+        expect(accepts(typed(bad), conversion)).toBe(false)
+      expect(accepts({ ...site, projections: [{ path, columns, dataTypes: [null] }] }, conversion)).toBe(false)
+      const both = { ...site, projections: [{ ...site.projections![0], dataTypes: [null, { base: 'NUMERIC' }, null] }] }
+      expect(accepts(both, conversion)).toBe(false)
+      expect(accepts(both, { ...input, families: [kind, 'starPreview'] })).toBe(true)
+    }
+    for (const family of ['trace', 'lineage', 'starPreview', 'insertTarget', 'setMapping'] as const)
+      expect(accepts(typed(null), { ...input, families: [family] })).toBe(false)
+  })
+
+  it('charges the exact compact GoogleSQL type array including nulls against the shared metadata budget', () => {
+    const { site, input, path } = bigTable()
+    const dataTypes = Array.from({ length: 900 }, (_, i) => i % 2 ? { base: 'BIGNUMERIC' } : null)
+    // The ASCII path is present twice, in the projection and the named source T.
+    const room = queryHintLimits.metadataBytes - 2 * path.join('').length - 1 - JSON.stringify(dataTypes).length
+    const fits = (bytes: number) => {
+      const columns = dataTypes.map((_, i) => ('c' + i).padEnd(Math.floor((bytes + i) / dataTypes.length), 'x'))
+      return accepts({ ...site, projections: [{ path, columns, dataTypes }] }, { ...input, families: ['narrowing'] })
+    }
+    expect(fits(room)).toBe(true)
+    expect(fits(room + 1)).toBe(false)
+  })
 
   it('requires connected BigQuery projections with distinct top-level names and no pseudo-columns', () => {
     const { site, input, path } = bigTable()

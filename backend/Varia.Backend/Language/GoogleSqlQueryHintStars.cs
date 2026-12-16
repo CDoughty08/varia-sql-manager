@@ -4,6 +4,46 @@ namespace Varia.Backend.Language;
 
 internal sealed partial class GoogleSqlQueryHints
 {
+    // A conversion-only request needs operand types for the renderer's exact expansion, not a
+    // guessed width or a conversion on the star token. Leave unrelated outputs and targets alone.
+    private readonly HashSet<int> wildcardTypes = [];
+
+    private QueryHintItem WildcardType(QueryHintItem item)
+    {
+        if (item.Kind is not ("output" or "target") || item.Scope is not { } scope ||
+            !wildcardTypes.Contains(scope) || !values.TryGetValue(item.Id, out var value) || value.Type is null) return item;
+        // The renderer consumes scalar target labels as write evidence on deferred routes.
+        // A legacy display type cannot certify the declaration, just as in Write.
+        if (item.Kind == "target" && value.Target is null && value.Fields is null && value.Element is null)
+            return item with { Type = null };
+        if (item.Type is not null) return item;
+        var type = item.Kind == "target" ? value.Target ?? Display(value) : Display(value);
+        return item with { Type = new(type, value.Evidence) };
+    }
+
+    // Delay the handoff until every arm and every gap has bound. Otherwise a rejected final
+    // branch can leave an apparently complete INSERT or set prefix in the render graph.
+    private void WildcardRoute(string match, int? root, int[] starts, List<Branch> branches)
+    {
+        for (var i = 0; i < starts.Length; i++)
+        {
+            var count = branches[i].Query.Items.Count;
+            if (count == 0) return;
+            for (var j = 0; j < count; j++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (slots[starts[i] + j] is { Kind: "star", Source: null, Sources: null }) return;
+            }
+        }
+        foreach (var start in starts)
+        {
+            var arm = slots[start].Scope!.Value;
+            slots[arm] = slots[arm] with { WildcardMatch = match };
+            if (Conversions) wildcardTypes.Add(arm);
+        }
+        if (Conversions && root is { } target) wildcardTypes.Add(target);
+    }
+
     // The catalog interns one complete projection per exact resolved path. Repeated aliases
     // still need separate source IDs so modifiers and lineage refer to the correct occurrence.
     private readonly List<QueryHintProjection> projected = [];
@@ -27,7 +67,7 @@ internal sealed partial class GoogleSqlQueryHints
             else
             {
                 if (input.Table is not { } table ||
-                    catalog.Wildcard(table, request.Families.Contains("starPreview")) is not { } shape) return false;
+                    catalog.Wildcard(table, request.Families.Contains("starPreview"), Conversions) is not { } shape) return false;
                 input.HotStar = shape;
             }
         }
@@ -160,7 +200,11 @@ internal sealed partial class GoogleSqlQueryHints
             {
                 foreach (var input in inputs) input.Selected = true;
                 ids = inputs.Select(input => input.Id).ToArray();
-                if (Follow && star.ReplaceClause is { Items.Count: > 0 } replace)
+                if (Conversions)
+                    foreach (var input in inputs)
+                        // Shape-only inputs may have no scope, or a retired ID now owned by a sibling.
+                        if (input.Definition is { ShapeOnly: false } definition) wildcardTypes.Add(definition.Scope);
+                if ((Follow || Conversions) && star.ReplaceClause is { Items.Count: > 0 } replace)
                 {
                     replacementIds = new int[replace.Items.Count];
                     for (var i = 0; i < replace.Items.Count; i++)
@@ -181,14 +225,27 @@ internal sealed partial class GoogleSqlQueryHints
         // Replacement names identify destination slots only. Trace the expression on
         // its own merits and never inherit the old column's origin or type.
         var start = next;
+        var typed = Conversions && sources.All(input => input.Definition is not null || input.HotStar is not null);
         foreach (var item in replacements)
         {
             token.ThrowIfCancellationRequested();
-            var origin = Resolve(item.Expression, sources);
+            // Parentheses affect the display span, but a direct column inside
+            // them still qualifies for column-only conversion hints.
+            var operand = item.Expression;
+            while (operand is GoogleSqlParenthesizedExpression parens) operand = parens.Inner;
+            var origin = Resolve(operand, sources);
+            var value = typed ? Infer(item.Expression, sources, scope) : Unsupported;
+            if (typed && value.Type is null && !value.UntypedNull) facts.Incomplete(value.Reason);
+            // A nested field can prove a column conversion without establishing
+            // a direct base-column link. Leave the navigation proof independent.
+            var form = Form(item.Expression, true);
             if (!Add(new QueryHintItem(next++, "expression", Span(item.Expression), Scope: scope,
-                Name: new(Identifier(item.Alias), "syntax"), Origin: origin?.Path, Qualifier: origin?.Input.Alias,
-                Relation: origin?.Input.Id, SourceFree: Form(item.Expression, true) == "literal" ? true : null))) return false;
+                Name: new(Identifier(item.Alias), "syntax"), Type: value.Type is null ? null : new(Display(value), value.Evidence),
+                Form: value.Type is not null && value.Column && form == "column" ? "column" : null,
+                Origin: origin?.Path, Qualifier: origin?.Input.Alias,
+                Relation: origin?.Input.Id, SourceFree: form == "literal" ? true : null))) return false;
         }
+        if (!Follow) return true;
         for (var i = 0; i < replacements.Count; i++)
             if (!Trace(replacements[i].Expression, scope, start + i, sources)) return false;
         return true;

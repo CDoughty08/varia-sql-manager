@@ -283,6 +283,7 @@ export class QueryHintController implements Disposable {
     const { values, revision } = this.deps.settings.getSnapshot()
     const view = this.view(slot, binding)
     const families = activeHintIds.filter(id => {
+      if ((id === 'implicitConversion' || id === 'narrowing') && !values['textEditor.queryHints.localInference']) return false
       const { mode } = resolveHintMode(values, id, view)
       if (id !== 'trace') return requestsHint(mode, view.reveal)
       if (slot.trace.explicit) return requestsHint(mode, true)
@@ -433,7 +434,8 @@ export class QueryHintController implements Disposable {
     const caret = model.getOffsetAt(position)
     const cursor = JSON.stringify([caret, selections])
     const view = this.view(slot, binding)
-    const mappings = slot.demand.families.some(id => id === 'insertTarget' || id === 'setMapping' || id === 'lineage' || id === 'trace')
+    const mappings = slot.demand.families.some(id => id === 'insertTarget' || id === 'setMapping' || id === 'lineage' ||
+      id === 'trace' || id === 'implicitConversion' || id === 'narrowing')
     if ((mappings || slot.demand.families.some(id => id === 'starPreview' || id === 'starCount' || id === 'starAction')) &&
       facts.items.length <= values['textEditor.queryHints.maxItems'] && facts.items.some(node => node.kind === 'star')) {
       if (!slot.stars) {

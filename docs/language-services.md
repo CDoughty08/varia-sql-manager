@@ -102,6 +102,40 @@ wildcard widths or different column counts can prevent matching. A verified posi
 an unknown result type. In GoogleSQL, the editor can also show the common type of two branches
 aligned by name. For instance, `SELECT 1 AS id UNION ALL BY NAME SELECT 2.5 AS id` produces `FLOAT64`.
 
+### Check conversions before running a query
+
+Turn on **Use local type inference** and choose **Implicit conversion** and **Narrowing risk**
+independently under **Query Hints › Inline**. Both work with output types and destination names hidden.
+
+- **Implicit conversion** marks the operand that changes type. In SQL Server, compare a `smallint`
+  column with an `int` column to see `[smallint → int]` beside the first column. Filter widening and
+  potentially lossy changes separately. A conversion alone cannot tell you whether a query uses an index.
+- **Narrowing risk** compares ranges and capacities. For example, assigning `varchar(128)` to
+  `varchar(64)` can show `[Risk · varchar(128) → varchar(64) · bytes]`. The actual value might fit.
+  Choose width, encoding, precision and scale changes separately. Include explicit casts to review
+  expressions such as `CAST('west' AS varchar(2))`. Turn off **Include possible loss** to keep only
+  literals known to exceed a width. Different SQL Server collations on `char` or `varchar` can mean
+  different code pages, even when the destination is wider. The editor flags possible encoding loss
+  when both collations are known and at least one uses a legacy encoding.
+
+Each hint has filters for predicates, joins, writes, expressions and set operations. **Only on columns**
+excludes changes to literals or computed expressions. If both hints apply to one operand, the higher-priority
+label carries the type arrow. **Inspect Query Hints** shows both explanations. For an INSERT fed by
+a set operation, a **Combined set result** warning beside the first branch applies to the entire
+result. A literal that fits in one branch gives no guarantee about the other branches.
+
+Check units before changing an import. SQL Server measures `nvarchar` in UTF-16 code units. GoogleSQL
+measures `STRING` in characters and `BYTES` in bytes. A four-character literal is too long for a GoogleSQL
+`STRING(3)` write. The write can be rejected. A smaller decimal scale can round a value. Even a larger
+precision can leave fewer integer digits when the scale increases. Unknown widths and unresolved
+wildcards can leave conversions unlabelled.
+
+When a wildcard feeds an INSERT, the editor can label a specific expanded column, for example
+`#2 Code · Risk · varchar(64) → varchar(8) · bytes`. The number is the output position.
+This works with **Expand** and **Preview columns** turned off. The editor needs the complete column
+order and both types. A GoogleSQL `REPLACE` uses the replacement expression’s type. A missing
+source or an uncertain match leaves the warning hidden.
+
 ### Find the source of an output
 
 Turn on **Column source** for aliases or all supported outputs. If a common table expression (CTE) named

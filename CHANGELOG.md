@@ -7,6 +7,7 @@
 #### Workbench
 
 - **Check joins and calls.** Read positional parameter names beside arguments. See which declared foreign key matches a join, preview missing comparisons when they fit and inspect INSERT destinations when column order is known.
+- **Conversion hints.** See which operand changes type in SQL Server and GoogleSQL. Independently flag narrower destinations and check width, encoding, precision or scale before importing data.
 - **Query hints.** See types, nullability and the columns behind numeric sort positions in the SQL Server and BigQuery editors. Customize each hint, choose different defaults for each engine, or reveal hints just for the current tab.
 - **SQL Server expression types.** See the types of calculations, aggregates and window functions. Filter nullability hints to columns changed by an outer join, compare types across a UNION and see the declared type of an INSERT destination.
 - **GoogleSQL expression hints.** Follow nested fields through UNNEST, choose how many levels of ARRAY and STRUCT types to display and compare input types with the combined type of a set operation.

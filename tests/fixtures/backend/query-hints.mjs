@@ -271,31 +271,73 @@ function scopeReply(result, text, families) {
   return result
 }
 
+export const conversionSql = {
+  sqlserver: "INSERT dbo.Contacts (Code)\nSELECT\n    s.Reference\nFROM dbo.Incoming s\nWHERE s.Units > 2;\nSELECT CAST('west' AS varchar(2))",
+  bigquery: "INSERT Sales.Contacts (Code)\nSELECT\n    'west'\nFROM Sales.Incoming s\nWHERE s.Units > NUMERIC '2'"
+}
+
+function conversionReply(result, text, families) {
+  const { items, edges } = result
+  if (!families.includes('implicitConversion') && !families.includes('narrowing')) return result
+  const google = result.provider === 'bigquery'
+  const first = google ? text.length : text.indexOf(';') + 1
+  const span = word => ({ start: text.indexOf(word), end: text.indexOf(word) + word.length })
+  const sized = size => ({ base: 'varchar', capacity: { size, unit: 'bytes' } })
+  const operand = span(google ? "'west'" : 's.Reference')
+  items.push({ kind: 'scope', id: 0, span: { start: 0, end: first }, destination: [google ? 'Sales' : 'dbo', 'Contacts'] },
+    { kind: 'target', id: 1, scope: 0, span: span('Code'), ordinal: 1, name: { value: 'Code', evidence: 'syntax' } },
+    { kind: 'scope', id: 2, parent: 0, span: { start: text.indexOf('SELECT'), end: first } },
+    { kind: 'output', id: 3, scope: 2, span: operand, ordinal: 1, form: google ? 'literal' : 'column' },
+    { kind: 'conversion', id: 4, scope: 2, span: operand, conversion: {
+      context: 'write', column: !google, explicit: false,
+      ...google ? { from: { base: 'STRING' }, to: { base: 'STRING', capacity: { size: 3, unit: 'characters' } },
+        literalLength: 4, certainLoss: true } : { from: sized(12), to: sized(3) }
+    } },
+    { kind: 'conversion', id: 5, scope: 2, span: span('s.Units'), conversion: {
+      context: 'predicate', column: true, explicit: false, from: { base: google ? 'INT64' : 'smallint' },
+      to: { base: google ? 'NUMERIC' : 'int' }
+    } })
+  edges.push({ kind: 'assigns', from: 3, to: 1, evidence: 'syntax' })
+  if (!google && families.includes('narrowing')) {
+    items.push({ kind: 'scope', id: 6, returnsRows: true, span: { start: text.lastIndexOf('SELECT'), end: text.length } },
+      { kind: 'conversion', id: 7, scope: 6, span: span("'west'"), conversion: {
+        context: 'expression', column: false, explicit: true, certainLoss: true, from: sized(4), to: sized(2)
+      } })
+  }
+  return result
+}
+
 export function queryHintReply({ context, version, text, families }) {
   const provider = context.providerId
   const items = []
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
   const sample = text.replaceAll('\r\n', '\n')
   if (context.connectionId) {
+    if (sample === conversionSql[provider]) return conversionReply(result, text, families)
     if (provider === 'sqlserver' && sample === inferenceSample) return inferenceReply(result, text, families)
     const dialect = value => provider === 'bigquery' ? value.replace('SUBSTRING', 'SUBSTR') : value
     if (sample === dialect(keySample) || sample === dialect(fullKeySample)) return reviewReply(result, text, families, sample === dialect(fullKeySample))
     if (provider === 'sqlserver' && sample === implicitSample && families.includes('insertTarget')) return implicitReply(result, text)
   }
   if (provider === 'sqlserver' && sample === starMappingSample && context.connectionId && context.database === 'AppData' &&
-    families.some(id => ['insertTarget', 'trace', 'lineage'].includes(id))) {
+    families.some(id => ['insertTarget', 'trace', 'lineage', 'implicitConversion', 'narrowing'].includes(id))) {
     const path = ['AppData', 'dbo', 'OrderKeys']
+    const typed = families.some(id => id === 'narrowing' || id === 'implicitConversion')
+    const width = size => ({ base: 'varchar', capacity: { size, unit: 'bytes' } })
     const span = part => ({ start: text.indexOf(part), end: text.indexOf(part) + part.length })
     const name = value => ({ value, evidence: 'syntax' })
     items.push(
       { id: 0, kind: 'scope', span: span(text), destination: ['Archive'] },
       { id: 1, kind: 'target', scope: 0, ordinal: 1, name: name('OrderKey'), span: span('OrderKey') },
-      { id: 2, kind: 'target', scope: 0, ordinal: 2, name: name('BuyerKey'), span: span('BuyerKey') },
+      { id: 2, kind: 'target', scope: 0, ordinal: 2, name: name('BuyerKey'), span: span('BuyerKey'),
+        ...typed ? { type: { value: width(8), evidence: 'index' } } : {} },
       { id: 3, kind: 'scope', parent: 0, span: { start: span('SELECT').start, end: text.length }, wildcardMatch: 'position' },
       { id: 4, kind: 'star', scope: 3, span: span('*'), source: 5 },
       { id: 5, kind: 'source', scope: 3, path, span: span('dbo.OrderKeys'), name: name('o') }
     )
-    return { ...result, isIncomplete: true, reasons: ['unknownWidth'], projections: [{ path, columns: ['OrderId', 'CustomerId'] }] }
+    return { ...result, isIncomplete: true, reasons: ['unknownWidth'], projections: [
+      { path, columns: ['OrderId', 'CustomerId'], ...typed ? { dataTypes: [null, width(64)] } : {} }
+    ] }
   }
   if (provider === 'bigquery' && sample === googleStarSample && context.connectionId &&
     families.some(id => ['starCount', 'starAction', 'starPreview'].includes(id))) {

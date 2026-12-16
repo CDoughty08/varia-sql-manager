@@ -192,7 +192,7 @@ internal sealed partial class TsqlQueryHints
             facts.Incomplete("unsupported");
             return null;
         }
-        var first = Project(query, scope, depth);
+        var first = Project(query, scope, depth, out _);
         return Define(scope, first, query.SelectElements.Count, columns);
     }
 

@@ -32,9 +32,13 @@ internal sealed partial class TsqlQueryHints
             if ((value.Evidence is null || value.Evidence == "syntax" && item.Form is not null) &&
                 (types && value.Type is null || !targetType && nullability && value.Nullable is null))
                 facts.Incomplete("unsupported");
+            // The renderer owns wildcard width. Give it only the proven declaration and
+            // sibling types it needs to check an expanded route with output labels off.
+            var starOperand = conversions && item.Scope is { } scope &&
+                (typedStarScopes.Contains(scope) || slots[scope].Item.WildcardMatch is not null);
             slots[i] = (item with
             {
-                Type = (types || targetType) && value.Type is { } type ? new(type, value.Evidence ?? "inferred") : null,
+                Type = (types || targetType || starOperand) && value.Type is { } type ? new(type, value.Evidence ?? "inferred") : null,
                 Nullable = !targetType && item.Form is not null && nullability && value.Nullable is { } nullable ?
                     new(nullable, value.Evidence == "index" && value.NullExtended is null ? "index" : "inferred") : null,
                 NullExtended = nullability && value.NullExtended == true && item.Form == "column" ? true : null

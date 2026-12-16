@@ -28,10 +28,10 @@ it('registers the working projection controls and no future settings', () => {
   expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.run.mode'>>().toBeNever()
   expect(settingsPatchSchema.safeParse({ 'textEditor.queryHints.nullability.states': 'changed' }).success).toBe(true)
   expect(defaultSettings['textEditor.queryHints.nullability.states']).toBe('nullable')
-  expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage', 'starCount', 'starPreview', 'starAction', 'argument', 'relationship', 'partialKey'])
+  expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage', 'starCount', 'starPreview', 'starAction', 'argument', 'relationship', 'partialKey', 'implicitConversion', 'narrowing'])
   expect(settingKeys.filter(key => key.startsWith('textEditor.queryHints.'))).toEqual(activeHintSettings.definitions.map(def => def.key))
   for (const key of ['outputType.computed', 'outputType.aggregates', 'outputType.windows', 'nullability.origin',
-    'setMapping.typeDetail', 'insertTarget.targetType']) {
+    'setMapping.typeDetail', 'insertTarget.targetType', 'implicitConversion.writes', 'narrowing.encoding', 'narrowing.certain']) {
     expect(settingsPatchSchema.safeParse({ ['textEditor.queryHints.' + key]: true }).success).toBe(true)
   }
   const depth = 'textEditor.queryHints.outputType.depth'

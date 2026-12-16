@@ -31,7 +31,7 @@ const dataType = z.strictObject({
 
 const conversion = z.strictObject({
   from: dataType, to: dataType, context: z.enum(['predicate', 'join', 'expression', 'write', 'set']),
-  column: z.boolean(), explicit: z.boolean(), certainLoss: z.literal(true).optional()
+  column: z.boolean(), explicit: z.boolean(), certainLoss: z.literal(true).optional(), literalLength: offset.optional(), integerFits: z.literal(true).optional()
 }).refine(({ from, to, context, explicit }) =>
   (!explicit || context === 'expression') &&
   (from.base !== to.base || from.capacity?.size !== to.capacity?.size || from.capacity?.unit !== to.capacity?.unit ||
@@ -58,8 +58,10 @@ const ordinal = z.int().positive().max(languageLimits.documentCharacters)
 const objectPath = z.array(hintLabelSchema).length(3)
 const projection = z.strictObject({
   path: objectPath, columns: z.array(hintLabelSchema).min(1).max(queryHintLimits.items),
-  types: z.array(hintLabelSchema.nullable()).max(queryHintLimits.items).optional()
-}).refine(p => (!p.types || p.types.length === p.columns.length) && new Set(p.columns).size === p.columns.length)
+  types: z.array(hintLabelSchema.nullable()).max(queryHintLimits.items).optional(),
+  dataTypes: z.array(dataType.nullable()).max(queryHintLimits.items).optional()
+}).refine(p => (!p.types || p.types.length === p.columns.length) && (!p.dataTypes || p.dataTypes.length === p.columns.length) &&
+  new Set(p.columns).size === p.columns.length)
 export type QueryHintProjection = z.infer<typeof projection>
 const item = z.discriminatedUnion('kind', [
   // The adapter must positively identify a returned projection. A root INSERT ... SELECT also has outputs.
@@ -74,7 +76,7 @@ const item = z.discriminatedUnion('kind', [
   }),
   z.strictObject({ ...named, kind: z.literal('source'), path: objectPath.optional(), local: z.literal(true).optional(),
     definitionId: id.optional(), usage: z.enum(['read', 'write']).optional() }),
-  z.strictObject({ ...operand, kind: z.literal('expression') }),
+  z.strictObject({ ...operand, kind: z.literal('expression'), form: z.literal('column').optional() }),
   z.strictObject({ ...site, kind: z.literal('conversion'), conversion }),
   z.strictObject({ ...typed, kind: z.literal('target'), ordinal, implicit: z.literal(true).optional() }),
   z.strictObject({ ...site, kind: z.literal('argument'), argument }),
@@ -182,15 +184,117 @@ export function hintBoundary(text: string, at: number): boolean {
       || text[at - 1] === '\r' && text[at] === '\n'))
 }
 
+function conversionUnit(type: QueryHintDataType, provider: ProviderId) {
+  if (!type.capacity) return true
+  const { size, unit } = type.capacity
+  if (provider === 'bigquery') return size !== 'max' &&
+    (type.base === 'STRING' && unit === 'characters' || type.base === 'BYTES' && unit === 'bytes')
+  if (size === 'max' && !['varchar', 'nvarchar', 'varbinary'].includes(type.base)) return false
+  return ['char', 'varchar', 'binary', 'varbinary'].includes(type.base) && unit === 'bytes' ||
+    ['nchar', 'nvarchar'].includes(type.base) && unit === 'utf16'
+}
+
+// Only the catalogue's aligned evidence is eligible. A projected GoogleSQL value has
+// no storage facets, even when its source column declares a parameterized type.
+export function validProjectionType(provider: ProviderId, type: QueryHintDataType) {
+  if (provider === 'bigquery') return Object.keys(type).length === 1 &&
+    ['INT64', 'NUMERIC', 'BIGNUMERIC', 'FLOAT64', 'STRING', 'BYTES'].includes(type.base)
+  // Match TsqlQueryHintTypes.ValidProjection, including capacities and collations.
+  const { base, capacity, collation, precision, scale } = type
+  if (collation !== undefined && (!/^(?:n?char|n?varchar)$/.test(base) || !/^[A-Za-z0-9_]{1,128}$/.test(collation))) return false
+  if (capacity) return conversionUnit(type, 'sqlserver') && precision === undefined && scale === undefined &&
+    (capacity.size === 'max' || capacity.size <= (capacity.unit === 'utf16' ? 4000 : 8000))
+  if (base === 'decimal' || base === 'numeric') return precision !== undefined && precision <= 38 && scale !== undefined
+  if (precision !== undefined) return false
+  if (base === 'time' || base === 'datetime2' || base === 'datetimeoffset') return scale !== undefined && scale <= 7
+  return scale === undefined && ['tinyint', 'smallint', 'int', 'bigint', 'bit', 'money', 'smallmoney', 'date', 'datetime',
+    'smalldatetime', 'uniqueidentifier', 'real'].includes(base)
+}
+
+// Length is a value fact about one direct literal, never an expression type parameter.
+// A cast can establish overflow in SQL Server. An oversized GoogleSQL write can be rejected.
+function googleLiteralLength(base: string, source: string) {
+  if (base !== 'STRING' && base !== 'BYTES') return
+  const token = base === 'BYTES' ? source.slice(1) : source
+  if (base === 'BYTES' && source[0]?.toUpperCase() !== 'B') return
+  if (token.length < 2 || token[0] !== "'" && token[0] !== '"' || token.at(-1) !== token[0]) return
+  let length = 0
+  for (const point of token.slice(1, -1)) {
+    if (point === '\\' || point === token[0] || base === 'BYTES' && (point < ' ' || point > '~')) return
+    length++
+  }
+  return length
+}
+
+/** A matched GoogleSQL REPLACE expression has its own source span. Never retain its text. */
+export function replacementLiteral(change: QueryHintConversion, source: string): QueryHintConversion {
+  if (change.column) return change
+  if (source.length <= 20 && validIntegerFit('bigquery', change, source)) return { ...change, integerFits: true }
+  if (change.context !== 'write') return change
+  const size = change.to.capacity?.size
+  if (change.from.base !== change.to.base || typeof size !== 'number') return change
+  const literalLength = googleLiteralLength(change.from.base, source)
+  if (literalLength === undefined) return change
+  return { ...change, literalLength, ...literalLength > size ? { certainLoss: true } : {} }
+}
+
+function validLength(provider: ProviderId, change: QueryHintConversion, source: string) {
+  const { literalLength, certainLoss, from, to } = change
+  const limit = to.capacity
+  if (!limit || limit.size === 'max' || change.column) return false
+  if (provider === 'bigquery') return literalLength !== undefined && change.context === 'write' &&
+    from.base === to.base && !from.capacity && (literalLength > limit.size) === !!certainLoss &&
+    literalLength === googleLiteralLength(from.base, source)
+  const prefix = from.base === 'nvarchar' ? 'N' : ''
+  const quote = source[prefix.length]
+  if (source.length < prefix.length + 2 || source.slice(0, prefix.length).toUpperCase() !== prefix ||
+    quote !== "'" || source.at(-1) !== quote) return false
+  const content = source.slice(prefix.length + 1, -1)
+  const actual = from.capacity
+  if (literalLength !== undefined || !change.explicit || !actual || actual.size === 'max' ||
+    actual.size <= limit.size || actual.unit !== limit.unit || !['varchar', 'nvarchar'].includes(from.base) ||
+    !['char', 'varchar', 'nchar', 'nvarchar'].includes(to.base)) return false
+  // ScriptDom decodes doubled delimiters. Only ASCII has a proven byte width without a code page.
+  let length = 0, discarded = false
+  for (let i = 0; i < content.length; i++) {
+    if (content[i] === quote && content[++i] !== quote) return false
+    if (actual.unit === 'bytes' && content.charCodeAt(i) > 127) return false
+    length++
+    if (length > limit.size && content[i] !== ' ') discarded = true
+  }
+  return length === actual.size && discarded
+}
+
+function validIntegerFit(provider: ProviderId, change: QueryHintConversion, source: string) {
+  if (change.column || change.literalLength !== undefined || change.certainLoss || !/^[+-]?[0-9]+$/.test(source)) return false
+  const n = BigInt(source)
+  const { from, to } = change
+  if (provider === 'sqlserver') {
+    if (from.base !== 'int' || n < -2147483648n || n > 2147483647n) return false
+    if (to.base === 'tinyint') return n >= 0n && n <= 255n
+    if (to.base === 'smallint') return n >= -32768n && n <= 32767n
+    if (to.base === 'smallmoney') return n >= -214748n && n <= 214748n
+    if (to.base !== 'decimal' && to.base !== 'numeric') return false
+  } else {
+    if (from.base !== 'INT64' || n < -9223372036854775808n || n > 9223372036854775807n) return false
+    if (to.base === 'FLOAT64') return BigInt(Number(n)) === n
+    if (to.base !== 'NUMERIC' && to.base !== 'BIGNUMERIC') return false
+  }
+  return to.precision !== undefined && to.scale !== undefined &&
+    (n === 0n || (n < 0n ? -n : n).toString().length <= to.precision - to.scale)
+}
+
 /** Passive analysis cannot claim provider evidence. Index evidence requires a live binding. */
 export function validHintGraph(value: QueryHintGraph, text: string, passive?: { connected: boolean; metadataBytes: number; families: readonly string[] }): boolean {
   if (value.isIncomplete !== (value.reasons.length > 0) || new Set(value.reasons).size !== value.reasons.length) return false
   if (passive && !passive.connected && value.edges.some(edge => edge.evidence === 'index')) return false
   const items = new Map<number, QueryHintItem>()
+  const replacementColumns = new Set<number>()
   const scopes = new Map<number, ScopeState>()
   const encoder = new TextEncoder()
   const typeBytes = ({ base, collation }: QueryHintDataType) => encoder.encode(base).length + (collation ? encoder.encode(collation).length : 0)
   let metadataBytes = passive?.metadataBytes ?? 0
+  let literalBudget = text.length
   let unknownWidth = false
   let statementEnd = 0
   let projected = 0
@@ -213,6 +317,11 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
     for (const part of projection.path) metadataBytes += encoder.encode(part).length
     for (const name of projection.columns) metadataBytes += encoder.encode(name).length
     for (const type of projection.types ?? []) if (type) metadataBytes += encoder.encode(type).length
+    if (projection.dataTypes) {
+      if (passive && !passive.families.some(id => id === 'implicitConversion' || id === 'narrowing') ||
+        projection.dataTypes.some(type => type && !validProjectionType(value.provider, type))) return false
+      metadataBytes += encoder.encode(JSON.stringify(projection.dataTypes)).length
+    }
     if (metadataBytes > queryHintLimits.metadataBytes) return false
   }
 
@@ -257,6 +366,12 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
     } else if (scope) {
       if (node.kind === 'conversion') {
         const change = node.conversion
+        if (!conversionUnit(change.from, value.provider) || !conversionUnit(change.to, value.provider)) return false
+        if (change.literalLength !== undefined || change.certainLoss) {
+          literalBudget -= end - start
+          if (literalBudget < 0 || !validLength(value.provider, change, text.slice(start, end))) return false
+        }
+        if (change.integerFits && (end - start > 20 || !validIntegerFit(value.provider, change, text.slice(start, end)))) return false
         if (passive && !passive.families.includes('narrowing') &&
           (change.explicit || !passive.families.includes('implicitConversion'))) return false
         metadataBytes += typeBytes(change.from) + typeBytes(change.to)
@@ -353,6 +468,12 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
         if (passive && fact && 'evidence' in fact && (!localEvidence(fact.evidence) || !passive.connected && fact.evidence === 'index')) return false
       }
       if (node.kind === 'output' || node.kind === 'expression') {
+        if (node.kind === 'expression' && node.form === 'column') {
+          if (value.provider !== 'bigquery' || !node.type || !('value' in node.type) || node.sourceFree ||
+            !node.name || !('value' in node.name) || node.name.evidence !== 'syntax' ||
+            passive && !passive.families.some(id => id === 'implicitConversion' || id === 'narrowing')) return false
+          replacementColumns.add(node.id)
+        }
         if (node.qualifier && !node.origin) return false
         if (node.sourceFree && (node.origin || node.relation !== undefined)) return false
         for (const part of node.origin ?? []) metadataBytes += encoder.encode(part).length
@@ -384,7 +505,8 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
       for (const id of node.replacements) {
         const part = items.get(id)
         if (++sourceRefs > queryHintLimits.edges || part?.kind !== 'expression' || !part.name || !('value' in part.name) ||
-          part.scope !== node.scope || part.span.start < node.span.start || part.span.end > node.span.end) return false
+          part.scope !== node.scope || part.span.start < node.span.start || part.span.end > node.span.end ||
+          part.form === 'column' && !replacementColumns.delete(id)) return false
       }
     }
     if (node.sources && (node.source !== undefined || new Set(node.sources).size !== node.sources.length)) return false
@@ -394,7 +516,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
       if (source.path) referenced.add(JSON.stringify(source.path))
     }
   }
-  return referenced.size === paths.size && validLinks(value, items, scopes)
+  return !replacementColumns.size && referenced.size === paths.size && validLinks(value, items, scopes)
 }
 
 function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, scopes: Map<number, ScopeState>): boolean {
@@ -452,6 +574,9 @@ function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, sc
     if (node.kind === 'conversion') {
       const { context } = node.conversion
       if ((context === 'set' || context === 'write') && !mapped.has(siteKey(context, node))) return false
+      // The first projection anchors the combined result. Its literal or column cannot prove all rows fit.
+      if (context === 'write' && mapped.has(siteKey('set', node)) &&
+        (node.conversion.column || node.conversion.integerFits || node.conversion.literalLength !== undefined)) return false
     }
   }
 

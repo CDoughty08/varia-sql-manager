@@ -792,7 +792,7 @@ describe('editor query hints', () => {
     expect(queryHints).not.toHaveBeenCalled()
     expect(controller.toggleReveal(tab)).toBe(true)
     await tick()
-    expect(queryHints.mock.calls[0][1]).toEqual(['argument', 'insertTarget', 'lineage', 'nullability', 'outputType', 'partialKey', 'relationship', 'setMapping', 'starAction', 'starCount', 'starPreview', 'trace'])
+    expect(queryHints.mock.calls[0][1]).toEqual(['argument', 'implicitConversion', 'insertTarget', 'lineage', 'narrowing', 'nullability', 'outputType', 'partialKey', 'relationship', 'setMapping', 'starAction', 'starCount', 'starPreview', 'trace'])
     expect(queryHintViews.has(editor)).toBe(true)
     expect(controller.toggleMute(tab)).toBe(true)
     expect(queryHintViews.has(editor)).toBe(false)
@@ -811,6 +811,25 @@ describe('editor query hints', () => {
     expect(queryHintViews.has(editor)).toBe(false)
     expect(controller.inspect(tab)).toBe(false)
     expect(controller.setMode(tab, 'ordinal', 'always')).toBe(false)
+    await tick()
+    expect(queryHints).toHaveBeenCalledTimes(2)
+  })
+
+  it('requests each conversion family on its own and withholds both while local inference is disabled', async () => {
+    const { slot, queryHints, settings } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.narrowing.mode': 'always',
+      'textEditor.queryHints.localInference': false
+    })
+    slot.setVisible(true)
+    await tick()
+    expect(queryHints).not.toHaveBeenCalled()
+    settings.set({ 'textEditor.queryHints.localInference': true })
+    await tick()
+    expect(queryHints.mock.calls[0][1]).toEqual(['narrowing'])
+    settings.set({ 'textEditor.queryHints.narrowing.mode': 'off', 'textEditor.queryHints.implicitConversion.mode': 'always' })
+    await tick()
+    expect(queryHints.mock.calls[1][1]).toEqual(['implicitConversion'])
+    settings.set({ 'textEditor.queryHints.localInference': false })
     await tick()
     expect(queryHints).toHaveBeenCalledTimes(2)
   })
@@ -899,7 +918,6 @@ describe('editor query hints', () => {
     await open()
     expect(controller.isRevealed(tab)).toBe(false)
   })
-
   it('preserves the same inspector and decorations when a caret move does not change any labels', async () => {
     const { controller, slot, editor, queryHints, quickInput } = fixture({ 'textEditor.queryHints.defaultMode': 'always' })
     slot.setVisible(true)

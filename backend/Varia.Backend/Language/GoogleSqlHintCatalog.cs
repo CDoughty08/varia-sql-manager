@@ -97,7 +97,7 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
         return relation.Shape = shape;
     }
 
-    internal Star? Wildcard(GoogleSqlTableReference table, bool preview)
+    internal Star? Wildcard(GoogleSqlTableReference table, bool preview, bool conversions)
     {
         var source = Find(table.Name);
         if (source.Relation is not { } relation)
@@ -108,20 +108,21 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
         if (!relation.CheckedStar)
         {
             relation.CheckedStar = true;
-            relation.Star = ReadStar(relation, preview);
+            relation.Star = ReadStar(relation, preview, conversions);
         }
         return relation.Star;
     }
 
     // A flattened list cannot prove completeness. Keep the projection specific to this path
     // even when another table has exactly the same structured metadata.
-    private Star? ReadStar(Relation relation, bool preview)
+    private Star? ReadStar(Relation relation, bool preview, bool conversions)
     {
         if (ReadSchema(relation) is not { PathsComplete: true, Fields: { Length: > 0 } fields } ||
             !Visit(fields.Length)) return null;
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         List<string> columns = [];
         List<string?>? types = preview ? [] : null;
+        List<QueryHintType?>? dataTypes = conversions ? [] : null;
         foreach (var field in fields)
         {
             token.ThrowIfCancellationRequested();
@@ -129,9 +130,15 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
             if (!VisibleColumn(field.Name) || !names.Add(field.Name)) return null;
             if (columns.Count == QueryHintBuilder.MaxItems) { facts.Incomplete("budget"); return null; }
             columns.Add(field.Name);
-            types?.Add(PreviewType(field));
+            var type = preview || conversions ? PreviewType(field) : null;
+            types?.Add(type);
+            // Reading a table column yields an expression without parameterized facets.
+            // A missing mode cannot distinguish a scalar from a repeated field.
+            dataTypes?.Add(field.Mode is "REQUIRED" or "NULLABLE" &&
+                type is "INT64" or "FLOAT64" or "NUMERIC" or "BIGNUMERIC" or "STRING" or "BYTES"
+                ? new(type) : null);
         }
-        return columns.Count == 0 ? null : new(new(relation.Path, [.. columns], types?.ToArray()), names);
+        return columns.Count == 0 ? null : new(new(relation.Path, [.. columns], types?.ToArray(), dataTypes?.ToArray()), names);
     }
 
     internal static bool VisibleColumn(string name) => BqNames.IsColumn(name) && QueryHintRequest.SafeLabel(name) &&

@@ -1213,6 +1213,10 @@ internal static partial class GoogleSqlQueryHintChecks
         var other = Schema(Field("Id"), Field("number"));
         var read = new BigQueryReader(search.Limits, search.Pool, null).Read(Project, Dataset, [
             Entry("Orders", complete), Entry("orders", other), Entry("Twin", other),
+            Entry("Catalog", IndexedShape()), Entry("Rates", Schema(
+                new TableField { Name = "ratio", Type = "FLOAT", Mode = "NULLABLE" },
+                new TableField { Name = "balance", Type = "BIGNUMERIC", Mode = "REQUIRED" },
+                new TableField { Name = "flag", Type = "BOOLEAN", Mode = "REQUIRED" })),
             Entry("t\u00e9", other), Entry("Legacy", complete with { Metadata = null }),
             Entry("Unconfirmed", complete with { Unconfirmed = true }), Entry("PutBack", complete with { PutBack = true }),
             Entry("Prior", complete with { Carried = true, Stale = true }), Entry("Cut", complete with { ColumnsCut = true }),
@@ -1235,6 +1239,7 @@ internal static partial class GoogleSqlQueryHintChecks
         QueryHintResult Stars(string sql, params string[] families) =>
             Bind(sql, families.Length == 0 ? ["starCount"] : families, lookup, connection.Id, _ => session, current: Current);
 
+        PersistentStarConversions(check, Stars);
         foreach (var family in new[] { "starCount", "starPreview", "starAction" })
         {
             const string sql = "SELECT t.* FROM Sales.Orders AS t";
@@ -1458,6 +1463,96 @@ internal static partial class GoogleSqlQueryHintChecks
             "a cold wildcard cannot cause a load or borrow an earlier request's cached proof");
     }
 
+    private static void PersistentStarConversions(Action<bool, string> check, Func<string, string[], QueryHintResult> bind)
+    {
+        const string insert = "CREATE TEMP TABLE dst(a FLOAT64, b STRING(2), c BYTES(4), d NUMERIC(4,1)); " +
+            "INSERT dst(a,b,c,d) SELECT s.* EXCEPT (address, items, ids, other) FROM Sales.Catalog s";
+        const string set = "SELECT r.* FROM Sales.Rates r UNION ALL ";
+        foreach (var family in new[] { "implicitConversion", "narrowing" })
+        {
+            var write = bind(insert, [family]);
+            check(write.Projections is [{ Path: [Project, Dataset, "Catalog"], Types: null,
+                    Columns: ["id", "title", "code", "total", "address", "items", "ids", "other"],
+                    DataTypes: [{ Base: "INT64" }, { Base: "STRING", Capacity: null }, { Base: "BYTES", Capacity: null },
+                        { Base: "NUMERIC", Precision: null, Scale: null }, null, null, null, null] }] &&
+                write.Items.Single(i => i.Kind == "star") is { Source: { } source, Scope: { } arm } &&
+                write.Items[source] is { Path: [Project, Dataset, "Catalog"], Name.Value: "s" } &&
+                write.Items[arm].WildcardMatch == "position" &&
+                write.Items.Where(i => i.Kind == "target").ToArray() is
+                    [{ Type.Value.Base: "FLOAT64" }, { Type.Value.Capacity: { Size: 2, Unit: "characters" } },
+                        { Type.Value.Capacity: { Size: 4, Unit: "bytes" } }, { Type.Value: { Base: "NUMERIC", Precision: 4, Scale: 1 } }] &&
+                write.Edges.Count == 0 && write.Items.All(i => i.Conversion is null && i.Nullable is null),
+                family + " preserves indexed scalar positions before EXCEPT, with parameters only on the write target");
+
+            foreach (var byName in new[] { false, true })
+            {
+                var body = byName ? "(SELECT TRUE AS flag, 1 AS balance, 2 AS ratio)" : "(SELECT 2 AS ratio, 1 AS balance, TRUE AS flag)";
+                var sql = set + (byName ? "BY NAME " : "") + "SELECT * FROM " + body;
+                var union = bind(sql, [family]);
+                var arms = union.Items.Where(i => i.WildcardMatch is not null).ToArray();
+                check(arms.Length == 2 && arms.All(i => i.WildcardMatch == (byName ? "name" : "position")) &&
+                    union.Projections is [{ Path: [Project, Dataset, "Rates"], Types: null,
+                        Columns: ["ratio", "balance", "flag"], DataTypes: [{ Base: "FLOAT64" }, { Base: "BIGNUMERIC" }, null] }] &&
+                    union.Items.Single(i => i.Kind == "star" && i.Scope == arms[1].Id).Source is { } local &&
+                    union.Items[local] is { Local: true, Path: null, DefinitionId: null, Span: var span } &&
+                    sql[span.Start..span.End] == body &&
+                    union.Items.Single(i => i.Name?.Value == "ratio") is { Type.Value.Base: "INT64", Scope: { } scope } &&
+                    union.Items[scope].Span == span && union.Items[scope].Parent == arms[1].Id &&
+                    union.Items.All(i => i.Conversion is null && i.SetType is null) && union.Edges.Count == 0,
+                    family + " pairs persistent and anonymous derived operands by proven scope and span for " + sql);
+            }
+        }
+
+        const string replace = "INSERT Sales.Catalog(title) SELECT /* 🧭 */ r.* EXCEPT (Id) REPLACE (l.title AS number) " +
+            "FROM Sales.Catalog l JOIN Sales.orders r USING (id)";
+        var replacement = bind(replace, ["starPreview", "narrowing"]);
+        check(replacement.Projections is [{ Path: [Project, Dataset, "orders"], Columns: ["Id", "number"],
+                Types: ["INT64", "INT64"], DataTypes: [{ Base: "INT64" }, { Base: "INT64" }] }] &&
+            replacement.Items.Single(i => i.Kind == "star") is { Source: { } second, Replacements: [var expression] } &&
+            replacement.Items[second] is { Name.Value: "r", Path: [Project, Dataset, "orders"] } &&
+            replacement.Items[expression] is { Type: { Evidence: "index", Value: { Base: "STRING", Capacity: null } },
+                Name.Value: "number", Relation: { } first, Span: var site } && replace[site.Start..site.End] == "l.title" &&
+            first != second && replacement.Items[first] is { Usage: "read", Path: null } &&
+            replacement.Items.Single(i => i.Kind == "target").Type?.Value?.Capacity is { Size: 3, Unit: "characters" } &&
+            replacement.Edges.Count == 0 && replacement.Items.All(i => i.Conversion is null),
+            "a qualified second source owns the projection while REPLACE reads the first source's exact expression");
+
+        const string preview = "SELECT * FROM Sales.Orders";
+        check(bind(preview, ["starPreview"]).Projections is [{ Types.Length: 4, DataTypes: null }] &&
+            bind(preview, ["implicitConversion", "starPreview"]).Projections is
+                [{ Types: ["INT64", "ARRAY<STRUCT>", "ARRAY<STRING>", null], DataTypes: [{ Base: "INT64" }, null, null, null] }],
+            "array previews and absent modes retain aligned unknown conversion slots, independent of display labels");
+        var joined = bind("CREATE TEMP TABLE dst(a FLOAT64, b FLOAT64, c FLOAT64); " +
+            "INSERT dst SELECT * FROM Sales.orders l JOIN Sales.Twin r USING (Id)", ["implicitConversion"]);
+        check(joined.Items.Single(i => i.Kind == "star") is { Sources: [var left, var right], Scope: { } owner } &&
+            joined.Items[owner].WildcardMatch == "position" &&
+            joined.Items[left].Path is [Project, Dataset, "orders"] && joined.Items[right].Path is [Project, Dataset, "Twin"] &&
+            joined.Projections is { Count: 2 } shapes && shapes.All(p => p is
+                { Columns: ["Id", "number"], DataTypes: [{ Base: "INT64" }, { Base: "INT64" }] }) &&
+            joined.Items.Count(i => i is { Implicit: true, Type.Value.Base: "FLOAT64" }) == 3 &&
+            joined.Items.All(i => i.Conversion is null) && joined.Edges.Count == 0,
+            "USING retains both typed physical inputs before coalescing the key into one destination");
+        var shadow = bind("WITH orders AS (SELECT 1.5 AS Id, 2 AS number) SELECT * FROM orders " +
+            "UNION ALL SELECT * FROM Sales.orders", ["implicitConversion"]);
+        check(shadow.Projections is [{ Path: [Project, Dataset, "orders"], DataTypes: [{ Base: "INT64" }, { Base: "INT64" }] }] &&
+            shadow.Items.Where(i => i.Kind == "source").ToArray() is
+                [{ Local: true, DefinitionId: { } cte, Path: null }, { Local: null, Path: [Project, Dataset, "orders"] }] &&
+            shadow.Items.Any(i => i.Scope == cte && i.Name?.Value == "Id" && i.Type?.Value?.Base == "FLOAT64"),
+            "a shadowing CTE keeps its own typed slots beside the separately qualified permanent table");
+        var blocked = bind("SELECT * FROM Sales.orders UNION ALL SELECT * FROM Sales.Legacy", ["narrowing"]);
+        check(blocked.Projections is [{ Path: [Project, Dataset, "orders"] }] &&
+            blocked.Items.All(i => i.WildcardMatch is null && i.Conversion is null) && blocked.Edges.Count == 0,
+            "a legacy shape cannot authorize even a prefix of a typed wildcard set");
+        check(bind("SELECT * FROM Sales.FullWidth UNION ALL SELECT * FROM Sales.orders", ["narrowing", "starPreview"]) is
+            { Reasons: ["budget"], Items.Count: 0, Projections: null, Edges.Count: 0 },
+            "typed projection overflow drops both arms and every source reference");
+        check(bind("SELECT * FROM Sales.FullWidth; SELECT * FROM Sales.orders; " +
+            "CREATE TEMP TABLE dst(a STRING(2)); INSERT dst VALUES ('long')", ["narrowing"]) is
+            { Projections: null } later && later.Items.Count(i => i is { Kind: "star", Source: null }) == 2 &&
+            later.Items.Single(i => i.Kind == "conversion").Conversion is { Context: "write", CertainLoss: true },
+            "a conversion request cannot spend the catalog projection budget on unrelated standalone stars");
+    }
+
     private static void Metadata(Action<bool, string> check, BigQueryConnection connection)
     {
         using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost()) { EvictionEnabled = true };
@@ -1547,6 +1642,15 @@ internal static partial class GoogleSqlQueryHintChecks
                 { Type.Value.Base: "STRING", Type.Value.Capacity: null, Nullable: null },
                 { Type.Value.Base: "NUMERIC", Type.Value.Precision: null, Nullable: null }] },
             "indexed expressions drop target parameters, and flattened nullability does not prove mode");
+        foreach (var families in new string[][] { ["implicitConversion"], ["narrowing", "outputType", "insertTarget"] })
+        {
+            var deferred = Local("INSERT Sales.Orders(price) SELECT * FROM (SELECT 1 AS amount) d", families: families);
+            check(deferred.Items.Any(i => i.WildcardMatch == "position") &&
+                deferred.Items.Single(i => i.Kind == "target") is { Name.Value: "price", Type: null } &&
+                deferred.Items.Single(i => i.Kind == "output").Type?.Value?.Base == "INT64" &&
+                deferred.Items.All(i => i.Conversion is null),
+                "a legacy numeric display label is not a declaration for deferred wildcard conversions");
+        }
         foreach (var shadow in new[] { "WITH Orders AS (SELECT 'a' AS Id) SELECT Id FROM Orders",
             "CREATE TEMP TABLE Orders AS SELECT 'a' AS Id; SELECT Id FROM Orders" })
         {

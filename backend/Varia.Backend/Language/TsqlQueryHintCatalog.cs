@@ -19,11 +19,11 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
         internal bool Found;
     }
 
-    internal sealed class Star(string[] path, bool preview, IEqualityComparer<string> comparer)
+    internal sealed class Star(string[] path, bool preview, bool conversions, IEqualityComparer<string> comparer)
     {
         internal readonly string[] Path = path;
         internal QueryHintProjection? Projection;
-        private readonly SortedDictionary<short, (string Name, string? Type)> visible = [];
+        private readonly SortedDictionary<short, (string Name, string? Label, QueryHintType? Type)> visible = [];
         private readonly HashSet<string> names = new(comparer);
         private bool invalid;
 
@@ -35,8 +35,10 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
             else if (column.Hidden == false)
             {
                 if (++count > QueryHintBuilder.MaxItems) return false;
-                var type = preview && TsqlQueryHintTypes.Indexed(column) is not null ? column.TypeText : null;
-                if (!IdentifierOk(name) || !names.Add(name) || !visible.TryAdd(column.Ordinal, (name, type)))
+                var type = preview || conversions ? TsqlQueryHintTypes.Indexed(column) : null;
+                var label = preview && type is not null ? column.TypeText : null;
+                if (type is not null && !TsqlQueryHintTypes.ValidProjection(type)) type = null;
+                if (!IdentifierOk(name) || !names.Add(name) || !visible.TryAdd(column.Ordinal, (name, label, type)))
                     invalid = true;
             }
             return true;
@@ -45,7 +47,9 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
         internal void Complete()
         {
             if (!invalid && visible.Count > 0)
-                Projection = new(Path, [.. visible.Values.Select(c => c.Name)], preview ? [.. visible.Values.Select(c => c.Type)] : null);
+                Projection = new(Path, [.. visible.Values.Select(c => c.Name)],
+                    preview ? [.. visible.Values.Select(c => c.Label)] : null,
+                    conversions ? [.. visible.Values.Select(c => c.Type)] : null);
         }
     }
 
@@ -75,11 +79,11 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
         return column;
     }
 
-    internal Star? RequestStar(string? current, NamedTableReference source, bool preview)
+    internal Star? RequestStar(string? current, NamedTableReference source, bool preview, bool conversions)
     {
         var relation = Table(current, source, null, out var key, out _);
         if (relation is null || key.Schema == "*") return null;
-        var shape = relation.Expansion ??= new([key.Database, key.Schema, key.Table], preview, relation.Columns.Comparer);
+        var shape = relation.Expansion ??= new([key.Database, key.Schema, key.Table], preview, conversions, relation.Columns.Comparer);
         return shape.Path[1] == key.Schema && shape.Path[2] == key.Table ? shape : null;
     }
 

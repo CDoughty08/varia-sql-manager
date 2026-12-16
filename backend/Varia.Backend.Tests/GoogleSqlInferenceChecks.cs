@@ -9,6 +9,12 @@ internal static partial class GoogleSqlQueryHintChecks
 {
     private static void Inference(Action<bool, string> check)
     {
+        WildcardConversions(check);
+        const string exact = "SELECT CAST(18014398509481984 AS FLOAT64), CAST(18014398509481985 AS FLOAT64), " +
+            "CAST(9223372036854775807 AS FLOAT64), CAST(-9223372036854775808 AS FLOAT64)";
+        check(Bind(exact, ["narrowing"]).Items.Where(i => i.Conversion is not null).Select(i => i.Conversion).ToArray()
+            is [{ IntegerFits: true }, { IntegerFits: null }, { IntegerFits: null }, { IntegerFits: true }],
+            "only exactly representable integers above 2^53 rule out floating-point precision loss");
         const string signedLiterals = "SELECT -1, -(1), (+2.5), +((2.5)), -(1 + 2)";
         var signedOutputs = Bind(signedLiterals).Items.Skip(1).ToArray();
         check(signedOutputs.Select(i => i.Form).SequenceEqual(["literal", "literal", "literal", "literal", "expression"]) &&
@@ -47,7 +53,7 @@ internal static partial class GoogleSqlQueryHintChecks
             "the eight-level display budget collapses a deeper label without dropping a provable field path");
         foreach (var sql in new[] { "WITH c AS (SELECT 7 AS n FROM UNNEST(@items) x) SELECT c.n FROM c",
             "SELECT c.n FROM (SELECT 7 AS n FROM UNNEST(@items) x) c" })
-        foreach (var extra in new[] { "insertTarget", "setMapping", "lineage", "starAction" })
+        foreach (var extra in new[] { "insertTarget", "setMapping", "lineage", "starAction", "implicitConversion", "narrowing" })
         {
             var retained = Bind(sql, ["outputType", "nullability", extra]);
             check(retained.Items.Where(i => i.Kind == "output").ToArray() is
@@ -285,6 +291,144 @@ internal static partial class GoogleSqlQueryHintChecks
         }
     }
 
+    private static void WildcardConversions(Action<bool, string> check)
+    {
+        foreach (var projection in new[] { "s.*", "s.x" })
+        {
+            var fieldSet = Bind("DECLARE v STRUCT<x INT64>; SELECT v.x AS x UNION ALL SELECT " + projection +
+                " FROM (SELECT CAST(2 AS FLOAT64) AS x) s", ["implicitConversion", "narrowing"]);
+            check(fieldSet.Items.Any(i => i is { Kind: "output", Form: "local" }) &&
+                (projection == "s.*" ? fieldSet.Items.Any(i => i.WildcardMatch == "position") &&
+                    fieldSet.Items.Any(i => i is { Form: "local", Type.Value.Base: "INT64" }) :
+                    fieldSet.Items.Any(i => i.Conversion is { Context: "set", Column: false, From.Base: "INT64", To.Base: "FLOAT64" })),
+                "a script variable field is not a column when paired with " + projection);
+        }
+        foreach (var number in new[] { "-1.5", "-(1.5)", "+((1.5))" })
+        {
+            const string tail = " UNION ALL SELECT CAST(2 AS NUMERIC) AS x";
+            var literalSet = Bind("SELECT " + number + " AS x" + tail, ["implicitConversion"]);
+            var replaced = Bind("SELECT * REPLACE (" + number + " AS x) FROM (SELECT 0 AS x) t" + tail, ["implicitConversion"]);
+            check(literalSet.Items.Any(i => i.Conversion is { Context: "set", From.Base: "FLOAT64", To.Base: "NUMERIC" }) &&
+                replaced.Items.Any(i => i is { Kind: "expression", SourceFree: true, Type.Value.Base: "FLOAT64" }),
+                "direct and replacement set expressions agree on signed floating literal coercion for " + number);
+        }
+        foreach (var (family, operand, replacementSql) in new[]
+        {
+            ("implicitConversion", "s.n", "s.n + NUMERIC '2'"),
+            ("narrowing", "1.5", "CAST(1.5 AS INT64)")
+        })
+        {
+            var plainStar = $"SELECT * REPLACE ({replacementSql} AS n) FROM (SELECT 1 AS n) s";
+            foreach (var demand in new string[][] { [family], [family, "starCount"], [family, "trace"] })
+            {
+                var actual = Bind(plainStar, demand);
+                check(actual.Items.Single(i => i.Kind == "conversion") is { Span: var innerSite } &&
+                    plainStar[innerSite.Start..innerSite.End] == operand &&
+                    (demand.Length != 1 || actual.Projections is null && actual.Items.All(i => i.Kind != "expression")),
+                    "a standalone REPLACE exposes inner conversions without requesting the star's shape");
+            }
+        }
+        const string write = "CREATE TEMP TABLE dst(a FLOAT64, b STRING(2), c NUMERIC(6,2));\r\n" +
+            "INSERT dst(a,b,c) WITH src AS (SELECT 1 AS x, 2 AS y, 3 AS z)\r\n" +
+            "SELECT /* 🧭 */ s.* EXCEPT (y) REPLACE ('🌊ab' AS z), 4 AS tail FROM src AS s";
+        const string first = "SELECT s.* FROM (SELECT 1 AS x, 'sample' AS y) s ";
+        foreach (var family in new[] { "implicitConversion", "narrowing" })
+        {
+            var result = Bind(write, [family]);
+            var arm = result.Items.Single(i => i.WildcardMatch == "position");
+            var star = result.Items.Single(i => i.Kind == "star");
+            check(star.Scope == arm.Id && star.Source is { } source && result.Items[source] is
+                { Local: true, Name.Value: "s", DefinitionId: { } definition } &&
+                result.Items[definition] is { DeclarationKind: "cte", Declaration: "src" } &&
+                result.Items.Where(i => i.Scope == definition).ToArray() is
+                    [{ Type.Value.Base: "INT64" }, { Type.Value.Base: "INT64" }, { Name.Value: "z", Type.Value.Base: "INT64" }] &&
+                star.Replacements is [var replaced] && result.Items[replaced] is
+                    { Kind: "expression", Name.Value: "z", Type.Value.Base: "STRING", Span: var site, Relation: null } &&
+                write[site.Start..site.End] == "'🌊ab'" &&
+                result.Items[star.Id + 1] is { Name.Value: "tail", Ordinal: null, Type.Value.Base: "INT64" } &&
+                result.Items.Where(i => i.Kind == "target").ToArray() is
+                    [{ Type.Value.Base: "FLOAT64" }, { Type.Value.Capacity: { Size: 2, Unit: "characters" } },
+                        { Type.Value: { Base: "NUMERIC", Precision: 6, Scale: 2 } }] &&
+                result.Edges.Count == 0 && result.Items.All(i => i.Conversion is null && i.Nullable is null),
+                $"GoogleSQL {family} exposes only typed ingredients for an opaque write, preserving original REPLACE offsets");
+
+            foreach (var op in new[] { "UNION ALL", "UNION ALL BY NAME", "INTERSECT DISTINCT STRICT CORRESPONDING" })
+            {
+                var positional = op == "UNION ALL";
+                var rhs = positional ? " SELECT 2.5 AS x, 'a' AS y" : " SELECT 'a' AS y, 2.5 AS x";
+                var set = Bind(first + op + rhs, [family]);
+                var arms = set.Items.Where(i => i.WildcardMatch is not null).ToArray();
+                check(arms.Length == 2 && arms.All(i => i.WildcardMatch == (positional ? "position" : "name")) &&
+                    set.Items.Single(i => i.Kind == "source").DefinitionId is { } derived &&
+                    set.Items[derived] is { DeclarationKind: "derived", Declaration: "s" } &&
+                    set.Items.Where(i => i.Scope == derived).ToArray() is [{ Type.Value.Base: "INT64" }, { Type.Value.Base: "STRING" }] &&
+                    set.Items.Single(i => i.Scope == arms[1].Id && i.Name?.Value == "x").Type?.Value?.Base == "FLOAT64" &&
+                    set.Items.All(i => i.SetType is null && i.Conversion is null) && set.Edges.Count == 0,
+                    $"GoogleSQL {family} leaves {op} to exact wildcard stitching with both input types");
+            }
+        }
+
+        const string target = "CREATE TEMP TABLE dst(a FLOAT64); INSERT dst ";
+        const string replaceArray = "SELECT d.* REPLACE (d.v AS v) FROM ";
+        var proven = Bind(target + replaceArray + "(SELECT x AS v FROM UNNEST([1]) x) d", ["implicitConversion"]);
+        check(proven.Items.Single(i => i.Kind == "star") is { Source: { } array, Replacements: [var element] } &&
+            proven.Items[array] is { DefinitionId: { } local, Usage: "read" } &&
+            proven.Items.Single(i => i.Scope == local) is { Name.Value: "v", Type.Value.Base: "INT64" } &&
+            proven.Items[element] is { Type.Value.Base: "INT64", Relation: var relation } && relation == array &&
+            proven.Items.Single(i => i.Kind == "target") is { Implicit: true, Type.Value.Base: "FLOAT64" },
+            "a proven array supplies its exact local output and replacement types without enabling type labels");
+        foreach (var from in new[] { "(SELECT COUNT(*) AS v FROM ds.T HAVING TRUE) d",
+            "(SELECT x AS v FROM UNNEST(@items) x) d CROSS JOIN (SELECT 8 AS sibling) other" })
+        {
+            var opaque = Bind(target + replaceArray + from, ["narrowing"]);
+            check(opaque.Items.Single(i => i.Kind == "star") is
+                    { Scope: { } owner, Source: { } sourceId, Replacements: [var expr] } &&
+                opaque.Items[owner].WildcardMatch == "position" &&
+                opaque.Items[sourceId] is { Local: true, DefinitionId: null, Usage: null } &&
+                opaque.Items[expr] is { Type: null, Origin: null, Relation: null } &&
+                opaque.Items.All(i => i.Conversion is null && (i.Kind != "output" || i.Type is null)) &&
+                opaque.Items.Single(i => i.Kind == "target").Type?.Value?.Base == "FLOAT64" && opaque.Edges.Count == 0,
+                "a names-only local cannot lend its missing or recycled scope ID to a typed wildcard: " + from);
+        }
+        var direct = Bind(target + "SELECT * EXCEPT (y) REPLACE (s.y AS x) FROM (SELECT 'str' AS x, 2 AS y) s", ["implicitConversion"]);
+        check(direct.Items.Single(i => i.Kind == "target") is { Implicit: true, Type.Value.Base: "FLOAT64" } &&
+            direct.Items.Single(i => i.Kind == "star") is { Source: { } read, Replacements: [var expression] } &&
+            direct.Items[expression] is { Name.Value: "x", Type.Value.Base: "INT64", Relation: { } input, Origin: ["s", "y"] } &&
+            input == read && direct.Edges.Count == 0, "a replacement can read an excluded input without inheriting its destination's type");
+        const string wrapped = "SELECT * REPLACE (((s.x)) AS x) FROM (SELECT 1 AS x) s";
+        var wrappedSql = target + wrapped;
+        var replacedColumn = Bind(wrappedSql, ["implicitConversion"]);
+        check(replacedColumn.Items.Single(i => i.Kind == "star") is { Source: { } wrappedOwner, Replacements: [var piece] } &&
+            replacedColumn.Items[piece] is { Type.Value.Base: "INT64", Relation: { } wrappedRelation,
+                Origin: ["s", "x"], Span: var wrappedSite } &&
+            wrappedOwner == wrappedRelation && wrappedSql[wrappedSite.Start..wrappedSite.End] == "((s.x))",
+            "a parenthesized replacement retains its column proof and entire display span");
+        const string nestedWrite = "CREATE TEMP TABLE dst(x STRING(2)); " +
+            "INSERT dst SELECT s.* EXCEPT(rec) REPLACE ((s.rec.v) AS x) " +
+            "FROM (SELECT 'old' AS x, STRUCT('long' AS v) AS rec) s";
+        var nestedWriteFacts = Bind(nestedWrite, ["narrowing"]);
+        check(nestedWriteFacts.Items.Single(i => i.Kind == "star") is { Replacements: [var nestedPiece] } &&
+            nestedWriteFacts.Items[nestedPiece] is { Form: "column", Type.Value.Base: "STRING", Relation: null, Origin: null,
+                Span: var nestedPath } && nestedWrite[nestedPath.Start..nestedPath.End] == "(s.rec.v)",
+            "a replacement field can prove a column conversion without a direct lineage link");
+        var missing = Bind(target + "SELECT * REPLACE (s.missing AS x) FROM (SELECT 1 AS x) s", ["narrowing", "trace"]);
+        check(missing.Items.Single(i => i.Kind == "star").Replacements is [var unsolved] &&
+            missing.Items[unsolved] is { Type: null, Origin: null, Relation: null } && missing.Edges.Count == 0,
+            "an unresolved replacement never reuses the original wildcard column type");
+        foreach (var unproven in new[] {
+            first + "LEFT OUTER UNION ALL BY NAME SELECT 2 AS x",
+            first + "UNION ALL SELECT * FROM Sales.Unknown",
+            first + "UNION ALL SELECT * FROM _SESSION.missing",
+            first + "UNION ALL SELECT a.x, a.y FROM t a CROSS JOIN u A",
+            target + "SELECT * REPLACE ('z' AS missing) FROM (SELECT 1 AS x) s"
+        })
+        {
+            var blocked = Bind(unproven, ["narrowing"]);
+            check(blocked.IsIncomplete && blocked.Items.All(i => i.WildcardMatch is null && i.Conversion is null) && blocked.Edges.Count == 0,
+                "an unsupported wildcard arm cannot authorize a partial conversion route: " + unproven);
+        }
+    }
+
     private static BigQueryDetail IndexedShape() => BigQueryEntries.FromTable(NewtonsoftJsonSerializer.Instance.Deserialize<Table>("""
         { "type": "TABLE", "schema": { "fields": [
           {"name":"id","type":"INTEGER","mode":"REQUIRED"},
@@ -342,6 +486,16 @@ internal static partial class GoogleSqlQueryHintChecks
             [_, { Type.Value.Base: "FLOAT64" }, { Argument: { Parameter: "x", Type: "INT64" } }],
             "type and argument review share a verified routine signature with ordered output slots");
         const string insert = "INSERT Sales.Catalog (title, code, total) VALUES ('four', b'a', 1)";
+        var typedStar = bind("INSERT Sales.Catalog(title, code, total) SELECT s.* FROM " +
+            "(SELECT 'note' AS title, b'x' AS code, 2 AS total) s", ["narrowing"]);
+        check(typedStar.Items.Any(i => i.WildcardMatch == "position") &&
+            typedStar.Items.Where(i => i.Kind == "target").ToArray() is
+                [{ Type.Value.Capacity: { Size: 3, Unit: "characters" } }, { Type.Value.Capacity: { Size: 8, Unit: "bytes" } },
+                    { Type.Value: { Base: "NUMERIC", Precision: 8, Scale: 2 } }] &&
+            typedStar.Items.Where(i => i.Kind == "output").ToArray() is
+                [{ Type.Value.Base: "STRING" }, { Type.Value.Base: "BYTES" }, { Type.Value.Base: "INT64" }] &&
+            typedStar.Items.All(i => i.Conversion is null) && typedStar.Edges.Count == 0,
+            "an indexed destination supplies exact constraints for deferred local wildcard checks");
         var targets = bind(insert, ["insertTarget"]);
         check(targets.Items.Where(i => i.Kind == "target").ToArray() is
             [{ Type.Value.Capacity: { Size: 3, Unit: "characters" } }, { Type.Value.Capacity: { Size: 8, Unit: "bytes" } },
@@ -353,9 +507,19 @@ internal static partial class GoogleSqlQueryHintChecks
             [{ Type.Value.Capacity: { Size: 3, Unit: "characters" } }, { Type.Value.Capacity: { Size: 8, Unit: "bytes" } },
                 { Type.Value: { Base: "NUMERIC", Precision: 8, Scale: 2 } }] &&
             write.Items.Where(i => i.Kind == "conversion").ToArray() is
-                [{ Conversion: { Context: "write", CertainLoss: true, To.Base: "STRING" } },
-                    { Conversion.To.Base: "BYTES" }, { Conversion: { From.Base: "INT64", To.Precision: 8 } }],
+                [{ Conversion: { Context: "write", CertainLoss: true, LiteralLength: 4, To.Base: "STRING" } },
+                    { Conversion: { To.Base: "BYTES", LiteralLength: 1, CertainLoss: null } }, { Conversion: { From.Base: "INT64", To.Precision: 8 } }],
             "writes retain width units, exact ASCII overflow and parameterized numeric targets");
+        const string literals = "INSERT Sales.Catalog (title) VALUES ('😃ab'), ('😃abc'), ('a\\nbc'), ('')";
+        check(bind(literals, ["narrowing"]).Items.Where(i => i.Conversion is not null).Select(i => i.Conversion).ToArray() is
+            [{ LiteralLength: 3, CertainLoss: null }, { LiteralLength: 4, CertainLoss: true },
+                { LiteralLength: null, CertainLoss: null }, { LiteralLength: 0, CertainLoss: null }],
+            "simple STRING literals count code points, retain empty strings and never guess escape decoding");
+        const string setWrite = "CREATE TEMP TABLE t (x NUMERIC(2)); INSERT t(x) SELECT 1 UNION ALL SELECT 999; " +
+            "INSERT t(x) VALUES (1), (999)";
+        check(Bind(setWrite, ["narrowing"]).Items.Where(i => i.Conversion?.Context == "write")
+            .Select(i => i.Conversion).ToArray() is [{ IntegerFits: null }, { IntegerFits: true }, { IntegerFits: null }],
+            "a combined GoogleSQL write cannot reuse the first branch's in-range literal proof");
         const string compare = "SELECT a.id FROM Sales.Catalog a JOIN Sales.Catalog b ON a.id=b.total WHERE a.id < NUMERIC '2'";
         var comparisons = bind(compare, ["implicitConversion"]);
         const string negated = "SELECT a.id FROM Sales.Catalog a JOIN Sales.Catalog b ON NOT (a.id=b.total) " +

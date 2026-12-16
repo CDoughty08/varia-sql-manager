@@ -36,6 +36,8 @@ internal static class QueryHintChecks
         await Cancellation(check);
         await ResetDuringCancellation(check);
         Bounds(check);
+        ProjectionTypes(check, Providers.SqlServer);
+        ProjectionTypes(check, Providers.BigQuery);
     }
 
     private static async Task Dispatch(Action<bool, string> check)
@@ -297,6 +299,59 @@ internal static class QueryHintChecks
         }
     }
 
+    private static void ProjectionTypes(Action<bool, string> check, string provider)
+    {
+        var request = Request(provider) with { Text = "SELECT * FROM t", Focus = null, Families = ["narrowing"] };
+        string[] path = ["varia-project", "s", "t"], columns = ["a", "b", "c"];
+        QueryHintType?[] types = provider == Providers.BigQuery
+            ? [new("STRING"), null, new("NUMERIC")]
+            : [new("nvarchar", new(8, "utf16"), Collation: "Latin1_General_100_BIN2"), null, new("decimal", Precision: 8, Scale: 2)];
+        void Reject(string family, QueryHintType?[] invalid)
+        {
+            var facts = new QueryHintBuilder(request with { Families = [family] }, 0);
+            try { facts.Project(new(path, columns, DataTypes: invalid)); check(false, "invalid wildcard type proof escaped"); }
+            catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "check projection type permissions, order and facets"); }
+        }
+        Reject("starPreview", types);
+        Reject("narrowing", types[..2]);
+        if (provider == Providers.BigQuery)
+        {
+            foreach (var name in new[] { "INT64", "NUMERIC", "BIGNUMERIC", "FLOAT64", "STRING", "BYTES" })
+                check(new QueryHintBuilder(request with { Families = ["implicitConversion"] }, 0)
+                    .Project(new(path, ["a"], DataTypes: [new(name)])), "canonical BigQuery scalar projection");
+            foreach (var invalid in new QueryHintType[]
+            {
+                new("int"), new("int64"), new("INTEGER"), new("BOOL"), new("ARRAY<STRING>"),
+                new("STRING", new(8, "characters")), new("BYTES", new(8, "bytes")), new("STRING", Collation: "und_ci"),
+                new("NUMERIC", Precision: 8), new("NUMERIC", Scale: 0), new("BIGNUMERIC", Precision: 8, Scale: 2)
+            }) Reject("implicitConversion", [null, invalid, null]);
+        }
+        else
+        {
+            Reject("implicitConversion", [null, new("nvarchar", new(8, "bytes")), null]);
+            Reject("narrowing", [null, new("INT64"), null]);
+        }
+
+        QueryHintResult Filled(int extra)
+        {
+            var facts = new QueryHintBuilder(request, 0);
+            facts.Project(new(path, columns, DataTypes: types));
+            facts.Add(new QueryHintItem(0, "scope", new(0, request.Text.Length)));
+            facts.Add(new QueryHintItem(1, "star", new(7, 8), Scope: 0, Source: 2));
+            facts.Add(new QueryHintItem(2, "source", new(14, 15), Scope: 0, Path: path));
+            // Each ASCII path component counts twice (projection + source), each column once.
+            var remaining = QueryHintBuilder.MaxMetadataBytes + extra - 2 * path.Sum(part => part.Length) - columns.Length -
+                JsonSerializer.SerializeToUtf8Bytes(types, Wire).Length;
+            for (var i = 3; remaining > 0; i++, remaining -= 1024)
+                facts.Add(new QueryHintItem(i, "source", new(14, 15), Scope: 0,
+                    Name: new(new string('a', Math.Min(remaining, 1024)), "syntax")));
+            return facts.Build();
+        }
+        check(Filled(0) is { Projections: [{ DataTypes: [not null, null, not null] }] } &&
+            Filled(1) is { Projections: null, Items.Count: 0, Reasons: ["budget"] },
+            "canonical type arrays include null placeholders and punctuation in the shared byte limit");
+    }
+
     private static void Bounds(Action<bool, string> check)
     {
         var request = Request();
@@ -417,6 +472,27 @@ internal static class QueryHintChecks
             check(!accepted && combined.Build() is { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"] },
                 "one extra wildcard reference or trace edge drops the entire graph");
         }
+        var typedColumn = new QueryHintItem(2, "expression", new(7, 8), Scope: 0, Name: new("x", "syntax"),
+            Form: "column", Type: new(new("INT64"), "inferred"));
+        bool AcceptsColumn(QueryHintItem column, string family = "narrowing", int references = 1)
+        {
+            var builder = new QueryHintBuilder(Request(Providers.BigQuery) with { Families = [family] }, null);
+            try
+            {
+                builder.Add(new QueryHintItem(0, "scope", new(0, 8)));
+                builder.Add(new QueryHintItem(1, "source", new(7, 8), Scope: 0, Local: true));
+                builder.Add(column);
+                for (var i = 0; i < references; i++)
+                    builder.Add(new QueryHintItem(3 + i, "star", new(7, 8), Scope: 0, Source: 1, Replacements: [2]));
+                return builder.Build().Items.Count == 3 + references;
+            }
+            catch (RequestException error) when (error.Code == "BACKEND_ERROR") { return false; }
+        }
+        check(AcceptsColumn(typedColumn) && AcceptsColumn(typedColumn, "implicitConversion") &&
+            !AcceptsColumn(typedColumn, "trace") && !AcceptsColumn(typedColumn, references: 0) &&
+            !AcceptsColumn(typedColumn, references: 2) && !AcceptsColumn(typedColumn with { Form = "literal" }) &&
+            !AcceptsColumn(typedColumn with { Type = null }) && !AcceptsColumn(typedColumn with { SourceFree = true }),
+            "only one BigQuery star can own a typed column replacement requested for conversion hints");
         var replaced = new QueryHintBuilder(Request(Providers.BigQuery) with { Families = ["trace", "argument"] }, null);
         replaced.Add(new QueryHintItem(0, "scope", new(0, 8)));
         replaced.Add(new QueryHintItem(1, "source", new(7, 8), Scope: 0, Local: true));

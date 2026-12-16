@@ -333,6 +333,12 @@ internal static partial class TsqlQueryHintChecks
         index.Put(StarCatalog("TooWide", ("T", "x", QueryHintBuilder.MaxItems + 1)));
         check(await Bind(service, "SELECT * FROM TooWide.app.T", id, ["starCount"]) is
             { Projections: null, Items.Count: 0, Reasons: ["budget"] }, "an over-limit catalog never yields a partial width");
+        var narrow = await Bind(service, "SELECT CAST('abcdef' AS varchar(2)); SELECT * FROM TooWide.app.T; " +
+            "INSERT app.Missing SELECT * FROM TooWide.app.T; INSERT app.Dst(a,b,c) SELECT * FROM app.T", id, ["narrowing"]);
+        check(narrow.Items.Any(i => i.Conversion is { Explicit: true, CertainLoss: true }) &&
+            narrow.Items.Where(i => i.Kind == "star").ToArray() is [{ Source: null }, { Source: null }, { Source: not null }] &&
+            narrow.Projections is [{ Path: ["One", "app", "T"], DataTypes: [{ Base: "int" }, { Base: "int" }, { Base: "int" }] }],
+            "only a mapped wildcard spends the conversion budget, preserving independent narrowing evidence");
         foreach (var sql in new[] { "SELECT * FROM Broken.app.T", "SELECT * FROM Sparse.app.T",
             "SELECT * FROM Legacy.app.T", "SELECT * FROM Unknown.app.T",
             "SELECT t.* FROM T AS x", "SELECT * FROM T x JOIN app.Missing y ON 1=1", "SELECT * FROM #T" })

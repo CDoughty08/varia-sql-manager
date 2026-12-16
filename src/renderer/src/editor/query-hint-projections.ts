@@ -2,14 +2,15 @@ import { queryHintLimits, type QueryHintGraph, type QueryHintItem, type QueryHin
 import { showsHint, type HintView } from '../../../shared/query-hints/visibility'
 import { hintPrefix, type HintOverrides } from '../../../shared/settings/query-hints'
 import { mappingLabels } from './query-hint-mappings'
-import { wildcardDetails } from './query-hint-wildcard-mappings'
+import { mappedConversions, wildcardDetails } from './query-hint-wildcard-mappings'
 import { lineageLabels } from './query-hint-lineage'
+import { conversionLabels } from './query-hint-conversions'
 import { hintEvidenceLimit } from './query-hint-layout'
 import { reviewLabel } from './query-hint-relationships'
 
 type Scope = Extract<QueryHintItem, { kind: 'scope' }>
 type Output = Extract<QueryHintItem, { kind: 'output' }>
-type ProjectionId = 'outputType' | 'nullability' | 'ordinal' | 'insertTarget' | 'setMapping' | 'lineage' | 'argument' | 'relationship' | 'partialKey'
+type ProjectionId = 'outputType' | 'nullability' | 'ordinal' | 'insertTarget' | 'setMapping' | 'lineage' | 'argument' | 'relationship' | 'partialKey' | 'implicitConversion' | 'narrowing'
 type Span = { start: number, end: number }
 export interface ProjectionContext {
   readonly text: string
@@ -144,6 +145,12 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
   const lineage = lineageLabels(graph, byId, settings)
   const selection = selectionState(context.selections)
   const compact = settings['textEditor.queryHints.appearance.compactNames']
+  const combinedScopes = new Set<number>()
+  for (const edge of graph.edges) {
+    if (edge.kind !== 'branch' && edge.kind !== 'branchByName') continue
+    const output = byId.get(edge.to)
+    if (output?.kind === 'output') combinedScopes.add(output.scope)
+  }
   const detailed = (id: ProjectionId) => settings[`${hintPrefix}.${id}.detail`] === 'detailed'
   const accept = (id: ProjectionId, item: { scope: number }, smart: boolean, span: Span) =>
     showsHint(settings, id, view, { smart, current: roots.get(item.scope) === current, hasSelection: selection.hasSelection, selected: selection.selected(span) })
@@ -151,6 +158,13 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     labels.push({ id, span, anchor: span.end, label, evidence, projection, priority: settings[`${hintPrefix}.${id}.priority`] ?? 50 })
   }
   for (const item of graph.items) {
+    if (item.kind === 'conversion') {
+      const entries = conversionLabels(item.conversion, graph.provider, settings,
+        (id, smart) => accept(id, item, smart, item.span))
+      const prefix = item.conversion.context === 'write' && combinedScopes.has(item.scope) ? 'Combined set result · ' : ''
+      for (const entry of entries) add(entry.id, item.span, entry.label, prefix + entry.evidence)
+      continue
+    }
     if (item.kind === 'argument' || item.kind === 'relationship' || item.kind === 'partialKey') {
       const review = reviewLabel(item, graph.provider, settings)
       if (review && accept(item.kind, item, review.smart, item.span))
@@ -177,11 +191,25 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     const span = { start: item.aliasStart ?? item.span.start, end: item.aliasEnd ?? item.span.end }
     // Keep room for the arrow and its destination, even with a long wildcard column name.
     const limit = compact ? 64 : 384
-    const input = wildcardDetails(item) && item.name && 'value' in item.name ? item.name.value : undefined
+    const wildcard = wildcardDetails(item)
+    const input = wildcard && item.name && 'value' in item.name ? item.name.value : undefined
     const prefixed = (label: string) => {
       if (!input) return short(label, limit)
       const name = short(input, Math.max(limit / 2, limit - label.length - 1))
       return short(name + ' ' + label, limit)
+    }
+    if (settings['textEditor.queryHints.localInference']) {
+      for (const change of mappedConversions(item) ?? []) {
+        const prefix = change.context === 'write' && combinedScopes.has(item.scope) ? 'Combined set result · ' : ''
+        const column = input ? '#' + item.ordinal + ' ' + short(input, compact ? 24 : 96) + ' · ' : ''
+        // Keep the full star for mapping and trace. Only conversions follow the replaced operand.
+        const operand = wildcard?.replacementSpan ?? item.span
+        for (const entry of conversionLabels(change, graph.provider, settings,
+          (id, smart) => accept(id, item, smart, wildcard?.starPrefix ?? operand))) {
+          add(entry.id, operand, short(column + entry.label, compact ? 96 : 384),
+            short(column + prefix + entry.evidence, hintEvidenceLimit), input ? item.scope : undefined)
+        }
+      }
     }
     if (accept('lineage', item, true, span)) {
       const source = lineage(item)

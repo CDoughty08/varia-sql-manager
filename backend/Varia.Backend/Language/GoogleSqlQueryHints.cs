@@ -336,7 +336,21 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             }
             if (Star(item))
             {
+                var previous = replacements.Count;
                 if (!AddStar(item, scope, slot, inputs, replacements, afterSources)) return false;
+                // The expressions in REPLACE can have their own conversions even
+                // when no one requested the star's width, sources or output types.
+                if (Conversions && replacements.Count == previous &&
+                    item is GoogleSqlStarSelectItem { ReplaceClause: { } clause })
+                {
+                    if (clause.Items.Count > QueryHintBuilder.MaxItems) return Reject("budget");
+                    foreach (var replacement in clause.Items)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        Infer(replacement.Expression, sources, scope);
+                        if (OverBudget) return false;
+                    }
+                }
                 ordinal = null;
                 continue;
             }
@@ -368,9 +382,9 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     Usage: input.Definition?.ShapeOnly == true ? null : "read"))) return false;
             }
         }
+        if (replacements.Count > 0 && !Replacements(replacements, scope, sources)) return false;
         if (follow)
         {
-            if (!Replacements(replacements, scope, sources)) return false;
             for (var i = 0; i < select.Items.Count; i++)
             {
                 token.ThrowIfCancellationRequested();
@@ -736,23 +750,27 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         return true;
     }
 
+    private static GoogleSqlExpressionNode Unwrap(GoogleSqlExpressionNode node)
+    {
+        while (node is GoogleSqlParenthesizedExpression parens) node = parens.Inner;
+        return node;
+    }
+
+    private static bool SignedNumber(GoogleSqlUnaryExpression signed) =>
+        signed.Operator.Kind is GoogleSqlTokenKind.Minus or GoogleSqlTokenKind.Plus &&
+        Unwrap(signed.Operand) is GoogleSqlLiteralExpression { Token.Kind: GoogleSqlTokenKind.NumberLiteral };
+
     private string Form(GoogleSqlExpressionNode expression, bool hasFrom)
     {
-        static GoogleSqlExpressionNode Unwrap(GoogleSqlExpressionNode node)
-        {
-            while (node is GoogleSqlParenthesizedExpression parens) node = parens.Inner;
-            return node;
-        }
         return Unwrap(expression) switch
         {
             GoogleSqlLiteralExpression or GoogleSqlTypedLiteralExpression => "literal",
-            GoogleSqlUnaryExpression { Operator.Kind: GoogleSqlTokenKind.Minus or GoogleSqlTokenKind.Plus } signed
-                when Unwrap(signed.Operand) is GoogleSqlLiteralExpression { Token.Kind: GoogleSqlTokenKind.NumberLiteral } => "literal",
+            GoogleSqlUnaryExpression signed when SignedNumber(signed) => "literal",
             GoogleSqlCastExpression => "cast",
             GoogleSqlIdentifierExpression id when id.Identifier.IsKeyword("DEFAULT") => "expression",
-            GoogleSqlIdentifierExpression id when Identifier(id.Identifier) is { } name =>
+            var path when PathRoot(path) is { } root && Identifier(root.Identifier) is { } name &&
+                (path is not GoogleSqlMemberAccessExpression member || Identifier(member.Member) is not null) =>
                 !hasFrom && locals.ContainsKey(Key(name)) ? "local" : "column",
-            GoogleSqlMemberAccessExpression member when Identifier(member.Member) is not null && IsPath(member) => "column",
             _ => "expression"
         };
     }
@@ -781,7 +799,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         if (text.AsSpan().IndexOfAny('.', 'e', 'E') >= 0)
             return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var n) && double.IsFinite(n)
                 ? new("FLOAT64", false, LiteralKind: "float") : Unsupported;
-        return long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _) ? new("INT64", false) : Unsupported;
+        return long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _)
+            ? new("INT64", false, LiteralKind: "integer") : Unsupported;
     }
 
     internal static string? Scalar(string name) => name.Length > 16 ? null : name.ToUpperInvariant() switch

@@ -1,13 +1,24 @@
-import { hintLabelSchema, queryHintLimits, queryHintNameKey, type QueryHintEdge, type QueryHintItem } from '../../../shared/query-hints/facts'
+import {
+  hintLabelSchema, queryHintLimits, queryHintNameKey, replacementLiteral, validProjectionType,
+  type QueryHintConversion, type QueryHintDataType, type QueryHintEdge, type QueryHintItem
+} from '../../../shared/query-hints/facts'
 import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
 import type { QueryHintStar } from './query-hint-stars'
+import { identicalType, projectedType, wildcardConversion, wildcardSetType } from './query-hint-wildcard-conversions'
 
 type Item<K extends QueryHintItem['kind']> = Extract<QueryHintItem, { kind: K }>
 type Output = Item<'output'>
 type Origin = Pick<Output, 'origin' | 'qualifier' | 'relation'> & { output?: number }
 // A USING key can have several nearest relations, including two aliases of the same definition.
-const expandedNodes = new WeakMap<Output, { width: number, sources: Origin[] }>()
+const expandedNodes = new WeakMap<Output, {
+  width: number, sources: Origin[], replacementSpan?: Output['span'], starPrefix?: Output['span']
+}>()
+const conversions = new WeakMap<Output, QueryHintConversion[]>()
+export const mappedConversions = (node: Output) => conversions.get(node)
 export const wildcardDetails = (node: Output) => expandedNodes.get(node)
+function typeOf(item: Item<'expression' | 'output' | 'target'>) {
+  return item.type && 'value' in item.type ? item.type.value : undefined
+}
 type Source = Item<'source'>
 const sourceKey = (scope: number, span: Source['span']) => [scope, span.start, span.end].join('/')
 const unique = <T>(map: Map<string, T | undefined>, key: string, value: T) => map.set(key, map.has(key) ? undefined : value)
@@ -20,7 +31,8 @@ const append = <T>(map: Map<number, T[]>, key: number, item: T) => {
 
 /** A render-only view. The validated broker graph remains the owner and the only source of permissions.
  * Never infer widths from a prefix, a replacement string, a source's spelling or a parser recovery. */
-export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly QueryHintStar[], limit: number): QueryHintsResult {
+export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly QueryHintStar[], limit: number,
+  readText?: () => string): QueryHintsResult {
   if (!sites.length || facts.items.length > limit) return facts
   const nodes = new Map(facts.items.map(node => [node.id, node]))
   const projections = new Map<number, Item<'output' | 'star'>[]>()
@@ -91,6 +103,10 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
       })
       const firstIndexed = indexed.indexOf(true)
       const expanded: Output[] = []
+      // Selecting a REPLACE operand or alias must not select the untouched columns as well.
+      // Projection order can differ from the order written in the REPLACE list.
+      const firstReplacement = site.columns.reduce((at, c) => Math.min(at, c.replacementSpan?.start ?? at), slot.span.end)
+      const starPrefix = firstReplacement < slot.span.end ? { start: slot.span.start, end: firstReplacement } : undefined
       for (const column of site.columns) {
         if (!hintLabelSchema.safeParse(column.name).success) return facts
         // USING keeps the first input's spelling. REPLACE writes a new alias, but retains the old position.
@@ -100,7 +116,7 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
           name: { value: column.name, evidence: indexedName ? 'index' : 'syntax' } }
         if (indexedName) indexedNames.add(node.id)
         if (indexedWidth || firstIndexed >= 0 && (source === undefined || source >= firstIndexed)) indexedPositions.add(node.id)
-        expandedNodes.set(node, { width: site.columns.length, sources: [] })
+        expandedNodes.set(node, { width: site.columns.length, sources: [], starPrefix: column.replaced ? undefined : starPrefix })
         row.push(node)
         expanded.push(node)
         origins.push({ node, star: slot, column })
@@ -111,6 +127,10 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
     if (row.length && knownWidth) complete.set(scope, row)
   }
   if (!origins.length) return facts
+  const indexedProjections = new Map(facts.projections?.map(p => [JSON.stringify(p.path), p]))
+  const types = new Map<number, QueryHintDataType>()
+  const literals = new Map<number, Output['span']>()
+  const columns = new Set<number>()
   let work = queryHintLimits.edges * 4
   const link = (from: number, to: number, kind: QueryHintEdge['kind'], evidence: QueryHintEdge['evidence']) => {
     edges.push({ from, to, kind, evidence })
@@ -125,7 +145,12 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
         if (expr?.kind === 'expression' && expr.span.start === span.start && expr.span.end === span.end &&
           expr.scope === node.scope && value(expr) === column.name) {
           node.form = 'expression'
+          expandedNodes.get(node)!.replacementSpan = expr.span
           link(id, node.id, 'contributes', 'syntax')
+          const type = projectedType(facts.provider, typeOf(expr))
+          if (type) types.set(node.id, type)
+          if (expr.sourceFree) literals.set(node.id, expr.span)
+          if (expr.form === 'column') columns.add(node.id)
           break
         }
       }
@@ -136,6 +161,7 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
     const seen = new Set<number>()
     const contributors = new Map<number, QueryHintEdge['evidence']>()
     const paths: Origin[] = []
+    const inputTypes: QueryHintDataType[] = []
     let unaliased = false
     for (const input of inputs) {
       if (--work < 0) return facts
@@ -147,11 +173,14 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
       const local = source.definitionId === undefined ? locals.get(key) : source
       const unnamed = facts.provider === 'bigquery' && source.local && source.usage === 'read' && !source.name
       const definition = unnamed ? anonymous.get(key) : local?.definitionId === undefined ? undefined : nodes.get(local.definitionId)
-      if (locals.has(key) && !local || unnamed && (!definition || local || inputs.length !== 1)) break
+      if (locals.has(key) && (!local || source.path) || unnamed && (!definition || local || inputs.length !== 1)) break
       if (unnamed) unaliased = true
       if (definition?.kind === 'scope') {
         const origin = complete.get(definition.id)?.[input.ordinal - 1]
         if (!origin || value(origin) !== input.name) break
+        // Use declaration outputs by ordinal, never the preview string or a same-named source.
+        const type = projectedType(facts.provider, typeOf(origin))
+        if (type && origin.ordinal === input.ordinal) inputTypes.push(type)
         contributors.set(origin.id, 'syntax')
         // A wildcard's syntax vertex can differ from the shared FROM read in ScriptDom.
         // Keep the alias navigable alongside the defining column, as for explicit reads.
@@ -163,6 +192,15 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
         // A shape-only CTE read is a single token. A derived source spans its entire
         // body, so linking it would trace every expression to every destination.
         if (source.local && input.sourceKind !== 'cte') break
+        if (source.path) {
+          // sourceIndex is relative to the selected inputs, while ordinal is the original
+          // one-based position in this projection, before EXCEPT or USING reordered it.
+          const path = JSON.stringify(source.path)
+          const projection = indexedProjections.get(path)
+          if (path !== JSON.stringify(input.path) || projection?.columns[input.ordinal - 1] !== input.name) break
+          const type = projection.dataTypes?.[input.ordinal - 1]
+          if (type && validProjectionType(facts.provider, type)) inputTypes.push(type)
+        }
         // ScriptDom emits separate physical lookup and syntax IDs. Reuse the syntax
         // vertex for traversal so a click on FROM sees both explicit and star outputs.
         const read = reads.get(key)
@@ -175,12 +213,31 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
     // A USING column can have multiple contributors. Do not imply a unique source when one is missing.
     if (contributors.size && seen.size === inputs.length) {
       for (const [from, evidence] of contributors) link(from, node.id, 'contributes', evidence)
+      if (inputTypes.length === inputs.length && inputTypes.every(t => identicalType(t, inputTypes[0]))) {
+        types.set(node.id, inputTypes[0])
+        columns.add(node.id)
+      }
       if (paths.length === inputs.length || unaliased) {
         node.form = 'column'
         expandedNodes.get(node)!.sources = paths
       }
     }
     if (edges.length > edgeLimit) return facts
+  }
+  const changes = new Map<number, QueryHintConversion[]>()
+  let text: string | undefined
+  let literalBudget = 0
+  const record = (node: Output, from: QueryHintDataType, to: QueryHintDataType, context: 'write' | 'set', combined = false) => {
+    const literal = !combined && facts.provider === 'bigquery' && literals.get(node.id)
+    const change = wildcardConversion(facts.provider, from, to, context,
+      !combined && (node.form === 'column' || columns.has(node.id)), !!literal)
+    if (!change) return
+    if (literal && readText) {
+      text ??= readText()
+      literalBudget += literal.end - literal.start
+      if (literalBudget > text.length) return
+      append(changes, node.id, replacementLiteral(change, text.slice(literal.start, literal.end)))
+    } else append(changes, node.id, change)
   }
   for (const [root, arms] of groups) {
     const first = complete.get(arms[0].id)
@@ -215,6 +272,32 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
     const indexed = named ? indexedNames : indexedPositions
     for (const [from, to] of route)
       link(from, to, named ? 'branchByName' : 'branch', indexed.has(from) || indexed.has(to) ? 'index' : 'syntax')
+    // Only after all arms have matched. Do not reuse branch one's width for a combined write.
+    const other = new Map<number, Output>()
+    if (arms.length === 2) {
+      const second = complete.get(arms[1].id)!
+      route.forEach(([, to], i) => other.set(to, second[i]))
+    }
+    const sourceType = (node: Output) => types.get(node.id) ??
+      (node.form === 'column' || node.form === 'cast' && node.type && 'value' in node.type && node.type.evidence === 'syntax'
+        ? projectedType(facts.provider, typeOf(node)) : undefined)
+    if (arms.length <= 2) first.forEach((slot, i) => {
+      const left = sourceType(slot)
+      if (!left) return
+      let result = left
+      if (arms.length === 2) {
+        const slot2 = other.get(slot.id)
+        const right = slot2 && sourceType(slot2)
+        if (!slot2 || !right) return
+        const merged = wildcardSetType(facts.provider, left, right, literals.has(slot.id), literals.has(slot2.id))
+        if (!merged) return
+        record(slot, left, merged, 'set')
+        record(slot2, right, merged, 'set')
+        result = merged
+      }
+      const target = destination && typeOf(destination[i])
+      if (target) record(slot, result, target, 'write', arms.length > 1)
+    })
     destination?.forEach((target, i) => {
       const indexedTarget = target.implicit && target.name && 'value' in target.name && target.name.evidence === 'index'
       link(first[i].id, target.id, 'assigns', indexedTarget || indexedPositions.has(first[i].id) ? 'index' : 'syntax')
@@ -222,5 +305,13 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
     if (edges.length > edgeLimit) return facts
   }
   if (edges.length > edgeLimit) return facts
-  return { ...facts, items: facts.items.flatMap(item => replacements.get(item.id) ?? [item]), edges }
+  const items = facts.items.flatMap(item => replacements.get(item.id) ?? [item]).map(item => {
+    const evidence = changes.get(item.id)
+    if (item.kind !== 'output' || !evidence) return item
+    // Explicit outputs opposite a wildcard can also be converted. Keep the shared input immutable.
+    const output = nodes.get(item.id) === item ? { ...item } : item
+    conversions.set(output, evidence)
+    return output
+  })
+  return { ...facts, items, edges }
 }

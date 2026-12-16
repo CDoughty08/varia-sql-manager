@@ -9,7 +9,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     QueryHintBuilder facts, CancellationToken token)
 {
     private readonly bool types = request.Families.Contains("outputType");
-    private readonly bool conversions = request.Families.Any(f => f is "implicitConversion" or "narrowing");
+    private readonly bool conversions = request.WantsConversions;
     private readonly bool explicitCasts = request.Families.Contains("narrowing");
     private bool EvaluateTypes => types || nullability || conversions;
     private readonly bool nullability = request.Families.Contains("nullability");
@@ -191,8 +191,8 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             // binder for column type inheritance and for trace, even alongside a wildcard.
             var standalone = wildcard && !Projections && !trace && !lineage;
             if (!standalone && !With(select.WithCtesAndXmlNamespaces, scope)) return;
-            var first = Project(query, scope, 0, skipSources: standalone, wildcard: wildcard);
-            if (wildcard && first >= 0 && !OverBudget) PlanStars(select.WithCtesAndXmlNamespaces, query, first);
+            var first = Project(query, scope, 0, out var inputs, skipSources: standalone, wildcard: wildcard);
+            if (wildcard && first >= 0 && !OverBudget) PlanStars(select.WithCtesAndXmlNamespaces, query, first, inputs);
         }
         else MapSelect(select.QueryExpression, Span(select), clause: select.WithCtesAndXmlNamespaces);
     }
@@ -208,15 +208,15 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     private static bool Flat(QuerySpecification query) => SimpleProjection(query) &&
         (query.FromClause is null || query.FromClause.TableReferences is [NamedTableReference]);
 
-    private int Project(QuerySpecification query, int scope, int depth, bool skipSources = false, bool wildcard = false)
+    private int Project(QuerySpecification query, int scope, int depth, out List<Input> inputs, bool skipSources = false, bool wildcard = false)
     {
-        List<Input>? inputs = skipSources ? [] : Sources(query, scope, depth);
-        if (inputs is null)
+        List<Input>? bound = skipSources ? [] : Sources(query, scope, depth);
+        inputs = bound ?? [];
+        if (bound is null)
         {
             facts.Incomplete("unresolved");
-            if (!wildcard) return -1;
             // An unsupported join can still have independently verifiable wildcard contributors.
-            inputs = [];
+            if (!wildcard) return -1;
         }
         if (conversions)
         {

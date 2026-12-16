@@ -48,7 +48,7 @@ internal sealed partial class TsqlQueryHints
             if (!conversions || destination is not { } targetStart || local.Any(v => v.Type != local[0].Type)) continue;
             var targetType = values[targetStart + offset].Type;
             foreach (var index in rows ? indexes : [first.Id])
-                Conversion(slots[index].Item, values[index].Type, targetType, "write");
+                Conversion(slots[index].Item, values[index].Type, targetType, "write", combined: !rows && indexes.Length > 1);
         }
     }
 
@@ -108,30 +108,34 @@ internal sealed partial class TsqlQueryHints
         }
     }
 
-    private void Conversion(QueryHintItem item, QueryHintType? from, QueryHintType? to, string context) =>
-        Conversion(item.Scope!.Value, item.Span, item.Form == "column", from, to, context);
+    // A set write is anchored at its first projection, but the conversion acts on the combined result.
+    private void Conversion(QueryHintItem item, QueryHintType? from, QueryHintType? to, string context, bool combined = false) =>
+        Conversion(item.Scope!.Value, item.Span, !combined && item.Form == "column", from, to, context, combined: combined);
 
     private void Conversion(int scope, ScalarExpression operand, QueryHintType? from, QueryHintType? to,
         string context, bool explicitCast = false)
     {
         if (!conversions || from is null || to is null) return;
         var inner = Unwrap(operand);
-        var loss = explicitCast && inner is StringLiteral literal &&
+        var loss = explicitCast && inner is StringLiteral literal && literal.FirstTokenIndex == literal.LastTokenIndex &&
             from.Capacity is { Size: int length } left && to.Capacity is { Size: int limit } right &&
             Text(from) && Text(to) && left.Unit == right.Unit && length > limit &&
             literal.Value.AsSpan(limit).ContainsAnyExcept(' ');
-        Conversion(scope, Span(operand), inner is ColumnReferenceExpression, from, to, context, explicitCast, loss);
+        // The receiver verifies a certain loss against the literal itself. Leave mapped writes
+        // and sets on the exact output span even when an expression contains parentheses.
+        Conversion(scope, Span(loss ? inner : operand), inner is ColumnReferenceExpression, from, to, context, explicitCast, loss);
     }
 
     private void Conversion(int scope, QueryHintSpan span, bool column, QueryHintType? from, QueryHintType? to,
-        string context, bool explicitCast = false, bool certain = false)
+        string context, bool explicitCast = false, bool certain = false, bool combined = false)
     {
         if (!conversions || OverBudget || from is null || to is null || from == to ||
             (from.Collation is null || to.Collation is null) && from == to with { Collation = from.Collation } ||
             Decimal(from) && Decimal(to) && from.Precision == to.Precision && from.Scale == to.Scale) return;
         if (!Compatible(from, to)) return;
         slots.Add((new(slots.Count, "conversion", span, Scope: scope, Conversion:
-            new(from, to, context, column, explicitCast, certain ? true : null)), null));
+            new(from, to, context, column, explicitCast, certain ? true : null,
+                IntegerFits: column || combined ? null : QueryHintConversion.Fits(request.Text, span, from.Base, to))), null));
     }
 
     private static bool Compatible(QueryHintType from, QueryHintType to) =>
