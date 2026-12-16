@@ -188,6 +188,7 @@ describe('run-only editor lifetime', () => {
     const listen = { subscribe: () => () => {} }
     const queryHints = vi.fn(), tab = 'query'
     const doc = { id: tab, provider: 'sqlserver' }
+    let activeId = tab
     let values = settings({ ...off, 'textEditor.queryHints.lastRun.mode': 'always',
       'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.typingPause': 100 })
     const listeners = new Set<(id: string) => void>()
@@ -204,15 +205,16 @@ describe('run-only editor lifetime', () => {
     }
     let observer: (() => void) | undefined
     const execute = vi.fn(async (_command, args) => { observer?.(); await queryHintActions.accept(args) })
+    const notify = vi.fn()
     const controller = new QueryHintController({
       monaco, events, quickInput, runs, commands: () => ({ execute }), connections: listen, objectSearch: listen,
-      notifications: { notify: vi.fn() }, editorPeek: { cancelHover: vi.fn() },
+      notifications: { notify }, editorPeek: { cancelHover: vi.fn() },
       sqlLanguage: { ...listen, queryHints, onForegroundChange: () => () => {}, isForegroundBusy: () => false,
         hintBinding: () => ({ documentId: tab, key: 'sql', context: { providerId: doc.provider }, epoch: 1 }) },
       queries: { ...listen, executionVersion: () => 1, sessionLocation: () => 'US', getSnapshot: () => ({}) },
       backend: { ...listen, getSnapshot: () => ({ state: { status: 'ready', generation: 3 } }) },
       settings: { ...listen, getSnapshot: () => ({ values, revision: 1 }), get: (key: keyof SettingsValues) => values[key] },
-      documents: { ...listen, get: () => doc, activeEditors: () => [editor], getSnapshot: () => ({ activeId: tab }) },
+      documents: { ...listen, get: () => doc, activeEditors: () => [editor], getSnapshot: () => ({ activeId }) },
       editorGroups: { ...listen, groupOf: () => ({ active: tab, id: 'group' }) },
       workspace: { ...listen, sqlHidden: { hidden: () => false } }, panes: { ...listen, getSnapshot: () => ({ editor: true }) }
     } as unknown as ConstructorParameters<typeof QueryHintController>[0])
@@ -296,6 +298,12 @@ describe('run-only editor lifetime', () => {
     await tick()
     expect(inspect()).toEqual(['Check plan'])
     expect(openJobPlan).not.toHaveBeenCalled()
+    observer = () => { activeId = 'another' }
+    quickInput.accept(0)
+    expect(openJobPlan).not.toHaveBeenCalled()
+    activeId = tab
+    observer = undefined
+    inspect()
     quickInput.accept(0)
     expect(openJobPlan).toHaveBeenCalledWith(tab, 'one', expect.any(Function))
     expect(openJobPlan.mock.calls[0][2]()).toBe(true)
@@ -303,10 +311,38 @@ describe('run-only editor lifetime', () => {
     expect(openJobPlan.mock.calls[0][2]()).toBe(false)
     slot.setVisible(true)
     await tick()
+    // When two clicks overlap only the latest can report the lookup outcome.
+    notify.mockClear()
+    openJobPlan.mockResolvedValueOnce(false)
     inspect()
     quickInput.accept(0)
-    controller.toggleMute(tab)
+    inspect()
+    quickInput.accept(0)
     expect(openJobPlan.mock.calls[1][2]()).toBe(false)
+    expect(openJobPlan.mock.calls[2][2]()).toBe(true)
+    await tick()
+    expect(notify).not.toHaveBeenCalled()
+    // The plan service owns availability feedback, including dismissal of an inactive plan tab.
+    openJobPlan.mockResolvedValueOnce(false)
+    inspect()
+    quickInput.accept(0)
+    await tick()
+    expect(notify).not.toHaveBeenCalled()
+
+    // A relative-time tick repaints the surrounding labels but does not change the approved plan.
+    controller.setMode(tab, 'lastRun', 'always')
+    await tick()
+    quickInput.accept(inspect().indexOf('Check plan'))
+    const allowed = openJobPlan.mock.calls[4][2]
+    expect(allowed()).toBe(true)
+    await tick(61_000)
+    expect(allowed()).toBe(true)
+    editor.setPosition({ lineNumber: 2, column: 2 })
+    expect(allowed()).toBe(false)
+    await tick()
+    quickInput.accept(inspect().indexOf('Check plan'))
+    controller.toggleMute(tab)
+    expect(openJobPlan.mock.calls[5][2]()).toBe(false)
     expect(queryHints).not.toHaveBeenCalled()
     controller.dispose()
     expect(listeners.size).toBe(0)

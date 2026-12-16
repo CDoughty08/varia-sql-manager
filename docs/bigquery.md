@@ -1074,9 +1074,9 @@ In the editor, choose **Check plan** beside a completed single statement to open
 The link uses the live connection that ran the job and reads metadata only when you choose it. Varia
 checks the returned project, location, job ID and statement type. It keeps My jobs and All users tabs
 separate. Known cache hits, attached jobs and scripts have no statement plan link. For scripts, use
-**View Query Plan** in Job History and select a child. If a plan has left the cache, choose **Check plan**
-again on the unchanged query. Switching tabs while the plan loads, closing its tab or disconnecting
-cancels the pending navigation.
+**View Query Plan** in Job History and select a child. The editor link opens a snapshot. To refresh
+it or recover a plan that has left the cache, choose **Check plan** again on the unchanged query.
+Switching tabs while the plan loads, closing its tab or disconnecting cancels the pending navigation.
 
 - **On-demand plan fetch (`bigquery.jobs.plan`, metadata lane, free):** Reads a completed query job's `queryPlan` stages and `timeline` samples via `jobs.get` routed through `SendRawAsync` under the 8 MiB `BigQueryJobHistory.JobBytes` cap using the non-duplicated partial response mask `jobReference,status(state,errorResult),statistics(parentJobId,numChildJobs,query(statementType,queryPlan,timeline,totalSlotMs,totalBytesProcessed,totalBytesBilled,cacheHit))`. Enforces strict bounds (`maxStages: 1000`, `maxStepsPerStage: 64`, `maxSubstepsPerStep: 64`, `maxTimelineSamples: 2000`, `maxChildJobs: 200`). For multi-statement `SCRIPT` jobs whose top-level `queryPlan` is empty, lists bounded child jobs via `parentJobId` so you can pick any child statement's execution plan.
 - **Pixi Stage DAG & Inspector:** Renders each stage left-to-right on Varia's shared `PixiCanvasHost` with stacked **Wait / Read / Compute / Write** phase bars, slot time, input/output row counts, shuffle bytes, and automatic **Skew** (`max/avg > 4×`), **Shuffle Spill** (`shuffleOutputBytesSpilled > 0`), and **Wait Contention** badges. A docked `ChartView` **Slot Timeline** plots active, pending, and completed units over elapsed time alongside a right-hand `steps[]` inspector showing each step's `kind`, `substeps[]`, phase timings, and clickable `inputStages` links.

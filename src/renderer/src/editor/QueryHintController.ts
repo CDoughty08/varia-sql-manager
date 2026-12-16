@@ -98,6 +98,7 @@ export class QueryHintController implements Disposable {
   private readonly suspended = new WeakMap<Model, number>()
   private readonly stops: (() => void)[]
   private focused?: Slot
+  private runAction = 0
   private disposed = false
 
   constructor(private readonly deps: Dependencies) {
@@ -369,12 +370,19 @@ export class QueryHintController implements Disposable {
       refresh: delay => { refresh = delay },
       action: kind => actions.push(async () => {
         if (runs.evidence(id, model) !== run || slot.frame !== undefined) return
-        const mode = this.mode(id, kind), revision = settings.getSnapshot().revision
+        if (kind === 'viewPlan' && this.deps.documents.getSnapshot().activeId !== id) return
+        const mode = this.mode(id, kind), revision = settings.getSnapshot().revision, action = ++this.runAction
+        const selected = editor.getSelections() ?? []
+        const samePosition = () => {
+          const now = editor.getSelections()
+          return !!now && now.length === selected.length && selected.every((range, i) => range.equalsSelection(now[i]))
+        }
         // Opening Job History or the plan viewer may park this editor. Retain its permission only for the original
         // tab and preferences. The run owner independently checks the model and result identity.
-        const allowed = () => !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
+        const allowed = () => action === this.runAction && !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
           settings.getSnapshot().revision === revision &&
-          (slot.binding ? slot.binding === binding && slot.labels === items && slot.frame === undefined
+          (slot.binding ? slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
+            this.view(slot, binding).reveal === view.reveal && samePosition()
             : kind !== 'viewPlan' || this.deps.documents.getSnapshot().activeId !== id)
         let opened = false
         try {
@@ -383,11 +391,9 @@ export class QueryHintController implements Disposable {
           else opened = await runs.openJob(id, run.queryId, allowed)
         }
         catch { /* Never expose an underlying provider message or identifiers. */ }
-        if (!opened && kind === 'viewPlan' && (slot.binding !== binding || this.deps.documents.getSnapshot().activeId !== id)) return
-        if (!opened && allowed() && runs.current(id, run.queryId)) this.deps.notifications.notify({ severity: 'info',
-          message: kind === 'viewResults' ? 'These results are no longer available.'
-            : kind === 'viewPlan' ? 'No execution plan is available for this BigQuery job.'
-            : 'This BigQuery job is unavailable in Job History.' })
+        // The BigQuery plan viewer distinguishes a dismissed lookup from an unavailable plan.
+        if (!opened && kind !== 'viewPlan' && allowed() && runs.current(id, run.queryId)) this.deps.notifications.notify({ severity: 'info',
+          message: kind === 'viewResults' ? 'These results are no longer available.' : 'This BigQuery job is unavailable in Job History.' })
       }) - 1
     }))
     if (items.length > limit) {

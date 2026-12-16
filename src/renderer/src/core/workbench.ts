@@ -950,6 +950,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const bigQueryPlans = new BigQueryPlanService(documents, {
     api,
+    unavailable: () => notifications.notify({ severity: 'info', message: 'No execution plan is available for this BigQuery job.' }),
     focus: (id, current) => focusLater(() => {
       if (!current()) return
       const root = findInWindows(`[data-bq-plan-tab="${CSS.escape(id)}"]`)

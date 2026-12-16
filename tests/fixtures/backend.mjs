@@ -3742,7 +3742,12 @@ async function workbench(id, method, params, credit) {
       break
     case 'bigquery.jobs.plan':
       if (connection.bigQuery && params.jobId === hintJob.jobId && params.location === hintJob.location
-        && params.allUsers === false && params.statement === 'SELECT') return respond(id, hintJobPlan)
+        && params.allUsers === false && params.statement === 'SELECT') {
+        // This fixture loses its stage metadata between two explicit checks of the same job.
+        if (connection.hintPlanRead) return respond(id, { ...hintJobPlan, stages: [], timeline: [] })
+        connection.hintPlanRead = true
+        return respond(id, hintJobPlan)
+      }
       break
     case 'bigquery.jobs.get':
       if (connection.bigQuery && params.jobId === hintJob.jobId && params.location === hintJob.location)

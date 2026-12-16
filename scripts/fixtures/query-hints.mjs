@@ -3,7 +3,7 @@ import { hintInsert, hintJob, hintSamples } from '../../tests/fixtures/backend/q
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
   hideOutput, outputPane, queryHintActions, queryHintJobDetails, queryHintPlan, resultGrid, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow,
-  quickInput, quickInputActive, quickInputBox, quickInputRows
+  quickInput, quickInputActive, quickInputBox, quickInputRows, toasts
 } from './ui.mjs'
 
 const snapshot = page => page.evaluate(() => window.__variaQueryHints.snapshot())
@@ -282,7 +282,7 @@ async function checkRunHints(page, mod, application, languageCalls, provider, co
   const modes = {
     'lastRun.mode': 'always', 'duration.mode': 'always', 'rowCount.mode': 'always',
     'viewResults.mode': 'always', 'viewJob.mode': 'always', 'appearance.actionCap': 8,
-    'viewPlan.mode': 'off', 'viewPlan.showJobId': false
+    ...big ? { 'viewPlan.mode': 'off', 'viewPlan.showJobId': false } : {}
   }
   await settings(page, { enabled: true, resultSchema: true, ...modes })
   await expect(labels(page).first()).toBeVisible()
@@ -322,6 +322,7 @@ async function checkRunHints(page, mod, application, languageCalls, provider, co
     await expect(shows('Check plan')).toHaveCount(0)
 
     // The statement link uses its own settings and a single metadata read, independent of Job History.
+    const saved = (await page.evaluate(() => window.varia.getSettings())).value.values
     await settings(page, { 'viewJob.mode': 'off', 'viewPlan.mode': 'always', 'viewPlan.priority': 100 })
     await expect(shows('Check plan')).toBeVisible()
     await expect(shows('View job')).toHaveCount(0)
@@ -342,7 +343,22 @@ async function checkRunHints(page, mod, application, languageCalls, provider, co
     expect(await languageCalls('bigquery.jobs.get')).toHaveLength(jobs + 1)
     await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
     await expect(queryHintPlan(page)).toBeHidden()
-    await settings(page, { 'viewPlan.showJobId': false, 'viewPlan.priority': null, 'appearance.maxWidth': null })
+    // A second lookup has no stages. Never reopen the prior viewer from cache.
+    await shows('Check plan').click()
+    const unavailable = toasts(page).filter({ hasText: 'No execution plan is available for this BigQuery job.' })
+    await expect(unavailable).toBeVisible()
+    await expect(queryHintPlan(page)).toBeHidden()
+    expect(await languageCalls('bigquery.jobs.plan')).toHaveLength(plans + 2)
+    expect(await languageCalls('bigquery.jobs.get')).toHaveLength(jobs + 1)
+    await page.screenshot({ path: imagePath('bigquery-plan-unavailable') })
+    await unavailable.getByRole('button', { name: 'Dismiss notification', exact: true }).click()
+    await settings(page, {
+      'viewJob.mode': modes['viewJob.mode'], 'viewPlan.mode': 'off', 'viewPlan.showJobId': false,
+      'viewPlan.priority': saved['textEditor.queryHints.viewPlan.priority'],
+      'appearance.maxWidth': saved['textEditor.queryHints.appearance.maxWidth']
+    })
+    await expect(shows('Check plan')).toHaveCount(0)
+    await expect(shows('View job')).toBeVisible()
     await expect(shows('View results')).toBeVisible()
   }
   // Revoking just the schema permission must not discard independent run facts or resurrect metadata.
