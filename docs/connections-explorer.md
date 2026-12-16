@@ -71,8 +71,8 @@ password in both versions, remove it in each one. Treat both copies as private w
   the tree's last. Only the background below the tree's last row moves a server last among the ungrouped servers; when a
   folder ends the tree, a row of background stays below it, even in a tree that fills the pane. A drop line starts at the
   indent of the level the server lands at: indented inside a folder, full width among the ungrouped servers. A folder
-  dropped on another folder's header goes above or below it, below a folder's last row goes after that folder, and among
-  the ungrouped servers or below the tree's last row goes last.
+  dropped on another folder's header goes above it (or below it when that folder is collapsed), below a folder's last
+  row goes after that folder, and among the ungrouped servers or below the tree's last row goes last.
 
 ## Server order and expansion
 

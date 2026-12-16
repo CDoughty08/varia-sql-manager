@@ -1719,14 +1719,21 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     else assignToFolder(memberKey, folderId, slot, keys)
   }
   /** Below the folders (the ungrouped lists and the empty space under them) a connection leaves its folder and a folder goes last. */
+  function belowFoldersAllowed() {
+    // The last folder already is last: no line may promise a move that does nothing.
+    return draggingMemberKey ? !!connectionFolders.folderIdOf(draggingMemberKey) : !!draggingFolderId && draggingFolderId !== foldersState.folders.at(-1)?.id
+  }
   function belowFoldersDragOver(event: DragEvent<HTMLElement>) {
-    const allowed = draggingMemberKey ? !!connectionFolders.folderIdOf(draggingMemberKey) : !!draggingFolderId && foldersState.folders.length > 1
-    if (!allowed) return
+    if (!belowFoldersAllowed()) return
     event.preventDefault()
     event.dataTransfer.dropEffect = 'move'
     setFolderDropTarget(draggingMemberKey ? 'ungrouped' : 'folders-end')
   }
   function belowFoldersDrop(event: DragEvent<HTMLElement>) {
+    if (!belowFoldersAllowed()) {
+      clearFolderDrag()
+      return
+    }
     if (draggingMemberKey) {
       event.preventDefault()
       assignToFolder(draggingMemberKey, undefined)

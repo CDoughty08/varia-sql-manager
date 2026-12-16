@@ -231,6 +231,20 @@ describe('Connect dialog drops at the end of the list', () => {
       expect(host.querySelector(`[data-folder-summary="${folderBId}"]`)!.closest('details')!.classList.contains('connect-folder-drop-after')).toBe(true)
       await fire(rail, 'drop', transfer, 320)
       expect(service.getSnapshot().folders.map(folder => folder.id)).toEqual([folderBId, folderAId])
+      await fire(host.querySelector(`[data-folder-summary="${folderAId}"]`)!, 'dragend', transfer)
+
+      // The last folder dragged below everything is refused: no line under it, as Object Explorer refuses it too.
+      transfer = dataTransfer()
+      const alphaSection = () => host.querySelector(`[data-folder-summary="${folderAId}"]`)!.closest('details')!
+      await fire(host.querySelector(`[data-folder-summary="${folderAId}"]`)!, 'dragstart', transfer)
+      const refused = new MouseEvent('dragover', { clientY: 320, bubbles: true, cancelable: true })
+      Object.defineProperty(refused, 'dataTransfer', { value: transfer })
+      await act(async () => { rail.dispatchEvent(refused) })
+      expect(refused.defaultPrevented).toBe(false)
+      expect(alphaSection().classList.contains('connect-folder-drop-after')).toBe(false)
+      expect(host.querySelector('.connect-folder-drop-after')).toBeNull()
+      await fire(rail, 'drop', transfer, 320)
+      expect(service.getSnapshot().folders.map(folder => folder.id)).toEqual([folderBId, folderAId])
     } finally {
       act(() => root.unmount())
       host.remove()
@@ -289,7 +303,21 @@ describe('Object Explorer drops at the end of a folder', () => {
       // Alpha (b, c), Beta (a): the tree's last row is server a, inside Beta.
       expect(rows().nodes.slice(0, rows().count).map(node => node?.label)).toEqual(['Alpha', 'end-srv-b', 'end-srv-c', 'Beta', 'end-srv-a'])
 
+      // A server dropped on its own row, either half, stays where it is in its folder rather than going last.
+      expect(service.getSnapshot().itemOrder?.[folderAId]).toEqual([keyB, keyC])
       let transfer = dataTransfer()
+      box(rowOf('end-srv-b'), 40, 44)
+      for (const clientY of [45, 80]) {
+        transfer = dataTransfer()
+        await fire(rowOf('end-srv-b'), 'dragstart', transfer)
+        await fire(rowOf('end-srv-b'), 'dragover', transfer, clientY)
+        await fire(tree, 'drop', transfer)
+        await fire(rowOf('end-srv-b'), 'dragend', transfer)
+        expect(service.folderIdOf(keyB)).toBe(folderAId)
+        expect(service.getSnapshot().itemOrder?.[folderAId]).toEqual([keyB, keyC])
+      }
+
+      transfer = dataTransfer()
       box(rowOf('end-srv-a'), 200, 44)
       await fire(rowOf('end-srv-b'), 'dragstart', transfer)
       await fire(rowOf('end-srv-a'), 'dragover', transfer, 238)
