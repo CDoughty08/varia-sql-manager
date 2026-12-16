@@ -94,16 +94,22 @@ internal sealed partial class TsqlQueryHints
 
     private Func<string, bool>? InspectionColumns(TableReference table)
     {
-        var definition = table switch
+        // A known local source with an unresolved definition (for example a UNION
+        // or a recursive CTE) cannot rule out a column method. Never use an index
+        // match alone to choose a schema function in that scope.
+        if (table is NamedTableReference { SchemaObject.Identifiers: [{ Value: { } name }] })
         {
-            NamedTableReference { SchemaObject.Identifiers: [{ Value: { } name }] } =>
-                ctes.TryGetValue(Key(name), out var cte) ? cte : temps.GetValueOrDefault(Key(name)),
-            VariableTableReference variable => tableVariables.GetValueOrDefault(Key(variable.Variable.Name)),
-            _ => null
-        };
-        if (definition is not null) return definition.MayHaveColumn ?? definition.Columns.ContainsKey;
+            var key = Key(name);
+            if (ctes.TryGetValue(key, out var cte)) return Local(cte);
+            if (temps.TryGetValue(key, out var temp)) return Local(temp);
+        }
+        if (table is VariableTableReference variable)
+            return Local(tableVariables.GetValueOrDefault(Key(variable.Variable.Name)));
         if (table is not TableReferenceWithAliasAndColumns local) return null;
         return InspectionNames(local.Columns, (local as QueryDerivedTable)?.QueryExpression);
+
+        static Func<string, bool> Local(Definition? definition) => definition is null
+            ? static _ => true : definition.MayHaveColumn ?? definition.Columns.ContainsKey;
     }
 
     private Func<string, bool> InspectionNames(IList<Identifier>? declared, QueryExpression? expression)
@@ -125,6 +131,7 @@ internal sealed partial class TsqlQueryHints
             foreach (var element in query.SelectElements)
             {
                 token.ThrowIfCancellationRequested();
+                if (element is SelectStarExpression) return static _ => true;
                 if (element is not SelectScalarExpression scalar) continue;
                 var name = scalar.ColumnName?.Value ??
                     (scalar.Expression is ColumnReferenceExpression { Collation: null, ColumnType: ColumnType.Regular } column
@@ -132,6 +139,7 @@ internal sealed partial class TsqlQueryHints
                 if (name is not null && Safe(name)) columns.Add(Key(name));
             }
         }
+        else if (expression is not null || declared is { Count: > 0 }) return static _ => true;
         return columns.Contains;
     }
 
@@ -178,11 +186,7 @@ internal sealed partial class TsqlQueryHints
             var head = Key(names[0].Value);
             foreach (var (from, scope) in scopes)
             {
-                if (scope.Value is not { } sources)
-                {
-                    if (names.Count == 3) return;
-                    continue;
-                }
+                if (scope.Value is not { } sources) return;
                 foreach (var source in sources)
                 {
                     // A call in FROM cannot see its own alias or a later input.
