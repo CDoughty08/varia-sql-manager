@@ -2505,7 +2505,28 @@ internal static class GoogleSqlParser
             while (!IsEof && Current.Kind != GoogleSqlTokenKind.Semicolon)
             {
                 var before = _pos;
-                if (Current.Kind == GoogleSqlTokenKind.OpenParen)
+                if (objKind == GoogleSqlCreateObjectKind.Other && objKindTokens[0].IsKeyword("MODEL")
+                    && Peek(1).Kind == GoogleSqlTokenKind.OpenParen
+                    && (Current.IsKeyword("TRANSFORM") || Current.IsKeyword("INPUT") || Current.IsKeyword("OUTPUT")
+                        || (Current.IsKeyword("AS") && IsIdentifierToken(Peek(2), allowReserved: false) && Peek(3).IsKeyword("AS") && Peek(4).Kind == GoogleSqlTokenKind.OpenParen)))
+                {
+                    // BigQuery ML's `TRANSFORM (...)`, a remote model's `INPUT (...)`/`OUTPUT (...)` and the named training
+                    // queries of `AS (training_data AS (...), custom_holiday AS (...))`: a keyword and its parenthesized
+                    // list, kept as tokens like the clauses below.
+                    var toks = new List<GoogleSqlToken> { Consume(GoogleSqlTokenRole.Keyword) };
+                    var depth = 0;
+                    do
+                    {
+                        if (Current.Kind == GoogleSqlTokenKind.OpenParen) depth++;
+                        else if (Current.Kind == GoogleSqlTokenKind.CloseParen) depth--;
+                        toks.Add(Consume(Current.Role));
+                    }
+                    while (depth > 0 && !IsEof && Current.Kind != GoogleSqlTokenKind.Semicolon);
+                    if (depth != 0)
+                        throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Unclosed '(' in CREATE MODEL clause.");
+                    clauses.Add(new GoogleSqlDdlTokenClause(toks));
+                }
+                else if (Current.Kind == GoogleSqlTokenKind.OpenParen)
                 {
                     if (objKind is GoogleSqlCreateObjectKind.Function or GoogleSqlCreateObjectKind.TableFunction or GoogleSqlCreateObjectKind.Procedure)
                         clauses.Add(ParseRoutineParameterList());

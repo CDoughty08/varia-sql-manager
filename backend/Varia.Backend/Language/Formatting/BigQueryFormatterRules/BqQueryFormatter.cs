@@ -1162,7 +1162,11 @@ internal static class BqQueryFormatter
             var itemForced = i == builtItems.Count - 1
                 ? BqLayoutHelpers.HasInternalForcedBreak(builtItems[i].FullDoc, ctx)
                 : builtItems[i].FullDoc.HasForcedBreak;
-            if (itemForced || builtItems[i].HasLeadingBlankLine)
+            // As FormatDelimitedList decides: a comment on an item's comma breaks the list as one on the item itself does
+            // (the next pass may read it as either), and a blank line only where it is kept.
+            if (itemForced
+                || (builtItems[i].HasLeadingBlankLine && ctx.Options.MaxBlankLines > 0)
+                || (i < builtItems.Count - 1 && builtItems[i].TrailingComma is { } itemComma && BqLayoutHelpers.HasAnyComment(itemComma)))
             {
                 anyItemForced = true;
                 break;
@@ -1405,7 +1409,7 @@ internal static class BqQueryFormatter
         var hasAlignablePair = false;
         for (var i = 1; i < items.Count; i++)
         {
-            if (hasTrailFlags[i] && hasTrailFlags[i - 1] && !items[i].HasLeadingBlankLine)
+            if (hasTrailFlags[i] && hasTrailFlags[i - 1] && !(items[i].HasLeadingBlankLine && ctx.Options.MaxBlankLines > 0))
             {
                 hasAlignablePair = true;
                 break;
@@ -1430,7 +1434,7 @@ internal static class BqQueryFormatter
             {
                 var run = new List<(string Code, string? Comment, bool IsBlankBefore)>();
                 var runStart = idx;
-                while (idx < items.Count && flatFlags[idx] && hasTrailFlags[idx] && (idx == runStart || !items[idx].HasLeadingBlankLine))
+                while (idx < items.Count && flatFlags[idx] && hasTrailFlags[idx] && (idx == runStart || !(items[idx].HasLeadingBlankLine && ctx.Options.MaxBlankLines > 0)))
                 {
                     var it = items[idx];
                     if (itemBlockEdits[idx] is { Count: > 0 } edits)
@@ -1551,9 +1555,11 @@ internal static class BqQueryFormatter
                 var right = chain[i].Table;
                 if (join.CommaToken is not null)
                 {
-                    var commaDoc = BqLayoutHelpers.TryEmitCommaBesideOwnLineComment(ctx, join.CommaToken, ", ", out var besideComment)
+                    var commaDoc = BqLayoutHelpers.TryEmitCommaBesideOwnLineComment(ctx, join.CommaToken, out var besideComment)
                         ? Doc.Concat(BqLayoutHelpers.EmitLeadingComments(ctx, join.CommaToken), besideComment)
-                        : Doc.Concat(BqLayoutHelpers.EmitToken(ctx, join.CommaToken, ","), Doc.Text(" "));
+                        : BqLayoutHelpers.HasAnyComment(join.CommaToken)
+                            ? Doc.Concat(BqLayoutHelpers.EmitToken(ctx, join.CommaToken, ","), Doc.Text(" "))
+                            : Doc.Text(BqLayoutHelpers.CommaBeforeItem(ctx, BqLayoutHelpers.FirstToken(right), ", "));
                     var commaBody = Doc.Concat(commaDoc, FormatTablePrimary(ctx, right, scope, join.CommaToken));
                     RegisterSingleTableRangeVariable(right, fromRangeVars);
                     entries.Add(new RiverEntry("", commaBody));

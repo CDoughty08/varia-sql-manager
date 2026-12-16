@@ -694,10 +694,10 @@ internal static class BqLayoutHelpers
     /// M3: Emits a leading comma at the start of a broken line, preserving any leading/trailing comments on
     /// <paramref name="prevComma"/> with clean single-space separation (never <c>,  /* note */b</c>).
     /// </summary>
-    public static Doc EmitLeadingComma(BqFormatContext ctx, GoogleSqlToken? prevComma, bool blankAfterOwnLineComment = false)
+    public static Doc EmitLeadingComma(BqFormatContext ctx, GoogleSqlToken? prevComma, GoogleSqlToken? nextFirst = null, bool blankAfterOwnLineComment = false)
     {
         if (prevComma is null || !HasAnyComment(prevComma))
-            return Doc.Text(LeadingCommaPrefix(ctx));
+            return Doc.Text(CommaBeforeItem(ctx, nextFirst, LeadingCommaPrefix(ctx)));
 
         var parts = new List<Doc>(5);
         if (HasLeadingComment(prevComma))
@@ -709,9 +709,9 @@ internal static class BqLayoutHelpers
             return Doc.Concat(parts);
         }
 
-        // `a,\n -- note\n b` first prints as `, -- note` (the comment leads `b`); on the next pass the comment trails the
-        // comma, so print it the same way or the output is not idempotent and the statement falls back verbatim.
-        if (TryEmitCommaBesideOwnLineComment(ctx, prevComma, LeadingCommaPrefix(ctx), out var beside, blankAfterOwnLineComment))
+        // `a,\n -- note\n b` first prints the comment beside the comma (it leads `b`); on the next pass the comment trails the
+        // comma, so both print it the way CommaBeforeLineEndComment spaces it, or the statement falls back verbatim.
+        if (TryEmitCommaBesideOwnLineComment(ctx, prevComma, out var beside, blankAfterOwnLineComment))
         {
             parts.Add(beside);
             return Doc.Concat(parts);
@@ -728,20 +728,53 @@ internal static class BqLayoutHelpers
     }
 
     /// <summary>
-    /// A comma that starts a line and whose only trailing comment ends that line prints as <c>, -- note</c>: the shape the
-    /// first pass gives a comment that sat on its own line after the comma, so both passes agree. Leading comments are
-    /// the caller's.
+    /// A comma that starts a line and whose only trailing comment ends that line prints as <c>,  -- note</c>: the shape the
+    /// first pass gives a comment that sat on its own line after the comma (<see cref="CommaBeforeItem"/>), so both passes
+    /// agree. Leading comments are the caller's.
     /// </summary>
-    public static bool TryEmitCommaBesideOwnLineComment(BqFormatContext ctx, GoogleSqlToken comma, string prefix, out Doc doc, bool blankAfter = false)
+    public static bool TryEmitCommaBesideOwnLineComment(BqFormatContext ctx, GoogleSqlToken comma, out Doc doc, bool blankAfter = false)
     {
         doc = Doc.Empty;
         if (!TryGetSoleOwnLineTrailingComment(comma, out var ownLine) || ctx.IsSentinelText(ownLine.Text))
             return false;
+        var formatted = BqTokenRules.FormatComment(ctx, ownLine, canConvertToLineComment: true);
         doc = Doc.Concat(
-            Doc.Text(prefix),
-            Doc.Text(BqTokenRules.FormatComment(ctx, ownLine, canConvertToLineComment: true)),
+            Doc.Text(CommaBeforeLineEndComment(ctx, formatted)),
+            Doc.Text(formatted),
             blankAfter ? Doc.BlankLines(1) : Doc.HardLine);
         return true;
+    }
+
+    /// <summary>
+    /// The comma before a comment that ends its line, spaced as <see cref="EmitTrailingComments"/> spaces a comma's own
+    /// trailing comment: a line comment by <c>trailCommentGap</c>, a block comment by one space.
+    /// </summary>
+    private static string CommaBeforeLineEndComment(BqFormatContext ctx, string formattedComment) =>
+        formattedComment.StartsWith("--", StringComparison.Ordinal) || formattedComment.StartsWith('#')
+            ? "," + new string(' ', ctx.Options.TrailCommentGap)
+            : ", ";
+
+    /// <summary>
+    /// The comma that starts the line of an item, <paramref name="plain"/> unless the item opens with a single-line comment
+    /// on its own line: that comment prints beside the comma, and the next pass reads it as the comma's trailing comment
+    /// (<see cref="TryEmitCommaBesideOwnLineComment"/>), so it is spaced the way that pass spaces it.
+    /// </summary>
+    public static string CommaBeforeItem(BqFormatContext ctx, GoogleSqlToken? nextFirst, string plain)
+    {
+        if (nextFirst is null) return plain;
+        for (var i = 0; i < nextFirst.LeadingTrivia.Count; i++)
+        {
+            var tr = nextFirst.LeadingTrivia[i];
+            if (tr.Kind is GoogleSqlTriviaKind.NewLine or GoogleSqlTriviaKind.Whitespace) continue;
+            if (!IsCommentTrivia(tr) || tr.Text.Contains('\n') || ctx.IsSentinelText(tr.Text) || !HasNewlineBeforeNextNonWs(nextFirst.LeadingTrivia, i + 1))
+                return plain;
+            // Only a preview: the comment's normalization is declared once, where it prints, or verification sees it twice.
+            var cp = ctx.Checkpoint();
+            var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: true);
+            ctx.Rollback(cp);
+            return CommaBeforeLineEndComment(ctx, formatted);
+        }
+        return plain;
     }
 
     /// <summary>
@@ -766,9 +799,9 @@ internal static class BqLayoutHelpers
             // A blank line between leading comments is kept whatever the list's own blank-line policy (EmitLeadingComments),
             // so the one after this comment, which led the item on the first pass, is kept the same way.
             var after = ctx.Options.MaxBlankLines > 0 && nextFirst is not null && NewlinesBeforeContent(nextFirst.LeadingTrivia) > 0;
-            return Doc.Concat(before ? Doc.BlankLines(1) : Doc.HardLine, EmitLeadingComma(ctx, prevComma, blankAfterOwnLineComment: after));
+            return Doc.Concat(before ? Doc.BlankLines(1) : Doc.HardLine, EmitLeadingComma(ctx, prevComma, nextFirst, blankAfterOwnLineComment: after));
         }
-        return Doc.Concat(allowBlank && hasLeadingBlankLine ? Doc.BlankLines(1) : Doc.HardLine, EmitLeadingComma(ctx, prevComma));
+        return Doc.Concat(allowBlank && hasLeadingBlankLine ? Doc.BlankLines(1) : Doc.HardLine, EmitLeadingComma(ctx, prevComma, nextFirst));
     }
 
     private static int NewlinesBeforeComment(IReadOnlyList<GoogleSqlTrivia> trivia)
@@ -1246,7 +1279,8 @@ internal static class BqLayoutHelpers
             var isLastOpen = isOpenEnded && i == items.Count - 1;
             var itemForced = isLastOpen ? HasInternalForcedBreak(items[i].Content, ctx) : items[i].Content.HasForcedBreak;
             if (itemForced) { anyForcedBreak = true; continue; }
-            if (preserveBlankLines && i > 0 && items[i].HasLeadingBlankLine) { anyForcedBreak = true; continue; }
+            // A blank line breaks the list only where it is kept: under maxBlankLines 0 the next pass no longer sees it.
+            if (preserveBlankLines && ctx.Options.MaxBlankLines > 0 && i > 0 && items[i].HasLeadingBlankLine) { anyForcedBreak = true; continue; }
             if (items[i].SourceComma is { } sc && HasAnyComment(sc)) { anyForcedBreak = true; continue; }
         }
 

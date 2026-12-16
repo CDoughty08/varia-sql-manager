@@ -492,7 +492,7 @@ internal static class BigQueryFormatterLargeScriptChecks
             check(where.FormattedSql.Contains("WHERE\n    -- first\n    a = 1;", StringComparison.Ordinal),
                 $"A comment above a WHERE predicate keeps its own line, indented with the predicate (got:\n{where.FormattedSql})");
         }
-        // Under leading commas a comment after a comma prints beside it (`, -- note`), and the next pass reads it as the
+        // Under leading commas a comment after a comma prints beside it (`,  -- note`), and the next pass reads it as the
         // comma's own: a river comma join padded it by trailCommentGap, and in a list that keeps no blank lines (function
         // arguments, array literals) the blank line after it was dropped.
         foreach (var sql in new[]
@@ -542,6 +542,88 @@ internal static class BigQueryFormatterLargeScriptChecks
                 var r = Fmt(sql, options, classes);
                 check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
                     $"An own-line comment or blank line in a list formats under '{name}' with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+
+        // Under leading commas a comment that ends a comma's line keeps the trailCommentGap it had before own-line comments
+        // were placed beside the comma (`,  -- note`), whether it trailed the comma or sat on its own line after it; a
+        // block comment keeps one space. Previewing the comment's normalization must not declare it twice, or the
+        // statement fails verification and falls back.
+        foreach (var gap in new[] { 1, 2, 4 })
+        {
+            var pad = "," + new string(' ', gap);
+            foreach (var (sql, expected, extra) in new (string, string, object?)[]
+            {
+                ("SELECT COALESCE(\n  a, -- first\n  b, -- second\n  0\n) AS v FROM ds.t;", pad + "-- first\n", null),
+                ("SELECT\n  a, -- first\n  b\nFROM ds.t;", pad + "-- first\n", null),
+                ("SELECT\n  a,\n  -- note\n  b\nFROM ds.t;", pad + "-- note\n", null),
+                ("SELECT a FROM ds.t ORDER BY a,\n  # note\n  b;", pad + "# note\n", null),
+                ("SELECT a FROM ds.t ORDER BY a,\n  # note\n  b;", pad + "-- note\n", new { bqHashComments = "toDash" }),
+                ("SELECT\n  a,\n  /* note */\n  b\nFROM ds.t;", ", /* note */\n", null),
+                ("SELECT\n  a,\n  /* note */\n  b\nFROM ds.t;", pad + "-- note\n", new { commentStyle = "line" }),
+                ("SELECT\n  a,\n  -- note\n  b\nFROM ds.t;", ", /* note */\n", new { commentStyle = "block" }),
+                ("SELECT\n  a, /* first */\n  b\nFROM ds.t;", ", /* first */\n", null),
+                ("CREATE TABLE ds.t (\n  a INT64, -- first\n  b STRING\n);", pad + "-- first\n", null),
+                ("SELECT * FROM ds.a,\n-- note\nds.b;", pad + "-- note\n", new { clauseAlign = "river" })
+            })
+            {
+                foreach (var baseOptions in new object[] { new { commaPos = "leading" }, new { clauseAlign = "river", commaPos = "leading", alignAs = true } })
+                {
+                    var merged = JsonSerializer.SerializeToElement(baseOptions, WireJson).Deserialize<Dictionary<string, object>>(WireJson)!;
+                    if (extra is not null)
+                        foreach (var (key, value) in JsonSerializer.SerializeToElement(extra, WireJson).Deserialize<Dictionary<string, object>>(WireJson)!)
+                            merged[key] = value;
+                    merged["trailCommentGap"] = gap;
+                    var r = Fmt(sql, merged);
+                    check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
+                        $"A comment ending a leading comma's line is spaced as {expected.TrimEnd()} under trailCommentGap {gap}: {sql} {JsonSerializer.Serialize(merged)} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                }
+            }
+        }
+
+        // A blank line that maxBlankLines 0 drops, or a comment that the next pass reads on the comma rather than on the item,
+        // decided the layout (inline or broken, aligned or not) on one pass only, so the statement fell back.
+        foreach (var (sql, options) in new (string, object)[]
+        {
+            ("SELECT\n  a,\n\n\n  b\nFROM ds.t;", new { maxBlankLines = 0 }),
+            ("SELECT a, b FROM ds.t GROUP BY a,\n\n b ORDER BY a,\n\n b;", new { maxBlankLines = 0 }),
+            ("SELECT\n  a,\n\n\n  b\nFROM ds.t;", new { maxBlankLines = 0, commaPos = "leading" }),
+            ("SELECT\n  a, -- c1\n\n  b, -- c2\n  c -- c3\nFROM ds.t;", new { maxBlankLines = 0, alignTrailComments = true }),
+            ("SELECT a -- c1\n  , b -- c2\n  , c -- c3\nFROM ds.t;", new { trailCommentGap = 5, alignTrailComments = true }),
+            ("SELECT a -- c1\n  , b -- c2\n  , c -- c3\nFROM ds.t;", new { alignTrailComments = true })
+        })
+        {
+            foreach (var (name, profile, classes) in Profiles.Where(p => p.Name is "compact" or "varia-calm"))
+            {
+                var merged = JsonSerializer.SerializeToElement(profile ?? new { }, WireJson).Deserialize<Dictionary<string, object>>(WireJson)!;
+                foreach (var (key, value) in JsonSerializer.SerializeToElement(options, WireJson).Deserialize<Dictionary<string, object>>(WireJson)!)
+                    merged[key] = value;
+                var r = Fmt(sql, merged, classes);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
+                    $"A dropped blank line or a comma's comment lays a list out the same on both passes under '{name}': {sql} {JsonSerializer.Serialize(options)} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+        {
+            var r = Fmt("SELECT a -- c1\n  , b -- c2\n  , c -- c3\nFROM ds.t;", new { colLayout = "inlineIfFits", alignTrailComments = true, trailCommentGap = 5 });
+            check(r.FormattedSql.Contains("    a,     -- c1\n    b,     -- c2\n    c      -- c3\n", StringComparison.Ordinal),
+                $"Trailing comments that move onto the commas stay aligned (got:\n{r.FormattedSql})");
+        }
+
+        // BigQuery ML's CREATE MODEL clauses are valid GoogleSQL: they used to raise a parse-error span.
+        foreach (var (sql, expected) in new[]
+        {
+            ("CREATE OR REPLACE MODEL ds.m2 TRANSFORM (ML.STANDARD_SCALER(x) OVER () AS x, y) OPTIONS (model_type = 'linear_reg') AS SELECT x, y FROM ds.t;", "TRANSFORM (ML.STANDARD_SCALER(x) OVER () AS x, y)"),
+            ("create model `p.ds.m`\ntransform (\n  * except (ts),\n  ml.quantile_bucketize(age, 4) over () as age_bucket, -- bucket\n  label\n)\noptions (model_type = 'logistic_reg')\nas select * from ds.training;", "TRANSFORM ("),
+            ("CREATE OR REPLACE MODEL ds.gen INPUT (prompt STRING) OUTPUT (content STRING) REMOTE WITH CONNECTION `us.conn` OPTIONS (endpoint = 'gemini-pro');", "INPUT (prompt STRING)\nOUTPUT (content STRING)"),
+            ("CREATE OR REPLACE MODEL ds.arima OPTIONS (model_type = 'ARIMA_PLUS') AS (training_data AS (SELECT d, v FROM ds.t), custom_holiday AS (SELECT 'US' AS region FROM ds.h));", "AS (training_data AS (SELECT d, v FROM ds.t), custom_holiday AS (")
+        })
+        {
+            foreach (var (name, options, classes) in Profiles)
+            {
+                var r = Fmt(sql, options, classes);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                    && (name == "casing-only" || r.FormattedSql.Contains(expected, StringComparison.Ordinal)),
+                    $"A CREATE MODEL clause formats under '{name}' with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
             }
         }
 

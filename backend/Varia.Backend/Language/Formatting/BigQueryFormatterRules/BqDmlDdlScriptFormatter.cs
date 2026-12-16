@@ -1261,7 +1261,17 @@ internal static class BqDmlDdlScriptFormatter
 
                 case GoogleSqlDdlTokenClause rawClause:
                     parts.Add(Doc.HardLine);
-                    parts.Add(FormatRawTokenSpan(ctx, rawClause.Tokens, leadingSpace: false));
+                    if (rawClause.Tokens is [{ Role: GoogleSqlTokenRole.Keyword } clauseKw, { Kind: GoogleSqlTokenKind.OpenParen } clauseOpen, ..])
+                    {
+                        // `TRANSFORM (...)`: a clause keyword, not a function call, so it is spaced from its list as keywords are.
+                        parts.Add(FormatRawTokenSpan(ctx, [clauseKw], leadingSpace: false));
+                        parts.Add(Doc.Text(BqLayoutHelpers.KwParenSpace(ctx, clauseKw, clauseOpen)));
+                        parts.Add(FormatRawTokenSpan(ctx, rawClause.Tokens.Skip(1).ToList(), leadingSpace: false));
+                    }
+                    else
+                    {
+                        parts.Add(FormatRawTokenSpan(ctx, rawClause.Tokens, leadingSpace: false));
+                    }
                     break;
             }
         }
