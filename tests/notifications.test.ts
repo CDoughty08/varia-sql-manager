@@ -620,10 +620,13 @@ describe('notification docs', () => {
     // releaseFailure runs after a whole-document run that completes; a Format Selection that completes leaves the failure.
     const services = read('docs/language-services.md').replace(/\s+/g, ' ')
     expect(services).toContain('that editor\'s next whole-document run that the formatter completes removes it')
+    // A refused or failed run never takes the skipped-statement warning away (notifyFormat/notifyFailure leave it).
+    expect(services).toContain('A run that is refused (a read-only editor) or fails (the formatter unavailable, a backend error, an aborted run) learned nothing about skipped statements and left the text as it was, so it leaves the editor\'s warnings and their Go to statement as they are.')
     // Anywhere in the changelog, release records included, so the check outlives the release that moves the entry.
     const changelog = read('CHANGELOG.md').replace(/\\/g, '')
     const failureLines = changelog.split('\n').filter(line => /formatter error/i.test(line))
     expect(failureLines.length).toBeGreaterThan(0)
     for (const line of failureLines) expect(line).not.toMatch(/completed a run(?! over the whole script)/)
+    expect(changelog).toContain('A format refused on a read-only editor, or one that fails, leaves the warning as it is.')
   })
 })

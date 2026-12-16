@@ -563,12 +563,12 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   /**
    * A notice about an editor's skipped statements names their lines, which move as the script is formatted or edited, so
    * it is that editor model's own (keyed per model, so a Cross-Engine Split tab's SQL Server and BigQuery panes each keep
-   * theirs) and the next whole-document run's outcome replaces or removes it. A range run (Format Selection, Format
-   * Statement at Caret) hears only about its own range, so its notice has a key of its own beside the whole-document one,
-   * which it never removes or rewrites; the next whole-document run takes both, and a clean range run over every
-   * statement the range notice names takes that one. Every other formatter notice (unavailable, a backend error,
-   * read-only) stays unkeyed, so the same one from several editors counts up on one toast; an editor's failures are still
-   * one at a time (`notifyFailure`).
+   * theirs) and the next whole-document run the formatter completes replaces or removes it; a refusal or a failure leaves
+   * it. A range run (Format Selection, Format Statement at Caret) hears only about its own range, so its notice has a key
+   * of its own beside the whole-document one, which it never removes or rewrites; the next whole-document run takes both,
+   * and a clean range run over every statement the range notice names takes that one. Every other formatter notice
+   * (unavailable, a backend error, read-only) stays unkeyed, so the same one from several editors counts up on one toast;
+   * an editor's failures are still one at a time (`notifyFailure`).
    */
   private formatNoticeKey(model: editor.ITextModel, scope: LineNoticeScope, docId?: string): string {
     let key = this.noticeKeys.get(model)
@@ -777,9 +777,10 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   }
 
   /**
-   * Any other formatter outcome, whose repeats count up on one toast. It replaces the editor's notices that name lines
-   * only for a whole-document run that was asked for: an automatic one that failed learned nothing about skipped statements.
-   * A clean range run's outcome takes the range notice it covered.
+   * Any other formatter outcome, whose repeats count up on one toast. Only a run the formatter completed learned which
+   * statements are skipped, so only such a run's outcome replaces the editor's notices that name lines, and only when it
+   * was a whole-document run that was asked for (`replacesLineNotices`); a clean range run's outcome takes the range
+   * notice it covered. A refusal (read-only) or a failure learned nothing and leaves them as they are.
    */
   private notifyFormat(model: editor.ITextModel, input: ToastInput, replacesLineNotices: boolean, coversRangeNotice = false): void {
     this.clearLineNotices(model, replacesLineNotices, coversRangeNotice)
@@ -791,9 +792,9 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
    * run makes it obsolete, so it takes the place of that editor's previous failure: a script whose abort reason names a
    * different size each run keeps one. It stays unkeyed, so the same failure from several editors counts up on one toast,
    * which goes once none of them still has it as its latest; its group keeps other sources' notices out of that toast.
+   * The run learned nothing about skipped statements and left the text as it was, so the editor's warnings stay.
    */
-  private notifyFailure(model: editor.ITextModel, input: ToastInput, replacesLineNotices: boolean, docId?: string): void {
-    this.clearLineNotices(model, replacesLineNotices)
+  private notifyFailure(model: editor.ITextModel, input: ToastInput, docId?: string): void {
     const id = this.notifications?.notify({ ...input, group: FORMAT_FAILURE_GROUP })
     if (typeof id !== 'number' || id <= 0) return
     this.releaseFailure(model, id)
@@ -849,15 +850,16 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     const replacesLineNotices = wholeDocument && !opts.isAutomatic
     if (!this.api.formatSql) {
       const message = 'SQL formatting is unavailable.'
-      this.notifyFailure(model, { severity: 'error', message }, replacesLineNotices, doc?.id)
+      this.notifyFailure(model, { severity: 'error', message }, doc?.id)
       return { status: 'error', message }
     }
     if (this.disposed || model.isDisposed()) return { status: 'stale', message: 'Editor is no longer available.' }
     if (target && target.getModel() !== model) return { status: 'stale', message: 'Active editor changed.' }
     if (isReadOnlyEditor(target, this.readOnlyOptionId)) {
       const message = 'Cannot format a read-only editor.'
+      // A refusal learned nothing about skipped statements and leaves the text as the editor's warnings describe it.
       if (!opts.isAutomatic) {
-        this.notifyFormat(model, { severity: 'info', message }, replacesLineNotices)
+        this.notifyFormat(model, { severity: 'info', message }, false)
       }
       return { status: 'cancelled', message }
     }
@@ -933,7 +935,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     if (isStale()) return { status: 'stale', message: 'Formatting skipped because the buffer changed.' }
 
     if (!res.ok) {
-      this.notifyFailure(model, { severity: 'error', message: res.error }, replacesLineNotices, doc?.id)
+      this.notifyFailure(model, { severity: 'error', message: res.error }, doc?.id)
       return { status: 'error', message: res.error }
     }
     // The text is still what the range names (the run would be stale otherwise), and edits come only after this.
@@ -973,7 +975,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     // Hard abort invariant: NEVER mutate editor buffer when verification aborts!
     if (formatted.aborted) {
       const message = `SQL formatting aborted (source preserved): ${formatted.abortReason ?? 'Verification failed.'}`
-      this.notifyFailure(model, { severity: 'error', message }, replacesLineNotices, doc?.id)
+      this.notifyFailure(model, { severity: 'error', message }, doc?.id)
       return { status: 'aborted', message, report: formatted.report }
     }
     // A whole-document run the formatter completed makes the editor's last failure obsolete, as it does its warnings.
@@ -1033,12 +1035,20 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       return { status: 'unchanged', message: msg, report: formatted.report }
     }
 
+    // A completed run that leaves the text as it found it (the Rewrite safeguard, a Rewrite prompt cancelled or unavailable):
+    // its report still says which statements are skipped, and where, so the editor's warning follows it (taken away when
+    // nothing is skipped) without raising a new one. Edits made while a prompt was open moved the lines again, so a
+    // warning that still has statements to name stays as it is.
+    const followUnchangedReport = (): void => {
+      if (model.isDisposed()) return
+      if (fallbackSpans.length === 0) this.clearLineNotices(model, wholeDocument, coversRangeNotice)
+      else if (!isStale()) this.showLineNotice(target, model, doc, fallbackSpans, { severity: 'warning', message: `${skipped} — source left unchanged.` }, wholeDocument, true)
+    }
+
     // Defense-in-depth: never apply unconfirmed Rewrite-class edits on automatic triggers.
     if (opts.isAutomatic && effectiveBehavior.confirmRewriteDiff && formatted.report.changedTokensByClass.rewrite > 0) {
       const message = 'Skipped automatic SQL formatting: unconfirmed Rewrite changes require manual Format Document.'
-      // The text stays as it is, so this run's report still says which statements are skipped, and where.
-      if (fallbackSpans.length > 0) this.showLineNotice(target, model, doc, fallbackSpans, { severity: 'warning', message: `${skipped} — source left unchanged.` }, wholeDocument, true)
-      else this.clearLineNotices(model, wholeDocument, coversRangeNotice)
+      followUnchangedReport()
       this.notifications?.notify({ severity: 'warning', message })
       return { status: 'cancelled', message, report: formatted.report }
     }
@@ -1048,7 +1058,8 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       if (!opts.confirmRewrite && !this.quickInput) {
         // Fail closed when confirmation UI is unavailable.
         const message = 'SQL formatting cancelled: Rewrite confirmation UI is unavailable.'
-        this.notifyFormat(model, { severity: 'warning', message }, replacesLineNotices)
+        followUnchangedReport()
+        this.notifications?.notify({ severity: 'warning', message })
         return { status: 'cancelled', message, report: formatted.report }
       }
       const rewriteCount = formatted.report.changedTokensByClass.rewrite
@@ -1062,14 +1073,8 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
         { rewriteOnly: true, maxAttributedLines: 25_000 }
       )
       const { selectedHunks, otherFormattingChanges, hasAttributedRewrite } = selectRewriteConfirmationHunks(diffLines)
-      // Cancelled, the text stays as this run found it, so its report still says which statements are skipped, and where:
-      // the editor's warning follows it (taken away when nothing is skipped), as on a save the Rewrite safeguard skips.
-      // Edits made while the prompt was open moved the lines again, so a warning that still has statements to name stays.
       const cancelRewrite = (): FormatDocumentOutcome => {
-        if (!model.isDisposed()) {
-          if (fallbackSpans.length === 0) this.clearLineNotices(model, wholeDocument, coversRangeNotice)
-          else if (!isStale()) this.showLineNotice(target, model, doc, fallbackSpans, { severity: 'warning', message: `${skipped} — source left unchanged.` }, wholeDocument, true)
-        }
+        followUnchangedReport()
         return { status: 'cancelled', message: 'SQL formatting cancelled (source left unchanged).', report: formatted.report }
       }
       if (opts.confirmRewrite) {

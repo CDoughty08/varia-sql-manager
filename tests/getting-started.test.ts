@@ -77,7 +77,8 @@ describe('Getting Started registration and dependencies', () => {
       expect(html).toMatch(/A script keeps one warning for its whole text: a later <[^>]*data-help-command="edit\.formatDocument"[^>]*>.*? of that script, or a format on save, updates it, and one that skips nothing closes it/)
       expect(text).toContain('Formatting only a selection or the statement at the caret leaves that warning open; if it skips a statement, it shows a warning of its own beside it, which a later clean format of a selection covering those statements closes')
       expect(text).toContain('A Cross-Engine Split query keeps separate warnings for its SQL Server and BigQuery panes, and leaving split view closes the BigQuery pane’s warnings')
-      expect(text).toContain('If formatting fails, its error replaces the script’s previous one, and the next format of the whole script that completes closes it')
+      // A refused or failed run learned nothing about skipped statements, so it leaves the warning (SqlFormattingService.notifyFailure).
+      expect(text).toContain('A format refused on a read-only query, or one that fails, leaves the warning open. A failure’s error replaces the script’s previous one, and the next format of the whole script that completes closes it')
       expect(text).not.toContain('One warning per script')
       expect(text).not.toContain('closes when a later format skips nothing')
       // T-SQL re-cases and re-indents the statements it falls back on, so only GoogleSQL's are kept exactly as written.

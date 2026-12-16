@@ -4387,13 +4387,91 @@ describe('SqlFormattingService notices', () => {
       formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult('SELECT 1 -- edited') })
       expect(await svc.formatDocument(ed.editor, undefined)).toBe(true)
       expect(shown()).toEqual([expect.stringMatching(/lines 3–15/)])
-      // A failed run replaces the editor's warning too.
+      // A failed run learned nothing about skipped statements and left the text alone: the warning stays beside the error.
       formatSql.mockResolvedValueOnce({ ok: false, error: 'The formatter is restarting.' })
       await svc.formatDocument(other.editor, undefined)
-      expect(shown()).toEqual(['The formatter is restarting.'])
+      expect(shown()).toEqual([expect.stringMatching(/lines 3–15/), 'The formatter is restarting.'])
     } finally {
       svc.dispose()
       notifications.dispose()
+    }
+  })
+
+  it('leaves the editor\'s warnings as they are when a run is refused or fails, and keeps them in step when it cannot ask about Rewrite', async () => {
+    const { notifications, formatSql, svc } = setup()
+    const keyed = () => notifications.getSnapshot().visible.filter(toast => toast.key !== undefined).map(toast => toast.message)
+    const unkeyed = () => notifications.getSnapshot().visible.filter(toast => toast.key === undefined).map(toast => toast.message)
+    const text = Array.from({ length: 60 }, (_, index) => `select ${index}`).join('\n')
+    const m = createFakeModel(text)
+    const ed = createFakeCodeEditor(m.model)
+    const doc: QueryDocument = { id: 'refused-notice', name: 'Refused.sql', dirty: true, savedVersionId: null, database: 'master' }
+    try {
+      // A whole-document warning and a range warning beside it.
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult(text, 40, false) })
+      await svc.formatDocument(ed.editor, doc)
+      ed.setSelection({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 9 })
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult(text, 3, false) })
+      await svc.formatSelection(ed.editor, doc)
+      ed.setSelection({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 })
+      const warnings = [expect.stringMatching(/lines 40–52/), expect.stringMatching(/lines 3–15/)]
+      expect(keyed()).toEqual(warnings)
+      // The tab locked read-only: Format Document and Format Statement at Caret are refused, and the text is as the warnings say.
+      const locked = createFakeCodeEditor(m.model, { readOnly: true })
+      expect((await svc.formatDocumentDetailed(locked.editor, doc)).status).toBe('cancelled')
+      expect(await svc.formatStatementAtCaret(locked.editor, doc)).toBe(false)
+      expect(formatSql).toHaveBeenCalledTimes(2)
+      expect(keyed()).toEqual(warnings)
+      expect(unkeyed()).toEqual(['Cannot format a read-only editor.'])
+      // A backend error and an aborted run learned nothing either.
+      formatSql.mockResolvedValueOnce({ ok: false, error: 'The formatter is restarting.' })
+      expect((await svc.formatDocumentDetailed(ed.editor, doc)).status).toBe('error')
+      formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult(text, { aborted: true, abortReason: 'Formatting output does not parse.' }) })
+      expect((await svc.formatDocumentDetailed(ed.editor, doc)).status).toBe('aborted')
+      expect(keyed()).toEqual(warnings)
+      // Go to statement still lands on the warning's statement.
+      const goTo = notifications.getSnapshot().visible.find(toast => /lines 40–52/.test(toast.message))!.actions!.find(action => action.label === 'Go to statement')!
+      goTo.run()
+      expect(ed.editor.revealLineInCenter).toHaveBeenLastCalledWith(40)
+    } finally {
+      svc.dispose()
+      notifications.dispose()
+    }
+
+    // A formatter that has become unavailable refuses the run the same way.
+    const quiet = new NotificationService()
+    const api: { formatSql?: ReturnType<typeof vi.fn> } = { formatSql: vi.fn(async () => ({ ok: true, value: spanResult('select 2', 7, false) })) }
+    const unavailable = new SqlFormattingService(api as unknown as SqlFormattingApi, makeSettings(), quiet, undefined, undefined, undefined, () => {})
+    try {
+      const other = createFakeCodeEditor(createFakeModel('select 2').model)
+      await unavailable.formatDocument(other.editor, undefined)
+      delete api.formatSql
+      expect(await unavailable.formatDocument(other.editor, undefined)).toBe(false)
+      expect(quiet.getSnapshot().visible.map(toast => toast.message)).toEqual([expect.stringMatching(/lines 7–19/), 'SQL formatting is unavailable.'])
+    } finally {
+      unavailable.dispose()
+      quiet.dispose()
+    }
+
+    // Without a Rewrite prompt the run fails closed, but it completed: its report updates the warning, as a cancelled prompt does.
+    const rewriting = (result: ReturnType<typeof makeFormatResult>) => ({ ok: true, value: { ...result, report: { ...result.report, changedTokensByClass: { layout: 1, casing: 0, normalize: 0, rewrite: 1 } } } })
+    const noUi = setup({ 'textEditor.sqlFormatting.confirmRewriteDiff': true })
+    const shown = noUi.shown
+    const n = createFakeModel('select 1')
+    const nEd = createFakeCodeEditor(n.model)
+    try {
+      noUi.formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('select 1', 40, false) })
+      await noUi.svc.formatDocument(nEd.editor, undefined)
+      noUi.formatSql.mockResolvedValueOnce(rewriting(spanResult('SELECT 1', 43, true)))
+      expect((await noUi.svc.formatDocumentDetailed(nEd.editor, undefined)).status).toBe('cancelled')
+      expect(n.model.getValue()).toBe('select 1')
+      expect(shown()).toEqual([expect.stringMatching(/lines 43–55.*source left unchanged\.$/), 'SQL formatting cancelled: Rewrite confirmation UI is unavailable.'])
+      // The statement fixed: the run found nothing to skip, so the warning goes.
+      noUi.formatSql.mockResolvedValueOnce(rewriting(makeFormatResult('SELECT 1')))
+      expect((await noUi.svc.formatDocumentDetailed(nEd.editor, undefined)).status).toBe('cancelled')
+      expect(shown()).toEqual(['SQL formatting cancelled: Rewrite confirmation UI is unavailable.'])
+    } finally {
+      noUi.svc.dispose()
+      noUi.notifications.dispose()
     }
   })
 
