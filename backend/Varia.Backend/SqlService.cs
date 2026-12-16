@@ -1868,6 +1868,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         using var cancelled = context?.Token.Register(() => { if (context.Reason == CancelReason.Deadline) TryCancel(cancellation); else running.Cancel(); });
         using var events = new QueryEventSink(context is null ? null : context.SendEvent);
         QuerySession? session = null;
+        string? observedEpoch = null;
+        RunStatement? observedStatement = null;
+        QueryRunColumn[]? observedColumns = null;
         var entered = false;
         var sessionEntered = false;
         // The error that ended the script, which can end the session before managed SNI's asynchronous close updates its state.
@@ -2009,6 +2012,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             entered = session.TryEnter();
             if (!entered) throw new RequestException("SESSION_BUSY", "A query is already running in this tab.");
             // This query now owns the session, so the session's earlier results are released before any new row is stored.
+            // Any unobserved command can affect the following run (SET, USE, temporary objects).
+            observedEpoch = QueryRunEvidence.Begin(args, session.HasOpened, session.ObservedEpoch);
+            session.ObservedEpoch = null;
             budget = store.BeginQuery(args.SessionId);
             var connection = session.Connection;
             connection.FireInfoMessageEventOnUserErrors = false;
@@ -2041,6 +2047,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                 }
             }
             database = connection.Database;
+            if (database != args.Database) observedEpoch = null;
             if (failure is null && (args.IncludeActualPlan || args.IncludeLivePlan) && session.Spid is { } captureSpid)
             {
                 var profile = Profile(args.ConnectionId);
@@ -2161,7 +2168,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                                         var current = reader;
                                         (var fate, prefetched, plan) = await tally.SortAsync(reader, args.DiscardResults, sets.Count, args.MaxResultSets, prefix =>
                                         {
-                                            var built = ColumnPlan.From(current, prefix, cellCaps);
+                                            var built = ColumnPlan.From(current, prefix, cellCaps,
+                                                observe: observedEpoch is not null && args.RunHints?.Schema == true && sets.Count == 0);
                                             return (built, built.IsPlan, built.DescriptorBytes + descriptorBytes > MaxSummaryDescriptorBytes);
                                         }, token);
                                         // Every set with columns is counted, kept or not; once sets are no longer kept, none is named.
@@ -2175,6 +2183,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                                                 // A name's bytes count with the columns', toward the summary's bound.
                                                 descriptorBytes += plan.DescriptorBytes + (name is null ? 0 : System.Text.Encoding.UTF8.GetByteCount(name) + 8);
                                                 currentSet = opened;
+                                                observedColumns = plan.Observed;
                                                 sets.Add(opened);
                                                 events.Opened(opened);
                                             }
@@ -2478,6 +2487,12 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                             database = session.Connection.Database;
                             spid = session.Spid;
                             login = session.Login;
+                            if (observedEpoch is not null && status == "completed" && completed == 1 && totalBatches == 1
+                                && failure is null && spid is > 0 && database == args.Database)
+                            {
+                                observedStatement = await QueryRunEvidence.SqlAsync(args.Sql, batches, token);
+                                if (observedStatement is not null) session.ObservedEpoch = observedEpoch;
+                            }
                         }
                         if (lost)
                         {
@@ -2529,7 +2544,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             totalBatches, database, messages.Truncated, SummaryBudget(budget?.StoppedBytes), completedAt, spid, login, plans.Count > 0 ? plans : null, planOrder,
             statisticsSample ?? (args.IncludeClientStatistics ? new([], null, "Execution ended before statistics collection could start.") : null),
             IndexStale: search.StaleMarkOf(args.ConnectionId),
-            TranCount: txn.TranCount, TranState: txn.TranState, XactState: txn.XactState, TranOpenedAt: txn.TranOpenedAt);
+            TranCount: txn.TranCount, TranState: txn.TranState, XactState: txn.XactState, TranOpenedAt: txn.TranOpenedAt,
+            RunProof: QueryRunEvidence.Finish(args, observedEpoch, observedStatement, descriptors, tally.Discarded, observedColumns));
     }
 
     private bool StoreActualPlans(string sessionId, List<ActualPlanCapture.CapturedPlan> captured, Dictionary<int, uint>? idsByEvent, List<ResultDescriptor> plans)

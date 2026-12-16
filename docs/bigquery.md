@@ -973,6 +973,11 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   Keep and says why; one such project among others is named in a notification. The Messages link shows only while the tab is
   still on the job's project. A filtered document says so beside the filters, where × shows
   every job again.
+- **From the editor.** Choose **View job** beside a completed statement to look up its verified job
+  and open the details in My jobs. This [query hint](language-services.md#revisit-a-completed-statement)
+  replaces the current Job History filters with that one job, including when the document previously showed
+  All users. The lookup checks the project, location and job ID on the original live connection. It never
+  reruns the query. A missing or mismatched reference leaves the document unchanged.
 - **Scope.** My jobs (the default) lists the principal's jobs. All users lists the project's (`allUsers`): it needs
   `bigquery.jobs.list` (BigQuery User), and without `bigquery.jobs.listAll` BigQuery leaves out other users' configuration,
   so such a row says "Details hidden by BigQuery" in place of its SQL. A refused All users listing turns the toggle back

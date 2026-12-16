@@ -87,7 +87,7 @@ import { decodeControl, encodeControl } from '../../src/shared/ipc/wire/msgpack.
 import { decodePage, encodePage } from '../../src/shared/ipc/wire/pages.ts'
 import { copyText, exportText, isHidden, validTurn } from '../../src/shared/results/text-writer.ts'
 import { parseDirective, shapes } from './backend/shapes.mjs'
-import { describeOutputReply, hintSamples, queryHintReply } from './backend/query-hints.mjs'
+import { describeOutputReply, hintJob, hintJobDetails, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
 import { backendMethods } from '../../src/shared/ipc/methods.ts'
 import { nameKey } from '../../src/shared/ordinal-casing.ts'
 import { gunzipSync } from 'node:zlib'
@@ -1517,8 +1517,9 @@ function liveSubscribe(id, credit, params) {
   if (credit === undefined) return fail(id, 'INVALID_PARAMS', 'A live subscription is a stream: it needs credit.')
   const explorer = params.source === 'explorer' && Array.isArray(params.probes) && explorerStatus() !== undefined, ssis = params.source === 'ssis.catalog'
   const operations = params.source === 'ssis.operations', agent = params.source === 'agent.jobs' || params.source === 'agent.history' || params.source === 'agent.errorLog' || params.source === 'server.errorLog' || params.source === 'agent.tree' || params.source === 'agent.overview'
-  if ((params.source !== 'debug.synthetic' && params.source !== 'activity' && !explorer && !ssis && !operations && !agent) || !Array.isArray(params.probes)) return fail(id, 'INVALID_PARAMS', 'Unknown live source.')
-  if (!explorer && params.probes.some(probe => !(params.source === 'activity' ? liveProbes[probe.probe]?.source === 'activity' : ssis ? probe.probe === 'ssis.catalogProbe' : operations ? probe.probe === ssisOperationsProbe : agent ? liveProbes[probe.probe]?.source === params.source : syntheticProbes.includes(probe.probe)))) return fail(id, 'INVALID_PARAMS', 'The fake backend does not implement this probe.')
+  const jobs = params.source === 'bigquery.jobs' && workbenchConnections.get(params.connectionId)?.bigQuery
+  if ((params.source !== 'debug.synthetic' && params.source !== 'activity' && !explorer && !ssis && !operations && !agent && !jobs) || !Array.isArray(params.probes)) return fail(id, 'INVALID_PARAMS', 'Unknown live source.')
+  if (!explorer && params.probes.some(probe => !(params.source === 'activity' ? liveProbes[probe.probe]?.source === 'activity' : ssis ? probe.probe === 'ssis.catalogProbe' : operations ? probe.probe === ssisOperationsProbe : agent || jobs ? liveProbes[probe.probe]?.source === params.source : syntheticProbes.includes(probe.probe)))) return fail(id, 'INVALID_PARAMS', 'The fake backend does not implement this probe.')
   if (explorer && !workbenchConnections.has(params.connectionId)) return fail(id, 'NOT_CONNECTED', 'Connect to a SQL Server first.')
   if ([...lives.values()].some(live => live.subscriptionId === params.subscriptionId)) return fail(id, 'DUPLICATE_REQUEST', 'This live view is already open.')
   // A CANCEL that came while the request was logged or held: SqlService registers the request before it reads the next
@@ -1527,7 +1528,7 @@ function liveSubscribe(id, credit, params) {
   const now = Date.now()
   const live = {
     id, subscriptionId: params.subscriptionId, connectionId: params.connectionId, initial: credit, available: credit, args: { ...params.args }, paused: false,
-    probes: new Map(params.probes.map(probe => [probe.probe, { ...probe, dueAt: now, last: -1, resumed: false, samples: 0, tracks: new Map() }])),
+    probes: new Map(params.probes.map(probe => [probe.probe, { ...probe, ...jobs ? { intervalMs: probe.intervalMs ?? liveProbes[probe.probe].intervalMs.default } : {}, dueAt: now, last: -1, resumed: false, samples: 0, tracks: new Map() }])),
     seq: 0, ticks: 0, revisions: [], previous: new Map(), timer: undefined, started: now, sampledAt: 0, source: params.source, kept: new Map(),
     // As the real source does when the catalog's database does not exist: its first tick reports it, and the view ends.
     missing: operations ? ssisFailures[workbenchConnections.get(params.connectionId)?.server] : undefined
@@ -1549,6 +1550,7 @@ function liveSubscribe(id, credit, params) {
     for (const [probe, state] of states) if (state.state === 'unavailable') live.probes.get(probe).unavailable = true
     sendLive(live, { type: 'live.opened', seq: 0, source: 'activity', probes: [...live.probes.values()].map(probe => ({ probe: probe.probe, intervalMs: probe.intervalMs, minIntervalMs: liveProbes[probe.probe].intervalMs.min, maxIntervalMs: liveProbes[probe.probe].intervalMs.max, ...states.get(probe.probe) })) })
   } else sendLive(live, explorer ? explorerOpened([...live.probes.keys()])
+    : jobs ? { ...explorerOpened([...live.probes.keys()]), source: params.source }
     : operations ? { ...opened([...live.probes.keys()], params.source), isolation: 'readUncommitted', probes: [...live.probes.values()].map(probe => ({ probe: probe.probe, intervalMs: probe.intervalMs, minIntervalMs: 1000, maxIntervalMs: 60_000, state: 'ok' })) }
     : opened([...live.probes.keys()], params.source))
   wakeLive(live)
@@ -1800,6 +1802,20 @@ function sessionTableResult(spec, prefix, rows) {
   const columns = spec.columns.map(column => ({ name: column.name, dataType: column.dataType, wire: 'text', nullable: true, ...(column.role ? { role: column.role } : {}) }))
   return storeResult({ columns, rows: rows.map(row => spec.columns.map(column => row[id(column)] ?? null)) }, 0)
 }
+function hintJobSample(live, probe) {
+  const spec = liveProbes[probe.probe]
+  const result = sessionTableResult(spec.tables[0], '', [{
+    ...hintJob, job: hintJob.jobId, mine: '1', hidden: '0', children: '0', state: 'Done', type: 'Query',
+    statement: 'SELECT', created: '2026-11-21 10:00:00', duration: '42 ms', user: 'ana@example.com'
+  }])
+  const retired = live.kept.get(probe.probe)
+  if (retired) stored.delete(retired[0])
+  live.kept.set(probe.probe, [result.resultId])
+  return {
+    tables: [{ table: 0, descriptor: describe(result), revision: probe.samples, ...retired ? { retired } : {} }],
+    status: spec.status.map(id => ({ id, value: id === 'unreachable' ? '' : id === 'progress' ? 100 : id === 'held' ? 1 : 0 }))
+  }
+}
 /** A table's next revision number: one more for every sample and every re-sort. */
 const revisionOf = probe => probe.samples + (probe.resorts ?? 0)
 function activitySessionsSample(live, probe, revision = revisionOf(probe)) {
@@ -2028,6 +2044,7 @@ function wakeLive(live) {
     probe.resumed = false
     const n = ++probe.samples
     if (live.source === 'explorer') samples.push({ ...sample, ...explorerSample(live, probe) })
+    else if (live.source === 'bigquery.jobs') samples.push({ ...sample, ...hintJobSample(live, probe) })
     else if (probe.probe === 'activity.overview' && controlDirectory && existsSync(join(controlDirectory, 'activity-failing'))) errors.push({ probe: probe.probe, code: 'BLOCKED', message: 'The overview waited too long for a lock and will try again.', retryInMs: probe.intervalMs, terminal: false })
     else if (probe.probe === 'activity.overview') samples.push({ ...sample, metrics: overviewMetrics(n, sample.gap === 'baseline' || sample.gap === 'resumed') })
     else if (probe.probe === 'activity.sessions') samples.push({ ...sample, ...activitySessionsSample(live, probe) })
@@ -2962,9 +2979,10 @@ async function workbench(id, method, params, credit) {
   switch (method) {
     case 'system.health': return respond(id, { protocolVersion: 2, runtime: 'fake', platform: process.platform, smoVersion: 'fake', sqlClientVersion: 'fake', sqliteVersion: '3.0.0' })
     case 'bigquery.dryRun': {
-      if (!params.hintEvidence || params.sql.replaceAll('\r\n', '\n') !== hintSamples.bigquery) {
+      if (!workbenchConnections.get(params.connectionId)?.bigQuery || params.sql?.replaceAll('\r\n', '\n') !== hintSamples.bigquery) {
         return respond(id, { faked: true, bytesProcessed: 0 })
       }
+      if (!params.hintEvidence) return respond(id, { bytesProcessed: 1024, statementType: 'SELECT' })
       return respond(id, {
         bytesProcessed: 5 * 2 ** 30, statementType: 'SELECT', bytesPresent: true, inSession: false,
         contextEpoch: 'a'.repeat(params.sessionId ? 64 : 32),
@@ -3741,6 +3759,10 @@ async function workbench(id, method, params, credit) {
   const connection = workbenchConnections.get(params.connectionId)
   if (!connection) return fail(id, 'NOT_CONNECTED', 'Connect to a SQL Server first.')
   switch (method) {
+    case 'bigquery.jobs.get':
+      if (connection.bigQuery && params.jobId === hintJob.jobId && params.location === hintJob.location)
+        return respond(id, hintJobDetails)
+      break
     case 'databases.list': return respond(id, await databaseRows())
     case 'scripting.script': return respond(id, { text: 'CREATE TABLE dbo.Orders (Id int);', database: params.targets[0].database ?? 'master', warnings: [], commands: 1, elapsedMs: 1 })
     // Object actions: Delete Object's row for the target, its DROP script, and one done step.
@@ -3887,6 +3909,15 @@ GO
         return fail(id, 'READ_ONLY_VIOLATION', 'Execution refused: tab is locked in Read-Only mode.')
       }
       beginQuery(params.sessionId)
+      const hint = runHintFixture(params, connection.bigQuery, column)
+      if (hint) {
+        if (!connection.bigQuery) {
+          runInSession(params)
+          write(FrameKind.EVENT, id, 0, { type: 'session.opened', ...probe(params.sessionId) })
+        }
+        const result = summary(id, params.database ?? params.dataset ?? '', hint.sets, { ...hint.patch, ...connection.bigQuery ? {} : probe(params.sessionId) })
+        return respond(id, { ...result, runProof: { ...hint.proof, resultId: result.resultSets[0]?.resultId } })
+      }
       runInSession(params)
       write(FrameKind.EVENT, id, 0, { type: 'session.opened', ...probe(params.sessionId) })
       if (directive) return runDirective(id, params, directive)

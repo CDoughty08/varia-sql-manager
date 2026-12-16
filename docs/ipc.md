@@ -1014,7 +1014,7 @@ demand, within the strict CSP; a virtualized DOM outline serves keyboard, screen
 
 `query.execute` takes `{ connectionId, sessionId, database?, dataset?, sql, queryId, maxRows, timeoutSeconds, startLine?,
 startColumn?, lineMap?, maxResultSets?, maxTextChars?, maxDocumentChars?, maxBinaryBytes?, stopOnError?, includeActualPlan?, discardResults?, readOnly?, allowDeclareInReadOnly?, maximumBytesBilled?, prices?, preview?, residence?,
-windowCacheMiB?, parameters? }`. When `readOnly` is `true`, the backend rejects any non-read-only statement with `READ_ONLY_VIOLATION` before sending SQL to SQL Server (using `StatementSafetyClassifier.ValidateSqlServerReadOnlyAsync`) or executing a billed BigQuery job (using `GoogleSqlScanner.InspectReadOnlyScript` paired with a free dry-run and post-execution child-job auditing; `allowDeclareInReadOnly` opts local `DECLARE` / `@var` statements into Read-Only mode). Optional `lineMap` (at most 256 `{ effectiveStartLine, sourceStartLine, lineCount }` segments, validated in main and backend) maps lines of an assembled statement-at-caret `effectiveSql` back to the editor's original source lines in both SQL Server messages (`QueryMessages.ScriptLine`) and BigQuery error positions (`SqlService.EditorPositions`).
+windowCacheMiB?, parameters?, runHints? }`. When `readOnly` is `true`, the backend rejects any non-read-only statement with `READ_ONLY_VIOLATION` before sending SQL to SQL Server (using `StatementSafetyClassifier.ValidateSqlServerReadOnlyAsync`) or executing a billed BigQuery job (using `GoogleSqlScanner.InspectReadOnlyScript` paired with a free dry-run and post-execution child-job auditing; `allowDeclareInReadOnly` opts local `DECLARE` / `@var` statements into Read-Only mode). Optional `lineMap` (at most 256 `{ effectiveStartLine, sourceStartLine, lineCount }` segments, validated in main and backend) maps lines of an assembled statement-at-caret `effectiveSql` back to the editor's original source lines in both SQL Server messages (`QueryMessages.ScriptLine`) and BigQuery error positions (`SqlService.EditorPositions`).
 `startColumn` (1 to 1,000,000) is a selection's first column, which BigQuery's `[line:column]` error positions add on the
 selection's first line. `database` is required for SQL Server; `dataset` (≤ 1,024 characters) is a BigQuery query's
 default dataset, `maximumBytesBilled` (1 to 2^53 − 1) Tools › Options' cap, which the job carries when its connection
@@ -1027,6 +1027,22 @@ Execution](bigquery.md#execution)). `sessionId` is the query tab's UUID: its SQL
 is one unpooled connection with connection recovery off, opened on first execution and kept until the tab closes, its
 server changes, or it is lost.
 
+- **Query hints for the completed run.** When enabled, the renderer can include `runHints` with `schema` (boolean)
+  and `session` (`initial`, `fresh` or `reuse`). Only `reuse` supplies `contextEpoch`, the opaque UUID from a
+  previous verified run in that session. The sidecar clears continuity on an unverified run. These fields
+  never change the SQL, session choice, safety checks or cost gates.
+  A successful single statement can return `runProof` with the same `queryId` and `session`, a `contextEpoch`,
+  `kind` (`select` or `dml`) and half-open UTF-16 offsets `start` and `end` into the submitted SQL. An exact
+  single SELECT result can also supply `resultId` and, when requested, an ordered `schema` of up to 256
+  one-based ordinals with independently optional `name`, `type` and `nullable`. The metadata fits 256 KiB
+  even with escaped names. Missing facets remain unknown. Main drops invalid or unsolicited proof, and
+  the renderer separates it from ordinary result events and query history.
+  When the grid omits columns, a BigQuery SELECT with a verified `resultId` carries `columnsTruncated: true`
+  and no `schema`. This flag is independent of job location, row totals and `truncatedCells` on the descriptor.
+  BigQuery marks a reported first-page total matching the result descriptor with `totalVerified: true`.
+  A fallback page length cannot establish that total. BigQuery can mark a verified top-level run with
+  `jobVerified: true`. Following its link calls
+  `bigquery.jobs.get` and requires `job.referenceVerified: true` plus the same project, location and job ID.
 - **Actual execution plans.** With `includeActualPlan`, an observer connection runs a lightweight Extended Events session
   scoped to the query's physical connection and SPID; the query gets its batches verbatim. The summary's optional
   `planSets` holds up to 64 plans in execution order (statements before an error or cancel included), stored after the

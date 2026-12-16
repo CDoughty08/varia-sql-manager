@@ -38,6 +38,7 @@ internal static class QueryHintChecks
         Bounds(check);
         ProjectionTypes(check, Providers.SqlServer);
         ProjectionTypes(check, Providers.BigQuery);
+        await QueryRunEvidenceChecks.RunAsync(check);
     }
 
     private static async Task Dispatch(Action<bool, string> check)

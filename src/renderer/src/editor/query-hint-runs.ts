@@ -1,0 +1,132 @@
+import { observedType } from '../../../shared/query-hints/run-evidence'
+import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
+import { resolveHintMode, showsHint, type HintView } from '../../../shared/query-hints/visibility'
+import type { SettingsValues } from '../../../shared/settings/catalog'
+import { formatCount, formatDuration, plural } from '../results/status'
+import type { QueryRunEvidence } from '../services/query-run-evidence'
+import type { QueryHintLabel } from './query-hint-layout'
+import { mergeOutputSchema } from './query-hint-output-schema'
+
+const runHints = ['lastRun', 'duration', 'rowCount', 'viewResults', 'viewJob'] as const
+type RunHint = typeof runHints[number]
+export const isRunHint = (id: string): id is RunHint => runHints.some(key => key === id)
+
+/** A completed execution cannot be recovered by revealing hints later. On-demand hints may use this
+ * ordinary run, but never request a new analysis or provider call to fill in missing run data. */
+export function runOptions(values: SettingsValues, view: HintView) {
+  const allowed = (id: RunHint | 'outputType' | 'nullability') => resolveHintMode(values, id, view).mode !== 'off'
+  const schema = values['textEditor.queryHints.resultSchema'] && (allowed('outputType') || allowed('nullability'))
+  const counts = values['textEditor.queryHints.rowCount.returned'] || values['textEditor.queryHints.rowCount.affected']
+  return { enabled: schema || runHints.some(id => (id !== 'rowCount' || counts) && allowed(id)), schema }
+}
+
+/** The run owner already checked the model, dispatch and generation. A matching row count or result
+ * handle cannot substitute for matching the exact statement and every output in its original order. */
+export function runOverlay(facts: QueryHintsResult, run: QueryRunEvidence) {
+  const fields = run.schema
+  if (run.kind !== 'select' || facts.provider !== run.provider || !fields?.length) return
+  const root = facts.items.find(item => item.kind === 'scope' && item.parent === undefined && item.returnsRows &&
+    item.span.start === run.span.start && (item.span.end === run.span.end || item.span.end === run.schemaEnd))
+  if (!root) return
+  const columns = facts.items.flatMap(item => {
+    if (item.kind !== 'output' || item.scope !== root.id || !item.ordinal) return []
+    const field = fields[item.ordinal - 1]
+    return field ? [{ ordinal: item.ordinal, span: item.span, name: field.name, type: observedType(field.type, run.provider), nullable: field.nullable }] : []
+  })
+  if (columns.length !== fields.length) return
+  return mergeOutputSchema(facts, { provider: run.provider, version: facts.version, statement: root.span, columns, evidence: 'observed' })
+}
+
+type Span = { start: number, end: number }
+interface RunPresentation {
+  settings: SettingsValues
+  view: HintView
+  anchor: { lineNumber: number, column: number }
+  length: number
+  after?: string
+  caret: number
+  selections: readonly Span[]
+  action(id: 'viewResults' | 'viewJob'): number
+  refresh?(delay: number): void
+}
+
+function relativeTime(when: number, refresh?: RunPresentation['refresh']) {
+  const elapsed = Math.max(0, Date.now() - when)
+  const [size, unit] = elapsed < 3_600_000 ? [60_000, 'minute'] : elapsed < 86_400_000 ? [3_600_000, 'hour'] : [86_400_000, 'day']
+  const count = Math.floor(elapsed / size)
+  refresh?.(size - elapsed % size)
+  return count ? `${count} ${plural(count, unit)} ago` : 'just now'
+}
+
+const valid = (value?: number): value is number => value !== undefined && Number.isSafeInteger(value) && value >= 0
+const rows = (count: number) => formatCount(count) + ' ' + plural(count, 'row')
+
+export function runLabels(run: QueryRunEvidence, context: RunPresentation): QueryHintLabel[] {
+  const { settings, view, anchor, selections, caret, length } = context
+  const { start, end } = run.span
+  if (view.provider !== run.provider || start < 0 || start >= end || end > length) return []
+  // At a line break or delimiter the caret still belongs to this statement. An immediately
+  // adjacent statement claiming the same offset takes precedence.
+  const boundary = end === length || /[\s;]/.test(context.after ?? '')
+  const site = {
+    smart: true, current: start <= caret && (caret < end || caret === end && boundary),
+    hasSelection: selections.some(s => s.start < s.end),
+    selected: selections.some(s => s.start < s.end && start < s.end && s.start < end)
+  }
+  const visible = (id: RunHint) => showsHint(settings, id, view, site)
+  const detailed = (id: RunHint) => settings['textEditor.queryHints.appearance.statementDensity'] === 'full' ||
+    settings[`textEditor.queryHints.${id}.detail`] === 'detailed'
+  const labels: QueryHintLabel[] = []
+  const add = (id: RunHint, label: string, evidence: string) => {
+    const action = id === 'viewResults' || id === 'viewJob' ? context.action(id) : undefined
+    labels.push({ statement: true, line: anchor.lineNumber, column: anchor.column, label, evidence, action,
+      icon: action !== undefined && settings['textEditor.queryHints.appearance.icons'] ? id === 'viewJob' ? 'history' : 'output' : undefined,
+      priority: settings[`textEditor.queryHints.${id}.priority`] })
+  }
+  if (visible('lastRun') && valid(run.completedAt)) {
+    const absolute = new Date(run.completedAt).toLocaleString('en-US')
+    const time = settings['textEditor.queryHints.lastRun.relative'] ? relativeTime(run.completedAt, context.refresh) : absolute
+    add('lastRun', (detailed('lastRun') ? 'Last completed ' : 'Ran ') + time, 'Statement completed ' + absolute)
+  }
+  if (visible('duration') && valid(run.elapsedMs)) {
+    const unit = settings['textEditor.queryHints.duration.unit']
+    const duration = unit === 'ms' || unit === 'auto' && run.elapsedMs < 1000 ? formatCount(run.elapsedMs) + ' ms'
+      : unit === 'seconds' ? (run.elapsedMs / 1000).toFixed(3) + ' s' : formatDuration(run.elapsedMs)
+    add('duration', (detailed('duration') ? 'Elapsed ' : '') + duration, 'Elapsed time for this execution')
+  }
+  const truncation = run.truncated ? ' · truncated' : ''
+  const limits = (run.columnsTruncated ? ' · columns omitted' : '') + (run.cellsTruncated ? ' · cell values shortened' : '')
+  if (visible('rowCount') && (!run.truncated || settings['textEditor.queryHints.rowCount.truncated'])) {
+    if (run.kind === 'dml' && settings['textEditor.queryHints.rowCount.affected'] && valid(run.affectedRows)) {
+      add('rowCount', (detailed('rowCount') ? 'Reported ' : '') + rows(run.affectedRows) + ' affected',
+        run.provider === 'bigquery' ? 'BigQuery reported this many rows affected by the statement.'
+          : 'The SQL Server count can include changes made by triggers.')
+    } else if (run.kind === 'select' && settings['textEditor.queryHints.rowCount.returned']) {
+      const details: string[] = []
+      if (valid(run.returnedRows)) {
+        const partialRows = run.truncated && run.returnedRows !== run.retainedRows
+        details.push(rows(run.returnedRows) + (partialRows ? ' read' : ' returned'))
+      }
+      if (run.provider === 'bigquery' && valid(run.remoteRows) && (run.remoteRows !== run.returnedRows || detailed('rowCount'))) {
+        details.push(rows(run.remoteRows) + ' in BigQuery')
+      }
+      if (valid(run.retainedRows) && (run.truncated || run.retainedRows !== run.returnedRows || detailed('rowCount'))) {
+        details.push(rows(run.retainedRows) + ' retained at completion')
+      }
+      if (details.length) {
+        const summary = details.join(' · ')
+        add('rowCount', (detailed('rowCount') ? summary : details[0]) + truncation, summary + truncation + limits)
+      }
+    }
+  }
+  if (run.kind === 'select' && run.grid && visible('viewResults') && (!run.truncated || settings['textEditor.queryHints.viewResults.truncated'])) {
+    add('viewResults', (detailed('viewResults') ? 'View retained results' : 'View results') + truncation,
+      'Open the retained result grid' + truncation + limits)
+  }
+  if (run.provider === 'bigquery' && run.job && visible('viewJob')) {
+    const id = run.job.jobId
+    const suffix = settings['textEditor.queryHints.viewJob.showJobId'] ? ' · ' + (id.length <= 96 ? id : id.slice(0, 72) + '…' + id.slice(-16)) : ''
+    add('viewJob', (detailed('viewJob') ? 'View BigQuery job' : 'View job') + suffix, 'Open this execution in Job History')
+  }
+  return labels
+}

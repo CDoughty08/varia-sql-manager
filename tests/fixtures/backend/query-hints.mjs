@@ -5,6 +5,35 @@ export const hintSamples = {
   bigquery: 'SELECT\n    id,\n    customer\nFROM `varia-fake.sales.orders`\nORDER BY 2'
 }
 
+export const hintInsert = "INSERT INTO dbo.SampleColumns (a, b)\nVALUES (1, 'Example')"
+export const hintJob = { project: 'varia-fake', jobId: 'varia_smoke_query_hint', location: 'US' }
+export const hintJobDetails = {
+  job: { ...hintJob, referenceVerified: true, state: 'done', type: 'query', statement: 'SELECT', labels: [],
+    varia: true, hidden: false, sql: hintSamples.bigquery, processed: 1024, billed: 1024 },
+  children: []
+}
+
+// Keep execution and indexed evidence distinct, so disabling observed schema has a visible effect.
+export function runHintFixture(params, big, column) {
+  if (!params.runHints) return
+  const sql = params.sql.replaceAll('\r\n', '\n')
+  const insert = !big && sql === hintInsert
+  if (!insert && sql !== (big ? hintSamples.bigquery : hintSamples.sqlserver)) return
+  const shape = big ? [['id', 'INT64'], ['customer', 'STRING']] : [['a', 'int'], ['b', 'varchar(96)']]
+  const sets = insert ? [] : [{ columns: shape.map(([name, type]) => column(name, type)), rows: [['1', 'Example']] }]
+  const patch = {
+    elapsedMs: 42, recordsAffected: insert ? 1 : -1,
+    ...big ? { job: { ...hintJob, statementType: 'SELECT' } } : {},
+    ...big && !params.noSession ? { bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'none' } } : {}
+  }
+  const proof = {
+    queryId: params.queryId, session: params.runHints.session, contextEpoch: params.runHints.contextEpoch ?? crypto.randomUUID(),
+    kind: insert ? 'dml' : 'select', start: 0, end: params.sql.length, ...big ? { jobVerified: true } : {},
+    ...!insert && params.runHints.schema ? { schema: shape.map(([name, type], i) => ({ ordinal: i + 1, name, type, nullable: true })) } : {}
+  }
+  return { sets, patch, proof }
+}
+
 function describeFixture(text) {
   const a = text.indexOf('    a') + 4
   const upper = text.indexOf('UPPER(b)')

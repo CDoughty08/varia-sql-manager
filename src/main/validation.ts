@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { queryRunHintsSchema, validateRunResult } from '../shared/query-hints/run-evidence'
 import { maxSafetyScriptCharacters, safetyCategories } from '../shared/safety/guardrails'
 import { lineMapSchema, resolveStatementResultSchema } from '../shared/statement-scope'
 import { deleteProfileRequestSchema, formatSqlRequestSchema, formatSqlResultSchema, setScopedDefaultRequestSchema, sqlFormatProfileSchema } from '../shared/formatting'
@@ -157,6 +158,7 @@ export const requestSchemas = {
   'databases.list': z.object({ connectionId }).strict(),
   'tables.columns': z.object({ connectionId, database, schema: name, name }).strict(),
   'query.execute': z.object({
+    runHints: queryRunHintsSchema.optional(),
     connectionId, sessionId: z.uuid(), database: database.optional(), dataset: dataset.optional(), noDefaultDataset: z.literal(true).optional(), sql: z.string().min(1).max(maxScriptCharacters, tooLargeScript), queryId: z.uuid(),
     startLine: z.number().int().min(1).max(1_000_000).optional(), startColumn: z.number().int().min(1).max(1_000_000).optional(),
     maxRows: z.number().int().min(0).max(limits.maxRows), maxResultSets: z.number().int().min(limits.maxResultSets.min).max(limits.maxResultSets.max).optional(),
@@ -359,6 +361,7 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
 }
 
 export function validateResult(method: RpcMethod, value: unknown, params?: unknown): unknown {
+  if (method === 'query.execute') return validateRunResult(value, params)
   const hintRequest = method === 'bigquery.dryRun' ? (params as { hintEvidence?: unknown } | undefined)?.hintEvidence : undefined
   const schema = hintRequest === 'estimate' || hintRequest === 'schema' ? editorEstimateSchema(hintRequest) : resultSchemas[method]
   if (!schema) return value

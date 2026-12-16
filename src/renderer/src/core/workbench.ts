@@ -112,7 +112,7 @@ import { bindMainChannel, windowCloseContribution, type LayoutCloseHost } from '
 import { menusContribution } from '../contributions/menus'
 import { explorerContribution } from '../contributions/explorer'
 import { QueryOutputService } from '../services/query-output'
-import { outputContribution, revealFinishedOutput } from '../contributions/output'
+import { outputContribution, revealFinishedOutput, revealRunGrid } from '../contributions/output'
 import { queryOwnsFocus } from '../contributions/output-focus'
 import { messagesContribution } from '../contributions/messages'
 import { highlightsContribution } from '../contributions/highlights'
@@ -128,6 +128,7 @@ import { editingContribution } from '../contributions/editing'
 import { BookmarkService } from '../editor/bookmarks'
 import { EditorDialogs } from '../editor/go-to-line'
 import { StatementPreviewService } from '../editor/statement-preview'
+import { QueryRunEvidenceService } from '../services/query-run-evidence'
 import { QueryHintController } from '../editor/QueryHintController'
 import { DescribeOutputService } from '../languages/DescribeOutputService'
 import { createFormatOnSaveGate, SqlFormattingService } from '../services/sql-formatting'
@@ -1149,12 +1150,19 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     sqlLanguage, connections, scripting, peek, peekTabs, indexDefinition: indexCompletion,
     openIndexDefinition: indexDefinitionOpener({ api, documents, connections, opened: () => focusLater(() => documents.focusActive()) })
   })
+  const hintBudget = bigQueryCost.hintBudget
+  const runs: QueryRunEvidenceService = new QueryRunEvidenceService({
+    documents, connections, queries, results, settings, events, hintBudget,
+    hintOptions: id => queryHints.runOptions(id),
+    revealGrid: (tabId, entryKey, current) => revealRunGrid({ output, results, settings, documents, queries, editorGroups }, tabId, entryKey, current),
+    openJob: (job, current) => jobHistory.openOwnJob(job, current)
+  })
   const queryHints = new QueryHintController({
     bigQueryCost, sqlQuickFixes,
-    commands: () => commands,
+    commands: () => commands, runs, notifications,
     describeOutput: new DescribeOutputService({
       api, documents, queries, connections, backend, sqlLanguage, objectSearch, settings, quickInput, notifications
-    }, bigQueryCost.hintBudget),
+    }, hintBudget),
     monaco, documents, connections, backend, sqlLanguage, objectSearch, settings, quickInput, editorPeek, editorGroups, panes, workspace, queries, events
   })
   costHints = queryHints
@@ -1566,6 +1574,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       retainedPlans.dispose()
       planReleases.dispose(); planGenerations.dispose(); planEvents.dispose(); planPreparation.dispose()
       stopBigQueryPlanCacheSync()
+      queryHints.dispose()
+      runs.dispose()
       queries.dispose()
       highlights.dispose()
       compare.dispose()
@@ -1645,7 +1655,6 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       multiExecutePrompts.dispose()
       safetyGuard.dispose()
       safetyPrompts.dispose()
-      queryHints.dispose()
       sqlLanguage.dispose()
       indexCompletion.dispose()
       sqlQuickFixes.dispose()

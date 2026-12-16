@@ -120,6 +120,7 @@ internal sealed class ColumnPlan
     public string? ForXml { get; private init; }
     /// <summary>A SQL Server Showplan result returned by the user's own SQL.</summary>
     public bool IsPlan { get; }
+    public QueryRunColumn[]? Observed { get; private init; }
     /// <summary>Whether the set has a long column (max types, text, ntext, image, xml, CLR types), whose values can reach
     /// 2 GB. Rows that are not stored are then read past synchronously, on a thread of their own
     /// (SqlService.SkipRowsAsync).</summary>
@@ -153,7 +154,7 @@ internal sealed class ColumnPlan
         catch (XmlException) { return false; }
     }
 
-    public static ColumnPlan From(SqlDataReader reader, string? prefetchedText = null, CellCaps? caps = null)
+    public static ColumnPlan From(SqlDataReader reader, string? prefetchedText = null, CellCaps? caps = null, bool observe = false)
     {
         var resolvedCaps = caps ?? CellCaps.Default;
         var count = reader.FieldCount;
@@ -162,6 +163,8 @@ internal sealed class ColumnPlan
         string? forXml = null;
         var columns = new Column[count];
         var descriptors = new ResultColumn[count];
+        var observed = observe && count <= QueryRunEvidence.MaxColumns && schema.Rows.Count == count
+            ? new QueryRunColumn[count] : null;
         var hasLong = false;
         for (var i = 0; i < count; i++)
         {
@@ -177,6 +180,12 @@ internal sealed class ColumnPlan
             var isLong = row["IsLong"] is true;
             hasLong |= isLong;
             var nullable = row["AllowDBNull"] is not false;
+            if (observed is not null)
+            {
+                if (Int(row, "ColumnOrdinal") != i || row.Table.Columns.Contains("IsHidden") && row["IsHidden"] is true)
+                    observed = null;
+                else observed[i] = QueryRunEvidence.SqlColumn(i + 1, name, typeName, size, isLong, precision, scale, row["AllowDBNull"] as bool?);
+            }
             var clrType = row["DataType"] as Type;
             var (codec, wire, role, cap) = Choose(provider, precision, isLong, clrType, isPlan, resolvedCaps);
             if (count == 1 && ForXmlCollector.RoleOf(name, provider) is { } documentRole) role = forXml = documentRole;
@@ -189,7 +198,7 @@ internal sealed class ColumnPlan
                 MaxLength: !isLong && size is > 0 and < int.MaxValue && codec is CellCodec.ShortChars or CellCodec.Chars or CellCodec.Bytes ? size : null,
                 Precision: exact ? precision : null, Scale: exact || scaled ? scale : null, Nullable: nullable, Collation: collation?.Info);
         }
-        return new ColumnPlan(columns, descriptors, isPlan, hasLong, resolvedCaps) { ForXml = forXml, firstText = prefetchedText };
+        return new ColumnPlan(columns, descriptors, isPlan, hasLong, resolvedCaps) { Observed = observed, ForXml = forXml, firstText = prefetchedText };
     }
 
     private static bool IsCharType(int provider) => provider is (int)SqlDbType.Char or (int)SqlDbType.VarChar or (int)SqlDbType.Text

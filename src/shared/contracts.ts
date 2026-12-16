@@ -483,6 +483,7 @@ export interface BackendHealth {
   sqliteVersion?: string
 }
 export interface QueryOptions {
+  runHints?: import('./query-hints/run-evidence').QueryRunHints
   connectionId: string
   sessionId: string
   /** SQL Server's database, required there; a BigQuery query ignores it and uses `dataset`. */
@@ -698,6 +699,7 @@ export type QueryStatus = 'completed' | 'completedWithErrors' | 'failed' | 'canc
 /** The query.execute summary: the rows stay in the backend (ResultClient reads them). `completedAt` is the backend's
  *  local time with 7 fractional digits, for SSMS's "Completion time:" line. */
 export interface QueryResult {
+  runProof?: import('./query-hints/run-evidence').QueryRunProof
   resultSets: ResultDescriptor[]
   /** Toolbar-captured plans are kept separately from the data grids. */
   planSets?: ResultDescriptor[]

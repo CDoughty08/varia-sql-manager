@@ -83,6 +83,7 @@ internal static partial class BigQueryExecutionChecks
         public long? TableBytes;
         /// <summary>tables.get's type (TABLE, VIEW, ...); none, as the emulator, when null.</summary>
         public string? TableType;
+        public string? InsertResponseProject;
         public readonly ConcurrentQueue<string> InsertedIds = new();
         public readonly ConcurrentQueue<JsonNode> InsertBodies = new();
         public readonly ConcurrentQueue<Uri> Reads = new();
@@ -147,6 +148,7 @@ internal static partial class BigQueryExecutionChecks
         public TaskCompletionSource? TableDataGate;
         /// <summary>The totalRows BigQuery reports, when it is not the rows the fake has (the row cap).</summary>
         public long? ReportedTotal;
+        public bool OmitTotal;
         public readonly ConcurrentQueue<(long? StartIndex, int MaxResults, string? PageToken)> TableReads = new();
 
         BigQueryFake.Reply TableData(BigQueryFake.Request request)
@@ -183,7 +185,9 @@ internal static partial class BigQueryExecutionChecks
                 return new(reply.Value.Status, reply.Value.Body);
             }
             lock (Created) Created.Add(id);
-            return new(200, Job(id, FailsAtInsert ? "DONE" : "RUNNING", FailsAtInsert ? Failure : null, null).ToJsonString());
+            var response = Job(id, FailsAtInsert ? "DONE" : "RUNNING", FailsAtInsert ? Failure : null, null);
+            if (InsertResponseProject is { } project) response["jobReference"]!["projectId"] = project;
+            return new(200, response.ToJsonString());
         }
 
         BigQueryFake.Reply Table(BigQueryFake.Request request)
@@ -275,7 +279,7 @@ internal static partial class BigQueryExecutionChecks
                 // BigQuery leaves out rows and totalRows when a query returns none.
                 if (Rows.Count > 0)
                 {
-                    answer["totalRows"] = (ReportedTotal ?? Rows.Count).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    if (!OmitTotal) answer["totalRows"] = (ReportedTotal ?? Rows.Count).ToString(System.Globalization.CultureInfo.InvariantCulture);
                     if (!CacheRows) answer["rows"] = PageRows(offset, count);
                 }
                 if (offset + count < Rows.Count) answer["pageToken"] = Token ?? "page-" + (offset + count).ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -391,6 +395,7 @@ internal static partial class BigQueryExecutionChecks
         await InsertAsync(check);
         Trace("PollAndPageAsync");
         await PollAndPageAsync(check);
+        await RunEvidenceAsync(check);
         Trace("TruncationAsync");
         await TruncationAsync(check);
         Trace("FailuresAsync");
@@ -772,6 +777,90 @@ internal static partial class BigQueryExecutionChecks
             && Says(result, "(0 rows affected)"),
             $"a page with a schema and no rows is one empty result set: {code} {message} {Texts(result?.Messages ?? [])}");
         check(harness.Fake.Unmatched.IsEmpty, "execution sends nothing the scripted BigQuery does not answer: " + string.Join(", ", harness.Fake.Unmatched.Select(request => request.Method + " " + request.Url)));
+    }
+
+    static async Task RunEvidenceAsync(Action<bool, string> check)
+    {
+        var jobs = new Jobs { Schema = Schema(Field("n", "INTEGER")), Rows = [Row("1")], Location = "US" };
+        using var harness = new Harness(jobs);
+        await harness.ConnectAsync();
+        void Request(JsonObject args)
+        {
+            args["noSession"] = true;
+            args["noDefaultDataset"] = true;
+            args["runHints"] = new JsonObject { ["session"] = "fresh", ["schema"] = true };
+        }
+        var (code, result, message) = await harness.Execute("SELECT 1 AS n", Request);
+        check(code == "ok" && result?.RunProof is { Kind: "select", Session: "fresh", JobVerified: true, TotalVerified: true,
+            Schema: [{ Name: "n", Type: "INT64", Ordinal: 1, Nullable: true }] } proof
+            && proof.ResultId == result.ResultSets.Single().ResultId && jobs.Created.Count == 1,
+            $"one existing job and its original page supply an exact grid, schema and verified job: {code} {message}");
+        jobs.InsertResponseProject = "another-project";
+        var wrongInsert = await harness.Execute("SELECT 1 AS n", Request);
+        check(wrongInsert.Result is { Status: "completed", RunProof: null },
+            "a different insertion project withholds observation without disrupting execution");
+        jobs.InsertResponseProject = null;
+        // The original page and jobs.insert are in US. Only jobs.get supplies a different location.
+        harness.Fake.Fault = request =>
+        {
+            if (request.Method == "GET" && request.Url.StartsWith(Base + "/jobs/", StringComparison.Ordinal)) jobs.Location = "EU";
+            return null;
+        };
+        var wrongRegion = await harness.Execute("SELECT 1 AS n", Request);
+        check(wrongRegion.Result is { Status: "completed", RunProof: null },
+            "a conflicting completion location withholds the entire receipt, including the grid and schema");
+        harness.Fake.Fault = null;
+        jobs.Location = null;
+        var unspecified = await harness.Execute("SELECT 1 AS n", Request);
+        check(unspecified.Result?.RunProof is { ResultId: > 0, JobVerified: null, Schema: [{ Type: "INT64" }] },
+            "absent location still allows a matching grid and schema without a job link");
+        jobs.Location = "US";
+        var unsupported = await harness.Execute("SELECT 1; SELECT 2", Request);
+        check(unsupported.Result is { Status: "completed", RunProof: null }, "a successful job is insufficient evidence of a single statement");
+        var ordinary = await harness.Execute("SELECT 1 AS n");
+        check(ordinary.Result is { Status: "completed", RunProof: null }, "normal execution does not opt into any result observations");
+
+        jobs.Rows = [Row("1"), Row("2"), Row("3")];
+        jobs.PageCap = 1;
+        jobs.Destination = Destination;
+        foreach (var residence in new[] { "memory", "windowed" })
+        {
+            void Capped(JsonObject args)
+            {
+                Request(args);
+                args["residence"] = residence;
+                args["maxRows"] = 1;
+            }
+            jobs.OmitTotal = false;
+            var reads = jobs.Reads.Count;
+            var capped = await harness.Execute("SELECT n FROM t", Capped);
+            var expected = residence == "memory" ? "memory" : "remote";
+            check(capped.Result?.RunProof is { TotalVerified: true, ResultId: > 0 }
+                && capped.Result.ResultSets.Single() is { RowsTotal: 3, RowsRead: 3, RowsAvailable: 1, Truncated: "rowLimit" } grid
+                && grid.Residence == expected && jobs.Reads.Count == reads + 1,
+                $"a capped {residence} result uses the verified total without fetching additional pages");
+            jobs.OmitTotal = true;
+            var unknown = await harness.Execute("SELECT n FROM t", Capped);
+            check(unknown.Result?.RunProof is { TotalVerified: null, ResultId: > 0 }
+                && unknown.Result.ResultSets.Single() is { RowsTotal: 1, RowsRead: 1 },
+                $"a {residence} first-page count identical to the descriptor is not a reported total");
+        }
+
+        jobs.OmitTotal = false;
+        jobs.Destination = null;
+        // A schema larger than the hint budget can still fit in the grid. Only a clipped grid needs the flag.
+        foreach (var width in new[] { PageBuilder.MaxColumns, PageBuilder.MaxColumns + 1 })
+        {
+            jobs.Schema = Schema([.. Enumerable.Range(0, width).Select(i => Field("c" + i, "INTEGER"))]);
+            jobs.Rows = [Row(new JsonNode?[width])];
+            var wide = await harness.Execute("SELECT * FROM t", Request);
+            bool? clipped = width > PageBuilder.MaxColumns ? true : null;
+            check(wide.Result?.RunProof is { Kind: "select", ResultId: > 0, TotalVerified: true, Schema: null } receipt
+                && receipt.ColumnsTruncated == clipped
+                && wide.Result.ResultSets.Single() is { RowsRead: 1, RowsStored: 1, Truncated: null, TruncatedCells: 0 } retained
+                && retained.ResultId == receipt.ResultId && retained.Columns.Count == PageBuilder.MaxColumns,
+                $"a {width}-field result reports column clipping independently of its verified row total and unavailable schema");
+        }
     }
 
     static async Task PollAndPageAsync(Action<bool, string> check)

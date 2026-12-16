@@ -1,0 +1,347 @@
+// @vitest-environment happy-dom
+import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { EventBus } from '../src/renderer/src/core/events'
+import { QueryHintController } from '../src/renderer/src/editor/QueryHintController'
+import { queryHintActions } from '../src/renderer/src/editor/query-hint-actions'
+import { projectionLabels } from '../src/renderer/src/editor/query-hint-projections'
+import { withObservedSchema } from '../src/renderer/src/editor/query-hint-output-schema'
+import { runLabels, runOptions, runOverlay } from '../src/renderer/src/editor/query-hint-runs'
+import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
+import type { QueryRunEvidence } from '../src/renderer/src/services/query-run-evidence'
+import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
+import type { HintView } from '../src/shared/query-hints/visibility'
+import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
+import { loadMonaco, type LoadedMonaco } from './fixtures/monaco-runtime'
+
+const text = 'SELECT 1;\r\nSELECT x AS tax FROM cart;'
+const start = text.lastIndexOf('SELECT'), end = text.length, item = text.indexOf('x AS')
+const span = { start, end }
+const now = Date.UTC(2026, 1, 5, 12)
+const job = { jobId: 'job-123', project: 'project', location: 'US', connectionId: 'test' }
+const grid = { entryKey: 'grid-1', generation: 3, resultId: 2 }
+const run: QueryRunEvidence = {
+  provider: 'sqlserver', kind: 'select', span, queryId: 'one', completedAt: now - 135_000, elapsedMs: 42,
+  returnedRows: 1234, retainedRows: 1234, truncated: false, grid, schema: [{ name: 'tax', type: 'decimal(18,2)', nullable: true }]
+}
+const facts = { version: 7, ...queryHintGraphSchema(text).parse({
+  provider: 'sqlserver', isIncomplete: false, reasons: [], edges: [],
+  items: [
+    { kind: 'scope', id: 0, span: { start: 0, end: 9 }, returnsRows: true },
+    { kind: 'output', id: 1, ordinal: 1, form: 'literal', scope: 0, span: { start: 7, end: 8 } },
+    { kind: 'scope', id: 2, span, returnsRows: true },
+    { kind: 'output', id: 3, ordinal: 1, form: 'column', scope: 2, span: { start: item, end: item + 1 }, aliasEnd: item + 8,
+      name: { value: 'tax', evidence: 'syntax' }, type: { value: { base: 'int' }, evidence: 'index' },
+      nullable: { value: false, evidence: 'index' } }
+  ]
+}) }
+const settings = (patch: Partial<SettingsValues> = {}): SettingsValues => ({ ...defaultSettings, ...patch })
+const off = { 'textEditor.queryHints.defaultMode': 'off' } as const
+function show(value: QueryRunEvidence = run, prefs: Partial<SettingsValues> = {}, changes: Partial<Parameters<typeof runLabels>[1]> = {}) {
+  const actions: string[] = []
+  const labels = runLabels(value, {
+    anchor: { lineNumber: 2, column: 1 }, view: { provider: value.provider }, length: end, caret: start, selections: [],
+    settings: settings(prefs), action: id => actions.push(id) - 1, ...changes
+  })
+  return { actions, labels, names: labels.map(item => item.label) }
+}
+
+describe('exact execution labels', () => {
+  it('gates capture and schema independently of result navigation or local inference', () => {
+    const sql: HintView = { provider: 'sqlserver' }
+    expect(runOptions(settings(off), sql)).toEqual({ enabled: false, schema: false })
+    expect(runOptions(settings({ ...off, 'textEditor.queryHints.viewJob.mode': 'always' }), sql).enabled).toBe(false)
+    expect(runOptions(settings({ ...off, 'textEditor.queryHints.viewResults.mode': 'always' }), sql)).toEqual({ enabled: true, schema: false })
+    expect(runOptions(settings({ ...off, 'textEditor.queryHints.localInference': false, 'textEditor.queryHints.nullability.mode': 'onDemand' }), sql))
+      .toEqual({ enabled: true, schema: true })
+    expect(runOptions(settings({ 'textEditor.queryHints.resultSchema': false }), sql)).toEqual({ enabled: true, schema: false })
+    expect(runOptions(settings(), { ...sql, muted: true })).toEqual({ enabled: false, schema: false })
+    expect(runOptions(settings({ 'textEditor.queryHints.enabled': false }), { ...sql, reveal: true }).enabled).toBe(false)
+  })
+
+  it('labels completion time at the next boundary, duration and returned rows without sharing hidden details', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(now)
+    onTestFinished(() => { vi.restoreAllMocks() })
+    const refresh = vi.fn()
+    const all = show(run, {}, { refresh })
+    expect(all.names).toEqual(['Ran 2 minutes ago', '42 ms', '1,234 rows returned', 'View results'])
+    expect(all.actions).toEqual(['viewResults'])
+    expect(refresh).toHaveBeenCalledWith(45_000)
+    expect(all.labels.every(label => label.line === 2 && label.column === 1 && label.statement)).toBe(true)
+    const absolute = show(run, { ...off, 'textEditor.queryHints.lastRun.mode': 'always', 'textEditor.queryHints.lastRun.relative': false })
+    expect(absolute.names).toEqual(['Ran ' + new Date(run.completedAt).toLocaleString('en-US')])
+    expect(show(run, { ...off, 'textEditor.queryHints.duration.mode': 'always', 'textEditor.queryHints.duration.unit': 'seconds',
+      'textEditor.queryHints.duration.detail': 'detailed', 'textEditor.queryHints.duration.priority': 81 }).labels)
+      .toEqual([expect.objectContaining({ label: 'Elapsed 0.042 s', priority: 81 })])
+    expect(show({ ...run, elapsedMs: 1200 }, { ...off, 'textEditor.queryHints.duration.mode': 'always',
+      'textEditor.queryHints.duration.unit': 'ms' }).names).toEqual(['1,200 ms'])
+    const result = show(run, { ...off, 'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.appearance.icons': false })
+    expect(result.labels[0].icon).toBeUndefined()
+    expect(JSON.stringify(result)).not.toMatch(/1,234|minutes|42 ms|grid-1|job-123/)
+  })
+
+  it('honors selection and current statement filters, provider overrides and temporary reveal', () => {
+    const prefs = { ...off, 'textEditor.queryHints.rowCount.mode': 'statement', 'textEditor.queryHints.viewResults.mode': 'always',
+      'textEditor.queryHints.viewResults.scope': 'selection' } as const
+    expect(show(run, prefs, { caret: start - 1, selections: [{ start: 0, end: start }] }).names).toEqual([])
+    expect(show(run, prefs, { caret: end, selections: [{ start: end, end }] }).names).toEqual(['1,234 rows returned'])
+    const first = { ...run, span: { start: 0, end: 9 } }
+    for (const after of ['\r', '\n', ' ', '\t', ';']) {
+      expect(show(first, prefs, { caret: 9, after }).names).toEqual(['1,234 rows returned'])
+    }
+    expect(show(first, prefs, { caret: 9, after: 'S' }).names).toEqual([])
+    expect(show(first, prefs, { caret: 10, after: '\r' }).names).toEqual([])
+    expect(show(run, prefs, { caret: 0, selections: [span] }).names).toEqual(['View results'])
+    expect(show(run, { ...prefs, 'textEditor.queryHints.rowCount.sqlserver.mode': 'off' },
+      { view: { provider: 'sqlserver', reveal: true } }).names).toEqual([])
+    expect(show(run, off, { view: { provider: 'sqlserver', reveal: true, modes: { duration: 'onDemand' } } }).names).toEqual(['42 ms'])
+    expect(show(run, {}, { view: { provider: 'bigquery' } }).names).toEqual([])
+    expect(show(run, {}, { length: end - 1 }).names).toEqual([])
+  })
+
+  it('separates provider-reported writes, retained rows, remote totals, truncation and result handles', () => {
+    const prefs = { ...off, 'textEditor.queryHints.rowCount.mode': 'always', 'textEditor.queryHints.viewResults.mode': 'always' } as const
+    const dml = { ...run, kind: 'dml', affectedRows: 0 } as const
+    expect(show(dml, prefs).names).toEqual(['0 rows affected'])
+    expect(show(dml, prefs).labels[0].evidence).toMatch(/SQL Server.*triggers/)
+    const big = show({ ...dml, provider: 'bigquery' }, prefs)
+    expect(big.names).toEqual(['0 rows affected'])
+    expect(big.labels[0].evidence).toBe('BigQuery reported this many rows affected by the statement.')
+    expect(show({ ...dml, affectedRows: -1 }, prefs).names).toEqual([])
+    expect(show(dml, { ...prefs, 'textEditor.queryHints.rowCount.affected': false }).names).toEqual([])
+    const cut = { ...run, truncated: true, retainedRows: 70 }
+    const rows = show(cut, { ...prefs, 'textEditor.queryHints.viewResults.truncated': false })
+    expect(rows.names).toEqual(['1,234 rows read · truncated'])
+    expect(rows.labels[0].evidence).toContain('70 rows retained at completion')
+    expect(show(cut, { ...prefs, 'textEditor.queryHints.rowCount.truncated': false }).names).toEqual(['View results · truncated'])
+    const remote = { ...run, provider: 'bigquery', remoteRows: 1, returnedRows: undefined, retainedRows: undefined, grid: undefined } as const
+    expect(show(remote, prefs).names).toEqual(['1 row in BigQuery'])
+    expect(show(remote, { ...prefs, 'textEditor.queryHints.rowCount.returned': false }).names).toEqual([])
+    const capped = { ...remote, remoteRows: 1203, retainedRows: 100, truncated: true }
+    expect(show(capped, prefs).names).toEqual(['1,203 rows in BigQuery · truncated'])
+    expect(show(capped, { ...prefs, 'textEditor.queryHints.rowCount.detail': 'detailed' }).names)
+      .toEqual(['1,203 rows in BigQuery · 100 rows retained at completion · truncated'])
+    expect(show({ ...capped, remoteRows: undefined }, prefs).names).toEqual(['100 rows retained at completion · truncated'])
+    expect(show({ ...remote, remoteRows: undefined }, prefs).names).toEqual([])
+  })
+
+  it('explains omitted columns and shortened cells independently and honors each truncated-result switch', () => {
+    const prefs = { ...off, 'textEditor.queryHints.rowCount.mode': 'always', 'textEditor.queryHints.viewResults.mode': 'always' } as const
+    const clipped = { ...run, provider: 'bigquery', schema: undefined, truncated: true, columnsTruncated: true } as const
+    const both = show(clipped, prefs)
+    expect(both.names).toEqual(['1,234 rows returned · truncated', 'View results · truncated'])
+    expect(both.actions).toEqual(['viewResults'])
+    for (const label of both.labels) {
+      expect(label.evidence).toContain('columns omitted')
+      expect(label.evidence).not.toContain('cell values')
+    }
+    const count = show(clipped, { ...prefs, 'textEditor.queryHints.viewResults.truncated': false })
+    expect(count.names).toEqual([both.names[0]])
+    expect(count.actions).toEqual([])
+    expect(show(clipped, { ...prefs, 'textEditor.queryHints.rowCount.truncated': false }).names).toEqual([both.names[1]])
+    for (const columnsTruncated of [undefined, true] as const) {
+      for (const label of show({ ...clipped, columnsTruncated, cellsTruncated: true }, prefs).labels) {
+        expect(label.evidence).toContain('cell values shortened')
+        expect(label.evidence.includes('columns omitted')).toBe(!!columnsTruncated)
+      }
+    }
+  })
+
+  it('only offers a job on BigQuery, without exposing identity when hidden', () => {
+    const big = { ...run, provider: 'bigquery', job, grid: undefined } as const
+    const prefs = { ...off, 'textEditor.queryHints.viewJob.mode': 'always' } as const
+    expect(show({ ...run, job }, prefs).names).toEqual([])
+    const visible = show(big, prefs)
+    expect(visible.actions).toEqual(['viewJob'])
+    expect(visible.names).toEqual(['View job'])
+    expect(visible.labels[0].icon).toBe('history')
+    expect(JSON.stringify(visible)).not.toMatch(/job-123|project|test/)
+    expect(show(big, { ...prefs, 'textEditor.queryHints.viewJob.showJobId': true, 'textEditor.queryHints.appearance.statementDensity': 'full' }).names)
+      .toEqual(['View BigQuery job · job-123'])
+  })
+})
+
+describe('observed projection overlays', () => {
+  it('keeps unaffected statements and carries conflict flags with the chosen facets', () => {
+    const initial = runOverlay(facts, { ...run, span: { start: 0, end: 9 }, schema: [{ type: 'int' }] })!
+    const other = runOverlay(facts, run)!
+    const partial = runOverlay(facts, { ...run, schema: [{ name: 'tax', nullable: false }] })
+    const combined = withObservedSchema(new Map([...initial, ...other]), partial)!
+    expect(combined.get(1)).toEqual(initial.get(1))
+    expect(combined.get(3)).toMatchObject({
+      type: other.get(3)!.type, typeConflict: true, nullable: { value: false }, nullabilityConflict: false
+    })
+  })
+
+  it('compares SQL Server numeric and decimal as synonyms without losing precision and scale checks', () => {
+    const conflict = (base: string, type: string) => {
+      const local = { ...facts, items: facts.items.map(item => item.id === 3 && item.kind === 'output'
+        ? { ...item, type: { value: { base, precision: 18, scale: 2 }, evidence: 'index' as const } } : item) }
+      return runOverlay(local, { ...run, schema: [{ name: 'tax', type }] })?.get(3)?.typeConflict
+    }
+    expect(conflict('numeric', 'decimal(18,2)')).toBe(false)
+    expect(conflict('decimal', 'numeric(18,2)')).toBe(false)
+    expect(conflict('numeric', 'decimal(18,3)')).toBe(true)
+    expect(conflict('numeric', 'decimal(16,2)')).toBe(true)
+  })
+
+  it('uses only the selected statement and preserves each type facet and conflicting local evidence', () => {
+    const overlay = runOverlay(facts, run)
+    expect([...overlay!.keys()]).toEqual([3])
+    expect(overlay!.get(3)).toMatchObject({ type: { value: { base: 'decimal', precision: 18, scale: 2 }, evidence: 'observed' },
+      nullable: { value: true, evidence: 'observed' }, typeConflict: true, nullabilityConflict: true })
+    const labels = projectionLabels(facts, { view: { provider: 'sqlserver' }, caret: start, text, selections: [], overlay,
+      settings: settings({ 'textEditor.queryHints.outputType.numericFacets': false, 'textEditor.queryHints.outputType.casing': 'upper' }) })
+    expect(labels.map(label => label.label)).toEqual(['DECIMAL', 'nullable'])
+    expect(labels.every(label => label.evidence.includes('Execution result') && label.evidence.includes('conflicting'))).toBe(true)
+    const schema = (type?: string, nullable?: boolean) => runOverlay(facts, { ...run, schema: [{ name: 'tax', type, nullable }] })?.get(3)
+    expect(schema('nvarchar(64)')?.type?.value).toEqual({ base: 'nvarchar', capacity: { size: 64, unit: 'utf16' } })
+    expect(schema('varchar(max)')?.type?.value).toEqual({ base: 'varchar', capacity: { size: 'max', unit: 'bytes' } })
+    expect(schema('time(0)')?.type?.value).toEqual({ base: 'time', scale: 0 })
+    expect(schema('datetime2(7)')?.nullable).toBeUndefined()
+    expect(schema(undefined, false)?.type).toBeUndefined()
+    expect(schema(undefined, false)?.nullable?.value).toBe(false)
+    expect(schema('decimal(3,4)')).toBeUndefined()
+    expect(schema('INT64')).toBeUndefined()
+    expect(schema()).toBeUndefined()
+  })
+
+  it('withholds mismatched names, partial shapes, providers, stars and nearby identical outputs', () => {
+    for (const extra of [{ schema: [{ name: 'other', type: 'int' }] }, { schema: [...run.schema!, ...run.schema!] },
+      { span: { start: start - 1, end } }, { kind: 'dml' }, { provider: 'bigquery' }, { schema: undefined }] as const) {
+      expect(runOverlay(facts, { ...run, ...extra })).toBeUndefined()
+    }
+    expect(runOverlay({ ...facts, items: [...facts.items, { id: 4, kind: 'star', scope: 2, span: { start: item + 1, end: item + 2 } }] }, run))
+      .toBeUndefined()
+    const big = { ...facts, provider: 'bigquery' } as const
+    expect(runOverlay(big, { ...run, provider: 'bigquery', schema: [{ name: 'tax', type: 'varchar(max)' }] })).toBeUndefined()
+    expect(runOverlay(big, { ...run, provider: 'bigquery', schema: [{ name: 'tax', type: 'INT64' }] })?.get(3)?.type?.value.base).toBe('INT64')
+  })
+})
+
+describe('run-only editor lifetime', () => {
+  let monaco: LoadedMonaco['monaco']
+  beforeAll(async () => { monaco = (await loadMonaco()).monaco }, 120_000)
+
+  it('uses no local request, refreshes elapsed labels and rejects stale handles even inside command observers', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const model = monaco.editor.createModel(text, 'sql')
+    const editor = monaco.editor.create(container, { model, dimension: { width: 720, height: 220 }, overviewRulerLanes: 0, minimap: { enabled: false } })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now })
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(fn => window.setTimeout(() => fn(0), 16))
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => window.clearTimeout(id))
+    const tick = (ms = 50) => vi.advanceTimersByTimeAsync(ms)
+    const events = new EventBus()
+    const quickInput = new QuickInputService({ capture: () => null, restore: vi.fn() })
+    const listen = { subscribe: () => () => {} }
+    const queryHints = vi.fn(), tab = 'query'
+    const doc = { id: tab, provider: 'sqlserver' }
+    let values = settings({ ...off, 'textEditor.queryHints.lastRun.mode': 'always',
+      'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.typingPause': 100 })
+    const listeners = new Set<(id: string) => void>()
+    let current: QueryRunEvidence | undefined
+    const publish = (value?: QueryRunEvidence) => { current = value; listeners.forEach(listener => listener(tab)) }
+    const openGrid = vi.fn(async (_id, _query, allowed: () => boolean) => allowed())
+    const openJob = vi.fn(async (_id, _query, allowed: () => boolean) => allowed())
+    const runs = {
+      subscribe(listener: (id: string) => void) { listeners.add(listener); return () => listeners.delete(listener) },
+      evidence: (id: string, owner: typeof model) => id === tab && owner === model ? current : undefined,
+      current: (id: string, query: string) => id === tab && current?.queryId === query,
+      optionsChanged: vi.fn(), openGrid, openJob
+    }
+    let observer: (() => void) | undefined
+    const execute = vi.fn(async (_command, args) => { observer?.(); await queryHintActions.accept(args) })
+    const controller = new QueryHintController({
+      describeOutput: { ...listen, invalidate: vi.fn(), available: () => false, evidence: () => undefined, dispose: vi.fn() },
+      monaco, events, quickInput, runs, commands: () => ({ execute }), connections: listen, objectSearch: listen,
+      notifications: { notify: vi.fn() }, editorPeek: { cancelHover: vi.fn() },
+      sqlLanguage: { ...listen, queryHints, onForegroundChange: () => () => {}, isForegroundBusy: () => false,
+        hintBinding: () => ({ documentId: tab, key: 'sql', context: { providerId: doc.provider }, epoch: 1 }) },
+      queries: { ...listen, executionVersion: () => 1, sessionLocation: () => 'US', getSnapshot: () => ({}) },
+      backend: { ...listen, getSnapshot: () => ({ state: { status: 'ready', generation: 3 } }) },
+      settings: { ...listen, getSnapshot: () => ({ values, revision: 1 }), get: (key: keyof SettingsValues) => values[key] },
+      documents: { ...listen, get: () => doc, activeEditors: () => [editor], getSnapshot: () => ({ activeId: tab }) },
+      editorGroups: { ...listen, groupOf: () => ({ active: tab, id: 'group' }) },
+      workspace: { ...listen, sqlHidden: { hidden: () => false } }, panes: { ...listen, getSnapshot: () => ({ editor: true }) }
+    } as unknown as ConstructorParameters<typeof QueryHintController>[0])
+    onTestFinished(() => {
+      controller.dispose()
+      events.dispose()
+      quickInput.dispose()
+      editor.dispose()
+      model.dispose()
+      container.remove()
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    })
+    const inspect = () => {
+      expect(controller.inspect(tab)).toBe(true)
+      return quickInput.getSnapshot().rows.map(row => row.item.label)
+    }
+    const viewResults = () => quickInput.accept(inspect().indexOf('View results'))
+    const slot = controller.bindEditor(editor)
+    slot.setVisible(true)
+    expect(controller.runOptions(tab)).toEqual({ enabled: true, schema: false })
+    expect(controller.inspect(tab)).toBe(false)
+    publish(run)
+    await tick()
+    expect(inspect()).toEqual(['Ran 2 minutes ago', 'View results'])
+    await tick(45_000)
+    // Accepting also queues the delayed clock refresh. The action must survive the repaint.
+    quickInput.accept(1)
+    expect(openGrid).toHaveBeenCalledWith(tab, 'one', expect.any(Function))
+    await tick()
+    expect(openGrid.mock.calls[0][2]()).toBe(true)
+    expect(inspect()[0]).toBe('Ran 3 minutes ago')
+    quickInput.hide('cancel')
+    expect(openGrid).toHaveBeenCalledTimes(1)
+    observer = () => publish({ ...run, queryId: 'replacement' })
+    viewResults()
+    expect(openGrid).toHaveBeenCalledTimes(1)
+    await tick()
+    inspect()
+    publish({ ...run, grid: undefined })
+    expect(quickInput.visible).toBe(false)
+    await tick()
+    expect(inspect()).toEqual(['Ran 3 minutes ago'])
+    quickInput.hide('cancel')
+    controller.toggleMute(tab)
+    expect(controller.inspect(tab)).toBe(false)
+    expect(controller.runOptions(tab).enabled).toBe(false)
+    expect(runs.optionsChanged).toHaveBeenCalledWith(tab)
+    controller.toggleMute(tab)
+    controller.setMode(tab, 'lastRun', 'onDemand')
+    await tick()
+    expect(controller.inspect(tab)).toBe(false)
+    controller.toggleReveal(tab)
+    await tick()
+    expect(inspect()).toEqual(['Ran 3 minutes ago'])
+    slot.setVisible(false)
+    expect(quickInput.visible).toBe(false)
+    slot.setVisible(true)
+    expect(controller.setMode(tab, 'viewJob', 'always')).toBe(false)
+    slot.setVisible(false)
+    doc.provider = 'bigquery'
+    values = settings({ ...off, 'textEditor.queryHints.viewJob.mode': 'always' })
+    observer = undefined
+    publish({ ...run, provider: 'bigquery', job })
+    slot.setVisible(true)
+    await tick()
+    expect(inspect()).toEqual(['View job'])
+    quickInput.accept(0)
+    expect(openJob).toHaveBeenCalledWith(tab, 'one', expect.any(Function))
+    const permitted = openJob.mock.calls[0][2]
+    expect(permitted()).toBe(true)
+    slot.setVisible(false)
+    expect(permitted()).toBe(true)
+    slot.setVisible(true)
+    await tick()
+    inspect()
+    quickInput.accept(0)
+    controller.setMode(tab, 'viewJob', 'off')
+    expect(openJob.mock.calls[1][2]()).toBe(false)
+    expect(queryHints).not.toHaveBeenCalled()
+    controller.dispose()
+    expect(listeners.size).toBe(0)
+  })
+})

@@ -42,19 +42,21 @@ export const guideCatalog = {
     sourceAreas: ['src/renderer/src/contributions/query.ts', 'src/renderer/src/plans/', 'src/renderer/src/services/queries.ts', 'src/renderer/src/services/documents.ts', 'src/renderer/src/services/targets.ts', 'src/renderer/src/services/session.ts', 'src/renderer/src/editor/create-editor.ts', 'src/renderer/src/editor/statement-preview.ts', 'src/renderer/src/editor/sql-quick-fixes.ts', 'src/shared/completion/expand-star.ts', 'src/renderer/src/editor/FormatProfileWidget.ts', 'src/renderer/src/services/sql-formatting.ts', 'src/renderer/src/settings/SqlFormattingStudio.tsx', 'src/renderer/src/settings/SqlFormattingPreview.tsx', 'src/shared/formatting/', 'src/shared/settings/sql-formatting.ts', 'src/main/sql-format-trust.ts', 'src/main/varia-format-config.ts', 'backend/Varia.Backend/Language/StatementScopeResolver.cs', 'src/renderer/src/OpenTransactionPopover.tsx', 'src/renderer/src/services/safety-guard.ts', 'src/renderer/src/safety/SafetyGuardDialog.tsx', 'src/shared/safety/guardrails.ts', 'src/renderer/src/editor-groups/SqlDocumentTab.tsx', 'src/renderer/src/settings/EditorTabOptionsPreview.tsx', 'src/shared/query-history.ts', 'src/main/query-history-store.ts', 'src/renderer/src/services/query-history.ts', 'src/renderer/src/history/QueryHistoryPanel.tsx']
   },
   'query-hints': {
-    title: 'Read a query without running it',
-    summary: 'See output types and sort positions, trace imported columns, and inspect temporary tables and indexed objects.',
-    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION', 'wildcard', 'Expand *', 'foreign key', 'composite key', 'EXEC', 'CALL', 'arguments', 'decimal', 'outer join', 'window functions', 'ARRAY', 'STRUCT', 'UNNEST', 'implicit conversion', 'narrowing', 'overflow', 'CTE', 'temporary table', 'Peek'],
+    title: 'Read query hints and revisit results',
+    summary: 'Inspect SQL Server and BigQuery types, trace columns, inspect database objects, check row counts and reopen results.',
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION', 'wildcard', 'Expand *', 'foreign key', 'composite key', 'EXEC', 'CALL', 'arguments', 'decimal', 'outer join', 'window functions', 'ARRAY', 'STRUCT', 'UNNEST', 'implicit conversion', 'narrowing', 'overflow', 'CTE', 'temporary table', 'Peek', 'last run', 'duration', 'view results', 'view job', 'result metadata', 'describe output schema', 'dry run', 'scan cost', 'scan size'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
+      { id: 'revisit', title: 'Revisit a completed statement' },
       { id: 'inspect', title: 'Inspect labels from the keyboard' },
       { id: 'schema', title: 'Explore schemas and references' },
       { id: 'trace', title: 'Check the order of imported columns' }
     ],
-    related: ['run-query', 'bigquery'],
+    related: ['run-query', 'query-output', 'bigquery'],
     commands: [
       { id: 'editor.showQueryHints', context: 'queryEditor' },
+      { id: 'query.execute', context: 'queryEditor' },
       { id: 'editor.setQueryHintMode', context: 'queryEditor' },
       { id: 'editor.toggleQueryHints', context: 'queryEditor' },
       { id: 'editor.describeOutputSchema', context: 'queryEditor' },
@@ -83,6 +85,9 @@ export const guideCatalog = {
       'textEditor.queryHints.tempSchema.mode', 'textEditor.queryHints.tempReads.countBy', 'textEditor.queryHints.objectKind.mode',
       'textEditor.queryHints.objectColumns.mode', 'textEditor.queryHints.objectIndexes.mode', 'textEditor.queryHints.objectPeek.mode',
       'textEditor.queryHints.appearance.objectSite',
+      'textEditor.queryHints.resultSchema',
+      'textEditor.queryHints.lastRun.mode', 'textEditor.queryHints.duration.mode', 'textEditor.queryHints.rowCount.mode',
+      'textEditor.queryHints.viewResults.mode', 'textEditor.queryHints.viewJob.mode',
       'textEditor.queryHints.describeSchema.mode', 'textEditor.queryHints.describeSchema.inline', 'textEditor.queryHints.describedSchema',
       'textEditor.queryHints.scanBytes.mode', 'textEditor.queryHints.scanCost.mode', 'textEditor.queryHints.estimateDetails.mode',
       'textEditor.queryHints.estimatedSchema'],
@@ -94,6 +99,8 @@ export const guideCatalog = {
       'src/renderer/src/editor/query-hint-relationships.ts', 'backend/Varia.Backend/Language/QueryHintRelationships.cs',
       'src/renderer/src/editor/query-hint-mappings.ts', 'src/renderer/src/editor/query-hint-trace.ts', 'src/renderer/src/editor/query-hint-trace-view.ts',
       'src/renderer/src/editor/query-hint-inspection.ts', 'src/renderer/src/editor/query-hint-inspection-actions.ts',
+      'src/renderer/src/languages/DescribeOutputService.ts', 'src/renderer/src/editor/query-hint-estimates.ts',
+      'src/renderer/src/editor/query-hint-runs.ts', 'src/renderer/src/services/query-run-evidence.ts', 'backend/Varia.Backend/QueryRunEvidence.cs',
       'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']
   },
   'query-output': {

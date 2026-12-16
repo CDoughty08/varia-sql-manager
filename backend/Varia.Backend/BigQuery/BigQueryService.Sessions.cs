@@ -71,6 +71,7 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
     internal void ReleaseMutation()
     {
         InvalidateHints();
+        ObservedEpoch = null;
         Queue.Release();
     }
 
@@ -85,6 +86,7 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
     public string TabId { get; } = tabId;
     public BigQueryConnection Connection { get; } = connection;
     public SemaphoreSlim Queue { get; } = new(1, 1);
+    internal string? ObservedEpoch { get; set; }
     /// <summary>BigQuery's session id, once a job created it; null before the first execution and in emulator mode.</summary>
     public string? Id
     {

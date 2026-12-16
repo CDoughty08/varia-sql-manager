@@ -642,6 +642,7 @@ export function starExpansionNotice(page, count) {
   const notice = toasts(page).filter({ has: approve })
   return { notice, approve, cancel: notice.getByRole('button', { name: 'Dismiss notification', exact: true }) }
 }
+export const queryHintJobDetails = page => page.getByRole('region', { name: 'Job details', exact: true })
 export const queryHintOverflow = scope => editorSurface(scope).locator('.query-hint-overflow')
 export const queryHintMenuItem = (page, name) => openMenus(page).getByRole('menuitem', { name, exact: true })
 /** Options may open in a separate OS window. Scope tree pages and settings by their stable IDs, including Search. */

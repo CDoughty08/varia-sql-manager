@@ -116,7 +116,7 @@ describe('BigQuery estimate labels', () => {
     expect(estimateOverlay(terminated, 0, matched)?.get(1)?.nullable?.value).toBe(false)
     const inclusive = { ...selected, span: { ...span, end } }
     expect(estimateStatement(facts, inclusive.span, sql)?.id).toBe(0)
-    expect(estimateOverlay(facts, 0, inclusive)?.get(1)?.type.value.base).toBe('INT64')
+    expect(estimateOverlay(facts, 0, inclusive)?.get(1)?.type?.value.base).toBe('INT64')
   })
 
   it('rejects siblings, unrelated trivia, incompletely covered inputs and a non-SELECT root', () => {
@@ -153,6 +153,6 @@ describe('BigQuery estimate labels', () => {
     }
     expect(overlay('ARRAY<STRUCT<STRING>>')?.get(1)?.typeConflict).toBe(true)
     const wide = { ...column, fields: Array.from({ length: 48 }, (_, i) => ({ ...column.fields[0], name: 'c' + i })) }
-    expect(estimateOverlay(facts, 0, { ...estimate, schema: [wide] })?.get(1)?.type.value.base).toBe('ARRAY<STRUCT>')
+    expect(estimateOverlay(facts, 0, { ...estimate, schema: [wide] })?.get(1)?.type?.value.base).toBe('ARRAY<STRUCT>')
   })
 })
