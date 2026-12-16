@@ -68,7 +68,7 @@ function fixture(budget = new HintCacheBudget()) {
   const cancel = vi.fn<VariaApi['languageCancel']>(async () => ({ ok: true, value: { cancelled: 1 } }))
   const state = {
     owner: true, live: true, generation: 1, epoch: 0, revision: 1, bindingRevision: 0, version: 1, enabled: true, selected: false, activeId: id,
-    provider: 'sqlserver', query: {} as object, multiMode: undefined as string | undefined, database: request.database
+    provider: 'sqlserver', query: {} as object, multiMode: undefined as string | undefined, database: request.database, server: 'Example'
   }
   const signal = new Emitter<void>()
   const store = { subscribe(f: () => void) { const sub = signal.subscribe(f); return () => sub.dispose() } }
@@ -100,7 +100,7 @@ function fixture(budget = new HintCacheBudget()) {
     backend: { ...store, getSnapshot: () => ({ state: { status: 'ready', generation: state.generation } }) },
     queries: { ...store, executionVersion: () => 0, getSnapshot: () => ({ [id]: state.query }) },
     connections: {
-      ...store, isLiveSqlServer: () => state.live, get: () => ({ id: connectionId, generation: 1, server: 'Example', database: request.database, bindingRevision: state.bindingRevision })
+      ...store, isLiveSqlServer: () => state.live, get: () => ({ id: connectionId, generation: 1, server: state.server, database: request.database, bindingRevision: state.bindingRevision })
     },
     sqlLanguage: { ...store, hintBinding: () => ({
       key: 'key', epoch: state.epoch, documentId: id, generation: 1,
@@ -138,6 +138,23 @@ describe('explicit SQL Server schema requests', () => {
     signal.emit()
     expect(service.evidence(owner)).toBeUndefined()
     expect(describe).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the full server and database visible through filtering and keyboard selection before consent', async () => {
+    const { service, state, quickInput, owner, describe } = fixture()
+    state.server = 's'.repeat(252) + '\\sql'
+    state.database = 'd'.repeat(128)
+    const pending = service.describe(owner)
+    const target = 'Server "' + state.server + '" · Database "' + state.database + '"'
+    expect(quickInput.getSnapshot().activeIndex).toBe(0)
+    expect(quickInput.getSnapshot().message?.text).toBe(target)
+    quickInput.move('next')
+    quickInput.filter('Send')
+    expect(quickInput.getSnapshot().message?.text).toBe(target)
+    expect(quickInput.getSnapshot().rows[0].item.ariaLabel).toContain(target)
+    quickInput.hide('cancel')
+    await pending
+    expect(describe).not.toHaveBeenCalled()
   })
 
   it('rechecks the backend binding revision and allows fresh consent after a binding change', async () => {

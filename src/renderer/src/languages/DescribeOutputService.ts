@@ -123,16 +123,21 @@ export class DescribeOutputService extends SnapshotStore<number> implements Disp
       if (!this.valid(ticket)) return
       const title = 'Describe output schema'
       const destination = server + ' · ' + target.database
+      // The single-line description can elide the entire database. Keep a long target
+      // in the wrapping message area even when the user filters or changes the active choice.
+      const wrapTarget = destination.length > 40 || server.includes('·') || target.database.includes('·')
+      const fullTarget = 'Server "' + server.replaceAll('"', '""') + '" · Database "' + target.database.replaceAll('"', '""') + '"'
       const approval = quickInput.pick({
         purpose: 'queryHints', title, ariaLabel: title, placeholder: 'Send the entire document, including literals, for metadata only?',
         sort: 'none', noun: 'choices', activeId: 'cancel',
         items: [
           { id: 'cancel', label: 'Cancel', description: 'Keep the query local' },
-          { id: 'send', label: 'Send to SQL Server', description: destination, tooltip: destination,
-            ariaLabel: 'Send the entire document to ' + destination + ' for metadata only' }
+          { id: 'send', label: 'Send to SQL Server', description: wrapTarget ? 'Request output metadata only' : destination,
+            tooltip: fullTarget, ariaLabel: 'Send the entire document, including literals, for metadata only. ' + fullTarget }
         ]
       })
       ticket.picker = quickInput.getSnapshot().session
+      if (wrapTarget && this.ticket === ticket) quickInput.setAnswer({ items: [], message: { severity: 'info', text: fullTarget } })
       const consent = await approval
       ticket.picker = undefined
       if (consent?.id !== 'send' || !this.valid(ticket) || quickInput.visible) return
