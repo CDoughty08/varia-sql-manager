@@ -1928,7 +1928,7 @@ describe('IndexCompletionService session temp tables', () => {
   it('lists the tab session temp tables where a table name goes, bare and after _SESSION.', async () => {
     const { f, states, labels } = sessionFixture()
     const tab = f.documents.create('q1.sql', '', 'sales', bqConnId)
-    states[tab.id] = { bigQuerySession: { connectionId: bqConnId, info: info(['tmp_orders', 'orders', 'select']) } }
+    states[tab.id] = { bigQuerySession: { connectionId: bqConnId, info: info(['tmp_orders', 'orders', 'daily', 'select']) } }
 
     const list = await f.completeAt(tab.id, 'SELECT * FROM |')
     const temp = list.suggestions.find(item => labelText(item.label) === 'tmp_orders')!
@@ -1937,8 +1937,13 @@ describe('IndexCompletionService session temp tables', () => {
     expect(temp.sortText?.split(':')[1]).toBe(indexed.sortText?.split(':')[1])
     // A temp table named as a default-dataset table inserts the same text, so it is listed once.
     expect(list.suggestions.filter(item => labelText(item.label) === 'orders')).toHaveLength(1)
+    // So is one named as a default-dataset view.
+    expect(list.suggestions.filter(item => labelText(item.label) === 'daily')).toHaveLength(1)
     // A reserved word is quoted, as any table name is.
     expect(list.suggestions.find(item => labelText(item.label) === 'select')?.insertText).toBe('`select`')
+    // Inside a typed backtick the name is not quoted again; it only closes the backtick already there.
+    const quoted = await f.completeAt(tab.id, 'SELECT * FROM `_SESSION.sel|`')
+    expect(quoted.suggestions.find(item => labelText(item.label) === 'select')?.insertText).toBe('select`')
 
     expect(await labels(tab.id, 'SELECT * FROM orders o JOIN tm|')).toContain('tmp_orders')
     expect(await labels(tab.id, 'SELECT * FROM _SESSION.|')).toEqual(expect.arrayContaining(['tmp_orders', 'orders', 'select']))
