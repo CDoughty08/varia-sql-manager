@@ -65,6 +65,9 @@ internal sealed partial class TsqlQueryHints
                 UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark) continue;
             if (rune.Value == 'ı') key.Append('I');
             else if (rune.Value is 'ß' or 'ẞ') key.Append("ss");
+            // After width and voicing decomposition, fold corresponding katakana
+            // and hiragana (including the iteration mark) for kana-insensitive writes.
+            else if (rune.Value is >= 0x30a1 and <= 0x30f6 or 0x30fd) key.Append((char)(rune.Value - 0x60));
             else key.Append(rune);
         }
         return key.ToString().TrimEnd(' ');
@@ -132,11 +135,23 @@ internal sealed partial class TsqlQueryHints
             }
         }
         if (names is { Count: > 0 })
+        {
+            // ORDER BY sees the inner SELECT's names, before a CTE or derived table renames them.
+            // An unnamed expression must keep using its text even once it has a public name.
+            for (var i = first + count; ordinals && i < slots.Count; i++)
+            {
+                var site = slots[i].Item;
+                if (site.Kind != "ordinal" || site.Scope != scope || site.Output is not { } id) continue;
+                var local = slots[id].Item.Name;
+                if (local?.Value != names[id - first].Value)
+                    slots[i] = (site with { Name = local ?? new QueryHintFacet<string>(null, Unknown: "unresolved") }, null);
+            }
             for (var i = 0; i < count; i++)
             {
                 var (item, column) = slots[first + i];
                 slots[first + i] = (item with { Name = new(names[i].Value, "syntax") }, column);
             }
+        }
         return new(scope, slots[scope].Item.Declaration!, fields);
     }
 
