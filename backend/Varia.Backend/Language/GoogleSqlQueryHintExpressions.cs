@@ -178,6 +178,9 @@ internal sealed partial class GoogleSqlQueryHints
         }
         else
         {
+            // Tuple syntax (x.a, x.b) has anonymous fields. Only the untyped
+            // STRUCT constructor inherits names from the supplied expressions.
+            if (node.StructKeyword is null) return Unsupported;
             for (var i = 0; i < supplied.Length; i++)
             {
                 var field = node.Fields[i];

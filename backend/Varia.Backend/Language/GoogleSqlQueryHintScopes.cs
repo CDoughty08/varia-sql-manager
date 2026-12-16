@@ -8,6 +8,7 @@ internal sealed partial class GoogleSqlQueryHints
     private bool Follow => lineage || trace;
     private Dictionary<string, Definition> ctes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Definition?> temporary = new(StringComparer.OrdinalIgnoreCase);
+    private int remainingPrivateColumns = QueryHintBuilder.MaxItems;
 
     // A declaration becomes visible only after its entire body. A null temporary entry is a tombstone:
     // a DROP does not prove the absence or shape of a permanent object or an earlier session table.
@@ -17,8 +18,13 @@ internal sealed partial class GoogleSqlQueryHints
         internal readonly QueryHintSpan? Identifier = identifier;
         internal readonly Dictionary<string, int> Columns = new(StringComparer.Ordinal);
         internal int Scope;
-        internal bool Unknown, Written;
+        internal bool Unknown, Written, DeclaredColumns;
         internal HashSet<string>? StarColumns;
+        internal bool OpaqueArray;
+        internal bool ShapeOnly => OpaqueArray || Unknown && StarColumns is not null;
+        // Shadow-only declarations need no published scope. Keep write proof on the declaration itself.
+        internal string[]? DeclaredTargets;
+        internal Dictionary<string, Value>? PrivateValues;
 
         internal void Add(string? name, int output)
         {
@@ -32,7 +38,9 @@ internal sealed partial class GoogleSqlQueryHints
         GoogleSqlTableReference? Table)
     {
         internal string? KeyName { get; } = Alias is not null ? Key(Alias) : Path.Length == 0 ? null : Key(Path[^1]);
+        internal bool Correlated(HashSet<string> names) => Path.Length > 1 && names.Contains(Key(Path[0]));
         internal GoogleSqlHintCatalog.Star? HotStar;
+        internal HashSet<string>? UsingKeys;
         internal bool Selected;
         internal int Id;
         internal Value? Element;
@@ -41,7 +49,44 @@ internal sealed partial class GoogleSqlQueryHints
     }
     private sealed record Origin(Relation Input, string[] Path, int? Output);
 
-    private bool ReadSources(GoogleSqlTableExpression? from, int scope, List<Relation> sources)
+    private const int MaxJoinedSources = QueryHintBuilder.MaxStarSources;
+
+    // Structural preflight and full binding must agree on local names and shadows.
+    // Resolve only the reference here, without accessing the catalog or publishing facts.
+    private Relation? TableInput(GoogleSqlTableReference table, out string failure)
+    {
+        failure = "unsupported";
+        var alias = table.Alias is { } a ? Identifier(a.Alias) : null;
+        if (alias is null && table.Alias is not null) return null;
+        // A quoted CTE can contain characters that a physical table name cannot.
+        // A dotted token could also spell a catalog path, so neither interpretation is safe.
+        if (ctes.Count > 0 && Single(table.Name) is { } reference && ctes.TryGetValue(Key(reference), out var local))
+        {
+            if (reference.Contains('.')) { failure = "ambiguous"; return null; }
+            if (local.Name == reference) return new([reference], alias, Span(table.Name), local, null);
+        }
+        if (TablePath(table.Name) is not { } path) return null;
+        Definition? definition = null;
+        // A possible Unicode case collision can rule out a permanent table without
+        // proving an exact (or ASCII-insensitive) reference to the declaration.
+        if (path.Length == 1 && ctes.TryGetValue(Key(path[0]), out definition) && Key(definition.Name!) != Key(path[0]))
+        {
+            failure = "ambiguous";
+            return null;
+        }
+        if (definition is null && TempPath(path))
+        {
+            failure = "unresolved";
+            if (temporary.TryGetValue(Key(path[^1]), out definition))
+            {
+                if (definition is null || definition.Name != path[^1]) return null;
+            }
+            else if (path.Length == 2) return null;
+        }
+        return new(path, alias, Span(table.Name), definition, definition is null ? table : null);
+    }
+
+    private bool ReadSources(GoogleSqlTableExpression? from, int scope, List<Relation> sources, bool allowOpaqueArray)
     {
         if (from is null) return true;
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -50,7 +95,7 @@ internal sealed partial class GoogleSqlQueryHints
         bool Visit(GoogleSqlTableExpression node, int depth)
         {
             token.ThrowIfCancellationRequested();
-            if (depth > 64 || sources.Count >= QueryHintBuilder.MaxStarSources) return Reject("budget");
+            if (depth > 64 || sources.Count >= MaxJoinedSources) return Reject("budget");
             switch (node)
             {
                 case GoogleSqlJoinTableExpression join:
@@ -75,39 +120,17 @@ internal sealed partial class GoogleSqlQueryHints
                     sources.Add(new([], elementAlias, Span(unnest), null, null)
                         { Element = ElementOf(array) ?? Unresolved, Offset = offset is null ? null : Key(offset) });
                     break;
-                case GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null } table
-                    when TablePath(table.Name) is { } path:
-                    var alias = table.Alias is { } a ? Identifier(a.Alias) : null;
-                    if (alias is null && table.Alias is not null) return Reject("unsupported");
-                    Definition? definition = null;
-                    if (path.Length == 1)
+                case GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null } table:
+                    if (TableInput(table, out var failure) is not { } input) return Reject(failure);
+                    if (input.Correlated(names))
                     {
-                        // A possible Unicode case collision can rule out a permanent table without
-                        // proving an exact (or ASCII-insensitive) reference to the declaration.
-                        if (ctes.TryGetValue(Key(path[0]), out definition) && Key(definition.Name!) != Key(path[0]))
-                            return Reject("ambiguous");
+                        // A single quoted path is not evidence of an implicit UNNEST.
+                        var path = input.Path;
+                        var element = table.Name.Segments.Count == path.Length ? ElementOf(Reference(path, sources)) : null;
+                        if (element is null && !allowOpaqueArray) return Reject("ambiguous");
+                        sources.Add(new([], input.Alias ?? path[^1], Span(table.Name), null, null) { Element = element ?? Unresolved });
                     }
-                    else if (Single(table.Name) is { } quoted && ctes.ContainsKey(Key(quoted)))
-                        return Reject("ambiguous");
-                    if (definition is null && TempPath(path))
-                    {
-                        if (temporary.TryGetValue(Key(path[^1]), out definition))
-                        {
-                            if (definition is null || definition.Name != path[^1]) return Reject("unresolved");
-                        }
-                        else if (path.Length == 2) return Reject("unresolved");
-                    }
-                    // A path rooted in a preceding alias can denote an implicit correlated UNNEST.
-                    if (path.Length > 1 && names.Contains(Key(path[0])))
-                    {
-                        // A single backticked table name can also contain dots. Only explicit
-                        // path separators establish a field access on the preceding range variable.
-                        if (table.Name.Segments.Count != path.Length ||
-                            ElementOf(Reference(path, sources)) is not { } element) return Reject("ambiguous");
-                        sources.Add(new([], alias ?? path[^1], Span(table.Name), null, null) { Element = element });
-                        break;
-                    }
-                    sources.Add(new(path, alias, Span(table.Name), definition, definition is null ? table : null));
+                    else sources.Add(input);
                     break;
                 case GoogleSqlSubqueryTableExpression subquery:
                     var derived = new Definition(null, null, null);
@@ -149,6 +172,7 @@ internal sealed partial class GoogleSqlQueryHints
             if (Identifier(owner.Identifier) is not { } prefix) return null;
             var qualifier = Key(prefix);
             chosen = sources.FirstOrDefault(r => r.KeyName == qualifier);
+            if (chosen is not null && AliasCollision(sources, prefix)) return Missing("ambiguous");
         }
         else
         {
@@ -170,9 +194,11 @@ internal sealed partial class GoogleSqlQueryHints
         int? output = null;
         if (chosen.Definition is { } def)
         {
-            if (def.Unknown || !def.Columns.TryGetValue(key, out var slot)) return Missing("unresolved");
+            if (def.Unknown || def.OpaqueArray || !def.Columns.TryGetValue(key, out var slot)) return Missing("unresolved");
             if (slot < 0) return Missing("ambiguous");
-            if (!def.Written) output = slot;
+            // A write retires the rows of a CTAS as the sole origin, but a declared
+            // column is still a valid navigation target regardless of its contents.
+            if (!def.Written || def.DeclaredColumns) output = slot;
         }
         return new(chosen, [.. chosen.Path, column], output);
 
@@ -203,23 +229,47 @@ internal sealed partial class GoogleSqlQueryHints
         if (temporary.GetValueOrDefault(key) is { } existing && (create.Modifiers.Count == 1 || existing.Name != path[^1]))
             return Reject("ambiguous");
         var temp = new Definition("temp", path[^1], new(id.Start, id.End));
-        if (!Follow && !Projects && !Conversions && !inserts && !sets)
+        var publish = Follow || Projects || Conversions;
+        if (!publish)
         {
-            // Outside projection and mapping requests, only the shadow and its lifetime are needed.
+            // Keep declaration-only evidence private for mapping-only requests.
             if (temporary.Count >= QueryHintBuilder.MaxItems && !temporary.ContainsKey(key)) return Reject("budget");
-            temp.Unknown = true;
-            temporary[key] = temp;
-            return true;
+            if (!inserts && !sets)
+            {
+                temp.Unknown = true;
+                temporary[key] = temp;
+                return true;
+            }
+            if (create.Columns is { } list && (remainingPrivateColumns -= list.Elements.Count) < 0) return Reject("budget");
         }
         if (create.AsQuery is { } body)
         {
-            if (!MapSelect(body.Query, Span(create), definition: temp)) return false;
+            var before = CaptureGraph();
+            var mapped = MapSelect(body.Query, Span(create), definition: temp);
+            if (!publish)
+            {
+                // A CTAS proves types for named destinations, never an omitted column
+                // list. Detach the inferred values from the provisional graph IDs.
+                remainingPrivateColumns -= temp.Columns.Count;
+                temp.Unknown |= !mapped;
+                temp.PrivateValues = new(StringComparer.Ordinal);
+                foreach (var (field, slot) in temp.Columns)
+                    if (slot >= 0) temp.PrivateValues.Add(field, values.GetValueOrDefault(slot, Unresolved));
+                if (!DiscardGraph(before)) return false;
+                if (remainingPrivateColumns < 0) return Reject("budget");
+            }
+            else if (!mapped) return false;
         }
         else
         {
-            temp.Scope = next++;
-            if (!Add(new QueryHintItem(temp.Scope, "scope", Span(create), DeclarationKind: temp.Kind,
-                Declaration: temp.Name, Identifier: temp.Identifier))) return false;
+            temp.DeclaredColumns = true;
+            if (publish)
+            {
+                temp.Scope = next++;
+                if (!Add(new QueryHintItem(temp.Scope, "scope", Span(create), DeclarationKind: temp.Kind,
+                    Declaration: temp.Name, Identifier: temp.Identifier))) return false;
+            }
+            else temp.PrivateValues = new(StringComparer.Ordinal);
             var columns = create.Columns!.Elements;
             var plain = (inserts || trace || Conversions) && columns is [.., GoogleSqlColumnDefinition { TrailingComma: null }];
             foreach (var element in columns)
@@ -227,15 +277,17 @@ internal sealed partial class GoogleSqlQueryHints
                 token.ThrowIfCancellationRequested();
                 if (element is not GoogleSqlColumnDefinition { Type: not null } column ||
                     Identifier(column.Name) is not { } name) return Reject("unsupported");
-                if (!temp.Columns.TryAdd(Key(name), next)) return Reject("ambiguous");
-                var declared = Declared(column.Type, parameters: true);
+                var field = Key(name);
+                if (!temp.Columns.TryAdd(field, publish ? next : -1)) return Reject("ambiguous");
+                var declared = column.ConstraintsAndOptions.Count == 0 ? Declared(column.Type, parameters: true) : Unsupported;
+                // Only valid simple scalar declarations, including parameterized types, prove implicit order.
+                plain &= declared.Target is not null && BqNames.IsColumn(name);
+                if (!publish) { temp.PrivateValues!.Add(field, declared); continue; }
                 values[next] = declared;
-                // Only valid simple scalar declarations have a target, including parameterized types.
-                plain &= declared.Target is not null && column.ConstraintsAndOptions.Count == 0 && BqNames.IsColumn(name);
                 if (!Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
-                    Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax"), Form: "column"))) return false;
+                    Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax")))) return false;
             }
-            if (plain) declaredTargets[temp.Scope] = [.. columns.Cast<GoogleSqlColumnDefinition>().Select(column => Identifier(column.Name)!)];
+            if (plain) temp.DeclaredTargets = [.. columns.Cast<GoogleSqlColumnDefinition>().Select(column => Identifier(column.Name)!)];
         }
         temporary[key] = temp;
         return true;

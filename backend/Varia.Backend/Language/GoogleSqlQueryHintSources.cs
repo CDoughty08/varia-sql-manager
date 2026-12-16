@@ -78,7 +78,7 @@ internal sealed partial class GoogleSqlQueryHints
             }
             else if (relation is not null)
             {
-                if (path.Count == 1) return Ambiguous;
+                if (path.Count == 1 || AliasCollision(sources, root)) return Ambiguous;
                 value = Column(relation, path[at++]);
             }
             else
@@ -98,6 +98,11 @@ internal sealed partial class GoogleSqlQueryHints
         return value;
     }
 
+    // A field on a STRUCT or JSON column can look exactly like a qualified
+    // column. A positive collision vetoes both the type and any origin link.
+    private bool AliasCollision(List<Relation> sources, string name) =>
+        sources.Exists(source => Column(source, name).Type is "STRUCT" or "JSON");
+
     private bool Excludes(Relation source, string name)
     {
         var key = Key(name);
@@ -113,9 +118,7 @@ internal sealed partial class GoogleSqlQueryHints
         var key = Key(column);
         if (source.Definition is { } local)
         {
-            if (local.Unknown || !local.Columns.TryGetValue(key, out var slot)) return Unresolved;
-            if (slot < 0) return Ambiguous;
-            var known = values.GetValueOrDefault(slot, Unresolved);
+            var known = LocalValue(local, key);
             return From(source, known with { Nullable = local.Written ? null : known.Nullable, TypeOnly = local.Written || known.TypeOnly,
                 Extended = !local.Written && known.Extended, Evidence = "inferred",
                 Computation = null, LiteralKind = null, UntypedNull = false });
@@ -133,11 +136,18 @@ internal sealed partial class GoogleSqlQueryHints
             InferredNullable = value.InferredNullable || value.Nullable != true
         } : value;
 
+    private Value LocalValue(Definition local, string key)
+    {
+        if (local.Unknown) return Unresolved;
+        if (local.PrivateValues is { } shape) return shape.GetValueOrDefault(key, Unresolved);
+        if (!local.Columns.TryGetValue(key, out var slot)) return Unresolved;
+        return slot < 0 ? Ambiguous : values.GetValueOrDefault(slot, Unresolved);
+    }
+
     private Value Target(GoogleSqlNameNode name, string[] path, string column)
     {
         if (TempPath(path) && temporary.TryGetValue(Key(path[^1]), out var temp))
-            return temp is not null && temp.Name == path[^1] && !temp.Unknown &&
-                temp.Columns.TryGetValue(Key(column), out var id) && id >= 0 ? values.GetValueOrDefault(id, Unresolved) : Unresolved;
+            return temp is not null && temp.Name == path[^1] ? LocalValue(temp, Key(column)) : Unresolved;
         return catalog.Column(name, column);
     }
 }

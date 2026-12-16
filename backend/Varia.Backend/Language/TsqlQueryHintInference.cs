@@ -27,12 +27,15 @@ internal sealed partial class TsqlQueryHints
             var value = values[i] = evaluate();
             var targetType = item.Kind == "target";
             if (targetType && !inserts && !conversions) continue;
-            if (value.Evidence is null && (types && value.Type is null || !targetType && nullability && value.Nullable is null))
+            // Syntax can prove a type without proving nullability. Declaration-only fields have no
+            // expression form, and indexed fields report missing metadata at the lookup site.
+            if ((value.Evidence is null || value.Evidence == "syntax" && item.Form is not null) &&
+                (types && value.Type is null || !targetType && nullability && value.Nullable is null))
                 facts.Incomplete("unsupported");
             slots[i] = (item with
             {
                 Type = (types || targetType) && value.Type is { } type ? new(type, value.Evidence ?? "inferred") : null,
-                Nullable = !targetType && nullability && value.Nullable is { } nullable ?
+                Nullable = !targetType && item.Form is not null && nullability && value.Nullable is { } nullable ?
                     new(nullable, value.Evidence == "index" && value.NullExtended is null ? "index" : "inferred") : null,
                 NullExtended = nullability && value.NullExtended == true && item.Form == "column" ? true : null
             }, null);
@@ -57,6 +60,7 @@ internal sealed partial class TsqlQueryHints
             return Unresolved(column?.Reason ?? (column?.Found == true ? "incompleteMetadata" : "unresolved"));
         var type = Indexed(detail);
         var nullable = function ? null : Metadata(detail).Nullable;
+        if (function && nullability) facts.Incomplete("unsupported");
         if (type is null && (types || conversions || destination) || nullable is null && nullability && !function && !destination)
             facts.Incomplete("incompleteMetadata");
         return new(type, nullable, "index", function ? CollationLabel.Default : CollationLabel.Implicit);

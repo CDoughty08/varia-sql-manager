@@ -85,10 +85,11 @@ type of a dataset-qualified scalar function.
 ### Compare input and destination types
 
 For `INSERT INTO Contacts (PostalCode) SELECT zip FROM Customers`, **Show target type** can add the
-declared type of `PostalCode` to the destination label. The editor needs a reliable destination
-and a known type from a local declaration or the index. A CTE can hide a table with the same name.
-In that case the editor omits the destination type. You can still see types on the input expressions
-with **INSERT destination** turned off.
+declared type of `PostalCode` to the destination label. The editor uses a known type from a local
+declaration, a `SELECT INTO` projection or the available index. If you omit the target list, **Include
+omitted target lists** also requires a proven order for the writable columns. A CTE can hide a table
+with the same name. In that case the editor omits the destination type. You can still see types on
+the input expressions with **INSERT destination** turned off.
 
 In GoogleSQL, a `STRING(12)` target allows
 12 characters and `BYTES(12)` allows 12 bytes. A read of either column shows the base type. The same
@@ -454,9 +455,11 @@ when the bookmark takes the lightbulb’s place in the margin.
   automatic polling / non-preferred inside `EXISTS (SELECT * ...)`), then expands columns in
   ordinal order directly from the cached `language.lookup` Search Objects index (zero extra database round-trips) plus
   script-local `WITH` CTEs and derived tables. Multi-table joins prefix columns with aliases or disambiguated table
-  names; BigQuery `JOIN ... USING (...)` emits coalesced join keys once, unqualified and first (failing closed if a
-  later `ON`-joined table exposes a colliding column name); BigQuery `* EXCEPT (...)`
-  exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place; SQL Server `HIDDEN` temporal columns,
+  names. In a BigQuery join, use `alias.*` to distinguish a table from a nested field path. The Quick Fix accepts a
+  multi-part BigQuery table path only for a single input with no conflicting field or range variable.
+  BigQuery `JOIN ... USING (...)` emits each shared key once, unqualified and first. Expansion needs an unambiguous
+  key on each side and stops if a later `ON` join introduces a conflicting column. BigQuery `* EXCEPT (...)`
+  exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place. SQL Server `HIDDEN` temporal columns,
   nested BigQuery `STRUCT` fields, and pseudo-columns are excluded. SQL Server expansion requires known hidden and
   column-set status for every indexed column. Sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
   after `JOIN ... ON` or `CROSS JOIN`), ambiguous multi-schema 1-part names, CTE/derived-table nesting deeper than 16

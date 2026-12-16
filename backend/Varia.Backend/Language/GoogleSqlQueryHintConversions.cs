@@ -35,6 +35,25 @@ internal sealed partial class GoogleSqlQueryHints
         return !OverBudget;
     }
 
+    // Private CTAS and an unresolved array below a named shape both use the same
+    // bounded binder. Nothing from their provisional scope can escape publication.
+    private readonly record struct GraphStart(int Slot, int Links, int Changes, int References, int Projections, int Columns);
+
+    private GraphStart CaptureGraph() => new(next, links.Count, changes.Count, starReferences, projected.Count, projectedColumns);
+
+    private bool DiscardGraph(GraphStart start)
+    {
+        if (OverBudget) return false;
+        while (next > start.Slot) values.Remove(--next);
+        slots.RemoveRange(start.Slot, slots.Count - start.Slot);
+        links.RemoveRange(start.Links, links.Count - start.Links);
+        changes.RemoveRange(start.Changes, changes.Count - start.Changes);
+        projected.RemoveRange(start.Projections, projected.Count - start.Projections);
+        starReferences = start.References;
+        projectedColumns = start.Columns;
+        return true;
+    }
+
     private void Publish()
     {
         // Never expose a prefix with dangling forward references or partial traces.

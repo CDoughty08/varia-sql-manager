@@ -144,6 +144,14 @@ internal static partial class TsqlQueryHintChecks
         var id = service.Register("Server=unused", profile, "Inference");
         service.Search.Held(id).Put(Catalog("Inference", "app", "Thing"));
         async Task<QueryHintItem[]> Fields(string sql) => Outputs(await Bind(service, sql, id));
+        foreach (var declaration in new[] { "DECLARE @t TABLE", "CREATE TABLE #t" })
+        {
+            var table = declaration.StartsWith("DECLARE", StringComparison.Ordinal) ? "@t" : "#t";
+            var fields = await Fields($"{declaration}(id int NOT NULL, price money NULL); SELECT id,price FROM {table}");
+            check(fields is [{ Form: null, Nullable: null }, { Form: null, Nullable: null },
+                { Form: "column", Nullable.Value: false }, { Form: "column", Nullable.Value: true }],
+                "declared nullability informs later reads without adding inferred labels to the declaration");
+        }
         foreach (var (op, left, right) in new[] { ("LEFT", false, true), ("RIGHT", true, false), ("FULL", true, true), ("INNER", false, false) })
         {
             var joined = await Fields($"SELECT a.Id,b.Id,b.Code,Id FROM Thing a {op} JOIN Thing b ON a.Id=b.Id");
@@ -170,6 +178,13 @@ internal static partial class TsqlQueryHintChecks
         check(await Fields("SELECT (b.Id), b.Code FROM Thing a LEFT JOIN Thing b ON a.Id=b.Id") is
             [{ Form: "column", NullExtended: true }, { Nullable: { Value: true, Evidence: "index" }, NullExtended: null }],
             "a nullable source keeps its indexed provenance when a join can also produce nulls");
+        foreach (var sql in new[] { "DECLARE @n int; SELECT @n", "SELECT TRY_CAST('x' AS int)", "SELECT app.TotalPrice(Id) FROM Thing" })
+        {
+            var partial = await Bind(service, sql, id, ["outputType", "nullability"]);
+            check(partial is { IsIncomplete: true, Reasons: ["unsupported"] } && Outputs(partial) is [{ Type: not null, Nullable: null }] &&
+                await Bind(service, sql, id, ["outputType"]) is { IsIncomplete: false },
+                "known syntax and function return types do not prove requested nullability");
+        }
         check(await Fields("SELECT app.AggregateOnly(Id) FROM Thing") is [{ Type: null }],
             "a non-scalar return is not proof of a scalar function type");
         check(await Fields("SELECT a.Uncertain, b.Uncertain FROM Thing a LEFT JOIN Thing b ON a.Id=b.Id") is
@@ -219,6 +234,19 @@ internal static partial class TsqlQueryHintChecks
             (await Bind(service, writes, id, ["insertTarget"])).Items.Where(i => i.Kind == "target").ToArray() is
                 [{ Type.Value.Base: "int" }, { Type.Value.Capacity.Size: 32 }],
             "assignment uses target metadata even when the target has lower precedence and output types are off");
+
+        foreach (var definition in new[]
+        {
+            "SELECT CAST(1 AS tinyint) AS n INTO #dst;",
+            "WITH c AS (SELECT CAST(1 AS tinyint) AS n) SELECT d.n INTO #dst FROM (SELECT n FROM c) AS d;"
+        })
+        {
+            var sql = definition + " INSERT #dst(n) VALUES (2)";
+            var local = await Bind(service, sql, families: ["insertTarget"], focus: new(definition.Length, sql.Length));
+            check(!local.IsIncomplete && local.Items.Any(i => i is { Kind: "target", Type: { Value.Base: "tinyint", Evidence: "inferred" } }) &&
+                Outputs(local).All(i => i.Type is null) && local.Edges is [{ Kind: "assigns" }],
+                "a focused INSERT inherits SELECT INTO types through nested scopes even with output type disabled");
+        }
 
         const string shadow = "WITH Thing AS (SELECT Price AS Id FROM app.Thing) INSERT Thing(Id) SELECT CAST(1 AS bigint)";
         var shadowed = await Bind(service, shadow, id, ["insertTarget", "narrowing"]);

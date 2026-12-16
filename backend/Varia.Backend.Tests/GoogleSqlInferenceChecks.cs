@@ -39,6 +39,26 @@ internal static partial class GoogleSqlQueryHintChecks
         check(deep.Items is [_, { Type.Value.Base: { } full }, { Type.Value.Base: "STRUCT" }, { Type.Value.Base: "INT64" }] &&
             full.Count(c => c == '<') == 8 && full.Count(c => c == '>') == 8,
             "the eight-level display budget collapses a deeper label without dropping a provable field path");
+        foreach (var sql in new[] { "WITH c AS (SELECT 7 AS n FROM UNNEST(@items) x) SELECT c.n FROM c",
+            "SELECT c.n FROM (SELECT 7 AS n FROM UNNEST(@items) x) c" })
+        foreach (var extra in new[] { "insertTarget", "setMapping", "lineage", "starAction" })
+        {
+            var retained = Bind(sql, ["outputType", "nullability", extra]);
+            check(retained.Items.Where(i => i.Kind == "output").ToArray() is
+                [{ Type.Value.Base: "INT64", Nullable.Value: false }, { Type.Value.Base: "INT64", Nullable.Value: false }] &&
+                retained.Edges.Count == 0, extra + " preserves an independent constant above an opaque array");
+        }
+        var mixedArray = Bind("WITH c AS (SELECT 7 AS n, x AS v FROM UNNEST(@items) x) " +
+            "SELECT c.*, c.n AS k, c.v AS u FROM c", ["starAction", "lineage", "outputType"]);
+        check(mixedArray.Items.Any(i => i is { Kind: "output", Name.Value: "k", Type.Value.Base: "INT64" }) &&
+            mixedArray.Items.Any(i => i is { Kind: "output", Name.Value: "u", Type: null, Origin: null }) &&
+            mixedArray.Items.Single(i => i.Kind == "star").Source is { } id &&
+            mixedArray.Items[id] is { Local: true, DefinitionId: null, Usage: null },
+            "an unknown array leaves the wildcard shape and independent types intact without inventing origins");
+        const string pair = "(x.a, x.b).a FROM (SELECT 1 AS a, 2 AS b) x";
+        check(Bind("SELECT " + pair).Items.All(i => i.Kind != "output" || i.Span.Start != 7 || i.Type is null) &&
+            Bind("SELECT STRUCT" + pair).Items.Any(i => i.Kind == "output" && i.Span.Start == 7 && i.Type?.Value?.Base == "INT64"),
+            "only STRUCT inherits field names from path expressions, never an anonymous tuple");
         check(Bind("SELECT item.x, idx FROM UNNEST([STRUCT(7 AS x)]) AS item WITH OFFSET AS idx").Items is
             [_, { Type.Value.Base: "INT64", Nullable.Value: false }, { Type.Value.Base: "INT64", Nullable.Value: false }],
             "UNNEST exposes struct fields and an independent INT64 offset");
@@ -76,11 +96,24 @@ internal static partial class GoogleSqlQueryHintChecks
             [_, _, { Type.Value.Base: "INT64", SetType.Value.Base: "FLOAT64" }, { Type.Value.Base: "STRING" },
                 _, { Type.Value.Base: "STRING" }, { Type.Value.Base: "FLOAT64" }],
             "setMapping alone includes the local and result types for independently configured type detail");
-        check(Bind("CREATE TEMP TABLE x AS SELECT CAST(1 AS NUMERIC) amount; INSERT x (amount) VALUES (2)", ["insertTarget"])
-            .Items.Single(i => i.Kind == "target").Type?.Value?.Base == "NUMERIC" &&
-            Bind("CREATE TEMP TABLE x (t STRING(10)); INSERT x(t) VALUES ('a')", ["insertTarget"]).Items
-                .Single(i => i.Kind == "target").Type?.Value?.Capacity is { Size: 10, Unit: "characters" },
-            "insertTarget can bind declared and inferred temporary table shapes in isolation");
+        const string declarations = "CREATE TEMP TABLE x AS SELECT CAST(1 AS NUMERIC) amount; " +
+            "CREATE TEMP TABLE y (t STRING(10)); ";
+        var targetsOnly = Bind(declarations + "INSERT y(t) VALUES ('a'); INSERT x(amount) VALUES (2)", ["insertTarget"]);
+        check(targetsOnly.Items.All(i => i.Span.Start >= declarations.Length && i.DeclarationKind is null && i.Origin is null) &&
+            targetsOnly.Items.Where(i => i.Kind == "target").ToArray() is
+                [{ Name.Value: "t", Implicit: null, Type.Value.Capacity: { Size: 10, Unit: "characters" } },
+                    { Name.Value: "amount", Implicit: null, Type.Value.Base: "NUMERIC" }] &&
+            targetsOnly.Items.Where(i => i.Kind == "output").ToArray() is [{ Type: null }, { Type: null }] &&
+            targetsOnly.Edges is [{ Kind: "assigns", From: 3, To: 1 }, { Kind: "assigns", From: 7, To: 5 }],
+            "insertTarget retains each private declaration's type as provisional graph IDs are reused");
+        var setsOnly = Bind(declarations + "SELECT x.amount, y.t FROM x CROSS JOIN y UNION ALL SELECT 2, 'more'", ["setMapping"]);
+        check(setsOnly.Items.All(i => i.Span.Start >= declarations.Length && i.DeclarationKind is null && i.Origin is null) &&
+            setsOnly.Items.Where(i => i.Kind == "output").ToArray() is
+                [{ Type.Value.Base: "NUMERIC", SetType.Value.Base: "NUMERIC" },
+                    { Type.Value: { Base: "STRING", Capacity: null }, SetType.Value.Base: "STRING" },
+                    { Type.Value.Base: "INT64" }, { Type.Value.Base: "STRING" }] &&
+            setsOnly.Edges is [{ Kind: "branch", From: 5, To: 2 }, { Kind: "branch", From: 6, To: 3 }],
+            "setMapping uses private CTAS and declared field types without publishing their scopes or read capacities");
         check(Bind("CREATE TEMP TABLE dst AS SELECT [STRUCT(1 AS id)] AS items; " +
             "INSERT dst(items) SELECT [STRUCT(2 AS id)]", ["insertTarget"]).Items.Single(i => i.Kind == "target")
                 .Type?.Value?.Base == "ARRAY<STRUCT<INT64>>",
@@ -89,7 +122,9 @@ internal static partial class GoogleSqlQueryHintChecks
         foreach (var statement in new[] { "INSERT dst VALUES ('four', b'xyz', 1)", "INSERT dst SELECT 'four', b'xyz', 1" })
         {
             var sql = parameterized + statement;
-            check(Bind(sql, ["insertTarget"]).Items.Where(i => i.Kind == "target").ToArray() is
+            var inferredList = Bind(sql, ["insertTarget"]);
+            check(inferredList.Items.All(i => i.Span.Start >= parameterized.Length && i.DeclarationKind is null) &&
+                inferredList.Items.Where(i => i.Kind == "target").ToArray() is
                 [{ Implicit: true, Type.Value.Capacity: { Size: 2, Unit: "characters" } },
                     { Implicit: true, Type.Value.Capacity: { Size: 3, Unit: "bytes" } },
                     { Implicit: true, Type.Value: { Precision: 5, Scale: 2 } }] &&

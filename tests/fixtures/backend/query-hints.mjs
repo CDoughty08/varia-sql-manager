@@ -227,7 +227,8 @@ function nestedReply(result, text, families) {
   return result
 }
 
-function scopeReply(result, text, named) {
+function scopeReply(result, text, families) {
+  const named = result.provider === 'bigquery'
   const name = value => ({ value, evidence: 'syntax' })
   const span = (part, last = false) => {
     const start = last ? text.lastIndexOf(part) : text.indexOf(part)
@@ -236,6 +237,8 @@ function scopeReply(result, text, named) {
   const link = (from, to) => result.edges.push({ kind: named ? 'branchByName' : 'contributes', from, to, evidence: 'syntax' })
   result.items.push({ id: 0, kind: 'scope', span: span(text), returnsRows: true })
   if (named) {
+    const typed = families.includes('outputType') || families.includes('setMapping')
+    const int64 = { value: { base: 'INT64' }, evidence: 'inferred' }
     for (const [id, first, last] of [[1, '1', 'amount'], [4, '3', 'id']]) {
       result.items.push({ id, kind: 'scope', parent: 0,
         span: { start: span('SELECT', id === 4).start, end: span(last, id === 4).end },
@@ -243,6 +246,8 @@ function scopeReply(result, text, named) {
       for (let ordinal = 1; ordinal <= 2; ordinal++) {
         const column = (ordinal === 1) === (id === 1) ? 'id' : 'amount'
         result.items.push({ id: id + ordinal, scope: id, kind: 'output', ordinal, form: 'literal',
+          // Both arms have local types, but only the first owns the combined result.
+          ...typed ? { type: int64 } : {}, ...typed && id === 1 ? { setType: int64 } : {},
           name: name(column), span: span(String(Number(first) + ordinal - 1)), aliasEnd: span(column, id === 4).end })
       }
     }
@@ -325,8 +330,8 @@ export function queryHintReply({ context, version, text, families }) {
       }]
     }
   }
-  if (provider === 'sqlserver' && sample === scopeSample) return scopeReply(result, text, false)
-  if (provider === 'bigquery' && sample === namedSample) return scopeReply(result, text, true)
+  if (provider === 'sqlserver' && sample === scopeSample || provider === 'bigquery' && sample === namedSample)
+    return scopeReply(result, text, families)
   if (provider === 'sqlserver' && [importSample, traceSample, valuesSample].includes(sample))
     return mappingReply(result, text, families, sample)
   if (provider === 'bigquery' && sample === nestedSample) return nestedReply(result, text, families)

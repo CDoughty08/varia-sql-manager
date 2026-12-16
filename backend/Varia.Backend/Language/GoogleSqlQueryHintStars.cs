@@ -6,7 +6,7 @@ internal sealed partial class GoogleSqlQueryHints
 {
     // The catalog interns one complete projection per exact resolved path. Repeated aliases
     // still need separate source IDs so modifiers and lineage refer to the correct occurrence.
-    private readonly HashSet<QueryHintProjection> projected = new(ReferenceEqualityComparer.Instance);
+    private readonly List<QueryHintProjection> projected = [];
 
     private bool StarSources(GoogleSqlSelectExpression select, List<Relation> inputs)
     {
@@ -20,7 +20,7 @@ internal sealed partial class GoogleSqlQueryHints
             // a STRUCT column with the same name. Never fall through a local shadow.
             if (input.Definition is { } definition)
             {
-                if (definition is not { StarColumns: not null, Unknown: false, Written: false } ||
+                if (definition is not { StarColumns: not null, Written: false } ||
                     definition.Kind == "temp" || input.Path.LastOrDefault() != definition.Name ||
                     definition.Name is null && inputs.Count > 1) return false;
             }
@@ -46,6 +46,7 @@ internal sealed partial class GoogleSqlQueryHints
                 var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 if (!keys.Columns.All(key => Identifier(key.Identifier) is { } col &&
                     seen.Add(col) && inputs.All(input => HasColumn(input, col)))) return false;
+                inputs[0].UsingKeys = seen;
             }
             pending.Push(join.Right);
             pending.Push(join.Left);
@@ -58,6 +59,74 @@ internal sealed partial class GoogleSqlQueryHints
 
     private static string? Single(GoogleSqlNameNode path) =>
         path.Segments is [{ Tokens: [var token] }] ? Identifier(token) : null;
+
+    // Unsupported bodies can still have explicit names. Array inputs need full binding
+    // before we can decide whether only the enclosing projection's names are known.
+    private bool NeedsShapeOnly(GoogleSqlSelectExpression select)
+    {
+        if (!SimpleProjection(select)) return true;
+        if (select.FromClause is not { } from ||
+            from.Source is GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null }) return false;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var opaque = false;
+        var pending = new Stack<GoogleSqlTableExpression>();
+        pending.Push(from.Source);
+        var remaining = MaxJoinedSources * 2 - 1;
+        while (pending.TryPop(out var node))
+        {
+            token.ThrowIfCancellationRequested();
+            if (--remaining < 0) return false;
+            string? name;
+            switch (node)
+            {
+                case GoogleSqlJoinTableExpression join:
+                    pending.Push(join.Right);
+                    pending.Push(join.Left);
+                    continue;
+                case GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null } table:
+                    if (TableInput(table, out _) is not { } input) return false;
+                    name = input.Correlated(names) ? Key(input.Alias ?? input.Path[^1]) : input.KeyName;
+                    break;
+                case GoogleSqlUnnestTableExpression unnest:
+                    name = null;
+                    if (unnest.Alias is { } element)
+                    {
+                        if (Identifier(element.Alias) is not { } value) return false;
+                        name = Key(value);
+                    }
+                    if (unnest.WithOffset is { } position)
+                    {
+                        var offset = position.Alias is { } label ? Identifier(label.Alias) : "offset";
+                        if (offset is null || !names.Add(Key(offset))) return false;
+                    }
+                    break;
+                case GoogleSqlSubqueryTableExpression subquery:
+                    name = null;
+                    if (subquery.Alias is { } alias)
+                    {
+                        if (Identifier(alias.Alias) is not { } label) return false;
+                        name = Key(label);
+                    }
+                    // Only inspect the immediate input. An ordinary nested SELECT can
+                    // still bind its own expressions, even when one child is opaque.
+                    var query = subquery.Query;
+                    while (true)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (query is GoogleSqlParenthesizedQueryExpression group) query = group.Inner;
+                        else if (query is GoogleSqlWithQueryExpression { WithClause.RecursiveKeyword: null } wrapper) query = wrapper.Body;
+                        else break;
+                    }
+                    opaque |= query is GoogleSqlSelectExpression { AsModifier: not null } or
+                        GoogleSqlFromQueryExpression or GoogleSqlPipeQueryExpression;
+                    break;
+                default:
+                    return true;
+            }
+            if (name is not null && !names.Add(name)) return false;
+        }
+        return opaque;
+    }
 
     private HashSet<string>? Shape(GoogleSqlQueryExpression expression)
     {
@@ -137,7 +206,8 @@ internal sealed partial class GoogleSqlQueryHints
         if (star.ReplaceClause is { } replace)
             foreach (var column in replace.Items)
                 if (InvalidScalarStar(column.Expression) || Identifier(column.Alias) is not { } name || !used.Add(name) ||
-                    inputs.Count(i => HasColumn(i, name)) != 1) return false;
+                    inputs.Count(i => HasColumn(i, name)) != 1 &&
+                    !(inputs.Count == 2 && inputs[0].UsingKeys?.Contains(name) == true)) return false;
         return true;
     }
 }
