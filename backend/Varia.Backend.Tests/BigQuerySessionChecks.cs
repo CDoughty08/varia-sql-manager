@@ -475,9 +475,10 @@ internal static partial class BigQuerySessionChecks
             });
             return answer.Result as BigQueryDryRunResult;
         }
-        void Guard(JsonObject args, string? estimateEpoch, string? sessionEpoch)
+        void Guard(JsonObject args, string? estimateEpoch, string? sessionEpoch, bool readOnly = false)
         {
             args["dataset"] = "sales";
+            if (readOnly) args["readOnly"] = true;
             args["runHints"] = new JsonObject
             {
                 ["guarded"] = true, ["schema"] = false, ["estimateEpoch"] = estimateEpoch,
@@ -493,7 +494,7 @@ internal static partial class BigQuerySessionChecks
             && session is { HasKnownDefaults: true, DefaultProjectSet: false, DefaultDataset: null },
             "a verified single job creating a new session establishes initially unset defaults");
         var next = await Estimate(tab);
-        var second = await harness.Execute(tab, sql, args => Guard(args, next?.ContextEpoch, epoch));
+        var second = await harness.Execute(tab, sql, args => Guard(args, next?.ContextEpoch, epoch, readOnly: true));
         check(next is { InSession: true, ContextEpoch: not null } && second.Result is { Status: "completed", RunProof.Session: "reuse" }
             && second.Result.RunProof.ContextEpoch == epoch && bq.UserInserts.Count() == 2 && SessionOf(bq.UserInserts.Last()) == session?.Id,
             "a second guarded statement estimates and executes in the exact newly established session");
@@ -503,6 +504,43 @@ internal static partial class BigQuerySessionChecks
         var stale = await harness.Execute(tab, sql, args => Guard(args, prior?.ContextEpoch, epoch));
         check(stale.Result?.Status != "completed" && bq.UserInserts.Count() == 2,
             "a session change after approval bars dispatch even after restoring the same defaults");
+
+        var approved = await Estimate(tab);
+        var expired = session!.Id!;
+        bq.Expired.Add(expired);
+        var dryRuns = bq.DryRuns.Count;
+        var lost = await harness.Execute(tab, sql, args => Guard(args, approved?.ContextEpoch, epoch, readOnly: true));
+        check(approved is { InSession: true, ContextEpoch: not null }
+            && bq.DryRuns.Skip(dryRuns).Select(SessionOf).SequenceEqual([expired, null])
+            && lost.Result is { Status: "failed", Error.Code: "INVALID_PARAMS", Job: null, RunProof: null } && bq.UserInserts.Count() == 2,
+            "a read-only estimate retried outside the approved session prevents even the first guarded job submission");
+
+        var before = bq.UserInserts.Count();
+        var ordinary = await harness.Execute(tab, sql, args => args["readOnly"] = true);
+        var retried = bq.UserInserts.Skip(before).ToArray();
+        check(ordinary.Result is { Status: "completed" } && Says(ordinary.Result, BigQueryService.ExpiredNotice)
+            && retried.Length == 2 && SessionOf(retried[0]) == expired && SessionOf(retried[1]) is null,
+            "ordinary read-only Execute keeps its expired-session retry");
+
+        var other = Tab();
+        var pending = await Estimate(other);
+        var connection = harness.BigQuery.Find(harness.ConnectionId)!;
+        before = bq.UserInserts.Count();
+        dryRuns = bq.DryRuns.Count;
+        harness.Fake.On("POST", Base + "/jobs", request =>
+        {
+            if (JsonNode.Parse(request.Body)?["configuration"]?["dryRun"]?.GetValue<bool>() == true)
+            {
+                connection.Rebind("other", "US");
+                connection.Rebind("sales", "US");
+            }
+            return bq.InsertReply(request);
+        });
+        var rebound = await harness.Execute(other, sql, args => Guard(args, pending?.ContextEpoch, null, readOnly: true));
+        harness.Fake.On("POST", Base + "/jobs", bq.InsertReply);
+        check(pending is { InSession: false, ContextEpoch: not null } && bq.DryRuns.Count == dryRuns + 1
+            && rebound.Result is { Status: "failed", Error.Code: "INVALID_PARAMS", Job: null, RunProof: null } && bq.UserInserts.Count() == before,
+            "a binding change during the read-only estimate bars submission even after restoring the same dataset");
 
         var adopted = Tab();
         var unknown = harness.BigQuery.Session(adopted, harness.BigQuery.Find(harness.ConnectionId)!);

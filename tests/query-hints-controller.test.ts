@@ -506,6 +506,21 @@ function cteSample(extraSources = '') {
   }] } }
 }
 
+it.each([' ', '\t', ''])('keeps the CTE preview at a statement boundary only before whitespace (separator %j)', async separator => {
+  const first = cteSample(';')
+  const { slot, editor, controller, quickInput } = fixture({
+    'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.ctePreview.mode': 'statement'
+  }, 1, { ...first, text: first.text + separator + 'SELECT 2' })
+  slot.setVisible(true)
+  await tick()
+  expect(controller.inspect(tab)).toBe(true)
+  expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['Preview CTE c'])
+  quickInput.hide('cancel')
+  editor.setPosition({ lineNumber: 1, column: first.text.length + 1 })
+  await tick()
+  expect(controller.inspect(tab)).toBe(separator !== '')
+})
+
 it('offers CTE inspection only at a visible definition and revokes its keyboard command on change', async () => {
   const sample = cteSample()
   const { slot, controller, editor, model, queryHints, settings } = fixture({

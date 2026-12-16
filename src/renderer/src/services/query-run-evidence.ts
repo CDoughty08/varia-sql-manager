@@ -276,23 +276,24 @@ export class QueryRunEvidenceService implements Disposable {
       !knownSession(state) || state?.jobs?.length || state?.running) return
     const provider = doc.provider ?? 'sqlserver'
     const connection = connections.get(doc.connectionId)
-    if (!connection || (connection.providerId ?? 'sqlserver') !== provider ||
+    if (!connection || connection.id !== doc.connectionId || (doc.targetId && doc.targetId !== connection.targetId) ||
+      (connection.providerId ?? 'sqlserver') !== provider ||
       (provider === 'sqlserver' ? !doc.database : doc.database && !/^\w{1,1024}$/.test(doc.database))) return
     const session = activeSession(state, provider)
     const fresh = provider === 'bigquery' && runsFresh(doc, settings.get('queryExecution.bigQuery.queryMode'))
     const epoch = session && this.epochs.get(session)
-    if (session && (!epoch || fresh)) return
+    if (session && (session.connectionId !== connection.id || !epoch || fresh)) return
     const request: QueryRunHints = epoch ? { session: 'reuse', schema: false, contextEpoch: epoch }
       : { session: fresh ? 'fresh' : 'initial', schema: false }
     const revision = connections.bindingRevision(connection), environment = connection.environment
     const current = () => {
       const now = queries.getSnapshot()[id], selected = documents.get(id), live = connections.get(connection.id)
-      return !!selected && !selected.multiMode && selected.database === doc.database &&
+      return !!selected && isQueryDocument(selected) && !selected.multiMode && (selected.provider ?? 'sqlserver') === provider && selected.database === doc.database &&
         selected.connectionId === connection.id && selected.targetId === doc.targetId && !!selected.readOnlyLock === !!doc.readOnlyLock &&
-        !!live && live.generation === connection.generation && live.targetId === connection.targetId &&
+        !!live && live.id === selected.connectionId && live.generation === connection.generation && live.targetId === connection.targetId &&
         live.environment === environment && (live.providerId ?? 'sqlserver') === provider && connections.isLive(connection.id) &&
         connections.bindingRevision(connection) === revision && knownSession(now) && !now?.jobs?.length &&
-        activeSession(now, provider) === session && (!session || this.epochs.get(session) === epoch) &&
+        activeSession(now, provider) === session && (!session || session.connectionId === live.id && this.epochs.get(session) === epoch) &&
         (provider !== 'bigquery' || runsFresh(selected, settings.get('queryExecution.bigQuery.queryMode')) === fresh)
     }
     return { current, request }
