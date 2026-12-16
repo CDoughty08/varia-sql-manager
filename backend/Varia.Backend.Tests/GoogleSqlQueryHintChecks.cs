@@ -37,6 +37,7 @@ internal static class GoogleSqlQueryHintChecks
         ScopedMappings(check);
         Scopes(check);
         Stars(check);
+        OpaqueTables(check);
         PersistentStars(check, connection);
         WildcardMappings(check);
         WildcardLineage(check);
@@ -278,6 +279,53 @@ internal static class GoogleSqlQueryHintChecks
             check(Bind(text, ["starCount", "starPreview", "starAction"]) is { Projections: null } result &&
                 result.Items.All(i => i.Source is null && i.Sources is null),
                 "no local GoogleSQL projection proof for an unsupported wildcard: " + text);
+    }
+
+    private static void OpaqueTables(Action<bool, string> check)
+    {
+        const string table = "`my-proj.ds.events_*`";
+        const string inner = "SELECT 1 AS v FROM " + table;
+        foreach (var extra in new string[][] { [], ["trace"], ["lineage"], ["trace", "lineage"] })
+        {
+            string[] families = ["starAction", "outputType", "ordinal", .. extra];
+            var flat = Bind($"SELECT 3 AS known, * FROM {table} ORDER BY 1", families);
+            check(flat is { Projections: null, Edges.Count: 0, Items: [_, { Name.Value: "known", Type.Value.Base: "INT64", Ordinal: 1 },
+                { Kind: "star", Source: null, Sources: null }, { Kind: "ordinal", Output: 1 }] },
+                "an opaque wildcard table keeps the literal and ordinal without publishing a source");
+            foreach (var text in new[]
+            {
+                $"SELECT 3 AS known, d.* FROM ({inner}) d ORDER BY 1",
+                $"WITH d AS ({inner}) SELECT 3 AS known, d.* FROM d ORDER BY 1"
+            })
+            {
+                var local = Bind(text, families);
+                var known = local.Items.Single(i => i.Name?.Value == "known");
+                check(local.Projections is null && local.Edges.Count == 0 &&
+                    local.Items.Single(i => i.Kind == "star").Source is { } read &&
+                    local.Items.Single(i => i.Kind == "source") is { Id: var id, Local: true, Name.Value: "d", Path: null,
+                        DefinitionId: { } scope } && read == id &&
+                    local.Items.Single(i => i.Scope == scope && i.Kind == "output") is
+                        { Name.Value: "v", Type.Value.Base: "INT64", Origin: null, Relation: null } &&
+                    known.Type?.Value?.Base == "INT64" && local.Items.Single(i => i.Kind == "ordinal").Output == known.Id,
+                    "an explicit local projection remains available over an opaque wildcard table: " + text);
+            }
+            var route = Bind("DECLARE n INT64 DEFAULT 5; INSERT dst(a,b) SELECT d.* FROM (SELECT 1 AS x, 2 AS y) d " +
+                $"UNION ALL SELECT n, s.* FROM {table} s", ["insertTarget", "setMapping", .. families]);
+            var arm = route.Items.Single(i => i.SetOperator == "union");
+            check(route.Items.Where(i => i.Scope == arm.Id).ToArray() is
+                    [{ Name.Value: "n", Type: null, SourceFree: null, Origin: null }, { Kind: "star", Source: null, Sources: null }] &&
+                route.Items.All(i => i.WildcardMatch is null) && route.Edges.Count == 0 && route.Projections is null,
+                "an opaque source cannot turn a column into a script variable or certify a route across a wildcard");
+        }
+        foreach (var sql in new[]
+        {
+            $"WITH {table} AS (SELECT 1 AS v) SELECT 3 AS known, * FROM {table} ORDER BY 1",
+            "SELECT 3 AS known, * FROM `my-proj.ds.events_\\x2a` ORDER BY 1",
+            $"SELECT 3 AS known, * FROM ds.A a JOIN {table} b ON TRUE ORDER BY 1"
+        })
+            check(Bind(sql, ["starAction", "outputType", "ordinal", "trace"]) is { IsIncomplete: true, Projections: null } result &&
+                result.Items.All(i => i.Name?.Value != "known" && i.Kind != "ordinal" && i.Source is null && i.Sources is null),
+                "a dotted shadow, escaped name or partial join cannot take the opaque table fallback: " + sql);
     }
 
     private static void WildcardMappings(Action<bool, string> check)

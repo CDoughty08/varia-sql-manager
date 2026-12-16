@@ -240,6 +240,22 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
 
     private enum StarDemand { None, LocalOnly, Full }
 
+    // A single opaque table cannot change the positions of explicit outputs. Never detach
+    // a join operand or bypass local identity, alias validation or a temporary tombstone.
+    private bool DetachedTable(GoogleSqlTableReference? table)
+    {
+        if (table is not { ForSystemTime: null, WithOffset: null, TableSample: null } ||
+            table.Alias is { } alias && Identifier(alias.Alias) is null) return false;
+        var single = Single(table.Name);
+        if (single is not null && ctes.ContainsKey(Key(single))) return false;
+        if (TablePath(table.Name) is { } path)
+            return path.Length == 2 && TempPath(path) && !temporary.ContainsKey(Key(path[1]));
+        // A quoted path such as `project.dataset.events_*` is a safe token but cannot
+        // supply a physical schema. Single rejects escapes and unterminated identifiers.
+        return single is not null && !temporary.ContainsKey(Key(single)) &&
+            !single.StartsWith("_SESSION.", StringComparison.OrdinalIgnoreCase);
+    }
+
     private bool Project(GoogleSqlSelectExpression select, QueryHintSpan span, int? parent, GoogleSqlSetOperationExpression? operation,
         Definition? definition, out int start, out bool detachedStar, StarDemand demand = StarDemand.None)
     {
@@ -257,11 +273,8 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         // A mapping elsewhere in the script must not spend the projection budget here.
         if (stars || Follow) demand = StarDemand.Full;
         var wildcard = demand != StarDemand.None && select.Items.Any(Star);
-        // Keep the projection of an undeclared session table without resolving its columns
-        // as script variables. The FROM clause still exists, even without a binding.
-        var detached = source is { ForSystemTime: null, WithOffset: null, TableSample: null } &&
-            TablePath(source.Name) is { Length: 2 } sessionPath && TempPath(sessionPath) &&
-            !temporary.ContainsKey(Key(sessionPath[1])) && (source.Alias is null || Identifier(source.Alias.Alias) is not null);
+        // The FROM clause still excludes script-variable inference without a binding.
+        var detached = DetachedTable(source);
         if (detached)
         {
             detachedStar = wildcard;
