@@ -114,7 +114,9 @@ independently under **Query Hints › Inline**. Both work with output types and 
   `varchar(64)` can show `[Risk · varchar(128) → varchar(64) · bytes]`. The actual value might fit.
   Choose width, encoding, precision and scale changes separately. Include explicit casts to review
   expressions such as `CAST('west' AS varchar(2))`. Turn off **Include possible loss** to keep only
-  literals known to exceed a width.
+  literals known to exceed a width. Different SQL Server collations on `char` or `varchar` can mean
+  different code pages, even when the destination is wider. The editor flags possible encoding loss
+  when both collations are known and at least one uses a legacy encoding.
 
 Each hint has filters for predicates, joins, writes, expressions and set operations. **Only on columns**
 excludes changes to literals or computed expressions. If both hints apply to one operand, the higher-priority

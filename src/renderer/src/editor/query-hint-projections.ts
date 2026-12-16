@@ -191,7 +191,8 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     const span = { start: item.aliasStart ?? item.span.start, end: item.aliasEnd ?? item.span.end }
     // Keep room for the arrow and its destination, even with a long wildcard column name.
     const limit = compact ? 64 : 384
-    const input = wildcardDetails(item) && item.name && 'value' in item.name ? item.name.value : undefined
+    const wildcard = wildcardDetails(item)
+    const input = wildcard && item.name && 'value' in item.name ? item.name.value : undefined
     const prefixed = (label: string) => {
       if (!input) return short(label, limit)
       const name = short(input, Math.max(limit / 2, limit - label.length - 1))
@@ -201,9 +202,11 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
       for (const change of mappedConversions(item) ?? []) {
         const prefix = change.context === 'write' && combinedScopes.has(item.scope) ? 'Combined set result · ' : ''
         const column = input ? '#' + item.ordinal + ' ' + short(input, compact ? 24 : 96) + ' · ' : ''
-        // Anchor and select conversions on the exact operand, even when its projection has an alias.
-        for (const entry of conversionLabels(change, graph.provider, settings, (id, smart) => accept(id, item, smart, item.span))) {
-          add(entry.id, item.span, short(column + entry.label, compact ? 96 : 384),
+        // Keep the full star for mapping and trace. Only conversions follow the replaced operand.
+        const operand = wildcard?.replacementSpan ?? item.span
+        for (const entry of conversionLabels(change, graph.provider, settings,
+          (id, smart) => accept(id, item, smart, wildcard?.starPrefix ?? operand))) {
+          add(entry.id, operand, short(column + entry.label, compact ? 96 : 384),
             short(column + prefix + entry.evidence, hintEvidenceLimit), input ? item.scope : undefined)
         }
       }
