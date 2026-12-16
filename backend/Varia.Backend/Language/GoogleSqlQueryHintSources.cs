@@ -101,15 +101,21 @@ internal sealed partial class GoogleSqlQueryHints
     // A field on a STRUCT or JSON column can look exactly like a qualified
     // column. A positive collision vetoes both the type and any origin link.
     private bool AliasCollision(List<Relation> sources, string name) =>
-        sources.Exists(source => Column(source, name).Type is "STRUCT" or "JSON");
+        sources.Exists(source => Column(source, name).Type is "STRUCT" or "JSON" ||
+            !name.All(char.IsAscii) && (source.Definition is { } local ? catalog.CaseVariant(local.Columns, name) :
+                source.Element?.Fields is { } fields ? catalog.CaseVariant(fields, name) :
+                source.Table is { } table && catalog.CaseVariant(table.Name, name)));
 
     private bool Excludes(Relation source, string name)
     {
         var key = Key(name);
-        if (source.Offset == key || source.KeyName == key) return false;
+        if (StringComparer.OrdinalIgnoreCase.Equals(source.Offset, key) ||
+            StringComparer.OrdinalIgnoreCase.Equals(source.KeyName, key)) return false;
         if (source.Element is { } element)
-            return element.Type is not null && (element.Fields is null || !element.Fields.ContainsKey(key));
-        if (source.Definition is { } local) return !local.Unknown && !local.Columns.ContainsKey(key);
+            return element.Type is not null && (element.Fields is null ||
+                !element.Fields.ContainsKey(key) && !catalog.CaseVariant(element.Fields, name));
+        if (source.Definition is { } local)
+            return !local.Unknown && !local.Columns.ContainsKey(key) && !catalog.CaseVariant(local.Columns, name);
         return source.Table is { } table && catalog.Excludes(table.Name, name);
     }
 

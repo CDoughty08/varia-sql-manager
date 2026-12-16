@@ -158,7 +158,7 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
     const label = hint ? `${hint.label} · ${control.label}` : control.label
     const option = key.split('.').at(-1)!
     const guidance = provider ? pageDescriptions[provider] : (id && help[`${id}.${option}`]) || help[option]
-    const sample = key === 'outputType.depth' ? '[ARRAY<STRUCT<INT64>>]' : id && queryHintSample(id, provider)
+    const sample = id === 'outputType' && option === 'depth' ? '[ARRAY<STRUCT<INT64>>]' : id && queryHintSample(id, provider)
     const description = `${guidance ?? label + ' in the query editor.'}${sample ? ' The editor can show ' + sample + '.' : ''}`
     const group = provider ? 'Visibility overrides' : hint?.label
     const title = provider ? `${pages[provider]} · ${label}` : undefined

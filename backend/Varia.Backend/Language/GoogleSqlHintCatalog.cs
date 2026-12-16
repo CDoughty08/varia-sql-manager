@@ -152,8 +152,26 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
         return type is not null && field.Mode == "REPEATED" ? "ARRAY<" + type + ">" : type;
     }
 
+    // A differently cased non-ASCII name can veto an alias or an exclusion,
+    // but cannot prove a positive binding. Index these names only on demand.
+    private readonly Dictionary<object, HashSet<string>> folded = new(ReferenceEqualityComparer.Instance);
+
+    internal bool CaseVariant<T>(Dictionary<string, T> columns, string name)
+    {
+        if (name.All(char.IsAscii) || columns.ContainsKey(name)) return false;
+        if (!folded.TryGetValue(columns, out var names))
+        {
+            if (!Visit(columns.Count)) return true;
+            folded.Add(columns, names = new(columns.Keys, StringComparer.OrdinalIgnoreCase));
+        }
+        return names.Contains(name);
+    }
+
+    internal bool CaseVariant(GoogleSqlNameNode table, string name) =>
+        Columns(table).Columns is { } columns && CaseVariant(columns, name);
+
     internal bool Excludes(GoogleSqlNameNode table, string name) =>
-        Columns(table) is { Complete: true, Columns: { } columns } && !columns.ContainsKey(Key(name));
+        Columns(table) is { Complete: true, Columns: { } columns } && !columns.ContainsKey(Key(name)) && !CaseVariant(columns, name);
 
     internal BigQuerySchema? Routine(GoogleSqlNameNode name) => ReviewDetail(name, "scalar")?.Schema;
 

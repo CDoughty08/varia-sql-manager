@@ -270,15 +270,19 @@ internal sealed partial class GoogleSqlQueryHints
                     Declaration: temp.Name, Identifier: temp.Identifier))) return false;
             }
             else temp.PrivateValues = new(StringComparer.Ordinal);
+            // A table declaration remains a shadow if any column is opaque. Publish
+            // the exact declaration but never leave a prefix of its column order.
+            var beforeColumns = CaptureGraph();
             var columns = create.Columns!.Elements;
+            HashSet<string> names = new(StringComparer.OrdinalIgnoreCase);
             var plain = (inserts || trace || Conversions) && columns is [.., GoogleSqlColumnDefinition { TrailingComma: null }];
             foreach (var element in columns)
             {
                 token.ThrowIfCancellationRequested();
                 if (element is not GoogleSqlColumnDefinition { Type: not null } column ||
-                    Identifier(column.Name) is not { } name) return Reject("unsupported");
+                    Identifier(column.Name) is not { } name) return UnknownDeclaration("unsupported");
                 var field = Key(name);
-                if (!temp.Columns.TryAdd(field, publish ? next : -1)) return Reject("ambiguous");
+                if (!names.Add(name) || !temp.Columns.TryAdd(field, publish ? next : -1)) return UnknownDeclaration("ambiguous");
                 var declared = column.ConstraintsAndOptions.Count == 0 ? Declared(column.Type, parameters: true) : Unsupported;
                 // Only valid simple scalar declarations, including parameterized types, prove implicit order.
                 plain &= declared.Target is not null && BqNames.IsColumn(name);
@@ -288,6 +292,16 @@ internal sealed partial class GoogleSqlQueryHints
                     Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax")))) return false;
             }
             if (plain) temp.DeclaredTargets = [.. columns.Cast<GoogleSqlColumnDefinition>().Select(column => Identifier(column.Name)!)];
+
+            bool UnknownDeclaration(string reason)
+            {
+                if (publish) facts.Incomplete(reason);
+                temp.Unknown = true;
+                temp.Columns.Clear();
+                temp.PrivateValues = null;
+                temporary[key] = temp;
+                return DiscardGraph(beforeColumns);
+            }
         }
         temporary[key] = temp;
         return true;

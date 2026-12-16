@@ -88,6 +88,8 @@ internal sealed partial class TsqlQueryHintCatalog
     {
         var table = owner.Database.Table;
         if (table.Kind(owner.Id) != "table") return null;
+        // Column flags cannot establish write eligibility for history, external or system tables.
+        if (writes && (table.Subtype(owner.Id) is not null || table.System(owner.Id))) return null;
         Dictionary<short, string> fields = [];
         HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
         var catalogNames = new HashSet<string>(owner.Database.Comparer);

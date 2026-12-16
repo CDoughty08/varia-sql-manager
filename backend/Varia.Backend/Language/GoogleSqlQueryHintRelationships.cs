@@ -63,8 +63,12 @@ internal sealed partial class GoogleSqlQueryHints
                 var operand = actual;
                 while (operand is GoogleSqlParenthesizedExpression parens) operand = parens.Inner;
                 var role = roles[i];
+                // A named parameter can repeat its role without naming a column or an OUT variable.
+                var actualName = operand is GoogleSqlIdentifierExpression { Identifier: { Kind: GoogleSqlTokenKind.Parameter } parameter }
+                    && parameter.Text.StartsWith('@') && !parameter.Text.StartsWith("@@", StringComparison.Ordinal)
+                    ? parameter.Text : OperandName(operand);
                 if (!Publish(new(0, "argument", Span(actual), Scope: scope, Argument: new(routine, role.Name,
-                    Form(operand, hasFrom: false) == "literal", SameName(OperandName(operand), role.Name),
+                    Form(operand, hasFrom: false) == "literal", SameName(actualName, role.Name),
                     role.Type, role.Mode)))) return false;
             }
             return true;

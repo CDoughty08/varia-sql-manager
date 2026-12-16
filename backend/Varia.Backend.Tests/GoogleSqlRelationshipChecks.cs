@@ -17,11 +17,15 @@ internal static partial class GoogleSqlQueryHintChecks
               "columnReferences":[{"referencingColumn":"CustomerId","referencedColumn":"Id"},
                 {"referencingColumn":"TENANT","referencedColumn":"tenant"}]}]}}
             """);
-        if (shadow) table.Schema.Fields.Add(new TableFieldSchema
+        if (shadow)
         {
-            Name = "C", Type = "RECORD", Mode = "NULLABLE",
-            Fields = [new TableFieldSchema { Name = "Id", Type = "INTEGER", Mode = "REQUIRED" }]
-        });
+            foreach (var field in new[] { "C", "Cé" })
+                table.Schema.Fields.Add(new TableFieldSchema
+                {
+                    Name = field, Type = "RECORD", Mode = "NULLABLE",
+                    Fields = [new TableFieldSchema { Name = "Id", Type = "INTEGER", Mode = "REQUIRED" }]
+                });
+        }
         return BigQueryEntries.FromTable(table);
     }
 
@@ -70,6 +74,11 @@ internal static partial class GoogleSqlQueryHintChecks
             run("SELECT 1 FROM Sales.StructOrders o JOIN Sales.Customers buyer ON o.CustomerId=buyer.Id", ["partialKey"])
                 .Items.Any(i => i.Kind == "partialKey"),
             "a same-named STRUCT column can hide an alias but an unrelated STRUCT cannot hide a key");
+        const string mixedAlias = "SELECT 1 FROM Sales.StructOrders o JOIN Sales.Customers `cé` ON o.CustomerId=`cé`.Id";
+        check(run(mixedAlias, ["partialKey"]).Items.All(i => i.Key is null) &&
+            run(mixedAlias + " AND o.Tenant=`cé`.Tenant", ["relationship"]).Items.All(i => i.Key is null) &&
+            run(mixedAlias.Replace("cé", "acheté"), ["partialKey"]).Items.Any(i => i.Kind == "partialKey"),
+            "a case variant of a non-ASCII STRUCT name vetoes both full and partial key claims");
         const string collision = "SELECT c.Id FROM Sales.StructOrders o JOIN Sales.Customers c ON o.CustomerId=c.Id " +
             "WHERE c.Id < NUMERIC '2'";
         var clear = collision.Replace("c.Id", "buyer.Id").Replace("Customers c", "Customers buyer");
@@ -77,6 +86,11 @@ internal static partial class GoogleSqlQueryHintChecks
         {
             string[] families = ["lineage", "outputType", "nullability", "implicitConversion", .. review];
             var ambiguous = run(collision, families);
+            var foldedCollision = run(collision.Replace("c.Id", "`cé`.Id").Replace("Customers c", "Customers `cé`"), families);
+            check(foldedCollision.Reasons.Contains("ambiguous") && foldedCollision.Edges.Count == 0 &&
+                foldedCollision.Items.Single(i => i.Kind == "output") is { Type: null, Nullable: null, Origin: null, Relation: null } &&
+                foldedCollision.Items.All(i => i.Key is null && i.Conversion is null),
+                "a mixed-case non-ASCII alias collision blocks inference independently of key hints");
             var resolved = run(clear, families);
             check(ambiguous.Reasons.Contains("ambiguous") && ambiguous.Edges.Count == 0 &&
                 ambiguous.Items.Single(i => i.Kind == "output") is { Type: null, Nullable: null, Origin: null, Relation: null } &&
@@ -118,6 +132,12 @@ internal static partial class GoogleSqlQueryHintChecks
         check(args is [{ Argument.SameName: true }, { Argument.SameName: true }, { Argument.Literal: true }] &&
             wrapped[args[0].Span.Start..args[0].Span.End] == "(t.value)",
             "argument filters see through parentheses without changing the argument site");
+        const string bound = "SELECT SUBSTR(@value, (@position), @other)";
+        var parameterRoles = Bind(bound, ["argument"]).Items.Where(i => i.Argument is not null).ToArray();
+        check(parameterRoles is [{ Argument.SameName: true }, { Argument.SameName: true }, { Argument.SameName: false }] &&
+            bound[parameterRoles[1].Span.Start..parameterRoles[1].Span.End] == "(@position)" &&
+            Bind("SELECT SUBSTR(?, ?)", ["argument"]).Items.Count(i => i.Argument?.SameName == false) == 2,
+            "named query parameters can match a role without treating positional parameters as identifiers");
         check(Bind("SELECT SUBSTR('abc', 1 + *)", ["argument"]).Items.All(i => i.Argument is null) &&
             Bind("SELECT SUBSTR('abc', COUNT(*), 2 * 3)", ["argument"]).Items.Count(i => i.Argument is not null) == 3,
             "malformed scalar stars cannot supply arguments, but count and multiplication remain eligible");
@@ -232,6 +252,19 @@ internal static partial class GoogleSqlQueryHintChecks
             { Name.Value: "b", Implicit: true }] && write.Edges.Count(e => e.Kind == "assigns") == 4,
             "GoogleSQL plain script-local target order applies independently to each VALUES row");
         const string declared = "CREATE TEMP TABLE a(n INT64); ";
+        foreach (var columns in new[] { @"`C\x6fde` INT64", "a INT64, PRIMARY KEY (a) NOT ENFORCED", "a INT64, A INT64" })
+        foreach (var extra in new string[][] { [], ["trace"], ["outputType"], ["implicitConversion"] })
+        {
+            var unknownOrder = Bind($"CREATE TEMP TABLE t ({columns}); INSERT t VALUES(1); " +
+                "INSERT ds.other(n) VALUES(1); SELECT SUBSTR('abc', 1)", ["insertTarget", "argument", .. extra]);
+            check(unknownOrder.Items.Where(i => i.Kind == "target").ToArray() is [{ Name.Value: "n" }] &&
+                unknownOrder.Edges.Count(e => e.Kind == "assigns") == 1 && unknownOrder.Items.Count(i => i.Argument is not null) == 2 &&
+                !unknownOrder.Items.Any(i => i is { Kind: "output", Name.Value: "a" }),
+                "an opaque declaration hides only the omitted column list, preserving explicit targets and arguments");
+        }
+        var duplicateOrder = Bind("CREATE TEMP TABLE t(`Cé` INT64, `cé` STRING); INSERT t VALUES (1,'v')", ["insertTarget"]);
+        check(duplicateOrder.Items.All(i => i.Kind != "target") && duplicateOrder.Edges.Count == 0,
+            "case variants of non-ASCII names cannot establish a unique implicit write order");
         foreach (var tail in new[] { "VALUES (1)", "SELECT 1" })
         {
             var separate = Bind(declared + "CREATE TEMP TABLE b AS SELECT 1 AS x; INSERT b " + tail + "; INSERT a " + tail,
