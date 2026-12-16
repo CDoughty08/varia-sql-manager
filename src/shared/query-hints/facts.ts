@@ -421,20 +421,22 @@ function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, sc
     if (route && (route.kind !== link.kind || route.destination !== to.scope)) return false
     routes.set(from.scope, { kind: link.kind, destination: to.scope })
     if (link.kind === 'assigns') {
-      // Only a direct VALUES row or the first SELECT can prove a SQL Server
-      // write conversion. A trace from a CTE or a later arm is insufficient.
+      // Both providers write from a direct VALUES row or the first SELECT.
+      // A trace from a CTE or a later arm is insufficient.
       const source = items.get(from.scope)
-      if (value.provider !== 'sqlserver' || (source?.kind === 'scope' && source.parent === to.scope &&
-        !source.declarationKind && !source.setOperator)) mapped.add(siteKey('write', from))
+      if (source?.kind === 'scope' && source.parent === to.scope &&
+        !source.declarationKind && !source.setOperator) mapped.add(siteKey('write', from))
     } else if (to.kind === 'output') {
       // A positional link can support tracing without proving a common type. Both
       // dialects need sibling arms. GoogleSQL can put the enclosing declaration
-      // and its full span on the first arm, including in a BY NAME set.
+      // or an anonymous derived table's full span on the first arm.
       const first = items.get(to.scope), later = items.get(from.scope)
+      const enclosing = value.provider === 'bigquery' && first?.kind === 'scope' && later?.kind === 'scope' &&
+        first.span.start < later.span.start && first.span.end >= later.span.end
       if (first?.kind !== 'scope' || first.setOperator || first.valuesRow ||
         later?.kind !== 'scope' || !later.setOperator || later.declarationKind ||
-        later.parent !== first.parent ||
-        value.provider === 'sqlserver' && (first.declarationKind || first.span.end > later.span.start)) {
+        later.parent !== first.parent || to.span.end > later.span.start ||
+        !enclosing && (first.declarationKind || first.span.end > later.span.start)) {
         if (to.setType || from.setType) return false
         continue
       }
