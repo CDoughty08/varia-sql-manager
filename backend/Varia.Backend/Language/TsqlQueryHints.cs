@@ -127,7 +127,12 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                         if (bindDeclarations) DeclareTable(statement, create.SchemaObjectName.BaseIdentifier, create.Definition, variable: false);
                         break;
                     case DropTableStatement drop when drop.Objects.All(Temp):
-                        foreach (var dropped in drop.Objects) temps.Remove(Key(dropped.BaseIdentifier.Value));
+                        foreach (var dropped in drop.Objects)
+                        {
+                            var key = Key(dropped.BaseIdentifier.Value);
+                            temps.Remove(key);
+                            if (bindDeclarations) droppedTemps.Add(key);
+                        }
                         break;
                     case SelectStatement { Into: { } into } select when Temp(into):
                         if (bindDeclarations) Into(select);

@@ -695,6 +695,22 @@ internal static class GoogleSqlQueryHintChecks
 
     private static void Scopes(Action<bool, string> check)
     {
+        const string sessionSql = "SELECT 7 AS k, n, s.id, n + 1 AS total FROM _SESSION.scratch AS s ORDER BY 1";
+        foreach (var extra in new string[][] { [], ["lineage"], ["trace"] })
+        {
+            var sessionProjection = Bind("DECLARE n INT64 DEFAULT 5; " + sessionSql, ["outputType", "ordinal", .. extra]);
+            check(sessionProjection.Items.Where(i => i.Kind == "output").ToArray() is
+                    [{ Type.Value.Base: "INT64" } known, { Type: null, SourceFree: null }, { Type: null }, { Type: null }] &&
+                sessionProjection.Items.Single(i => i.Kind == "ordinal").Output == known.Id &&
+                sessionProjection.Items.All(i => i.Kind != "source" && i.Origin is null && i.Relation is null) &&
+                sessionProjection.Edges.Count == 0,
+                "an unknown GoogleSQL session table keeps independent literals and ordinals without binding script variables");
+        }
+        var droppedSession = Bind("CREATE TEMP TABLE scratch(n INT64); DROP TABLE scratch; " + sessionSql,
+            ["outputType", "ordinal", "lineage"]);
+        check(droppedSession.IsIncomplete && droppedSession.Items.All(i => i.Kind != "ordinal" && i.Name?.Value != "k"),
+            "a GoogleSQL DROP tombstone cannot use the undeclared session fallback");
+
         foreach (var (prefix, source) in new[]
         {
             ("", "(SELECT 1 AS n)"), ("CREATE TEMP TABLE tmp AS SELECT 1 AS n; ", "tmp"),

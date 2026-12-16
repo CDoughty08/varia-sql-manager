@@ -252,14 +252,26 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         List<Relation> sources = [];
         var source = select.FromClause?.Source as GoogleSqlTableReference;
         var wildcard = request.WantsStars && select.Items.Any(Star);
-        if (Follow || wildcard || ctes.Count > 0 || temporary.Count > 0 ||
+        // Keep the projection of an undeclared session table without resolving its columns
+        // as script variables. The FROM clause still exists, even without a binding.
+        var detached = parent is null && definition is null &&
+            source is { ForSystemTime: null, WithOffset: null, TableSample: null } &&
+            TablePath(source.Name) is { Length: 2 } sessionPath && TempPath(sessionPath) &&
+            !temporary.ContainsKey(Key(sessionPath[1])) && (source.Alias is null || Identifier(source.Alias.Alias) is not null);
+        if (detached)
+        {
+            if (Follow) facts.Incomplete("unresolved");
+            source = null;
+        }
+        else if (Follow || wildcard || ctes.Count > 0 || temporary.Count > 0 ||
             (inserts || sets || Projects) && select.FromClause?.Source is GoogleSqlJoinTableExpression ||
             select.FromClause?.Source is GoogleSqlSubqueryTableExpression)
         {
             if (!ReadSources(select.FromClause?.Source, scope, sources)) return false;
             source = sources is [var single] ? single.Table : null;
         }
-        var inputs = wildcard && StarSources(select, sources) ? sources : null;
+        var follow = Follow && !detached;
+        var inputs = !detached && wildcard && StarSources(select, sources) ? sources : null;
         // Keep the projection contiguous for ordinal, branch and target IDs. A wildcard
         // references sources and replacement expressions emitted after all its siblings.
         List<GoogleSqlReplaceItem> replacements = [];
@@ -297,12 +309,12 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             if (ordinal.HasValue) outputs?.Add(next);
             definition?.Add(OutputName(output), next);
             var direct = types && select.GroupByClause is null && sources is [{ Definition.Types: not null }];
-            var origin = Follow || direct ? Resolve(output.Expression, sources) : null;
+            var origin = follow || direct ? Resolve(output.Expression, sources) : null;
             var inherited = direct && origin?.Output is { } from ? origin.Input.Definition?.Types?.GetValueOrDefault(from) : null;
             if (!Output(output.Expression, scope, ordinal++, infer, source, output.Alias?.Alias,
-                Follow ? origin : null, select.FromClause is not null, inherited, definition?.Types)) return false;
+                follow ? origin : null, select.FromClause is not null, inherited, definition?.Types)) return false;
         }
-        if (Follow || inputs is not null && inputs.Exists(input => input.Selected))
+        if (follow || inputs is not null && inputs.Exists(input => input.Selected))
         {
             foreach (var input in sources)
             {
@@ -317,7 +329,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     Usage: input.Definition?.ShapeOnly == true ? null : "read"))) return false;
             }
         }
-        if (Follow)
+        if (follow)
         {
             if (!Replacements(replacements, scope, sources)) return false;
             for (var i = 0; i < select.Items.Count; i++)
