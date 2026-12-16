@@ -127,6 +127,7 @@ export class QueryHintController implements Disposable {
   private readonly sessions = new Map<string, number>()
   private readonly suspended = new WeakMap<Model, number>()
   private readonly stops: (() => void)[]
+  private runIntent?: { slot: Slot; current(): boolean; stop: AbortController }
   private focused?: Slot
   private menuOwner?: Slot
   private disposed = false
@@ -253,6 +254,7 @@ export class QueryHintController implements Disposable {
     const release = () => {
       if (this.slots.get(instance) !== slot) return
       this.slots.delete(instance)
+      if (this.runIntent?.slot === slot) this.runIntent.stop.abort()
       if (this.focused === slot) this.focused = undefined
       page.removeEventListener('visibilitychange', sync)
       for (const item of subscriptions) item.dispose()
@@ -283,7 +285,10 @@ export class QueryHintController implements Disposable {
       instance.onDidChangeCursorSelection(() => this.queue(slot)),
       instance.onDidCompositionStart(() => { slot.composing = true; sync() }),
       instance.onDidCompositionEnd(() => { slot.composing = false; sync() }),
-      instance.onDidFocusEditorText(() => { this.focused = slot }),
+      instance.onDidFocusEditorText(() => {
+        this.focused = slot
+        if (this.runIntent && this.runIntent.slot !== slot) this.runIntent.stop.abort()
+      }),
       instance.onDidBlurEditorWidget(() => this.focusLost(slot))
     ]
     page.addEventListener('visibilitychange', sync)
@@ -386,6 +391,7 @@ export class QueryHintController implements Disposable {
       const doc = this.deps.documents.get(id)
       if (!doc || doc.multiMode || (doc.provider ?? 'sqlserver') !== tab.provider) this.tabs.delete(id)
     }
+    if (this.runIntent && !this.runIntent.current()) this.runIntent.stop.abort()
     let changed = false
     for (const slot of this.slots.values()) {
       const next = this.binding(slot)
@@ -623,7 +629,7 @@ export class QueryHintController implements Disposable {
     if (tools && facts?.executions && facts.items.length <= limit && runs?.executionContext(id) &&
       this.deps.queries.canExecute(id) && selections.length === 1 && selections[0].start === selections[0].end) {
       const active = facts.executions.find(({ span }) => span.start <= caret && caret < span.end)
-        ?? facts.executions.find(({ span }) => caret === span.end)
+        ?? facts.executions.find(({ span }) => caret === span.end && (caret === text.length || /[\s;]/.test(text[caret])))
       for (const anchor of facts.executions) {
         const { start } = anchor.span
         if (values['textEditor.queryHints.run.readsOnly'] && !anchor.verifiedRead ||
@@ -639,11 +645,19 @@ export class QueryHintController implements Disposable {
           icon: values['textEditor.queryHints.appearance.icons'] ? 'play' : undefined,
           priority: values['textEditor.queryHints.run.priority'],
           action: actions.push(() => {
-            const revision = this.tabs.get(id)?.runRevision ?? 0
-            return reviewAndRun(this.deps, tools, this.runReview, runs, id, binding.provider, editor, model,
-              anchor, execution => this.slots.get(editor) === slot && sameBinding(binding, this.binding(slot, execution)) &&
+            const revision = this.tabs.get(id)?.runRevision ?? 0, execution = this.deps.queries.executionVersion(id)
+            // Only a new click may replace a pending resolution. Parking an editor retires the
+            // old gesture, even if it returns with the same model and connection.
+            this.runIntent?.stop.abort()
+            const intent = { slot, stop: new AbortController(),
+              current: () => this.slots.get(editor) === slot && sameBinding(binding, this.binding(slot, execution)) &&
                 (this.tabs.get(id)?.runRevision ?? 0) === revision &&
-                resolveHintMode(this.deps.settings.getSnapshot().values, 'run', this.view(slot, binding)).mode !== 'off')
+                resolveHintMode(this.deps.settings.getSnapshot().values, 'run', this.view(slot, binding)).mode !== 'off' }
+            this.runIntent = intent
+            return reviewAndRun(this.deps, tools, this.runReview, runs, id, binding.provider, editor, model,
+              anchor, intent.current, intent.stop.signal).finally(() => {
+              if (this.runIntent === intent) this.runIntent = undefined
+            })
           }) - 1 })
       }
     }

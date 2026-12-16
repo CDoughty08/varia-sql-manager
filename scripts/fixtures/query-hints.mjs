@@ -313,8 +313,9 @@ async function checkRunReview(page, mod, application, languageCalls, provider, c
   for (const [mode, kind, statement, line] of [['detailed', 'SELECT', 'SELECT 42', 2], ['compact', 'DELETE', hintWrite, 1]]) {
     await settings(page, { 'run.review': mode })
     await actions.filter({ hasText: 'Run ' + kind }).click()
-    const { dialog, sql } = queryRunReview(page, kind)
+    const { dialog, target, sql } = queryRunReview(page, kind)
     await expect(dialog).toBeVisible()
+    await expect(target).toHaveCSS('white-space', 'pre-wrap')
     await expect(sql).toHaveText(statement)
     expect((await languageCalls('language.resolveStatement')).at(-1).params).toMatchObject({ line, column: 1, mode: 'execute' })
     await dialog.screenshot({ path: imagePath(provider + '-review-' + mode) })
@@ -958,7 +959,9 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
 
   await settings(page, {
     defaultMode: 'always', 'outputType.mode': null, 'nullability.mode': null, 'ordinal.mode': null, 'appearance.labels': null,
-    'describeSchema.mode': 'off',
+    // A temporary reveal of an on-demand statement action legitimately needs new
+    // graph facts. Keep this check scoped to style changes on the same projections.
+    'describeSchema.mode': 'off', 'run.mode': 'off',
     'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null, 'lineage.mode': null,
     'implicitConversion.mode': null, 'narrowing.mode': null,
     'starCount.mode': null, 'starPreview.mode': null, 'starAction.mode': null,
@@ -1013,6 +1016,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await settings(page, { defaultMode: 'statement', 'outputType.scope': null, 'nullability.scope': null, 'ordinal.scope': null })
   await expect(labels(page)).toHaveText(complete)
   expect(await requests()).toHaveLength(analyzed)
+  await settings(page, { 'run.mode': null })
   await palette(page, 'Toggle Query Hints for This Tab')
   await expect(labels(page)).toHaveCount(0)
   await palette(page, 'Toggle Query Hints for This Tab')

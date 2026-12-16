@@ -214,6 +214,7 @@ matching output types and nullability. Keep **Use SQL Server described schemas**
 An inspection identifies conflicts with local inference. Editing, reconnecting, changing the target or
 rebuilding its index discards the response. Revealing hints and turning on either setting never send a
 description request.
+
 ### Read a BigQuery estimate
 
 With dry-run diagnostics enabled, pause after editing a single GoogleSQL query. **Estimated bytes scanned**,

@@ -58,7 +58,10 @@ describe('positioned execution', () => {
   })
 
   function arrange(change = '') {
-    const provider = change === 'project' ? 'bigquery' : 'sqlserver'
+    const provider = change === 'project' || change === 'adjacent-bigquery' ? 'bigquery' : 'sqlserver'
+    const adjacent = change.startsWith('adjacent-')
+    const input = adjacent ? text.replace('; ', ';') : text
+    const at = input.indexOf('SELECT')
     let version = 3, revision = 1, execution = 7, current = true, allowed = true
     let invalidate = () => {}, swap = () => {}, activeId = 'tab'
     const listeners = new Set<() => void>()
@@ -77,7 +80,7 @@ describe('positioned execution', () => {
       if (change === 'revision-' + name) revision++
       if (change === 'edit-' + name) version++
     }
-    const model = { getValue: () => text, getVersionId: () => version, getPositionAt: position, isDisposed: () => false }
+    const model = { onDidChangeContent: () => ({ dispose: vi.fn() }), getValue: () => input, getVersionId: () => version, getPositionAt: position, isDisposed: () => false }
     const dispose = vi.fn()
     const editor = {
       onWillChangeModel: (fn: () => void) => { swap = fn; return { dispose: vi.fn() } },
@@ -90,12 +93,19 @@ describe('positioned execution', () => {
       allowed = args.lens.current()
     })
     const owner = {
-      documents: { subscribe, get: () => ({ connectionId: 'c', database: 'db' }), getSnapshot: () => ({ activeId }) },
-      settings: { getSnapshot: () => ({ revision, values: { 'textEditor.queryHints.run.readsOnly': true } }) },
+      documents: { subscribe, get: () => ({ connectionId: 'c', database: change === 'spaces' ? 'Sales  East' : 'db' }), getSnapshot: () => ({ activeId }) },
+      settings: { subscribe, getSnapshot: () => ({ revision, values: { 'textEditor.queryHints.run.readsOnly': true } }) },
       queries: { subscribe, canExecute: () => true, execute, executionVersion: () => execution },
       connections: { subscribe, get: () => ({ server: 'test', options: { project: 'billing-project' } }) }, notifications: { notify: vi.fn() }
     }
-    const resolvePositioned = vi.fn(async () => { step('resolve'); return { ...scope, dialect: provider } })
+    const resolvePositioned = vi.fn(async (_sql: string, _line: number, column: number) => {
+      step('resolve')
+      // Both caret resolvers include the previous statement's one-past-end column.
+      if (adjacent && column === at + 1) return { ...scope, dialect: provider, effectiveSql: input.slice(0, at) }
+      return { ...scope, dialect: provider,
+        primaryRange: { ...scope.primaryRange, startColumn: at + 1, endColumn: input.length + 1 },
+        lineMap: [{ ...scope.lineMap[0], sourceStartColumn: at + 1 }] }
+    })
     const tools = {
       statementPreview: () => ({ resolvePositioned }),
       sqlFormatting: { maybeFormatOnExecute: vi.fn(async () => { step('format'); return change === 'applied' || change === 'aborted' ? change : 'unchanged' }) },
@@ -108,8 +118,8 @@ describe('positioned execution', () => {
     }
     const ask = vi.fn(async () => { step('review'); return change !== 'cancel' })
     const runs = { executionContext: () => ({ current: () => current, request: { session: 'initial', schema: false } }) }
-    const args = [owner, tools, { ask }, runs, 'tab', provider, editor, model,
-      { ...anchor, verifiedRead: change !== 'unverified' }, () => true] as unknown as Parameters<typeof reviewAndRun>
+    const args = [owner, tools, { ask, answer: vi.fn() }, runs, 'tab', provider, editor, model,
+      { ...anchor, span: { start: at, end: input.length }, verifiedRead: change !== 'unverified' }, () => true] as unknown as Parameters<typeof reviewAndRun>
     return { run: () => reviewAndRun(...args), ask, resolvePositioned, execute, dispose, allowed: () => allowed }
   }
 
@@ -123,6 +133,23 @@ describe('positioned execution', () => {
     }))
     expect(f.allowed()).toBe(true)
     expect(f.dispose).toHaveBeenCalledOnce()
+  })
+
+  it.each(['sqlserver', 'bigquery'])('resolves the adjacent %s read without borrowing the write or shifting its map', async provider => {
+    const f = arrange('adjacent-' + provider)
+    await f.run()
+    const sql = text.replace('; ', ';'), column = sql.indexOf('SELECT') + 1
+    expect(f.resolvePositioned).toHaveBeenCalledWith(sql, 1, column + 1, provider, 'c')
+    expect(f.ask).toHaveBeenCalledWith(expect.objectContaining({ sql: 'SELECT 2', detail: expect.stringContaining('column ' + column) }))
+    expect(f.execute).toHaveBeenCalledWith('tab', undefined, undefined, expect.objectContaining({
+      sql: 'SELECT 2', startColumn: column, lineMap: [{ ...scope.lineMap[0], sourceStartColumn: column }]
+    }))
+  })
+
+  it('preserves significant whitespace in the reviewed SQL Server destination', async () => {
+    const f = arrange('spaces')
+    await f.run()
+    expect(f.ask).toHaveBeenCalledWith(expect.objectContaining({ target: 'SQL Server · test / Sales  East' }))
   })
 
   it('reviews the BigQuery billing project and exact statement even with a display alias', async () => {
