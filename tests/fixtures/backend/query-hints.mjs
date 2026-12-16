@@ -334,7 +334,9 @@ export const inspectionSample = provider => {
   const stage = sql ? '#stage' : 'stage'
   const table = sql ? 'dbo.Orders' : '`varia-fake.sales.orders`'
   return [
-    sql ? 'CREATE TABLE #stage (id int);' : 'CREATE TEMP TABLE stage (id INT64);',
+    // Leave room for a full read or write action beside the name in a split editor.
+    sql ? 'CREATE TABLE' : 'CREATE TEMP TABLE',
+    sql ? '  #stage (id int);' : '  stage (id INT64);',
     `INSERT INTO ${stage} VALUES (1);`,
     'WITH sales AS (',
     `    SELECT id FROM ${stage}`,

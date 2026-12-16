@@ -62,7 +62,7 @@ describe('Describe output schema IPC', () => {
   })
 })
 
-function fixture(budget = new HintCacheBudget()) {
+function fixture(budget = new HintCacheBudget(), source = text) {
   const quickInput = new QuickInputService({ capture: () => null, restore: vi.fn() })
   const describe = vi.fn<VariaApi['languageDescribeOutput']>(async () => ({ ok: true, value: schema }))
   const cancel = vi.fn<VariaApi['languageCancel']>(async () => ({ ok: true, value: { cancelled: 1 } }))
@@ -75,7 +75,7 @@ function fixture(budget = new HintCacheBudget()) {
   const changes = new Emitter<void>(), cursor = new Emitter<void>()
   const event = (f: () => void) => changes.subscribe(f)
   const model = {
-    isDisposed: () => false, getVersionId: () => state.version, getValue: vi.fn(() => text), getValueLength: () => text.length,
+    isDisposed: () => false, getVersionId: () => state.version, getValue: vi.fn(() => source), getValueLength: () => source.length,
     getPositionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 }), onWillDispose: event, onDidChangeContent: event
   }
   const editor = {
@@ -138,6 +138,24 @@ describe('explicit SQL Server schema requests', () => {
     signal.emit()
     expect(service.evidence(owner)).toBeUndefined()
     expect(describe).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a long alias searchable and exposes clipped type and nullability in the row tooltip', async () => {
+    const name = 'W'.repeat(124) + 'tail'
+    const expression = 'CAST(1 AS tinyint)'
+    const sql = 'SELECT ' + expression + ' AS [' + name + ']'
+    const { service, quickInput, owner, describe } = fixture(undefined, sql)
+    describe.mockResolvedValueOnce({ ok: true, value: {
+      status: 'available', version: 1, statement: { start: 0, end: sql.length },
+      columns: [{ ordinal: 1, span: { start: 7, end: 7 + expression.length }, name, type: { base: 'tinyint' }, nullable: false }]
+    } })
+    const pending = service.describe(owner)
+    quickInput.accept(1)
+    await pending
+    quickInput.filter('tail')
+    expect(quickInput.getSnapshot().rows[0].item).toMatchObject({
+      label: '1 · ' + name, description: 'tinyint · Not null', tooltip: '1 · ' + name + ' · tinyint · Not null'
+    })
   })
 
   it('keeps the full server and database visible through filtering and keyboard selection before consent', async () => {

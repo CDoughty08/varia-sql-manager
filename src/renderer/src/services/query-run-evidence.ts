@@ -166,20 +166,17 @@ export class QueryRunEvidenceService implements Disposable {
       o.omitSchema = true
       if (!o.dispatched) o.request = { ...o.request, schema: false }
       if (o.value?.schema) {
-        const { schema: _schema, schemaEnd: _end, ...summary } = o.value
-        o.value = summary
-        this.budget.shrink(o, summary)
+        o.value = this.withoutSchema(o, o.value)
         this.emit(id)
       }
     }
     if (o.value?.grid && !this.gridLive(o)) this.releaseGrid(o)
   }
 
-  executionStarted(id: string) {
-    // Execution version is part of the editor binding even when there is no previous result.
-    const visible = this.captures.get(id)?.value
-    this.invalidate(id)
-    if (!visible) this.emit(id)
+  private withoutSchema(o: Origin, value: QueryRunEvidence) {
+    const { schema: _schema, schemaEnd: _end, ...summary } = value
+    this.budget.shrink(o, summary)
+    return summary
   }
 
   invalidate(id: string) {
@@ -348,10 +345,14 @@ export class QueryRunEvidenceService implements Disposable {
       ...!o.omitSchema && set && proof.schema?.length === set.columns.length
         ? { schema: proof.schema.map(({ ordinal: _ordinal, ...facets }) => facets), schemaEnd: schemaTerminator(o, o.start + proof.end) } : {}
     }
-    if (!this.budget.retain(o, value, () => this.invalidate(id))) return this.invalidate(id)
-    o.value = value
+    // Evicting another owner may synchronously start a new run or revoke individual facets.
+    const retained = this.budget.retain(o, value, () => this.invalidate(id))
+    if (this.captures.get(id) !== o) return
+    if (!retained || !this.matches(o)) return this.invalidate(id)
+    o.value = o.omitSchema && value.schema ? this.withoutSchema(o, value) : value
     if (grid && entry) {
       o.handle = entry.handle
+      if (!this.gridLive(o)) return this.releaseGrid(o)
       o.stop = entry.handle.subscribe(() => { if (o.value?.grid && !this.gridLive(o)) this.releaseGrid(o) })
     }
     this.emit(id)

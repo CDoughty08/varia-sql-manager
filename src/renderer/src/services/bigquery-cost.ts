@@ -195,6 +195,7 @@ interface Entry {
   /** Temporary estimate override while holding Ctrl+Shift to preview a single resolved statement. */
   previewSeq?: number
   previewActive?: boolean
+  previewInspection?: object
   previewPrior?: EstimateState
   previewCached?: { readonly sql: string; readonly dataset?: string; readonly paramSig?: string; readonly result: BigQueryDryRunResult }
   /** A ticket is never reconstructed from the chip or the approval cache. */
@@ -334,10 +335,25 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     const entry = this.entries.get(tabId)
     if (!entry) return
     this.hintBudget.release(entry)
+    entry.previewInspection = undefined
     entry.ticket = undefined
     if (entry.evidence) {
       entry.evidence = undefined
       this.hintChanges.emit(tabId)
+    }
+  }
+
+  /** Moving focus into an inspector ends Ctrl+Shift. Keep only its matching preview
+   * ticket alive until it closes. All other invalidations still retire it immediately. */
+  holdStatementEstimate(tabId: string, model: Monaco.editor.ITextModel, evidence: BigQueryEstimateEvidence) {
+    const entry = this.entries.get(tabId)
+    if (!entry || evidence.kind !== 'statement' || this.hintEvidence(tabId, model) !== evidence) return
+    const owner = {}
+    entry.previewInspection = owner
+    return () => {
+      if (entry.previewInspection !== owner) return
+      entry.previewInspection = undefined
+      if (!entry.previewActive) this.invalidateHintEvidence(tabId)
     }
   }
 
@@ -898,7 +914,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   clearStatementPreview(tabId: string): void {
     const entry = this.entries.get(tabId)
     if (!entry) return
-    if (entry.ticket?.kind === 'statement') this.invalidateHintEvidence(tabId)
+    if (entry.ticket?.kind === 'statement' && !entry.previewInspection) this.invalidateHintEvidence(tabId)
     const wasActive = !!entry.previewActive
     entry.previewSeq = (entry.previewSeq ?? 0) + 1
     entry.previewActive = false
