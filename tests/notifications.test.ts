@@ -273,14 +273,17 @@ describe('notification service', () => {
     notifications.notify({ ...notice, onDismiss: () => {} })
     notifications.notify({ ...notice, priority: 'high' })
     notifications.notify({ ...notice, autoHide: false })
+    // Another source's notice with the same sentence stays apart, so neither source's dismiss by id takes the other's.
+    const grouped = notifications.notify({ ...notice, group: 'sql-formatting.failure' })
     notifications.notify({ severity: 'error', message: 'Failed.', report: { code: 'SQL_ERROR', details: { number: 1 } } })
     notifications.notify({ severity: 'error', message: 'Failed.', report: { code: 'SQL_ERROR', details: { number: 2 } } })
     const snapshot = notifications.getSnapshot()
-    expect(snapshot.visible.length + snapshot.queued).toBe(10)
+    expect(snapshot.visible.length + snapshot.queued).toBe(11)
     expect(snapshot.visible.every(toast => toast.count === undefined)).toBe(true)
-    // The same report counts up, and a queued repeat stays queued.
+    // The same report counts up, and a queued repeat stays queued; so does a repeat in the same group.
     notifications.notify({ severity: 'error', message: 'Failed.', report: { code: 'SQL_ERROR', details: { number: 2 } } })
-    expect(notifications.getSnapshot().queued).toBe(7)
+    expect(notifications.notify({ ...notice, group: 'sql-formatting.failure' })).toBe(grouped)
+    expect(notifications.getSnapshot().queued).toBe(8)
     notifications.clear()
     expect(notifications.getSnapshot()).toMatchObject({ visible: [], queued: 0, tucked: false })
   })
@@ -608,9 +611,9 @@ describe('Connect fixes', () => {
 describe('notification docs', () => {
   const read = (path: string) => readFileSync(join(__dirname, '..', path), 'utf8')
   it('name every condition for counting a repeat up that sameNotice checks', () => {
-    // sameNotice compares severity, sentence, report, priority and autoHide, and refuses actions but not Copy details.
+    // sameNotice compares group, severity, sentence, report, priority and autoHide, and refuses actions but not Copy details.
     const architecture = read('docs/architecture.md').replace(/\s+/g, ' ')
     const rule = /count an unkeyed repeat \(([^)]*\))/.exec(architecture)?.[1] ?? ''
-    for (const term of ['severity', 'sentence', 'details', '`priority`', '`autoHide`', 'no actions', 'Copy details is not one', '`onDismiss`', '`onMount`']) expect(rule).toContain(term)
+    for (const term of ['`group`', 'severity', 'sentence', 'details', '`priority`', '`autoHide`', 'no actions', 'Copy details is not one', '`onDismiss`', '`onMount`']) expect(rule).toContain(term)
   })
 })

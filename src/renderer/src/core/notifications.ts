@@ -20,6 +20,11 @@ export interface ToastInput {
    * toast's id and place, so focus and the pointer stay on it and a held toast stays held; its time starts over.
    */
   readonly key?: string
+  /**
+   * The source an unkeyed repeat belongs to: a repeat counts up only on a toast of the same group, so a service that
+   * dismisses its own toast by id never takes down another source's notice with the same sentence folded into it.
+   */
+  readonly group?: string
   /** High-priority toasts preempt non-high toasts in the visible stack and automatically untuck hidden notifications. */
   readonly priority?: ToastPriority
   /** Explicitly controls whether the toast auto-hides, overriding the default severity/action rule. */
@@ -58,7 +63,7 @@ export const notificationLimits = { visible: 3, queued: 20, message: 500, action
 const bounded = (text: string) => text.length > notificationLimits.message ? text.slice(0, notificationLimits.message - 1) + '…' : text
 const sameReport = (a: ToastInput['report'], b: ToastInput['report']) => a === b || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b))
 /**
- * Whether an unkeyed toast repeats one already there (same severity, sentence, details, priority and autoHide), so a notice raised again
+ * Whether an unkeyed toast repeats one already there (same group, severity, sentence, details, priority and autoHide), so a notice raised again
  * counts up one toast instead of stacking copies. Keyed toasts already replace their own. A toast with actions is never
  * merged: two toasts can share a sentence and button labels yet act on different things (Move beside for two runs), and
  * merging would keep only the newest callbacks; a report's Copy details is not an action, so a repeated error with the same
@@ -67,7 +72,7 @@ const sameReport = (a: ToastInput['report'], b: ToastInput['report']) => a === b
 const sameNotice = (toast: Toast, input: ToastInput, message: string) => toast.key === undefined && input.key === undefined
   && !toast.actions?.length && !input.actions?.length
   && !toast.onDismiss && !input.onDismiss && !toast.onMount && !input.onMount
-  && toast.severity === input.severity && toast.message === message && toast.priority === input.priority && toast.autoHide === input.autoHide
+  && toast.group === input.group && toast.severity === input.severity && toast.message === message && toast.priority === input.priority && toast.autoHide === input.autoHide
   && sameReport(toast.report, input.report)
 /** Whether a toast leaves by itself. */
 export const autoHides = (toast: ToastInput) => toast.autoHide !== undefined ? toast.autoHide : toast.severity !== 'error' && !toast.actions?.length

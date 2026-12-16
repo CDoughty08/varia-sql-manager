@@ -363,6 +363,11 @@ export const MAX_SCOPED_LAST_REPORTS = 64
 
 /** Failure toasts whose editors are remembered: well above the toasts that can be shown and waiting at once. */
 const MAX_TRACKED_FAILURES = 64
+/**
+ * The merge group of formatter failure toasts: a repeat counts up only among them, so a failure the formatter takes down by
+ * id is always its own, never another source's notice with the same sentence (a Set Default error while the backend is down).
+ */
+const FORMAT_FAILURE_GROUP = 'sql-formatting.failure'
 
 /** Which run raised an editor's notice that names skipped lines: one over the whole script, or one over a range. */
 type LineNoticeScope = 'document' | 'range'
@@ -784,11 +789,11 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
    * A formatter failure (unavailable, a backend error, an aborted run). It never leaves by itself, and the editor's next
    * run makes it obsolete, so it takes the place of that editor's previous failure: a script whose abort reason names a
    * different size each run keeps one. It stays unkeyed, so the same failure from several editors counts up on one toast,
-   * which goes once none of them still has it as its latest.
+   * which goes once none of them still has it as its latest; its group keeps other sources' notices out of that toast.
    */
   private notifyFailure(model: editor.ITextModel, input: ToastInput, replacesLineNotices: boolean, docId?: string): void {
     this.clearLineNotices(model, replacesLineNotices)
-    const id = this.notifications?.notify(input)
+    const id = this.notifications?.notify({ ...input, group: FORMAT_FAILURE_GROUP })
     if (typeof id !== 'number' || id <= 0) return
     this.releaseFailure(model, id)
     let owners = this.failureOwners.get(id)

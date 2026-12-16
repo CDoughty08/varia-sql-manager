@@ -4924,6 +4924,31 @@ describe('SqlFormattingService notices', () => {
     }
   })
 
+  it('never folds a formatter failure into another source\'s notice with the same sentence, or takes that notice down', async () => {
+    const { notifications, formatSql, svc } = setup()
+    const errors = () => notifications.getSnapshot().visible.filter(toast => toast.severity === 'error').map(toast => [toast.message, toast.count, toast.group])
+    const down = 'The SQL backend is not running.'
+    const a = createFakeCodeEditor(createFakeModel('select 1').model)
+    const doc: QueryDocument = { id: 'fold-a', name: 'A.sql', dirty: true, savedVersionId: null, database: 'master' }
+    try {
+      // Set Default (or any other caller) fails while the backend is down, then a Format Document fails the same way.
+      const other = notifications.notify({ severity: 'error', message: down })
+      formatSql.mockResolvedValueOnce({ ok: false, error: down })
+      await svc.formatDocument(a.editor, doc)
+      // The other way round too: another source's repeat counts up on its own notice, not on the formatter's.
+      notifications.notify({ severity: 'error', message: down })
+      expect(errors()).toEqual([[down, 2, undefined], [down, undefined, 'sql-formatting.failure']])
+      // The backend is back: the editor's next whole-script run completes and takes down only its own failure.
+      formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult('SELECT 1') })
+      await svc.formatDocument(a.editor, doc)
+      expect(errors()).toEqual([[down, 2, undefined]])
+      expect(notifications.getSnapshot().visible.find(toast => toast.severity === 'error')?.id).toBe(other)
+    } finally {
+      svc.dispose()
+      notifications.dispose()
+    }
+  })
+
   it('leaves a warning dismissed or cleared while a save\'s format was running gone when the save prompt is cancelled', async () => {
     const { notifications, formatSql, svc } = setup({ 'textEditor.sqlFormatting.formatOnSave': true })
     const keyed = () => notifications.getSnapshot().visible.filter(toast => toast.key !== undefined).map(toast => toast.message)
