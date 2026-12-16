@@ -176,10 +176,10 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         {
             var wildcard = stars && query.SelectElements.Any(element => element is SelectStarExpression);
             if (!Projections && !trace && !lineage && !wildcard) return;
-            // Keep local declarations visible even when their consumer joins another table.
+            // A join leaves literal types and sort positions intact. Sources validates every
+            // input, and Project cannot use single-table metadata for a multi-input SELECT.
             if (!wildcard && !Flat(query) && !trace && !lineage &&
-                query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference] &&
-                !HasJoinedLocal(query.FromClause, select.WithCtesAndXmlNamespaces))
+                query.FromClause?.TableReferences is not ([QueryDerivedTable or VariableTableReference or QualifiedJoin] or { Count: > 1 }))
             {
                 facts.Incomplete("unsupported");
                 return;
@@ -241,7 +241,9 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     {
         var parts = expression is ColumnReferenceExpression { ColumnType: ColumnType.Regular } columnRef
             ? columnRef.MultiPartIdentifier?.Identifiers : null;
-        var name = scalar?.ColumnName?.Value ?? (parts is { Count: > 0 } ? parts[^1].Value : null);
+        // COLLATE keeps its operand for lineage but the expression has no implicit column name.
+        var name = scalar?.ColumnName?.Value ??
+            (parts is { Count: > 0 } && expression is ColumnReferenceExpression { Collation: null } ? parts[^1].Value : null);
         if (name is not null && !QueryHintRequest.SafeLabel(name, 128))
         {
             facts.Incomplete("unsupported");
