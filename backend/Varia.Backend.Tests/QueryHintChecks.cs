@@ -318,6 +318,41 @@ internal static class QueryHintChecks
         for (int i = 1; i <= 86; i++) metadata.Add(new QueryHintItem(i, "source", new(7, 8), Scope: 0, Name: new(name, "syntax")));
         check(new[] { items, edges, metadata }.All(f => f.Build() is { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"], IsIncomplete: true }),
             "item, edge and UTF-8 metadata budgets drop whole graphs");
+        var preview = new QueryHintBuilder(request with { Families = ["starPreview"] }, 0);
+        var labels = Enumerable.Range(0, 100).Select(i => "col" + i).ToArray();
+        check(!preview.Project(new(["db", "dbo", "t"], labels, [.. Enumerable.Repeat(name, labels.Length)])) &&
+            preview.Build() is { Projections: null, Reasons: ["budget"] }, "star preview types count against the UTF-8 metadata budget");
+        var count = new QueryHintBuilder(request with { Families = ["starCount"] }, 0);
+        var many = Enumerable.Range(0, QueryHintBuilder.MaxItems).Select(i => "col" + i).ToArray();
+        check(count.Project(new(["db", "dbo", "T"], many)) && !count.Project(new(["db", "dbo", "t"], ["extra"])) &&
+            count.Build() is { Projections: null, Reasons: ["budget"] }, "projection limits are cumulative across exact paths");
+        var orphan = new QueryHintBuilder(request with { Families = ["starAction"] }, 0);
+        orphan.Project(new(["db", "schema", "T"], ["x"]));
+        try { orphan.Build(); check(false, "unreferenced projection escaped"); }
+        catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "only a linked star may carry a complete projection"); }
+        var links = NewFacts();
+        int[] inputs = [.. Enumerable.Range(1, QueryHintBuilder.MaxStarSources)];
+        foreach (var id in inputs) links.Add(new QueryHintItem(id, "source", new(7, 8), Scope: 0, Local: true));
+        for (int i = 0; i <= QueryHintBuilder.MaxEdges / inputs.Length; i++)
+            links.Add(new QueryHintItem(inputs.Length + i + 1, "star", new(7, 8), Scope: 0, Sources: inputs));
+        check(links.Build() is { Items.Count: 0, Reasons: ["budget"] },
+            "many stars sharing a small set of sources cannot bypass the reference budget");
+        foreach (var addStar in new[] { true, false })
+        {
+            var combined = NewFacts();
+            foreach (var id in inputs) combined.Add(new QueryHintItem(id, "source", new(7, 8), Scope: 0, Local: true));
+            combined.Add(new QueryHintItem(100, "expression", new(7, 8), Scope: 0));
+            for (int i = 0; i < QueryHintBuilder.MaxEdges / inputs.Length; i++)
+                combined.Add(new QueryHintItem(101 + i, "star", new(7, 8), Scope: 0, Sources: inputs));
+            for (int i = 1; i <= QueryHintBuilder.MaxEdges % inputs.Length; i++)
+                combined.Add(new QueryHintEdge("contributes", i, 100, "syntax"));
+            check(combined.Build().Items.Count > 0, "mixed references fit exactly at the graph edge limit");
+            var accepted = addStar
+                ? combined.Add(new QueryHintItem(200, "star", new(7, 8), Scope: 0, Source: 1))
+                : combined.Add(new QueryHintEdge("contributes", inputs[^1], 100, "syntax"));
+            check(!accepted && combined.Build() is { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"] },
+                "a star or edge beyond the combined graph limit drops the entire graph");
+        }
         foreach (var invalid in new QueryHintItem[]
         {
             new(1, "source", new(7, 8), Scope: 0, Name: new("a\u202eb", "syntax")),
@@ -328,6 +363,10 @@ internal static class QueryHintChecks
             new(1, "output", new(7, 8), Scope: 0, Form: "column", AliasEnd: 7),
             new(1, "ordinal", new(7, 8), Scope: 0, Output: 2, Clause: "orderBy"),
             new(1, "source", new(7, 8), Scope: 0, Output: 2, Clause: "orderBy"),
+            new(1, "source", new(7, 8), Scope: 0, Path: ["db", "dbo", "t"]),
+            new(1, "star", new(7, 8), Scope: 0, Sources: [1, 1]),
+            new(1, "star", new(7, 8), Scope: 0, Source: 1, Sources: [1, 2]),
+            new(1, "output", new(7, 8), Scope: 0, Local: true),
             new(1, "output", new(7, 9), Scope: 0), new(1, "expression", new(7, 8), Scope: 9)
         })
         {

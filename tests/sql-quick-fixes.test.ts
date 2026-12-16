@@ -21,8 +21,10 @@ import {
   quickFixFormatStatementCommand,
   quickFixNormalizeAsCommand,
   quickFixQualifyColumnsCommand,
-  SqlQuickFixService
+  SqlQuickFixService,
+  type BigQueryStarQueries
 } from '../src/renderer/src/editor/sql-quick-fixes'
+import type { QueryState } from '../src/renderer/src/services/queries'
 import { registerSqlModel, unregisterSqlModel } from '../src/renderer/src/explorer/peek-editor'
 import { listenIndexChanged } from '../src/renderer/src/search/index-changed'
 import { googleSqlLanguageId } from '../src/renderer/src/languages/googlesql'
@@ -241,6 +243,24 @@ describe('expand-star helper (T-SQL & BigQuery)', () => {
     expect(dup.replacement).toBe('sales.Orders.Id, sales.Orders.Total, archive.Orders.Id, archive.Orders.ArchivedAt')
   })
 
+  it('never sends a literal SQL Server schema named * as the omitted-schema sentinel', async () => {
+    const { lookup, requests } = makeTableLookup({
+      'AppData.dbo.Orders': makeAnswer(['AppData', 'dbo', 'Orders'], [sqlCol('Id')])
+    })
+    for (const table of ['[*].[Orders]', 'AppData.[*].Orders', 'Orders', 'AppData..Orders']) {
+      const sql = 'SELECT * FROM ' + table
+      const defaults = { database: 'AppData', defaultSchema: table.includes('[*]') ? 'dbo' : '*' }
+      const result = await expandStarAtOffset(sql, sql.indexOf('*'), { dialect: 'sqlserver', defaults, lookup })
+      expect(result.status).toBe('unresolvedSource')
+      expect(result.canRefresh).toBe(false)
+    }
+    expect(requests).toEqual([])
+    const explicit = 'SELECT * FROM dbo.Orders'
+    expect((await expandStarAtOffset(explicit, explicit.indexOf('*'), {
+      dialect: 'sqlserver', defaults: { database: 'AppData', defaultSchema: '*' }, lookup
+    })).replacement).toBe('Id')
+  })
+
   it('supports T-SQL TOP, DISTINCT, schema.table.*, db..table, and USE db switches', async () => {
     const { lookup } = makeTableLookup({
       'Billing.dbo.Invoices': makeAnswer(['Billing', 'dbo', 'Invoices'], [sqlCol('InvoiceId'), sqlCol('Amount')])
@@ -300,6 +320,44 @@ describe('expand-star helper (T-SQL & BigQuery)', () => {
       lookup
     })
     expect(cycleRes.status).toBe('unresolvedSource')
+  })
+
+  it('preserves complete GoogleSQL REPLACE expressions with array, type and call commas', async () => {
+    const first = 'ARRAY<STRUCT<a INT64, b STRING>>[STRUCT(1, "a,b"), STRUCT(2, "c")]'
+    const second = '[1, 2, [3, 4][OFFSET(0)]]'
+    const sql = `WITH t AS (SELECT 1 AS x, 2 AS y) SELECT * REPLACE (${second} AS y, ${first} AS x) FROM t`
+    const result = await expandStarAtOffset(sql, sql.indexOf('*'), { dialect: 'bigquery', defaults: {} })
+    expect(result.replacement).toBe(`${first} AS x, ${second} AS y`)
+  })
+
+  it.each([
+    'EXCEPT (absent) REPLACE (1 AS x)', 'EXCEPT (x,)',
+    'REPLACE (1, 2 AS x)', 'REPLACE (AS x)', 'REPLACE (1 AS x,)', 'REPLACE ()', 'REPLACE ([1, 2 AS x)',
+    'REPLACE (1 AS x, 2 AS X)', 'REPLACE (1 AS absent)', 'REPLACE (1 AS x) REPLACE (2 AS y)',
+    'EXCEPT (x) REPLACE (1 AS x)', 'REPLACE (1 AS x AS y)', 'REPLACE (1 AS `prefix.x`)'
+  ])('never expands a partially understood wildcard with %s', async modifier => {
+    const sql = `WITH t AS (SELECT 1 AS x, 2 AS y) SELECT * ${modifier} FROM t`
+    const result = await expandStarAtOffset(sql, sql.indexOf('*'), { dialect: 'bigquery', defaults: {} })
+    expect(result.replacement).toBeUndefined()
+  })
+
+  it.each(['[r.a, r.b]', 'ARRAY<STRUCT<a INT64, b INT64>>[STRUCT(r.a, r.b)]'])('keeps a derived GoogleSQL %s as one named column', async expression => {
+    const sql = `SELECT * FROM (SELECT ${expression} AS arr, 9 AS a FROM (SELECT 1 AS a, 2 AS b) r) d`
+    const result = await expandStarAtOffset(sql, sql.indexOf('*'), { dialect: 'bigquery', defaults: {} })
+    expect(result.replacement).toBe('arr, a')
+  })
+
+  it('rejects ambiguous REPLACE names and invalid nested substitutions', async () => {
+    for (const sql of [
+      'WITH t AS (SELECT 1 AS `prefix.x`) SELECT * REPLACE (2 AS x) FROM t',
+      'WITH t AS (SELECT 1 AS x) SELECT * REPLACE (2 AS x) FROM t a CROSS JOIN t b',
+      'WITH t AS (SELECT 1 AS x), u AS (SELECT * REPLACE (2 AS y) FROM t) SELECT * FROM u',
+      'WITH t AS (SELECT 1 AS x), u AS (SELECT * EXCEPT (absent) FROM t) SELECT * FROM u',
+      'SELECT * FROM (SELECT [r.a, r.b AS arr FROM (SELECT 1 AS a, 2 AS b) r) d'
+    ]) {
+      const result = await expandStarAtOffset(sql, sql.lastIndexOf('*'), { dialect: 'bigquery', defaults: {} })
+      expect(result.replacement).toBeUndefined()
+    }
   })
 
   it('expands BigQuery SELECT * with EXCEPT, REPLACE, backticks, nested STRUCT filtering, and pseudo-column exclusion', async () => {
@@ -864,6 +922,17 @@ describe('expand-star helper (T-SQL & BigQuery)', () => {
     expect(useA.replacement).toBe('FromA')
     expect(useB.status).toBe('ok')
     expect(useB.replacement).toBe('FromB')
+    // USE follows a complete statement even when no newline separates the tokens.
+    for (const prefix of ['SELECT 1 USE B;', 'SELECT 1 AS [USE] USE [B]', 'SELECT 1 USE B']) {
+      const script = prefix + ' SELECT * FROM dbo.t'
+      expect((await expandStarAtOffset(script, script.indexOf('*'), {
+        dialect: 'sqlserver', defaults: { database: 'A' }, lookup: sf3Lookup
+      })).replacement).toBe('FromB')
+    }
+    const quotedUse = "SELECT 'USE B' AS [USE]; SELECT * FROM dbo.t"
+    expect((await expandStarAtOffset(quotedUse, quotedUse.indexOf('*'), {
+      dialect: 'sqlserver', defaults: { database: 'A' }, lookup: sf3Lookup
+    })).replacement).toBe('FromA')
 
     // SF4: defaultSchema used for 1-part lookup; ambiguous wildcard fails closed with canRefresh=false
     const { lookup: sf4Lookup } = makeTableLookup({
@@ -948,6 +1017,7 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
   function setupService(overrides: {
     text?: string
     languageId?: 'sql' | 'googlesql'
+    queries?: BigQueryStarQueries
     readOnly?: boolean
     connected?: boolean
     providerId?: 'sqlserver' | 'bigquery'
@@ -1084,6 +1154,7 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     }
 
     const service = new SqlQuickFixService({
+      queries: overrides.queries,
       monaco: monaco as never,
       api: api as never,
       documents: {
@@ -1143,10 +1214,10 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       'Format Statement at Caret'
     ])
     expect(list.actions[0].isPreferred).toBe(true)
-    expect(list.actions[0].edit?.edits[0]).toMatchObject({
-      textEdit: { text: 'OrderId, CustomerId, Total' },
-      versionId: 1
-    })
+    expect(list.actions[0].edit).toBeUndefined()
+    expect(list.actions[0].command?.id).toBe(quickFixExpandStarConfirmCommand)
+    expect(await service.runExpandStarConfirm(list.actions[0].command!.arguments![0] as never)).toBe('applied')
+    expect(model.getValue()).toBe('SELECT OrderId, CustomerId, Total FROM dbo.Orders')
 
     service.dispose()
     expect(providers.size).toBe(0)
@@ -1422,6 +1493,80 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     })).toBe('disposed')
   })
 
+  it.each(['orders', 'sales.orders'])('retires Expand * after a BigQuery execution and withholds unproven %s', async table => {
+    let execution = 0, state: QueryState = {}
+    const listeners = new Set<() => void>()
+    const queries = {
+      getSnapshot: () => ({ 'doc-1': state }), executionVersion: () => execution, sessionLocation: () => undefined,
+      subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } }
+    }
+    const text = `SELECT * FROM ${table}; SET @@dataset_id = 'other'`
+    const indexStatus: { state: 'ready' | 'none' } = { state: 'ready' }
+    const { service, model, notifications, editorExecuteEdits, api } = setupService({
+      text, languageId: 'googlesql', queries, maxExpandColumns: 1, indexStatus,
+      tables: { 'my-proj.sales.orders': makeAnswer(['my-proj', 'sales', 'orders'], [bqCol('id'), bqCol('total')]) }
+    })
+    const offer = async (blocked = false) => {
+      const list = await service.provideCodeActions(model as never,
+        { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 }, {} as never, makeToken().token as never)
+      if (blocked) {
+        const args = list.actions.find(a => a.command?.id === quickFixExpandStarAdvisoryCommand)?.command?.arguments?.[0]
+        expect(args).toMatchObject({ canRefresh: false, message: expect.stringContaining('project.dataset.table') })
+        service.runExpandStarAdvisory(args as never)
+        expect(notifications.at(-1)?.actions).toBeUndefined()
+      }
+      return list.actions.find(item => item.command?.id === quickFixExpandStarConfirmCommand)?.command?.arguments?.[0]
+    }
+    const first = await offer()
+    expect(first).toBeDefined()
+    await service.runExpandStarConfirm(first as object)
+    expect(notifications[0].actions?.[0].label).toBe('Expand all 2 columns')
+    // Executing only SET changes neither the tab's selected dataset nor the editor version.
+    execution++
+    state = { bigQuerySession: { connectionId: '11111111-1111-4111-8111-111111111111',
+      info: { defaultDataset: 'other', tempTables: [], tempTableCount: 0, transaction: 'none' } } }
+    for (const fn of listeners) fn()
+    notifications[0].actions![0].run()
+    expect(editorExecuteEdits).not.toHaveBeenCalled()
+    expect(model.getValue()).toBe(text)
+    expect(await offer(true)).toBeUndefined()
+    indexStatus.state = 'none'
+    expect(await offer(true)).toBeUndefined()
+    state = {}
+    for (const fn of listeners) fn()
+    expect(await offer(true)).toBeUndefined()
+    expect(api.languageLookup).toHaveBeenCalledOnce()
+    service.dispose()
+    expect(listeners.size).toBe(0)
+  })
+
+  it('keeps explicit BigQuery paths available but retires commands across a session reset', async () => {
+    let state: QueryState = { bigQuerySession: { connectionId: '11111111-1111-4111-8111-111111111111',
+      info: { defaultProjectSet: true, tempTables: [], tempTableCount: 3, transaction: 'none' } } }
+    let changed!: () => void
+    const { service, model } = setupService({
+      text: 'SELECT * FROM `my-proj.sales.orders`', languageId: 'googlesql',
+      queries: { getSnapshot: () => ({ 'doc-1': state }), executionVersion: () => 1, sessionLocation: () => 'US',
+        subscribe: fn => { changed = fn; return () => {} } },
+      tables: { 'my-proj.sales.orders': makeAnswer(['my-proj', 'sales', 'orders'], [bqCol('id')]) }
+    })
+    const offer = async () => {
+      const list = await service.provideCodeActions(model as never,
+        { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 }, {} as never, makeToken().token as never)
+      expect(list.actions[0]?.command?.id).toBe(quickFixExpandStarConfirmCommand)
+      return list.actions[0].command!.arguments![0] as object
+    }
+    const pending = await offer()
+    const before = state
+    state = { ...state, resettingBigQuery: true }
+    changed()
+    state = before
+    changed()
+    expect(await service.runExpandStarConfirm(pending)).toBe('stale')
+    expect(await service.runExpandStarConfirm(await offer())).toBe('applied')
+    service.dispose()
+  })
+
   it('supports BigQuery googlesql models, toast over-cap confirmation, and cache invalidation', async () => {
     const setup = setupService({
       text: 'SELECT * EXCEPT (secret) FROM sales.orders',
@@ -1441,9 +1586,8 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       token as never
     )
     expect(list.actions[0].title).toBe('Expand SELECT *')
-    expect(list.actions[0].edit?.edits[0]).toMatchObject({
-      textEdit: { text: 'id, total' }
-    })
+    expect(list.actions[0].edit).toBeUndefined()
+    expect(list.actions[0].command?.id).toBe(quickFixExpandStarConfirmCommand)
     // Second call hits LookupCache -> still only 1 RPC call.
     await setup.service.provideCodeActions(
       setup.model as never,
@@ -1461,6 +1605,11 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       token as never
     )
     expect(setup.api.languageLookup).toHaveBeenCalledTimes(2)
+    expect(await setup.service.runExpandStarConfirm(list.actions[0].command!.arguments![0] as never)).toBe('stale')
+    const fresh = await setup.service.provideCodeActions(setup.model as never,
+      { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 }, {} as never, token as never)
+    expect(await setup.service.runExpandStarConfirm(fresh.actions[0].command!.arguments![0] as never)).toBe('applied')
+    expect(setup.model.getValue()).toContain('SELECT id, total FROM')
     setup.service.dispose()
 
     // Default toast confirmation flow when confirmOverCap is not supplied.
@@ -2999,7 +3148,7 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     expect(calls17[0].length).toBe(16)
     expect(calls17[1].length).toBe(1)
 
-    // Through SqlQuickFixService: direct quickfix edit, NO advisory / NO Refresh action
+    // Through SqlQuickFixService the guarded command applies immediately without a refresh.
     const { token } = makeToken()
     const svc17 = setupService({ text: sql17, tables: tables17 })
     const acts17 = await svc17.service.provideCodeActions(
@@ -3009,8 +3158,9 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       token as never
     )
     expect(acts17.actions).toHaveLength(1)
-    expect(acts17.actions[0].edit).toBeDefined()
-    expect(acts17.actions[0].command).toBeUndefined()
+    expect(acts17.actions[0].edit).toBeUndefined()
+    expect(acts17.actions[0].command?.id).toBe(quickFixExpandStarConfirmCommand)
+    expect(await svc17.service.runExpandStarConfirm(acts17.actions[0].command!.arguments![0] as never)).toBe('applied')
     svc17.service.dispose()
 
     // 2. 9 unqualified tables with non-dbo defaultSchema='sales' produce 18 candidate paths -> batched cleanly (16 + 2)
@@ -3040,8 +3190,9 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       token as never
     )
     expect(actsSales.actions).toHaveLength(1)
-    expect(actsSales.actions[0].edit).toBeDefined()
-    expect(actsSales.actions[0].command).toBeUndefined()
+    expect(actsSales.actions[0].edit).toBeUndefined()
+    expect(actsSales.actions[0].command?.id).toBe(quickFixExpandStarConfirmCommand)
+    expect(await svcSales.service.runExpandStarConfirm(actsSales.actions[0].command!.arguments![0] as never)).toBe('applied')
     svcSales.service.dispose()
 
     // 3. Over the 64-path lookup cap (65 dbo tables): non-refreshable capExceeded naming the 64-path limit, NO Refresh button
@@ -3162,11 +3313,11 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     const workDefs: string[] = []
     for (let i = 1; i <= 16; i++) {
       const prevA = i === 1 ? 'ds.wideA' : `a${i - 1}`
-      workDefs.push(`a${i} AS (SELECT * EXCEPT (nonexistent) FROM ${prevA})`)
+      workDefs.push(`a${i} AS (SELECT * EXCEPT (c${i}) FROM ${prevA})`)
     }
     for (let i = 1; i <= 16; i++) {
       const prevB = i === 1 ? 'ds.wideB' : `b${i - 1}`
-      workDefs.push(`b${i} AS (SELECT * EXCEPT (nonexistent) FROM ${prevB})`)
+      workDefs.push(`b${i} AS (SELECT * EXCEPT (c${i}) FROM ${prevB})`)
     }
     const workSql = `WITH ${workDefs.join(', ')}\nSELECT * FROM a16 JOIN b16 USING (c0)`
     const workRes = await expandStarAtOffset(workSql, workSql.lastIndexOf('*'), {

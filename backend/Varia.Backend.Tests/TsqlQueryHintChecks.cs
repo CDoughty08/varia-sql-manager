@@ -32,6 +32,7 @@ internal static class TsqlQueryHintChecks
         await Goldens(service, check);
         await Local(service, check);
         await Ordinals(service, check);
+        await Stars(service, check);
         await Mappings(service, check);
         await Indexed(service, check);
     }
@@ -158,6 +159,120 @@ internal static class TsqlQueryHintChecks
         var wide = "SELECT " + string.Join(',', Enumerable.Repeat("1", QueryHintBuilder.MaxItems - 1)) + " ORDER BY 1";
         check(await Bind(service, wide, families: ["ordinal"]) is { Items.Count: 0, Reasons: ["budget"] },
             "ordinal sites count against the same item budget as projections");
+    }
+
+    private static async Task Stars(SqlService service, Action<bool, string> check)
+    {
+        const string local = "WITH [part] (x, y) AS (SELECT 1, 2) SELECT p.*, * FROM [part] p";
+        foreach (var family in new[] { "starCount", "starPreview", "starAction" })
+        {
+            var shape = await Bind(service, local, families: [family]);
+            check(shape is { Projections: null, Reasons: ["unknownWidth"], Items: [_, { Kind: "star", Source: 3 },
+                { Kind: "star", Source: 3 }, { Kind: "source", Local: true, Path: null, Name.Value: "p" }] } &&
+                local[shape.Items[1].Span.Start..shape.Items[1].Span.End] == "p.*",
+                family + " identifies a local T-SQL CTE once, leaving the expansion and width to Quick Fix");
+        }
+        var derived = await Bind(service, "SELECT d.*, 1 FROM (SELECT 1 x, 2 y) d", families: ["starAction", "outputType"]);
+        check(derived.Items is [_, { Source: 3 }, { Type.Value.Base: "int", Ordinal: null }, { Local: true }],
+            "a derived wildcard and the later type are independent, with no ordinal claim after the gap");
+        const string collated = "SELECT * FROM (SELECT t.name COLLATE Latin1_General_CI_AS";
+        foreach (var tail in new[] { " AS n FROM dbo.T t) d", " FROM dbo.T t) d(n)" })
+            check((await Bind(service, collated + tail, families: ["starAction"])).Items.Any(i => i.Source is not null),
+                "an explicit alias or column list names a collated expression");
+        foreach (var sql in new[]
+        {
+            collated + " FROM dbo.T t) d",
+            "SELECT COUNT(*), 2 * 3", "SELECT 1 WHERE EXISTS (SELECT * FROM t)", "SELECT * FROM dbo.T",
+            "SELECT * FROM (SELECT *) x", "SELECT * FROM (SELECT 1, 2) x", "SELECT * FROM (SELECT 1 AS n, 2 AS n) x",
+            "WITH x AS (SELECT 1 AS a) SELECT * FROM X", "SELECT x.* FROM (SELECT 1 AS code) X",
+            "WITH x AS (SELECT * FROM dbo.T) SELECT * FROM x", "SELECT * FROM (SELECT 1 x) a CROSS JOIN (SELECT 2 y) A"
+        })
+            check((await Bind(service, sql, families: ["starAction"])).Items.All(i => i.Source is null && i.Sources is null),
+                "no expansion identity without a proven, unambiguous projection: " + sql);
+
+        var id = service.Register("Server=unused", ServerProfile.Fallback("16.0") with { Contained = false, DefaultSchema = "app" }, "One");
+        var index = service.Search.Held(id);
+        var one = StarCatalog("One", ("T", "id", 3), ("t", "other", 1), ("Dot.Name", "cost", 1));
+        var two = StarCatalog("Two", ("T", "external", 201), ("U", "boundary", 200));
+        index.Put(one);
+        index.Put(two);
+        var before = (one.Recency.NamesStamp, one.Recency.ChildrenStamp);
+        const string text = "SELECT x.*, y.*, *, x.* FROM T AS x JOIN app.t AS y ON 1 = 1";
+        var split = await Bind(service, text, id, ["starPreview"]);
+        check(split is { Projections: [{ Path: ["One", "app", "T"], Columns: ["id1", "id2", "id3"], Types: ["int", "int", "int"] },
+                { Path: ["One", "app", "t"], Columns: ["other1"], Types: ["int"] }] } &&
+            Outputs(split) is [{ Source: 5 }, { Source: 6 }, { Sources: [5, 6] }, { Source: 5 }] &&
+            split.Items[5] is { Name.Value: "x", Path: ["One", "app", "T"] } &&
+            text[split.Items[6].Span.Start..split.Items[6].Span.End] == "app.t",
+            "case-sensitive SQL sources stay distinct, visible columns follow ordinal order, repeated inputs share one list");
+        check(!one.HasLookup && !one.Leased(IndexLedgerTier.Names) && !one.Leased(IndexLedgerTier.Children) &&
+            before == (one.Recency.NamesStamp, one.Recency.ChildrenStamp),
+            "star resolution neither promotes the database nor builds arrays or retains a lease");
+        one.Lookup(service.Search.Budget);
+        var repeated = await Bind(service, "SELECT * FROM app.[Dot.Name]; SELECT * FROM One.app.[Dot.Name]", id, ["starCount"]);
+        check(repeated.Projections is [{ Path: ["One", "app", "Dot.Name"], Columns: ["cost1"], Types: null }] &&
+            repeated.Items.Count(i => i.Kind == "source") == 2,
+            "one exact segment path is shared across scopes without leaking a source id or adding preview types");
+        check(await Bind(service, "SELECT * FROM T", id, ["outputType"]) is { Projections: null, Items: [_, { Source: null }] },
+            "existing analysis never projects columns when all star hints are off");
+        var cross = await Bind(service, "USE Two;\r\nGO\r\nSELECT * FROM app.T; SELECT * FROM T;", id, ["starAction"]);
+        check(cross.Projections is [{ Path: ["Two", "app", "T"], Columns.Length: 201, Types: null }] &&
+            Outputs(cross) is [{ Source: not null }, { Source: null }],
+            "USE persists across GO, does not borrow the home schema and preserves all 201 columns for confirmation");
+        check(await Bind(service, "SELECT * FROM Two.app.U", id, ["starPreview"]) is
+            { Projections: [{ Columns.Length: 200, Types.Length: 200 }] },
+            "the normal 200-column Quick Fix boundary is a complete projection");
+        var broken = Catalog("Broken", "app", "T");
+        index.Put(broken);
+        index.Put(StarCatalog("Sparse", ("T", "x", 1)));
+        index.Put(StarCatalog("Legacy", ("T", "x", 2)));
+        index.Put(StarCatalog("Unknown", ("T", "x", 2)));
+        index.Put(StarCatalog("TooWide", ("T", "x", QueryHintBuilder.MaxItems + 1)));
+        check(await Bind(service, "SELECT * FROM TooWide.app.T", id, ["starCount"]) is
+            { Projections: null, Items.Count: 0, Reasons: ["budget"] }, "an over-limit catalog never yields a partial width");
+        foreach (var sql in new[] { "SELECT * FROM Broken.app.T", "SELECT * FROM Sparse.app.T",
+            "SELECT * FROM Legacy.app.T", "SELECT * FROM Unknown.app.T",
+            "SELECT t.* FROM T AS x", "SELECT * FROM T x JOIN app.Missing y ON 1=1", "SELECT * FROM #T" })
+            check((await Bind(service, sql, id, ["starPreview"])) is { Projections: null } incomplete &&
+                Outputs(incomplete).All(i => i.Source is null && i.Sources is null),
+                "unverified visibility, alias or missing contributor suppresses the entire wildcard: " + sql);
+        check(index.Evict(two, IndexLedgerTier.Names).Evicted &&
+            await Bind(service, "SELECT * FROM Two.app.T", id, ["starAction"]) is
+            { Projections: null, ColdDatabases: ["Two"], Items: [_, { Kind: "star", Source: null }] },
+            "a cold database is reported without a load or a projected prefix");
+        service.Search.MarkSqlStale(id, "One");
+        check(await Bind(service, "SELECT * FROM T", id, ["starAction"]) is { Projections: null, Items: [_, { Source: null }] },
+            "a stale database cannot supply expansion data");
+    }
+
+    private static DatabaseIndex StarCatalog(string database, params (string Name, string Prefix, int Count)[] definitions)
+    {
+        var b = new ObjectTable.Builder();
+        b.Details.IncludeSqlMetadata = true;
+        b.Text("app");
+        var type = b.Details.AddType(b.Text("int"), -1, 56, 56, false, false);
+        var tables = definitions.Select(definition =>
+        {
+            b.Text(definition.Name);
+            return b.Add("table", "Tables", null, "app", definition.Name, null, false);
+        }).ToArray();
+        for (int i = 0; i < definitions.Length; i++)
+        {
+            var (_, prefix, count) = definitions[i];
+            for (var offset = count; offset >= 0; offset--)
+            {
+                var name = prefix + offset;
+                b.Text(name);
+                var at = b.Add("column", "Columns", null, null, name, null, false);
+                b.Attach(at, tables[i], false);
+                var flags = offset == 0 ? TypedFlags.Hidden : database == "Sparse" ? TypedFlags.ColumnSet : TypedFlags.None;
+                var proof = SqlColumnFlags.HiddenKnown | SqlColumnFlags.ColumnSetKnown;
+                if (offset == 1 && database == "Legacy") proof &= ~SqlColumnFlags.HiddenKnown;
+                if (offset == 1 && database == "Unknown") proof &= ~SqlColumnFlags.ColumnSetKnown;
+                b.Details.SetTyped(at, type, 4, 10, 0, (short)(offset + 1), flags, proof);
+            }
+        }
+        return new(database, b.Build(), 0, 0, 0) { CaseSensitive = true };
     }
 
     private static async Task Mappings(SqlService service, Action<bool, string> check)

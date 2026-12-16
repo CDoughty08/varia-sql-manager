@@ -65,7 +65,8 @@ internal static class EditorLookup
         + (shown.Description is null ? 0 : 12 + StrBytes(shown.Description))
         + (shown.RequirePartitionFilter is null ? 0 : 25)
         + (shown.Ambiguous is null ? 0 : 11)
-        + (shown.StarVisibilityKnown is null ? 0 : 21);
+        + (shown.StarVisibilityKnown is null ? 0 : 21)
+        + (shown.RequestPath is null ? 0 : 17 + shown.RequestPath.Sum(StrBytes));
 
     private static int AnswerOverheadBytes(IReadOnlyList<string> path, string? skip, LanguageLookupObject? shown = null)
     {
@@ -363,9 +364,15 @@ internal static class EditorLookup
                 // column as visible unless the complete object has both catalog facts for each column.
                 var visibility = detailed && string.IsNullOrEmpty(prefix) && summary.Columns.Count > 0 &&
                     summary.Columns.All(c => c.Type is { Hidden: not null, ColumnSet: not null });
+                // Objects applied the catalog's case rule (including Turkish I), and Resolve only falls back
+                // to a unique database name. Neither a best-effort pick nor unknown case is proof for an edit.
+                var changedCase = path[0] != resolvedPath[0] || path[1] != "*" && path[1] != resolvedSchema || path[2] != entry.Name;
+                var echo = changedCase && summary.SingleMatch && entry.Schema is { Length: > 0 }
+                    && summary.Database is { CaseSensitive: false, NamesCold: false, State: LookupState.Ready or LookupState.Partial };
                 var shown = new LanguageLookupObject(entry.Name, entry.Kind, entry.Subtype, detailed,
                     Signature: signature is null ? null : ClipDetail(signature), Modified: entry.Table.Modified(entry.At),
-                    Ambiguous: summary.Ambiguous ? true : null, StarVisibilityKnown: visibility ? true : null);
+                    Ambiguous: summary.Ambiguous ? true : null, StarVisibilityKnown: visibility ? true : null,
+                    RequestPath: echo ? [.. path] : null);
                 var answerState = IsLoading(summary.Database, needChildren: request.Details == true) ? "loading" : State(summary.Database.State);
                 var baseOverhead = AnswerOverheadBytes(resolvedPath, summary.Database.Skip?.Code);
                 var availableForObject = Math.Max(0, bytesLeft - reserveForLater - baseOverhead);

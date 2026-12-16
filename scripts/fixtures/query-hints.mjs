@@ -1,9 +1,9 @@
 import { expect } from './smoke.mjs'
-import { groupedSample, hintSamples, importSample, traceSample, valuesSample } from '../../tests/fixtures/backend/query-hints.mjs'
+import { googleStarSample, groupedSample, hintSamples, importSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus,
   queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
-  quickInput, quickInputActive, quickInputBox, quickInputRows
+  quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice
 } from './ui.mjs'
 
 const snapshot = page => page.evaluate(() => window.__variaQueryHints.snapshot())
@@ -192,8 +192,13 @@ async function configure(page, application, failures) {
   const mode = ui.control('outputType.mode')
   await expect(mode).toHaveValue('inherit')
   await mode.selectOption('always')
-  await expect(mode).toHaveAttribute('aria-description', /SQL Server · Always \(inline setting\)/)
+  await expect(mode).toHaveAttribute('aria-description', /SQL Server · Always \(per-hint setting\)/)
   await capture('inline')
+  for (const [control, name] of [['starCount.duplicates', 'star-count'], ['starPreview.maxColumns', 'star-preview'], ['starAction.qualified', 'star-action']]) {
+    await ui.control(control).focus()
+    await expect(ui.control(control)).toBeInViewport()
+    await capture(name)
+  }
   await ui.button('Reset Output type including provider overrides').click()
   await expect(mode).toHaveValue('inherit')
   const states = ui.control('nullability.states')
@@ -384,6 +389,73 @@ async function checkTraceInputs(page, mod, application) {
   await expect(marks).toHaveCount(0)
 }
 
+async function checkWildcards(page, mod, application, languageCalls) {
+  await pasteScript(page, mod, application, starSample)
+  await page.keyboard.press('Escape')
+  await editorTextbox(page).focus()
+  const lookups = (await languageCalls('language.lookup')).length
+  await settings(page, { enabled: true, defaultMode: 'off', 'starCount.mode': 'always' })
+  await expect(labels(page)).toHaveText('[4 columns]')
+  await expect(queryHintActions(page)).toHaveCount(0)
+  await captureEditor(page, 'star-count')
+  await settings(page, { 'starPreview.mode': 'always', 'starCount.mode': 'off' })
+  const actions = queryHintActions(page)
+  await expect(actions).toHaveText('Preview columns')
+  await expect(labels(page)).toHaveCount(0)
+  await captureEditor(page, 'star-preview-action')
+  await actions.click()
+  await expect(quickInputRows(page)).toHaveCount(4)
+  await expect(option(page, 'TotalAmount')).toContainText('decimal(19,4)')
+  await page.screenshot({ path: imagePath('star-preview') })
+  await page.keyboard.press('Escape')
+  await page.mouse.move(0, 0)
+  await expect(quickInput(page)).toBeHidden()
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(starSample)
+  await settings(page, { 'starAction.mode': 'always', 'starPreview.mode': 'off' })
+  await expect(actions).toHaveText('Expand *')
+  await captureEditor(page, 'star-action')
+  expect(await languageCalls('language.lookup')).toHaveLength(lookups)
+  await actions.click()
+  await expect.poll(async () => (await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe('SELECT OrderId, CustomerId, PlacedAt, TotalAmount\nFROM dbo.Orders o')
+  await expect(editorLines(page).first()).toHaveText('SELECT OrderId, CustomerId, PlacedAt, TotalAmount')
+  await expect(actions).toHaveCount(0)
+  await captureEditor(page, 'star-expanded')
+  await page.keyboard.press(`${mod}+Z`)
+  await expect.poll(async () => (await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(starSample)
+  await checkWideStar(page, mod, application)
+  await settings(page, { enabled: false, defaultMode: 'statement', 'starPreview.mode': null, 'starCount.mode': null, 'starAction.mode': null, 'starAction.detail': null })
+  await expect(actions).toHaveCount(0)
+}
+
+async function checkWideStar(page, mod, application) {
+  await settings(page, { 'starAction.detail': 'detailed' })
+  await pasteScript(page, mod, application, wideStarSample)
+  await page.keyboard.press('Escape')
+  const action = queryHintActions(page)
+  await expect(action).toHaveText('Expand * · 201 columns')
+  await captureEditor(page, 'star-wide')
+  const { text, version, selections } = await snapshot(page)
+  const { notice, approve, cancel } = starExpansionNotice(page, 201)
+  await action.click()
+  await expect(notice).toContainText('Expanding SELECT * will insert 201 columns (above the 200-column limit).')
+  await notice.screenshot({ path: imagePath('star-confirm') })
+  expect(await snapshot(page)).toMatchObject({ text, version, selections })
+  await cancel.click()
+  await expect(notice).toBeHidden()
+  expect(await snapshot(page)).toMatchObject({ text, version, selections })
+
+  // A second invocation must request fresh consent and make exactly one undoable edit.
+  await action.click()
+  await expect(notice).toBeVisible()
+  expect(await snapshot(page)).toMatchObject({ text, version, selections })
+  await approve.click()
+  await expect(notice).toBeHidden()
+  await expect.poll(async () => (await snapshot(page)).text).toBe(text.replace('*', wideStarColumns.join(', ')))
+  await editorTextbox(page).focus()
+  await page.keyboard.press(mod + '+Z')
+  await expect.poll(async () => (await snapshot(page)).text).toBe(text)
+}
+
 /** Use only Varia's normal commands, settings and model. No proof labels are mounted in the activated checks. */
 export async function checkSqlServerHints(page, mod, application, languageCalls, connectionId, failures) {
   const requests = () => languageCalls('language.queryHints')
@@ -484,7 +556,8 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
 
   await settings(page, {
     defaultMode: 'always', 'outputType.mode': null, 'nullability.mode': null, 'ordinal.mode': null, 'appearance.labels': null,
-    'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null
+    'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null,
+    'starCount.mode': null, 'starPreview.mode': null, 'starAction.mode': null
   })
   const complete = ['[tinyint]', '[varchar(64)]', '[nullable]', '[b]']
   await expect(labels(page)).toHaveText(complete)
@@ -542,6 +615,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.sqlserver)
   await checkMappings(page, mod, application)
   await expect(labels(page)).toHaveCount(0)
+  await checkWildcards(page, mod, application, languageCalls)
   expect(await activity(languageCalls)).toEqual(before)
   console.log('Query hints: SQL Server types, keyboard inspection, visibility, presets, conflicts, hold and overflow passed.')
 }
@@ -558,7 +632,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await expect(labels(page)).toHaveText(['[INT64]', '[STRING]', '[customer]'])
   await captureEditor(page, 'bigquery')
   const calls = (await languageCalls('language.queryHints')).slice(disabled)
-  expect(calls.at(-1).params).toMatchObject({ families: ['insertTarget', 'ordinal', 'outputType', 'setMapping', 'trace'], context: { providerId: 'bigquery', connectionId } })
+  expect(calls.at(-1).params).toMatchObject({ families: ['insertTarget', 'ordinal', 'outputType', 'setMapping', 'starAction', 'starCount', 'starPreview', 'trace'], context: { providerId: 'bigquery', connectionId } })
   expect(calls.every(call => call.params.context.providerId === 'bigquery')).toBe(true)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.bigquery)
   await settings(page, { 'trace.mode': 'off' })
@@ -567,6 +641,22 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await captureEditor(page, 'group-by')
   await settings(page, { enabled: false, 'trace.mode': null })
   await expect(labels(page)).toHaveCount(0)
+  await pasteScript(page, mod, application, googleStarSample)
+  await page.keyboard.press('Escape')
+  const lookups = (await languageCalls('language.lookup')).length
+  await settings(page, { enabled: true, defaultMode: 'off', 'starCount.mode': 'always', 'starPreview.mode': 'always' })
+  await expect(labels(page)).toHaveText('[4 columns]')
+  await expect(queryHintActions(page)).toHaveText('Preview columns')
+  await captureEditor(page, 'bigquery-star-count')
+  await queryHintActions(page).click()
+  await expect(quickInputRows(page)).toHaveCount(4)
+  await expect(option(page, 'tags')).toContainText('ARRAY<STRING>')
+  await quickInput(page).screenshot({ path: imagePath('bigquery-star-preview') })
+  await page.keyboard.press('Escape')
+  await expect(quickInput(page)).toBeHidden()
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(googleStarSample)
+  expect(await languageCalls('language.lookup')).toHaveLength(lookups)
+  await settings(page, { enabled: false, defaultMode: 'statement', 'starCount.mode': null, 'starPreview.mode': null })
   await pasteScript(page, mod, application, hintSamples.bigquery)
   expect(await activity(languageCalls)).toEqual(before)
   expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.dryRunDiagnostics': null }))).toMatchObject({ ok: true })

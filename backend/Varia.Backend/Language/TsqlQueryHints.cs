@@ -11,6 +11,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     private readonly bool types = request.Families.Contains("outputType");
     private readonly bool nullability = request.Families.Contains("nullability");
     private readonly bool ordinals = request.Families.Contains("ordinal");
+    private readonly bool stars = request.WantsStars;
     private readonly bool inserts = request.Families.Contains("insertTarget");
     private readonly bool sets = request.Families.Contains("setMapping");
     private readonly bool trace = request.Families.Contains("trace");
@@ -22,13 +23,13 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     private bool? quotedIdentifiers;
 
     private bool oversized;
-    private bool OverBudget => oversized || slots.Count > QueryHintBuilder.MaxItems || edges.Count > QueryHintBuilder.MaxEdges;
+    private bool OverBudget => oversized || slots.Count > QueryHintBuilder.MaxItems || edges.Count > QueryHintBuilder.MaxEdges - starLinks;
 
     internal void Bind()
     {
-        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace")))
+        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace") && !QueryHintRequest.IsStar(f)))
             facts.Incomplete("unsupported");
-        if (!Projections && !inserts && !sets && !trace) return;
+        if (!Projections && !inserts && !sets && !trace && !stars) return;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var tokens = parser.GetTokenStream(new StringReader(request.Text), out var lexErrors);
         token.ThrowIfCancellationRequested();
@@ -40,7 +41,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             return;
         }
         Plan(script);
-        if (OverBudget || catalog?.Resolve() == false)
+        if (OverBudget || catalog?.Resolve() == false || !LinkStars())
         {
             facts.Incomplete("budget");
             return;
@@ -94,7 +95,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                         // Assignment can change the value, never the declared type. No value-flow assumptions.
                         break;
                     case SelectStatement { Into: null } select:
-                        if ((Projections || sets || trace) && InFocus(select)) Select(select);
+                        if ((Projections || sets || trace || stars) && InFocus(select)) Select(select);
                         break;
                     case InsertStatement { InsertSpecification.InsertSource: SelectInsertSource or ValuesInsertSource } insert:
                         if (InFocus(insert)) Insert(insert);
@@ -122,16 +123,23 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
 
     private void Select(SelectStatement select)
     {
-        if (select.WithCtesAndXmlNamespaces is not null || select.ComputeClauses.Count != 0)
+        if (select.ComputeClauses.Count != 0)
         {
             facts.Incomplete("unsupported");
             return;
         }
-        if (select.QueryExpression is QuerySpecification query && Flat(query))
+        if (select.QueryExpression is QuerySpecification query &&
+            query.ForClause is null && query.GroupByClause is null && query.HavingClause is null &&
+            query.SelectElements.All(element => element is SelectScalarExpression or SelectStarExpression))
         {
-            if (Projections || trace) Projection(query, Span(select));
+            var flat = select.WithCtesAndXmlNamespaces is null && Flat(query);
+            var withStars = stars && query.SelectElements.Any(element => element is SelectStarExpression);
+            if (!flat && !withStars) { facts.Incomplete("unsupported"); return; }
+            if (Projections || trace || withStars)
+                Projection(query, Span(select), starRoot: withStars ? select : null, flat: flat);
         }
-        else MapSelect(select.QueryExpression, Span(select));
+        else if (select.WithCtesAndXmlNamespaces is null && (Projections || sets || trace)) MapSelect(select.QueryExpression, Span(select));
+        else facts.Incomplete("unsupported");
     }
 
     private static bool Flat(QuerySpecification query) =>
@@ -139,9 +147,10 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         (query.FromClause is null || query.FromClause.TableReferences is [NamedTableReference]) &&
         query.SelectElements.All(element => element is SelectScalarExpression or SelectStarExpression);
 
-    private void Projection(QuerySpecification query, QueryHintSpan span, int? parent = null, string? operation = null)
+    private void Projection(QuerySpecification query, QueryHintSpan span, int? parent = null, string? operation = null,
+        SelectStatement? starRoot = null, bool flat = true)
     {
-        var source = query.FromClause?.TableReferences[0] as NamedTableReference;
+        var source = flat ? query.FromClause?.TableReferences[0] as NamedTableReference : null;
         var scope = slots.Count;
         slots.Add((new(scope, "scope", span, Parent: parent, ReturnsRows: parent is null ? true : null, SetOperator: operation), null));
         int? ordinal = 1;
@@ -160,7 +169,8 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         }
         if (ordinals && query.OrderByClause is { } orderBy)
             OrderBy(orderBy, scope, query.SelectElements.Count);
-        if (trace && !OverBudget) TraceProjection(query, scope, source);
+        if (starRoot is not null && !OverBudget) PlanStars(starRoot, query, scope);
+        if (trace && flat && !OverBudget) TraceProjection(query, scope, source);
     }
 
     private void Output(ScalarExpression expression, int scope, int? ordinal, NamedTableReference? source = null,

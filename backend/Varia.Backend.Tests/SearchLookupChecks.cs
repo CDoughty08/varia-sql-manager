@@ -227,6 +227,7 @@ internal static class SearchLookupChecks
         connection.Put(Held("Cased", true, null, Table("dbo", "Item"), Table("dbo", "ITEM"), Table("Sales", "item"), Table("sales", "other")));
         connection.Put(Held("Plain", false, null, Table("dbo", "Item"), Table("DBO", "Other")));
         connection.Put(Held("Unknown", null, null, Table("dbo", "Item")));
+        connection.Put(Held("Multi", false, null, Table("dbo", "Item"), Table("Sales", "Item")));
         var turkish = Held("Turkish", false, null, Table("dbo", "items"), Table("dbo", "ITEMS"), Table("Info", "A"), Table("info", "B"));
         turkish.DottedI = true;
         connection.Put(turkish);
@@ -245,6 +246,25 @@ internal static class SearchLookupChecks
         check(lookup.Objects("Turkish", "dbo", "items").Value is [{ Name: "items" }] && lookup.Objects("Turkish", "DBO", "İTEMS").Value is [{ Name: "items" }]
             && lookup.Objects("Turkish", "dbo", "ıtems").Value is [{ Name: "ITEMS" }] && lookup.Objects("Turkish", "dbo", "Items").Value is [{ Name: "ITEMS" }],
             "a Turkish collation, which ignores case but tells i from I, pairs i with İ and ı with I");
+        static LanguageLookupAnswer Summary(IndexLookup source, string database, string schema, string name) =>
+            EditorLookup.Answer(source, new LanguageLookupArgs("11111111-1111-4111-8111-111111111111",
+                [new([database, schema, name], Details: true)])).Answers[0];
+        check(Summary(lookup, "Plain", "DBO", "item") is { Path: ["Plain", "dbo", "Item"], Object: { Name: "Item", RequestPath: ["Plain", "DBO", "item"] } }
+            && Summary(lookup, "plain", "dbo", "Item") is { Path: ["Plain", "dbo", "Item"], Object.RequestPath: ["plain", "dbo", "Item"] }
+            && Summary(lookup, "Plain", "dbo", "Item").Object is { RequestPath: null },
+            "SQL lookup preserves canonical names and echoes the requested spelling only for a proven change");
+        check(Summary(lookup, "Turkish", "dbo", "İTEMS") is { Path: ["Turkish", "dbo", "items"], Object.RequestPath: ["Turkish", "dbo", "İTEMS"] }
+            && Summary(lookup, "Turkish", "dbo", "ıtems") is { Path: ["Turkish", "dbo", "ITEMS"], Object.RequestPath: ["Turkish", "dbo", "ıtems"] },
+            "SQL lookup proof uses the catalog's Turkish dotted and dotless I matches");
+        check(Summary(lookup, "Plain", "*", "Item").Object is { RequestPath: null }
+            && Summary(lookup, "Plain", "*", "ITEM") is { Path: ["Plain", "dbo", "Item"], Object.RequestPath: ["Plain", "*", "ITEM"] }
+            && Summary(lookup, "Multi", "*", "ITEM").Object is { Ambiguous: true, RequestPath: null },
+            "a wildcard schema alone needs no spelling proof and an ambiguous match cannot issue one");
+        check(Summary(lookup, "Unknown", "dbo", "ITEM").Object is { Name: "Item", RequestPath: null }
+            && Summary(lookup, "Cased", "dbo", "item").Object is null
+            && Summary(lookup, "Cased", "dbo", "ITEM").Object is { Name: "ITEM", RequestPath: null }
+            && Summary(lookup, "CASED", "dbo", "ITEM").Object is { Name: "ITEM", RequestPath: null },
+            "unknown and case-sensitive catalog rules never authorize a spelling change");
         connection.Put(Held("cased", true, null, Table("dbo", "Other")));
         var two = new IndexLookup(connection, budget, false, Idle);
         check(lookup.Database("CASED").Database == "Cased" && two.Database("CASED").Database == "CASED" && two.Objects("CASED", "dbo", "Item").Database.State == LookupState.Absent

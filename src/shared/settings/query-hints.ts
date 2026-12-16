@@ -54,8 +54,8 @@ const pageDescriptions: Partial<Record<keyof typeof pages, string>> = {
   general: 'Show information alongside SQL without changing the query. Hints use local analysis and available metadata.',
   inline: 'Choose what to show beside each expression. Complex expressions can have unknown types and receive no label.',
   appearance: 'Adjust label spacing, readability and visibility while you work.',
-  sqlserver: 'Override visibility for SQL Server. Inherit follows each inline setting, then the general default.',
-  bigquery: 'Override visibility for BigQuery. Inherit follows each inline setting, then the general default.'
+  sqlserver: 'Override visibility for SQL Server. Inherit follows each hint setting, then the general default.',
+  bigquery: 'Override visibility for BigQuery. Inherit follows each hint setting, then the general default.'
 }
 
 const help: Record<string, string> = {
@@ -97,6 +97,7 @@ const help: Record<string, string> = {
 
 type HintSpec = typeof queryHintCatalog
 const dependencies = {
+  actionCap: ['starAction', 'starPreview', ...Object.keys(queryHintCatalog).filter(id => queryHintCatalog[id as QueryHintId].surface === 'statement') as StatementId[]],
   describedSchema: ['describeSchema'], estimatedSchema: ['estimateDetails'], resultSchema: ['viewResults'],
   objectSite: ['objectKind', 'objectColumns', 'objectIndexes', 'objectPeek']
 } as const satisfies Record<string, readonly QueryHintId[]>
@@ -193,7 +194,7 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
   return { rows: rows as readonly HintRow[], definitions, pages: settingsPages, defaults }
 }
 
-export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace'] as const
+export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'starCount', 'starPreview', 'starAction'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.appearance.hideEditing',

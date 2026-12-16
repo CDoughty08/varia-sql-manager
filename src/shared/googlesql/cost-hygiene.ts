@@ -1,5 +1,5 @@
 import { formatBytes } from '../bigquery/cost'
-import { findStarsInQuery, type ExpandStarDefaults, type StarFromSource, type StarTarget } from '../completion/expand-star'
+import { findStarsInQuery, matchesStarPath, selectedStarSources, starPathKey, type ExpandStarDefaults, type StarFromSource, type StarTarget } from '../completion/expand-star'
 import type { IndexLookup, TextSpan } from '../completion/model'
 import { languageLookupLimits, type LanguageLookupAnswer, type LanguageLookupObject, type LanguageLookupPath } from '../language-lookup'
 import { googleSqlReservedKeywords } from './catalog'
@@ -17,6 +17,8 @@ export const COST_HYGIENE_MAX_TABLES = 32
 export const COST_HYGIENE_MAX_HINTS = 200
 /** Maximum query blocks analyzed per pass to bound work on adversarial scripts. */
 export const COST_HYGIENE_MAX_BLOCKS = 8_192
+// Each wildcard can inspect every FROM input during qualification and column checks.
+const MAX_STAR_SOURCE_VISITS = 65_536
 /** Maximum subquery/CTE/parenthesis recursion depth before deeper ranges are treated as opaque. */
 export const COST_HYGIENE_MAX_DEPTH = 256
 
@@ -758,7 +760,7 @@ function isStructWildcardStar(star: StarTarget, metaByKey: ReadonlyMap<string, R
   for (const src of star.sources) {
     if (src.kind !== 'object') continue
     const path = resolveTablePath(src.parts, defaults)
-    const meta = path ? metaByKey.get(path.join('\u0000').toLowerCase()) : undefined
+    const meta = path ? metaByKey.get(starPathKey(path)) : undefined
     if (meta?.columnNames.has(low)) return true
   }
   return true
@@ -842,7 +844,11 @@ export async function analyzeBigQueryCostHygieneResult(
   const { blocks } = ctx
 
   // Reuse QOL-08's `findStarsInQuery` for accurate `SELECT *` / `alias.*` / `EXCEPT` / `REPLACE` detection.
-  const stars = findStarsInQuery(sql, 'bigquery')
+  const candidates = findStarsInQuery(sql, 'bigquery')
+  const visits = new Map<StarTarget['block'], number>()
+  for (const star of candidates) visits.set(star.block, (visits.get(star.block) ?? 0) + star.sources.length)
+  // Omit the entire over-budget block so an unrelated statement can still receive advice.
+  const stars = candidates.filter(star => visits.get(star.block)! <= MAX_STAR_SOURCE_VISITS)
 
   // Collect all unique 3-part table paths to resolve from the index (bounded).
   const uniquePaths = new Map<string, readonly [string, string, string]>()
@@ -850,7 +856,7 @@ export async function analyzeBigQueryCostHygieneResult(
     if (uniquePaths.size >= COST_HYGIENE_MAX_TABLES) return
     const resolved = resolveTablePath(parts, defaults)
     if (!resolved) return
-    const key = resolved.join('\u0000').toLowerCase()
+    const key = starPathKey(resolved)
     if (!uniquePaths.has(key)) uniquePaths.set(key, resolved)
   }
   for (const block of blocks) {
@@ -875,7 +881,7 @@ export async function analyzeBigQueryCostHygieneResult(
       const [key, path] = chunk[idx]
       const answer: LanguageLookupAnswer | undefined = answers[idx]
       const obj = answer?.object
-      if (!obj || obj.kind === 'bqRoutine' || obj.kind === 'bqModel') continue
+      if (!obj || !matchesStarPath(path, answer, 'bigquery') || obj.kind === 'bqRoutine' || obj.kind === 'bqModel') continue
       const topLevelNames = new Set<string>()
       for (const item of answer.items) {
         if (item.kind !== 'bqColumn') continue
@@ -915,7 +921,7 @@ export async function analyzeBigQueryCostHygieneResult(
     for (const source of block.sources) {
       const path = resolveTablePath(source.parts, defaults)
       if (!path) continue
-      const meta = metaByKey.get(path.join('\u0000').toLowerCase())
+      const meta = metaByKey.get(starPathKey(path))
       if (!meta) continue
       const { object: obj, displayName } = meta
       const partCol = parsePartitionColumn(obj.partitioning)
@@ -996,14 +1002,13 @@ export async function analyzeBigQueryCostHygieneResult(
   // 2. `SELECT *` on wide tables (reusing QOL-08's `findStarsInQuery`, skipping struct wildcards).
   for (const star of stars) {
     if (isStructWildcardStar(star, metaByKey, defaults)) continue
-    const targetSources = star.qualifier?.length === 1
-      ? star.sources.filter(src => sourceMatchesQualifier(src, star.qualifier![0]))
-      : star.sources
+    const targetSources = selectedStarSources(star, 'bigquery')
+    if (!targetSources) continue
     for (const src of targetSources) {
       if (src.kind !== 'object') continue
       const path = resolveTablePath(src.parts, defaults)
       if (!path) continue
-      const meta = metaByKey.get(path.join('\u0000').toLowerCase())
+      const meta = metaByKey.get(starPathKey(path))
       if (!meta) continue
       const bytes = meta.object.bytes ?? 0
       if (meta.topLevelColumnCount >= COST_HYGIENE_WIDE_TABLE_MIN_COLUMNS && bytes >= COST_HYGIENE_WIDE_TABLE_MIN_BYTES) {

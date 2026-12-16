@@ -1081,6 +1081,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const sqlQuickFixes = new SqlQuickFixService({
     monaco,
+    queries,
+    settings,
     api,
     documents,
     connections,
@@ -1093,6 +1095,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const bigQueryCostHygiene = new BigQueryCostHygieneService({
     api,
+    queries,
     documents,
     connections,
     settings,
@@ -1144,6 +1147,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     openIndexDefinition: indexDefinitionOpener({ api, documents, connections, opened: () => focusLater(() => documents.focusActive()) })
   })
   const queryHints = new QueryHintController({
+    sqlQuickFixes,
+    commands: () => commands,
     monaco, documents, connections, backend, sqlLanguage, objectSearch, settings, quickInput, editorPeek, editorGroups, panes, workspace, queries, events
   })
   const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, sqlDiagnostics, sqlQuickFixes, bigQueryCostHygiene, queryHints, search: objectSearch })

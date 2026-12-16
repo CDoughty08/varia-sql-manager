@@ -31,13 +31,26 @@ Use a single-target SQL Server or GoogleSQL query. A supported literal or cast c
 disconnected. A column needs current, unambiguous metadata. A missing hint means the editor could not prove
 the fact, the site is filtered out or there was no room. **Inspect Query Hints** in the Command Palette
 lists eligible labels with their source, including labels that would wrap or overlap SQL. Choose an entry
-to move to the expression.
+to move to the expression, or select an action to invoke it.
 
 | Inline hint | What to look for |
 | --- | --- |
 | Output type | Smart highlights the current column, renamed outputs and supported expressions. Choose whether to include literals, casts, direct columns, length, precision and scale. |
 | Nullability | Show nullable expressions or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
 | Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
+
+### Inspect a wildcard
+
+For `SELECT *` or `SELECT t.*`, choose **Wildcard column count**, **Wildcard column list** and **Expand wildcard**
+independently. Each has separate switches for qualified and unqualified stars. **Preview columns** opens an ordered
+list you can filter without editing the query. Choose the maximum preview length and whether to show available types
+and warn about repeated names. The total always describes the entire expansion.
+
+Only a complete list from the local editor and available index can produce a hint. In BigQuery the count
+includes each top-level field once, including a repeated field. A partial schema, a sample shard or a list
+of nested paths alone cannot establish that order. A missing hint leaves the
+existing Quick Fix available under its usual conditions. **Expand \*** invokes the same edit with the same
+formatting and confirmation limit. Cancel leaves the text untouched. Undo restores the original star.
 
 ### Control what appears
 
@@ -326,9 +339,11 @@ when the bookmark takes the lightbulb’s place in the margin.
   automatic polling / non-preferred inside `EXISTS (SELECT * ...)`), then expands columns in
   ordinal order directly from the cached `language.lookup` Search Objects index (zero extra database round-trips) plus
   script-local `WITH` CTEs and derived tables. Multi-table joins prefix columns with aliases or disambiguated table
-  names; BigQuery `JOIN ... USING (...)` emits coalesced join keys once, unqualified and first (failing closed if a
-  later `ON`-joined table exposes a colliding column name); BigQuery `* EXCEPT (...)`
-  exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place; SQL Server `HIDDEN` temporal columns,
+  names. In a BigQuery join, use `alias.*` to distinguish a table from a nested field path. The Quick Fix accepts a
+  multi-part BigQuery table path only for a single input with no conflicting field or range variable.
+  BigQuery `JOIN ... USING (...)` emits each shared key once, unqualified and first. Expansion needs an unambiguous
+  key on each side and stops if a later `ON` join introduces a conflicting column. BigQuery `* EXCEPT (...)`
+  exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place. SQL Server `HIDDEN` temporal columns,
   nested BigQuery `STRUCT` fields, and pseudo-columns are excluded. SQL Server expansion requires known hidden and
   column-set status for every indexed column. Sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
   after `JOIN ... ON` or `CROSS JOIN`), ambiguous multi-schema 1-part names, CTE/derived-table nesting deeper than 16

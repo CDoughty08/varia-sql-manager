@@ -12,6 +12,8 @@ export interface QueryHintLabel {
   readonly evidence: string
   readonly projection?: number
   readonly statement?: boolean
+  /** Index into this editor revision's local actions. The language service cannot send an action. */
+  readonly action?: number
   readonly priority?: number
 }
 
@@ -30,6 +32,41 @@ const safe = (text: string, max: number) => typeof text === 'string' && text.len
 const order = (a: QueryHintLabel, b: QueryHintLabel) => (b.priority ?? 50) - (a.priority ?? 50)
 const byPosition = (a: QueryHintLabel, b: QueryHintLabel) => a.line - b.line || a.column - b.column || order(a, b)
 
+/** Apply the editor's limits once, including interactive entries. The action table belongs
+ * to this snapshot, so a compacted row must keep its original callback. */
+export function limitHintLabels<T>(items: QueryHintLabel[], actions: T[], configured: number) {
+  const limit = Math.min(configured, queryHintLimits.items)
+  const budget = queryHintLimits.metadataBytes
+  if (items.length <= limit && actions.length <= limit &&
+    items.reduce((size, item) => size + item.label.length + item.evidence.length, 0) * 3 <= budget) return
+
+  const encoder = new TextEncoder()
+  const keep: QueryHintLabel[] = []
+  const callbacks: T[] = []
+  const nextId = new Map<number, number>()
+  let remaining: number = budget
+  for (const item of items.sort(order)) {
+    if (keep.length === limit) break
+    if (!safe(item.label, quickInputLimits.label) || !safe(item.evidence, quickInputLimits.description - 40)) continue
+    const bytes = encoder.encode(item.label).length + encoder.encode(item.evidence).length
+    if (bytes > remaining) continue
+    const original = item.action
+    if (original === undefined) keep.push(item)
+    else {
+      if (!Number.isSafeInteger(original) || original < 0 || original >= actions.length) continue
+      let action = nextId.get(original)
+      if (action === undefined) {
+        action = callbacks.push(actions[original]) - 1
+        nextId.set(original, action)
+      }
+      keep.push({ ...item, action })
+    }
+    remaining -= bytes
+  }
+  items.splice(0, items.length, ...keep.sort(byPosition))
+  actions.splice(0, actions.length, ...callbacks)
+}
+
 /** Copy the values, never command IDs, URLs, HTML, or callbacks from the data source. */
 export function prepareHints(model: Pick<editor.ITextModel, 'getLineCount' | 'getLineContent'>, items: readonly QueryHintLabel[]): QueryHintLabel[] {
   if (!Array.isArray(items) || items.length > queryHintLimits.items) return []
@@ -38,17 +75,18 @@ export function prepareHints(model: Pick<editor.ITextModel, 'getLineCount' | 'ge
   const labels: QueryHintLabel[] = []
   for (const item of items) {
     if (!item) continue
-    const { line, column, label, evidence, projection, statement, priority } = item
+    const { line, column, label, evidence, projection, statement, priority, action } = item
     if (!safe(label, quickInputLimits.label) || !safe(evidence, quickInputLimits.description - 40)
       || !Number.isInteger(line) || line < 1 || line > model.getLineCount() || !Number.isInteger(column) || column < 1
       || (priority !== undefined && (!Number.isInteger(priority) || priority < 0 || priority > 100))
       || (projection !== undefined && !Number.isSafeInteger(projection))
+      || (action !== undefined && (!Number.isSafeInteger(action) || action < 0 || action >= queryHintLimits.items))
       || (statement !== undefined && typeof statement !== 'boolean')) continue
     const text = model.getLineContent(line)
     if (column > text.length + 1 || /[\uDC00-\uDFFF]/.test(text.charAt(column - 1))) continue
     bytes += encoder.encode(label).length + encoder.encode(evidence).length
     if (bytes > queryHintLimits.metadataBytes) return []
-    labels.push({ line, column, label, evidence, projection, statement, priority })
+    labels.push({ line, column, label, evidence, projection, statement, priority, action })
   }
   return labels.sort(byPosition)
 }

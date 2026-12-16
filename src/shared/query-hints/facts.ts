@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isBigQueryName } from '../bigquery/names'
 import { languageLimits } from '../language-service'
 import { providerIds, type ProviderId } from '../providers'
 
@@ -33,6 +34,12 @@ const site = { ...anchor, scope: id }
 const named = { ...site, name: facet(hintLabelSchema).optional() }
 const typed = { ...named, type: facet(dataType).optional(), nullable: facet(z.boolean()).optional() }
 const ordinal = z.int().positive().max(languageLimits.documentCharacters)
+const objectPath = z.array(hintLabelSchema).length(3)
+const projection = z.strictObject({
+  path: objectPath, columns: z.array(hintLabelSchema).min(1).max(queryHintLimits.items),
+  types: z.array(hintLabelSchema.nullable()).max(queryHintLimits.items).optional()
+}).refine(p => (!p.types || p.types.length === p.columns.length) && new Set(p.columns).size === p.columns.length)
+export type QueryHintProjection = z.infer<typeof projection>
 const item = z.discriminatedUnion('kind', [
   // The adapter must positively identify a returned projection. A root INSERT ... SELECT also has outputs.
   z.strictObject({
@@ -41,7 +48,7 @@ const item = z.discriminatedUnion('kind', [
     setOperator: z.enum(['union', 'intersect', 'except']).optional(),
     valuesRow: z.int().positive().max(queryHintLimits.items).optional()
   }),
-  z.strictObject({ ...named, kind: z.literal('source') }),
+  z.strictObject({ ...named, kind: z.literal('source'), path: objectPath.optional(), local: z.literal(true).optional() }),
   z.strictObject({ ...typed, kind: z.literal('expression') }),
   z.strictObject({ ...typed, kind: z.literal('target'), ordinal }),
   z.strictObject({
@@ -53,7 +60,7 @@ const item = z.discriminatedUnion('kind', [
   }),
   z.strictObject({ ...site, kind: z.literal('ordinal'), output: id, clause: z.enum(['orderBy', 'groupBy']) }),
   // A star is a gap in the projection, never a one-column expression. Hints resolve it through Expand *.
-  z.strictObject({ ...site, kind: z.literal('star'), source: id.optional() })
+  z.strictObject({ ...site, kind: z.literal('star'), source: id.optional(), sources: z.array(id).min(2).max(64).optional() })
 ])
 const edge = z.strictObject({
   kind: z.enum(['contributes', 'assigns', 'branch', 'branchByName']),
@@ -69,6 +76,7 @@ export const hintGraphShape = z.strictObject({
   provider: z.enum(providerIds),
   items: z.array(item).max(queryHintLimits.items),
   edges: z.array(edge).max(queryHintLimits.edges),
+  projections: z.array(projection).min(1).max(queryHintLimits.items).optional(),
   isIncomplete: z.boolean(),
   reasons: z.array(reason).max(reason.options.length)
 })
@@ -141,6 +149,28 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
   let metadataBytes = passive?.metadataBytes ?? 0
   let unknownWidth = false
   let statementEnd = 0
+  let projected = 0
+  const paths = new Set<string>()
+  const referenced = new Set<string>()
+  if (value.projections && passive && !passive.connected) return false
+  for (const projection of value.projections ?? []) {
+    const key = JSON.stringify(projection.path)
+    projected += projection.columns.length
+    if (paths.has(key) || projected > queryHintLimits.items) return false
+    if (value.provider === 'bigquery') {
+      const [project, dataset, table] = projection.path
+      if (!isBigQueryName('project', project) || !isBigQueryName('dataset', dataset) || !isBigQueryName('table', table) ||
+        /^(?:_SESSION|INFORMATION_SCHEMA)$/i.test(dataset) ||
+        projection.columns.some(name => !isBigQueryName('column', name) ||
+          /^_(?:PARTITIONTIME|PARTITIONDATE|TABLE_SUFFIX|FILE_NAME|CHANGE_TYPE|CHANGE_TIMESTAMP|CHANGE_SEQUENCE_NUMBER|ROW_TIMESTAMP)$/i.test(name)) ||
+        new Set(projection.columns.map(name => name.toLowerCase())).size !== projection.columns.length) return false
+    }
+    paths.add(key)
+    for (const part of projection.path) metadataBytes += encoder.encode(part).length
+    for (const name of projection.columns) metadataBytes += encoder.encode(name).length
+    for (const type of projection.types ?? []) if (type) metadataBytes += encoder.encode(type).length
+    if (metadataBytes > queryHintLimits.metadataBytes) return false
+  }
 
   // Owners precede children. Within each scope the projection and target lists are complete,
   // even if unrelated scopes are omitted. A gap blocks ordinal claims but leaves later type facts intact.
@@ -172,6 +202,10 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
         projectionEnd: start, next: 1, targetEnd: start, target: 1, names: new Map()
       })
     } else if (scope) {
+      if (node.kind === 'source' && node.path) {
+        if (node.local || !paths.has(JSON.stringify(node.path))) return false
+        for (const part of node.path) metadataBytes += encoder.encode(part).length
+      }
       if (node.kind === 'target') {
         // DML result projections would need their own identity, separate from the value inputs.
         if (scopes.get(scope.root)?.returnsRows || node.ordinal !== scope.target || start < scope.targetEnd) return false
@@ -222,13 +256,17 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
     items.set(node.id, node)
   }
   if (unknownWidth && !value.reasons.includes('unknownWidth')) return false
+  let sourceRefs = value.edges.length
   for (const node of items.values()) {
-    if (node.kind === 'star' && node.source !== undefined) {
-      const source = items.get(node.source)
-      if (source?.kind !== 'source' || source.scope !== node.scope) return false
+    if (node.kind !== 'star') continue
+    if (node.sources && (node.source !== undefined || new Set(node.sources).size !== node.sources.length)) return false
+    for (const id of node.sources ?? (node.source === undefined ? [] : [node.source])) {
+      const source = items.get(id)
+      if (++sourceRefs > queryHintLimits.edges || source?.kind !== 'source' || source.scope !== node.scope) return false
+      if (source.path) referenced.add(JSON.stringify(source.path))
     }
   }
-  return validLinks(value, items, scopes)
+  return referenced.size === paths.size && validLinks(value, items, scopes)
 }
 
 function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, scopes: Map<number, ScopeState>): boolean {

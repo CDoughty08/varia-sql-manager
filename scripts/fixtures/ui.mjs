@@ -637,6 +637,11 @@ export const queryHintLabels = scope => editorViewLines(scope).locator('.query-h
 const traceStyles = { background: '.query-hint-trace-background', outline: '.query-hint-trace-outline', underline: '.query-hint-trace-underline' }
 export const queryTraceHighlights = (scope, style) => editorSurface(scope).locator(traceStyles[style])
 export const queryHintActions = scope => editorSurface(scope).locator('.query-hint-action')
+export function starExpansionNotice(page, count) {
+  const approve = page.getByRole('button', { name: 'Expand all ' + count + ' columns', exact: true })
+  const notice = toasts(page).filter({ has: approve })
+  return { notice, approve, cancel: notice.getByRole('button', { name: 'Dismiss notification', exact: true }) }
+}
 export const queryHintOverflow = scope => editorSurface(scope).locator('.query-hint-overflow')
 export const queryHintMenuItem = (page, name) => openMenus(page).getByRole('menuitem', { name, exact: true })
 /** Options may open in a separate OS window. Scope tree pages and settings by their stable IDs, including Search. */
