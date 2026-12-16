@@ -63,6 +63,42 @@ describe('column source evidence', () => {
     expect(labels({ 'textEditor.queryHints.lineage.mode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
       'textEditor.queryHints.outputType.ctes': false })).toEqual([])
   })
+  it.each([
+    ['bigquery', 's.price', 'S.PRICE', '← s.price'],
+    ['bigquery', 's.price', 's.tax', '← 2 sources'],
+    ['bigquery', 's.price', 't.price', '← 2 sources'],
+    ['bigquery', 's.`Pé`', 's.`pé`', '← 2 sources'],
+    ['sqlserver', 's.price', 's.PRICE', '← 2 sources']
+  ] as const)('counts bound columns in %s for %s + %s and keeps the first spelling', (provider, left, right, expected) => {
+    const join = right.startsWith('t.')
+    const expr = left + ' + ' + right
+    const text = 'SELECT ' + expr + ' AS total FROM ds.Sales s' + (join ? ' CROSS JOIN ds.Sales t' : '')
+    const at = (token: string, last = false) => {
+      const start = last ? text.lastIndexOf(token) : text.indexOf(token)
+      return { start, end: start + token.length }
+    }
+    const operand = (id: number, token: string, relation: number) => ({
+      id, kind: 'expression', scope: 0, span: at(token), relation, qualifier: relation === 2 ? 's' : 't',
+      origin: ['ds', 'Sales', token.slice(2).replaceAll('`', '')]
+    })
+    const input = queryHintGraphSchema(text).parse({
+      provider, isIncomplete: false, reasons: [],
+      items: [
+        { id: 0, kind: 'scope', span: at(text), returnsRows: true },
+        { id: 1, kind: 'output', scope: 0, form: 'expression', ordinal: 1, span: at(expr), aliasEnd: at('total').end },
+        { id: 2, kind: 'source', scope: 0, span: at('ds.Sales'), usage: 'read' },
+        ...(join ? [{ id: 3, kind: 'source', scope: 0, span: at('ds.Sales', true), usage: 'read' }] : []),
+        operand(4, left, 2), operand(5, right, join ? 3 : 2)
+      ],
+      edges: [4, 5].map(from => ({ kind: 'contributes', from, to: 1, evidence: 'syntax' }))
+    })
+    const shown = projectionLabels(input, {
+      settings: { ...activeHintSettings.defaults, 'textEditor.queryHints.defaultMode': 'off',
+        'textEditor.queryHints.lineage.mode': 'always', 'textEditor.queryHints.lineage.qualification': 'alias' },
+      text, caret: 0, selections: [], view: { provider }
+    })
+    expect(shown.map(label => label.label)).toEqual([expected])
+  })
   it('does not turn an unresolved definition or a cycle into a base column', () => {
     expect(labels({}, { ...graph, edges: [] })).toEqual(['← Orders.price'])
     expect(labels({}, { ...graph, edges: [...graph.edges, { kind: 'contributes', from: 5, to: 3, evidence: 'syntax' }] })).toEqual([])
@@ -105,6 +141,36 @@ describe('column source evidence', () => {
     expect(labels({}, change(6, { origin: undefined, sourceFree: true }, multi))).toEqual(['← Orders.price', '← Orders.price'])
     const chain: QueryHintGraph = { ...multi, edges: [graph.edges[0], { ...multi.edges[1], to: 3 }] }
     expect(labels({ 'textEditor.queryHints.lineage.maxHops': 1 }, chain)).toEqual(['← Terms.tax'])
+  })
+  it.each(['sqlserver', 'bigquery'] as const)('requires a proven read and stops at an explicit %s temporary column declaration', provider => {
+    const text = provider === 'sqlserver'
+      ? 'CREATE TABLE #t(n int); SELECT n AS total FROM #t'
+      : 'CREATE TEMP TABLE t(n INT64); SELECT n AS total FROM t'
+    const name = provider === 'sqlserver' ? '#t' : 't'
+    const at = (start: number, length: number) => ({ start, end: start + length })
+    const column = text.indexOf('n AS')
+    const input: QueryHintGraph = {
+      provider, isIncomplete: false, reasons: [],
+      items: [
+        { kind: 'scope', id: 0, declarationKind: 'temp', declaration: name,
+          identifier: at(text.indexOf('(') - name.length, name.length), span: at(0, text.indexOf(';')) },
+        { kind: 'output', id: 1, scope: 0, span: at(text.indexOf('(') + 1, 1), ordinal: 1, name: { value: 'n', evidence: 'syntax' } },
+        { kind: 'scope', id: 2, span: { start: text.indexOf('SELECT'), end: text.length }, returnsRows: true },
+        { kind: 'output', id: 3, scope: 2, ordinal: 1, form: 'column', span: at(column, 1), aliasEnd: column + 'n AS total'.length,
+          origin: [name, 'n'], relation: 4 },
+        { kind: 'source', id: 4, scope: 2, usage: 'read', definitionId: 0, span: at(text.lastIndexOf(name), name.length) }
+      ],
+      edges: [1, 4].map(from => ({ kind: 'contributes', from, to: 3, evidence: 'syntax' }))
+    }
+    const verified = queryHintGraphSchema(text)
+    const result = projectionLabels(verified.parse(input), {
+      settings: { ...activeHintSettings.defaults, 'textEditor.queryHints.defaultMode': 'off',
+        'textEditor.queryHints.lineage.mode': 'always', 'textEditor.queryHints.lineage.source': 'base' },
+      text, caret: column, selections: [], view: { provider }
+    })
+    expect(result.map(item => item.label)).toEqual(['← ' + name + '.n'])
+    for (const usage of ['write', undefined]) expect(verified.safeParse(change(4, { usage }, input)).success).toBe(false)
+    expect(verified.safeParse(change(4, { definitionId: undefined }, input)).success).toBe(false)
   })
   it('rejects invalid references and unverifiable scope metadata', () => {
     for (const invalid of [

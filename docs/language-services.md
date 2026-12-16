@@ -85,10 +85,11 @@ type of a dataset-qualified scalar function.
 ### Compare input and destination types
 
 For `INSERT INTO Contacts (PostalCode) SELECT zip FROM Customers`, **Show target type** can add the
-declared type of `PostalCode` to the destination label. The editor needs a reliable destination
-and a known type from a local declaration or the index. A CTE can hide a table with the same name.
-In that case the editor omits the destination type. You can still see types on the input expressions
-with **INSERT destination** turned off.
+declared type of `PostalCode` to the destination label. The editor uses a known type from a local
+declaration, a `SELECT INTO` projection or the available index. If you omit the target list, **Include
+omitted target lists** also requires a proven order for the writable columns. A CTE can hide a table
+with the same name. In that case the editor omits the destination type. You can still see types on
+the input expressions with **INSERT destination** turned off.
 
 In GoogleSQL, a `STRING(12)` target allows
 12 characters and `BYTES(12)` allows 12 bytes. A read of either column shows the base type. The same
@@ -142,8 +143,9 @@ It does not verify that the source exists or describe the data returned.
 
 Follow supported CTEs, derived tables and temporary objects using the same column trace commands. Set a
 source limit or summarize several inputs with a count. Ambiguous names, incomplete expressions and paths
-beyond the hop limit can leave an output unlabelled. The output type option for CTEs controls labels
-inside the definition separately from types in the outer query.
+beyond the hop limit can leave an output unlabelled. After a write can change which rows a temporary
+table contains, **Base** stops at that table. You can still trace a read to a declared column.
+The output type option for CTEs controls labels inside the definition separately from types in the outer query.
 
 GoogleSQL **Name-based mapping** shows the matching name and position in the first branch of a supported
 `BY NAME` or `CORRESPONDING` operation. A name match can change position. Disable **Positional mapping**
@@ -156,7 +158,9 @@ independently. Each has separate switches for qualified and unqualified stars. *
 list you can filter without editing the query. Choose the maximum preview length and whether to show available types
 and warn about repeated names. The total always describes the entire expansion.
 
-Only a complete list from the local editor and available index can produce a hint. A missing hint leaves the
+Only a complete list from the local editor and available index can produce a hint. In BigQuery the count
+includes each top-level field once, including a repeated field. A partial schema, a sample shard or a list
+of nested paths alone cannot establish that order. A missing hint leaves the
 existing Quick Fix available under its usual conditions. **Expand \*** invokes the same edit with the same
 formatting and confirmation limit. Cancel leaves the text untouched. Undo restores the original star.
 
@@ -171,8 +175,9 @@ the base source label stays hidden.
 
 In **Options › Text Editor › Query Hints › Statements**, choose each count, list and action independently.
 Smart shows a row for the active statement. A temporary declaration can also show its row when you put
-the caret on a use. Choose a row item or use **Inspect Query Hints** from the keyboard. When space runs
-out, open the **+** menu to see more. **Appearance** controls icons, density and the number of items per row.
+the caret on a use. Choose a row item or use **Inspect Query Hints** from the keyboard. If analysis
+is incomplete, the list explains why some hints are missing. When space runs out, open the **+** menu
+to see more. **Appearance** controls icons, density and the number of items per row.
 
 - **Common table expressions.** Turn on the column count, reference count or **View schema**. Select a
   reference to reveal its exact range. Choose a column in the schema list to see its expression. For
@@ -212,6 +217,7 @@ matching output types and nullability. Keep **Use SQL Server described schemas**
 An inspection identifies conflicts with local inference. Editing, reconnecting, changing the target or
 rebuilding its index discards the response. Revealing hints and turning on either setting never send a
 description request.
+
 ### Read a BigQuery estimate
 
 With dry-run diagnostics enabled, pause after editing a single GoogleSQL query. **Estimated bytes scanned**,
@@ -248,6 +254,8 @@ review what a `WITH` clause feeds. The action shows the statement that consumes 
 
 Run stays hidden when the session or statement scope is uncertain. A script with multiple SQL Server
 batches, a selection, an earlier context change or a required declaration can prevent an exact match.
+The action also skips statements with an attached `#Name` result marker or a direct reference to
+BigQuery's `@@dataset_id` or `@@dataset_project_id`. Use the regular execution command for those.
 If format on execute changes the text, choose the action again to review the new version.
 
 ### Revisit a completed statement
@@ -305,15 +313,17 @@ creates no tab, runs no query or dry run and records no history.
 
 Set **Preview CTE data** separately under **Text Editor › Query Hints › Statements**. Choose a compact or
 expanded SQL review and a row limit from 1 to 1,000. A row limit does not cap BigQuery bytes scanned.
-A disconnected tab, an uncertain session, a selection or an unverified table, view or function can limit
-a preview to inspection. Execution requires each referenced column to resolve to a single local input.
+A disconnected tab, an uncertain session, an open or unconfirmed transaction, a selection or an unverified
+table, view or function can limit a preview to inspection. Execution requires each referenced column to
+resolve to a single local input.
 Joins, set operations, duplicate output names and unresolved columns stay inspection-only. Recursive
 definitions, parameters and ambiguous table references can hide the preview entirely.
 
 For a verified, self-contained read, choose **Run preview** to submit the displayed SQL in Read-Only mode.
 It uses the source tab’s connection and replaces that tab’s output. Safety checks, BigQuery estimates,
 billing limits and query history settings apply as for other executions. Cancel in the source tab or close
-its results as usual. Error lines refer to the generated SQL. A changed editor or target requires a fresh review.
+its results as usual. Error lines refer to the generated SQL. Review again if you switch away from the editor,
+change the target or open another review while approval is pending.
 
 ### Control what appears
 
@@ -330,7 +340,7 @@ Off stays off during reveal. On demand waits for reveal or a configured modifier
 follows the caret. Always includes every eligible site within the configured limits. Selection and statement
 filters apply even during reveal. Turning off the master switch stops hint analysis and clears visible labels.
 
-Choose **Inline and statement settings** to apply a preset across both providers, or target the overrides
+Choose **Per-hint settings** to apply a preset across both providers, or target the overrides
 for one provider. Preview the changes and include existing customizations only when you want to change them.
 Undo a preset in the draft, or cancel to discard pending changes. If another option hides an edited field,
 **Modified** still lists its pending value and lets you revert it. **Appearance** controls alignment,
@@ -631,9 +641,11 @@ when the bookmark takes the lightbulb’s place in the margin.
   automatic polling / non-preferred inside `EXISTS (SELECT * ...)`), then expands columns in
   ordinal order directly from the cached `language.lookup` Search Objects index (zero extra database round-trips) plus
   script-local `WITH` CTEs and derived tables. Multi-table joins prefix columns with aliases or disambiguated table
-  names; BigQuery `JOIN ... USING (...)` emits coalesced join keys once, unqualified and first (failing closed if a
-  later `ON`-joined table exposes a colliding column name); BigQuery `* EXCEPT (...)`
-  exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place; SQL Server `HIDDEN` temporal columns,
+  names. In a BigQuery join, use `alias.*` to distinguish a table from a nested field path. The Quick Fix accepts a
+  multi-part BigQuery table path only for a single input with no conflicting field or range variable.
+  BigQuery `JOIN ... USING (...)` emits each shared key once, unqualified and first. Expansion needs an unambiguous
+  key on each side and stops if a later `ON` join introduces a conflicting column. BigQuery `* EXCEPT (...)`
+  exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place. SQL Server `HIDDEN` temporal columns,
   nested BigQuery `STRUCT` fields, and pseudo-columns are excluded. SQL Server expansion requires known hidden and
   column-set status for every indexed column. Sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
   after `JOIN ... ON` or `CROSS JOIN`), ambiguous multi-schema 1-part names, CTE/derived-table nesting deeper than 16

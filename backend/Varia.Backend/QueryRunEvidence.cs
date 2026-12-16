@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using Varia.Backend.BigQuery;
 
@@ -87,8 +89,19 @@ internal static partial class QueryRunEvidence
         && reportedTotal == result.RowsRead && result.RowsStored <= result.RowsRead && result.RowsAvailable <= result.RowsRead
             ? true : null;
 
-    private static string? Name(string? name) =>
-        name is { Length: > 0 and <= 128 } && !name.Any(ResultNames.IsRefused) ? name : null;
+    // Match the receipt schema exactly. Unlike a hint label, a column name can consist entirely of spaces.
+    private static string? Name(string? name)
+    {
+        if (name is not { Length: > 0 and <= 128 }) return null;
+        for (int at = 0; at < name.Length;)
+        {
+            if (!Rune.TryGetRuneAt(name, at, out var rune) || Rune.GetUnicodeCategory(rune) is
+                UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
+                return null;
+            at += rune.Utf16SequenceLength;
+        }
+        return name;
+    }
 
     internal static QueryRunColumn SqlColumn(int ordinal, string name, string raw, int? size, bool isLong,
         int? precision, int? scale, bool? nullable)
@@ -148,7 +161,12 @@ internal static partial class QueryRunEvidence
                 "NUMERIC" or "BIGNUMERIC" or "STRING" or "BYTES" or "DATE" or "DATETIME" or "TIME" or "TIMESTAMP" or "JSON" or "GEOGRAPHY" => raw,
                 _ => null
             };
-            columns[index] = new(index + 1, Name(Read("name", 128)), type, nullable);
+            // An unpaired surrogate in a JSON escape fails during GetString, before Name can inspect it.
+            string? name;
+            try { name = Name(Read("name", 128)); }
+            catch (InvalidOperationException) { name = null; }
+            catch (JsonException) { name = null; }
+            columns[index] = new(index + 1, name, type, nullable);
             index++;
         }
         return columns;

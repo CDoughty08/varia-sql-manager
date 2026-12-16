@@ -68,10 +68,24 @@ describe.each(['sqlserver', 'bigquery'] as const)('CTE preview for %s', provider
       expect(() => validateResult(hints, graph, { ...source, ...patch })).toThrow('invalid answer')
   })
 
+  it('does not admit a verified closure hidden behind inspection-only anchors on another statement', () => {
+    const offset = text.length + 2
+    const shifted = { start: base.span.start + offset, end: base.span.end + offset }
+    const last = { ...base, identifier: { start: shifted.start, end: shifted.start + base.name.length },
+      statement: { start: offset, end: offset + text.length }, span: shifted, definitions: [shifted], verifiedDependencies: false }
+    const params = { ...source, text: text + '; ' + text }
+    const list = [base, { ...chosen, verifiedDependencies: false }, last]
+    expect(() => validateResult(hints, { ...graph, ctePreviews: list }, params)).toThrow('invalid answer')
+    expect(validateResult(hints, { ...graph, ctePreviews: list.map(a => ({ ...a, verifiedDependencies: false })) }, params)).toBeDefined()
+  })
+
   it('admits a strict preview-only option and binds the proof to the explicit provider and limit', () => {
     expect(validateRequest(safety, request)).toEqual(request)
     expect(validateResult(safety, proof, request)).toEqual(proof)
     expect(verifiedCteRead(request, proof)).toBe(true)
+    expect(verifiedCteRead({ ...request, startLine: 2 }, proof)).toBe(false)
+    expect(verifiedCteRead({ ...request, allowDeclareInReadOnly: true }, proof)).toBe(false)
+    expect(verifiedCteRead({ ...request, sql: sql.replace('25', '1001'), ctePreviewRows: 1001 }, proof)).toBe(false)
     for (const patch of [
       { sql: '' }, { sql: 'x'.repeat(65_537) }, { ctePreviewRows: '25' }, { ctePreviewRows: 0 }, { ctePreviewRows: 1001 },
       { ctePreviewRows: 2.5 }, { startLine: 2 }, { connectionId: undefined }, { dialect: undefined }, { allowDeclareInReadOnly: true }, { extra: true }

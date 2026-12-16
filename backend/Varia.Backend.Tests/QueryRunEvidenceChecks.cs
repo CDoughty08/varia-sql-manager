@@ -59,6 +59,16 @@ internal static class QueryRunEvidenceChecks
         var proof = QueryRunEvidence.Finish(args, epoch, parsed, [set], 0, [first, second]);
         check(proof is { Kind: "select", ResultId: 19, Schema: [{ Ordinal: 1 }, { Ordinal: 2 }] },
             "row limits do not clip schema or break duplicate-name output ordinals");
+        foreach (var unsafeName in new[] { "x\u200By", "x\u200Dy", "x\U000E0001y", "x\uD800", "\uDC00y", "x\ty", "x\u2028", "x\u2029" })
+        {
+            var column = QueryRunEvidence.SqlColumn(1, unsafeName, "int", null, false, null, null, false);
+            check(QueryRunEvidence.Finish(args, epoch, parsed, [set], 0, [column, second]) is
+                { ResultId: 19, Schema: [{ Ordinal: 1, Name: null, Type: "int", Nullable: false }, { Ordinal: 2, Name: "a" }] },
+                "unsafe Unicode drops only the offending SQL Server column name from the receipt");
+        }
+        foreach (var safeName in new[] { "x\U0001F600y", "  " })
+            check(QueryRunEvidence.SqlColumn(1, safeName, "int", null, false, null, null, false).Name == safeName,
+                "valid supplementary characters and spaces survive unmodified in observed names");
         check(QueryRunEvidence.Finish(args, epoch, parsed, [set], 0, [second, first]) is { ResultId: 19, Schema: null }
             && QueryRunEvidence.Finish(args, epoch, parsed, [set], 0, [first]) is { ResultId: 19, Schema: null }
             && QueryRunEvidence.Finish(args, epoch, parsed, [set with { Incomplete = true }], 0, [first, second]) is { ResultId: null, Schema: null }
@@ -166,6 +176,11 @@ internal static class QueryRunEvidenceChecks
         using var oversized = JsonDocument.Parse($$"""{"fields":[{"name":"{{new string('x', 65_536)}}","type":"INTEGER","mode":"REQUIRED"}]}""");
         check(QueryRunEvidence.GoogleColumns(oversized.RootElement) is [{ Name: null, Type: "INT64", Nullable: false }],
             "oversized field names are omitted before materializing a managed string");
+        using var unicode = JsonDocument.Parse("""{"fields":[{"name":"a\uD800","type":"INT64","mode":"REQUIRED"},{"name":"b\u200B","type":"BOOL","mode":"NULLABLE"},{"name":"c\uD83D\uDE00","type":"STRING","mode":"REQUIRED"}]}""");
+        check(QueryRunEvidence.GoogleColumns(unicode.RootElement) is [
+            { Ordinal: 1, Name: null, Type: "INT64", Nullable: false }, { Ordinal: 2, Name: null, Type: "BOOL", Nullable: true },
+            { Ordinal: 3, Name: "c\U0001F600", Type: "STRING", Nullable: false }],
+            "malformed and hidden BigQuery names leave the remaining schema and ordinal evidence intact");
         var worst = Enumerable.Range(1, QueryRunEvidence.MaxColumns).Select(n => first with { Ordinal = n, Name = new('列', 128) }).ToArray();
         var wide = set with { Columns = [.. worst.Select(_ => set.Columns[0])] };
         var bounded = QueryRunEvidence.Finish(args, epoch, new("select", 0, 5), [wide], 0, worst);

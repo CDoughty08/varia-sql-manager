@@ -539,6 +539,12 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
     await reloaded.list()
     const filesAfterClean = await readdir(join(historyDir, 'entries'))
     expect(filesAfterClean).not.toContain(`${orphanId}.bin`)
+
+    const unpinned = afterBytes.entries.filter(entry => !entry.pinned).map(entry => entry.id)
+    expect(await reloaded.clear({ keepPinned: true })).toEqual({ deleted: unpinned.length, deletedIds: unpinned })
+    expect(await reloaded.clear({ keepPinned: true })).toEqual({ deleted: 0 })
+    expect((await reloaded.get(e1.id))?.pinned).toBe(true)
+    expect(await reloaded.get(e5.id)).toBeNull()
   })
 
   it('falls back to in-memory-only mode with ZERO disk writes when OS encryption is unavailable or profilePathsRefused is true', async () => {

@@ -127,6 +127,7 @@ export function describeOutputReply({ text, version, database }, connection) {
 // The caret ends on FROM, outside the existing Quick Fix's automatic wildcard trigger.
 export const starSample = 'SELECT *\nFROM dbo.Orders o'
 export const starMappingSample = 'INSERT INTO Archive (OrderKey, BuyerKey)\nSELECT *\nFROM dbo.OrderKeys o'
+export const googleStarSample = 'SELECT *\nFROM `varia-fake.sales.orders` o'
 export const wideStarSample = 'SELECT *\nFROM dbo.DailyMetrics o'
 export const wideStarColumns = Array.from({ length: 201 }, (_, i) => 'Metric' + String(i + 1).padStart(3, '0'))
 export const inferenceSample = 'SELECT\n' +
@@ -356,7 +357,7 @@ function scopeReply(result, text, families) {
   const link = (from, to) => result.edges.push({ kind: named ? 'branchByName' : 'contributes', from, to, evidence: 'syntax' })
   result.items.push({ id: 0, kind: 'scope', span: span(text), returnsRows: true })
   if (named) {
-    const typed = families.includes('setMapping') || families.includes('outputType')
+    const typed = families.includes('outputType') || families.includes('setMapping')
     const int64 = { value: { base: 'INT64' }, evidence: 'inferred' }
     for (const [id, first, last] of [[1, '1', 'amount'], [4, '3', 'id']]) {
       result.items.push({ id, kind: 'scope', parent: 0,
@@ -365,7 +366,7 @@ function scopeReply(result, text, families) {
       for (let ordinal = 1; ordinal <= 2; ordinal++) {
         const column = (ordinal === 1) === (id === 1) ? 'id' : 'amount'
         result.items.push({ id: id + ordinal, scope: id, kind: 'output', ordinal, form: 'literal',
-          // Each arm has a local type. Only the first arm owns the combined result.
+          // Both arms have local types, but only the first owns the combined result.
           ...typed ? { type: int64 } : {}, ...typed && id === 1 ? { setType: int64 } : {},
           name: name(column), span: span(String(Number(first) + ordinal - 1)), aliasEnd: span(column, id === 4).end })
       }
@@ -544,6 +545,20 @@ export function queryHintReply({ context, version, text, families }) {
     return { ...result, isIncomplete: true, reasons: ['unknownWidth'], projections: [
       { path, columns: ['OrderId', 'CustomerId'], ...typed ? { dataTypes: [null, width(64)] } : {} }
     ] }
+  }
+  if (provider === 'bigquery' && sample === googleStarSample && context.connectionId &&
+    families.some(id => ['starCount', 'starAction', 'starPreview'].includes(id))) {
+    const path = ['varia-fake', 'sales', 'orders']
+    const start = text.indexOf('`'), end = text.lastIndexOf('`') + 1
+    items.push(
+      { id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true },
+      { id: 1, kind: 'source', scope: 0, path, span: { start, end }, name: { value: 'o', evidence: 'syntax' } },
+      { id: 2, kind: 'star', scope: 0, span: { start: 7, end: 8 }, source: 1 }
+    )
+    return { ...result, isIncomplete: true, reasons: ['unknownWidth'], projections: [{
+      path, columns: ['id', 'customer', 'tags', 'order_total'],
+      ...families.includes('starPreview') ? { types: ['INT64', 'STRING', 'ARRAY<STRING>', 'NUMERIC'] } : {}
+    }] }
   }
   if (provider === 'sqlserver' && (sample === starSample || sample === wideStarSample) && context.connectionId && context.database === 'AppData' &&
     families.some(id => ['starCount', 'starAction', 'starPreview'].includes(id))) {

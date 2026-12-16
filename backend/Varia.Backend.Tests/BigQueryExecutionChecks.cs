@@ -148,6 +148,7 @@ internal static partial class BigQueryExecutionChecks
         public TaskCompletionSource? TableDataGate;
         /// <summary>The totalRows BigQuery reports, when it is not the rows the fake has (the row cap).</summary>
         public long? ReportedTotal;
+        public bool OmitTotal;
         public readonly ConcurrentQueue<(long? StartIndex, int MaxResults, string? PageToken)> TableReads = new();
 
         BigQueryFake.Reply TableData(BigQueryFake.Request request)
@@ -278,7 +279,7 @@ internal static partial class BigQueryExecutionChecks
                 // BigQuery leaves out rows and totalRows when a query returns none.
                 if (Rows.Count > 0)
                 {
-                    answer["totalRows"] = (ReportedTotal ?? Rows.Count).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    if (!OmitTotal) answer["totalRows"] = (ReportedTotal ?? Rows.Count).ToString(System.Globalization.CultureInfo.InvariantCulture);
                     if (!CacheRows) answer["rows"] = PageRows(offset, count);
                 }
                 if (offset + count < Rows.Count) answer["pageToken"] = Token ?? "page-" + (offset + count).ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -862,6 +863,36 @@ internal static partial class BigQueryExecutionChecks
                     { Index: 0, JobId: "child_1", Schema: null } part] }
                 && (part.TotalVerified == true) == (report == "1"),
                 $"a child needs its own total covering its first page, even with schema disabled (report {report ?? "missing"})");
+        }
+
+        jobs.ScriptChild = false;
+        jobs.ScriptChildren = 1;
+        jobs.StatementType = "SELECT";
+        jobs.Statistics = null;
+        jobs.Rows = [Row("1"), Row("2"), Row("3")];
+        jobs.PageCap = 1;
+        jobs.Destination = Destination;
+        foreach (var residence in new[] { "memory", "windowed" })
+        {
+            void Capped(JsonObject args)
+            {
+                Request(args);
+                args["residence"] = residence;
+                args["maxRows"] = 1;
+            }
+            jobs.OmitTotal = false;
+            var reads = jobs.Reads.Count;
+            var capped = await harness.Execute("SELECT n FROM t", Capped);
+            var expected = residence == "memory" ? "memory" : "remote";
+            check(capped.Result?.RunProof is { TotalVerified: true, ResultId: > 0 }
+                && capped.Result.ResultSets.Single() is { RowsTotal: 3, RowsRead: 3, RowsAvailable: 1, Truncated: "rowLimit" } grid
+                && grid.Residence == expected && jobs.Reads.Count == reads + 1,
+                $"a capped {residence} result uses the verified total without fetching additional pages");
+            jobs.OmitTotal = true;
+            var unknown = await harness.Execute("SELECT n FROM t", Capped);
+            check(unknown.Result?.RunProof is { TotalVerified: null, ResultId: > 0 }
+                && unknown.Result.ResultSets.Single() is { RowsTotal: 1, RowsRead: 1 },
+                $"a {residence} first-page count identical to the descriptor is not a reported total");
         }
     }
 

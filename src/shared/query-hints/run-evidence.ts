@@ -15,8 +15,10 @@ export type QueryRunHints = z.infer<typeof queryRunHintsSchema>
 const maxColumns = 256
 const name = z.string().min(1).max(128).regex(/^[^\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]+$/u)
 const scalar = /^(?:bit|tinyint|smallint|int|bigint|money|smallmoney|float|real|date|datetime|smalldatetime|uniqueidentifier|text|ntext|image|timestamp|sql_variant|BOOL|INT64|FLOAT64|NUMERIC|BIGNUMERIC|STRING|BYTES|DATE|DATETIME|TIME|TIMESTAMP|JSON|GEOGRAPHY)$/
-export function observedType(type?: string): QueryHintDataType | undefined {
-  if (!type || type.length > 40) return
+export function observedType(type?: string, provider?: ProviderId): QueryHintDataType | undefined {
+  // The sidecar uses canonical lowercase SQL Server and uppercase GoogleSQL spellings.
+  if (!type || type.length > 40 || (provider === 'bigquery' && type !== type.toUpperCase())
+    || (provider === 'sqlserver' && type !== type.toLowerCase())) return
   if (scalar.test(type)) return { base: type }
   const temporal = /^(datetimeoffset|time|datetime2)\(([0-7])\)$/.exec(type)
   if (temporal) return { base: temporal[1], scale: +temporal[2] }
@@ -64,12 +66,14 @@ export function validatedRunProof(value: unknown, request: Pick<QueryOptions, 'r
   const parsed = queryRunProofSchema.safeParse(value)
   if (!parsed.success) return
   const data = parsed.data
+  const invalidColumn = (field: z.infer<typeof column>, i: number) =>
+    field.ordinal !== i + 1 || !!field.type && !observedType(field.type, request.provider)
   if (data.queryId !== request.queryId || data.session !== request.runHints.session || data.end <= data.start || data.end > request.length
     || (request.runHints.session === 'reuse' && data.contextEpoch !== request.runHints.contextEpoch)
     || (data.resultId !== undefined && data.kind !== 'select')
     || (data.totalVerified && (request.provider !== 'bigquery' || data.resultId === undefined))
     || (request.provider === 'sqlserver' && (data.jobVerified || data.session === 'fresh'))
-    || (data.schema && (!request.runHints.schema || data.resultId === undefined || data.schema.some((item, i) => item.ordinal !== i + 1)))) return
+    || (data.schema && (!request.runHints.schema || data.resultId === undefined || data.schema.some(invalidColumn)))) return
   if (data.kind !== 'batch') return !data.parts && !data.batches ? data : undefined
   if (!data.batches || (request.provider === 'bigquery' && !data.jobVerified) || (data.jobVerified && data.batches !== 1)) return
   const parts = data.parts ?? []
@@ -80,7 +84,7 @@ export function validatedRunProof(value: unknown, request: Pick<QueryOptions, 'r
       || positions.has(part.index) || part.index >= parts.length || results.has(part.resultId)
       || (data.jobVerified ? !part.jobId || jobs.has(part.jobId) : part.jobId !== undefined || i !== part.index)
       || (part.totalVerified && (request.provider !== 'bigquery' || !part.jobId))
-      || part.schema && (!request.runHints.schema || part.schema.length !== part.width || part.schema.some((field, n) => field.ordinal !== n + 1))) return
+      || part.schema && (!request.runHints.schema || part.schema.length !== part.width || part.schema.some(invalidColumn))) return
     end = part.end
     batch = part.batchNumber
     results.add(part.resultId)

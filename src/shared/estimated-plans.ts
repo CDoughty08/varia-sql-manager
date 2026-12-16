@@ -11,8 +11,9 @@ export const estimatedPlanRequestSchema = z.object({
   sql: z.string().min(1).max(1_000_000), startLine: z.number().int().min(1).max(1_000_000).optional(), mode: z.enum(['isolated', 'session']).optional(),
   observeScope: z.literal(true).optional()
 }).strict()
+const scopeLimit = 262_144
 const estimatedPlanScopeSchema = z.object({
-  requestId: z.uuid(), start: z.number().int().min(0).max(262_143), end: z.number().int().min(1).max(262_144), wholeRun: z.boolean()
+  requestId: z.uuid(), start: z.number().int().min(0).max(scopeLimit - 1), end: z.number().int().min(1).max(scopeLimit), wholeRun: z.boolean()
 }).strict().refine(item => item.start < item.end && (!item.wholeRun || item.start === 0))
 
 /** Only the first and sole compilation unit can belong to a single statement. */
@@ -28,7 +29,8 @@ export function validateEstimateScope(value: unknown, params: unknown): unknown 
   const { scope, ...result } = value
   const request = estimatedPlanRequestSchema.safeParse(params)
   const parsed = estimatedPlanScopeSchema.safeParse(scope)
-  if (!request.success || !request.data.observeScope || !parsed.success || request.data.requestId !== parsed.data.requestId ||
+  if (!request.success || !request.data.observeScope || request.data.sql.length > scopeLimit ||
+    !parsed.success || request.data.requestId !== parsed.data.requestId ||
     !hintBoundary(request.data.sql, parsed.data.start) || !hintBoundary(request.data.sql, parsed.data.end) ||
     (parsed.data.wholeRun && parsed.data.end !== request.data.sql.length) ||
     !('plans' in result) || !validEstimateShape(result.plans, parsed.data.wholeRun)) return result
