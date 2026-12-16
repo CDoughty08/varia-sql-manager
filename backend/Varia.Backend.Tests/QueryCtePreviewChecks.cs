@@ -122,6 +122,16 @@ internal static class QueryCtePreviewChecks
                 await Analyze(local, families: ["outputType"]) is { CtePreviews: null } &&
                 await Analyze(local, families: ["outputType", "lineage", "ctePreview"]) is { CtePreviews: [{ VerifiedDependencies: true }] },
                 $"{dialect} CTE previews are opt-in and disconnected previews are for inspection only");
+            const string mixed = "WITH c AS (SELECT 1 AS n) SELECT p.n, p.* FROM c p";
+            var reviewed = await Analyze(mixed, families: ["run", "ctePreview", "cteSchema", "cteReferences", "starCount", "trace"]);
+            var owner = reviewed.Items.Single(i => i.DeclarationKind == "cte");
+            check(reviewed is { Executions: [{ VerifiedRead: false }], CtePreviews: [{ VerifiedDependencies: true } preview] } &&
+                preview.Identifier == owner.Identifier && owner is { ColumnsComplete: true, ReferencesComplete: true } &&
+                reviewed.Items.Count(i => i.DefinitionId == owner.Id && i.Usage == "read") == 1 &&
+                reviewed.Items.Any(i => i is { Kind: "star", Source: not null }) &&
+                reviewed.Items.Any(i => i.Scope == owner.Id && i.Type?.Value?.Base == (bq ? "INT64" : "int")) &&
+                reviewed.Edges.Any(e => e.Kind == "contributes"),
+                $"{dialect} review preserves schema, wildcard, trace and exactly one reference without certifying the outer read");
             foreach (var prefix in new[] { "DELETE FROM changes; ", "SELECT 1; ", bq ? "DECLARE n INT64; " : "DECLARE @n int; " })
                 check(await Analyze(prefix + local) is { CtePreviews: [{ VerifiedDependencies: false }] },
                     $"{dialect} preceding statements are never copied or trusted");

@@ -1,12 +1,10 @@
 import { expect } from './smoke.mjs'
+import { conversionSql, cteInput, cteOutput, fullKeySample, groupedSample, hintInsert, hintJob, hintRead, hintSamples, hintWrite, implicitSample, keySample, importSample, inferenceSample, inspectionSample, namedSample, nestedSample, scopeSample, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
-  cteInput, cteOutput, hintInsert, hintJob, hintRead, hintSamples, hintWrite, importSample, namedSample, scopeSample
-} from '../../tests/fixtures/backend/query-hints.mjs'
-import {
-  clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorTextbox, editorWordPoint, openMenus,
-  gridCell, hideOutput, messages, outputPane, queryHintActions, queryHintHistory, queryHintPlanHistory, queryHintJobDetails, resultGrid, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
+  clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus, peekCard,
+  gridCell, hideOutput, messages, outputPane, queryHintHistory, queryHintPlanHistory, queryHintJobDetails, resultGrid, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
   queryRunCost, queryRunReview,
-  quickInput, quickInputActive, quickInputBox, quickInputRows
+  quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice
 } from './ui.mjs'
 
 const snapshot = page => page.evaluate(() => window.__variaQueryHints.snapshot())
@@ -40,17 +38,18 @@ async function pasteScript(page, mod, application, sql) {
 }
 
 export async function checkQueryHintEditor(page, mod, application) {
-  const sql = 'SELECT\n    a,\n    customer_name,  -- billing contact\n    total\nFROM dbo.Invoices'
+  const sql = 'SELECT\n    [a],\n    customer_name,  -- billing contact\n    total\nFROM dbo.Invoices'
   await pasteScript(page, mod, application, sql)
   await application.evaluate(({ clipboard }) => clipboard.writeText('before copying'))
   await page.keyboard.press('Escape')
   const labels = queryHintLabels(page)
   const original = await snapshot(page)
   expect(original.text.replaceAll('\r\n', '\n')).toBe(sql)
-  const items = [anchor(2, 6, 'tinyint'), anchor(3, 18, 'varchar(64)'), anchor(4, 10, 'decimal(12,2)')]
+  const items = [anchor(2, 8, 'tinyint'), anchor(3, 18, 'varchar(64)'), anchor(4, 10, 'decimal(12,2)')]
   const action = { line: 1, column: 1, statement: true, label: 'View results', evidence: 'Retained result' }
   expect(await mount(page, [...items, action], { align: true })).toBe(true)
   await expect(labels).toHaveCount(3)
+  expect((await editorText(page)).replaceAll('\u00a0', ' ')).toBe(sql)
   await expect(queryHintActions(page).filter({ hasText: 'View results' })).toBeVisible()
   await expect(editorLines(page).nth(2)).toHaveText(/customer_name,\s*\[varchar\(64\)\]\s*--\s+billing\s+contact/)
   await expect.poll(async () => {
@@ -78,6 +77,7 @@ export async function checkQueryHintEditor(page, mod, application) {
     const xs = await positions(labels)
     return xs.length === 3 && xs.every(x => x !== null) && xs[1] - xs[0] > 20
   }).toBe(true)
+  await captureEditor(page, 'action-overflow')
   // Copy exactly the selected SQL. Pasting into the same editor also exercises synchronous invalidation.
   await editorTextbox(page).focus()
   await page.keyboard.press(`${mod}+A`)
@@ -124,6 +124,10 @@ export async function checkQueryHintIsolation(page, owner, sibling, setText) {
   expect(await mount(page, [anchor(1, 10, 'int')])).toBe(true)
   await expect(queryHintLabels(owner)).toHaveCount(1)
   await expect(queryHintLabels(sibling)).toHaveCount(0)
+  const [left, right] = (await Promise.all([sibling.boundingBox(), owner.boundingBox()])).sort((a, b) => a.x - b.x)
+  await page.screenshot({ path: imagePath('split-editor'), clip: {
+    x: left.x, y: left.y, width: right.x + right.width - left.x, height: Math.min(160, left.height, right.height)
+  } })
   await editorTextbox(sibling).focus()
   await expect(queryHintLabels(sibling)).toHaveCount(0)
   await dispose(page)
@@ -191,6 +195,11 @@ async function configure(page, application, failures) {
   await mode.selectOption('always')
   await expect(mode).toHaveAttribute('aria-description', /SQL Server · Always \(inline setting\)/)
   await capture('inline')
+  for (const [control, name] of [['starCount.duplicates', 'star-count'], ['starPreview.maxColumns', 'star-preview'], ['starAction.qualified', 'star-action']]) {
+    await ui.control(control).focus()
+    await expect(ui.control(control)).toBeInViewport()
+    await capture(name)
+  }
   await ui.button('Reset Output type including provider overrides').click()
   await expect(mode).toHaveValue('inherit')
   const states = ui.control('nullability.states')
@@ -204,8 +213,43 @@ async function configure(page, application, failures) {
   await ui.control('ordinal.maxLength').focus()
   await capture('ordinal')
   await ui.control('ordinal.expression').selectOption('alias')
+  await ui.control('implicitConversion.lossy').focus()
+  await capture('implicit-conversion')
+  await ui.control('narrowing.explicitCasts').focus()
+  await capture('narrowing')
+  await ui.control('insertTarget.rows').focus()
+  await capture('insert-target')
+  await ui.control('setMapping.positions').focus()
+  await capture('set-mapping')
+
+  await move('trace', 'Tracing')
+  await expect(ui.control('trace.trigger')).toHaveValue('caret')
+  await capture('tracing')
+  await ui.control('trace.navigation').focus()
+  await capture('tracing-navigation')
 
   await move('statement', 'Statements')
+  await ui.control('cteReferences.list').focus()
+  await capture('statement-cte')
+  await ui.control('tempReads.countBy').focus()
+  await capture('statement-temp')
+  await ui.control('objectPeek.tables').focus()
+  await capture('statement-object')
+  await ui.control('describeSchema.inline').focus()
+  await capture('describe')
+  await ui.control('scanBytes.unit').focus()
+  await capture('estimate')
+  await ui.control('lastRun.relative').focus()
+  await capture('last-run')
+  await ui.control('viewResults.truncated').focus()
+  await capture('view-results')
+  await ui.control('viewHistory.includeBatch').focus()
+  await expect(ui.control('viewHistory.includeBatch')).not.toBeChecked()
+  await capture('view-history')
+  await ui.control('viewPlan.kind').focus()
+  await expect(ui.control('viewPlan.kind')).toHaveValue('both')
+  await capture('view-plan')
+
   await expect(ui.control('run.mode')).toHaveValue('onDemand')
   await expect(ui.control('run.readsOnly')).toBeChecked()
   await expect(ui.control('run.review')).toHaveValue('detailed')
@@ -273,61 +317,6 @@ async function configure(page, application, failures) {
   await dialogClosed(view, 'Options')
   await page.bringToFront()
   await editorTextbox(page).focus()
-}
-
-async function checkMappings(page, mod, application) {
-  await settings(page, { defaultMode: 'off', 'insertTarget.mode': 'always' })
-  await pasteScript(page, mod, application, importSample)
-  await page.keyboard.press('Escape')
-  const word = await editorWordPoint(page, 'account')
-  await page.mouse.click(word.x, word.y)
-  const capture = async name => {
-    const box = await editorSurface(page).boundingBox()
-    await page.screenshot({ path: imagePath(name), clip: { ...box, width: Math.min(box.width, 670), height: Math.min(box.height, 280) } })
-  }
-  await expect(labels(page)).toHaveText(['[→ CustomerId]', '[→ PostalCode]', '[→ CustomerId]', '[→ PostalCode]'])
-  await capture('insert-target')
-  await settings(page, { 'insertTarget.mode': 'off', 'setMapping.mode': 'always' })
-  await expect(labels(page)).toHaveText(['[→ id]', '[→ code]'])
-  await capture('set-mapping')
-  await settings(page, { 'setMapping.mode': null, 'insertTarget.mode': null, 'trace.mode': 'onDemand', 'trace.trigger': 'command' })
-  await expect(labels(page)).toHaveCount(0)
-  await editorTextbox(page).focus()
-  const origin = (await snapshot(page)).selections
-  for (const style of ['background', 'underline', 'outline']) {
-    await settings(page, { 'trace.style': style })
-    await palette(page, 'Trace Query Column')
-    const marks = queryTraceHighlights(page, style)
-    await expect(marks).toHaveCount(3)
-    await capture('trace-' + style)
-    await palette(page, 'Inspect Column Trace…')
-    await expect(option(page, 'Destination 1')).toBeVisible()
-    if (style === 'background') await page.screenshot({ path: imagePath('trace-inspector') })
-    await page.keyboard.press('Escape')
-    await palette(page, 'Next Trace Hop')
-    await expect.poll(async () => (await snapshot(page)).selections).not.toEqual(origin)
-    await palette(page, 'Return to Trace Origin')
-    await expect.poll(async () => (await snapshot(page)).selections).toEqual(origin)
-    await page.keyboard.press('Escape')
-    await expect(marks).toHaveCount(0)
-  }
-  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(importSample)
-  await pasteScript(page, mod, application, scopeSample)
-  await page.keyboard.press('Escape')
-  await settings(page, { 'lineage.mode': 'always', 'lineage.source': 'base', 'lineage.qualification': 'full' })
-  await expect(labels(page)).toHaveText(['[← dbo.Orders.Total]', '[← dbo.Orders.Total]'])
-  await capture('lineage-base')
-  await settings(page, { 'lineage.source': 'nearest', 'lineage.qualification': 'alias' })
-  await expect(labels(page)).toHaveText(['[← o.Total]', '[← sales.amount]'])
-  await capture('lineage-nearest')
-  await settings(page, { 'lineage.mode': null, 'lineage.qualification': null, 'lineage.source': null, 'trace.style': 'background' })
-  const point = await editorWordPoint(page, 'Revenue')
-  await page.mouse.click(point.x, point.y)
-  await palette(page, 'Trace Query Column')
-  await expect(queryTraceHighlights(page, 'background')).toHaveCount(4)
-  await capture('trace-cte')
-  await page.keyboard.press('Escape')
-  await settings(page, { enabled: false, 'trace.style': null, 'trace.trigger': null, 'trace.mode': null, defaultMode: 'statement' })
 }
 
 async function checkCtePreview(page, mod, application, languageCalls, provider, connectionId) {
@@ -436,7 +425,6 @@ async function checkCtePreview(page, mod, application, languageCalls, provider, 
   await expect(actions).toHaveCount(0)
   console.log('Query hints: ' + provider + ' CTE inspection and separate read-only execution passed.')
 }
-
 async function checkRunReview(page, mod, application, languageCalls, provider, connectionId) {
   const before = await activity(languageCalls)
   const script = hintWrite + '\nSELECT 42'
@@ -660,7 +648,388 @@ async function checkRunHints(page, mod, application, languageCalls, provider, co
   console.log('Query hints: ' + provider + ' execution metadata, timing, rows, navigation and invalidation passed.')
 }
 
+async function checkInspection(page, mod, application, languageCalls, provider) {
+  const sql = provider === 'sqlserver'
+  const script = inspectionSample(provider)
+  await pasteScript(page, mod, application, script)
+  await page.keyboard.press('Escape')
+  await page.keyboard.press(`${mod}+Home`)
+  const stage = sql ? '#stage' : 'stage', table = sql ? 'Orders' : 'orders'
+  const cases = [
+    ['cteColumns', 'sales · 1 column'], ['cteReferences', 'sales · 1 reference'], ['cteSchema', 'sales · View schema'],
+    ['tempColumns', stage + ' · 1 column'], ['tempReads', stage + ' · 1 read statement'],
+    ['tempWrites', stage + ' · 1 write statement'], ['tempSchema', stage + ' · View schema'],
+    ['objectKind', table + ' · table'], ['objectColumns', table + ' · 4 columns'],
+    ...sql ? [['objectIndexes', table + ' · 2 indexes']] : [], ['objectPeek', 'Peek ' + table]
+  ]
+  const modeKey = id => [id, 'mode'].join('.')
+  const modes = Object.fromEntries(cases.map(([id]) => [modeKey(id), 'onDemand']))
+  const definitions = (await languageCalls('language.definition')).length
+  const peeks = (await languageCalls('explorer.peek')).length
+  for (const [id, label] of cases) {
+    await settings(page, { enabled: true, defaultMode: 'off', ...modes, [modeKey(id)]: 'always' })
+    const button = queryHintActions(page)
+    await expect(button).toHaveText([label])
+    await expect(labels(page)).toHaveCount(0)
+    const file = (sql ? '' : 'bigquery-') + id.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase())
+    const box = await editorSurface(page).boundingBox()
+    await page.screenshot({ path: imagePath(file), clip: { ...box, width: Math.min(box.width, 720), height: Math.min(box.height, 230) } })
+    if (id === 'cteReferences' || id === 'tempReads' || id === 'tempWrites') {
+      const line = id === 'cteReferences' ? 6 : id === 'tempReads' ? 4 : 2
+      await button.click()
+      await expect(quickInputRows(page)).toContainText([`Line ${line}, column`])
+      await quickInput(page).screenshot({ path: imagePath(file + '-list') })
+      await page.keyboard.press('Enter')
+      await expect.poll(async () => (await snapshot(page)).selections[0]).toMatchObject({ positionLineNumber: line })
+    } else if (id === 'cteSchema' || id === 'tempSchema') {
+      await palette(page, 'Inspect Query Hints')
+      await option(page, label).click()
+      await expect(quickInputRows(page)).toContainText([sql ? '1. id · int' : '1. id · INT64'])
+      await quickInput(page).screenshot({ path: imagePath(file + '-list') })
+      await page.keyboard.press('Escape')
+    } else if (sql && id === 'objectPeek') {
+      expect(await languageCalls('explorer.peek')).toHaveLength(peeks)
+      await button.click()
+      const card = peekCard(page, 'dbo.Orders')
+      await expect(card).toBeVisible()
+      await expect.poll(async () => (await languageCalls('explorer.peek')).at(-1)?.params.target)
+        .toMatchObject({ kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' })
+      await page.screenshot({ path: imagePath('object-peek-card') })
+      await page.keyboard.press('Escape')
+      await expect(card).toBeHidden()
+    }
+    expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(script)
+  }
+  expect(await languageCalls('language.definition')).toHaveLength(definitions)
+  await settings(page, { enabled: false, defaultMode: 'statement', ...inspectionOff })
+  await expect(queryHintActions(page)).toHaveCount(0)
+}
+
+async function checkConversions(page, mod, application, provider) {
+  const google = provider === 'bigquery'
+  const sql = conversionSql[provider]
+  const predicate = google ? '[INT64 → NUMERIC]' : '[smallint → int]'
+  const risk = google ? '[Too long · STRING → STRING(3) · characters]' : '[Risk · varchar(12) → varchar(3) · bytes]'
+  await pasteScript(page, mod, application, sql)
+  await page.keyboard.press('Escape')
+  await settings(page, { enabled: true, defaultMode: 'off', 'implicitConversion.mode': 'always',
+    'narrowing.mode': 'off', 'appearance.maxWidth': 490 })
+  await expect(labels(page)).toHaveText(google ? [predicate] : ['[varchar(12) → varchar(3)]', predicate])
+  await captureEditor(page, provider + '-implicit-conversion')
+  await settings(page, { 'implicitConversion.predicates': false, 'implicitConversion.writes': false })
+  await expect(labels(page)).toHaveCount(0)
+  await settings(page, { 'implicitConversion.mode': 'off', 'narrowing.mode': 'always' })
+  await expect(labels(page)).toHaveText([risk])
+  await captureEditor(page, provider + '-narrowing')
+  await palette(page, 'Inspect Query Hints')
+  await expect(quickInputRows(page)).toContainText(google ? 'exceeds the write limit' : 'shortened or rejected')
+  await quickInput(page).screenshot({ path: imagePath(provider + '-narrowing-inspector') })
+  await page.keyboard.press('Escape')
+  if (google) {
+    await settings(page, { 'narrowing.certain': false })
+    await expect(labels(page)).toHaveCount(0)
+  } else {
+    await settings(page, { 'narrowing.explicitCasts': true, 'narrowing.potential': false })
+    await expect(labels(page)).toHaveText(['[Too long · varchar(4) → varchar(2) · bytes]'])
+    await captureEditor(page, 'explicit-cast-overflow')
+    await settings(page, { 'narrowing.explicitCasts': false, 'narrowing.potential': true,
+      'implicitConversion.writes': true, 'implicitConversion.mode': 'always', 'appearance.labels': 2 })
+    await expect(labels(page)).toHaveText([risk, '[Implicit write]'])
+    await captureEditor(page, 'conversion-shared-operand')
+    await settings(page, { 'appearance.labels': 1, 'implicitConversion.priority': 90 })
+    await expect(labels(page)).toHaveText(['[varchar(12) → varchar(3)]'])
+    await expect(queryHintOverflow(page)).toBeVisible()
+    await captureEditor(page, 'conversion-priority')
+  }
+  await settings(page, { localInference: false })
+  await expect(labels(page)).toHaveCount(0)
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(sql)
+  await settings(page, { enabled: !google, defaultMode: 'statement', 'implicitConversion.mode': null, 'narrowing.mode': null,
+    'implicitConversion.predicates': null, 'implicitConversion.writes': null, 'implicitConversion.priority': null,
+    'narrowing.explicitCasts': null, 'narrowing.potential': null, 'narrowing.certain': null, localInference: null,
+    'appearance.labels': null, 'appearance.maxWidth': null })
+}
+
+async function checkInference(page, mod, application) {
+  await settings(page, {
+    defaultMode: 'off', 'outputType.mode': 'always', 'nullability.mode': 'always', 'nullability.origin': true,
+    'outputType.direct': false, 'outputType.computed': true, 'outputType.aggregates': true, 'outputType.windows': true
+  })
+  await pasteScript(page, mod, application, inferenceSample)
+  await page.keyboard.press('Escape')
+  const extended = '[nullable · source not null]'
+  await expect(labels(page)).toHaveText(['[decimal(23,6)]', '[decimal(38,2)]', '[bigint]', extended])
+  const box = await editorSurface(page).boundingBox()
+  await page.screenshot({ path: imagePath('sqlserver-inference'), clip: { ...box, width: Math.min(box.width, 720), height: Math.min(box.height, 220) } })
+  await settings(page, { 'outputType.computed': false })
+  await expect(labels(page)).toHaveText(['[decimal(38,2)]', '[bigint]', extended])
+  await settings(page, { 'outputType.aggregates': false })
+  await expect(labels(page)).toHaveText(['[bigint]', extended])
+  await settings(page, { 'outputType.windows': false, 'nullability.origin': false })
+  await expect(labels(page)).toHaveText(['[nullable]'])
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(inferenceSample)
+  await settings(page, {
+    'outputType.mode': null, 'nullability.mode': null, 'nullability.origin': null,
+    'outputType.direct': null, 'outputType.computed': null, 'outputType.aggregates': null, 'outputType.windows': null
+  })
+  await expect(labels(page)).toHaveCount(0)
+}
+
+async function checkKeyHints(page, mod, application, google = false) {
+  const script = sample => google ? sample.replace('SUBSTRING', 'SUBSTR') : sample
+  const paste = async sample => {
+    await pasteScript(page, mod, application, script(sample))
+    await page.keyboard.press('Escape')
+  }
+  await paste(keySample)
+  await settings(page, { enabled: true, defaultMode: 'off', 'argument.mode': 'always', 'partialKey.mode': 'always',
+    'relationship.mode': 'off', 'appearance.maxWidth': 480, 'appearance.labels': 4 })
+  const partial = google ? '[Unenforced FK also uses TenantId]' : '[FK also uses TenantId]'
+  const roles = google ? ['[value]', '[position]', '[length]'] : ['[expression]', '[start]', '[length]']
+  await expect(labels(page)).toHaveText([...roles, partial])
+  const prefix = google ? 'bigquery' : 'sqlserver'
+  await captureEditor(page, prefix + '-arguments-partial-key')
+  await settings(page, { 'argument.literalsOnly': true })
+  await expect(labels(page)).toHaveText([...roles.slice(1), partial])
+  await settings(page, { 'argument.mode': 'off' })
+  await expect(labels(page)).toHaveText([partial])
+  await palette(page, 'Inspect Query Hints')
+  await expect(quickInputRows(page)).toContainText('Preview')
+  await quickInput(page).screenshot({ path: imagePath(prefix + '-missing-key-preview') })
+  await page.keyboard.press('Escape')
+  await paste(fullKeySample)
+  await settings(page, { 'relationship.mode': 'always', 'partialKey.mode': 'off' })
+  await expect(labels(page)).toHaveText([google ? '[Unenforced FK · FK_Sales · o → c]' : '[Enforced FK · FK_Sales · o → c · Unique target]'])
+  await captureEditor(page, prefix + '-relationship')
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(script(fullKeySample))
+  if (google) {
+    await settings(page, { 'relationship.unenforced': false })
+    await expect(labels(page)).toHaveCount(0)
+  } else {
+    await paste(implicitSample)
+    await settings(page, { 'insertTarget.mode': 'always' })
+    await expect(labels(page)).toHaveText(['[→ CustomerId]', '[→ TenantId]'])
+    await captureEditor(page, 'implicit-destinations')
+    await settings(page, { 'insertTarget.implicit': false })
+    await expect(labels(page)).toHaveCount(0)
+  }
+  await settings(page, { enabled: !google, defaultMode: google ? 'statement' : 'off', 'argument.mode': null,
+    'argument.literalsOnly': null, 'relationship.mode': null, 'partialKey.mode': null, 'relationship.unenforced': null,
+    'insertTarget.mode': null, 'insertTarget.implicit': null, 'appearance.maxWidth': null, 'appearance.labels': null })
+}
+
+async function checkMappings(page, mod, application) {
+  await settings(page, { defaultMode: 'off', 'insertTarget.mode': 'always' })
+  await pasteScript(page, mod, application, valuesSample)
+  const row = ['[→ CustomerId]', '[→ PostalCode]']
+  await expect(labels(page)).toHaveText(row)
+  await captureEditor(page, 'values-first')
+  await settings(page, { 'insertTarget.rows': 'all' })
+  await expect(labels(page)).toHaveText([...row, ...row])
+  await captureEditor(page, 'values-all')
+  await settings(page, { 'insertTarget.rows': null })
+  await pasteScript(page, mod, application, importSample)
+  await page.keyboard.press('Escape')
+  await expect(editorLines(page).filter({ hasText: 'account' }).first()).toBeVisible()
+  const word = await editorWordPoint(page, 'account')
+  await page.mouse.click(word.x, word.y)
+  const capture = async name => {
+    const box = await editorSurface(page).boundingBox()
+    await page.screenshot({ path: imagePath(name), clip: { ...box, width: Math.min(box.width, 670), height: Math.min(box.height, 280) } })
+  }
+  await expect(labels(page)).toHaveText(['[→ CustomerId]', '[→ PostalCode]', '[→ CustomerId]', '[→ PostalCode]'])
+  await capture('insert-target')
+  await settings(page, { 'insertTarget.targetType': true })
+  const typedTargets = ['[→ CustomerId · bigint]', '[→ PostalCode · varchar(12)]']
+  await expect(labels(page)).toHaveText([...typedTargets, ...typedTargets])
+  await capture('insert-target-types')
+  await settings(page, { 'insertTarget.mode': 'off', 'insertTarget.targetType': null, 'setMapping.mode': 'always', 'setMapping.typeDetail': false })
+  await expect(labels(page)).toHaveText(['[→ id]', '[→ code]'])
+  await capture('set-mapping')
+  await settings(page, { 'setMapping.typeDetail': true })
+  await expect(labels(page)).toHaveText(['[→ id · result bigint]', '[→ code · result varchar(10)]'])
+  await capture('set-result-types')
+  await settings(page, { 'setMapping.typeDetail': null, 'setMapping.mode': null, 'insertTarget.mode': null, 'trace.mode': 'onDemand', 'trace.trigger': 'command' })
+  await expect(labels(page)).toHaveCount(0)
+  await editorTextbox(page).focus()
+  const origin = (await snapshot(page)).selections
+  for (const style of ['background', 'underline', 'outline']) {
+    await settings(page, { 'trace.style': style })
+    await palette(page, 'Trace Query Column')
+    const marks = queryTraceHighlights(page, style)
+    await expect(marks).toHaveCount(5)
+    await capture('trace-' + style)
+    await palette(page, 'Inspect Column Trace…')
+    await expect(option(page, 'Destination 1')).toBeVisible()
+    await expect(option(page, 'Source · Customers')).toBeVisible()
+    await expect(option(page, 'Source · Subscribers')).toBeVisible()
+    if (style === 'background') await quickInput(page).screenshot({ path: imagePath('trace-inspector') })
+    await page.keyboard.press('Escape')
+    await palette(page, 'Next Trace Hop')
+    await expect.poll(async () => (await snapshot(page)).selections).not.toEqual(origin)
+    if (style === 'background') await capture('trace-next')
+    await palette(page, 'Return to Trace Origin')
+    await expect.poll(async () => (await snapshot(page)).selections).toEqual(origin)
+    await page.keyboard.press('Escape')
+    await expect(marks).toHaveCount(0)
+  }
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(importSample)
+  await pasteScript(page, mod, application, scopeSample)
+  await page.keyboard.press('Escape')
+  await settings(page, { 'lineage.mode': 'always', 'lineage.source': 'base', 'lineage.qualification': 'full' })
+  await expect(labels(page)).toHaveText(['[← dbo.Orders.Total]', '[← dbo.Orders.Total]'])
+  await capture('lineage-base')
+  await settings(page, { 'lineage.source': 'nearest', 'lineage.qualification': 'alias' })
+  await expect(labels(page)).toHaveText(['[← o.Total]', '[← sales.amount]'])
+  await capture('lineage-nearest')
+  await settings(page, { 'lineage.mode': null, 'lineage.qualification': null, 'lineage.source': null, 'trace.style': 'background' })
+  const point = await editorWordPoint(page, 'Revenue')
+  await page.mouse.click(point.x, point.y)
+  await palette(page, 'Trace Query Column')
+  await expect(queryTraceHighlights(page, 'background')).toHaveCount(4)
+  await capture('trace-cte')
+  await page.keyboard.press('Escape')
+  await checkTraceInputs(page, mod, application)
+  await settings(page, { enabled: false, 'trace.pin': null, 'trace.trigger': null, 'trace.mode': null, defaultMode: 'statement' })
+}
+
+async function checkTraceInputs(page, mod, application) {
+  await pasteScript(page, mod, application, traceSample)
+  await page.keyboard.press('Escape')
+  const gross = await editorWordPoint(page, 'gross')
+  const customer = await editorWordPoint(page, 'customer_id')
+  await page.mouse.click(gross.x, gross.y)
+  await settings(page, { 'trace.mode': 'always', 'trace.style': null, 'trace.trigger': 'caret' })
+  const marks = queryTraceHighlights(page, 'background')
+  // The aliased output, two operands and their shared table. The other output stays out of this trace.
+  await expect(marks).toHaveCount(4)
+  await captureEditor(page, 'trace-caret')
+  await page.mouse.click(customer.x, customer.y)
+  await expect(marks).toHaveCount(2)
+  await settings(page, { 'trace.trigger': 'selection', 'trace.pin': true })
+  await expect(marks).toHaveCount(0)
+  await page.mouse.dblclick(gross.x, gross.y)
+  await expect(marks).toHaveCount(4)
+  const origin = (await snapshot(page)).selections
+  expect(Math.abs(origin[0].positionColumn - origin[0].selectionStartColumn)).toBe('gross'.length)
+  await captureEditor(page, 'trace-selection')
+  await page.mouse.click(customer.x, customer.y)
+  await page.mouse.move(0, 0)
+  await expect.poll(async () => (await snapshot(page)).selections[0].positionLineNumber).toBe(3)
+  await expect(marks).toHaveCount(4)
+  await captureEditor(page, 'trace-pinned')
+  await palette(page, 'Previous Trace Hop')
+  await expect.poll(async () => (await snapshot(page)).selections[0]).toMatchObject({ positionLineNumber: 4, positionColumn: 6 })
+  await captureEditor(page, 'trace-previous')
+  await palette(page, 'Inspect Column Trace…')
+  await expect(quickInputActive(page)).toContainText('Invoices')
+  await expect(option(page, 'Expression · subtotal')).toBeVisible()
+  await expect(option(page, 'Expression · tax')).toBeVisible()
+  await expect(option(page, 'customer_id')).toHaveCount(0)
+  await quickInput(page).screenshot({ path: imagePath('trace-inputs') })
+  await page.keyboard.press('Escape')
+  await palette(page, 'Return to Trace Origin')
+  await expect.poll(async () => (await snapshot(page)).selections).toEqual(origin)
+  await page.keyboard.press('End')
+  await page.keyboard.insertText(' ')
+  await expect(marks).toHaveCount(0)
+}
+
+async function checkWildcards(page, mod, application, languageCalls) {
+  await pasteScript(page, mod, application, starSample)
+  await page.keyboard.press('Escape')
+  await editorTextbox(page).focus()
+  const lookups = (await languageCalls('language.lookup')).length
+  await settings(page, { enabled: true, defaultMode: 'off', 'starCount.mode': 'always' })
+  await expect(labels(page)).toHaveText('[4 columns]')
+  await expect(queryHintActions(page)).toHaveCount(0)
+  await captureEditor(page, 'star-count')
+  await settings(page, { 'starPreview.mode': 'always', 'starCount.mode': 'off' })
+  const actions = queryHintActions(page)
+  await expect(actions).toHaveText('Preview columns')
+  await expect(labels(page)).toHaveCount(0)
+  await captureEditor(page, 'star-preview-action')
+  await actions.click()
+  await expect(quickInputRows(page)).toHaveCount(4)
+  await expect(option(page, 'TotalAmount')).toContainText('decimal(19,4)')
+  await quickInput(page).screenshot({ path: imagePath('star-preview') })
+  await page.keyboard.press('Escape')
+  await page.mouse.move(0, 0)
+  await expect(quickInput(page)).toBeHidden()
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(starSample)
+  await settings(page, { 'starAction.mode': 'always', 'starPreview.mode': 'off' })
+  await expect(actions).toHaveText('Expand *')
+  await captureEditor(page, 'star-action')
+  expect(await languageCalls('language.lookup')).toHaveLength(lookups)
+  await actions.click()
+  await expect.poll(async () => (await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe('SELECT OrderId, CustomerId, PlacedAt, TotalAmount\nFROM dbo.Orders o')
+  await expect(editorLines(page).first()).toHaveText('SELECT OrderId, CustomerId, PlacedAt, TotalAmount')
+  await expect(actions).toHaveCount(0)
+  await captureEditor(page, 'star-expanded')
+  await page.keyboard.press(`${mod}+Z`)
+  await expect.poll(async () => (await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(starSample)
+  await checkWideStar(page, mod, application)
+  await settings(page, { 'starAction.mode': 'off', 'insertTarget.mode': 'always' })
+  await pasteScript(page, mod, application, starMappingSample)
+  await page.keyboard.press('Escape')
+  const target = await editorWordPoint(page, 'BuyerKey')
+  await page.mouse.click(target.x, target.y)
+  await expect(labels(page)).toHaveText(['[OrderId → OrderKey]', '[CustomerId → BuyerKey]'])
+  await captureEditor(page, 'star-insert')
+  await settings(page, { 'insertTarget.mode': null, 'lineage.mode': 'always', 'lineage.qualification': 'alias' })
+  await expect(labels(page)).toHaveText(['[OrderId ← o.OrderId]', '[CustomerId ← o.CustomerId]'])
+  await captureEditor(page, 'star-lineage')
+  await settings(page, { 'lineage.mode': null, 'lineage.qualification': null, 'trace.mode': 'onDemand', 'trace.trigger': 'command' })
+  await palette(page, 'Trace Query Column')
+  await expect(queryTraceHighlights(page, 'background')).toHaveCount(3)
+  await captureEditor(page, 'star-trace')
+  await page.keyboard.press('Escape')
+  await settings(page, { 'trace.mode': 'off', 'narrowing.mode': 'always', 'appearance.maxWidth': 600 })
+  await expect(labels(page)).toHaveText(['[#2 CustomerId · Risk · varchar(64) → varchar(8) · bytes]'])
+  await expect(actions).toHaveCount(0)
+  await captureEditor(page, 'star-narrowing')
+  await settings(page, { 'narrowing.mode': null, 'appearance.maxWidth': null })
+  await settings(page, { enabled: false, defaultMode: 'statement', 'starPreview.mode': null, 'starCount.mode': null,
+    'starAction.mode': null, 'starAction.detail': null, 'trace.mode': null, 'trace.trigger': null })
+  await expect(actions).toHaveCount(0)
+}
+
+async function checkWideStar(page, mod, application) {
+  await settings(page, { 'starAction.detail': 'detailed' })
+  await pasteScript(page, mod, application, wideStarSample)
+  await page.keyboard.press('Escape')
+  const action = queryHintActions(page)
+  await expect(action).toHaveText('Expand * · 201 columns')
+  await captureEditor(page, 'star-wide')
+  const { text, version, selections } = await snapshot(page)
+  const { notice, approve, cancel } = starExpansionNotice(page, 201)
+  await action.click()
+  await expect(notice).toContainText('Expanding SELECT * will insert 201 columns (above the 200-column limit).')
+  await notice.screenshot({ path: imagePath('star-confirm') })
+  expect(await snapshot(page)).toMatchObject({ text, version, selections })
+  await cancel.click()
+  await expect(notice).toBeHidden()
+  expect(await snapshot(page)).toMatchObject({ text, version, selections })
+
+  // A second invocation must request fresh consent and make exactly one undoable edit.
+  await action.click()
+  await expect(notice).toBeVisible()
+  expect(await snapshot(page)).toMatchObject({ text, version, selections })
+  await approve.click()
+  await expect(notice).toBeHidden()
+  await expect.poll(async () => (await snapshot(page)).text).toBe(text.replace('*', wideStarColumns.join(', ')))
+  await editorTextbox(page).focus()
+  await page.keyboard.press(mod + '+Z')
+  await expect.poll(async () => (await snapshot(page)).text).toBe(text)
+}
+
 /** Use only Varia's normal commands, settings and model. No proof labels are mounted in the activated checks. */
+// Keep inspection out of the independent projection cache and reveal checks.
+const inspectionOff = Object.fromEntries([
+  'cteColumns', 'cteReferences', 'cteSchema', 'tempColumns', 'tempReads', 'tempWrites', 'tempSchema',
+  'objectKind', 'objectColumns', 'objectIndexes', 'objectPeek'
+].map(id => [[id, 'mode'].join('.'), 'off']))
+
 export async function checkSqlServerHints(page, mod, application, languageCalls, connectionId, failures) {
   const requests = () => languageCalls('language.queryHints')
   const before = await activity(languageCalls)
@@ -736,6 +1105,16 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await page.keyboard.press('Escape')
   await expect(editorTextbox(page)).toBeFocused()
   await expect(queryHintOverflow(page)).toBeVisible()
+  if (process.platform !== 'darwin') {
+    await page.keyboard.press('Shift+F10')
+    await queryHintMenuItem(page, 'Query Hints').click()
+    await expect(queryHintOverflow(page)).toBeVisible()
+    await queryHintMenuItem(page, 'Inspect Query Hints').click()
+    await expect(quickInputRows(page)).toHaveCount(4)
+    await page.keyboard.press('Escape')
+    await expect(editorTextbox(page)).toBeFocused()
+    await expect(queryHintOverflow(page)).toBeVisible()
+  }
   await palette(page, 'Show Query Hints Now')
   await expect(labels(page)).toHaveCount(0)
   await palette(page, 'Show Query Hints Now')
@@ -750,12 +1129,24 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
 
   await settings(page, {
     defaultMode: 'always', 'outputType.mode': null, 'nullability.mode': null, 'ordinal.mode': null, 'appearance.labels': null,
+    'describeSchema.mode': 'off',
     'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null, 'lineage.mode': null,
-    'describeSchema.mode': 'off'
+    'implicitConversion.mode': null, 'narrowing.mode': null,
+    'starCount.mode': null, 'starPreview.mode': null, 'starAction.mode': null,
+    'argument.mode': null, 'partialKey.mode': null, 'relationship.mode': null, ...inspectionOff
   })
   const complete = ['[tinyint]', '[varchar(64)]', '[nullable]', '[b]']
   await expect(labels(page)).toHaveText(complete)
   await captureEditor(page, 'sqlserver')
+  const theme = await page.evaluate(async () => (await window.varia.getThemeState()).value.preference.mode)
+  try {
+    await page.evaluate(() => window.varia.setThemePreference({ mode: 'light' }))
+    await expect(editorSurface(page)).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+    await expect(labels(page)).toHaveText(complete)
+    await captureEditor(page, 'sqlserver-light')
+  } finally {
+    await page.evaluate(mode => window.varia.setThemePreference({ mode }), theme)
+  }
   const analyzed = (await requests()).length
   await settings(page, { 'appearance.brackets': false, 'outputType.casing': 'upper', 'nullability.style': 'symbol' })
   await expect(labels(page)).toHaveText(['TINYINT', 'VARCHAR(64)', '?', 'b'])
@@ -798,8 +1189,13 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await palette(page, 'Toggle Query Hints for This Tab')
   await expect(labels(page)).toHaveText(complete)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.sqlserver)
+  await checkInference(page, mod, application)
+  await checkKeyHints(page, mod, application)
+  await checkConversions(page, mod, application, 'sqlserver')
   await checkMappings(page, mod, application)
+  await checkInspection(page, mod, application, languageCalls, 'sqlserver')
   await expect(labels(page)).toHaveCount(0)
+  await checkWildcards(page, mod, application, languageCalls)
   expect(await activity(languageCalls)).toEqual(before)
   console.log('Query hints: SQL Server types, keyboard inspection, visibility, presets, conflicts, hold and overflow passed.')
   await checkDescribeHints(page, mod, application, languageCalls, connectionId)
@@ -890,19 +1286,47 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await expect(labels(page)).toHaveText(['[INT64]', '[STRING]', '[customer]'])
   await captureEditor(page, 'bigquery')
   const calls = (await languageCalls('language.queryHints')).slice(disabled)
-  expect(calls.at(-1).params).toMatchObject({ families: ['insertTarget', 'lineage', 'ordinal', 'outputType', 'setMapping', 'trace'], context: { providerId: 'bigquery', connectionId } })
+  expect(calls.at(-1).params).toMatchObject({ families: ['argument', 'implicitConversion', 'insertTarget', 'lineage', 'narrowing', 'ordinal', 'outputType', 'partialKey', 'relationship', 'setMapping', 'starAction', 'starCount', 'starPreview', 'trace'], context: { providerId: 'bigquery', connectionId } })
   expect(calls.every(call => call.params.context.providerId === 'bigquery')).toBe(true)
-  await settings(page, { enabled: false })
-  await expect(labels(page)).toHaveCount(0)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.bigquery)
+  await settings(page, { 'trace.mode': 'off' })
+  await pasteScript(page, mod, application, groupedSample)
+  await expect(labels(page)).toHaveText(['[id]', '[customer]'])
+  await captureEditor(page, 'group-by')
+  await settings(page, { enabled: false, 'trace.mode': null })
+  await expect(labels(page)).toHaveCount(0)
   await pasteScript(page, mod, application, namedSample)
   await page.keyboard.press('Escape')
-  await settings(page, { enabled: true, 'setMapping.mode': 'always', 'setMapping.positions': false })
+  await settings(page, { enabled: true, 'setMapping.mode': 'always', 'setMapping.positions': false, 'setMapping.typeDetail': false })
   await expect(labels(page)).toHaveText(['[→ #2 amount]', '[→ #1 id]'])
   await captureEditor(page, 'set-by-name')
+  await settings(page, { 'setMapping.typeDetail': true })
+  await expect(labels(page)).toHaveText(['[→ #2 amount · result INT64]', '[→ #1 id · result INT64]'])
+  await captureEditor(page, 'bigquery-set-result-types')
   await settings(page, { 'setMapping.byName': false })
   await expect(labels(page)).toHaveCount(0)
-  await settings(page, { enabled: false, 'setMapping.mode': null, 'setMapping.positions': null, 'setMapping.byName': null })
+  await settings(page, { enabled: false, 'setMapping.mode': null, 'setMapping.positions': null, 'setMapping.byName': null, 'setMapping.typeDetail': null })
+  await pasteScript(page, mod, application, nestedSample)
+  await page.keyboard.press('Escape')
+  await settings(page, { enabled: true, 'outputType.depth': 2, 'outputType.computed': true, 'outputType.windows': true })
+  const nested = ['[INT64]', '[FLOAT64]', '[INT64]']
+  await expect(labels(page)).toHaveText(['[ARRAY<STRUCT<INT64>>]', ...nested])
+  await captureEditor(page, 'bigquery-nested')
+  await settings(page, { 'outputType.depth': 1 })
+  await expect(labels(page)).toHaveText(['[ARRAY<STRUCT>]', ...nested])
+  await settings(page, { 'outputType.depth': 0 })
+  await expect(labels(page)).toHaveText(['[ARRAY]', ...nested])
+  await captureEditor(page, 'bigquery-outer-type')
+  await settings(page, { 'outputType.computed': false })
+  await expect(labels(page)).toHaveText(['[INT64]', '[INT64]'])
+  await settings(page, { 'outputType.windows': false })
+  await expect(labels(page)).toHaveText(['[INT64]'])
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(nestedSample)
+  await settings(page, { enabled: false, 'outputType.depth': null, 'outputType.computed': null, 'outputType.windows': null })
+  await checkConversions(page, mod, application, 'bigquery')
+  await expect(labels(page)).toHaveCount(0)
+  await checkKeyHints(page, mod, application, true)
+  await checkInspection(page, mod, application, languageCalls, 'bigquery')
   await pasteScript(page, mod, application, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect(await activity(languageCalls)).toEqual(before)
@@ -922,7 +1346,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await captureEditor(page, 'estimate')
   await actions.filter({ hasText: 'View estimate' }).click()
   await expect(option(page, 'US on-demand pricing')).toBeVisible()
-  await page.screenshot({ path: imagePath('estimate-details') })
+  await quickInput(page).screenshot({ path: imagePath('estimate-details') })
   await page.keyboard.press('Escape')
   await settings(page, { 'scanBytes.mode': 'off', 'estimateDetails.mode': 'off' })
   await expect(actions).toHaveText('Estimated $0.03')

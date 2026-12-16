@@ -1,9 +1,10 @@
 import { queryHintLimits, type QueryHintGraph, type QueryHintItem } from '../../../shared/query-hints/facts'
 import type { HintOverrides } from '../../../shared/settings/query-hints'
+import { wildcardDetails } from './query-hint-wildcard-mappings'
 
 type Operand = Extract<QueryHintItem, { kind: 'output' | 'expression' }>
 type Output = Extract<Operand, { kind: 'output' }>
-const quote = (part: string) => /[.",\s]/.test(part) ? '"' + part.replaceAll('"', '""') + '"' : part
+export const quoteHintName = (part: string) => /[.",\s]/.test(part) ? '"' + part.replaceAll('"', '""') + '"' : part
 
 /** Resolve only proven contributor edges. Never collapse a clipped traversal into a single claimed source. */
 export function lineageLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, QueryHintItem>, prefs: HintOverrides) {
@@ -26,7 +27,7 @@ export function lineageLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
     map.set(edge.to, list)
   }
   return (item: Output) => {
-    const alias = item.aliasStart !== undefined || item.aliasEnd !== undefined
+    const alias = item.aliasStart !== undefined || item.aliasEnd !== undefined || item.form === 'expression' && !!wildcardDetails(item)
     if (!item.form || !alias && prefs['textEditor.queryHints.lineage.aliasesOnly']) return
     const sources = new Map<string, { full: string, display: string }>()
     const path = new Set<number>()
@@ -42,12 +43,17 @@ export function lineageLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
         if (!complete) return false
       }
       const parents = inputs.get(node.id)
+      const expanded = node.kind === 'output' && wildcardDetails(node)
+      if (expanded && expanded.sources.length && (nearest || !parents)) return expanded.sources.every(collect)
       if (parents && !(nearest && node.origin)) {
         path.add(node.id)
         const complete = parents.every(input => visit(input, depth + 1))
         path.delete(node.id)
         return complete
       }
+      return collect(node)
+    }
+    const collect = (node: Pick<Operand, 'origin' | 'qualifier' | 'relation' | 'sourceFree'>): boolean => {
       const parts = node.origin
       if (!parts?.length) return node.sourceFree === true
       const relation = node.relation === undefined ? undefined : nodes.get(node.relation)
@@ -55,9 +61,9 @@ export function lineageLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
         const scope = nodes.get(relation.definitionId)
         if (scope?.kind !== 'scope' || (scope.declarationKind !== 'temp' && scope.declarationKind !== 'tableVariable')) return false
       }
-      const full = parts.map(quote).join('.')
+      const full = parts.map(quoteHintName).join('.')
       const display = qualification === 'full' ? full : qualification === 'alias' && node.qualifier
-        ? [node.qualifier, parts.at(-1)!].map(quote).join('.') : parts.slice(-2).map(quote).join('.')
+        ? [node.qualifier, parts.at(-1)!].map(quoteHintName).join('.') : parts.slice(-2).map(quoteHintName).join('.')
       sources.set(JSON.stringify([node.relation, node.qualifier, ...parts]), { display, full })
       return true
     }

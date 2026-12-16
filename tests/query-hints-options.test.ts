@@ -22,17 +22,33 @@ const gap = 'textEditor.queryHints.appearance.maxGap'
 const width = 'textEditor.queryHints.appearance.maxWidth'
 const size = 'textEditor.sql.tabSize'
 
-it('registers the working projection controls and no future settings', () => {
+it('registers the working projection and inspection controls and no future settings', () => {
   expectTypeOf<Extract<SettingKey, `textEditor.queryHints.${string}`>>().toEqualTypeOf<ActiveHintKey>()
   expectTypeOf<SettingsValues[typeof output]>().toEqualTypeOf<'inherit' | 'off' | 'smart' | 'onDemand' | 'statement' | 'always'>()
-  expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.outputType.windows' | 'textEditor.queryHints.cteSchema.mode'>>().toBeNever()
-  expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage', 'describeSchema', 'scanBytes', 'scanCost', 'estimateDetails', 'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewHistory', 'viewPlan', 'viewJob', 'ctePreview'])
+  expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.viewPlan.bigquery.mode' | 'textEditor.queryHints.viewPlan.children'>>().toBeNever()
+  expect(settingsPatchSchema.safeParse({ 'textEditor.queryHints.nullability.states': 'changed' }).success).toBe(true)
+  expect(defaultSettings['textEditor.queryHints.nullability.states']).toBe('nullable')
+  expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage', 'starCount', 'starPreview', 'starAction', 'argument', 'relationship', 'partialKey', 'implicitConversion', 'narrowing',
+    'cteColumns', 'cteReferences', 'cteSchema', 'tempColumns', 'tempReads', 'tempWrites', 'tempSchema',
+    'objectKind', 'objectColumns', 'objectIndexes', 'objectPeek', 'describeSchema', 'scanBytes', 'scanCost', 'estimateDetails',
+    'run', 'lastRun', 'duration', 'rowCount', 'viewResults', 'viewHistory', 'viewPlan', 'viewJob', 'ctePreview'])
   expect(settingKeys.filter(key => key.startsWith('textEditor.queryHints.'))).toEqual(activeHintSettings.definitions.map(def => def.key))
-  for (const key of ['outputType.computed', 'outputType.aggregates', 'outputType.windows', 'nullability.origin', 'cteSchema.mode',
-    'viewPlan.bigquery.mode', 'viewPlan.children', 'viewPlan.showJobId']) {
+  for (const key of ['outputType.computed', 'outputType.aggregates', 'outputType.windows', 'nullability.origin',
+    'setMapping.typeDetail', 'insertTarget.targetType', 'implicitConversion.writes', 'narrowing.encoding', 'narrowing.certain']) {
+    expect(settingsPatchSchema.safeParse({ ['textEditor.queryHints.' + key]: true }).success).toBe(true)
+  }
+  const depth = 'textEditor.queryHints.outputType.depth'
+  expectTypeOf<SettingsValues[typeof depth]>().toEqualTypeOf<number>()
+  for (const value of [-1, 0, 1, 8, 9, 1.5]) {
+    expect(settingsPatchSchema.safeParse({ [depth]: value }).success).toBe(Number.isInteger(value) && value >= 0 && value <= 8)
+  }
+  for (const key of ['viewPlan.bigquery.mode', 'viewPlan.children', 'viewPlan.showJobId', 'objectIndexes.bigquery.mode']) {
     expect(settingsPatchSchema.safeParse({ ['textEditor.queryHints.' + key]: true }).success).toBe(false)
     expect(Object.hasOwn(defaultSettings, 'textEditor.queryHints.' + key)).toBe(false)
   }
+  expect(defaultSettings['textEditor.queryHints.appearance.statementDensity']).toBe('compact')
+  expect(defaultSettings['textEditor.queryHints.appearance.actionCap']).toBe(4)
+  expect(defaultSettings['textEditor.queryHints.appearance.objectSite']).toBe('statement')
   expect(defaultSettings['textEditor.queryHints.enabled']).toBe(true)
   expect(defaultSettings['textEditor.queryHints.defaultMode']).toBe('smart')
   expect(defaultSettings['textEditor.queryHints.viewHistory.includeBatch']).toBe(false)
@@ -127,6 +143,24 @@ describe('Query Hints in Tools › Options', () => {
       Object.fromEntries(modes.map(key => [key, key === ordinal ? 'off' : defaultSettings[key]])))
     expect(button('Undo preset').disabled).toBe(true)
     expect(button('Modified (0)')).toBeDefined()
+  })
+
+  it('saves statement settings independently and gates SQL Server index counts by provider', async () => {
+    const { update } = await mount('statement')
+    const read = 'textEditor.queryHints.tempReads.countBy', list = 'textEditor.queryHints.cteReferences.list'
+    const peek = 'textEditor.queryHints.objectPeek.mode'
+    await enter(field(read)!, 'reference')
+    expect(field('textEditor.queryHints.tempWrites.countBy')?.value).toBe('statement')
+    await click(field(list)!)
+    await enter(field(peek)!, 'always')
+    expect(field(peek)?.getAttribute('aria-description')).toContain('Always (statement setting)')
+    await page('bigquery')
+    expect(field('textEditor.queryHints.objectIndexes.bigquery.mode')).toBeNull()
+    await page('sqlserver')
+    expect(field('textEditor.queryHints.objectIndexes.sqlserver.mode')?.value).toBe('inherit')
+    await click(button('Apply'))
+    expect(update).toHaveBeenCalledExactlyOnceWith({ [read]: 'reference', [list]: false, [peek]: 'always' },
+      { [read]: 'statement', [list]: true, [peek]: 'inherit' })
   })
 
   it('focuses an individual option, resets that hint and its overrides, then resets just one provider', async () => {
