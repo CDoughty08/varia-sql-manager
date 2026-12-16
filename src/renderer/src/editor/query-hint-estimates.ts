@@ -26,15 +26,18 @@ function size(bytes: number, unit: Unit) {
   return (value > 0 && value < 0.01 ? '< 0.01' : value.toLocaleString('en-US', { maximumFractionDigits: 2 })) + ' ' + suffix
 }
 
+const covered = (span: BigQueryEstimateEvidence['span'], statement: Span) =>
+  span.start <= statement.start && (statement.end <= span.end || statement.end === span.terminatorEnd)
+
 /** The evidence owns the exact dry-run envelope. Only trivia and a terminating semicolon may lie
  * between its boundary and the single returned SELECT. Never search the editor for equivalent SQL. */
-export function estimateStatement(facts: QueryHintsResult, span: Span, sql: string) {
+export function estimateStatement(facts: QueryHintsResult, span: BigQueryEstimateEvidence['span'], sql: string) {
   if (facts.provider !== 'bigquery' || span.start < 0 || span.end > sql.length || span.start >= span.end) return
   const statements = facts.items.filter(item => item.kind === 'scope' && item.parent === undefined &&
     item.span.start < span.end && span.start < item.span.end)
   if (statements.length !== 1) return
   const root = statements[0]
-  if (root.kind !== 'scope' || !root.returnsRows || root.span.start < span.start || root.span.end > span.end) return
+  if (root.kind !== 'scope' || !root.returnsRows || !covered(span, root.span)) return
   const trivia = (s: string, terminator: boolean) => {
     for (const token of scanGoogleSql(s)) {
       if (token.kind === 'whitespace' || token.kind === 'comment' && !(token.open && s[token.start] === '/')) continue
@@ -76,7 +79,7 @@ export function estimateOverlay(facts: QueryHintsResult, scope: number, evidence
   const roots = facts.items.filter(item => item.kind === 'scope' && item.parent === undefined &&
     item.span.start < evidence.span.end && evidence.span.start < item.span.end)
   const statement = roots[0]
-  if (roots.length !== 1 || statement.id !== scope || statement.span.start < evidence.span.start || statement.span.end > evidence.span.end) return
+  if (roots.length !== 1 || statement.id !== scope || !covered(evidence.span, statement.span)) return
   const columns = facts.items.flatMap(item => {
     if (item.kind !== 'output' || item.scope !== scope || !item.ordinal) return []
     const field = fields[item.ordinal - 1]

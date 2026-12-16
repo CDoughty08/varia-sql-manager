@@ -14,7 +14,7 @@ import type { QueryState } from './queries'
 export interface BigQueryEstimateEvidence {
   readonly id: number
   readonly kind: 'document' | 'statement' | 'execution'
-  readonly span: { readonly start: number; readonly end: number }
+  readonly span: { readonly start: number; readonly end: number; readonly terminatorEnd?: number }
   readonly contextEpoch: string
   readonly bytesProcessed?: number
   readonly incomplete?: IncompleteReason
@@ -109,7 +109,17 @@ export function estimateSpan(model: editor.ITextModel, sql: string, line: number
     }
     if (token.kind === 'punctuation' && char === ';') finished = true
   }
-  return first ? undefined : span
+  if (first) return
+  // A selection can stop just before the parser's closing semicolon. Prove it once
+  // against the original model, keeping the exact dry-run range intact.
+  const { start, end } = span, text = model.getValue()
+  const gap = !finished && /^[ \t\r\n]*;/.exec(text.slice(end))
+  if (gap) {
+    const at = end + gap[0].length - 1
+    if (scanGoogleSql(text).some(token => token.start === at && token.kind === 'punctuation'))
+      return { start, end, terminatorEnd: at + 1 }
+  }
+  return { start, end }
 }
 
 export function estimateEvidence(ticket: EstimateTicket, result: BigQueryDryRunResult): BigQueryEstimateEvidence | undefined {

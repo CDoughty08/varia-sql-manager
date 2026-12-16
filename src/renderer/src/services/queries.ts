@@ -503,13 +503,24 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   isRunning(id: string): boolean { return !!this.getSnapshot()[id]?.running }
   /** Monotonic per-tab counter incremented on every execution start (stays constant across cancel and completion). */
   executionVersion(id: string): number { return this.executionVersions.get(id) ?? 0 }
-  private bumpExecutionVersion(tabId: string): boolean {
+  private bumpExecutionVersion(tabId: string): number {
     const version = this.executionVersion(tabId) + 1
     this.executionVersions.set(tabId, version)
-    // An empty selection or a blocked parameter can return without publishing a query snapshot.
-    this.runEvidence?.executionStarted(tabId)
-    // A synchronous observer may have closed the tab or started a newer run.
-    return this.executionVersion(tabId) === version
+    return version
+  }
+  private startSingle(tabId: string, start: () => Promise<void>): Promise<void> {
+    const before = this.getSnapshot()
+    const version = this.bumpExecutionVersion(tabId)
+    // Retire previous results before capturing a new origin. A listener may start a newer run or close the tab.
+    this.runEvidence?.invalidate(tabId)
+    if (this.disposed || this.executionVersion(tabId) !== version) return Promise.resolve()
+    const run = start()
+    if (this.disposed || this.executionVersion(tabId) !== version) return run
+    this.runs.set(tabId, run)
+    // Normally the running state notifies version observers. Whitespace or blocked parameters can
+    // return before that point. Register this run first, since a listener may start a newer one.
+    if (this.getSnapshot() === before) this.publish(before)
+    return run.finally(() => { if (this.runs.get(tabId) === run) this.runs.delete(tabId) })
   }
   /** The tab's job key, given now when it has none: main records its BigQuery jobs under it. */
   private jobKeyOf(tabId: string): string {
@@ -587,15 +598,12 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       }
       tried.set(this.attachKey(job, connection), job.createdAt)
       this.attachTried.set(tabId, tried)
-      if (!this.bumpExecutionVersion(tabId)) continue
       const attachOrigin: 'jobHistory' | 'recover' | 'restore' = requested === this.attachKey(job, connection)
         ? 'jobHistory'
         : this.startedBigQueryJobs.has(`${job.project.toLowerCase()}:${job.jobId}`)
           ? 'recover'
           : 'restore'
-      const run = this.run(tabId, undefined, job, attachOrigin)
-      this.runs.set(tabId, run)
-      void run.finally(() => { if (this.runs.get(tabId) === run) this.runs.delete(tabId) })
+      void this.startSingle(tabId, () => this.run(tabId, undefined, job, attachOrigin))
     }
   }
   /** Whether the tab holds a job `reattach` would still take over on its BigQuery connection (one not tried there, not
@@ -1235,7 +1243,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     // Consume any active pre-dispatch gate right as the real execution commits.
     this.gated.delete(tabId)
     // Bump executionVersion once the run commits to starting (stays constant across cancel and completion).
-    if (!this.bumpExecutionVersion(tabId)) return
+    this.bumpExecutionVersion(tabId)
     // Fresh ephemeral jobKey per execution — never persisted on QueryDocument or stored in this.jobKeys.
     const jobKey = hasBigQuery ? crypto.randomUUID() : undefined
     const revision = this.documents.revision(tabId)
@@ -1447,10 +1455,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
    *  BigQuery job Job History's Re-run runs again, which the cost prompts name. */
   execute(tabId = this.documents.getSnapshot().activeId, preview?: BigQueryPreviewTarget, rerunOf?: string, override?: StatementExecuteOverride): Promise<void> {
     if (!this.canExecute(tabId) || this.documents.get(tabId)?.multiMode) return Promise.resolve()
-    if (!this.bumpExecutionVersion(tabId)) return Promise.resolve()
-    const run = this.run(tabId, preview, undefined, undefined, rerunOf, override)
-    this.runs.set(tabId, run)
-    return run.finally(() => { if (this.runs.get(tabId) === run) this.runs.delete(tabId) })
+    return this.startSingle(tabId, () => this.run(tabId, preview, undefined, undefined, rerunOf, override))
   }
   /** Runs SQL Server syntax-only parse (`SET PARSEONLY ON`) on an isolated connection without touching the tab's session. */
   parse(tabId = this.documents.getSnapshot().activeId): Promise<void> {
@@ -1458,10 +1463,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (!this.canExecute(tabId) || !document || !isQueryDocument(document) || document.multiMode || !document.connectionId) return Promise.resolve()
     const connection = this.getConnection(document.connectionId)
     if (!connection || connection.providerId === 'bigquery') return Promise.resolve()
-    if (!this.bumpExecutionVersion(tabId)) return Promise.resolve()
-    const run = this.runParse(tabId)
-    this.runs.set(tabId, run)
-    return run.finally(() => { if (this.runs.get(tabId) === run) this.runs.delete(tabId) })
+    return this.startSingle(tabId, () => this.runParse(tabId))
   }
   private async runParse(tabId: string): Promise<void> {
     const document = this.documents.get(tabId)
@@ -1501,10 +1503,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   estimate(tabId = this.documents.getSnapshot().activeId, mode: EstimatedPlanMode = 'isolated'): Promise<void> {
     const document = this.documents.get(tabId)
     if (!this.canExecute(tabId) || !document || !isQueryDocument(document) || document.multiMode) return Promise.resolve()
-    if (!this.bumpExecutionVersion(tabId)) return Promise.resolve()
-    const run = this.runEstimate(tabId, mode)
-    this.runs.set(tabId, run)
-    return run.finally(() => { if (this.runs.get(tabId) === run) this.runs.delete(tabId) })
+    return this.startSingle(tabId, () => this.runEstimate(tabId, mode))
   }
   private async runEstimate(tabId: string, mode: EstimatedPlanMode): Promise<void> {
     const document = this.documents.get(tabId)!, connectionId = document.connectionId!
@@ -1590,6 +1589,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const connection = this.getConnection(document.connectionId)
     if (!connection) return
     if ((preview || attach) && connection.providerId !== 'bigquery') return
+    const version = this.executionVersion(tabId)
     const { sql, startLine, startColumn } = attach
       ? { sql: '', startLine: 1, startColumn: 1 }
       : override
@@ -1622,6 +1622,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       queryParameters = built.parameters
       if (lens && queryParameters?.length && (cte || !built.proof?.slots.length)) return
     }
+    if (this.executionVersion(tabId) !== version) return
     const queryId = crypto.randomUUID(), before = withoutEstimate(this.getSnapshot()[tabId]), previous = before?.session, previousBigQuery = before?.bigQuerySession
     // The hint observer takes only an immutable origin and revision. It cannot alter the query or either prompt.
     const observer = !cte && !attach && !preview && !rerunOf && (!queryParameters?.length || builtParams?.proof?.slots.length)
@@ -1641,6 +1642,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const livePlan = sqlServerOnly.includeLivePlan ? { queryId, connectionId: connection.id } : undefined
     // A BigQuery query's job key, given at its first execution: main records its jobs under it (Re-attaching to jobs).
     const jobKey = bigQuery ? this.jobKeyOf(tabId) : undefined
+    // Publishing a tab's mode or job key can synchronously start a newer run before reservation.
+    if (this.executionVersion(tabId) !== version) return
     // The jobs the tab holds without following them stay held while this runs (the backend waits behind a detached one);
     // a re-attach takes its own job over.
     const held = before?.jobs?.filter(job => !attach || jobIdentity(job) !== jobIdentity(attach))

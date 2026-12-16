@@ -666,6 +666,7 @@ export function queryRunCost(page) {
   return { dialog, approve: dialog.getByRole('button', { name: 'Run', exact: true }) }
 }
 export const queryHintJobDetails = page => page.getByRole('region', { name: 'Job details', exact: true })
+export const queryHintJobStatements = (page, verb) => queryHintJobDetails(page).getByRole('button', named(verb + ' statements in grid'))
 export const queryHintOverflow = scope => editorSurface(scope).locator('.query-hint-overflow')
 export const queryHintMenuItem = (page, name) => openMenus(page).getByRole('menuitem', { name, exact: true })
 /** Options may open in a separate OS window. Scope tree pages and settings by their stable IDs, including Search. */

@@ -16,9 +16,10 @@ export function batchJobDetails(id) {
   const index = [scriptJob.jobId + '_1', scriptJob.jobId + '_2'].indexOf(id)
   if (index < 0 && id !== scriptJob.jobId) return
   return {
-    job: { ...hintJobDetails.job, jobId: id, ...index < 0 ? { statement: 'SCRIPT', childCount: 2, sql: hintBatch.bigquery }
+    job: { ...hintJobDetails.job, jobId: id, ...index < 0 ? { statement: 'SCRIPT', sql: hintBatch.bigquery }
       : { parentJobId: scriptJob.jobId, sql: hintBatch.bigquery.split('\n')[index + 1] } },
-    children: []
+    // BigQuery may list statements without returning numChildJobs on the parent.
+    children: index < 0 ? [1, 2].map(n => ({ jobId: scriptJob.jobId + '_' + n, state: 'done', statement: 'SELECT', hidden: false })) : []
   }
 }
 const basis = 'basis AS (\n    SELECT 24 AS price\n)'
@@ -398,7 +399,9 @@ export const inspectionSample = provider => {
   const stage = sql ? '#stage' : 'stage'
   const table = sql ? 'dbo.Orders' : '`varia-fake.sales.orders`'
   return [
-    sql ? 'CREATE TABLE #stage (id int);' : 'CREATE TEMP TABLE stage (id INT64);',
+    // Leave room for a full read or write action beside the name in a split editor.
+    sql ? 'CREATE TABLE' : 'CREATE TEMP TABLE',
+    sql ? '  #stage (id int);' : '  stage (id INT64);',
     `INSERT INTO ${stage} VALUES (1);`,
     'WITH sales AS (',
     `    SELECT id FROM ${stage}`,

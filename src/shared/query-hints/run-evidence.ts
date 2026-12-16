@@ -51,7 +51,7 @@ export const queryRunProofSchema = z.object({
   kind: z.enum(['select', 'dml', 'batch']), start: z.number().int().nonnegative(), end: z.number().int().positive(),
   resultId: resultId.optional(), schema: columns.optional(),
   batches: batchNumber.optional(), parts: z.array(resultPart).min(1).max(maxParts).optional(),
-  jobVerified: z.literal(true).optional(), totalVerified: z.literal(true).optional()
+  jobVerified: z.literal(true).optional(), totalVerified: z.literal(true).optional(), columnsTruncated: z.literal(true).optional()
 }).strict()
 export type QueryRunProof = z.infer<typeof queryRunProofSchema>
 
@@ -71,7 +71,8 @@ export function validatedRunProof(value: unknown, request: Pick<QueryOptions, 'r
   if (data.queryId !== request.queryId || data.session !== request.runHints.session || data.end <= data.start || data.end > request.length
     || (request.runHints.session === 'reuse' && data.contextEpoch !== request.runHints.contextEpoch)
     || (data.resultId !== undefined && data.kind !== 'select')
-    || (data.totalVerified && (request.provider !== 'bigquery' || data.resultId === undefined))
+    || ((data.totalVerified || data.columnsTruncated) && (request.provider !== 'bigquery' || data.resultId === undefined))
+    || (data.columnsTruncated && data.schema)
     || (request.provider === 'sqlserver' && (data.jobVerified || data.session === 'fresh'))
     || (data.schema && (!request.runHints.schema || data.resultId === undefined || data.schema.some(invalidColumn)))) return
   if (data.kind !== 'batch') return !data.parts && !data.batches ? data : undefined
