@@ -285,12 +285,13 @@ export class QueryRunEvidenceService implements Disposable {
     if (session && (session.connectionId !== connection.id || !epoch || fresh)) return
     const request: QueryRunHints = epoch ? { session: 'reuse', schema: false, contextEpoch: epoch }
       : { session: fresh ? 'fresh' : 'initial', schema: false }
-    const revision = connections.bindingRevision(connection), environment = connection.environment
+    const revision = connections.bindingRevision(connection)
+    const { generation, bindingRevision, targetId, environment } = connection
     const current = () => {
       const now = queries.getSnapshot()[id], selected = documents.get(id), live = connections.get(connection.id)
       return !!selected && isQueryDocument(selected) && !selected.multiMode && (selected.provider ?? 'sqlserver') === provider && selected.database === doc.database &&
         selected.connectionId === connection.id && selected.targetId === doc.targetId && !!selected.readOnlyLock === !!doc.readOnlyLock &&
-        !!live && live.id === selected.connectionId && live.generation === connection.generation && live.targetId === connection.targetId &&
+        !!live && live.id === selected.connectionId && live.generation === generation && live.bindingRevision === bindingRevision && live.targetId === targetId &&
         live.environment === environment && (live.providerId ?? 'sqlserver') === provider && connections.isLive(connection.id) &&
         connections.bindingRevision(connection) === revision && knownSession(now) && !now?.jobs?.length &&
         activeSession(now, provider) === session && (!session || session.connectionId === live.id && this.epochs.get(session) === epoch) &&
@@ -402,10 +403,9 @@ export class QueryRunEvidenceService implements Disposable {
       || scope.wholeRun && (scope.start !== 0 || scope.end !== o.length)) return this.invalidate(id)
     if (o.estimate === 'session') {
       if (!result.session || result.session.spid !== state.session?.spid || state.session.connectionId !== o.connectionId
+        || (o.session && !o.unverifiedSession && o.session !== state.session)
         || (o.session && 'spid' in o.session && o.session.spid !== result.session.spid)) return this.invalidate(id)
-      const epoch = o.session && this.epochs.get(o.session)
       o.session = state.session
-      if (epoch) this.epochs.set(state.session, epoch)
     } else if (result.session || state.session !== o.session) return this.invalidate(id)
     const plans = estimatedPlans(this.deps.retainedPlans?.getSnapshot().entries ?? [], o, result)
     if (!plans.length) return this.invalidate(id)
