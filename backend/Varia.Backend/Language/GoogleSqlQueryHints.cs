@@ -352,7 +352,11 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             new QueryHintSpan(trailing.Start, trailing.End).Valid(request.Text) ? trailing.End : null;
         var value = Evaluate || inferShape ? Infer(expression, sources, scope) : Unsupported;
         // A CTE or CREATE TEMP TABLE AS SELECT receives the expression type, without its source's limits.
-        values[next] = value.Type is null ? value : value with { Target = new(value.Type) };
+        values[next] = value.Type is null ? value : value with
+        {
+            // Structured destinations need their complete display shape. A bare kind does not prove assignability.
+            Target = value.Fields is null && value.Element?.Fields is null ? new(value.Type) : null
+        };
         if (types && value.Type is null || nullability && value.Nullable is null ||
             Conversions && value.Type is null && !value.UntypedNull) facts.Incomplete(value.Reason);
         var form = Form(expression, hasFrom);

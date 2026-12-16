@@ -71,7 +71,8 @@ internal sealed partial class GoogleSqlQueryHints
             if (offset is not null || relation?.Element is not null)
             {
                 var slot = offset ?? relation!;
-                if (offset is not null && (slot.Element?.Type is null || slot.Element.Fields?.ContainsKey(key) == true) ||
+                if (offset is not null && slot.Element?.Type is null ||
+                    slot.Element?.Fields?.ContainsKey(key) == true && (offset is not null || path.Count == 1) ||
                     sources.Exists(r => r != slot && !Excludes(r, root))) return Ambiguous;
                 value = From(slot, offset is not null ? new("INT64", false) : slot.Element!);
             }

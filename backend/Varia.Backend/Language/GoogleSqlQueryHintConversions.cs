@@ -108,8 +108,9 @@ internal sealed partial class GoogleSqlQueryHints
             var a = ElementOf(left);
             var b = ElementOf(right);
             var element = a ?? b;
-            if (element is not null) element = element with { Nullable = MayBeNull(a?.Nullable, b?.Nullable) };
-            values[id] = new(type, MayBeNull(left.Nullable, right.Nullable), Target: new(type), Element: element);
+            var operation = slots[slots[rightId].Scope!.Value].SetOperator;
+            if (element is not null) element = element with { Nullable = SetNullable(operation, a?.Nullable, b?.Nullable) };
+            values[id] = new(type, SetNullable(operation, left.Nullable, right.Nullable), Target: new(type), Element: element);
             if (types || sets) slots[id] = slots[id] with { SetType = new(new(type), "inferred") };
             if (!Conversions) continue;
             Convert(slots[id], left, new(type), "set");
@@ -117,6 +118,16 @@ internal sealed partial class GoogleSqlQueryHints
             if (target is { } destination && left.Type == right.Type) Write(id, destination + i + 1);
         }
     }
+
+    // EXCEPT can remove left rows but never add a right-hand NULL. A NULL surviving
+    // INTERSECT must have occurred on both sides.
+    private static bool? SetNullable(string? operation, bool? left, bool? right) => operation switch
+    {
+        "union" => MayBeNull(left, right),
+        "except" => left,
+        "intersect" => left == false || right == false ? false : left == true && right == true ? true : null,
+        _ => null
+    };
 
     private void Write(int id, int destination)
     {

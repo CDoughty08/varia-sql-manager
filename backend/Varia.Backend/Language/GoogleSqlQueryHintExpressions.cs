@@ -35,7 +35,9 @@ internal sealed partial class GoogleSqlQueryHints
                 var target = Declared(cast.TargetType, parameters: false);
                 if (target.Type is not { } type) return Unsupported;
                 var input = Read(cast.Expression);
+                // Equality of the outer ARRAY<STRUCT> labels cannot establish equal field layouts.
                 if (target.Element is not null && input.Type != type && !input.UntypedNull ||
+                    target.Element?.Fields is not null || input.Element?.Fields is not null ||
                     target.Fields is not null || input.Fields is not null || input.Element is not null && target.Element is null)
                     return Unsupported;
                 if (Numeric(input.Type) && Numeric(type) || input.Type == "STRING" || type == "STRING")
@@ -51,7 +53,9 @@ internal sealed partial class GoogleSqlQueryHints
                 if (index is GoogleSqlFunctionCallExpression { Arguments: [var position] } function)
                 {
                     var indexKind = FunctionName(function);
-                    if (indexKind is not ("OFFSET" or "ORDINAL" or "SAFE_OFFSET" or "SAFE_ORDINAL")) return Unsupported;
+                    if (indexKind is not ("OFFSET" or "ORDINAL" or "SAFE_OFFSET" or "SAFE_ORDINAL") ||
+                        !Positional(function) || function.DistinctKeyword is not null || function.OverClause is not null)
+                        return Unsupported;
                     safe = indexKind is "SAFE_OFFSET" or "SAFE_ORDINAL";
                     index = position.Expression;
                 }
@@ -60,6 +64,7 @@ internal sealed partial class GoogleSqlQueryHints
                     { Evidence = "inferred", Nullable = safe ? true : MayBeNull(MayBeNull(sequence.Nullable, numberIndex.Nullable), element.Nullable) } : Unsupported;
             case GoogleSqlArrayConstructorExpression array:
                 if (array.Elements.Count > QueryHintBuilder.MaxItems) return TooDeep;
+                if (array.Elements is [.., { TrailingComma: not null }]) return Unsupported;
                 var members = array.Elements.Select(e => e.Expression).ToArray();
                 if (array.ExplicitType is { } specified)
                 {
@@ -83,7 +88,8 @@ internal sealed partial class GoogleSqlQueryHints
                 var values = members.Select(Read).ToArray();
                 var entry = values is [{ Fields: not null }, ..] ? StructElements(values) : Combine(members, values, scope);
                 return ArrayOf(entry, false);
-            case GoogleSqlStructConstructorExpression record when record.Fields.Count <= QueryHintBuilder.MaxItems:
+            case GoogleSqlStructConstructorExpression record when record.Fields.Count <= QueryHintBuilder.MaxItems &&
+                record.Fields is not [.., { TrailingComma: not null }] && record.Fields.All(f => f.Name is null):
                 return Struct(record, record.Fields.Select(f => Read(f.Expression)).ToArray());
             case GoogleSqlIsExpression test when test.TargetKeyword.IsKeyword("NULL"):
                 return new("BOOL", false);
@@ -105,15 +111,18 @@ internal sealed partial class GoogleSqlQueryHints
                 if (conditional.ElseClause is { } fallback) branches.Add(fallback.Result);
                 var common = Combine(branches, branches.Select(Read).ToArray(), scope);
                 return conditional.ElseClause is null && common.Type is not null ? common with { Nullable = true } : common;
-            case GoogleSqlFunctionCallExpression call when call.Arguments.Count <= QueryHintBuilder.MaxItems &&
-                call.HavingExtreme is null && call.InCallLimit is null && call.InCallOrderBy is null &&
-                call.NullsHandlingKeyword is null && call.Arguments.All(a => a.Name is null && a.Alias is null):
+            case GoogleSqlFunctionCallExpression call when Positional(call):
                 var nodes = call.Arguments.Select(a => a.Expression).ToArray();
                 return Call(call, nodes, nodes.Select(Read).ToArray(), scope);
             default:
                 return Unsupported;
         }
     }
+
+    private static bool Positional(GoogleSqlFunctionCallExpression call) =>
+        call.Arguments.Count <= QueryHintBuilder.MaxItems && call.Arguments is not [.., { TrailingComma: not null }] &&
+        call.HavingExtreme is null && call.InCallLimit is null && call.InCallOrderBy is null &&
+        call.NullsHandlingKeyword is null && call.Arguments.All(a => a.Name is null && a.Alias is null);
 
     private Value Binary(GoogleSqlBinaryExpression expression, Value left, Value right, int scope, string context)
     {

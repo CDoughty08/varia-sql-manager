@@ -100,7 +100,10 @@ internal sealed partial class GoogleSqlQueryHints
                     // A path rooted in a preceding alias can denote an implicit correlated UNNEST.
                     if (path.Length > 1 && names.Contains(Key(path[0])))
                     {
-                        if (ElementOf(Reference(path, sources)) is not { } element) return Reject("ambiguous");
+                        // A single backticked table name can also contain dots. Only explicit
+                        // path separators establish a field access on the preceding range variable.
+                        if (table.Name.Segments.Count != path.Length ||
+                            ElementOf(Reference(path, sources)) is not { } element) return Reject("ambiguous");
                         sources.Add(new([], alias ?? path[^1], Span(table.Name), null, null) { Element = element });
                         break;
                     }
@@ -217,22 +220,22 @@ internal sealed partial class GoogleSqlQueryHints
             temp.Scope = next++;
             if (!Add(new QueryHintItem(temp.Scope, "scope", Span(create), DeclarationKind: temp.Kind,
                 Declaration: temp.Name, Identifier: temp.Identifier))) return false;
-            foreach (var element in create.Columns!.Elements)
+            var columns = create.Columns!.Elements;
+            var plain = (inserts || trace || Conversions) && columns is [.., GoogleSqlColumnDefinition { TrailingComma: null }];
+            foreach (var element in columns)
             {
                 token.ThrowIfCancellationRequested();
                 if (element is not GoogleSqlColumnDefinition { Type: not null } column ||
                     Identifier(column.Name) is not { } name) return Reject("unsupported");
                 if (!temp.Columns.TryAdd(Key(name), next)) return Reject("ambiguous");
-                if (Evaluate || inserts || Follow || ordinals) values[next] = Declared(column.Type, parameters: true);
+                var declared = Declared(column.Type, parameters: true);
+                values[next] = declared;
+                // Only valid simple scalar declarations have a target, including parameterized types.
+                plain &= declared.Target is not null && column.ConstraintsAndOptions.Count == 0 && BqNames.IsColumn(name);
                 if (!Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
                     Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax"), Form: "column"))) return false;
             }
-            if ((inserts || trace || Conversions) && create.Columns.Elements is [.., GoogleSqlColumnDefinition { TrailingComma: null }] &&
-                create.Columns.Elements.All(item => item is GoogleSqlColumnDefinition
-                    { Type: GoogleSqlSimpleTypeNode { Parameters: null, Collate: null } simple, ConstraintsAndOptions.Count: 0 } column &&
-                    BqNames.IsColumn(Identifier(column.Name)) && Scalar(simple.TypeName.Text) is not null))
-                declaredTargets[temp.Scope] = [.. create.Columns.Elements.Cast<GoogleSqlColumnDefinition>()
-                    .Select(column => Identifier(column.Name)!)];
+            if (plain) declaredTargets[temp.Scope] = [.. columns.Cast<GoogleSqlColumnDefinition>().Select(column => Identifier(column.Name)!)];
         }
         temporary[key] = temp;
         return true;

@@ -57,6 +57,20 @@ internal static partial class GoogleSqlQueryHintChecks
             "materialized float fields and array elements do not retain literal-only coercions");
         check(Bind("WITH c AS (SELECT 1 x UNION ALL SELECT NUMERIC '2' x) SELECT c.x FROM c").Items.Last() is
             { Type.Value.Base: "NUMERIC", Nullable.Value: false }, "a local read observes the common set type, never just the first branch");
+        foreach (var (left, operation, right, nullable) in new[]
+        {
+            ("1", "UNION ALL", "CAST(NULL AS INT64)", true),
+            ("1", "EXCEPT DISTINCT", "CAST(NULL AS INT64)", false),
+            ("CAST(NULL AS INT64)", "EXCEPT DISTINCT", "1", true),
+            ("CAST(NULL AS INT64)", "INTERSECT DISTINCT", "1", false),
+            ("1", "INTERSECT DISTINCT", "CAST(NULL AS INT64)", false)
+        })
+        {
+            var sql = $"WITH c AS (SELECT {left} AS n {operation} SELECT {right}) SELECT c.n FROM c";
+            foreach (var families in new string[][] { Both, ["nullability"] })
+                check(Bind(sql, families).Items.Last().Nullable?.Value == nullable,
+                    "the result of " + operation + " has its own nullability independently of the input labels");
+        }
         const string byName = "SELECT 1 id, 'x' label UNION ALL BY NAME SELECT 'y' label, 2.0 id";
         check(Bind(byName, ["setMapping"]).Items is
             [_, _, { Type.Value.Base: "INT64", SetType.Value.Base: "FLOAT64" }, { Type.Value.Base: "STRING" },
@@ -67,6 +81,25 @@ internal static partial class GoogleSqlQueryHintChecks
             Bind("CREATE TEMP TABLE x (t STRING(10)); INSERT x(t) VALUES ('a')", ["insertTarget"]).Items
                 .Single(i => i.Kind == "target").Type?.Value?.Capacity is { Size: 10, Unit: "characters" },
             "insertTarget can bind declared and inferred temporary table shapes in isolation");
+        check(Bind("CREATE TEMP TABLE dst AS SELECT [STRUCT(1 AS id)] AS items; " +
+            "INSERT dst(items) SELECT [STRUCT(2 AS id)]", ["insertTarget"]).Items.Single(i => i.Kind == "target")
+                .Type?.Value?.Base == "ARRAY<STRUCT<INT64>>",
+            "a CTAS destination retains the proven nested layout independently of output labels");
+        const string parameterized = "CREATE TEMP TABLE dst(s STRING(2), b BYTES(3), n NUMERIC(5,2)); ";
+        foreach (var statement in new[] { "INSERT dst VALUES ('four', b'xyz', 1)", "INSERT dst SELECT 'four', b'xyz', 1" })
+        {
+            var sql = parameterized + statement;
+            check(Bind(sql, ["insertTarget"]).Items.Where(i => i.Kind == "target").ToArray() is
+                [{ Implicit: true, Type.Value.Capacity: { Size: 2, Unit: "characters" } },
+                    { Implicit: true, Type.Value.Capacity: { Size: 3, Unit: "bytes" } },
+                    { Implicit: true, Type.Value: { Precision: 5, Scale: 2 } }] &&
+                Bind(sql, ["narrowing"]).Items.Any(i => i.Conversion is { Context: "write", CertainLoss: true, To.Base: "STRING" }),
+                "a simple parameterized declaration proves implicit order and write checks without output labels");
+        }
+        foreach (var column in new[] { "STRING(0)", "NUMERIC(2,3)", "BYTES(2) DEFAULT b'x'", "ARRAY<INT64>" })
+            check(Bind($"CREATE TEMP TABLE dst(x {column}); INSERT dst VALUES (1)", ["insertTarget", "narrowing"]).Items
+                .All(i => i.Kind != "target" && i.Conversion is null),
+                "a malformed, modified or non-scalar declaration cannot establish implicit destination order");
         const string joinedWrite = "CREATE TEMP TABLE t AS SELECT r.i AS v FROM (SELECT 1 AS x) l " +
             "LEFT JOIN (SELECT 2 AS i) r ON FALSE; INSERT t(v) VALUES (1); SELECT v FROM t";
         foreach (var families in new string[][] { ["nullability"], Both, ["nullability", "insertTarget", "trace"] })
@@ -96,6 +129,12 @@ internal static partial class GoogleSqlQueryHintChecks
                 "a temporary write preserves nested types and retires field nullability independently of target hints");
         check(Bind("SELECT id FROM UNNEST([STRUCT('s' AS id)]) AS r WITH OFFSET AS id").Items is
             [_, { Type: null, Nullable: null }], "an offset cannot override a same-named UNNEST field");
+        check(Bind("SELECT id, id.id FROM UNNEST([STRUCT('s' AS id)]) AS id").Items is
+            [_, { Type: null, Nullable: null }, { Type.Value.Base: "STRING" }],
+            "a field named like its value table needs a qualifier to establish its type");
+        check(Bind("SELECT item FROM (SELECT [1] AS ids) d CROSS JOIN `d.ids` AS item") is { IsIncomplete: true } quoted &&
+            quoted.Items.All(i => i.Name?.Value != "item" || i.Type is null),
+            "a single quoted table name cannot prove an implicit UNNEST even when an array path has the same spelling");
         var widths = Bind("CREATE TEMP TABLE t (a STRING(2), b BYTES(2)); " +
             "INSERT t (a,b) VALUES ('a😀',b'xy'), ('éy',b'xyz'), ('😀😀😀',b'\\x41')", ["narrowing"]);
         check(widths.Items.Where(i => i.Kind == "conversion").Select(i => i.Conversion?.CertainLoss)
@@ -121,6 +160,8 @@ internal static partial class GoogleSqlQueryHintChecks
             Bind(arithmetic, ["narrowing"]).Items.Any(i => i.Conversion is { Explicit: true, To.Base: "FLOAT64" }),
             "coercion-only requests omit output labels and distinguish explicit operands at exact UTF-16 offsets");
         foreach (var unsupported in new[] { "SELECT @unknown + 1", "SELECT IF(TRUE, '1', 2)", "SELECT [1, TRUE]",
+            "SELECT ABS(1,)", "SELECT [1,]", "SELECT [1][OFFSET(0,)]", "SELECT [1][OFFSET(p => 0)]", "SELECT STRUCT(1 AS a,)",
+            "SELECT CAST([STRUCT(1 AS x)] AS ARRAY<STRUCT<x STRING>>)[OFFSET(0)].x",
             "SELECT x FROM UNNEST(@items) x", "SELECT a.x FROM UNNEST([STRUCT(1 AS y)]) a",
             "SELECT 1 UNION ALL SELECT TRUE", "SELECT 1 UNION ALL SELECT *, 2 FROM f", "SELECT [1,2].value",
             "DECLARE a NUMERIC(40, 2); SELECT a", "DECLARE b STRING(0); SELECT b",
@@ -222,7 +263,8 @@ internal static partial class GoogleSqlQueryHintChecks
             comparisons.Items.Where(i => i.Conversion is not null).All(i => compare[i.Span.Start..i.Span.End] == "a.id"),
             "join and predicate coercions use the exact column operand, independent of output types");
         foreach (var query in new[] { "SELECT c.items.price FROM Sales.Catalog c", "SELECT other FROM Sales.Catalog",
-            "SELECT id FROM Sales.Incomplete", "SELECT Sales.asFloat('1')", "SELECT i.price FROM Sales.Listed c, UNNEST(c.items) i",
+            "SELECT id FROM Sales.Incomplete", "SELECT Sales.asFloat('1')", "SELECT Sales.asFloat(1,)",
+            "SELECT i.price FROM Sales.Listed c, UNNEST(c.items) i",
             "SELECT id FROM Sales.Catalog a JOIN Sales.Catalog b ON a.id=b.id" })
             check(bind(query, Both) is { IsIncomplete: true } unknown && unknown.Items.All(i => i.Type is null && i.Nullable is null),
                 "missing mode, array boundary, bad UDF argument or ambiguous path suppresses " + query);
