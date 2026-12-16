@@ -829,6 +829,13 @@ internal static partial class TsqlQueryHintChecks
                 mappedGroup.Items.Any(i => i is { Kind: "target", Name.Value: "a", Implicit: true }),
                 "a supported grouping preserves the single declared destination and one local write");
         }
+        foreach (var prefix in new[] { "CREATE TABLE #t(a int NULL); INSERT #t", "DECLARE @v TABLE (a int NULL); INSERT @v" })
+        foreach (var request in new string[][] { ["lineage"], ["trace"], ["lineage", "insertTarget"] })
+        {
+            var defaultWrite = await Bind(service, prefix + " DEFAULT VALUES", families: request);
+            check(defaultWrite.Items.Count(i => i.Usage == "write") == 1 && defaultWrite.Items.All(i => i.Implicit is null) &&
+                defaultWrite.Edges.All(e => e.Kind != "assigns"), "DEFAULT VALUES proves a local write without an assignment list");
+        }
         var unmapped = await Bind(service, "CREATE TABLE #t(a int); INSERT #t(a) VALUES(1)", families: ["lineage"]);
         check(unmapped.Items.Any(i => i.Usage == "write") && unmapped.Edges.Count == 0,
             "a lineage request retains local writes without enabling VALUES assignments");
