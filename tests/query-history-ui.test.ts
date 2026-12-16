@@ -177,6 +177,38 @@ async function delayedHistoryInsert() {
 }
 
 describe('exact saved entry navigation', () => {
+  it('keeps all entries visible when Show all entries beats a pending search', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const { api, entries } = createFakeHistoryApi()
+    Object.assign(fixture.api, { queryHistory: api })
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    const input = { sqlText: 'SELECT 5', dialect: 'sqlserver', server: 'test', status: 'succeeded', durationMs: 20 } as const
+    await api.record(input)
+    await api.record({ ...input, sqlText: 'SELECT 6' })
+    const { container } = await mountPanel(fixture)
+    await act(async () => {
+      expect(await fixture.queryHistory.openRecorded(entries[0].id, () => true)).toBe(true)
+    })
+    const search = container.querySelector<HTMLInputElement>('[aria-label="Filter query history"]')!
+    const showAll = Array.from(container.querySelectorAll('button')).find(button => button.textContent === 'Show all entries')!
+    expect(fixture.queryHistory.getSnapshot().total).toBe(1)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'SELECT 5')
+        search.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(container.querySelector<HTMLButtonElement>('[aria-label="Clear search"]')!.disabled).toBe(false)
+      await act(async () => { showAll.click() })
+      await act(async () => { await vi.runOnlyPendingTimersAsync() })
+      expect(search.value).toBe('')
+      expect(fixture.queryHistory.getSnapshot()).toMatchObject({ total: 2, filters: { search: '' } })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('returns only the ID with the panel closed and opens exactly the older saved entry on demand', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
