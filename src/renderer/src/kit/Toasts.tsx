@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent } from 'react'
 import { isElement, isNode } from '../core/focus'
 import type { PageVisibility } from '../live/LiveService'
 import type { WindowRegistry } from '../core/windows'
@@ -164,11 +164,31 @@ export default function Toasts({ snapshot, notifications, writeClipboard = mainC
     if (stack && isNode(active) && stack.contains(active)) returnFocus(stack.ownerDocument)
     notifications.clear()
   }
+  // The header goes when the stack drops to one toast (one hiding by itself, say). React detaches its ref before the node
+  // leaves the document, so focus on Clear all is noted there and sent to the newest toast left once the commit is done.
+  const stack = useRef<HTMLElement>(null)
+  const headerHadFocus = useRef<Document | null>(null)
+  const header = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return
+    return () => {
+      const active = node.ownerDocument.activeElement
+      if (isNode(active) && node.contains(active)) headerHadFocus.current = node.ownerDocument
+    }
+  }, [])
+  useLayoutEffect(() => {
+    const owner = headerHadFocus.current
+    if (!owner) return
+    headerHadFocus.current = null
+    if (owner.activeElement && owner.activeElement !== owner.body) return
+    const newest = [...stack.current?.querySelectorAll<HTMLElement>('.toast') ?? []].at(-1)
+    if (newest) newest.focus()
+    else returnFocus(owner)
+  })
   const total = snapshot.visible.length + snapshot.queued
   const showStack = !snapshot.tucked && snapshot.visible.length > 0
   return <div className="toast-layer">
-    {showStack && <section className="toast-stack" aria-label="Notifications" data-minimap-inset={minimapVisible ? 'true' : undefined} onFocus={entered}>
-      {total > 1 && <div className="toast-stack-header">
+    {showStack && <section ref={stack} className="toast-stack" aria-label="Notifications" data-minimap-inset={minimapVisible ? 'true' : undefined} onFocus={entered}>
+      {total > 1 && <div ref={header} className="toast-stack-header">
         <span className="toast-stack-count">{`${total} notifications`}</span>
         <button type="button" className="toast-clear-all" aria-label="Clear all notifications" title="Clear All Notifications" onClick={clearAll}><Icon name="clear-all" />Clear all</button>
       </div>}

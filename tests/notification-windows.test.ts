@@ -3,9 +3,10 @@ import { Window as HappyWindow } from 'happy-dom'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
-import { NotificationService } from '../src/renderer/src/core/notifications'
+import { NotificationService, notificationLimits } from '../src/renderer/src/core/notifications'
 import { WindowRegistry } from '../src/renderer/src/core/windows'
 import Toasts, { focusToastOwner, toastDocument, watchToastWindow } from '../src/renderer/src/kit/Toasts'
+import { manualTimers } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const children: Window[] = []
@@ -114,6 +115,36 @@ it.each(['main', 'SSIS popout'])('Clear all in %s empties the stack and returns 
     expect(dismissed).toHaveBeenCalledOnce()
     expect(holder.querySelector('.toast-stack')).toBeNull()
     expect(owner.activeElement).toBe(origin)
+  } finally { stop(); act(() => root.unmount()); notifications.dispose() }
+})
+
+it.each(['main', 'SSIS popout'])('keeps focus in the stack in %s when the header goes while Clear all has it', host => {
+  const owner = host === 'main' ? document : popout().document
+  const holder = owner.createElement('div')
+  owner.body.append(holder)
+  const root = createRoot(holder)
+  const timers = manualTimers()
+  const notifications = new NotificationService({ timers: timers.timers })
+  notifications.notify({ severity: 'error', message: 'Save failed.' })
+  notifications.notify({ severity: 'info', message: 'Formatted the script.' })
+  const focusFallback = vi.fn()
+  const render = () => act(() => root.render(createElement(Toasts, { notifications, snapshot: notifications.getSnapshot(), focusFallback })))
+  const stop = notifications.subscribe(render)
+  try {
+    render()
+    // Focus Notifications lands on the newest toast; Shift+Tab walks back to Clear all, which releases the info toast's hold.
+    act(() => holder.querySelector<HTMLElement>('.toast:last-of-type')!.focus())
+    act(() => holder.querySelector<HTMLButtonElement>('.toast-clear-all')!.focus())
+    act(() => timers.advance(notificationLimits.autoHideMs))
+    expect(holder.querySelector('.toast-stack-header')).toBeNull()
+    const left = holder.querySelectorAll<HTMLElement>('.toast')
+    expect([...left].map(toast => toast.textContent)).toEqual([expect.stringContaining('Save failed.')])
+    expect(owner.activeElement).toBe(left[0])
+    expect(focusFallback).not.toHaveBeenCalled()
+    // The last toast going sends focus back out of the stack, as before.
+    act(() => left[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    expect(holder.querySelector('.toast-stack')).toBeNull()
+    expect(focusFallback).toHaveBeenCalledOnce()
   } finally { stop(); act(() => root.unmount()); notifications.dispose() }
 })
 

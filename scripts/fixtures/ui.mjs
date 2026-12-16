@@ -178,6 +178,7 @@ export const part = {
   toastLayer: '.toast-layer',
   toastMessage: '.toast-message',
   toastStackCount: '.toast-stack-count',
+  toastsWaiting: '.toast-more',
   menuMnemonic: '.menu-mnemonic',
   menuKeybinding: '.menu-keybinding',
   quickInput: '.quick-input',
@@ -1285,6 +1286,8 @@ export const toasts = page => toastStack(page).getByRole('group')
 export const toastMessage = toast => toast.locator(part.toastMessage)
 /** The header above a stack of more than one toast: how many there are (shown and waiting), and Clear all. */
 export const toastStackCount = page => toastStack(page).locator(part.toastStackCount)
+/** The line under the shown toasts saying how many more wait their turn ("1 more notification"), when any do. */
+export const toastsWaiting = page => toastStack(page).locator(part.toastsWaiting)
 export const clearAllToasts = page => toastStack(page).getByRole('button', { name: 'Clear all notifications', exact: true })
 /** The live region that reads toasts politely (info and warning), or at once (errors) with `assertive`. */
 export const toastAnnouncer = (page, assertive = false) => page.locator(`${part.toastLayer} > [role="${assertive ? 'alert' : 'status'}"]`)

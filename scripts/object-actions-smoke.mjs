@@ -8,7 +8,7 @@ import { actionsStubData, caution, dependentsMessage, detachFiles, detachScript,
 import {
   activeDocument, activeDocumentName, addObjectDialogSteps, attachFileNameShown, backendReady, closeDocumentButton, connectDialogWindow, documentBanner, documentCrumbs, documentFrame, documentState, documentSubtitle, documentTab, documentVerb, editorText, editorTextbox, openDocument, openDocuments, selectOpenDocument,
   errorBanner, explorerLabel, fieldHint, frameSection, gridCell, gridPart, inputShowsEnd, inspectorPanel, inspectorTab, inspectorTabLabels, localGrid, localGridFrame, objectDialogConnection, objectDialogMappedUsers, objectDialogPage, objectDialogProgress, objectDialogSessions, objectDialogSessionsToggle, objectDialogStepItems, objectDialogTabs, objectDialogWarningIcons, objectDialogWarnings, openMenus as openMenusOf, part,
-  passwordField, propertyFact, propertyRow, queryDatabase, quickInput, quickInputActive, quickInputMessage, renameBox, scriptActions, scriptDrawer, scriptNotice, scriptText as drawerText, scriptToggle, sectionList as sectionListOf, statusSegment, submitConnect, clearAllToasts, toastMessage, toastStackCount, toasts, toolbarButton, unsavedMark,
+  passwordField, propertyFact, propertyRow, queryDatabase, quickInput, quickInputActive, quickInputMessage, renameBox, scriptActions, scriptDrawer, scriptNotice, scriptText as drawerText, scriptToggle, sectionList as sectionListOf, statusSegment, submitConnect, clearAllToasts, toastMessage, toastStackCount, toasts, toastsWaiting, toolbarButton, unsavedMark,
   warningBanner as warningBannerOf, outputPane, expectChoiceAlignment
 } from './fixtures/ui.mjs'
 
@@ -2190,8 +2190,12 @@ try {
   await chooseExplorerMenuItem(page, jobPath, 'Disable')
   await expectJobNotice('Disabled the job Nightly.')
   // The Start receipt (it has an action, so it stays) and the job notice stack up: the header counts them and Clear all empties the stack.
+  // The count is every toast shown plus every one waiting, no more and no fewer.
   await expect(startNotice).toBeVisible()
-  await expect(toastStackCount(page)).toHaveText(/^\d+ notifications$/)
+  await expect.poll(async () => {
+    const waiting = await toastsWaiting(page).count() ? Number.parseInt(await toastsWaiting(page).textContent(), 10) : 0
+    return `${await toastStackCount(page).textContent()} = ${await toasts(page).count() + waiting} notifications`
+  }, 'the header counts the toasts shown and waiting (at least the two here)').toMatch(/^([2-9]|[1-9]\d+) notifications = \1 notifications$/)
   await clearAllToasts(page).click()
   await expect(toasts(page)).toHaveCount(0)
   expect((await stubCalls('actions.execute')).at(-1)).toMatchObject({ action: 'disable', agentIdentity: { jobId: 'a1b2c3d4-0000-4000-8000-000000000001' } })
