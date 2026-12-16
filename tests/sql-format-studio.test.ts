@@ -4631,6 +4631,70 @@ describe('SqlFormattingService notices', () => {
     }
   })
 
+  it('keeps the warning in step with the report when a Format Document is cancelled at the Rewrite prompt', async () => {
+    const notifications = new NotificationService()
+    const formatSql = vi.fn()
+    let answer: 'apply' | 'cancel' = 'cancel'
+    let whilePrompt: (() => void) | undefined
+    const pick = vi.fn(async () => {
+      whilePrompt?.()
+      return { id: answer, label: answer }
+    })
+    const svc = new SqlFormattingService({ formatSql } as unknown as SqlFormattingApi, makeSettings({ 'textEditor.sqlFormatting.confirmRewriteDiff': true }), notifications, { pick: pick as never }, undefined, undefined, () => {})
+    const keyed = () => notifications.getSnapshot().visible.filter(toast => toast.key !== undefined).map(toast => toast.message)
+    // The run would rewrite, so it asks first; its report lists the statements it cannot format, at the lines it found them.
+    const rewriting = (startLine?: number) => {
+      const result = startLine === undefined ? makeFormatResult('SELECT 1') : spanResult('SELECT 1', startLine, true)
+      return { ok: true, value: { ...result, report: { ...result.report, changedTokensByClass: { layout: 1, casing: 0, normalize: 0, rewrite: 1 } } } }
+    }
+    const m = createFakeModel('select 1')
+    const ed = createFakeCodeEditor(m.model)
+    const doc: QueryDocument = { id: 'rewrite-cancel-notice', name: 'RewriteCancel.sql', dirty: true, savedVersionId: null, database: 'master' }
+    try {
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('select 1', 40, false) })
+      await svc.formatDocument(ed.editor, doc)
+      expect(keyed()).toEqual([expect.stringMatching(/lines 40–52/)])
+      // Lines inserted above the statement: cancelled, the warning names where it is now, and the text stays.
+      formatSql.mockResolvedValueOnce(rewriting(43))
+      expect((await svc.formatDocumentDetailed(ed.editor, doc)).status).toBe('cancelled')
+      expect(pick).toHaveBeenCalledTimes(1)
+      expect(m.model.getValue()).toBe('select 1')
+      expect(keyed()).toEqual([expect.stringMatching(/lines 43–55.*source left unchanged\.$/)])
+      // The statement fixed: cancelled, the run still found nothing to skip, so the warning goes.
+      formatSql.mockResolvedValueOnce(rewriting())
+      expect((await svc.formatDocumentDetailed(ed.editor, doc)).status).toBe('cancelled')
+      expect(keyed()).toEqual([])
+      // The Studio's own prompt (confirmRewrite) cancels the same way.
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('select 1', 40, false) })
+      await svc.formatDocument(ed.editor, doc)
+      formatSql.mockResolvedValueOnce(rewriting())
+      const confirmRewrite = vi.fn(async () => false)
+      expect((await svc.formatDocumentDetailed(ed.editor, doc, { confirmRewrite })).status).toBe('cancelled')
+      expect(confirmRewrite).toHaveBeenCalledTimes(1)
+      expect(keyed()).toEqual([])
+      // With no warning on screen, a cancelled run that skips a statement raises none.
+      formatSql.mockResolvedValueOnce(rewriting(40))
+      expect((await svc.formatDocumentDetailed(ed.editor, doc)).status).toBe('cancelled')
+      expect(keyed()).toEqual([])
+      // Edits made while the prompt was open moved the lines again: the warning keeps what it had, not the run's old lines.
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('select 1', 40, false) })
+      await svc.formatDocument(ed.editor, doc)
+      whilePrompt = () => m.setValue('-- edited\nselect 1')
+      formatSql.mockResolvedValueOnce(rewriting(43))
+      expect((await svc.formatDocumentDetailed(ed.editor, doc)).status).toBe('cancelled')
+      expect(keyed()).toEqual([expect.stringMatching(/lines 40–52/)])
+      whilePrompt = undefined
+      // Applied, the warning names the formatted lines as before.
+      answer = 'apply'
+      formatSql.mockResolvedValueOnce(rewriting(45))
+      expect((await svc.formatDocumentDetailed(ed.editor, doc)).status).toBe('applied')
+      expect(keyed()).toEqual([expect.stringMatching(/^Formatted SQL \(Skipped 1 .*lines 45–57/)])
+    } finally {
+      svc.dispose()
+      notifications.dispose()
+    }
+  })
+
   it('puts the editor\'s warning back as it was when a save prompt is cancelled and the save\'s format is undone', async () => {
     const { notifications, formatSql, svc } = setup({ 'textEditor.sqlFormatting.formatOnSave': true })
     const keyed = () => notifications.getSnapshot().visible.filter(toast => toast.key !== undefined).map(toast => [toast.key, toast.message])

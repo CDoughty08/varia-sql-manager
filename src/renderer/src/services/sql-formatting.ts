@@ -1042,6 +1042,16 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
         { rewriteOnly: true, maxAttributedLines: 25_000 }
       )
       const { selectedHunks, otherFormattingChanges, hasAttributedRewrite } = selectRewriteConfirmationHunks(diffLines)
+      // Cancelled, the text stays as this run found it, so its report still says which statements are skipped, and where:
+      // the editor's warning follows it (taken away when nothing is skipped), as on a save the Rewrite safeguard skips.
+      // Edits made while the prompt was open moved the lines again, so a warning that still has statements to name stays.
+      const cancelRewrite = (): FormatDocumentOutcome => {
+        if (!model.isDisposed()) {
+          if (fallbackSpans.length === 0) this.clearLineNotices(model, wholeDocument, coversRangeNotice)
+          else if (!isStale()) this.showLineNotice(target, model, doc, fallbackSpans, { severity: 'warning', message: `${skipped} — source left unchanged.` }, wholeDocument, true)
+        }
+        return { status: 'cancelled', message: 'SQL formatting cancelled (source left unchanged).', report: formatted.report }
+      }
       if (opts.confirmRewrite) {
         const confirmed = await opts.confirmRewrite({
           profileName: resolved.name,
@@ -1050,9 +1060,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
           otherFormattingChanges,
           hasAttributedRewrite
         })
-        if (!confirmed) {
-          return { status: 'cancelled', message: 'SQL formatting cancelled (source left unchanged).', report: formatted.report }
-        }
+        if (!confirmed) return cancelRewrite()
       } else {
         const previewItems: QuickPickItem[] = selectedHunks.slice(0, 6).map((entry, idx) => {
           const lineNo = entry.newLine ?? entry.oldLine ?? 0
@@ -1109,9 +1117,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
             ...previewItems
           ]
         })
-        if (!choice || choice.id !== 'apply') {
-          return { status: 'cancelled', message: 'SQL formatting cancelled (source left unchanged).', report: formatted.report }
-        }
+        if (!choice || choice.id !== 'apply') return cancelRewrite()
       }
     }
 
