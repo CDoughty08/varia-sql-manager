@@ -362,8 +362,6 @@ export const AUTO_FORMAT_MAX_CHARS = languageLimits.documentCharacters
 /** Maximum per-document formatting reports retained in `SqlFormattingSnapshot.lastReportsByDocId` (LRU eviction). */
 export const MAX_SCOPED_LAST_REPORTS = 64
 
-/** Failure toasts whose editors are remembered: well above the toasts that can be shown and waiting at once. */
-const MAX_TRACKED_FAILURES = 64
 /**
  * The merge group of formatter failure toasts: a repeat counts up only among them, so a failure the formatter takes down by
  * id is always its own, never another source's notice with the same sentence (a Set Default error while the backend is down).
@@ -416,7 +414,12 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   private readonly noticeModels = new Map<string, { readonly model: editor.ITextModel; docId: string | undefined; readonly watch?: { dispose(): void } }>()
   /** Each editor's latest formatter failure toast, by id: unkeyed, so the same failure from several editors counts up on one. */
   private readonly failures = new WeakMap<editor.ITextModel, number>()
-  /** The editors (by notice key) whose latest failure each failure toast is; it goes when none of them still has it. */
+  /**
+   * The editors (by notice key) whose latest failure each failure toast is; it goes when none of them still has it. It is
+   * never pruned by age: a toast can outlive any number of newer failures while another editor still has it. Each editor is
+   * an owner of one entry at most and leaves it on its next failure, its next completed whole-script run, or when its model
+   * or query goes, and an entry goes with its last owner (a dismissed toast's too), so there is never more than one per editor.
+   */
   private readonly failureOwners = new Map<number, Set<string>>()
 
   constructor(
@@ -799,11 +802,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     if (typeof id !== 'number' || id <= 0) return
     this.releaseFailure(model, id)
     let owners = this.failureOwners.get(id)
-    if (!owners) {
-      this.failureOwners.set(id, owners = new Set())
-      // A failure the user dismissed leaves its entry; ids only grow, so the oldest entries are the ones long gone.
-      while (this.failureOwners.size > MAX_TRACKED_FAILURES) this.failureOwners.delete(this.failureOwners.keys().next().value!)
-    }
+    if (!owners) this.failureOwners.set(id, owners = new Set())
     owners.add(this.formatNoticeKey(model, 'document', docId))
     this.failures.set(model, id)
     this.watchNoticeModel(model, docId)

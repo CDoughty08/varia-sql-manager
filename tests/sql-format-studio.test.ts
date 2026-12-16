@@ -5002,6 +5002,56 @@ describe('SqlFormattingService notices', () => {
     }
   })
 
+  it('keeps a shared failure\'s owners however many other editors fail, with one entry per editor', async () => {
+    const { notifications, formatSql, svc } = setup()
+    const shared = () => notifications.getSnapshot().visible.filter(toast => toast.message === unavailable).map(toast => toast.count)
+    const tracked = () => (svc as unknown as { failureOwners: Map<number, Set<string>> }).failureOwners
+    const a = createFakeCodeEditor(createFakeModel('select 1').model)
+    const b = createFakeCodeEditor(createFakeModel('select 2').model)
+    const others = Array.from({ length: 70 }, (_, index) => createFakeCodeEditor(createFakeModel(`select ${index + 3}`).model))
+    const unavailable = 'SQL formatting is unavailable.'
+    try {
+      formatSql.mockResolvedValueOnce({ ok: false, error: unavailable })
+      await svc.formatDocument(a.editor, undefined)
+      formatSql.mockResolvedValueOnce({ ok: false, error: unavailable })
+      await svc.formatDocument(b.editor, undefined)
+      // Each other editor fails with an abort reason of its own, again and again (a size that changes as it is edited):
+      // every editor keeps one entry, its latest, so the shared failure's entry is never pushed out by newer ones.
+      for (let round = 0; round < 3; round++) {
+        for (const [index, other] of others.entries()) {
+          formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult('select', { aborted: true, abortReason: `Formatted SQL (${1_000_001 + index * 10 + round} characters) exceeds maximum output length.` }) })
+          await svc.formatDocument(other.editor, undefined)
+        }
+      }
+      expect(tracked().size).toBe(1 + others.length)
+      expect(shared()).toEqual([2])
+      // A's completed whole-script run leaves the failure B still has as its latest; B's takes it away.
+      formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult('SELECT 1') })
+      await svc.formatDocument(a.editor, undefined)
+      expect(shared()).toEqual([2])
+      formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult('SELECT 2') })
+      await svc.formatDocument(b.editor, undefined)
+      expect(shared()).toEqual([])
+      for (const other of others) {
+        formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult('SELECT 3') })
+        await svc.formatDocument(other.editor, undefined)
+      }
+      expect(notifications.getSnapshot().visible.filter(toast => toast.severity === 'error')).toEqual([])
+      expect(tracked().size).toBe(0)
+      // A dismissed failure's entry goes with its last owner too.
+      formatSql.mockResolvedValueOnce({ ok: false, error: unavailable })
+      await svc.formatDocument(a.editor, undefined)
+      notifications.dismiss(notifications.getSnapshot().visible[0]!.id)
+      expect(tracked().size).toBe(1)
+      formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult('SELECT 1') })
+      await svc.formatDocument(a.editor, undefined)
+      expect(tracked().size).toBe(0)
+    } finally {
+      svc.dispose()
+      notifications.dispose()
+    }
+  })
+
   it('never folds a formatter failure into another source\'s notice with the same sentence, or takes that notice down', async () => {
     const { notifications, formatSql, svc } = setup()
     const errors = () => notifications.getSnapshot().visible.filter(toast => toast.severity === 'error').map(toast => [toast.message, toast.count, toast.group])
