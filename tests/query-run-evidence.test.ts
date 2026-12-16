@@ -247,15 +247,15 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
     queries.setCostGate(async () => true)
     queries.bigQueryParametersForSql = () => ({ ok: true, signature: '' })
     if (change !== 'no-estimate') queries.statementEstimate = estimate
+    const answer = { ok: true, value: {
+      dialect: provider, ...change !== 'no-proof' && { verifiedCteRead: true as const }, readOnlySafe: true, hasSyntaxErrors: false,
+      statements: [{ category: 'readOnly', readOnlyAllowed: true, kind: big ? 'WITH ... SELECT' : 'SELECT', batchNumber: 1,
+        startLine: 1, startColumn: 1, endLine: 3, endColumn: sql.split('\n')[2].length + 1, tempOnly: false, summary: 'Read' }]
+    } } as const
+    const proof = vi.fn<NonNullable<QueryApi['classifySafety']>>(async () => { next('proof'); return answer })
+    if (change !== 'no-classifier') f.api.classifySafety = proof
     const tools = {
-      api: { classifySafety: vi.fn(async () => {
-        next('proof')
-        return { ok: true, value: {
-          dialect: provider, verifiedCteRead: change !== 'no-proof', readOnlySafe: true, hasSyntaxErrors: false,
-          statements: [{ category: 'readOnly', readOnlyAllowed: true, kind: big ? 'WITH ... SELECT' : 'SELECT', batchNumber: 1,
-            startLine: 1, startColumn: 1 }]
-        } }
-      }) },
+      api: f.api,
       parameters: { onDidChangeParameters: (fn: typeof parameters) => { parameters = fn; return { dispose } } }
     }
     const owner = {
@@ -273,7 +273,7 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
     const ask = vi.fn(async (_request: unknown) => { next('review'); return change !== 'cancel' })
     const args = [owner, tools, { ask, get generation() { return generation } }, f.service, id, provider, editor, f.model.asModel(),
       { ...anchor, verifiedDependencies: change !== 'unverified' }, () => current, ownerLost.signal] as unknown as Parameters<typeof reviewCte>
-    return { ...f, run: () => reviewCte(...args), proof: tools.api.classifySafety, safety, history, show, ask, estimate, dispose, changed }
+    return { ...f, run: () => reviewCte(...args), proof, answer, safety, history, show, ask, estimate, dispose, changed }
   }
 
   it('submits exactly the displayed bounded read to the source tab with its own coordinates, history and output', async () => {
@@ -314,6 +314,28 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
     expect(f.queries.sourceLine(f.id, submitted.queryId, 3)).toBeUndefined()
     expect(f.queries.revealGeneratedLine(f.id, submitted.queryId, 3)).toBe(true)
     expect(f.show).toHaveBeenCalledOnce()
+  })
+
+  it('cancels during the first preview check and ignores its late success', async () => {
+    const f = arrange()
+    const started = deferred<void>(), pending = deferred<typeof f.answer>()
+    f.proof.mockImplementationOnce(() => { started.resolve(); return pending.promise })
+    const preview = f.run()
+    await started.promise
+    expect(f.ask).toHaveBeenCalledOnce()
+    expect(f.queries.isRunning(f.id)).toBe(true)
+    await f.queries.cancel(f.id)
+    await preview
+    expect(f.queries.isRunning(f.id)).toBe(false)
+    expect(f.changed.size).toBe(0)
+    expect(f.api.cancel).not.toHaveBeenCalled()
+    pending.resolve(f.answer)
+    await pending.promise
+    for (const spy of [f.safety, f.estimate, f.api.execute, f.history, f.results.begin]) expect(spy).not.toHaveBeenCalled()
+    await f.run()
+    expect(f.proof).toHaveBeenCalledTimes(2)
+    expect(f.safety).toHaveBeenCalledOnce()
+    expect(f.api.execute).toHaveBeenCalledOnce()
   })
 
   it('keeps a stricter grid row limit without changing the reviewed SQL', async () => {
@@ -431,7 +453,7 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
     expect(f.api.execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sql, readOnly: true, maxRows: 7 }))
   })
 
-  it.each(['cancel', 'selected', 'unverified', 'bidi', 'target-bidi', 'wrong-target', 'no-gate', ...big ? ['no-estimate'] : []])('inspection has no side effects (%s)', async change => {
+  it.each(['cancel', 'selected', 'unverified', 'bidi', 'target-bidi', 'wrong-target', 'no-gate', 'no-classifier', ...big ? ['no-estimate'] : []])('inspection has no side effects (%s)', async change => {
     const f = arrange(change)
     await f.run()
     expect(f.ask).toHaveBeenCalledOnce()

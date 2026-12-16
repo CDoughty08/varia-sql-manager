@@ -5,7 +5,7 @@ import { estimatedPlanCacheCharacters, type EstimatedPlanMode, type EstimatedPla
 import type { QueryParseResult } from '../../../shared/query-parse'
 import { limits as wire, type ErrorCode } from '../../../shared/ipc/wire/protocol'
 import type { ProviderId } from '../../../shared/providers'
-import { buildCtePreview, type QueryCteAnchor } from '../../../shared/query-hints/cte-preview'
+import { buildCtePreview, verifiedCteRead, type QueryCteAnchor } from '../../../shared/query-hints/cte-preview'
 import { cancelNotesText, sessionCloseNoteText, sessionPromptLimits, type SessionAction, type SessionCloseNote, type SessionJob, type SessionLocationSwitch, type SessionPlanEntry } from '../../../shared/sessions'
 import { defaultSettings, type SettingsValues } from '../../../shared/settings/catalog'
 import type { ClassifiedStatement } from '../../../shared/safety/guardrails'
@@ -119,7 +119,7 @@ export interface QueryState {
   readonly resettingBigQuery?: true
   readonly reset?: never
   readonly running?: RunningQuery; readonly summary?: QueryResult; readonly multiSummary?: QueryMultiResult; readonly multiTargets?: readonly MultiTargetLiveState[]; readonly error?: string; readonly session?: QuerySession; readonly provenance?: QueryProvenance; readonly estimated?: EstimatedPlanState; readonly livePlan?: { queryId: string; connectionId: string }; readonly readOnlyBlocked?: ReadOnlyBlockedState }
-export type QueryApi = Pick<VariaApi, 'execute' | 'cancel' | 'confirmSessions' | 'querySessionState'> & Partial<Pick<VariaApi, 'executeMulti' | 'parseQuery' | 'estimatePlan' | 'attach' | 'dropJobRecords' | 'cancelRestoredJobs' | 'confirmRunningJob' | 'bigQueryResetSessionDefaults' | 'transactionAction'>>
+export type QueryApi = Pick<VariaApi, 'execute' | 'cancel' | 'confirmSessions' | 'querySessionState'> & Partial<Pick<VariaApi, 'classifySafety' | 'executeMulti' | 'parseQuery' | 'estimatePlan' | 'attach' | 'dropJobRecords' | 'cancelRestoredJobs' | 'confirmRunningJob' | 'bigQueryResetSessionDefaults' | 'transactionAction'>>
 // A prompt keeps the estimate in the published state. Cancellation must use its latest view and never restore evicted XML.
 function withoutEstimate(state: QueryState | undefined): QueryState | undefined {
   if (!state?.estimated) return state
@@ -764,7 +764,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     return source?.queryId === queryId && model && source.revision === this.documents.revision(tabId) && Number.isSafeInteger(line) && line! > 0 && line! <= (source.generated?.lines ?? model.getLineCount()) ? line : undefined
   }
   canRunCte(id: string): boolean {
-    if (!this.canExecute(id) || !this.safetyGate) return false
+    if (!this.canExecute(id) || !this.safetyGate || !this.api.classifySafety) return false
     const doc = this.documents.get(id), state = this.getSnapshot()[id]
     // An unknown transaction can have a reported count of zero.
     return !!doc?.connectionId && !doc.multiMode && !state?.transaction &&
@@ -1654,14 +1654,24 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (this.safetyGate && !preview && !attach) {
       const stop = new AbortController()
       this.gated.set(tabId, { queryId, stop, before })
-      const stopped = new Promise<SafetyGateResult>(resolve => { stop.signal.addEventListener('abort', () => resolve({ allowed: false }), { once: true }) })
+      const stopped = new Promise<undefined>(resolve => { stop.signal.addEventListener('abort', () => resolve(undefined), { once: true }) })
       let safetyResult: SafetyGateResult = { allowed: true }
       try {
-        const origin = { line: startLine, column: startColumn }
-        const gate = lens ? this.safetyGate(tabId, sql, origin, stop.signal, lineMap, lens)
-          : lineMap ? this.safetyGate(tabId, sql, origin, stop.signal, lineMap)
-          : this.safetyGate(tabId, sql, origin, stop.signal)
-        safetyResult = await Promise.race([gate, stopped])
+        // Reserve before either preview check so Cancel can retire the approved action immediately.
+        // SafetyGuardService independently verifies the bounded read again before dispatch.
+        if (cte && lens) {
+          const params = { sql, dialect: cte.provider, connectionId: connection.id, startLine, allowDeclareInReadOnly: false, ctePreviewRows: cte.rows }
+          const answer = this.api.classifySafety && await Promise.race([this.api.classifySafety(params), stopped])
+          if (stop.signal.aborted || !lens.current()) safetyResult = { allowed: false }
+          else if (!answer?.ok || !verifiedCteRead(params, answer.value)) safetyResult = { allowed: false, unverified: true }
+        }
+        if (safetyResult.allowed) {
+          const origin = { line: startLine, column: startColumn }
+          const gate = lens ? this.safetyGate(tabId, sql, origin, stop.signal, lineMap, lens)
+            : lineMap ? this.safetyGate(tabId, sql, origin, stop.signal, lineMap)
+            : this.safetyGate(tabId, sql, origin, stop.signal)
+          safetyResult = await Promise.race([gate, stopped]) ?? { allowed: false }
+        }
       } catch { safetyResult = { allowed: false, unverified: true } }
       if (stop.signal.aborted || this.disposed || this.getSnapshot()[tabId]?.running?.queryId !== queryId) {
         if (this.gated.get(tabId)?.queryId === queryId) this.gated.delete(tabId)
