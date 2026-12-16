@@ -333,7 +333,9 @@ async function checkInspection(page, mod, languageCalls, provider) {
     const box = await editorSurface(page).boundingBox()
     await page.screenshot({ path: imagePath(file), clip: { ...box, width: Math.min(box.width, 720), height: Math.min(box.height, 230) } })
     if (id === 'cteReferences' || id === 'tempReads' || id === 'tempWrites') {
-      const line = id === 'cteReferences' ? 6 : id === 'tempReads' ? 4 : 2
+      const reference = id === 'cteReferences' ? 'FROM sales' : id === 'tempReads' ? 'FROM ' + stage : 'INSERT INTO ' + stage
+      const line = script.split('\n').findIndex(row => row.includes(reference)) + 1
+      expect(line).toBeGreaterThan(0)
       await button.click()
       await expect(quickInputRows(page)).toContainText([`Line ${line}, column`])
       await quickInput(page).screenshot({ path: imagePath(file + '-list') })
