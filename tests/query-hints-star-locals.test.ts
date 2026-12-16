@@ -14,6 +14,45 @@ async function expand(sql: string, at = sql.lastIndexOf('*')) {
 }
 
 describe('GoogleSQL wildcard source identity', () => {
+  it('does not look through intervening CTEs when folded declarations collide', async () => {
+    const sql = 'WITH c AS (SELECT 1 AS x), d AS (SELECT * FROM c), C AS (SELECT * FROM dbo.t) SELECT * FROM d CROSS JOIN C'
+    for (const at of [sql.indexOf('*'), sql.lastIndexOf('*')]) {
+      const lookup = vi.fn()
+      const result = await expandStarAtOffset(sql, at, { dialect: 'sqlserver', defaults: { database: 'Sales' }, lookup })
+      expect(result.replacement).toBeUndefined()
+      expect(lookup).not.toHaveBeenCalled()
+    }
+  })
+
+  it.each([
+    'SELECT [i].* FROM (SELECT 1 AS x) AS [I] CROSS JOIN (SELECT 2 AS y) AS [İ]',
+    'WITH [İ] AS (SELECT 1 AS x) SELECT * FROM [i]',
+    'WITH [ı] AS (SELECT 1 AS x) SELECT * FROM [I]',
+    'WITH [Résumé] AS (SELECT 1 AS x) SELECT * FROM resume'
+  ])('does not guess the SQL Server collation for %s', async sql => {
+    const lookup = vi.fn()
+    const result = await expandStarAtOffset(sql, sql.indexOf('*'), { dialect: 'sqlserver', defaults: { database: 'Sales' }, lookup })
+    expect(result.replacement).toBeUndefined()
+    expect(lookup).not.toHaveBeenCalled()
+  })
+
+  it.each(['sqlserver', 'bigquery'] as const)('abandons a too-deep join without losing neighboring %s statements', dialect => {
+    const sibling = 'SELECT * FROM (SELECT 0 AS n) a'
+    const inner = '(SELECT 2 AS b) r CROSS JOIN (SELECT 3 AS c) s'
+    const deep = 'SELECT * FROM (SELECT 1 AS a) l CROSS JOIN ' + '('.repeat(70) + inner + ')'.repeat(70)
+    const script = [sibling, deep, sibling].join('; ')
+    expect(findStarsInQuery(script, dialect).map(star => star.span.start)).toEqual([script.indexOf('*'), script.lastIndexOf('*')])
+  })
+
+  it('limits nested alias scans even when each star selects only one source', async () => {
+    const stars = Array.from({ length: 500 }, () => 'a0.*').join(', ')
+    const sources = Array.from({ length: 350 }, (_, i) => 't a' + i).join(', ')
+    const sql = 'WITH t AS (SELECT 1 AS x) SELECT * FROM (SELECT ' + stars + ' FROM ' + sources + ') d'
+    const result = await expandStarAtOffset(sql, sql.indexOf('*'), { dialect: 'bigquery', defaults })
+    expect(result.budgetExceeded).toBe(true)
+    expect(result.replacement).toBeUndefined()
+  })
+
   it('registers forward references in WITH RECURSIVE before probing a same-named permanent table', async () => {
     const sql = 'WITH RECURSIVE a AS (SELECT * FROM b), b AS (SELECT 1 AS x) SELECT * FROM a'
     for (const at of [sql.indexOf('*'), sql.lastIndexOf('*')])
@@ -42,6 +81,22 @@ describe('GoogleSQL wildcard source identity', () => {
       const sql = first + middle + last
       expect(findStarsInQuery(sql, 'bigquery').map(site => site.span.start)).toEqual([sql.indexOf('*'), sql.lastIndexOf('*')])
     }
+  })
+
+  it('does not reconstitute a changed pipe input from the right side of a later join', async () => {
+    const left = 'FROM (SELECT 1 AS a) AS l'
+    const join = ' |> CROSS JOIN (SELECT 2 AS c) AS r'
+    const select = ' |> SELECT *'
+    for (const change of [' |> EXTEND 7 AS b', ' |> EXTEND 7 AS b |> AS t |> WHERE TRUE', ' |> RENAME a AS n']) {
+      const pipe = left + change + join + select
+      expect(await expand(pipe)).toEqual({ replacement: undefined, paths: [] })
+      expect(await expand('SELECT * FROM (' + pipe + ') d', 7)).toEqual({ replacement: undefined, paths: [] })
+      expect(await expand('SELECT * FROM ((' + pipe + ')) d', 7)).toEqual({ replacement: undefined, paths: [] })
+      expect((await expand(left + change + join + ' |> CROSS JOIN sales.another' + select)).paths).toEqual([])
+    }
+    expect(await expand(left + ' |> WHERE TRUE' + join + select)).toEqual({ replacement: 'l.a, r.c', paths: [] })
+    expect(await expand('SELECT * FROM (' + left + join + select + ') d', 7)).toEqual({ replacement: 'a, c', paths: [] })
+    expect(await expand('SELECT * FROM ((SELECT 1 AS n)) d')).toEqual({ replacement: 'n', paths: [] })
   })
 
   it('does not publish an AS VALUE alias or a superseded projection as the outer shape', async () => {
@@ -117,6 +172,9 @@ describe('GoogleSQL wildcard source identity', () => {
     'SELECT d.* FROM ' + source + ', o.a.details d',
     'SELECT d.* FROM ' + source + ', (o.details d JOIN ds.T t ON d.id = t.id)',
     'FROM ' + source + ' |> CROSS JOIN o.details d |> SELECT d.*',
+    'FROM ' + source + ' CROSS JOIN (SELECT 7 AS n) r |> AS bundle |> CROSS JOIN bundle.details d |> SELECT d.*',
+    'FROM ' + source + ' CROSS JOIN (SELECT 7 AS n) r |> AS bundle |> WHERE EXISTS (SELECT d.* FROM bundle.details d) |> SELECT 1',
+    'FROM ' + source + ' |> EXTEND 7 AS b |> WHERE EXISTS (SELECT d.* FROM o.details d) |> SELECT 1',
     'FROM ' + source + ' |> WHERE (SELECT AS STRUCT d.* FROM o.details d LIMIT 1).id = 1 |> SELECT o.details',
     'FROM ' + source + ' |> EXTEND (SELECT AS STRUCT d.* FROM o.details d LIMIT 1) AS nested |> SELECT nested',
     'FROM ' + source + ' |> ORDER BY (SELECT AS STRUCT d.* FROM o.details d LIMIT 1).id |> SELECT o.details',

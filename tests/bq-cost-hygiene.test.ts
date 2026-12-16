@@ -1647,6 +1647,20 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     events.dispose()
   })
 
+  it('bounds the source scans of repeated qualified wildcards without dropping other statements', async () => {
+    const lookup = makeLookup({
+      'proj.ds.t0': {
+        object: { name: 't0', kind: 'bqTable', detailed: true, bytes: 200 * MiB },
+        columns: Array.from({ length: 16 }, (_, i) => 'c' + i)
+      }
+    })
+    const stars = Array.from({ length: 300 }, () => 'a0.*').join(', ')
+    const sources = Array.from({ length: 300 }, (_, i) => 'ds.t0 a' + i).join(', ')
+    const script = 'SELECT ' + stars + ' FROM ' + sources + '; SELECT * FROM ds.t0'
+    const result = await analyzeBigQueryCostHygieneResult(script, { project: 'proj', dataset: 'ds' }, lookup)
+    expect(result.hints.filter(h => h.code === 'select-star-wide').map(h => h.span.start)).toEqual([script.lastIndexOf('*')])
+  })
+
   it('caps cost-hygiene hints at 200 on a 4,000-statement script and preserves exact totalHints', async () => {
     const lookup = makeLookup({
       'proj.ds.t0': {

@@ -243,6 +243,24 @@ describe('expand-star helper (T-SQL & BigQuery)', () => {
     expect(dup.replacement).toBe('sales.Orders.Id, sales.Orders.Total, archive.Orders.Id, archive.Orders.ArchivedAt')
   })
 
+  it('never sends a literal SQL Server schema named * as the omitted-schema sentinel', async () => {
+    const { lookup, requests } = makeTableLookup({
+      'AppData.dbo.Orders': makeAnswer(['AppData', 'dbo', 'Orders'], [sqlCol('Id')])
+    })
+    for (const table of ['[*].[Orders]', 'AppData.[*].Orders', 'Orders', 'AppData..Orders']) {
+      const sql = 'SELECT * FROM ' + table
+      const defaults = { database: 'AppData', defaultSchema: table.includes('[*]') ? 'dbo' : '*' }
+      const result = await expandStarAtOffset(sql, sql.indexOf('*'), { dialect: 'sqlserver', defaults, lookup })
+      expect(result.status).toBe('unresolvedSource')
+      expect(result.canRefresh).toBe(false)
+    }
+    expect(requests).toEqual([])
+    const explicit = 'SELECT * FROM dbo.Orders'
+    expect((await expandStarAtOffset(explicit, explicit.indexOf('*'), {
+      dialect: 'sqlserver', defaults: { database: 'AppData', defaultSchema: '*' }, lookup
+    })).replacement).toBe('Id')
+  })
+
   it('supports T-SQL TOP, DISTINCT, schema.table.*, db..table, and USE db switches', async () => {
     const { lookup } = makeTableLookup({
       'Billing.dbo.Invoices': makeAnswer(['Billing', 'dbo', 'Invoices'], [sqlCol('InvoiceId'), sqlCol('Amount')])
@@ -904,6 +922,17 @@ describe('expand-star helper (T-SQL & BigQuery)', () => {
     expect(useA.replacement).toBe('FromA')
     expect(useB.status).toBe('ok')
     expect(useB.replacement).toBe('FromB')
+    // USE follows a complete statement even when no newline separates the tokens.
+    for (const prefix of ['SELECT 1 USE B;', 'SELECT 1 AS [USE] USE [B]', 'SELECT 1 USE B']) {
+      const script = prefix + ' SELECT * FROM dbo.t'
+      expect((await expandStarAtOffset(script, script.indexOf('*'), {
+        dialect: 'sqlserver', defaults: { database: 'A' }, lookup: sf3Lookup
+      })).replacement).toBe('FromB')
+    }
+    const quotedUse = "SELECT 'USE B' AS [USE]; SELECT * FROM dbo.t"
+    expect((await expandStarAtOffset(quotedUse, quotedUse.indexOf('*'), {
+      dialect: 'sqlserver', defaults: { database: 'A' }, lookup: sf3Lookup
+    })).replacement).toBe('FromA')
 
     // SF4: defaultSchema used for 1-part lookup; ambiguous wildcard fails closed with canRefresh=false
     const { lookup: sf4Lookup } = makeTableLookup({
@@ -1472,13 +1501,20 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
       subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } }
     }
     const text = `SELECT * FROM ${table}; SET @@dataset_id = 'other'`
+    const indexStatus: { state: 'ready' | 'none' } = { state: 'ready' }
     const { service, model, notifications, editorExecuteEdits, api } = setupService({
-      text, languageId: 'googlesql', queries, maxExpandColumns: 1,
+      text, languageId: 'googlesql', queries, maxExpandColumns: 1, indexStatus,
       tables: { 'my-proj.sales.orders': makeAnswer(['my-proj', 'sales', 'orders'], [bqCol('id'), bqCol('total')]) }
     })
-    const offer = async () => {
+    const offer = async (blocked = false) => {
       const list = await service.provideCodeActions(model as never,
         { startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 }, {} as never, makeToken().token as never)
+      if (blocked) {
+        const args = list.actions.find(a => a.command?.id === quickFixExpandStarAdvisoryCommand)?.command?.arguments?.[0]
+        expect(args).toMatchObject({ canRefresh: false, message: expect.stringContaining('project.dataset.table') })
+        service.runExpandStarAdvisory(args as never)
+        expect(notifications.at(-1)?.actions).toBeUndefined()
+      }
       return list.actions.find(item => item.command?.id === quickFixExpandStarConfirmCommand)?.command?.arguments?.[0]
     }
     const first = await offer()
@@ -1493,10 +1529,12 @@ describe('SqlQuickFixService (Monaco CodeActionProvider)', () => {
     notifications[0].actions![0].run()
     expect(editorExecuteEdits).not.toHaveBeenCalled()
     expect(model.getValue()).toBe(text)
-    expect(await offer()).toBeUndefined()
+    expect(await offer(true)).toBeUndefined()
+    indexStatus.state = 'none'
+    expect(await offer(true)).toBeUndefined()
     state = {}
     for (const fn of listeners) fn()
-    expect(await offer()).toBeUndefined()
+    expect(await offer(true)).toBeUndefined()
     expect(api.languageLookup).toHaveBeenCalledOnce()
     service.dispose()
     expect(listeners.size).toBe(0)

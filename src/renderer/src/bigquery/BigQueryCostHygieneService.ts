@@ -10,7 +10,7 @@ import type { SettingKey, SettingValue } from '../../../shared/settings/catalog'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import { documentProvider, isQueryDocument } from '../documents'
-import { bigQueryStarSession, isModelReadOnly, prepareStarEdit, starEditor, type BigQueryStarQueries, type ExpandStarConfirmArgs, type QuickFixMonaco } from '../editor/sql-quick-fixes'
+import { bigQueryStarSession, captureStarEditor, isModelReadOnly, prepareStarEdit, starEditor, type BigQueryStarQueries, type ExpandStarConfirmArgs, type QuickFixMonaco } from '../editor/sql-quick-fixes'
 import type { IndexStateStore } from '../languages/IndexCompletionService'
 import type { ConnectionService, LiveConnection } from '../services/connections'
 import { isBigQueryConnection, isLiveConnection } from '../services/connection-availability'
@@ -332,9 +332,11 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
       return false
     }
     const model = entry.model, editor = starEditor(this.deps.monaco, model)
+    if (!editor) return false
+    const sameEditor = captureStarEditor(editor)
     const { published, attachment } = entry
     const current = () => {
-      if (this.disposed || !published || !editor || !this.enabled() || model.isDisposed() ||
+      if (this.disposed || !published || !sameEditor() || !this.enabled() || model.isDisposed() ||
         this.entries.get(tabId) !== entry || entry.attachment !== attachment ||
         entry.revision !== published.revision || model.getVersionId() !== published.version ||
         this.deps.documents.activeEditors && !this.deps.documents.activeEditors(tabId).some(owner => owner === editor) ||

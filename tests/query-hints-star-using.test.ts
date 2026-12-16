@@ -46,11 +46,11 @@ describe('GoogleSQL wildcard USING keys', () => {
     expect((await expand('SELECT l.* FROM ' + left + ' JOIN ' + right + ' USING (missing)')).replacement).toBe('l.Id, l.x, l.a')
   })
 
-  it('charges the USING scan for repeated memoized inputs before emitting the surviving columns', async () => {
+  it.each([joined, '(SELECT 1 AS keep) k'])('bounds repeated excluded columns after %s in direct and nested stars', async initial => {
     const names = Array.from({ length: 1000 }, (_, i) => 'v' + i)
     const definition = 'WITH wide AS (SELECT ' + names.map(name => '1 AS ' + name).join(', ') + ') '
     const repeated = Array.from({ length: 180 }, (_, i) => ' CROSS JOIN wide w' + i).join('')
-    const query = 'SELECT * EXCEPT (' + names.join(', ') + ') FROM ' + joined + repeated
+    const query = 'SELECT * EXCEPT (' + names.join(', ') + ') FROM ' + initial + repeated
     for (const sql of [definition + query, definition + 'SELECT * FROM (' + query + ') d']) {
       const result = await expand(sql)
       expect(result.status).toBe('capExceeded')
