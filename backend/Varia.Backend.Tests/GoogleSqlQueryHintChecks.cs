@@ -1215,6 +1215,20 @@ internal static partial class GoogleSqlQueryHintChecks
                 result.Items.Count(i => i.DefinitionId == owner.Id && i.Usage == "read" && cte[i.Span.Start..i.Span.End] == "c") == 2,
                 $"GoogleSQL {family} separately proves the ordered schema and complete reference list");
         }
+        const string functionJoin = "WITH c AS (SELECT 1 AS x) SELECT c.x FROM c CROSS JOIN Sales.Items(1) AS f";
+        foreach (var modes in new string[][] { ["cteReferences"], ["cteReferences", "objectPeek"] })
+        {
+            var joined = Bind(functionJoin, modes);
+            var owner = joined.Items.SingleOrDefault(i => i.DeclarationKind == "cte");
+            check(owner?.ReferencesComplete == true &&
+                joined.Items.Count(i => i.Usage == "read" && i.DefinitionId == owner.Id) == 1,
+                "a qualified table function leaves the CTE read intact with or without object inspection");
+        }
+        var opaqueFunction = Bind("SELECT 1, f.x FROM Sales.Items(1) AS f", ["outputType", "lineage"]);
+        check(opaqueFunction.Items.Where(i => i.Kind == "output").ToArray() is
+            [{ Type.Value.Base: "INT64" }, { Type: null, Origin: null, Relation: null }] &&
+            opaqueFunction.Items.All(i => i.Object is null),
+            "a table function supplies no column evidence but independent expressions retain their type");
         const string correlated = "WITH c AS (SELECT [1] AS vals) SELECT i FROM c d CROSS JOIN d.vals i";
         foreach (var modes in new string[][] { ["cteReferences"], ["cteReferences", "cteSchema"] })
         {

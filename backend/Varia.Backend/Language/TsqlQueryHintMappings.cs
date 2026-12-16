@@ -169,9 +169,12 @@ internal sealed partial class TsqlQueryHints
         var destination = insert is null ? 0 : Width(insert);
         var width = destination > 0 ? destination : branches[0].Query.SelectElements.Count;
         var assignment = destination > 0 && (inserts || trace || conversions);
-        var route = assignment || branches.Count > 1 && (sets || trace || lineage || conversions);
-        var matches = known && branches.All(b => b.Query.SelectElements.Count == width);
-        if (known && !matches) facts.Incomplete("unsupported");
+        // Inspection can visit additional sources without proving assignments, set
+        // results or wildcard mappings through those branches.
+        var admitted = branches.All(b => MappingInput(b.Query));
+        var route = admitted && (assignment || branches.Count > 1 && (sets || trace || lineage || conversions));
+        var matches = admitted && known && branches.All(b => b.Query.SelectElements.Count == width);
+        if (!admitted || known && !matches) facts.Incomplete("unsupported");
         var starts = new List<int>();
         foreach (var (query, operation) in branches)
         {
@@ -195,6 +198,10 @@ internal sealed partial class TsqlQueryHints
         foreach (var other in starts.Skip(1)) Pair("branch", other, starts[0], width);
     }
 
+    private bool MappingInput(QuerySpecification query) => query.FromClause is null ||
+        query.FromClause.TableReferences is [NamedTableReference or QueryDerivedTable or VariableTableReference] ||
+        stars && HasStar(query);
+
     // ScriptDom's guarded parse bounds both parenthesis depth and SELECT count. Walk in source order
     // so an operator labels the leftmost SELECT on its right, including mixed-precedence sets.
     private bool Branches(QueryExpression expression, string? operation, List<(QuerySpecification, string?)> branches)
@@ -203,8 +210,7 @@ internal sealed partial class TsqlQueryHints
         if (expression.ForClause is not null) return false;
         if (expression is QuerySpecification query)
         {
-            if (!Flat(query) && (!SimpleProjection(query) || !inspect && !(stars && HasStar(query)) &&
-                query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])) return false;
+            if (!SimpleProjection(query) || !inspect && !MappingInput(query)) return false;
             branches.Add((query, operation));
             return true;
         }

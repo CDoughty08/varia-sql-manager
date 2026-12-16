@@ -384,7 +384,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     projectedColumns += projection.Columns.Length;
                     if (OverBudget) return false;
                 }
-                var target = input.Function is { } function ? catalog.Inspect(function.Name, function.Alias?.Alias, routine: "tableValued") :
+                var target = request.Objects && input.Function is { } function ? catalog.Inspect(function.Name, function.Alias?.Alias, routine: "tableValued") :
                     request.Objects && input.Table is { } table ? catalog.Inspect(table.Name, table.Alias?.Alias) : null;
                 // A projected source names a range variable, while inspection names the physical
                 // object. Preserve both proofs without shifting the planned replacement IDs.

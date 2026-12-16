@@ -133,8 +133,9 @@ internal sealed partial class GoogleSqlQueryHints
                     }
                     else sources.Add(input);
                     break;
-                case GoogleSqlTableFunctionExpression function when request.Objects &&
-                    TablePath(function.Name) is { Length: >= 2 } functionPath:
+                // A qualified table function can coexist with other provable inputs.
+                // Its output columns stay opaque regardless of object inspection.
+                case GoogleSqlTableFunctionExpression function when TablePath(function.Name) is { Length: >= 2 } functionPath:
                     var labelName = function.Alias is null ? null : Identifier(function.Alias.Alias);
                     if (function.Alias is not null && labelName is null) return Reject("unsupported");
                     sources.Add(new(functionPath, labelName, Span(function.Name), null, null, function));

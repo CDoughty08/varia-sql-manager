@@ -555,6 +555,19 @@ internal static partial class TsqlQueryHintChecks
             check(bad.IsIncomplete && !bad.Edges.Any(e => e.Kind is "assigns" or "branch"),
                 "never publish even a matching prefix for malformed, mismatched or unsupported mappings: " + sql);
         }
+        foreach (var family in new[] { "objectKind", "tempReads" })
+        {
+            const string joined = "SELECT t.x FROM X t JOIN Y y ON t.id=y.id";
+            foreach (var prefix in new[] { "INSERT T (a) ", "SELECT 1 UNION ALL ", "SELECT * FROM (SELECT 1 AS x) d UNION ALL " })
+            {
+                var inspected = await Bind(service, prefix + joined,
+                    families: [family, "trace", "insertTarget", "setMapping", "outputType"]);
+                check(inspected.IsIncomplete && inspected.Items.Count(i => i.Usage == "read") >= 2 &&
+                    inspected.Items.All(i => i.WildcardMatch is null && i.SetType is null) &&
+                    inspected.Edges.All(e => e.Kind is not ("assigns" or "branch")),
+                    family + " can inspect a joined input without enabling unsupported mappings: " + prefix);
+            }
+        }
         var wide = string.Join(',', Enumerable.Repeat("1", 1000));
         check(await Bind(service, $"SELECT {wide} UNION ALL SELECT {wide}", families: ["setMapping"]) is
             { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"] }, "graph exhaustion discards every column and edge together");
@@ -1002,6 +1015,23 @@ internal static partial class TsqlQueryHintChecks
             ("EXEC Objects.app.P", "procedure"), ("SELECT Objects.app.F(1)", "function") })
             check((await Bind(service, sql, id, ["objectPeek"])).Items.Any(i => i.Object?.Kind == kind),
                 "static catalog kind is proven before Peek for " + sql);
+        foreach (var sql in new[]
+        {
+            "SELECT Objects.app.value('(/a)[1]', 'int') FROM (SELECT CAST('<a>1</a>' AS xml) AS app) AS Objects",
+            "WITH Objects AS (SELECT CAST('<a>1</a>' AS xml) AS app) SELECT Objects.app.value('(/a)[1]', 'int') FROM Objects",
+            "SELECT (SELECT Objects.app.F(1)) FROM app.Thing AS [objects]",
+            "SELECT Objects.app.F(1) FROM app.Thing t JOIN app.Thing AS Objects ON 1=1"
+        })
+        {
+            var method = await Bind(service, sql, id, ["objectKind", "objectPeek"]);
+            check(method.Items.Any(i => i is { Kind: "source", Usage: "read" }) && method.Items.All(i => i.Object?.Kind != "function"),
+                "a column method cannot offer an unrelated catalog function: " + sql);
+        }
+        foreach (var sql in new[] { "SELECT Objects.app.[value](1)",
+            "SELECT (SELECT 1 FROM app.Thing AS Objects), Objects.app.F(1) FROM app.Thing t",
+            "USE Objects; SELECT app.F(1) FROM app.Thing AS app" })
+            check((await Bind(service, sql, id, ["objectPeek"])).Items.Any(i => i.Object?.Kind == "function"),
+                "only a visible source qualifier can veto a database-qualified scalar call: " + sql);
         foreach (var sql in new[] { "WITH Thing AS (SELECT 1 AS id) SELECT * FROM Thing", "SELECT * FROM [remote].One.app.Thing",
             "SELECT * FROM Objects.app.P", "EXEC Objects.app.Thing", "SELECT * FROM ##shared", "SELECT * FROM Two.app.thing" })
             check((await Bind(service, sql, id, ["objectKind", "objectPeek"])).Items.All(i => i.Object is null),
@@ -1151,7 +1181,7 @@ internal static partial class TsqlQueryHintChecks
         }
         if (inspection)
         {
-            foreach (var (kind, label) in new[] { ("procedure", "P"), ("function", "F"), ("view", "V") })
+            foreach (var (kind, label) in new[] { ("procedure", "P"), ("function", "F"), ("function", "value"), ("view", "V") })
             {
                 b.Text(label);
                 b.Add(kind, "Objects", null, schema, label, null, false);
