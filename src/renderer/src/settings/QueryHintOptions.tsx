@@ -10,7 +10,7 @@ import './query-hint-options.css'
 const providers = { sqlserver: 'SQL Server', bigquery: 'BigQuery' }
 const sources = {
   unsupported: 'unsupported', unavailable: 'unavailable', master: 'master switch', mute: 'tab mute',
-  tab: 'tab override', provider: 'provider override', hint: 'inline setting', general: 'general default'
+  tab: 'tab override', provider: 'provider override', hint: 'per-hint setting', general: 'general default'
 }
 const presets: Record<Preset, string> = {
   quiet: 'Quiet', reviewImports: 'Review imports', exploreSchema: 'Explore schema', reviewExecution: 'Review execution', all: 'All available'
@@ -24,7 +24,7 @@ function effective(hints: QueryHintDraft, id: QueryHintId, provider: ProviderId)
   return `${hintModeLabels[result.mode]} (${sources[result.source]})`
 }
 
-/** Shared by Inline, each provider page, Search and Modified. */
+/** Shared by hint pages, provider overrides, Search and Modified. */
 export function effectiveModeSummary(hints: QueryHintDraft, key: string) {
   const row = modes.get(key)
   if (!row?.id) return
@@ -41,7 +41,7 @@ export function HintActions({ first, onEdit }: { first: SettingKey, onEdit: Edit
   return <>
     <code className="options-hint-sample">{hint.sample}</code>
     <button type="button" className="ui-button options-hint-reset" data-control-variant="secondary" data-control-size="dense"
-      aria-label={`Reset ${hint.label} including provider overrides`} title="Reset this hint and both provider overrides"
+      aria-label={`Reset ${hint.label} including provider overrides`} title="Reset this hint and its provider overrides"
       onClick={() => onEdit(next => next.reset({ id }))}>Reset hint</button>
   </>
 }
@@ -67,7 +67,7 @@ export function HintPresets({ hints, onEdit }: { hints: QueryHintDraft, onEdit: 
       </label>
       <label>Preset target
         <select className="ui-field" value={provider ?? ''} onChange={event => setProvider(providerIds.find(id => event.target.value === id))}>
-          <option value="">Inline settings</option>
+          <option value="">Per-hint settings</option>
           {providerIds.map(id => <option key={id} value={id}>{providers[id]} overrides</option>)}
         </select>
       </label>

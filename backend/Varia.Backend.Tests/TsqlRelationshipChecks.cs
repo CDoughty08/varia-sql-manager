@@ -46,6 +46,11 @@ internal static partial class TsqlQueryHintChecks
         check(built.Items is [_, { Argument: { Routine: "builtIn", Parameter: "expression", Literal: true } },
             { Argument.Parameter: "start" }, { Argument.Parameter: "length" }] &&
             builtin[built.Items[1].Span.Start..built.Items[1].Span.End] == "'abc'", "SQL Server built-in roles match positional operands");
+        const string wrapped = "SELECT SUBSTRING(('abc'), (@start), (2))";
+        var args = await Bind(service, wrapped, families: ["argument"]);
+        check(args.Items is [_, { Argument.Literal: true }, { Argument.SameName: true }, { Argument.Literal: true }] &&
+            wrapped[args.Items[1].Span.Start..args.Items[1].Span.End] == "('abc')",
+            "SQL Server filters use the parenthesized value and retain the entire argument span");
         foreach (var (name, arity) in new[] { ("SUBSTRING", 3), ("DATEFROMPARTS", 3), ("REPLACE", 3),
             ("CHARINDEX", 2), ("CHARINDEX", 3), ("REPLICATE", 2) })
         {

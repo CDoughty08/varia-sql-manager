@@ -92,11 +92,13 @@ export class WildcardHints {
     const valid = () => generation === this.generation && current()
     void resolver.resolveQueryHintStars(model, facts, editor, valid, site => visible.has(site.id)).then(sites => {
       if (!valid()) return
-      // Never retain the edit closure. It captures the parsed block, model text and replacement.
-      // A click builds a fresh ticket after rechecking the visible site and binding.
-      const retained = sites.map(({ star, columns, qualified, invoke }) => ({ star, columns, qualified, writable: !!invoke }))
-      if (!retained.length) return
-      const graph = mappingLimit === undefined ? facts : stitchWildcardMappings(facts, retained, mappingLimit, () => model.getValue())
+      if (!sites.length) return
+      const graph = mappingLimit === undefined ? facts : stitchWildcardMappings(facts, sites, mappingLimit, () => model.getValue())
+      // Source paths and spans are inputs to stitching only. Keep just the preview
+      // fields and the replacement SQL for checking a fresh ticket on click.
+      const retained = sites.map(({ star, columns, qualified, invoke }) => ({
+        star, qualified, writable: !!invoke, columns: columns.map(({ name, type, sql }) => ({ name, type, sql }))
+      }))
       // The scheduler already owns the input nodes. Charge the new outputs, their provenance
       // and the extra routes with the expansion, so none outlive a workbench cache eviction.
       const original = new Set(facts.items)

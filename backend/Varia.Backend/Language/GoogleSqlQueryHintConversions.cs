@@ -35,6 +35,29 @@ internal sealed partial class GoogleSqlQueryHints
         return !OverBudget;
     }
 
+    // Private CTAS and an unresolved array below a named shape both use the same
+    // bounded binder. Nothing from their provisional scope can escape publication.
+    private readonly record struct GraphStart(int Slot, int Links, int Changes, int References, int Projections, int Columns);
+
+    private GraphStart CaptureGraph() => new(next, links.Count, changes.Count, starReferences, projected.Count, projectedColumns);
+
+    private bool DiscardGraph(GraphStart start)
+    {
+        if (OverBudget) return false;
+        while (next > start.Slot)
+        {
+            values.Remove(--next);
+            wildcardTypes.Remove(next);
+        }
+        slots.RemoveRange(start.Slot, slots.Count - start.Slot);
+        links.RemoveRange(start.Links, links.Count - start.Links);
+        changes.RemoveRange(start.Changes, changes.Count - start.Changes);
+        projected.RemoveRange(start.Projections, projected.Count - start.Projections);
+        starReferences = start.References;
+        projectedColumns = start.Columns;
+        return true;
+    }
+
     private void Publish()
     {
         // Never expose a prefix with dangling forward references or partial traces.
@@ -108,8 +131,9 @@ internal sealed partial class GoogleSqlQueryHints
             var a = ElementOf(left);
             var b = ElementOf(right);
             var element = a ?? b;
-            if (element is not null) element = element with { Nullable = MayBeNull(a?.Nullable, b?.Nullable) };
-            values[id] = new(type, MayBeNull(left.Nullable, right.Nullable), Target: new(type), Element: element);
+            var operation = slots[slots[rightId].Scope!.Value].SetOperator;
+            if (element is not null) element = element with { Nullable = SetNullable(operation, a?.Nullable, b?.Nullable) };
+            values[id] = new(type, SetNullable(operation, left.Nullable, right.Nullable), Target: new(type), Element: element);
             if (types || sets) slots[id] = slots[id] with { SetType = new(new(type), "inferred") };
             if (!Conversions) continue;
             Convert(slots[id], left, new(type), "set");
@@ -117,6 +141,16 @@ internal sealed partial class GoogleSqlQueryHints
             if (target is { } destination && left.Type == right.Type) Write(id, destination + i + 1);
         }
     }
+
+    // EXCEPT can remove left rows but never add a right-hand NULL. A NULL surviving
+    // INTERSECT must have occurred on both sides.
+    private static bool? SetNullable(string? operation, bool? left, bool? right) => operation switch
+    {
+        "union" => MayBeNull(left, right),
+        "except" => left,
+        "intersect" => left == false || right == false ? false : left == true && right == true ? true : null,
+        _ => null
+    };
 
     private void Write(int id, int destination)
     {

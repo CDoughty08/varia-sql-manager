@@ -44,7 +44,7 @@ internal sealed partial class GoogleSqlQueryHints
         bool Emit(GoogleSqlNameNode name, IReadOnlyList<GoogleSqlArgumentNode> args, bool procedure)
         {
             if (args.Count is 0 or > MaxArguments || args[^1].TrailingComma is not null ||
-                args.Any(arg => arg.Name is not null || arg.Alias is not null || arg.ArrowToken is not null || Star(arg.Expression))) return true;
+                args.Any(arg => arg.Name is not null || arg.Alias is not null || arg.ArrowToken is not null)) return true;
             var routine = procedure ? "procedure" : "udf";
             HintParameter[]? roles;
             if (!procedure && name.Segments is [{ Tokens: [{ Kind: GoogleSqlTokenKind.Word } function] }])
@@ -53,16 +53,18 @@ internal sealed partial class GoogleSqlQueryHints
                 roles = BuiltIn(true, function.Text, args.Count);
             }
             else roles = catalog.Parameters(name, args.Count, procedure);
-            if (roles is null) return true;
+            if (roles is null || args.Any(arg => InvalidScalarStar(arg.Expression))) return true;
             for (var i = 0; i < args.Count; i++)
                 if (roles[i].Mode is "OUT" or "INOUT" && (args[i].Expression is not GoogleSqlIdentifierExpression variable ||
                     Identifier(variable.Identifier) is null)) return true;
             for (var i = 0; i < args.Count; i++)
             {
                 var actual = args[i].Expression;
+                var operand = actual;
+                while (operand is GoogleSqlParenthesizedExpression parens) operand = parens.Inner;
                 var role = roles[i];
                 if (!Publish(new(0, "argument", Span(actual), Scope: scope, Argument: new(routine, role.Name,
-                    Form(actual, hasFrom: false) == "literal", SameName(OperandName(actual), role.Name),
+                    Form(operand, hasFrom: false) == "literal", SameName(OperandName(operand), role.Name),
                     role.Type, role.Mode)))) return false;
             }
             return true;
@@ -106,7 +108,6 @@ internal sealed partial class GoogleSqlQueryHints
         }
     }
 
-    private readonly Dictionary<int, string[]> declaredTargets = [];
     private string[]? implicitList;
     private int Width(GoogleSqlInsertStatement insert) => implicitList?.Length ?? insert.Columns.Count;
 
@@ -117,6 +118,6 @@ internal sealed partial class GoogleSqlQueryHints
         if (!(inserts || trace || Conversions) || insert.OpenColumnsParen is not null || TablePath(insert.Target) is not { } path ||
             !TempPath(path) || temporary.GetValueOrDefault(Key(path[^1])) is not { } temp || temp.Name != path[^1])
             return null;
-        return declaredTargets.GetValueOrDefault(temp.Scope);
+        return temp.DeclaredTargets;
     }
 }

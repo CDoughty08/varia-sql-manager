@@ -74,9 +74,11 @@ internal sealed partial class TsqlQueryHints
 
         private void Emit(ScalarExpression actual, HintParameter role, string routine)
         {
-            var literal = actual is Literal or UnaryExpression { UnaryExpressionType: UnaryExpressionType.Negative or
+            var operand = actual;
+            while (operand is ParenthesisExpression { Collation: null } parens) operand = parens.Expression;
+            var literal = operand is Literal or UnaryExpression { UnaryExpressionType: UnaryExpressionType.Negative or
                 UnaryExpressionType.Positive, Expression: Literal };
-            var name = actual switch
+            var name = operand switch
             {
                 ColumnReferenceExpression { MultiPartIdentifier.Identifiers: [.., var last] } => last.Value,
                 VariableReference variable => variable.Name,
