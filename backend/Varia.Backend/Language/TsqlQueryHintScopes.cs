@@ -6,7 +6,8 @@ namespace Varia.Backend.Language;
 
 internal sealed partial class TsqlQueryHints
 {
-    private sealed record Definition(int Id, string Name, Dictionary<string, int> Columns);
+    private sealed record Definition(int Id, string Name, Dictionary<string, int> Columns,
+        Func<string, bool>? MayHaveColumn = null);
     private sealed record Input(string[] Path, QueryHintSpan Span, string? Alias, Definition? Local, NamedTableReference? Table)
     {
         internal string Qualifier => Alias ?? Path[^1];
@@ -196,7 +197,9 @@ internal sealed partial class TsqlQueryHints
         var first = Project(query, scope, depth, out _);
         var definition = Define(scope, first, query.SelectElements.Count, columns);
         if (definition is null && inspect && first >= 0 && query.SelectElements.Any(item => item is SelectStarExpression))
-            return new(scope, slots[scope].Item.Declaration!, []);
+            // A wildcard obscures ordinals, but known local names can still rule out
+            // an unrelated schema function. Never expose these names as bound fields.
+            return new(scope, slots[scope].Item.Declaration!, [], objects ? InspectionNames(columns, query) : null);
         return definition;
     }
 
