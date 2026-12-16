@@ -2013,5 +2013,12 @@ describe('IndexCompletionService session temp tables', () => {
     expect(await labels(tab.id, 'SELECT * FROM |')).toContain('tmp_totals')
     states[tab.id] = {}
     expect(await labels(tab.id, 'SELECT * FROM |')).not.toContain('tmp_totals')
+
+    // A lost connection (the backend stopped) ends the session even while the tab's query state still holds it.
+    states[tab.id] = { bigQuerySession: { connectionId: bqConnId, info: info(['tmp_totals']) } }
+    expect(await labels(tab.id, 'SELECT * FROM |')).toContain('tmp_totals')
+    f.connections.markLostBefore(2)
+    expect(f.connections.get(bqConnId)?.lost).toBe(true)
+    expect(await labels(tab.id, 'SELECT * FROM |')).not.toContain('tmp_totals')
   })
 })
