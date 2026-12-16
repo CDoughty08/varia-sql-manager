@@ -221,6 +221,7 @@ internal sealed partial class SqlService
         RunStatement? observedStatement = null;
         QueryRunColumn[]? observedColumns = null;
         long? observedTotal = null;
+        uint? clippedResultId = null;
         var verifiedJob = false;
         var requestedSession = false;
         bool KnownDefaults() => !session.DefaultsStale && !session.DefaultProjectSet && session.DefaultDataset is null
@@ -796,6 +797,7 @@ internal sealed partial class SqlService
                         else
                         {
                             sets.Add(currentSet);
+                            if (observedStatement?.Kind == "select" && plan.TruncatedColumns) clippedResultId = currentSet.ResultId;
                             var readingPage = page;
                             page = null;
                             await IngestBigQueryTopLevelResultAsync(args, connection, project, jobId, location, finished, plan, readingPage, currentSet, budget, totalRows, roomWaited, events, warn, messages, token);
@@ -1002,7 +1004,7 @@ internal sealed partial class SqlService
             XactState: hasTabSession ? bqTxn.XactState : null,
             TranOpenedAt: hasTabSession ? bqTxn.TranOpenedAt : null,
             RunProof: outside || hasTabSession ? QueryRunEvidence.Finish(args, observedEpoch, observedStatement, descriptors,
-                discarded, observedColumns, verifiedJob, observedTotal) : null);
+                discarded, observedColumns, verifiedJob, observedTotal, clippedResultId) : null);
     }
 
     /// <summary>Polls a top-level BigQuery job for completion and its first page of rows.</summary>

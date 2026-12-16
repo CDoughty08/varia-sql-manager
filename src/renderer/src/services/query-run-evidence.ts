@@ -32,6 +32,8 @@ export interface QueryRunEvidence {
   readonly remoteRows?: number
   readonly affectedRows?: number
   readonly truncated: boolean
+  readonly columnsTruncated?: true
+  readonly cellsTruncated?: true
   readonly grid?: { readonly entryKey: string; readonly generation: number; readonly resultId: number }
   readonly job?: QueryRunJob
   readonly schema?: readonly { readonly name?: string; readonly type?: string; readonly nullable?: boolean }[]
@@ -294,7 +296,9 @@ export class QueryRunEvidenceService implements Disposable {
     const value: QueryRunEvidence = {
       queryId, provider: o.provider, kind: proof.kind, span: { start: o.start + proof.start, end: o.start + proof.end },
       completedAt: Date.parse(summary.completedAt), elapsedMs: summary.elapsedMs,
-      truncated: !!set && (!!set.truncated || set.truncatedCells > 0),
+      truncated: !!set && (!!set.truncated || set.truncatedCells > 0 || !!proof.columnsTruncated),
+      ...set && proof.columnsTruncated ? { columnsTruncated: true as const } : {},
+      ...set && set.truncatedCells > 0 ? { cellsTruncated: true as const } : {},
       ...grid ? { grid } : {},
       ...big && job && proof.jobVerified && job.location && jobLocationSchema.safeParse(job.location).success
         ? { job: { connectionId: o.connectionId, project: job.project, location: job.location, jobId: job.jobId } } : {},
@@ -348,7 +352,8 @@ export class QueryRunEvidenceService implements Disposable {
     const o = this.captures.get(id)
     const grid = o?.value?.grid
     if (!o || !grid || !this.deps.revealGrid) return false
-    const current = () => allowed() && this.current(id, queryId) && this.captures.get(id) === o && o.value?.grid === grid && this.gridLive(o)
+    const current = () => allowed() && this.current(id, queryId) && this.captures.get(id) === o && o.value?.grid === grid &&
+      (!o.value.truncated || this.deps.settings.get('textEditor.queryHints.viewResults.truncated')) && this.gridLive(o)
     return current() && this.deps.revealGrid(id, grid.entryKey, current) && current()
   }
 

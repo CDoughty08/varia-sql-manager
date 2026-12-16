@@ -33,7 +33,7 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget) {
     begin: vi.fn((_tabId: string, queryId: string) => { query = queryId }), finish: vi.fn(), subscribe,
     getSnapshot: () => ({ [id]: { queryId: query, sets: [entry] } }), currentEntry: () => entry
   }
-  const options = { enabled: true, schema: true }
+  const options = { enabled: true, schema: true, includeTruncated: true }
   function reply(request: QueryOptions, patch: Partial<QueryResult> = {}): QueryResult {
     return {
       resultSets: [set], discardedResultSets: 0, status: 'completed', completedBatches: 1, totalBatches: 1, database,
@@ -60,7 +60,9 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget) {
   const service = new QueryRunEvidenceService({
     documents, events, queries,
     connections: { get: () => connection, isLive: () => true, subscribe, bindingRevision: () => 1 },
-    results: results as never, settings: { get: (() => 'fresh') as never, subscribe },
+    results: results as never, settings: {
+      get: ((key: string) => key === 'textEditor.queryHints.viewResults.truncated' ? options.includeTruncated : 'fresh') as never, subscribe
+    },
     hintOptions: () => options, hintBudget, revealGrid, openJob
   })
   const evidence = () => service.evidence(id, model(id).asModel())
@@ -291,6 +293,55 @@ describe('exact run evidence', () => {
     expect(f.evidence()).toBeUndefined()
   })
 
+  it.each(['memory', 'remote'] as const)('keeps BigQuery column loss separate from row and cell limits in %s results', async residence => {
+    const f = fixture(select, true)
+    f.options.schema = false
+    f.api.execute.mockImplementationOnce(async request => {
+      const result = f.reply(request, { resultSets: [{ ...set, residence, truncated: undefined,
+        rowsTotal: 5, rowsRead: 5, rowsStored: residence === 'remote' ? 0 : 5 }] })
+      return { ok: true, value: { ...result, runProof: { ...result.runProof!, columnsTruncated: true, totalVerified: true } } }
+    })
+    await f.queries.execute(f.id)
+    const run = f.evidence()!
+    expect(run).toMatchObject({ columnsTruncated: true, truncated: true, grid: { resultId: set.resultId }, remoteRows: 5 })
+    expect(run.returnedRows).toBe(residence === 'memory' ? 5 : undefined)
+    expect(run.cellsTruncated).toBeUndefined()
+    expect(run.schema).toBeUndefined()
+    f.options.includeTruncated = false
+    expect(await f.service.openGrid(f.id, run.queryId)).toBe(false)
+    expect(f.revealGrid).not.toHaveBeenCalled()
+    expect(await f.service.openJob(f.id, run.queryId)).toBe(true)
+    f.options.includeTruncated = true
+    expect(await f.service.openGrid(f.id, run.queryId)).toBe(true)
+    f.options.includeTruncated = false
+    expect(f.revealGrid.mock.calls[0][2]()).toBe(false)
+    f.release()
+    expect(f.evidence()).toMatchObject({ columnsTruncated: true, truncated: true, remoteRows: 5 })
+    expect(f.evidence()?.grid).toBeUndefined()
+  })
+
+  it('does not attach the column limit to a different result', async () => {
+    const f = fixture(select, true)
+    f.api.execute.mockImplementationOnce(async request => {
+      const result = f.reply(request)
+      result.runProof = { ...result.runProof!, schema: undefined, columnsTruncated: true, resultId: set.resultId + 1 }
+      return { ok: true, value: result }
+    })
+    await f.queries.execute(f.id)
+    expect(f.evidence()).toMatchObject({ truncated: false, elapsedMs: 95 })
+    expect(f.evidence()?.columnsTruncated).toBeUndefined()
+    expect(f.evidence()?.grid).toBeUndefined()
+  })
+
+  it('does not attribute shortened cell values to omitted columns', async () => {
+    const f = fixture(select, true)
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true,
+      value: f.reply(request, { resultSets: [{ ...set, rowsRead: 5, truncated: undefined, truncatedCells: 1 }] }) }))
+    await f.queries.execute(f.id)
+    expect(f.evidence()).toMatchObject({ truncated: true, cellsTruncated: true, returnedRows: 5, schema: [{ type: 'INT64' }] })
+    expect(f.evidence()?.columnsTruncated).toBeUndefined()
+  })
+
   it('never confuses a truncated BigQuery count or an unverified first page with rows actually read', async () => {
     for (const residence of ['memory', 'remote'] as const) {
       const f = fixture(select, true)
@@ -487,6 +538,9 @@ describe('exact run evidence', () => {
     expect(() => validateRequest('query.execute', { ...req, runHints: { schema: true, session: 'reuse' } })).toThrow()
     const result = f.reply(req)
     expect(validateResult('query.execute', result, req)).toEqual(result)
+    expect(validateResult('query.execute', { ...result, runProof: {
+      ...result.runProof, schema: undefined, columnsTruncated: true
+    } }, req)).not.toHaveProperty('runProof')
     for (const patch of [{ queryId: crypto.randomUUID() }, { session: 'reuse' }, { end: 1000 }, { sql: select },
       { schema: [{ ordinal: 2 }] }, { schema: [{ ordinal: 1, type: 'decimal(2,6)' }] }, { schema: [{ ordinal: 1, type: '<img>' }] }, { schema: [{ ordinal: 1, name: 'a\nb' }] },
       { jobVerified: true }, { totalVerified: true }, { schema: [{ ordinal: 1, type: 'INT64' }] }, { schema: Array(257).fill({ ordinal: 1 }) }]) {
@@ -500,6 +554,13 @@ describe('exact run evidence', () => {
     const request = big.api.execute.mock.calls[0][0]
     const response = big.reply(request)
     expect(validateResult('query.execute', response, request)).toEqual(response)
+    const clipped = { ...response.runProof, schema: undefined, jobVerified: undefined, columnsTruncated: true }
+    expect(validateResult('query.execute', { ...response, runProof: clipped }, request)).toHaveProperty('runProof.columnsTruncated', true)
+    for (const invalid of [{ columnsTruncated: false }, { schema: response.runProof!.schema }, { resultId: undefined }, { kind: 'dml' }]) {
+      const checked = validateResult('query.execute', { ...response, runProof: { ...clipped, ...invalid } }, request)
+      expect(checked).not.toHaveProperty('runProof')
+      expect(checked).toHaveProperty('resultSets', response.resultSets)
+    }
     expect(validateResult('query.execute', { ...response, runProof: {
       ...response.runProof, resultId: undefined, schema: undefined, totalVerified: true
     } }, request)).not.toHaveProperty('runProof')

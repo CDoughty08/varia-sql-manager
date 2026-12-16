@@ -261,6 +261,10 @@ without a grid link. When the editor can match every output of one SELECT to the
 **Use exact result metadata** on the General page lets returned types and nullability take precedence. Look for **Execution result**
 in the inspector. Turning this option off drops those details. Turning it back on applies to future runs.
 
+**Row count** and **View results** each have an **Include truncated results** switch. It also applies when
+the grid omits BigQuery columns or shortens individual cell values, even if it keeps every row. Inspect
+either hint for details. A grid with missing columns cannot supply types or nullability to the editor.
+
 Run hints last only in memory. Editing the text, changing targets or sessions, or starting another run can
 clear them. Undoing an edit cannot restore them. A selection must match a complete statement in the editor.
 Scripts, parameterized BigQuery jobs, previews and sessions with uncertain defaults can have no run hints.

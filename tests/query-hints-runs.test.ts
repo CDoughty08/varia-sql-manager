@@ -121,6 +121,28 @@ describe('exact execution labels', () => {
     expect(show({ ...remote, remoteRows: undefined }, prefs).names).toEqual([])
   })
 
+  it('explains omitted columns and shortened cells independently and honors each truncated-result switch', () => {
+    const prefs = { ...off, 'textEditor.queryHints.rowCount.mode': 'always', 'textEditor.queryHints.viewResults.mode': 'always' } as const
+    const clipped = { ...run, provider: 'bigquery', schema: undefined, truncated: true, columnsTruncated: true } as const
+    const both = show(clipped, prefs)
+    expect(both.names).toEqual(['1,234 rows returned · truncated', 'View results · truncated'])
+    expect(both.actions).toEqual(['viewResults'])
+    for (const label of both.labels) {
+      expect(label.evidence).toContain('columns omitted')
+      expect(label.evidence).not.toContain('cell values')
+    }
+    const count = show(clipped, { ...prefs, 'textEditor.queryHints.viewResults.truncated': false })
+    expect(count.names).toEqual([both.names[0]])
+    expect(count.actions).toEqual([])
+    expect(show(clipped, { ...prefs, 'textEditor.queryHints.rowCount.truncated': false }).names).toEqual([both.names[1]])
+    for (const columnsTruncated of [undefined, true] as const) {
+      for (const label of show({ ...clipped, columnsTruncated, cellsTruncated: true }, prefs).labels) {
+        expect(label.evidence).toContain('cell values shortened')
+        expect(label.evidence.includes('columns omitted')).toBe(!!columnsTruncated)
+      }
+    }
+  })
+
   it('only offers a job on BigQuery, without exposing identity when hidden', () => {
     const big = { ...run, provider: 'bigquery', job, grid: undefined } as const
     const prefs = { ...off, 'textEditor.queryHints.viewJob.mode': 'always' } as const
