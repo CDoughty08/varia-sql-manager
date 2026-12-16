@@ -1569,6 +1569,11 @@ internal sealed record GoogleSqlFromQueryExpression(
     internal override void CollectChildren(List<object> children) => children.Add(FromClause);
 }
 
+/// <summary>
+/// <c>left [INNER | [FULL | LEFT] [OUTER]] UNION|INTERSECT|EXCEPT [ALL | DISTINCT] [BY NAME [ON (cols)] | [STRICT]
+/// CORRESPONDING [BY (cols)]] right</c>. <see cref="ModeKeywords"/> are the words before the operator,
+/// <see cref="ColumnMatchKeywords"/> the column-matching words after it and <see cref="ColumnList"/> their column list.
+/// </summary>
 internal sealed record GoogleSqlSetOperationExpression(
     GoogleSqlQueryExpression Left,
     GoogleSqlToken OperatorKeyword,
@@ -1576,17 +1581,35 @@ internal sealed record GoogleSqlSetOperationExpression(
     IReadOnlyList<GoogleSqlToken> ColumnMatchKeywords,
     GoogleSqlQueryExpression Right,
     GoogleSqlOrderByClause? OrderByClause,
-    GoogleSqlLimitClause? LimitClause) : GoogleSqlQueryExpression
+    GoogleSqlLimitClause? LimitClause,
+    IReadOnlyList<GoogleSqlToken>? ModeKeywords = null,
+    GoogleSqlSetOperationColumnList? ColumnList = null) : GoogleSqlQueryExpression
 {
     internal override void CollectChildren(List<object> children)
     {
         children.Add(Left);
+        if (ModeKeywords is not null) AddChildren(children, ModeKeywords);
         children.Add(OperatorKeyword);
         AddChild(children, ModifierKeyword);
         AddChildren(children, ColumnMatchKeywords);
+        AddChild(children, ColumnList);
         children.Add(Right);
         AddChild(children, OrderByClause);
         AddChild(children, LimitClause);
+    }
+}
+
+/// <summary>The <c>(a, b)</c> of a set operation's <c>BY NAME ON (...)</c> or <c>CORRESPONDING BY (...)</c>.</summary>
+internal sealed record GoogleSqlSetOperationColumnList(
+    GoogleSqlToken OpenParen,
+    IReadOnlyList<GoogleSqlIdentifierItem> Columns,
+    GoogleSqlToken CloseParen) : GoogleSqlNode
+{
+    internal override void CollectChildren(List<object> children)
+    {
+        children.Add(OpenParen);
+        AddChildren(children, Columns);
+        children.Add(CloseParen);
     }
 }
 

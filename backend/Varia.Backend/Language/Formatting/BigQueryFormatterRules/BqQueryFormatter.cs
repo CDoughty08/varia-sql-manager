@@ -132,10 +132,13 @@ internal static class BqQueryFormatter
             var cur = spine[i];
             parts.Add(sep);
 
-            var opParts = new List<Doc>(6)
+            var opParts = new List<Doc>(10);
+            foreach (var mode in cur.ModeKeywords ?? [])
             {
-                BqLayoutHelpers.EmitToken(ctx, cur.OperatorKeyword, BqTokenRules.FormatKeyword(ctx, cur.OperatorKeyword))
-            };
+                opParts.Add(BqLayoutHelpers.EmitToken(ctx, mode, BqTokenRules.FormatKeyword(ctx, mode)));
+                opParts.Add(Doc.Text(" "));
+            }
+            opParts.Add(BqLayoutHelpers.EmitToken(ctx, cur.OperatorKeyword, BqTokenRules.FormatKeyword(ctx, cur.OperatorKeyword)));
             if (cur.ModifierKeyword is not null)
             {
                 opParts.Add(Doc.Text(" "));
@@ -145,6 +148,11 @@ internal static class BqQueryFormatter
             {
                 opParts.Add(Doc.Text(" "));
                 opParts.Add(BqLayoutHelpers.EmitToken(ctx, cm, BqTokenRules.FormatKeyword(ctx, cm)));
+            }
+            if (cur.ColumnList is { } columns)
+            {
+                opParts.Add(Doc.Text(" "));
+                opParts.Add(FormatSetOperationColumnList(ctx, columns));
             }
             parts.Add(Doc.Concat(opParts));
             parts.Add(sep);
@@ -162,6 +170,22 @@ internal static class BqQueryFormatter
             }
         }
 
+        return Doc.Concat(parts);
+    }
+
+    private static Doc FormatSetOperationColumnList(BqFormatContext ctx, GoogleSqlSetOperationColumnList list)
+    {
+        var parts = new List<Doc>(list.Columns.Count * 2 + 2) { BqLayoutHelpers.EmitToken(ctx, list.OpenParen, "(") };
+        for (var i = 0; i < list.Columns.Count; i++)
+        {
+            var col = list.Columns[i];
+            parts.Add(BqLayoutHelpers.EmitToken(ctx, col.Identifier, BqTokenRules.FormatIdentifierToken(ctx, col.Identifier, allowIdentCase: false)));
+            if (i < list.Columns.Count - 1)
+                parts.Add(BqLayoutHelpers.EmitInlineComma(ctx, col.TrailingComma, list.Columns[i + 1].Identifier));
+            else if (col.TrailingComma is not null)
+                parts.Add(BqLayoutHelpers.EmitFinalTrailingComma(ctx, col.TrailingComma, isMultiLine: false, "trailing", allowAdd: false));
+        }
+        parts.Add(BqLayoutHelpers.EmitToken(ctx, list.CloseParen, ")"));
         return Doc.Concat(parts);
     }
 

@@ -1134,6 +1134,39 @@ internal static class GoogleSqlParserChecks
                 "MATCH_RECOGNIZE parses as an operator on its source with its body kept as tokens");
             var matchAlias = ParseAndAssertRoundTrip("SELECT match_recognize FROM t match_recognize", "MATCH_RECOGNIZE as a plain alias");
             check(FromSource(matchAlias) is GoogleSqlTableReference { Alias: not null }, "MATCH_RECOGNIZE without a parenthesis stays an implicit alias");
+
+            // Set-operation modes (INNER, FULL/LEFT [OUTER]) and column matching (CORRESPONDING, BY NAME ON (...)) used to
+            // fail closed as parse errors.
+            foreach (var (sql, mode, matching, columns) in new (string, int, int, int)[]
+            {
+                ("SELECT a FROM ds.t1 UNION ALL CORRESPONDING SELECT a FROM ds.t2", 0, 1, 0),
+                ("SELECT a FROM t1 FULL UNION ALL BY NAME SELECT a FROM t2", 1, 2, 0),
+                ("SELECT a FROM t1 LEFT OUTER UNION ALL BY NAME ON (a) SELECT a FROM t2", 2, 3, 1),
+                ("SELECT a FROM t1 UNION ALL STRICT CORRESPONDING BY (a) SELECT a FROM t2", 0, 3, 1),
+                ("SELECT a FROM t1 INNER UNION DISTINCT CORRESPONDING SELECT a FROM t2", 1, 1, 0),
+                ("SELECT a, b FROM t1 FULL OUTER EXCEPT DISTINCT CORRESPONDING BY (a, b) SELECT a, b FROM t2", 2, 2, 2),
+                ("SELECT 1 AS a LEFT INTERSECT DISTINCT BY NAME SELECT 1 AS a", 1, 2, 0),
+                ("SELECT a FROM t1 WHERE x = 1 FULL UNION ALL CORRESPONDING SELECT a FROM t2", 1, 1, 0),
+                ("(SELECT a FROM t1) FULL UNION ALL BY NAME (SELECT a FROM t2)", 1, 2, 0)
+            })
+            {
+                var parsed = ParseAndAssertRoundTrip(sql + "; SELECT 1 AS sibling;", sql);
+                check(!parsed.HasErrors && parsed.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlSetOperationExpression setOp }, GoogleSqlQueryStatement]
+                    && (setOp.ModeKeywords?.Count ?? 0) == mode && setOp.ColumnMatchKeywords.Count == matching && (setOp.ColumnList?.Columns.Count ?? 0) == columns,
+                    $"A set operation with a mode or column matching parses: {sql}");
+            }
+            foreach (var bad in new[]
+            {
+                "SELECT a FROM t1 UNION ALL STRICT SELECT a FROM t2",
+                "SELECT a FROM t1 UNION ALL BY NAME ON () SELECT a FROM t2",
+                "SELECT a FROM t1 FULL SELECT a FROM t2"
+            })
+            {
+                var parsed = ParseAndAssertRoundTrip(bad + "; SELECT 1 AS sibling;", bad, expectClean: false);
+                check(parsed.Statements is [GoogleSqlUnparsedStatement, GoogleSqlQueryStatement], $"An incomplete set operation still fails closed: {bad}");
+            }
+            var joinStill = ParseAndAssertRoundTrip("SELECT a FROM t1 FULL OUTER JOIN t2 USING (a) LEFT JOIN t3 ON TRUE", "FULL/LEFT joins next to set-operation modes");
+            check(FromSource(joinStill) is GoogleSqlJoinTableExpression { Left: GoogleSqlJoinTableExpression }, "FULL OUTER JOIN and LEFT JOIN still parse as joins");
         }
 
         // 14. PR #958 Should fix #7: Shared lexical golden comparing GoogleSqlScanner and GoogleSqlParser

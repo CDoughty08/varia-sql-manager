@@ -1312,7 +1312,7 @@ internal static class SqlFormatCore
         }
     }
 
-    /// <summary>Appends verbatim text untouched (no re-indent, no EOL rewrite, no interior trailing-space trim).</summary>
+    // True when the line being written holds nothing but a single leading comma (and whitespace).
     private static bool CurrentLineIsLeadingComma(StringBuilder sb)
     {
         var sawComma = false;
@@ -1327,6 +1327,7 @@ internal static class SqlFormatCore
         return sawComma;
     }
 
+    /// <summary>Appends verbatim text untouched (no re-indent, no EOL rewrite, no interior trailing-space trim).</summary>
     private static void EmitVerbatim(StringBuilder sb, string value, int tabWidth, ref int currentCol, ref bool atLineStart)
     {
         sb.Append(value);

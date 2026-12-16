@@ -563,6 +563,25 @@ internal static class BigQueryFormatterLargeScriptChecks
                 $"A long MATCH_RECOGNIZE puts each clause on its own line and keeps its pattern as written (got:\n{match.FormattedSql})");
         }
 
+        // Set-operation modes and column matching are valid GoogleSQL: they used to raise a parse-error span.
+        foreach (var (sql, op) in new[]
+        {
+            ("SELECT a FROM ds.t1 UNION ALL CORRESPONDING SELECT a FROM ds.t2;", "UNION ALL CORRESPONDING"),
+            ("SELECT a FROM t1 FULL UNION ALL BY NAME SELECT a FROM t2;", "FULL UNION ALL BY NAME"),
+            ("SELECT a FROM t1 left outer union all by name on (a) SELECT a FROM t2;", "LEFT OUTER UNION ALL BY NAME ON (a)"),
+            ("SELECT a FROM t1 UNION ALL STRICT CORRESPONDING BY (a,b) SELECT a FROM t2;", "UNION ALL STRICT CORRESPONDING BY (a, b)"),
+            ("SELECT a FROM t1 INNER UNION DISTINCT CORRESPONDING SELECT a FROM t2;", "INNER UNION DISTINCT CORRESPONDING")
+        })
+        {
+            foreach (var (name, options, classes) in Profiles)
+            {
+                var r = Fmt(sql, options, classes);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                    && (name == "casing-only" || r.FormattedSql.Split('\n').Any(l => l.Trim() == op)),
+                    $"A set operation with a mode or column matching formats under '{name}' with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+
         // 4. A genuine skipped span names the statement's own document lines.
         const string unsupported = "SELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);";
         {
@@ -621,6 +640,24 @@ internal static class BigQueryFormatterLargeScriptChecks
                 && spans.Select(s => s.FormattedStartLine ?? -1).SequenceEqual(expected),
                 $"A kept statement {label} is reported at its own formatted line(s) {string.Join(",", expected)} (got {string.Join(",", spans.Select(s => s.FormattedStartLine))}; formatted:\n{r.FormattedSql})");
         }
+        // A kept statement without its `;` (the script's last, or one before END) is a prefix of an earlier valid statement,
+        // and a kept statement can be the tail of one: the search took that earlier statement's line.
+        foreach (var (label, script, kept) in new[]
+        {
+            ("last, without a semicolon", "SELECT a FROM t WHERE x = 1;\nSELECT b FROM u;\nSELECT c FROM v;\nSELECT a FROM t WHERE", "SELECT a FROM t WHERE"),
+            ("before END, without a semicolon", "BEGIN\n  SELECT a FROM t WHERE x = 1;\n  SELECT b FROM u;\n  SELECT a FROM t WHERE\nEND;", "SELECT a FROM t WHERE"),
+            ("before ELSE, without a semicolon", "IF x > 1 THEN\n  SELECT a FROM t WHERE x = 1;\n  SELECT a FROM t WHERE\nELSE\n  SELECT 1;\nEND IF;", "SELECT a FROM t WHERE"),
+            ("matching the tail of an earlier statement", "SELECT a FROM t WHERE x = 1;\nSELECT b FROM u;\nx = 1;", "x = 1;")
+        })
+        {
+            var r = Fmt(script);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            var lines = r.FormattedSql.Split('\n');
+            var expected = Enumerable.Range(1, lines.Length).Where(n => lines[n - 1].Trim() == kept).ToList();
+            check(!r.Aborted && expected.Count == 1 && spans.Count == 1
+                && spans[0].StartLine == Array.FindIndex(script.Split('\n'), l => l.Trim() == kept) + 1 && spans[0].FormattedStartLine == expected[0],
+                $"A kept statement {label} is reported at its own formatted line {string.Join(",", expected)} (spans={Fallbacks(r)}, got {spans.FirstOrDefault()?.FormattedStartLine}; formatted:\n{r.FormattedSql})");
+        }
         {
             // A statement that fails verification falls back verbatim, leading comment and all; its formatted line is
             // where its first token landed, not its comment's.
@@ -663,6 +700,21 @@ internal static class BigQueryFormatterLargeScriptChecks
             var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
             check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 9,
                 $"A T-SQL skipped span below a -- fmt: off region names line 9 (spans={Fallbacks(r)})");
+        }
+        // A T-SQL parse error's reason started `Line N, column M:` with N counted in the masked text: a second, different
+        // line number beside the span's formatted lines, and off by a fmt: off region's hidden lines.
+        foreach (var prefix in new[] { "", "-- fmt: off\nSELECT   1,\n   2,\n   3,\n     4;\n-- fmt: on\nGO\n" })
+        {
+            var tsql = prefix + "select a, b, c from t where x = 1\nselect b from u\nGO\nselect c fromm where where\nGO\n";
+            var errorLine = LineOf(tsql, "select c fromm");
+            var laidOut = Fmt(tsql, dialect: Providers.SqlServer);
+            var spans = laidOut.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!laidOut.Aborted && spans.Count == 1 && spans[0].StartLine == errorLine && !spans[0].Reason.StartsWith("Line ", StringComparison.Ordinal) && spans[0].Reason.Length > 0,
+                $"A laid-out T-SQL skipped span's reason names no line of its own (spans={Fallbacks(laidOut)})");
+            var kept = Fmt(tsql, classes: new { layout = false, casing = true, normalize = true, rewrite = false }, dialect: Providers.SqlServer);
+            spans = kept.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!kept.Aborted && spans.Count == 1 && spans[0].StartLine == errorLine && spans[0].Reason.StartsWith($"Line {errorLine}, column ", StringComparison.Ordinal),
+                $"With Layout OFF a T-SQL skipped span's reason names its document line {errorLine} (spans={Fallbacks(kept)})");
         }
 
         // 5. In a range, the span still names document lines.

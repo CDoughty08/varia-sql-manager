@@ -1194,22 +1194,44 @@ internal static class GoogleSqlParser
                         continue;
                     }
 
-                    if (Current.IsKeyword("UNION") || Current.IsKeyword("INTERSECT") || Current.IsKeyword("EXCEPT"))
+                    if (SetOperationModeLength(_pos) is var modeLength and >= 0)
                     {
+                        List<GoogleSqlToken>? mode = null;
+                        if (modeLength > 0)
+                        {
+                            mode = new List<GoogleSqlToken>(modeLength);
+                            for (var m = 0; m < modeLength; m++) mode.Add(Consume(GoogleSqlTokenRole.Keyword));
+                        }
                         var op = Consume(GoogleSqlTokenRole.Keyword);
                         GoogleSqlToken? mod = null;
                         if (Current.IsKeyword("ALL") || Current.IsKeyword("DISTINCT"))
                             mod = Consume(GoogleSqlTokenRole.Keyword);
                         var colMatch = new List<GoogleSqlToken>();
+                        GoogleSqlSetOperationColumnList? columns = null;
                         if (Current.IsKeyword("BY") && Peek(1).IsKeyword("NAME"))
                         {
                             colMatch.Add(Consume(GoogleSqlTokenRole.Keyword));
                             colMatch.Add(Consume(GoogleSqlTokenRole.Keyword));
+                            if (Current.IsKeyword("ON") && Peek(1).Kind == GoogleSqlTokenKind.OpenParen)
+                            {
+                                colMatch.Add(Consume(GoogleSqlTokenRole.Keyword));
+                                columns = ParseSetOperationColumnList();
+                            }
+                        }
+                        else if (Current.IsKeyword("CORRESPONDING") || (Current.IsKeyword("STRICT") && Peek(1).IsKeyword("CORRESPONDING")))
+                        {
+                            if (Current.IsKeyword("STRICT")) colMatch.Add(Consume(GoogleSqlTokenRole.Keyword));
+                            colMatch.Add(Consume(GoogleSqlTokenRole.Keyword));
+                            if (Current.IsKeyword("BY") && Peek(1).Kind == GoogleSqlTokenKind.OpenParen)
+                            {
+                                colMatch.Add(Consume(GoogleSqlTokenRole.Keyword));
+                                columns = ParseSetOperationColumnList();
+                            }
                         }
                         var right = ParseQueryTerm();
                         var orderBy = Current.IsKeyword("ORDER") ? ParseOrderByClause() : null;
                         var limit = Current.IsKeyword("LIMIT") ? ParseLimitClause() : null;
-                        query = new GoogleSqlSetOperationExpression(query, op, mod, colMatch, right, orderBy, limit);
+                        query = new GoogleSqlSetOperationExpression(query, op, mod, colMatch, right, orderBy, limit, mode, columns);
                         continue;
                     }
 
@@ -1222,6 +1244,32 @@ internal static class GoogleSqlParser
             {
                 ExitDepth();
             }
+        }
+
+        GoogleSqlSetOperationColumnList ParseSetOperationColumnList()
+        {
+            var open = ConsumeKind(GoogleSqlTokenKind.OpenParen, GoogleSqlTokenRole.Punctuation, "'('");
+            var cols = ParseIdentifierList(GoogleSqlTokenRole.ColumnIdentifier);
+            if (cols.Count == 0)
+                throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Expected at least one column in the set operation's column list.");
+            var close = ConsumeKind(GoogleSqlTokenKind.CloseParen, GoogleSqlTokenRole.Punctuation, "')'");
+            return new(open, cols, close);
+        }
+
+        static bool IsSetOperator(GoogleSqlToken tok) => tok.IsKeyword("UNION") || tok.IsKeyword("INTERSECT") || tok.IsKeyword("EXCEPT");
+
+        /// <summary>
+        /// The number of mode words (<c>INNER</c>, <c>FULL [OUTER]</c>, <c>LEFT [OUTER]</c>) before a set operator that
+        /// starts at <paramref name="index"/>, or -1 when no set operation starts there.
+        /// </summary>
+        int SetOperationModeLength(int index)
+        {
+            var tok = TokenAt(index);
+            if (IsSetOperator(tok)) return 0;
+            if (tok.IsKeyword("INNER")) return IsSetOperator(TokenAt(index + 1)) ? 1 : -1;
+            var n = tok.IsKeyword("FULL") || tok.IsKeyword("LEFT") ? 1 : 0;
+            if (TokenAt(index + n).IsKeyword("OUTER")) n++;
+            return n > 0 && IsSetOperator(TokenAt(index + n)) ? n : -1;
         }
 
         GoogleSqlQueryExpression ParseQueryTerm()
@@ -1326,7 +1374,7 @@ internal static class GoogleSqlParser
             || Current.IsKeyword("FROM") || Current.IsKeyword("WHERE") || Current.IsKeyword("GROUP")
             || Current.IsKeyword("HAVING") || Current.IsKeyword("QUALIFY") || Current.IsKeyword("WINDOW")
             || Current.IsKeyword("ORDER") || Current.IsKeyword("LIMIT")
-            || Current.IsKeyword("UNION") || Current.IsKeyword("INTERSECT") || Current.IsKeyword("EXCEPT");
+            || SetOperationModeLength(_pos) >= 0;
 
         GoogleSqlSelectItem ParseSelectItem()
         {
@@ -2163,7 +2211,7 @@ internal static class GoogleSqlParser
             || Current.IsKeyword("FROM") || Current.IsKeyword("WHERE") || Current.IsKeyword("GROUP")
             || Current.IsKeyword("HAVING") || Current.IsKeyword("QUALIFY") || Current.IsKeyword("WINDOW")
             || Current.IsKeyword("ORDER") || Current.IsKeyword("LIMIT")
-            || Current.IsKeyword("UNION") || Current.IsKeyword("INTERSECT") || Current.IsKeyword("EXCEPT")
+            || SetOperationModeLength(_pos) >= 0
             || Current.IsKeyword("ROWS") || Current.IsKeyword("RANGE") || Current.IsKeyword("GROUPS");
 
         // --------------------------------------------------------------------
@@ -4012,9 +4060,7 @@ internal static class GoogleSqlParser
                     or GoogleSqlTokenKind.Semicolon
                     or GoogleSqlTokenKind.EndOfFile
                     or GoogleSqlTokenKind.Pipe
-                    || afterClose.IsKeyword("UNION")
-                    || afterClose.IsKeyword("INTERSECT")
-                    || afterClose.IsKeyword("EXCEPT")
+                    || SetOperationModeLength(closeIdx + 1) >= 0
                     || afterClose.IsKeyword("ORDER")
                     || afterClose.IsKeyword("LIMIT");
                 if (!isQueryContinuation) return false;
