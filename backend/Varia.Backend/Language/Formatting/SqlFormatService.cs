@@ -242,17 +242,29 @@ internal sealed class SqlFormatService
 
         // A range that ends before code on its line (`--x` / `; SELECT 3` with the range ending at the `;`): when the
         // range's layout ends in a line comment, one it moved past that end, the code after the range would join the comment.
-        // It moves onto a line of its own at its line's indent; every pass assembles the document this way.
+        // It moves onto a line of its own at its line's indent; every pass assembles the document this way. The space that
+        // separated the range from that code (`; ` before `SELECT 3`) would now end the comment's line, so it goes.
         var suffixCodeOnRangeEndLine = isRange && RestOfLineHasText(suffix) && !EndsInsideLineComment(targetSlice, dialect, cancellationToken);
+        var sliceTrailingSpace = targetSlice.Length - targetSlice.TrimEnd(' ', '\t').Length;
+        bool MovesCodeAfterRange(string formattedSlice) => suffixCodeOnRangeEndLine && EndsInsideLineComment(formattedSlice, dialect, cancellationToken);
+        // The range's layout as the assembled document holds it, which the second pass reads back.
+        string RangeInDocument(string formattedSlice)
+        {
+            if (!MovesCodeAfterRange(formattedSlice)) return formattedSlice;
+            if (behavior.TrimTrailingWhitespace) return formattedSlice.TrimEnd(' ', '\t');
+            return sliceTrailingSpace > 0 && formattedSlice.EndsWith(targetSlice[^sliceTrailingSpace..], StringComparison.Ordinal)
+                ? formattedSlice[..^sliceTrailingSpace]
+                : formattedSlice;
+        }
         string AssembleRange(string formattedSlice)
         {
-            if (!suffixCodeOnRangeEndLine || !EndsInsideLineComment(formattedSlice, dialect, cancellationToken))
+            if (!MovesCodeAfterRange(formattedSlice))
                 return string.Concat(prefix, formattedSlice, suffix);
             var endLineStart = prefix.Length + targetSlice.Length;
             while (endLineStart > 0 && args.Sql[endLineStart - 1] is not ('\n' or '\r')) endLineStart--;
             var endLineIndent = endLineStart;
             while (endLineIndent < args.Sql.Length && args.Sql[endLineIndent] is ' ' or '\t') endLineIndent++;
-            return string.Concat(prefix, formattedSlice, documentDefaultLineEnding, args.Sql[endLineStart..endLineIndent], suffix.TrimStart(' ', '\t'));
+            return string.Concat(prefix, RangeInDocument(formattedSlice), documentDefaultLineEnding, args.Sql[endLineStart..endLineIndent], suffix.TrimStart(' ', '\t'));
         }
 
         SinglePassOutput FirstPass(ISqlDialectFormatter? formatter) => RunSinglePass(
@@ -398,7 +410,7 @@ internal sealed class SqlFormatService
                         return new SecondPassOutcome(second.FormattedSlice, second.Aborted || introducedParseErrors, introducedParseErrors);
                     }
 
-                    var secondSliceInput = firstFull.Substring(prefix.Length, candidateRun.FormattedSlice.Length);
+                    var secondSliceInput = firstFull.Substring(prefix.Length, RangeInDocument(candidateRun.FormattedSlice).Length);
                     var secondRange = RunSinglePass(
                         secondSliceInput,
                         dialect,

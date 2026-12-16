@@ -226,6 +226,18 @@ internal sealed class BqFormatContext
     public bool IsImmediatelyFollowedByProtectedSpan(GoogleSqlToken? tok) =>
         tok is not null && _tokensFollowedByProtectedSpan is not null && _tokensFollowedByProtectedSpan.Contains(tok.Start);
 
+    /// <summary>
+    /// The statement's last code token when its <c>;</c> prints right after it (no comment before the <c>;</c>, and not
+    /// dropped by <c>semicolons: 'finalOptional'</c>): a line comment printed after that token then moves past the
+    /// <c>;</c>, where the next pass reads it as the <c>;</c>'s.
+    /// </summary>
+    public GoogleSqlToken? TokenBeforeStatementSemicolon { get; set; }
+
+    /// <summary>Set while a statement lays out when its <c>;</c> takes a line of its own (a list's final comma and its comments).</summary>
+    public bool BreakBeforeStatementSemicolon { get; set; }
+
+    public bool SemicolonFollows(GoogleSqlToken? tok) => tok is not null && ReferenceEquals(tok, TokenBeforeStatementSemicolon);
+
     public bool IsSentinelToken(GoogleSqlToken tok) =>
         tok.Kind == GoogleSqlTokenKind.Word
         && !string.IsNullOrEmpty(SentinelPrefix)

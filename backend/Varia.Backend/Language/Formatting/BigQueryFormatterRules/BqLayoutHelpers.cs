@@ -682,6 +682,14 @@ internal static class BqLayoutHelpers
     /// </summary>
     public static Doc SpaceAfter(Doc printed) => printed is EmptyDoc || EndsWithHardLine(printed) ? Doc.Empty : Doc.Text(" ");
 
+    /// <summary>Whether <paramref name="doc"/> prints a <c>;</c> before anything else.</summary>
+    public static bool StartsWithSemicolon(Doc doc) => doc switch
+    {
+        TextDoc t => t.Value.StartsWith(';'),
+        ConcatDoc c => c.Parts.FirstOrDefault(p => p is not EmptyDoc) is { } first && StartsWithSemicolon(first),
+        _ => false
+    };
+
     /// <summary>Whether <paramref name="doc"/> ends with a line break.</summary>
     public static bool EndsWithHardLine(Doc doc) => doc switch
     {
@@ -943,13 +951,19 @@ internal static class BqLayoutHelpers
     /// <summary>
     /// A comma that starts a line and whose only trailing comment ends that line prints as <c>,  -- note</c>: the shape the
     /// first pass gives a comment that sat on its own line after the comma (<see cref="CommaBeforeItem"/>), so both passes
-    /// agree. Leading comments are the caller's.
+    /// agree. Several comments that end its line (<c>, /* a */ -- b</c>) print as trailing comments, then the line break,
+    /// with the blank line below them when <paramref name="blankAfter"/>. Leading comments are the caller's.
     /// </summary>
     public static bool TryEmitCommaBesideOwnLineComment(BqFormatContext ctx, GoogleSqlToken comma, out Doc doc, bool blankAfter = false)
     {
         doc = Doc.Empty;
-        if (!TryGetSoleOwnLineTrailingComment(comma, out var ownLine) || ctx.IsSentinelText(ownLine.Text))
+        if (!TrailingCommentsEndLine(ctx, comma))
             return false;
+        if (!TryGetSoleOwnLineTrailingComment(comma, out var ownLine))
+        {
+            doc = Doc.Concat(Doc.Text(","), EmitTrailingComments(ctx, comma), blankAfter ? Doc.BlankLines(1) : Doc.HardLine);
+            return true;
+        }
         var formatted = BqTokenRules.FormatComment(ctx, ownLine, canConvertToLineComment: true);
         doc = Doc.Concat(
             Doc.Text(CommaBeforeLineEndComment(ctx, formatted)),
@@ -1006,7 +1020,7 @@ internal static class BqLayoutHelpers
         var allowBlank = allowBlankLines && ctx.Options.MaxBlankLines > 0;
         if (!useLeading)
             return allowBlank && hasLeadingBlankLine ? Doc.BlankLines(1) : Doc.HardLine;
-        if (prevComma is not null && TryGetSoleOwnLineTrailingComment(prevComma, out var ownLine) && !ctx.IsSentinelText(ownLine.Text))
+        if (prevComma is not null && TrailingCommentsEndLine(ctx, prevComma))
         {
             var before = allowBlank && NewlinesBeforeComment(prevComma.LeadingTrivia) > 0;
             // A blank line between leading comments is kept whatever the list's own blank-line policy (EmitLeadingComments),
@@ -1015,6 +1029,23 @@ internal static class BqLayoutHelpers
             return Doc.Concat(before ? Doc.BlankLines(1) : Doc.HardLine, EmitLeadingComma(ctx, prevComma, nextFirst, blankAfterOwnLineComment: after));
         }
         return Doc.Concat(allowBlank && hasLeadingBlankLine ? Doc.BlankLines(1) : Doc.HardLine, EmitLeadingComma(ctx, prevComma, nextFirst));
+    }
+
+    /// <summary>
+    /// Whether <paramref name="comma"/>'s trailing comments, one or several (<c>, /* a */ -- b</c>), end its line. On the first
+    /// pass they led the next item, so a blank line below them stays below them on every pass rather than moving above the
+    /// comma.
+    /// </summary>
+    private static bool TrailingCommentsEndLine(BqFormatContext ctx, GoogleSqlToken comma)
+    {
+        var any = false;
+        foreach (var tr in comma.TrailingTrivia)
+        {
+            if (!IsCommentTrivia(tr)) continue;
+            if (tr.Text.Contains('\n') || ctx.IsSentinelText(tr.Text)) return false;
+            any = true;
+        }
+        return any && comma.TrailingTrivia[^1].Kind == GoogleSqlTriviaKind.NewLine;
     }
 
     private static int NewlinesBeforeComment(IReadOnlyList<GoogleSqlTrivia> trivia)
@@ -1509,7 +1540,9 @@ internal static class BqLayoutHelpers
             if (itemForced) { anyForcedBreak = true; continue; }
             // A blank line breaks the list only where it is kept: under maxBlankLines 0 the next pass no longer sees it.
             if (preserveBlankLines && ctx.Options.MaxBlankLines > 0 && i > 0 && items[i].HasLeadingBlankLine) { anyForcedBreak = true; continue; }
-            if (items[i].SourceComma is { } sc && HasAnyComment(sc)) { anyForcedBreak = true; continue; }
+            var isLast = i == items.Count - 1;
+            if (items[i].SourceComma is { } sc && HasAnyComment(sc) && !(isLast && FinalCommaCommentMovesPastSemicolon(ctx, items[i]))) { anyForcedBreak = true; continue; }
+            if (isLast && LineCommentMovesPastFinalComma(ctx, items[i])) { anyForcedBreak = true; continue; }
         }
 
         // Check source first-break for `respectFirstBreak` (including newlines on the intervening comma!)
@@ -1601,10 +1634,89 @@ internal static class BqLayoutHelpers
             else
             {
                 var safeAllowAdd = allowAddTrailingComma && !EndsWithProtectedSpan(ctx, item.LastToken) && !ctx.IsAtUnclosedRangeEnd(item.LastToken);
-                inlineParts.Add(EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine: items.Count == 1 && isSingleItemMultiLine, commaPos, safeAllowAdd));
+                inlineParts.Add(EmitListFinalComma(ctx, item, isMultiLine: items.Count == 1 && isSingleItemMultiLine, commaPos, safeAllowAdd));
             }
         }
         return Doc.Concat(inlineParts);
+    }
+
+    // A list's final trailing comma, and the comments beside it. The printer puts a line comment at the end of its line, so
+    // one that trails the last item prints after the comma (`b -- c` then `,` prints `b,  -- c`), and after the statement's
+    // `;` when that follows the comma (`b,;  -- c`). The next pass reads each comment where it printed, so the layout the
+    // comments decide (whether they break the list, and the line the comma and the `;` take) must not change with that.
+
+    /// <summary>
+    /// Whether the last item ends in a line comment that prints after the list's final trailing comma, which the next pass
+    /// reads as the comma's and breaks the list for, as a comment on any comma does: it breaks the list here too. A comment
+    /// that moves past the statement's <c>;</c>, or stays the item's because <c>bqTrailingComma: 'remove'</c> drops the comma,
+    /// does not.
+    /// </summary>
+    private static bool LineCommentMovesPastFinalComma(BqFormatContext ctx, ListItemSpec item) =>
+        LineCommentMovesPastFinalComma(ctx, item.Content, item.SourceComma);
+
+    internal static bool LineCommentMovesPastFinalComma(BqFormatContext ctx, Doc lastItem, GoogleSqlToken? finalComma) =>
+        finalComma is not null && FinalCommaKept(ctx, finalComma) && !ctx.SemicolonFollows(finalComma) && EndsWithLineSuffix(lastItem);
+
+    /// <summary>
+    /// Whether the final trailing comma's comments are only a line comment that moves past the statement's <c>;</c>
+    /// (<c>b, -- d</c> then <c>;</c> prints <c>b,;  -- d</c>): the next pass reads it as the <c>;</c>'s, so it does not break the list.
+    /// </summary>
+    private static bool FinalCommaCommentMovesPastSemicolon(BqFormatContext ctx, ListItemSpec item) =>
+        FinalCommaCommentMovesPastSemicolon(ctx, item.Content, item.SourceComma);
+
+    internal static bool FinalCommaCommentMovesPastSemicolon(BqFormatContext ctx, Doc lastItem, GoogleSqlToken? finalComma) =>
+        finalComma is not null && FinalCommaKept(ctx, finalComma) && ctx.SemicolonFollows(finalComma) && !HasLeadingComment(finalComma)
+        && !EndsWithLineSuffix(lastItem) && TrailingCommentsPrintAsLineComment(ctx, finalComma, only: true);
+
+    /// <summary>
+    /// Whether a final trailing comma with comments of its own takes a line of its own because the last item ends in a line
+    /// comment (<c>b -- c</c> then <c>, /* d */</c>). Printed after the item, the comma's comments went to the next line
+    /// below <c>b,  -- c</c>, where the next pass read them as the next clause's or the <c>;</c>'s and moved them, or (a line
+    /// comment before a <c>;</c>) as the next statement's, and the whole script aborted.
+    /// </summary>
+    private static bool FinalCommaStartsLine(BqFormatContext ctx, ListItemSpec item) =>
+        item.SourceComma is { } comma && FinalCommaKept(ctx, comma) && HasTrailingComment(comma) && !HasLeadingComment(comma)
+        && EndsWithLineSuffix(item);
+
+    /// <summary>
+    /// Whether the statement's <c>;</c> takes a line of its own after a final comma that starts its line (after the item's
+    /// line comment, <see cref="FinalCommaStartsLine"/>, or its own comments above it) and ends in a line comment. Printed
+    /// after the comma, the <c>;</c> went before that comment (<c>,;  -- d</c>), which the next pass read as the <c>;</c>'s
+    /// and laid out differently; and a comment above the <c>;</c> prints beside such a comma, where the next pass reads it
+    /// as the comma's.
+    /// </summary>
+    private static bool BreakBeforeSemicolonAfterFinalComma(BqFormatContext ctx, ListItemSpec item) =>
+        item.SourceComma is { } comma && FinalCommaKept(ctx, comma) && ctx.SemicolonFollows(comma)
+        && (FinalCommaStartsLine(ctx, item) || HasStandaloneLeadingComment(comma))
+        && TrailingCommentsPrintAsLineComment(ctx, comma, only: false);
+
+    private static bool FinalCommaKept(BqFormatContext ctx, GoogleSqlToken comma) =>
+        !(ctx.CanNormalize("bqTrailingComma") && ctx.Options.BqTrailingComma == "remove" && !EndsWithProtectedSpan(ctx, comma) && !ctx.IsAtUnclosedRangeEnd(comma));
+
+    private static bool EndsWithLineSuffix(ListItemSpec item) => EndsWithLineSuffix(item.Content);
+
+    private static bool EndsWithLineSuffix(Doc item) => ContainsLineSuffix(SplitTrailingCommentDoc(item).TrailingComment);
+
+    /// <summary>
+    /// Whether <paramref name="comma"/>'s trailing comments print with a line comment (<paramref name="only"/>: nothing
+    /// else), previewed so their normalization is declared once, where they print.
+    /// </summary>
+    private static bool TrailingCommentsPrintAsLineComment(BqFormatContext ctx, GoogleSqlToken comma, bool only)
+    {
+        if (!HasTrailingComment(comma)) return false;
+        var cp = ctx.Checkpoint();
+        var trail = EmitTrailingComments(ctx, comma);
+        ctx.Rollback(cp);
+        if (!ContainsLineSuffix(trail)) return false;
+        return !only || trail is LineSuffixDoc || (trail is ConcatDoc c && c.Parts.All(p => p is LineSuffixDoc or EmptyDoc));
+    }
+
+    private static Doc EmitListFinalComma(BqFormatContext ctx, ListItemSpec item, bool isMultiLine, string commaPos, bool allowAdd)
+    {
+        var comma = EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine, commaPos, allowAdd);
+        if (comma is EmptyDoc) return comma;
+        if (BreakBeforeSemicolonAfterFinalComma(ctx, item)) ctx.BreakBeforeStatementSemicolon = true;
+        return FinalCommaStartsLine(ctx, item) ? Doc.Concat(Doc.HardLine, comma) : comma;
     }
 
     internal static (Doc Core, Doc TrailingComment) SplitTrailingCommentDoc(Doc doc)
@@ -1768,7 +1880,7 @@ internal static class BqLayoutHelpers
             else
             {
                 var safeAllowAdd = allowAddTrailingComma && !EndsWithProtectedSpan(ctx, item.LastToken) && !ctx.IsAtUnclosedRangeEnd(item.LastToken);
-                parts.Add(EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine, commaPos, safeAllowAdd));
+                parts.Add(EmitListFinalComma(ctx, item, isMultiLine, commaPos, safeAllowAdd));
             }
         }
         return Doc.Concat(parts);
@@ -1809,7 +1921,7 @@ internal static class BqLayoutHelpers
             else
             {
                 var safeAllowAdd = allowAddTrailingComma && !EndsWithProtectedSpan(ctx, item.LastToken) && !ctx.IsAtUnclosedRangeEnd(item.LastToken);
-                parts.Add(EmitFinalTrailingComma(ctx, item.SourceComma, isMultiLine: finalIsMultiLine, commaPos, safeAllowAdd));
+                parts.Add(EmitListFinalComma(ctx, item, isMultiLine: finalIsMultiLine, commaPos, safeAllowAdd));
             }
         }
         return Doc.Concat(parts);

@@ -681,6 +681,102 @@ internal static class BigQueryFormatterLargeScriptChecks
                 $"Trailing comments that move onto the commas stay aligned (got:\n{r.FormattedSql})");
         }
 
+        // Several comments sharing the line after a comma (`/* a */ -- b`), with a blank line below or above them: the first
+        // pass prints them beside a leading comma, the blank line below; the next pass reads them as the comma's and moved
+        // the blank line above the comma (a River comma join also pulled the next table onto a block comment's line), so
+        // a valid statement fell back under every leading-comma layout.
+        {
+            string[] lists =
+            [
+                "SELECT\n  x,\n  a{S}c\nFROM t;", "SELECT a, c FROM t GROUP BY a{S}c;", "SELECT f(a{S}c) FROM t;",
+                "INSERT INTO t (a{S}c) VALUES (1, 2);", "UPDATE t SET a = 1{S}c = 2 WHERE TRUE;", "CREATE TABLE t (\n  a INT64{S}c STRING\n);",
+                "SELECT * FROM a{S}c;", "SELECT ROW_NUMBER() OVER (PARTITION BY a{S}c ORDER BY d) AS rn FROM t;",
+                "WITH q AS (SELECT 1 AS a){S}r AS (SELECT 2 AS c)\nSELECT * FROM q, r;"
+            ];
+            var commaProfiles = TrailingCommentProfiles
+                .Append(("leading commas, gap 4", new { commaPos = "leading", trailCommentGap = 4 }, null))
+                .Append(("commaPos preserve", new { commaPos = "preserve" }, null))
+                .ToList();
+            var failures = new List<string>();
+            var runs = 0;
+            foreach (var list in lists)
+            foreach (var comments in new[] { "/* a */ -- b", "/* a */ /* b */", "/* a */ /* b */ -- c" })
+            foreach (var blankAbove in new[] { "", "\n" })
+            foreach (var blankBelow in new[] { "", "\n" })
+            foreach (var comma in new[] { ",\n", "\n  ,\n" })
+            {
+                var script = "SELECT 1;\n" + list.Replace("{S}", comma + blankAbove + "  " + comments + "\n" + blankBelow + "  ", StringComparison.Ordinal) + "\nSELECT 2;\n";
+                foreach (var (name, options, classes) in commaProfiles)
+                {
+                    runs++;
+                    var r = Fmt(script, options, classes);
+                    if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
+                        failures.Add($"[{name}] {script} (abort={r.AbortReason}, spans={Fallbacks(r)})");
+                }
+            }
+            check(runs > 0 && failures.Count == 0,
+                $"Several comments on the line after a comma, beside blank lines, format under every comma layout without a skipped span ({failures.Count} of {runs} failed, first: {failures.FirstOrDefault()})");
+            foreach (var (sql, options, expected) in new (string, object, string)[]
+            {
+                ("SELECT 1;\nSELECT\n  x,\n  b,\n  /* a */ -- b\n\n  c\nFROM t;\nSELECT 2;\n", new { commaPos = "leading" }, "    , b\n    , /* a */  -- b\n\n    c\nFROM t;"),
+                ("SELECT * FROM a,\n  /* a */ /* b */\n  c;", new { clauseAlign = "river" }, "       , /* a */ /* b */\n       c;")
+            })
+            {
+                var r = Fmt(sql, options);
+                check(!r.Aborted && r.Report.Verified && Fallbacks(r).Length == 0 && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
+                    $"Comments sharing a comma's line keep the blank line and the next item below them: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+
+        // A comment beside a SELECT list's final trailing comma. The printer puts a line comment at the end of its line, so the
+        // last item's prints after the comma (`a, b,  -- c`), or after the `;` when that follows the comma (`b,;  -- c`), and
+        // the next pass reads it there. Under colLayout 'inlineIfFits' that broke the list on one pass only; with a comment on
+        // the comma too (`b -- c` then `, /* d */`), the comma's went to the next line, where the next pass read it as the next
+        // clause's, the `;`'s or, before a `;`, the next statement's (aborting the whole script); aligned columns and
+        // respectFirstBreak (which read the line break after SELECT that nlAfterSelect prints) laid out differently too.
+        {
+            var finalProfiles = TrailingCommentProfiles
+                .Append(("inlineIfFits", new { colLayout = "inlineIfFits" }, null))
+                .Append(("inlineIfFits, leading commas, gap 4", new { colLayout = "inlineIfFits", commaPos = "leading", trailCommentGap = 4 }, null))
+                .Append(("respectFirstBreak", new { colLayout = "respectFirstBreak" }, null))
+                .Append(("commaPos preserve", new { commaPos = "preserve" }, null))
+                .Append(("aligned, finalOptional", new { commaPos = "leading", alignAs = true, semicolons = "finalOptional" }, null))
+                .ToList();
+            var failures = new List<string>();
+            var runs = 0;
+            foreach (var items in new[] { "SELECT\n  a,\n  b", "SELECT a, b", "SELECT a AS x, b AS y" })
+            foreach (var beforeComma in new[] { "", " -- c\n  ", " /* c */", "\n  -- c\n  ", " /* c */ -- d\n  ", " # c\n  " })
+            foreach (var afterComma in new[] { "\n", " -- d\n", " /* d */\n", " /* d */ -- e\n", "\n\n", " ", " /* d */ ", "\n  -- d\n" })
+            foreach (var (head, tail) in new[] { ("SELECT 1;\n", "FROM t;\nSELECT 2;\n"), ("SELECT 1;\n", "FROM t WHERE a = 1;\nSELECT 2;\n"), ("SELECT 1;\n", ";\nSELECT 2;\n"), ("SELECT 1;\n", ""), ("BEGIN\n", ";\nEND;\n") })
+            {
+                var script = head + items + beforeComma + "," + afterComma + tail;
+                foreach (var (name, options, classes) in finalProfiles)
+                {
+                    runs++;
+                    var r = Fmt(script, options, classes);
+                    if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
+                        failures.Add($"[{name}] {script} (abort={r.AbortReason}, spans={Fallbacks(r)})");
+                }
+            }
+            check(runs > 0 && failures.Count == 0,
+                $"Comments beside a final trailing comma format under every layout without a skipped span ({failures.Count} of {runs} failed, first: {failures.FirstOrDefault()})");
+            foreach (var (sql, options, expected) in new (string, object?, string)[]
+            {
+                ("SELECT\n  a,\n  b -- c\n  ,\nFROM t;", new { colLayout = "inlineIfFits" }, "SELECT\n    a,\n    b,  -- c\nFROM t;"),
+                ("SELECT a, b -- c\n, FROM t;", new { colLayout = "inlineIfFits" }, "SELECT\n    a,\n    b,  -- c\nFROM t;"),
+                ("SELECT a, b -- c\n,\n;", new { colLayout = "inlineIfFits" }, "SELECT\n    a, b,;  -- c"),
+                ("SELECT\n  a,\n  b -- c\n  , /* d */\nFROM t;", null, "    b  -- c\n    , /* d */\nFROM t;"),
+                ("SELECT 1;\nSELECT a, b -- c\n , -- d\n;\nSELECT 2;", null, "    b  -- c\n    ,  -- d\n;\n\nSELECT 2;"),
+                ("SELECT a, b, -- d\nFROM t;", new { colLayout = "respectFirstBreak" }, "SELECT\n    a,\n    b,  -- d\nFROM t;"),
+                ("SELECT a, b -- d\nFROM t;", new { colLayout = "respectFirstBreak" }, "SELECT\n    a, b  -- d\nFROM t;")
+            })
+            {
+                var r = Fmt(sql, options);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
+                    $"A comment beside a final trailing comma keeps its place: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+
         // BigQuery ML's CREATE MODEL clauses are valid GoogleSQL: they used to raise a parse-error span.
         foreach (var (sql, expected) in new[]
         {
@@ -1628,7 +1724,7 @@ internal static class BigQueryFormatterLargeScriptChecks
         // with it off the next statement was commented out. A range that started on the space before a fragment that parses
         // on its own (`UNION ALL| SELECT b`) lost that space, gluing the token before it to the fragment's first.
         {
-            const string script = "select 1;\nselect 2 --x\n; select 3 from t where a = 1;\nselect a, b -- c\nfrom t; -- after\nselect 4; select 5 -- y\n;\nbegin\n  if n > 0 then select 'rows'; else\n  select 'none' --x\n; end if; end;\nselect a from t1 union all select b from t2;\nselect user_id from c where x = 1 and y = 2;\nselect * from t pivot(sum(v) for k in ('a')) -- p\n; select 6 /* z */ ; select 7\n-- q\n; select 8;";
+            const string script = "select 1;\nselect 2 --x\n; select 3 from t where a = 1;\nselect a, b -- c\nfrom t; -- after\nselect 4; select 5 -- y\n;\nbegin\n  if n > 0 then select 'rows'; else\n  select 'none' --x\n;\tend if; end;\nselect a from t1 union all select b from t2;\nselect user_id from c where x = 1 and y = 2;\nselect * from t pivot(sum(v) for k in ('a')) -- p\n; select 6 /* z */ ; select 7\n-- q\n; select 8;";
             static IEnumerable<int> Columns(string line, bool end)
             {
                 var columns = new SortedSet<int> { 1, Math.Max(1, line.Length / 2), line.Length + 1 };
@@ -1636,6 +1732,8 @@ internal static class BigQueryFormatterLargeScriptChecks
                 {
                     if (!end && line[c - 1] == ' ' && line[c - 2] != ' ') columns.Add(c);
                     if (end && line[c - 2] == ';') columns.Add(c);
+                    // After the space or tab that follows a `;`: that space then ended a moved line comment's line.
+                    if (end && c > 2 && line[c - 2] is ' ' or '\t' && line[c - 3] == ';') columns.Add(c);
                 }
                 return columns;
             }
@@ -1665,6 +1763,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                         else if (verify && !r.Report.Verified) failures.Add($"{at} unverified");
                         else if (Fallbacks(r).Length > 0) failures.Add($"{at} spans={Fallbacks(r)}");
                         else if (!verify && !Code(r.FormattedSql).SequenceEqual(sourceCode)) failures.Add($"{at} changed the code:\n{r.FormattedSql}");
+                        else if (r.FormattedSql.Split('\n').Any(l => l.TrimEnd('\r').EndsWith(' ') || l.TrimEnd('\r').EndsWith('\t'))) failures.Add($"{at} left trailing whitespace:\n{r.FormattedSql}");
                     }
                 }
                 check(runs > 0 && failures.Count == 0,
@@ -1676,7 +1775,10 @@ internal static class BigQueryFormatterLargeScriptChecks
                 ("SELECT 1;\nSELECT 2 --x\n; SELECT 3 FROM t WHERE a = 1;\n", new FormatSqlRange(2, 1, 3, 2), "SELECT 1;\nSELECT 2;  -- x\nSELECT 3 FROM t WHERE a = 1;\n"),
                 ("BEGIN\n  IF n > 0 THEN SELECT 'rows'; ELSE\n  SELECT 'none' --x\n; END IF; END;", new FormatSqlRange(3, 1, 4, 8), "  SELECT 'none';  -- x\nEND IF; END;"),
                 ("SELECT a FROM t1 UNION ALL SELECT b FROM t2;\nSELECT 3;\n", new FormatSqlRange(1, 27, 1, 46), "SELECT a FROM t1 UNION ALL SELECT\n"),
-                ("SELECT user_id FROM c;", new FormatSqlRange(1, 15, 1, 23), "SELECT user_id FROM c;")
+                ("SELECT user_id FROM c;", new FormatSqlRange(1, 15, 1, 23), "SELECT user_id FROM c;"),
+                // A range that ends after the space or tab past the `;`: that space no longer ends the comment's line.
+                ("SELECT 1;\n  SELECT 2 --x\n  ; SELECT 3;\n", new FormatSqlRange(2, 1, 3, 5), "SELECT 1;\n  SELECT 2;  -- x\n  SELECT 3;\n"),
+                ("SELECT 1;\n  SELECT 2 --x\n  ;\tSELECT 3;\n", new FormatSqlRange(2, 1, 3, 5), "SELECT 1;\n  SELECT 2;  -- x\n  SELECT 3;\n")
             })
             {
                 foreach (var eol in new[] { "\n", "\r\n" })
@@ -1685,6 +1787,16 @@ internal static class BigQueryFormatterLargeScriptChecks
                     check(!r.Aborted && r.Report.Verified && Fallbacks(r).Length == 0 && r.FormattedSql.Replace("\r\n", "\n", StringComparison.Ordinal).Contains(expected, StringComparison.Ordinal),
                         $"Format Selection {range.StartLine}:{range.StartColumn}-{range.EndLine}:{range.EndColumn} keeps the code beside the range apart ({JsonSerializer.Serialize(eol)}, abort={r.AbortReason}, spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
                 }
+            }
+            // With trimTrailingWhitespace off, the space the range ended on still goes: it separated the range from the code
+            // after it, not ended a line.
+            foreach (var eol in new[] { "\n", "\r\n" })
+            {
+                var r = service.Format(new FormatSqlArgs(("SELECT 1;\n  SELECT 2 --x\n  ; SELECT 3;\n").Replace("\n", eol, StringComparison.Ordinal), Dialect: Providers.BigQuery,
+                    Range: new FormatSqlRange(2, 1, 3, 5),
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true, trimTrailingWhitespace = false }, WireJson)), null, CancellationToken.None);
+                check(!r.Aborted && r.Report.Verified && r.FormattedSql.Replace("\r\n", "\n", StringComparison.Ordinal) == "SELECT 1;\n  SELECT 2;  -- x\n  SELECT 3;\n",
+                    $"Format Selection that moves the code after it leaves no space at the end of the comment's line with trimTrailingWhitespace off ({JsonSerializer.Serialize(eol)}, abort={r.AbortReason}, got:\n{r.FormattedSql})");
             }
             // A statement the formatter cannot parse after that `;` moves onto the line below with the code after the range,
             // and is reported there.

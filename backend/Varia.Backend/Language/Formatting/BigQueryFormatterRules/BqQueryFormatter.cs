@@ -1121,7 +1121,10 @@ internal static class BqQueryFormatter
         var openHeaderTok = sel.AsModifier?.TargetKeyword ?? sel.DistinctOrAll ?? sel.SelectKeyword;
 
         // M5: Compute `isMultiLine` using the exact same criteria as FormatDelimitedList (including inlineIfFits overflow & preserve source breaks!)
-        var sourceFirstBroken = (builtItems.Count > 0 && builtItems[0].FirstToken is { } f0 && BqLayoutHelpers.HasNewlineBetween(openHeaderTok, f0))
+        // Under nlAfterSelect the line break after SELECT is the formatter's own, so colLayout 'respectFirstBreak' reads only
+        // the break between the first two items: counted, it broke every list on the next pass whose first pass kept it inline.
+        var firstBreakTok = nlAfterSelect ? null : openHeaderTok;
+        var sourceFirstBroken = (builtItems.Count > 0 && firstBreakTok is not null && builtItems[0].FirstToken is { } f0 && BqLayoutHelpers.HasNewlineBetween(firstBreakTok, f0))
             || (builtItems.Count > 1 && BqLayoutHelpers.HasNewlineBetweenWithSeparator(builtItems[0].LastToken, builtItems[0].TrailingComma, builtItems[1].FirstToken));
         var sourceAnyBroken = false;
         if (colLayout == "preserve")
@@ -1224,7 +1227,7 @@ internal static class BqQueryFormatter
             colLayout,
             ctx.Options.ColBreakOverN,
             commaContext: "select",
-            openContainerToken: openHeaderTok,
+            openContainerToken: firstBreakTok,
             allowAddTrailingComma: true,
             preserveBlankLines: ctx.Options.PreserveSelectBlankLines,
             estimatedPrefixWidth: estimatedPrefix,
@@ -1266,8 +1269,12 @@ internal static class BqQueryFormatter
         {
             var it = items[i];
             // A comment before a later item prints after its leading comma, where the next pass reads it as the comma's
-            // comment and does not align: it does not align here either.
-            if ((commaPos != "trailing" && it.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead))
+            // comment and does not align: it does not align here either. So does the last item's line comment, which prints
+            // after a final comma; a final comma's line comment that moves past the `;` is the `;`'s on the next pass.
+            var isLastItem = i == items.Count - 1;
+            var commaCommentMovesPastSemicolon = isLastItem && BqLayoutHelpers.FinalCommaCommentMovesPastSemicolon(ctx, it.FullDoc, it.TrailingComma);
+            if ((commaPos != "trailing" && it.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead) && !commaCommentMovesPastSemicolon)
+                || (commaPos != "trailing" && isLastItem && BqLayoutHelpers.LineCommentMovesPastFinalComma(ctx, it.FullDoc, it.TrailingComma))
                 || (commaPos == "leading" && i > 0 && it.FirstToken is { } itemFirst && BqLayoutHelpers.HasLeadingComment(itemFirst)))
             {
                 ctx.Rollback(cp);
@@ -1292,7 +1299,7 @@ internal static class BqQueryFormatter
                     ctx.Rollback(cp);
                     return false;
                 }
-                if (commaPos == "trailing" && it.TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc))
+                if ((commaPos == "trailing" || commaCommentMovesPastSemicolon) && it.TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc))
                 {
                     if (trail is not null || !BqLayoutHelpers.TryExtractAlignableCommaTrailingComment(ctx, tc, out trail, allowConvertEndBlock: allowConvertEnd))
                     {
@@ -1316,8 +1323,9 @@ internal static class BqQueryFormatter
                     ctx.Rollback(cp);
                     return false;
                 }
-                // H4: Under commaPos == "trailing", pick up a single trailing line/convertible comment on the comma!
-                if (commaPos == "trailing" && it.TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc))
+                // H4: Under commaPos == "trailing", pick up a single trailing line/convertible comment on the comma (and, under
+                // any commaPos, a final comma's line comment that ends the row after the `;`)!
+                if ((commaPos == "trailing" || commaCommentMovesPastSemicolon) && it.TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc))
                 {
                     if (trail is not null || !BqLayoutHelpers.TryExtractAlignableCommaTrailingComment(ctx, tc, out trail, allowConvertEndBlock: allowConvertEnd))
                     {

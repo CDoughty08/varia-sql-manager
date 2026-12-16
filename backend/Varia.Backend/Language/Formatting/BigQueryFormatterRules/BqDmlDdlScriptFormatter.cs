@@ -486,7 +486,40 @@ internal static class BqDmlDdlScriptFormatter
             return BqLayoutHelpers.EmitToken(ctx, empty.SemicolonToken, ";");
         }
 
-        var body = stmt switch
+        var bodyLastToken = stmt.Semicolon is null ? BqLayoutHelpers.LastToken(stmt) : null;
+        var codeBeforeSemi = stmt.Semicolon is { } sc && BqLayoutHelpers.HasCommentOnlyAfter(sc) && ReferenceEquals(BqLayoutHelpers.LastToken(stmt), sc)
+            ? BqLayoutHelpers.TokenBeforeLast(stmt)
+            : null;
+        // Whether the `;` prints right after the statement's last code token, previewed (its edits rolled back) before the
+        // body lays out: list layouts depend on it (BqLayoutHelpers.LineCommentMovesPastFinalComma).
+        var cp = ctx.Checkpoint();
+        var semiPreview = EmitStatementSemicolon(ctx, stmt.Semicolon, isFinalTopLevel, bodyLastToken, nextToken, nextTokenStartsWithProtectedSpan, codeBeforeSemi);
+        ctx.Rollback(cp);
+        var outerBeforeSemi = ctx.TokenBeforeStatementSemicolon;
+        var outerBreak = ctx.BreakBeforeStatementSemicolon;
+        ctx.TokenBeforeStatementSemicolon = BqLayoutHelpers.StartsWithSemicolon(semiPreview)
+            ? (stmt.Semicolon is null ? BqLayoutHelpers.LastToken(stmt) : BqLayoutHelpers.TokenBeforeLast(stmt))
+            : null;
+        ctx.BreakBeforeStatementSemicolon = false;
+        Doc body;
+        bool breakBeforeSemi;
+        try
+        {
+            body = FormatStatementBody(ctx, stmt);
+            breakBeforeSemi = ctx.BreakBeforeStatementSemicolon;
+        }
+        finally
+        {
+            ctx.TokenBeforeStatementSemicolon = outerBeforeSemi;
+            ctx.BreakBeforeStatementSemicolon = outerBreak;
+        }
+
+        var semi = EmitStatementSemicolon(ctx, stmt.Semicolon, isFinalTopLevel, bodyLastToken, nextToken, nextTokenStartsWithProtectedSpan, codeBeforeSemi);
+        return breakBeforeSemi && semi is not EmptyDoc ? Doc.Concat(body, Doc.HardLine, semi) : Doc.Concat(body, semi);
+    }
+
+    private static Doc FormatStatementBody(BqFormatContext ctx, GoogleSqlStatementNode stmt) =>
+        stmt switch
         {
             GoogleSqlQueryStatement qs => BqQueryFormatter.FormatQuery(ctx, qs.Query, isCteOrSubquery: false),
             GoogleSqlInsertStatement ins => FormatInsert(ctx, ins),
@@ -511,14 +544,6 @@ internal static class BqDmlDdlScriptFormatter
             GoogleSqlControlFlowStatement cf => FormatControlFlow(ctx, cf),
             _ => Doc.Verbatim(stmt.ToFullText().Trim())
         };
-
-        var bodyLastToken = stmt.Semicolon is null ? BqLayoutHelpers.LastToken(stmt) : null;
-        var codeBeforeSemi = stmt.Semicolon is { } sc && BqLayoutHelpers.HasCommentOnlyAfter(sc) && ReferenceEquals(BqLayoutHelpers.LastToken(stmt), sc)
-            ? BqLayoutHelpers.TokenBeforeLast(stmt)
-            : null;
-        var semi = EmitStatementSemicolon(ctx, stmt.Semicolon, isFinalTopLevel, bodyLastToken, nextToken, nextTokenStartsWithProtectedSpan, codeBeforeSemi);
-        return Doc.Concat(body, semi);
-    }
 
     private static Doc FormatUnparsedVerbatim(BqFormatContext ctx, GoogleSqlUnparsedStatement unparsed, int anchorId)
     {
