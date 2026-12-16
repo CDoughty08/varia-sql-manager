@@ -77,6 +77,7 @@ interface Slot {
   clock?: Timer
   frame?: number
   cursor?: string
+  selectionRevision: number
   hold?: Timer
   held: boolean
   reveal: boolean
@@ -263,7 +264,7 @@ export class QueryHintController implements Disposable {
       if (!this.disposed) this.demandChanged.emit()
     }
     const slot: Slot = {
-      editor: instance, page, dispose: release, visible: false, composing: false, held: false, reveal: false,
+      editor: instance, page, dispose: release, visible: false, composing: false, held: false, reveal: false, selectionRevision: 0,
       trace: new QueryHintTrace(instance, this.deps.quickInput, graph => !!slot.binding &&
         this.deps.documents.getSnapshot().activeId === slot.binding.id && this.target(slot.binding.id) === slot &&
         slot.binding.model.getVersionId() === graph.version && (slot.stars
@@ -283,7 +284,7 @@ export class QueryHintController implements Disposable {
       instance.onDidChangeModel(sync),
       instance.onDidChangeModelLanguage(sync),
       instance.onDidChangeModelContent(() => this.edited(slot)),
-      instance.onDidChangeCursorSelection(() => this.queue(slot)),
+      instance.onDidChangeCursorSelection(() => { slot.selectionRevision++; this.queue(slot) }),
       instance.onDidCompositionStart(() => { slot.composing = true; sync() }),
       instance.onDidCompositionEnd(() => { slot.composing = false; sync() }),
       instance.onDidFocusEditorText(() => { this.focused = slot }),
@@ -619,11 +620,17 @@ export class QueryHintController implements Disposable {
       action: (kind, snapshot) => actions.push(async () => {
         if (runs.evidence(id, model) !== run) return
         const mode = this.mode(id, kind), revision = settings.getSnapshot().revision
+        // The command has already checked the exact label. A relative-time repaint can replace
+        // that label while history loads, without changing the receipt or its editor selection.
+        const selectionRevision = slot.selectionRevision
+        const ownsAction = () => kind === 'viewHistory'
+          ? slot.selectionRevision === selectionRevision && this.view(slot, binding).reveal === view.reveal && runs.evidence(id, model) === run
+          : slot.labels === items
         // Opening another document may park this editor. Retain its permission only for the original
         // tab and preferences. The run owner independently checks the model and result identity.
         const allowed = () => !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
           settings.getSnapshot().revision === revision &&
-          (!slot.binding || slot.binding === binding && slot.labels === items && sameSelection())
+          (!slot.binding || slot.binding === binding && ownsAction() && sameSelection())
         let opened = false
         try {
           if (kind === 'viewHistory') opened = await runs.openHistory(id, run.queryId, allowed)

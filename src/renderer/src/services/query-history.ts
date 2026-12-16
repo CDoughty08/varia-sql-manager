@@ -226,6 +226,15 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
     }
     this.navigation++
     this.options.releaseReceipt?.(removed)
+    // The single-entry view has no adjacent row to select. Retire its SQL as soon as
+    // deletion is known, even if the next refresh fails or an older list is in flight.
+    const current = this.getSnapshot()
+    if (typeof removed === 'string' && current.filters.entryId === removed) {
+      this.listSeq++
+      this.detailSeq++
+      this.publish({ ...current, entries: [], total: 0, loading: false, loadingMore: false,
+        selectedId: undefined, selectedSql: undefined, selectedSqlLoading: false, selectedSqlError: undefined })
+    }
   }
 
   /** A click may read this one stored entry. Do not search SQL or let a missing row
@@ -595,7 +604,7 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
       return undefined
     }
     this.forgetReceipts(entryId)
-    if (nextFocusId) {
+    if (nextFocusId && !this.getSnapshot().filters.entryId) {
       this.publish({ ...this.getSnapshot(), selectedId: nextFocusId, selectedSql: undefined })
     }
     await this.refresh()

@@ -10,6 +10,7 @@ import type { QueryRunEvidence } from '../src/renderer/src/services/query-run-ev
 import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
 import type { HintView } from '../src/shared/query-hints/visibility'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
+import { deferred } from './fixtures/documents'
 import { loadMonaco, type LoadedMonaco } from './fixtures/monaco-runtime'
 
 const text = 'SELECT 1;\r\nSELECT x AS tax FROM cart;'
@@ -289,17 +290,33 @@ describe('run-only editor lifetime', () => {
     expect(quickInput.visible).toBe(false)
     slot.setVisible(true)
     observer = undefined
+    controller.setMode(tab, 'lastRun', 'inherit')
     values = settings({ ...off, 'environment.queryHistory.enabled': true, 'textEditor.queryHints.viewHistory.mode': 'always',
-      'textEditor.queryHints.viewPlan.mode': 'always' })
-    publish({ ...run, historyId: 'hidden', plans: [plan] })
+      'textEditor.queryHints.viewPlan.mode': 'always', 'textEditor.queryHints.lastRun.mode': 'always' })
+    publish({ ...run, historyId: 'hidden', plans: [plan], completedAt: Date.now() - 59_000 })
     await tick()
     observer = () => editor.setPosition({ lineNumber: 2, column: 5 })
     quickInput.accept(inspect().indexOf('View in history'))
     expect(openHistory).not.toHaveBeenCalled()
     await tick()
     observer = undefined
+    const read = deferred<void>()
+    openHistory.mockImplementationOnce(async (_id, _query, allowed) => {
+      await read.promise
+      return allowed()
+    })
     quickInput.accept(inspect().indexOf('View in history'))
     expect(openHistory).toHaveBeenCalledWith(tab, 'one', expect.any(Function))
+    await tick(1_000)
+    expect(inspect()).toContain('Ran 1 minute ago')
+    quickInput.hide('cancel')
+    read.resolve()
+    await expect(openHistory.mock.results[0].value).resolves.toBe(true)
+    const historyAllowed = openHistory.mock.calls[0][2]
+    editor.setPosition({ lineNumber: 2, column: 6 })
+    editor.setPosition({ lineNumber: 2, column: 5 })
+    await tick()
+    expect(historyAllowed()).toBe(false)
     quickInput.accept(inspect().indexOf('View actual plan'))
     expect(openPlan).toHaveBeenCalledWith(tab, 'one', plan.id, expect.any(Function))
     expect(controller.setMode(tab, 'viewJob', 'always')).toBe(false)
