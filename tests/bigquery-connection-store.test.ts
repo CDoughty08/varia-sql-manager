@@ -48,14 +48,16 @@ describe('BigQuery saved connections (bigquery-connections.json)', () => {
     expect((await again.remove(saved.id)).removed).toBe(false)
   })
 
+  // Advance only the store's clock. Windows may need a real timer to retry an atomic rename.
+  function historyClock() {
+    let minute = 0
+    return () => new Date(Date.UTC(2026, 10, 1, 0, minute++))
+  }
+
   it('refuses a key file reference main no longer knows, keeps at most 30 recent entries, and labels by entry', async () => {
-    const directory = await folder(), store = new BigQueryConnectionStore(join(directory, 'bigquery-connections.json'), new BigQueryKeyFiles())
+    const directory = await folder(), store = new BigQueryConnectionStore(join(directory, 'bigquery-connections.json'), new BigQueryKeyFiles(), historyClock())
     await expect(store.upsert({ options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'serviceAccountKey', keyFile: '6f0c2b8e-4d1a-4c3b-9e2f-1a2b3c4d5e6f' } })).rejects.toThrow('The key file is no longer available. Choose it again.')
-    // Only recency needs a fixed clock. Windows may need a real timer to retry an atomic rename.
-    vi.useFakeTimers({ toFake: ['Date'] })
-    try {
-      for (let index = 0; index < 32; index++) { vi.setSystemTime(Date.UTC(2026, 10, 1, 0, index)); await store.rememberEntry(gcloud(`varia-project-${String(index).padStart(2, '0')}`)) }
-    } finally { vi.useRealTimers() }
+    for (let index = 0; index < 32; index++) await store.rememberEntry(gcloud(`varia-project-${String(index).padStart(2, '0')}`))
     const { library } = await store.load()
     expect(library.profiles).toHaveLength(30)
     expect(library.profiles.map(profile => profile.options.project)).not.toContain('varia-project-00')
@@ -70,13 +72,10 @@ describe('BigQuery saved connections (bigquery-connections.json)', () => {
     const directory = await folder(), path = join(directory, 'bigquery-connections.json'), keyFiles = new BigQueryKeyFiles()
     const keyPath = join(directory, 'reader.json'), keyFile = keyFiles.register(keyPath)
     const keyed: BigQueryConnectionOptions = { provider: 'bigquery', project: 'varia-keyed', authentication: 'serviceAccountKey', keyFile }
-    const store = new BigQueryConnectionStore(path, keyFiles)
-    vi.useFakeTimers({ toFake: ['Date'] })
-    try {
-      vi.setSystemTime(Date.UTC(2026, 10, 1))
-      await store.rememberEntry(keyed)
-      for (let index = 1; index <= 30; index++) { vi.setSystemTime(Date.UTC(2026, 10, 1, 0, index)); await store.rememberEntry(gcloud(`varia-project-${String(index).padStart(2, '0')}`)) }
-    } finally { vi.useRealTimers() }
+    const now = historyClock()
+    const store = new BigQueryConnectionStore(path, keyFiles, now)
+    await store.rememberEntry(keyed)
+    for (let index = 1; index <= 30; index++) await store.rememberEntry(gcloud(`varia-project-${String(index).padStart(2, '0')}`))
     const { library } = await store.load()
     expect(library.profiles.map(profile => profile.options.project)).not.toContain('varia-keyed')
     expect(library.keptKeyFiles).toEqual([{ reference: keyFile, keyPath }])
@@ -85,7 +84,7 @@ describe('BigQuery saved connections (bigquery-connections.json)', () => {
     await new BigQueryConnectionStore(path, restarted).load()
     expect(restarted.path(keyFile)).toBe(keyPath)
     // Connecting through it again makes it an entry's once more, and the kept reference goes.
-    const again = await new BigQueryConnectionStore(path, restarted).rememberEntry(keyed)
+    const again = await new BigQueryConnectionStore(path, restarted, now).rememberEntry(keyed)
     expect(again.library.profiles.find(profile => profile.options.project === 'varia-keyed')).toMatchObject({ keyPath })
     expect(again.library.keptKeyFiles).toBeUndefined()
     // The renderer's view never carries kept paths.
