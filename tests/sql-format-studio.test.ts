@@ -4531,8 +4531,15 @@ describe('Skipped spans name the lines the user sees (large GoogleSQL scripts)',
       dialect: 'bigquery',
       report: { skippedSpans: [{ ...span(2, 2), formattedStartLine: 6, formattedEndLine: 6 }] } as unknown as FormatSqlResult['report']
     })
+    const formatSql = vi.fn(async (_req: { range?: unknown }) => ({ ok: true as const, value: next }))
     const svc = new SqlFormattingService(
-      { formatSql: vi.fn(async () => ({ ok: true as const, value: next })) },
+      {
+        formatSql: formatSql as never,
+        resolveStatement: vi.fn(async () => ({
+          ok: true as const,
+          value: { dialect: 'bigquery', found: true, primaryRange: { startLine: 1, startColumn: 1, endLine: 4, endColumn: 7, kind: 'SELECT' }, preambleRanges: [], effectiveSql: '', lineMap: [], summary: '', notes: [], fallbackToBatch: false }
+        })) as never
+      },
       makeSettings(),
       notifications
     )
@@ -4549,6 +4556,14 @@ describe('Skipped spans name the lines the user sees (large GoogleSQL scripts)',
     toast.actions.find((a: { label: string }) => a.label === 'Go to statement').run()
     expect(fakeEditor.setPosition).toHaveBeenLastCalledWith({ lineNumber: 3, column: 1 })
 
+    // Format Selection and Format Statement at Caret may not cover the skipped statement: a clean result leaves the warning.
+    next = makeFormatResult(formatted, { dialect: 'bigquery' })
+    ed.setSelection({ startLineNumber: 1, startColumn: 1, endLineNumber: 4, endColumn: 7 })
+    await svc.formatSelection(ed.editor, doc)
+    ed.setSelection({ startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 1 })
+    await svc.formatStatementAtCaret(ed.editor, doc)
+    expect(formatSql).toHaveBeenCalledTimes(3)
+    expect(formatSql.mock.calls.slice(1).every(([req]) => req.range !== undefined)).toBe(true)
     expect(notifications.dismissByKey).not.toHaveBeenCalled()
     m.model.setValue(source)
     next = makeFormatResult(clean, { dialect: 'bigquery' })
