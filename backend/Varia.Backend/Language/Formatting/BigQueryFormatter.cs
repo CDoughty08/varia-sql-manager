@@ -151,10 +151,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             if (BqLayoutHelpers.HasLeadingComment(script.EndOfFile))
             {
                 if (script.Statements.Count > 0)
-                {
-                    var eofBlank = options.MaxBlankLines > 0 && BqLayoutHelpers.HasBlankLineBeforeEofComment(script);
-                    parts.Add(eofBlank ? Doc.BlankLines(1) : Doc.HardLine);
-                }
+                    parts.Add(BqLayoutHelpers.BreakBeforeEofComments(ctx, script));
                 var eofComments = EmitEofComments(ctx, script.EndOfFile);
                 parts.Add(eofComments);
             }
@@ -219,15 +216,19 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
 
             if (emittedAny)
             {
+                // Comments that shared a line keep sharing it, as they do before any other token: split, they read
+                // differently from the ones a dropped final `;` left in place.
                 parts.Add(pendingNewlines >= 2 && ctx.Options.MaxBlankLines > 0
                     ? Doc.BlankLines(Math.Min(pendingNewlines - 1, ctx.Options.MaxBlankLines))
-                    : Doc.HardLine);
+                    : pendingNewlines >= 1 ? Doc.HardLine : Doc.CommentGap);
             }
 
             var isSentinel = ctx.IsSentinelText(tr.Text);
-            // C2 & H4: EmitEofComments emits a HardLine before every subsequent comment;
-            // only the final EOF comment has no emitted newline after it, so it may convert iff AllowEofLineComment is true!
-            var canConvert = BqLayoutHelpers.HasCommentAfter(eof.LeadingTrivia, i + 1) || ctx.PrintConfig.AllowEofLineComment;
+            // C2 & H4: a line break follows a comment that a later one does not share a line with; the final EOF comment
+            // has no emitted newline after it, so it may convert iff AllowEofLineComment is true!
+            var canConvert = BqLayoutHelpers.HasCommentAfter(eof.LeadingTrivia, i + 1)
+                ? BqLayoutHelpers.HasNewlineBeforeNextNonWs(eof.LeadingTrivia, i + 1)
+                : ctx.PrintConfig.AllowEofLineComment;
             var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: canConvert);
             var isLine = formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#');
             if (isSentinel || formatted.Contains('\n'))

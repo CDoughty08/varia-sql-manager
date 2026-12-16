@@ -1903,6 +1903,18 @@ internal static class BqQueryFormatter
         return Doc.Concat(parts);
     }
 
+    private static Doc FormatForSystemTimeClause(BqFormatContext ctx, GoogleSqlForSystemTimeClause fst) => Doc.Concat(
+        Doc.Text(" "),
+        BqLayoutHelpers.EmitToken(ctx, fst.ForKeyword, BqTokenRules.FormatKeyword(ctx, fst.ForKeyword)),
+        Doc.Text(" "),
+        BqLayoutHelpers.EmitToken(ctx, fst.SystemTimeKeyword, BqTokenRules.FormatKeyword(ctx, fst.SystemTimeKeyword)),
+        Doc.Text(" "),
+        BqLayoutHelpers.EmitToken(ctx, fst.AsKeyword, BqTokenRules.FormatKeyword(ctx, fst.AsKeyword)),
+        Doc.Text(" "),
+        BqLayoutHelpers.EmitToken(ctx, fst.OfKeyword, BqTokenRules.FormatKeyword(ctx, fst.OfKeyword)),
+        Doc.Text(" "),
+        BqExpressionFormatter.FormatExpression(ctx, fst.TimestampExpression));
+
     public static Doc FormatTablePrimary(BqFormatContext ctx, GoogleSqlTableExpression expr, BqQueryScope? scope, GoogleSqlToken? prevTok = null)
     {
         switch (expr)
@@ -1919,19 +1931,8 @@ internal static class BqQueryFormatter
                     BqLayoutHelpers.EmitTableNameNode(ctx, tr.Name, isCteReference: isCte, isCorrelatedRangeVarPath: isCorrelatedPath)
                 };
 
-                if (tr.ForSystemTime is { } fst)
-                {
-                    parts.Add(Doc.Text(" "));
-                    parts.Add(BqLayoutHelpers.EmitToken(ctx, fst.ForKeyword, BqTokenRules.FormatKeyword(ctx, fst.ForKeyword)));
-                    parts.Add(Doc.Text(" "));
-                    parts.Add(BqLayoutHelpers.EmitToken(ctx, fst.SystemTimeKeyword, BqTokenRules.FormatKeyword(ctx, fst.SystemTimeKeyword)));
-                    parts.Add(Doc.Text(" "));
-                    parts.Add(BqLayoutHelpers.EmitToken(ctx, fst.AsKeyword, BqTokenRules.FormatKeyword(ctx, fst.AsKeyword)));
-                    parts.Add(Doc.Text(" "));
-                    parts.Add(BqLayoutHelpers.EmitToken(ctx, fst.OfKeyword, BqTokenRules.FormatKeyword(ctx, fst.OfKeyword)));
-                    parts.Add(Doc.Text(" "));
-                    parts.Add(BqExpressionFormatter.FormatExpression(ctx, fst.TimestampExpression));
-                }
+                if (tr.ForSystemTime is { } fst && !tr.ForSystemTimeAfterAlias)
+                    parts.Add(FormatForSystemTimeClause(ctx, fst));
 
                 if (tr.Alias is not null)
                 {
@@ -1953,8 +1954,15 @@ internal static class BqQueryFormatter
                     }
                 }
 
+                var beforeOffset = tr.Alias?.Alias ?? lastTok;
+                if (tr.ForSystemTime is { } fstAfter && tr.ForSystemTimeAfterAlias)
+                {
+                    parts.Add(FormatForSystemTimeClause(ctx, fstAfter));
+                    beforeOffset = BqLayoutHelpers.LastToken(fstAfter) ?? beforeOffset;
+                }
+
                 if (tr.WithOffset is { } wo)
-                    parts.Add(FormatWithOffsetClause(ctx, wo, tr.Alias?.Alias ?? lastTok));
+                    parts.Add(FormatWithOffsetClause(ctx, wo, beforeOffset));
 
                 if (tr.TableSample is { } ts)
                 {

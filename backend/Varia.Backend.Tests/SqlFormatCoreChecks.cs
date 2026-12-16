@@ -69,6 +69,17 @@ internal static class SqlFormatCoreChecks
                 $"Doc.Anchored reports its printed lines and measures as its content: {string.Join(",", printed.Anchors?.Select(p => $"{p.Key}={p.Value}") ?? [])} in\n{printed.Text}");
         }
 
+        // Doc.CommentGap is one space after code and none at a line start (indented or not) or after a space, so a comment
+        // that shared a line prints the same whether or not the layout broke before it.
+        {
+            var printed = SqlFormatCore.Print(Doc.Concat(
+                Doc.Text("a"), Doc.CommentGap, Doc.Verbatim("/* x\n y */"), Doc.HardLine,
+                Doc.CommentGap, Doc.Text("b ="), Doc.Text(" "), Doc.CommentGap, Doc.Text("c"),
+                Doc.Indent(Doc.Concat(Doc.HardLine, Doc.CommentGap, Doc.Text("d")))),
+                new DocPrintConfig(MaxLineWidth: 80, IndentSize: 4));
+            check(printed.Text == "a /* x\n y */\nb = c\n    d", $"Doc.CommentGap spaces a comment from code only (got:\n{printed.Text})");
+        }
+
         // 2. Greedy width-driven Fill (IN-list packing)
         var fillParts = new List<Doc>
         {

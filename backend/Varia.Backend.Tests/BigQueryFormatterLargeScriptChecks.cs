@@ -293,6 +293,11 @@ internal static class BigQueryFormatterLargeScriptChecks
         HAVING COUNT(*) > 1
         ORDER BY e.user_id NULLS LAST;
 
+        CREATE OR REPLACE TEMP TABLE hour_ago AS
+        SELECT o.event_id FROM `my-project.staging_ds.events` AS o
+          FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR)
+        WHERE o.user_id IS NOT NULL;
+
         SELECT * FROM `my-project.staging_ds.events` TABLESAMPLE SYSTEM (10 PERCENT);
 
         SELECT user_id FROM a
@@ -459,7 +464,9 @@ internal static class BigQueryFormatterLargeScriptChecks
             ("create or replace vector index vi on ds.t (embedding) storing (a, b) options (index_type = 'IVF');", "CREATE OR REPLACE VECTOR INDEX vi ON ds.t"),
             ("CREATE ROW ACCESS POLICY f ON ds.t GRANT TO ('user:a@example.com') FILTER USING (region = 'US');", "GRANT TO ('user:a@example.com') FILTER USING (region = 'US')"),
             ("CREATE RESERVATION `admin.region-us.prod` OPTIONS (slot_capacity = 100);", "CREATE RESERVATION `admin.region-us.prod`"),
-            ("SELECT * FROM ds.t MATCH_RECOGNIZE (ORDER BY ts MEASURES COUNT(*) AS n PATTERN (a b+) DEFINE b AS b.x > a.x);", "MATCH_RECOGNIZE (ORDER BY ts MEASURES COUNT(*) AS n PATTERN (a b+) DEFINE b AS b.x > a.x)")
+            ("SELECT * FROM ds.t MATCH_RECOGNIZE (ORDER BY ts MEASURES COUNT(*) AS n PATTERN (a b+) DEFINE b AS b.x > a.x);", "MATCH_RECOGNIZE (ORDER BY ts MEASURES COUNT(*) AS n PATTERN (a b+) DEFINE b AS b.x > a.x)"),
+            ("SELECT * FROM t AS t1 FOR SYSTEM_TIME AS OF '2024-01-01';", "FROM t AS t1 FOR SYSTEM_TIME AS OF '2024-01-01';"),
+            ("SELECT * FROM t t1 FOR SYSTEM_TIME AS OF '2024-01-01' JOIN u FOR SYSTEM_TIME AS OF '2024-01-02' AS u1 ON t1.a = u1.a;", "FROM t t1 FOR SYSTEM_TIME AS OF '2024-01-01'\nINNER JOIN u FOR SYSTEM_TIME AS OF '2024-01-02' AS u1 ON t1.a = u1.a;")
         })
         {
             var r = Fmt(sql);
@@ -793,6 +800,50 @@ internal static class BigQueryFormatterLargeScriptChecks
                     check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
                         && (name != "varia-calm" || r.FormattedSql.Replace("\r\n", "\n", StringComparison.Ordinal).Contains(calm, StringComparison.Ordinal)),
                         $"A separator with its own comment after a line comment formats under '{name}': {script} (abort={r.AbortReason}, spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                }
+            }
+        }
+
+        // A multi-line block comment keeps the line it began, as a single-line one does. One that began its own line printed
+        // beside the code before it with no space (`x = 1/* a`), and one that shared a line moved to the next; above a final
+        // `;` that `finalOptional` drops, the next pass read it as end-of-script trivia and laid it out the other way, so a
+        // valid statement fell back with a warning. The comment's interior lines stay as written. Comments that share a line
+        // before a `;` keep one space apart (they printed `/* a *//* b */`), and at the end of the script they keep sharing it
+        // (they were split, so the same comments above a dropped final `;` read differently on the next pass).
+        foreach (var (sql, calm) in new[]
+        {
+            ("SELECT a FROM t\n/* x */ /* y */\n;", "FROM t\n/* x */ /* y */\n;"),
+            ("SELECT a FROM t\n/* x */ /* y */ -- z\n;", "FROM t\n/* x */ /* y */ -- z\n;"),
+            ("SELECT a FROM t\n/* x */ /* y\n z */ /* w */\n;", "FROM t\n/* x */ /* y\n z */\n/* w */\n;"),
+            ("SELECT f(a\n/* x */ /* y */\n) FROM t;", "    f(a\n    /* x */ /* y */\n    )"),
+            ("SELECT 1;\n/* x */ /* y */", "SELECT 1;\n/* x */ /* y */"),
+            ("SELECT a FROM t\nWHERE x = 1\n/* AND y = 2\n   AND z = 3 */;", "WHERE x = 1\n/* AND y = 2\n   AND z = 3 */\n;"),
+            ("SELECT a FROM t\nWHERE x = 1\n/* AND y = 2\n   AND z = 3 */\n;", "WHERE x = 1\n/* AND y = 2\n   AND z = 3 */\n;"),
+            ("SELECT a FROM t\nWHERE x = 1 /* AND y = 2\n AND z = 3 */;", "WHERE x = 1 /* AND y = 2\n AND z = 3 */\n;"),
+            ("SELECT k FROM t\nGROUP BY k\nHAVING SUM(amount\n/* a\n   b */) > 0;", "HAVING SUM(amount\n/* a\n   b */\n) > 0;"),
+            ("SELECT f(a /* a\n b */) AS c FROM t;", "    f(a /* a\n b */\n    ) AS c"),
+            ("SELECT [1, 2\n/* a\n b */] AS arr FROM t;", "    [1, 2\n    /* a\n b */\n    ] AS arr"),
+            ("SELECT a FROM t /* a */ /* b\n c */;", "FROM t /* a */ /* b\n c */\n;"),
+            ("SELECT a FROM t\n/* a */ /* b\n c */\n;", "FROM t\n/* a */ /* b\n c */\n;"),
+            ("SELECT a FROM t WHERE x = 1 /* a\n b */ -- c\n;", "WHERE x = 1 /* a\n b */\n-- c\n;"),
+            ("DECLARE x INT64 DEFAULT 1 /* a\n b */;", "DECLARE x INT64 DEFAULT 1 /* a\n b */\n;"),
+            ("SELECT 1; /* a\n b */", "SELECT 1; /* a\n b */"),
+            ("SELECT 1 /* a */ /* b\n c */", "SELECT 1 /* a */; /* b\n c */")
+        })
+        {
+            foreach (var (name, options, classes) in TrailingCommentProfiles.Append(("line-comments", new { commentStyle = "line", semicolons = "finalOptional" }, null)))
+            {
+                foreach (var script in new[] { sql, "SELECT 1;\n" + sql + (sql.EndsWith(';') ? "\nSELECT 2;" : "") })
+                {
+                    foreach (var eol in new[] { "\n", "\r\n" })
+                    {
+                        var r = Fmt(script.Replace("\n", eol, StringComparison.Ordinal), options, classes);
+                        var lf = r.FormattedSql.Replace("\r\n", "\n", StringComparison.Ordinal);
+                        check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                            && !System.Text.RegularExpressions.Regex.IsMatch(lf, @"\S/\*")
+                            && (name != "varia-calm" || lf.Contains(calm, StringComparison.Ordinal)),
+                            $"A multi-line block comment keeps its line under '{name}' ({JsonSerializer.Serialize(eol)}): {script} (abort={r.AbortReason}, spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                    }
                 }
             }
         }

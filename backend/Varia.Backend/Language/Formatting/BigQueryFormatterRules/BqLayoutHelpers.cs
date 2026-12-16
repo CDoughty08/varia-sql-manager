@@ -60,6 +60,19 @@ internal static class BqLayoutHelpers
             ? HasBlankLineBetween(last, script.EndOfFile)
             : CountLeadingBlankLines(script.EndOfFile) >= 2;
 
+    /// <summary>
+    /// What separates a script's last statement from the comments that end it: a blank line, a line break, or, when the
+    /// first comment shared the statement's last line (a multi-line block comment, which the last token's trailing trivia
+    /// leaves to the end of file), a space. Moved to a line of its own, that comment read differently from the one a
+    /// dropped final <c>;</c> left beside the code, and a valid statement fell back.
+    /// </summary>
+    public static Doc BreakBeforeEofComments(BqFormatContext ctx, GoogleSqlScript script)
+    {
+        if (ctx.Options.MaxBlankLines > 0 && HasBlankLineBeforeEofComment(script)) return Doc.BlankLines(1);
+        var lead = script.EndOfFile.LeadingTrivia;
+        return lead.Count > 0 && lead[0].Column != 1 && IsCommentTrivia(lead[0]) ? Doc.CommentGap : Doc.HardLine;
+    }
+
     /// <summary>Checks whether source had at least one blank line between <paramref name="prevLast"/> and <paramref name="nextFirst"/>.</summary>
     public static bool HasBlankLineBetween(GoogleSqlToken prevLast, GoogleSqlToken nextFirst)
     {
@@ -337,17 +350,29 @@ internal static class BqLayoutHelpers
             var formatted = BqTokenRules.FormatComment(ctx, tr, canConvertToLineComment: hasNewlineAfter);
             var nowLine = formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#');
 
+            // Leading trivia starts after the previous token's line break, or at a multi-line block comment that the
+            // previous token's trailing trivia left on its line. A comment here began its own line unless it is that
+            // comment or an earlier comment shares its line.
+            var ownLine = emittedAny ? pendingNewlines > 0 : pendingNewlines > 0 || tok.LeadingTrivia[0].Column == 1;
+
             if (isSentinel)
             {
                 parts.Add(Doc.Verbatim(formatted));
                 parts.Add(hasNewlineAfter || isLine ? Doc.HardLine : Doc.Text(" "));
             }
-            else if (nowLine || hasNewlineAfter || formatted.Contains('\n'))
+            else if (formatted.Contains('\n'))
             {
-                // Leading trivia starts after the previous token's line break, so a comment here began its own line
-                // unless an earlier comment shares that line.
-                var ownLine = !emittedAny || pendingNewlines > 0;
-                parts.Add(formatted.Contains('\n') ? Doc.Verbatim(formatted) : Doc.Text(formatted, isLineComment: nowLine, ownLine: ownLine));
+                // A multi-line comment keeps the line it began: printed beside the code before it when it began its own
+                // line, or apart from the code it followed, the next pass reads it the other way and lays out differently.
+                parts.Add(ownLine ? OwnLineBreak : Doc.CommentGap);
+                parts.Add(Doc.Verbatim(formatted));
+                parts.Add(Doc.HardLine);
+            }
+            else if (nowLine || hasNewlineAfter)
+            {
+                // Beside an earlier comment on its line, one space apart: before a `;` nothing else separates them.
+                if (!ownLine) parts.Add(Doc.CommentGap);
+                parts.Add(Doc.Text(formatted, isLineComment: nowLine, ownLine: ownLine));
                 parts.Add(Doc.HardLine);
             }
             else
@@ -355,7 +380,8 @@ internal static class BqLayoutHelpers
                 // Inline /* ... */ comment on same line before token. One that began its own line (`/* label */ expr`)
                 // keeps doing so: printed after other text, the next pass read it as that text's trailing comment and
                 // laid the statement out differently, so a valid statement fell back.
-                parts.Add(Doc.Text(formatted, ownLine: !emittedAny || pendingNewlines > 0));
+                if (!ownLine) parts.Add(Doc.CommentGap);
+                parts.Add(Doc.Text(formatted, ownLine: ownLine));
                 if (tok.Kind != GoogleSqlTokenKind.Semicolon)
                     parts.Add(Doc.Text(" "));
             }
@@ -449,7 +475,7 @@ internal static class BqLayoutHelpers
     /// </summary>
     public static readonly Doc OwnLineBreak = new TextDoc("", OwnLine: true);
 
-    private static bool HasNewlineBeforeNextNonWs(IReadOnlyList<GoogleSqlTrivia> trivia, int startIndex)
+    public static bool HasNewlineBeforeNextNonWs(IReadOnlyList<GoogleSqlTrivia> trivia, int startIndex)
     {
         for (var i = startIndex; i < trivia.Count; i++)
         {

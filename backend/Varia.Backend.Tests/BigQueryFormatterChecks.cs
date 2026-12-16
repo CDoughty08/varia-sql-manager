@@ -1257,10 +1257,11 @@ internal static class BigQueryFormatterChecks
                 && r3h3.FormattedSql == "SELECT a FROM t;",
                 $"R3-H3: Whitespace-padded short SELECT inlines cleanly on Pass 1 (got: {r3h3.FormattedSql})");
 
-            // R3-H4: Two same-line EOF block comments both convert cleanly to line comments on Pass 1 (idempotent!)
+            // R3-H4: Two same-line EOF block comments keep sharing their line, as before any other token, and the last converts
+            // cleanly to a line comment on Pass 1 (idempotent!)
             var r3h4 = Fmt("SELECT 1;\n/* c1 */ /* c2 */", options: new { commentStyle = "line" });
             check(!r3h4.Aborted && r3h4.Report.Verified && r3h4.Report.Idempotent
-                && r3h4.FormattedSql == "SELECT 1;\n-- c1\n-- c2",
+                && r3h4.FormattedSql == "SELECT 1;\n/* c1 */ -- c2",
                 $"R3-H4: Two same-line EOF block comments convert idempotently on Pass 1 (got:\n{r3h4.FormattedSql})");
 
             // R3-M2: Raw DDL utility preserves reserved keywords after ON/TO/etc. and known keyword pairs (ON TABLE, CONSTRAINT IF)

@@ -19,6 +19,13 @@ internal abstract record Doc
     /// <summary>Precomputed O(1) bottom-up indicator of whether flattening this doc is impossible.</summary>
     public abstract bool HasForcedBreak { get; }
 
+    /// <summary>
+    /// The space before a comment that shared its source line with the code before it: one space after that code, none at
+    /// a line start or after a space. A plain space there would start the comment one column in when the layout broke
+    /// before it, and the next pass, reading that comment as one that began its own line, would not.
+    /// </summary>
+    public static readonly Doc CommentGap = new TextDoc(" ");
+
     public static Doc Text(string value, bool isLineComment = false, bool ownLine = false) =>
         string.IsNullOrEmpty(value) ? Empty : new TextDoc(value, isLineComment, ownLine);
 
@@ -439,6 +446,18 @@ internal static class SqlFormatCore
             switch (cmd.Doc)
             {
                 case EmptyDoc:
+                    break;
+
+                case TextDoc text when ReferenceEquals(text, Doc.CommentGap):
+                    // A pending trailing line comment breaks the line before the comment that follows.
+                    if (HasPendingLineComment(pendingSuffixes)) break;
+                    CommitPendingBlockAsBlock();
+                    if (!atLineStart && sb.Length > 0 && sb[^1] is not (' ' or '\t'))
+                    {
+                        sb.Append(' ');
+                        currentCol++;
+                        lastWasVerbatim = false;
+                    }
                     break;
 
                 case TextDoc text:
