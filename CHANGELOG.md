@@ -4,7 +4,7 @@
 
 ### New and improved
 
-#### BigQuery
+#### Google BigQuery
 
 - Completion in a BigQuery tab suggests the temp tables its session created, bare or after `_SESSION.`.
 

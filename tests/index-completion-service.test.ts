@@ -1949,6 +1949,9 @@ describe('IndexCompletionService session temp tables', () => {
     expect(await labels(tab.id, 'SELECT * FROM _SESSION.|')).toEqual(expect.arrayContaining(['tmp_orders', 'orders', 'select']))
     expect(await labels(tab.id, 'SELECT * FROM _session.tm|')).toEqual(['tmp_orders'])
     expect(await labels(tab.id, 'SELECT * FROM `_SESSION.tm|`')).toEqual(['tmp_orders'])
+    // The typed prefix matches whatever its case, as index names do.
+    expect(await labels(tab.id, 'SELECT * FROM TM|')).toContain('tmp_orders')
+    expect(await labels(tab.id, 'SELECT * FROM _SESSION.Tmp_O|')).toEqual(['tmp_orders'])
     // Another qualifier names an indexed dataset or project, never the session.
     expect(await labels(tab.id, 'SELECT * FROM sales.|')).not.toContain('tmp_orders')
   })
