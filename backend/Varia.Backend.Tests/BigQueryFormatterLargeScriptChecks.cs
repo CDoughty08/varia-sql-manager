@@ -396,6 +396,31 @@ internal static class BigQueryFormatterLargeScriptChecks
             }
         }
 
+        // commaPos 'preserve' (Formatter Studio's preserve choice) keeps each comma on its source side. In a column list
+        // (CREATE TABLE, STRUCT types) the item's last token is its own comma, so a comma that ended its line read as one
+        // that started it: trailing commas turned leading, and every multi-column CREATE TABLE fell back with a warning.
+        foreach (var (label, script) in new[] { ("rollup", RollupScript), ("warehouse", WarehouseScript) })
+        {
+            var r = Fmt(script, new { commaPos = "preserve" });
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
+                $"Large {label} script formats under commaPos 'preserve' with no skipped span (abort={r.AbortReason}, spans={Fallbacks(r)})");
+        }
+        foreach (var (sql, expected) in new[]
+        {
+            ("CREATE TABLE t (\n  a INT64,\n  b STRING\n);", "    a INT64,\n    b STRING\n"),
+            ("CREATE TABLE t (\n  a INT64\n  , b STRING\n);", "    a INT64\n    , b STRING\n"),
+            ("CREATE TABLE t (\n  a INT64,\n  b STRING\n  , c DATE\n)\nPARTITION BY c\nCLUSTER BY a, b\nOPTIONS (description = 'x');", "    a INT64,\n    b STRING\n    , c DATE\n"),
+            ("CREATE TABLE t (\n  a INT64, -- first\n  b STRING\n);", "    a INT64,  -- first\n    b STRING\n"),
+            ("CREATE TABLE t (\n  a INT64 /* x */,\n  b STRING\n);", "    a INT64 /* x */,\n"),
+            ("SELECT\n  a,\n  b\nFROM t;", "    a,\n    b\n"),
+            ("SELECT\n  a\n  , b\nFROM t;", "    a\n    , b\n")
+        })
+        {
+            var r = Fmt(sql, new { commaPos = "preserve" });
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
+                $"commaPos 'preserve' keeps each comma on its source side: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
         // 2. A long script (both scripts repeated, CRLF) keeps verifying, with no skipped span.
         {
             var sb = new StringBuilder();

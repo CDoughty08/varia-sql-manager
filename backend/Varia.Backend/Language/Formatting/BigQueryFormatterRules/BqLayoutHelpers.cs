@@ -1679,13 +1679,25 @@ internal static class BqLayoutHelpers
         // Never move a comma across a JB/JC/DFB/OFF/SKIP template/directive sentinel in its leading trivia
         // or in the item gap; keep the comma on its source side so loops/conditionals stay syntactically valid.
         if (HasTemplateBlockSentinelInGap(ctx, itemLast, sourceComma, nextFirst))
-            return itemLast is not null && sourceComma is not null && HasNewlineBetween(itemLast, sourceComma);
+            return itemLast is not null && sourceComma is not null && HasNewlineBeforeComma(itemLast, sourceComma);
         if (commaPos == "leading") return true;
         if (commaPos == "trailing") return false;
         // preserve: check if source had newline before the comma
         if (itemLast is not null && sourceComma is not null)
-            return HasNewlineBetween(itemLast, sourceComma);
+            return HasNewlineBeforeComma(itemLast, sourceComma);
         return false;
+    }
+
+    /// <summary>
+    /// Checks whether source had a line break before <paramref name="sourceComma"/>. A column-list item's last token is its
+    /// own comma, and the line break before it sits in the trailing trivia of a token the item no longer names; the comma's
+    /// leading trivia then starts that line (column 1) only when such a break came before it.
+    /// </summary>
+    internal static bool HasNewlineBeforeComma(GoogleSqlToken itemLast, GoogleSqlToken sourceComma)
+    {
+        if (!ReferenceEquals(itemLast, sourceComma)) return HasNewlineBetween(itemLast, sourceComma);
+        var lead = sourceComma.LeadingTrivia;
+        return HasNewline(lead) || (lead.Count > 0 ? lead[0].Column : sourceComma.Column) == 1;
     }
 
     /// <summary>
