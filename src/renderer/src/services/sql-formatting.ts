@@ -255,8 +255,8 @@ export const MAX_SCOPED_LAST_REPORTS = 64
 
 /** Which run raised an editor's notice that names skipped lines: one over the whole script, or one over a range. */
 type LineNoticeScope = 'document' | 'range'
-/** An editor's notice that names lines: the skipped statements it names, and the toast as it was raised. */
-interface LineNotice { readonly spans: string; readonly input: ToastInput }
+/** An editor's notice that names lines: the toast as it was raised. */
+interface LineNotice { readonly input: ToastInput }
 /** An editor's notices that name lines at one moment, so an undone format can put them back as they were. */
 type LineNoticeState = Readonly<Record<LineNoticeScope, LineNotice | undefined>>
 
@@ -428,25 +428,27 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   }
 
   /**
-   * Shows the editor's notice that names lines (`spans`, the skipped statements it names). A range run shows its own only
-   * when it was asked for, not on paste or execute. An automatic (silent) whole-document run raises no new notice: it only
-   * refreshes one still on screen, unless it names the same statements, and its notice takes a range run's place.
+   * Shows the editor's notice that names lines. A range run shows its own only when it was asked for, not on paste or
+   * execute. An automatic (silent) whole-document run raises no new notice: it only refreshes one still on screen, and
+   * its notice takes a range run's place. It leaves one that already reads the same (severity and sentence) as it is, so
+   * an identical outcome is not read out again; any other sentence, such as a save that formatted the script where the
+   * notice said the source was left unchanged, replaces it.
    */
-  private showLineNotice(model: editor.ITextModel, input: ToastInput, spans: string, wholeDocument: boolean, silent = false): void {
+  private showLineNotice(model: editor.ITextModel, input: ToastInput, wholeDocument: boolean, silent = false): void {
     if (!wholeDocument) {
       if (silent) return
-      this.raiseLineNotice(model, 'range', spans, input)
+      this.raiseLineNotice(model, 'range', input)
       return
     }
     const shown = this.lineNotices.document.get(model)
     if (silent && shown === undefined && !this.lineNotices.range.has(model)) return
     this.dismissLineNotice(model, 'range')
-    if (silent && shown?.spans === spans) return
-    this.raiseLineNotice(model, 'document', spans, input)
+    if (silent && shown?.input.severity === input.severity && shown.input.message === input.message) return
+    this.raiseLineNotice(model, 'document', input)
   }
 
-  private raiseLineNotice(model: editor.ITextModel, scope: LineNoticeScope, spans: string, input: ToastInput): void {
-    const notice: LineNotice = { spans, input: { ...input, key: this.formatNoticeKey(model, scope), onDismiss: () => this.lineNotices[scope].delete(model) } }
+  private raiseLineNotice(model: editor.ITextModel, scope: LineNoticeScope, input: ToastInput): void {
+    const notice: LineNotice = { input: { ...input, key: this.formatNoticeKey(model, scope), onDismiss: () => this.lineNotices[scope].delete(model) } }
     this.lineNotices[scope].set(model, notice)
     this.notifications?.notify(notice.input)
   }
@@ -678,7 +680,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
           ? `Format lint (${resolved.name}): ${skipped}.`
           : `Format lint (${resolved.name}): no formatting issues found.`
       if (fallbackSpans.length > 0) {
-        this.showLineNotice(model, { severity: wouldChange ? 'info' : 'warning', message: msg, ...studioAction }, skipped, wholeDocument)
+        this.showLineNotice(model, { severity: wouldChange ? 'info' : 'warning', message: msg, ...studioAction }, wholeDocument)
       } else {
         this.notifyFormat(model, { severity: 'info', message: msg }, replacesLineNotices)
       }
@@ -690,7 +692,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
         ? `${skipped} — source left unchanged.`
         : `Already formatted (${resolved.name}).`
       if (fallbackSpans.length > 0) {
-        this.showLineNotice(model, { severity: 'warning', message: msg, ...studioAction }, skipped, wholeDocument, opts.silentNoChange)
+        this.showLineNotice(model, { severity: 'warning', message: msg, ...studioAction }, wholeDocument, opts.silentNoChange)
       } else if (!opts.silentNoChange) {
         this.notifyFormat(model, { severity: 'info', message: msg }, replacesLineNotices)
       } else {
@@ -704,7 +706,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     if (opts.isAutomatic && effectiveBehavior.confirmRewriteDiff && formatted.report.changedTokensByClass.rewrite > 0) {
       const message = 'Skipped automatic SQL formatting: unconfirmed Rewrite changes require manual Format Document.'
       // The text stays as it is, so this run's report still says which statements are skipped, and where.
-      if (fallbackSpans.length > 0) this.showLineNotice(model, { severity: 'warning', message: `${skipped} — source left unchanged.`, ...studioAction }, skipped, wholeDocument, true)
+      if (fallbackSpans.length > 0) this.showLineNotice(model, { severity: 'warning', message: `${skipped} — source left unchanged.`, ...studioAction }, wholeDocument, true)
       else this.clearLineNotices(model, wholeDocument)
       this.notifications?.notify({ severity: 'warning', message })
       return { status: 'cancelled', message, report: formatted.report }
@@ -893,7 +895,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       ? `Formatted SQL (${skipped}).`
       : `Applied "${resolved.name}" to the active editor.`
     if (fallbackSpans.length > 0) {
-      this.showLineNotice(model, { severity: 'warning', message: appliedMsg, ...studioAction }, skipped, wholeDocument, opts.silentNoChange)
+      this.showLineNotice(model, { severity: 'warning', message: appliedMsg, ...studioAction }, wholeDocument, opts.silentNoChange)
     } else {
       // A whole-document run that skipped nothing: an earlier warning names lines that have moved or statements now fixed.
       this.clearLineNotices(model, wholeDocument)

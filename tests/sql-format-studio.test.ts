@@ -4430,6 +4430,39 @@ describe('SqlFormattingService notices', () => {
     }
   })
 
+  it('rewrites the warning when a silent save names the same statements but reports a different outcome', async () => {
+    const { notifications, formatSql, svc } = setup({ 'textEditor.sqlFormatting.formatOnSave': true })
+    const keyed = () => notifications.getSnapshot().visible.filter(toast => toast.key !== undefined).map(toast => toast.message)
+    const m = createFakeModel('select 1')
+    const ed = createFakeCodeEditor(m.model)
+    const doc: QueryDocument = { id: 'save-outcome-notice', name: 'SaveOutcome.sql', dirty: true, savedVersionId: null, database: 'master' }
+    try {
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('select 1', 40, false) })
+      await svc.formatDocument(ed.editor, doc)
+      expect(keyed()).toEqual([expect.stringMatching(/lines 40–52.*source left unchanged\.$/)])
+      const id = notifications.getSnapshot().visible[0].id
+      // SQL added below the skipped statement: the save formats it, so the warning no longer says the source was left alone.
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('SELECT 1', 40, true) })
+      await svc.maybeFormatOnSave(doc, m.model, ed.editor)
+      expect(m.model.getValue()).toBe('SELECT 1')
+      expect(keyed()).toEqual([expect.stringMatching(/^Formatted SQL \(Skipped 1 .*lines 40–52/)])
+      expect(notifications.getSnapshot().visible[0].id).toBe(id)
+      // The same outcome on the next save leaves it as it is, not read out again.
+      const announced = notifications.getSnapshot().announcement?.id
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('SELECT 1;', 40, true) })
+      await svc.maybeFormatOnSave(doc, m.model, ed.editor)
+      expect(notifications.getSnapshot().announcement?.id).toBe(announced)
+      // A save that leaves the text alone says so again.
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('SELECT 1;', 40, false) })
+      await svc.maybeFormatOnSave(doc, m.model, ed.editor)
+      expect(keyed()).toEqual([expect.stringMatching(/lines 40–52.*source left unchanged\.$/)])
+      expect(notifications.getSnapshot().visible.map(toast => toast.id)).toEqual([id])
+    } finally {
+      svc.dispose()
+      notifications.dispose()
+    }
+  })
+
   it('never lets a range run remove or rewrite the editor\'s whole-document warning, and shows a manual one\'s own beside it', async () => {
     const notifications = new NotificationService()
     const formatSql = vi.fn()
