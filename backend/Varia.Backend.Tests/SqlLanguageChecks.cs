@@ -186,6 +186,28 @@ internal static class SqlLanguageChecks
             check(capped.Closed.SequenceEqual([open[1].DocumentId, open[2].DocumentId]), "a reclaimed document opens again on its next request, reclaiming the next idle one");
         }
 
+        // A description runs outside the serial document gate, but its owner is still busy.
+        var describing = new StubProvider("sqlserver");
+        using (var broker = new LanguageServiceBroker([describing]))
+        using (var stop = new CancellationTokenSource())
+        {
+            var connection = Guid.NewGuid().ToString();
+            var oldest = Request(text: "SELECT 1", context: new("sqlserver", connection, "One"));
+            var nextIdle = Request();
+            await broker.CompleteAsync(oldest, default);
+            await broker.CompleteAsync(nextIdle, default);
+            for (var i = 2; i < LanguageServiceBroker.MaxDocuments; i++) await broker.CompleteAsync(Request(), default);
+            var request = new DescribeOutputRequest(Guid.NewGuid().ToString(), oldest.DocumentId, connection, 1, 0, "One", oldest.Version, oldest.Text);
+            check(broker.BeginDescribe(request, "One", stop), "start a description on the oldest document at the cap");
+            await broker.CompleteAsync(Request(), default).WaitAsync(CheckWait);
+            check(describing.Closed.SequenceEqual([nextIdle.DocumentId]) && broker.DescribeCurrent(oldest.DocumentId, stop),
+                "a new document reclaims an idle binding without cancelling an active description");
+            broker.EndDescribe(oldest.DocumentId);
+            await broker.CompleteAsync(Request(), default).WaitAsync(CheckWait);
+            check(describing.Closed.SequenceEqual([nextIdle.DocumentId, oldest.DocumentId]),
+                "an idle document can be reclaimed again once its description finishes");
+        }
+
         var draining = new StubProvider("sqlserver");
         using (var broker = new LanguageServiceBroker([draining]))
         {
