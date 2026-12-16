@@ -327,6 +327,11 @@ export class QueryHintController implements Disposable {
       instance.onDidChangeModelContent(() => this.edited(slot)),
       instance.onDidChangeCursorSelection(({ selection, secondarySelections }) => {
         slot.selectionRevision++
+        if (slot.wideApproval) {
+          // A round trip before the next frame needs a fresh action, even at the original caret.
+          slot.wideApproval = undefined
+          slot.cursor = undefined
+        }
         slot.trace.selectionChanged(selection, secondarySelections.length > 0)
         if (slot.batchPicker && !slot.batchPicker.current()) this.closePicker(slot)
         this.queue(slot)

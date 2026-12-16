@@ -2790,6 +2790,29 @@ export function selectedStarSources(target: StarTarget, dialect: ExpandStarDiale
   return matching.length > 1 ? undefined : matching
 }
 
+function starReferences(sources: readonly StarFromSource[]) {
+  const names = new Set<string>(), duplicateRefNames = new Set<string>()
+  for (const src of sources) {
+    if (!src.refName) continue
+    const name = src.refName.toLowerCase()
+    if (names.has(name)) duplicateRefNames.add(name)
+    names.add(name)
+  }
+  return { names, duplicateRefNames }
+}
+
+// Two datasets can both contain e.g. Orders. BigQuery needs aliases to prefix their columns.
+function ambiguousBigQuerySources(selected: readonly StarFromSource[], duplicates: ReadonlySet<string>) {
+  return selected.filter(src => !src.alias && src.refName && duplicates.has(src.refName.toLowerCase()))
+}
+
+/** After source selection, rule out known shape failures before offering an advisory edit.
+ * Metadata, modifier names and size limits are still checked by expandStarTarget on invocation. */
+export function supportsBigQueryStarShape(target: StarTarget, selected: readonly StarFromSource[]): boolean {
+  if (!selected.length || target.invalidModifiers || !target.qualifier && nonPrefixUsing(target.block)) return false
+  return target.sources.length < 2 || !ambiguousBigQuerySources(selected, starReferences(target.sources).duplicateRefNames).length
+}
+
 /** Only a named, directly enumerated local shape is safe to join to backend syntax evidence. */
 export function isDirectStarSource(target: StarTarget, source: StarFromSource): boolean {
   const cte = source.kind === 'cte' ? lookupCte(target.block.cteScope, source.cteName) : undefined
@@ -2988,19 +3011,10 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
     }
   }
 
-  // Detect duplicate unaliased table names (e.g. `sales.Orders JOIN archive.Orders`) so prefixes stay unambiguous.
-  const refCounts = new Map<string, number>()
-  for (const src of target.sources) {
-    if (src.refName) {
-      const low = src.refName.toLowerCase()
-      refCounts.set(low, (refCounts.get(low) ?? 0) + 1)
-    }
-  }
-  const duplicateRefNames = new Set([...refCounts.entries()].filter(([, count]) => count > 1).map(([name]) => name))
-
+  const { names: refNames, duplicateRefNames } = starReferences(target.sources)
   const shouldPrefix = !!target.qualifier || target.sources.length > 1
   if (options.dialect === 'bigquery' && shouldPrefix) {
-    const duplicateUnaliased = targetSources.filter(src => !src.alias && src.refName && duplicateRefNames.has(src.refName.toLowerCase()))
+    const duplicateUnaliased = ambiguousBigQuerySources(targetSources, duplicateRefNames)
     if (duplicateUnaliased.length > 0) {
       return {
         status: 'unresolvedSource',
@@ -3216,7 +3230,7 @@ export async function expandStarTarget(target: StarTarget, options: ExpandStarOp
   // A coalesced USING key cannot safely be qualified with either input. An
   // anonymous input can likewise have a column shadowed by a joined alias.
   if (options.dialect === 'bigquery' && entries.some(entry =>
-    !entry.qualifier && !entry.replaced && refCounts.has(entry.name.toLowerCase()))) return {
+    !entry.qualifier && !entry.replaced && refNames.has(entry.name.toLowerCase()))) return {
     status: 'unresolvedSource', target, columnCount: 0, maxColumns, canRefresh: false,
     message: 'Use table aliases distinct from unqualified column names before expanding this wildcard.'
   }
