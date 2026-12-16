@@ -437,15 +437,16 @@ internal static class ExplorerChecks
         var payload = valid["v1.tables.".Length..];
         string Raw(params byte[] bytes) => "v1.columns." + Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         var ids = new long[] { 0, 1, 2147483648, long.MaxValue };
-        check(ids.All(id => ExplorerCursor.Parse(ExplorerCursor.Encode("ssisPackages", new(null, null, null, id)), "ssisPackages", Keyset.Id) == new CursorKey(null, null, null, id))
-            && ExplorerCursor.Encode("ssisPackages", new(null, null, null, long.MaxValue)).Length < 40,
-            "bigint id cursors round-trip from 0 to 2^63 - 1 (Keyset.Id)");
         string Id(params byte[] bytes) => "v1.ssisPackages." + Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-        var id = ExplorerCursor.Encode("ssisPackages", new(null, null, null, 7));
-        check(Rejected(Id(4, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff), "ssisPackages", Keyset.Id) && Rejected(Id(4, 1, 0, 0, 0, 0, 0, 0), "ssisPackages", Keyset.Id)
-            && Rejected(Id(4, 1, 0, 0, 0, 0, 0, 0, 0, 0), "ssisPackages", Keyset.Id) && Rejected(id, "ssisPackages", Keyset.Name) && Rejected(id, "ssisPackages", Keyset.Ordinal)
-            && Rejected(Id(3, 1, 0, 0, 0), "ssisPackages", Keyset.Id) && Rejected(Id(1, 1, 65, 0), "ssisPackages", Keyset.Id),
-            "negative, short, long and other-keyset id cursors are rejected, and an id cursor fits no other keyset");
+        // Tag 4, a bare bigint id, is retired: every list pages by name, so no keyset takes it and nothing encodes it.
+        var id = Id(4, 7, 0, 0, 0, 0, 0, 0, 0);
+        bool Unencodable(CursorKey key)
+        {
+            try { ExplorerCursor.Encode("ssisPackages", key); return false; }
+            catch (InvalidOperationException) { return true; }
+        }
+        check(Enum.GetValues<Keyset>().All(keyset => Rejected(id, "ssisPackages", keyset)) && Unencodable(new(null, null, null, 7)),
+            "a bare id cursor (the retired tag 4) fits no keyset, and an id key without a name cannot be encoded");
         // Keyset.NameId: an SSIS package's name (nvarchar(260), longer than a sysname key) and its package_id.
         var packageNames = new[] { "a", "Daily.dtsx", new string('\uffff', 260), "lone \ud800 surrogate.dtsx", "Ünïcødé表.dtsx" };
         var longestPackage = ExplorerCursor.Encode("ssisPackages", new(new string('\uffff', 260), null, null, long.MaxValue));
@@ -464,7 +465,7 @@ internal static class ExplorerChecks
         var named = ExplorerCursor.Encode("ssisPackages", new("Daily.dtsx", null, null, 7));
         check(!Rejected(NameId(3, 3, 7), "ssisPackages", Keyset.NameId) && Rejected(NameId(0, 0, 7), "ssisPackages", Keyset.NameId) && Rejected(NameId(261, 261, 7), "ssisPackages", Keyset.NameId)
             && Rejected(NameId(3, 2, 7), "ssisPackages", Keyset.NameId) && Rejected(NameId(3, 4, 7), "ssisPackages", Keyset.NameId) && Rejected(NameId(3, 3, -1), "ssisPackages", Keyset.NameId)
-            && Rejected(named, "ssisPackages", Keyset.Id) && Rejected(named, "ssisPackages", Keyset.Name) && Rejected(id, "ssisPackages", Keyset.NameId)
+            && Rejected(named, "ssisPackages", Keyset.Ordinal) && Rejected(named, "ssisPackages", Keyset.Name) && Rejected(named, "ssisPackages", Keyset.SchemaName)
             && Rejected(ExplorerCursor.Encode("ssisPackages", new("Daily.dtsx", null, null)), "ssisPackages", Keyset.NameId),
             "empty, overlong, short, long, negative-id and other-keyset name-and-id cursors are rejected, and no other keyset's cursor fits it");
         check(Rejected(valid, "views", Keyset.SchemaName) && Rejected(valid, "tables", Keyset.Name) && Rejected("v2.tables." + payload, "tables", Keyset.SchemaName)
@@ -491,8 +492,7 @@ internal static class ExplorerChecks
                 Keyset.Name => "(@k1 IS NULL OR " + query.Keys[0] + " > @k1)",
                 Keyset.SchemaName => "(@k1 IS NULL OR " + query.Keys[0] + " > @k1 OR (" + query.Keys[0] + " = @k1 AND " + query.Keys[1] + " > @k2))",
                 Keyset.NameId => "(@kb IS NULL OR " + query.Keys[0] + " > @k1 OR (" + query.Keys[0] + " = @k1 AND " + query.Keys[1] + " > @kb))",
-                Keyset.Ordinal => query.Keys[0] + " > ISNULL(@kn, 0)",
-                _ => "(@kb IS NULL OR " + query.Keys[0] + " > @kb)"
+                _ => query.Keys[0] + " > ISNULL(@kn, 0)"
             };
             var ordered = query.Candidates is null
                 ? text.Contains(predicate, StringComparison.Ordinal) && text.EndsWith(" ORDER BY " + keys + ";", StringComparison.Ordinal)
@@ -501,7 +501,6 @@ internal static class ExplorerChecks
             if (!ordered) problems.Add(id + " does not order by its keyset (" + keys + ")");
             var byObject = query.Keyset == Keyset.Ordinal;
             if (byObject != objectOrder.Contains(id)) problems.Add(id + (byObject ? " keeps an ordinal order" : " does not keep the object's order"));
-            if (query.Keyset == Keyset.Id) problems.Add(id + " pages by a bare id, not by name");
             // Rows by name: the first key is the name the row shows (a schema-scoped row's schema, then its name), unless the
             // listing sorts by label (Proxies' subsystems).
             var nameKey = query.Keys[0].EndsWith(".name", StringComparison.Ordinal) && (query.Keyset != Keyset.SchemaName || query.Keys[0] == "s.name" || id == "agentJobs");
@@ -641,18 +640,19 @@ internal static class ExplorerChecks
         foreach (var (field, value) in fields) item[field] = value;
     }
 
-    /// <summary>A listing paged by a bigint id past int's range: every object of the database, labelled by its key.</summary>
+    /// <summary>A listing paged by name and a bigint id past int's range: every object of the database (names repeat across
+    /// schemas, so the id breaks ties), labelled by its id.</summary>
     internal static readonly ExplorerQuery Ids = new()
     {
-        Id = "testIds", Scope = QueryScope.Database, Keyset = Keyset.Id, From = _ => "sys.all_objects AS o", Keys = ["CONVERT(bigint, o.object_id) + 4294967296"], Select = _ => "o.name",
-        Map = row => ExplorerQueries.Node(row.Context, new ObjectRefDto("schema", row.Context.Database, Name: row.S(0)), row.Id.ToString(CultureInfo.InvariantCulture))
+        Id = "testIds", Scope = QueryScope.Database, Keyset = Keyset.NameId, From = _ => "sys.all_objects AS o", Keys = ["o.name", "CONVERT(bigint, o.object_id) + 4294967296"], Select = _ => "o.name",
+        Map = row => ExplorerQueries.Node(row.Context, new ObjectRefDto("schema", row.Context.Database, Name: row.S(0)), row.KeyId(1).ToString(CultureInfo.InvariantCulture))
     };
 
     /// <summary>One row whose label is the owner parameters the listing received: @object_name, @object_schema, @ssis_folder
     /// and @ssis_project, joined by '|' with '-' for NULL.</summary>
     internal static ExplorerQuery Echo(QueryScope scope) => new()
     {
-        Id = "testEcho" + scope, Scope = scope, Keyset = Keyset.Id, From = _ => "(SELECT CONVERT(bigint, 1) AS id) AS e", Keys = ["e.id"],
+        Id = "testEcho" + scope, Scope = scope, Keyset = Keyset.Ordinal, From = _ => "(SELECT 1 AS id) AS e", Keys = ["e.id"],
         Select = _ => "@object_name, @object_schema, @ssis_folder, @ssis_project",
         Map = row => ExplorerQueries.Node(row.Context, new ObjectRefDto("credential", Name: "echo"), string.Join("|", Enumerable.Range(0, 4).Select(index => row.S(index) ?? "-")))
     };
@@ -786,10 +786,10 @@ internal static class ExplorerChecks
         var box = new ExplorerProfile(16, false);
         check(listing.HasChildren("login", null, box) && !catalog.HasChildren("login", null, box), "a kind that lists rows of its own can expand without static folders");
 
-        // The bigint keyset renders a TOP (@take) listing that passes the lint, and the scope wrapper passes every declared parameter.
+        // The name-and-bigint keyset renders a TOP (@take) listing that passes the lint, and the scope wrapper passes every declared parameter.
         var lint = Enumerable.Range(ExplorerCatalog.MinBand, ExplorerCatalog.MaxBand - ExplorerCatalog.MinBand + 1).SelectMany(band => CatalogSql.Lint(Ids.Render(new SqlRender(band)), new SqlRender(band), true, false)).ToList();
-        check(lint.Count == 0 && Ids.Render(new SqlRender(16)).EndsWith("WHERE (@kb IS NULL OR CONVERT(bigint, o.object_id) + 4294967296 > @kb) ORDER BY CONVERT(bigint, o.object_id) + 4294967296;", StringComparison.Ordinal),
-            "a Keyset.Id listing pages by @kb and passes the lint: " + string.Join("; ", lint));
+        check(lint.Count == 0 && Ids.Render(new SqlRender(16)).EndsWith("WHERE (@kb IS NULL OR o.name > @k1 OR (o.name = @k1 AND CONVERT(bigint, o.object_id) + 4294967296 > @kb)) ORDER BY o.name, CONVERT(bigint, o.object_id) + 4294967296;", StringComparison.Ordinal),
+            "a Keyset.NameId listing pages by @k1 and @kb and passes the lint: " + string.Join("; ", lint));
         // The lint renders queries that only a kind lists, as it does a folder's.
         var bad = new ExplorerQuery
         {

@@ -189,6 +189,8 @@ export type BigQueryProjectRole = 'billing' | 'starred' | 'session'
 export const sessionProjectDetail = 'Shown for this session — star to keep in Object Explorer'
 /** Maximum ephemeral session-only projects kept per BigQuery connection. */
 const maxSessionProjectsPerConnection = 50
+/** Project ids by name, then ordinally so the order is total. */
+const compareProjectIds = (a: string, b: string): number => a.localeCompare(b, 'en', { sensitivity: 'base' }) || (a < b ? -1 : a > b ? 1 : 0)
 /** Per-principal starred BigQuery projects source (`BigQueryStarredService`). */
 export interface BigQueryStarredSource {
   readonly loaded?: boolean
@@ -2409,14 +2411,15 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (this.isBigQueryProjectStarred(connectionId, project)) return 'starred'
     return 'session'
   }
-  /** BigQuery server children: billing project first, then starred projects (deduplicated), then session-only projects. */
+  /** BigQuery server children: billing project first, then starred projects (deduplicated), then session-only projects,
+   * each group by name like every other Object Explorer list (not in the order projects were starred or added). */
   private bigQueryServerWiresFor(connectionId: string): WireNode[] | undefined {
     const connection = this.connectionOf(connectionId)
     if (!connection || connection.options.provider !== 'bigquery') return undefined
     const billing = connection.options.project
     const principal = bigQueryPrincipalOf(connection)
-    const starred = this.bigQueryStarred?.starredFor(principal) ?? []
-    const session = this.sessionProjects.get(connectionId)
+    const starred = [...this.bigQueryStarred?.starredFor(principal) ?? []].sort(compareProjectIds)
+    const session = [...this.sessionProjects.get(connectionId) ?? []].sort(compareProjectIds)
     const seen = new Set<string>([billing])
     const wires: WireNode[] = [{
       ref: { type: 'object', object: { kind: 'bqProject', name: billing } },
@@ -2427,12 +2430,10 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
       seen.add(project)
       wires.push({ ref: { type: 'object', object: { kind: 'bqProject', name: project } }, label: project, icon: 'project', hasChildren: true })
     }
-    if (session) {
-      for (const project of session) {
-        if (seen.has(project)) continue
-        seen.add(project)
-        wires.push({ ref: { type: 'object', object: { kind: 'bqProject', name: project } }, label: project, icon: 'project', hasChildren: true, detail: sessionProjectDetail })
-      }
+    for (const project of session) {
+      if (seen.has(project)) continue
+      seen.add(project)
+      wires.push({ ref: { type: 'object', object: { kind: 'bqProject', name: project } }, label: project, icon: 'project', hasChildren: true, detail: sessionProjectDetail })
     }
     return wires
   }

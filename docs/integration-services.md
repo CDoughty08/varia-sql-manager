@@ -346,7 +346,7 @@ What the checks prove:
   of one execution with none lost or duplicated, each with its event message under the same id.
 - **The tree and `ssis.describe` against the fake** (`SsisCatalogLiveChecks`, `VARIA_TEST_SQL_SCRATCH=1`): Object
   Explorer lists the fake as the catalog, its folders, projects, environments and packages (one page per package by
-  `package_id`, a 260-character name included), with names made to break out of brackets, strings, comments and LIKE
+  name, then `package_id`, a 260-character name included), with names made to break out of brackets, strings, comments and LIKE
   patterns; a listing below a folder or project that is gone, and a catalog whose database does not exist, answer
   `NOT_FOUND` (`CATALOG_MISSING` for a describe); every view reads its object, a sensitive parameter or variable without
   its value; a read under a writer's held row returns at once, the committed row under RCSI and the change without it;

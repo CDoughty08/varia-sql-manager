@@ -2,9 +2,9 @@ using System.Buffers.Binary;
 
 namespace Varia.Backend.Explorer;
 
-/// <summary>How a listing pages: by name, by (schema, name), by an ordinal such as column_id, by a bigint id, or by a name of up
-/// to 260 characters with a bigint id after it (an SSIS package's name and package_id: a package name can exceed sysname).</summary>
-internal enum Keyset { Name, SchemaName, Ordinal, Id, NameId }
+/// <summary>How a listing pages: by name, by (schema, name), by an ordinal such as column_id, or by a name of up to 260
+/// characters with a bigint id after it (an SSIS package's name and package_id: a package name can exceed sysname).</summary>
+internal enum Keyset { Name, SchemaName, Ordinal, NameId }
 
 /// <summary>The last row a page emitted; the next page starts after it.</summary>
 internal readonly record struct CursorKey(string? K1, string? K2, int? Kn, long? Kb = null);
@@ -15,13 +15,15 @@ internal readonly record struct CursorKey(string? K1, string? K2, int? Kn, long?
 internal static class ExplorerCursor
 {
     public const int MaxLength = 1650;
-    private const byte OneName = 1, TwoNames = 2, Ordinal = 3, Id = 4, NameId = 5;
+    // Tag 4 was a bare bigint id; no listing pages that way (lists page by name), so Parse refuses it.
+    private const byte OneName = 1, TwoNames = 2, Ordinal = 3, NameId = 5;
 
     public static string Encode(string queryId, CursorKey key)
     {
         var bytes = new List<byte>();
-        if (key.Kb is { } named && key.K1 is { } longName)
+        if (key.Kb is { } named)
         {
+            var longName = key.K1 ?? throw new InvalidOperationException("A bigint keyset key follows a name.");
             if (longName.Length is < 1 or > ExplorerRefs.MaxSqlServerName) throw new InvalidOperationException("A keyset name must be 1 to 260 characters.");
             bytes.Add(NameId);
             bytes.Add((byte)longName.Length);
@@ -29,13 +31,6 @@ internal static class ExplorerCursor
             foreach (var unit in longName) { bytes.Add((byte)unit); bytes.Add((byte)(unit >> 8)); }
             var buffer = new byte[8];
             BinaryPrimitives.WriteInt64LittleEndian(buffer, named);
-            bytes.AddRange(buffer);
-        }
-        else if (key.Kb is { } id)
-        {
-            bytes.Add(Id);
-            var buffer = new byte[8];
-            BinaryPrimitives.WriteInt64LittleEndian(buffer, id);
             bytes.AddRange(buffer);
         }
         else if (key.Kn is { } ordinal)
@@ -90,12 +85,6 @@ internal static class ExplorerCursor
             var ordinal = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(1));
             if (ordinal >= 0) key = new CursorKey(null, null, ordinal);
             at = 5;
-        }
-        else if (bytes[0] == Id && keyset == Keyset.Id && bytes.Length == 9)
-        {
-            var id = BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(1));
-            if (id >= 0) key = new CursorKey(null, null, null, id);
-            at = 9;
         }
         else if (bytes[0] == NameId && keyset == Keyset.NameId && bytes.Length >= 3)
         {
