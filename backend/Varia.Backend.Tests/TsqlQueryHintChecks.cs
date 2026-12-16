@@ -384,11 +384,18 @@ internal static partial class TsqlQueryHintChecks
         const string independent = "SELECT 1 UNION ALL SELECT 2; INSERT T(a) SELECT 3; INSERT T(a) VALUES (4),(5);";
         var typesOnly = await Bind(service, independent, families: ["outputType"]);
         var nullsOnly = await Bind(service, independent, families: ["nullability"]);
-        check(!typesOnly.IsIncomplete && Outputs(typesOnly).Length == 5 && typesOnly.Edges.Count == 0 &&
+        check(!typesOnly.IsIncomplete && Outputs(typesOnly).Length == 5 && typesOnly.Edges is [{ Kind: "branch" } branch] &&
+            typesOnly.Items[branch.To] is { SetType.Value.Base: "int" } &&
             Outputs(typesOnly).All(i => i is { Type.Value.Base: "int", Nullable: null }) &&
             !nullsOnly.IsIncomplete && Outputs(nullsOnly).Length == 5 && nullsOnly.Edges.Count == 0 &&
             Outputs(nullsOnly).All(i => i is { Nullable.Value: false, Type: null }),
-            "set and INSERT projections remain available with all mappings and traces disabled");
+            "independent projections retain only the branch proof required by the combined type, with no assignment");
+        var conversionOnly = await Bind(service, SetGolden, families: ["implicitConversion"]);
+        check(conversionOnly.Edges is [{ Kind: "branch" } link] &&
+            conversionOnly.Items.Where(i => i.Conversion?.Context == "set").ToArray() is [var change] &&
+            change.Scope == conversionOnly.Items[link.To].Scope && change.Span == conversionOnly.Items[link.To].Span &&
+            Outputs(conversionOnly).All(i => i.Type is null && i.SetType is null),
+            "a set conversion keeps its exact source proof independently of output labels");
         var ordinal = await Bind(service, "INSERT T(a) SELECT TOP (1) 7 AS n ORDER BY 1", families: ["ordinal"]);
         check(ordinal.Edges.Count == 0 && ordinal.Items.Last() is { Kind: "ordinal", Clause: "orderBy" },
             "ordinal labels need no INSERT mapping");
@@ -419,7 +426,8 @@ internal static partial class TsqlQueryHintChecks
             "a focused INSERT retains the CTE, derived projection and local sort position with mapping and trace disabled");
         var scopedSet = await Bind(service, "WITH c AS (SELECT 1 AS n) SELECT d.n FROM (SELECT n FROM c) d " +
             "UNION ALL SELECT 2 AS last_value ORDER BY 1", families: ["outputType", "ordinal"]);
-        check(scopedSet.Edges.Count == 0 && scopedSet.Items.All(i => i.Kind != "ordinal") &&
+        check(scopedSet.Edges is [{ Kind: "branch" } proof] && scopedSet.Items[proof.To].SetType?.Value?.Base == "int" &&
+            scopedSet.Items.All(i => i.Kind != "ordinal") &&
             Outputs(scopedSet).Length == 4 && Outputs(scopedSet).All(i => i.Type?.Value?.Base == "int"),
             "a final set-wide sort never uses a branch's local ordinal or hides independent nested types");
         var broken = await Bind(service, "INSERT T(a) SELECT 1 UNION ALL SELECT 2 UNION ALL " +
@@ -707,8 +715,9 @@ internal static partial class TsqlQueryHintChecks
             [{ Type: null }, { Type: null, Nullable: null }, { Type: null }, { Type.Value: { Precision: 18, Scale: 2 } }],
             "respect case, alias shadowing, absent typed details and invalid Unicode widths");
         var indexedSet = await Bind(service, "SELECT Id FROM Thing UNION SELECT Id FROM Thing", id, ["outputType"]);
-        check(indexedSet.Edges.Count == 0 && Outputs(indexedSet) is
-            [{ Type: { Evidence: "index", Value.Base: "int" } }, { Type: { Evidence: "index", Value.Base: "int" } }],
+        check(indexedSet.Edges is [{ Kind: "branch" }] && Outputs(indexedSet) is
+            [{ Type: { Evidence: "index", Value.Base: "int" }, SetType: { Evidence: "inferred", Value.Base: "int" } },
+                { Type: { Evidence: "index", Value.Base: "int" } }],
             "independent branch labels use each branch's own hot indexed type");
         foreach (var sql in new[] { "SELECT t.Id FROM (SELECT Id FROM Thing) t",
             "SELECT Id INTO #T FROM Thing; SELECT Id FROM #T", "WITH Thing AS (SELECT Id FROM app.Thing) SELECT Id FROM Thing" })

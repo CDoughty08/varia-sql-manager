@@ -62,10 +62,11 @@ Turn on **Include source nullability** to see
 ### Compare SQL Server input and destination types
 
 For `INSERT INTO Contacts (PostalCode) SELECT zip FROM Customers`, **Show target type** can add the
-declared type of `PostalCode` to the destination label. The editor needs an explicit target list and a
-known type from a local declaration or the available index. A CTE can hide a table with the same name.
-In that case the editor omits the destination type. You can still see types on the input expressions
-with **INSERT destination** turned off.
+declared type of `PostalCode` to the destination label. The editor uses a known type from a local
+declaration, a `SELECT INTO` projection or the available index. If you omit the target list, **Include
+omitted target lists** also requires a proven order for the writable columns. A CTE can hide a table
+with the same name. In that case the editor omits the destination type. You can still see types on
+the input expressions with **INSERT destination** turned off.
 
 For positional `UNION`, `INTERSECT` and `EXCEPT`, choose **Show types** in the set mapping settings to see
 the combined result. For example, `SELECT 1 AS id UNION ALL SELECT CAST(2 AS bigint)` combines an

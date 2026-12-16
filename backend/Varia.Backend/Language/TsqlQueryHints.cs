@@ -280,11 +280,18 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             SourceFree: (trace || lineage) && SourceFree(expression) ? true : null);
         if (EvaluateTypes && category is FunctionCall { CallTarget: null } call)
             item = item with { Computation = Computation(call) };
-        // Set mapping may need an input's type while output labels are off. Include preceding
-        // definitions but do not probe unrelated top-level SELECT lists or INSERT VALUES rows.
+        // Mapping can need types even when output labels are off. Compile the defining SELECT INTO
+        // and its nested scopes for later INSERT targets, without probing ordinary VALUES or SELECT inputs.
         var owner = slots[scope].Item;
-        var infer = EvaluateTypes || sets && (owner.DeclarationKind is not null || owner.Parent is not null && owner.ValuesRow is null);
+        var infer = EvaluateTypes || inserts && InTempDefinition(owner) ||
+            sets && (owner.DeclarationKind is not null || owner.Parent is not null && owner.ValuesRow is null);
         slots.Add((item, infer ? Compile(expression, inputs ?? [], scope) : null));
+    }
+
+    private bool InTempDefinition(QueryHintItem scope)
+    {
+        while (scope.Parent is { } parent) scope = slots[parent].Item;
+        return scope.DeclarationKind == "temp";
     }
 
     private void OrderBy(OrderByClause orderBy, int scope, int first, int count)

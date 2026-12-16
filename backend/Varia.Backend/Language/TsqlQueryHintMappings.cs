@@ -179,7 +179,8 @@ internal sealed partial class TsqlQueryHints
         if (!matches) return;
         if (destination > 0 && (inserts || trace || conversions)) Pair("assigns", starts[0], root + 1, width);
         if (types || sets || conversions) afterValues.Add(() => Results(starts, width, destination > 0 ? root + 1 : null));
-        if (!route) return;
+        // A combined type or set conversion needs the exact branch links that prove its result slot.
+        if (!route && !types && !conversions) return;
         foreach (var other in starts.Skip(1)) Pair("branch", other, starts[0], width);
     }
 
