@@ -83,7 +83,7 @@ const sameLabels = (items: readonly QueryHintLabel[], previous?: readonly QueryH
     const old = previous[i]
     return old.kind === label.kind && old.line === label.line && old.column === label.column && old.label === label.label &&
       old.evidence === label.evidence && old.priority === label.priority && old.projection === label.projection &&
-      old.statement === label.statement && old.action === label.action && old.icon === label.icon
+      old.statementScope === label.statementScope && old.statement === label.statement && old.action === label.action && old.icon === label.icon
   })
 const heldKeys = (event: KeyDownEvent, gesture: SettingsValues['textEditor.queryHints.hold']) =>
   !event.metaKey && event.altKey && !event.getModifierState?.('AltGraph') &&
@@ -360,9 +360,9 @@ export class QueryHintController implements Disposable {
     const overlay = facts && run && values['textEditor.queryHints.resultSchema'] ? runOverlay(facts, run) : undefined
     const items: QueryHintLabel[] = facts ? projectionLabels(facts, {
       text: model.getValue(), caret, selections, settings: values, view, overlay
-    }).map(({ id: kind, anchor, label, evidence, projection, priority }) => {
+    }).map(({ id: kind, anchor, label, evidence, projection, statementScope, priority }) => {
       const { lineNumber, column } = model.getPositionAt(anchor)
-      return { kind, line: lineNumber, column, label, evidence, projection, priority }
+      return { kind, line: lineNumber, column, label, evidence, statementScope, ...projection !== undefined && { projection }, priority }
     }) : []
     let refresh: number | undefined
     if (run && runs && (!facts || facts.items.length <= limit)) items.push(...runLabels(run, {

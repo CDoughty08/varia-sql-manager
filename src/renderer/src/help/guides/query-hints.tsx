@@ -16,7 +16,8 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
     </>,
     choose: <>
       <p>Start with <SettingRef id="textEditor.queryHints.enabled" />. Choose visibility separately for <SettingRef id="textEditor.queryHints.outputType.mode" />, <SettingRef id="textEditor.queryHints.nullability.mode" /> and <SettingRef id="textEditor.queryHints.ordinal.mode" />.</p>
-      <p>Choose Always for types to see every known direct column. Use <SettingRef id="textEditor.queryHints.appearance.align" /> to line up labels across neighboring rows.</p>
+      <p>Choose Always for types to see every known direct column. Use <SettingRef id="textEditor.queryHints.appearance.align" /> to line up labels.</p>
+      <p>Choose <strong>Statement</strong> to align output labels with positions in <code>ORDER BY</code> and, in GoogleSQL, <code>GROUP BY</code>. Choose <strong>Projection group</strong> for consecutive outputs only, <strong>Editor</strong> to align across queries, or <strong>Off</strong> to keep each label beside its expression.</p>
       <p>Override visibility by engine, or use <CommandRef id="editor.setQueryHintMode" context="queryEditor" /> for one tab. Silence that tab with <CommandRef id="editor.toggleQueryHints" context="queryEditor" />.</p>
       <p>Open <SettingRef id="textEditor.queryHints.appearance.style" /> to set a common style, size and opacity. To put brackets around types alone, select <strong>Output type</strong> under <strong>Customize a hint</strong> and choose <strong>Brackets</strong>. The preview shows <code>[tinyint]</code>. Choose <strong>Inherit</strong> to follow the shared style again.</p>
       <p>Check the previews on both built-in themes. Pick a color for either theme or clear the field to follow the theme. <strong>Reset appearance</strong> restores that hint’s defaults and keeps its visibility.</p>

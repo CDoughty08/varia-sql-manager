@@ -12,7 +12,7 @@ export function queryHintTestHook(workbench: Workbench) {
   const appearance = (options: Partial<QueryHintAppearance>) => Object.fromEntries(controls.map(def => {
     const key = def.key.slice(def.key.lastIndexOf('.') + 1) as keyof QueryHintAppearance
     const parsed = valueSchema(def).safeParse(options[key])
-    return [key, parsed.success ? parsed.data : key === 'align' ? true : def.default]
+    return [key, parsed.success ? parsed.data : def.default]
   })) as Omit<QueryHintAppearance, 'overrides'>
   let active: { id: string, view: QueryHintView } | undefined
   const dispose = () => { active?.view.dispose(); active = undefined }

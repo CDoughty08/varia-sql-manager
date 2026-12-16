@@ -5,6 +5,7 @@ import { minimumFontSize, spaceScale } from '../../../shared/theme/metrics'
 import { editorHintAppearance, formatHint } from '../../../shared/theme/query-hints'
 import type { Disposable } from '../core/types'
 import { monoFontFamily } from '../fonts'
+import { googleSqlLanguageId } from '../languages/googlesql'
 import type { QuickInputService } from '../quickinput/QuickInputService'
 import { hintColumn, hintOpacity, hintRows, inlineLabel, prepareHints, wrappedCells, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
 import { queryHintTag, queryHintViews } from './query-hint-target'
@@ -143,11 +144,20 @@ export function renderQueryHints(
     if (disposed || frame !== undefined) return
     frame = win.requestAnimationFrame(() => { frame = undefined; paint() })
   }
+  // The view owns one immutable set of labels and model revision. Retain measurements
+  // across scroll frames so editor alignment does not remeasure every offscreen hint.
+  const inline = new Map<QueryHintLabel, { content: string, width: number, leading: number }>()
+  const offsets = new Map<number, number>()
+  const remeasure = () => {
+    inline.clear()
+    offsets.clear()
+    queue()
+  }
   const listeners = [
     editor.onWillChangeModel(dispose), editor.onDidChangeModelContent(dispose), editor.onDidChangeModelLanguage(dispose),
     editor.onDidDispose(dispose), model.onWillDispose(dispose), editor.onDidCompositionStart(dispose),
-    editor.onDidChangeHiddenAreas(queue), editor.onDidLayoutChange(queue), editor.onDidChangeConfiguration(queue),
-    editor.onDidChangeModelOptions(queue),
+    editor.onDidChangeHiddenAreas(queue), editor.onDidLayoutChange(queue), editor.onDidChangeConfiguration(remeasure),
+    editor.onDidChangeModelOptions(remeasure),
     editor.onDidScrollChange(e => { if (e.scrollTopChanged || e.scrollLeftChanged) queue() })
   ]
   if (appearance.hideCaret) listeners.push(editor.onDidChangeCursorPosition(queue))
@@ -175,10 +185,6 @@ export function renderQueryHints(
     const tabSize = model!.getOptions().tabSize
     const size = Math.max(minimumFontSize, Math.min(appearance.fontSize, lineHeight))
     const wrappingColumn = editor.getOption(monaco.editor.EditorOption.wrappingInfo).wrappingColumn
-    const rows = hintRows(hints, appearance, {
-      ranges: editor.getVisibleRanges(), width, spaceWidth, wrappingColumn, hiddenLine: hidden(),
-      text: line => model!.getLineContent(line), offset: (line, column) => editor.getOffsetForColumn(line, column)
-    })
     let measuring = 0
     const measure = (value: string, px = size) => {
       if (context && measuring !== px) {
@@ -188,6 +194,32 @@ export function renderQueryHints(
       return context?.measureText(value).width ?? value.length * spaceWidth
     }
     const fitSize = (px: number) => Math.max(minimumFontSize, Math.min(px, lineHeight))
+    // Measure and draw the identical, clipped text at each label's own font size.
+    function contentFor(item: QueryHintLabel) {
+      const cached = inline.get(item)
+      if (cached) return cached
+      const look = styleOf(item), px = fitSize(look.fontSize)
+      const clipped = inlineLabel(item.label, appearance, value => measure(value, px), look.style)
+      const tail = look.style === 'softFill' ? '\u00a0' : ''
+      const content = clipped ? '\u00a0' + clipped.replaceAll(' ', '\u00a0') + tail : ''
+      const result = { content, width: measure(content, px), leading: measure('\u00a0', px) }
+      inline.set(item, result)
+      return result
+    }
+    const rows = hintRows(hints, appearance, {
+      ranges: editor.getVisibleRanges(), width, spaceWidth, wrappingColumn, hiddenLine: hidden(),
+      text: line => model!.getLineContent(line),
+      offset: (lineNumber, column, visible) => {
+        // Only single-anchor lines qualify. Prefer measured offsets even once the row scrolls away.
+        const actual = visible ? editor.getOffsetForColumn(lineNumber, column) : -1
+        const x = actual >= 0 ? actual : offsets.get(lineNumber) ??
+          (editor.getVisibleColumnFromPosition({ lineNumber, column }) - 1) * spaceWidth
+        offsets.set(lineNumber, x)
+        return x
+      },
+      labelWidth: item => contentFor(item).width, leadingWidth: item => contentFor(item).leading,
+      hashComments: model!.getLanguageId() === googleSqlLanguageId
+    })
     const decorations: Monaco.editor.IModelDeltaDecoration[] = []
     const css: string[] = []
     const painted = new Map<ReturnType<typeof styleOf>, string>()
@@ -206,34 +238,35 @@ export function renderQueryHints(
       // A projection on a wrapping line may only spend the remaining cells. Avoid creating new visual lines.
       let cells = wrappingColumn < 0 ? Infinity : wrappingColumn - wrappedCells(text, tabSize, wide)
       const lastTab = wrappingColumn < 0 ? -1 : text.lastIndexOf('\t')
-      for (const item of row.labels) {
+      let gap = row.gap
+      for (const [index, item] of row.labels.entries()) {
         const column = hintColumn(text, item)
         const look = styleOf(item), px = fitSize(look.fontSize)
-        const tail = look.style === 'softFill' ? '\u00a0' : ''
-        const clipped = inlineLabel(item.label, appearance, value => measure(value, px), look.style)
-        if (!clipped) { row.overflow.push(item); continue }
-        const content = '\u00a0' + clipped.replaceAll(' ', '\u00a0') + tail
+        const { content, width: hintWidth } = contentFor(item)
+        if (!content) { row.overflow.push(item); continue }
         if (wrappingColumn >= 0) {
           // Monaco wraps injected text at the editor font's cell widths. A later tab can advance to the next stop.
           const columns = wrappedCells(content, tabSize, wide)
           const tab = lastTab >= column - 1 ? tabSize - 1 : 0
-          const cost = Math.max(columns, Math.ceil(measure(content, px) / spaceWidth)) + tab
+          const cost = Math.max(columns, Math.ceil(hintWidth / spaceWidth)) + tab
           if (cost > cells) { row.overflow.push(item); continue }
           cells -= cost
         }
         const key = `${id}-${decorations.length}`
         // An independent spacer leaves the original caret at the left edge, even when remeasuring after scroll.
         const tag = { cursorStops: monaco.editor.InjectedTextCursorStops.None, attachedData: queryHintTag, inlineClassNameAffectsLetterSpacing: true }
-        if (row.gap) css.push(`.monaco-editor .${key}.query-hint-gap { display: inline-block; width: ${row.gap}px; }`)
+        if (gap) css.push(`.monaco-editor .${key}.query-hint-gap { display: inline-block; width: ${gap}px; }`)
+        if (row.spaces[index]) css.push(`.monaco-editor .${key}.query-hint-inline { margin-inline-start: ${row.spaces[index]}px; }`)
         hover.set(key, `${item.label} · ${describe(item)}`)
         decorations.push({
           range: { startLineNumber: line, endLineNumber: line, startColumn: column, endColumn: column },
           options: {
             showIfCollapsed: true,
-            before: row.gap ? { ...tag, content: '\u00a0', inlineClassName: `query-hint-gap ${key}` } : undefined,
-            after: { ...tag, content, inlineClassName: `query-hint-inline ${id} ${key} ${inlineClass(look, px)}` }
+            before: gap ? { ...tag, content: '\u00a0', inlineClassName: `query-hint-gap ${key}` } : undefined,
+            after: { ...tag, content, inlineClassName: `query-hint-inline ${id} ${key} ${inlineClass(look, px)}${look.style === 'softFill' ? ' query-hint-soft' : ''}` }
           }
         })
+        gap = 0
       }
     }
     const rules = css.join('\n')

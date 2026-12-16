@@ -36,23 +36,27 @@ it('registers the working projection controls and no future settings', () => {
   }
   expect(defaultSettings['textEditor.queryHints.enabled']).toBe(true)
   expect(defaultSettings['textEditor.queryHints.defaultMode']).toBe('smart')
+  expectTypeOf<SettingsValues[typeof align]>().toEqualTypeOf<'off' | 'projection' | 'statement' | 'editor'>()
+  expect(defaultSettings[align]).toBe('statement')
+  expect(settingsPatchSchema.safeParse({ [align]: true }).success).toBe(false)
 })
 
 it('guards all keys in a mixed save from first touch, including unfinished numbers, and skips session fallbacks', () => {
-  const session = { ...defaultSettings, [output]: 'off' as const, [size]: 8 }
-  const start = startOptionsEdit(session, defaultSettings)
+  const stored = { ...defaultSettings, [align]: 'off' as const }
+  const session = { ...stored, [output]: 'off' as const, [size]: 8 }
+  const start = startOptionsEdit(session, stored)
   expect(start.draft[output]).toBe('inherit')
   expect(start.draft[size]).toBe(8)
-  const first = editOptions(start, draft => ({ ...draft, [gap]: '', [align]: true, [size]: 3 }))
-  const saved = { ...defaultSettings, [gap]: 21, [size]: 6, [width]: 180 }
+  const first = editOptions(start, draft => ({ ...draft, [gap]: '', [align]: 'statement', [size]: 3 }))
+  const saved = { ...stored, [gap]: 21, [size]: 6, [width]: 180 }
   const second = followOptions(first, saved, saved)
   expect(second.draft[width]).toBe(180)
   expect(second.draft[gap]).toBe('')
   const done = editOptions(second, draft => ({ ...draft, [gap]: 16 }))
   const write = optionsWrite(done, done.draft as SettingsValues)
   expect(write).toEqual({
-    patch: { [align]: true, [gap]: 16, [size]: 3 },
-    expected: { [align]: false, [gap]: 20, [size]: defaultSettings[size] }
+    patch: { [align]: null, [gap]: 16, [size]: 3 },
+    expected: { [align]: 'off', [gap]: 20, [size]: defaultSettings[size] }
   })
   expect(guardedSettingsPatchSchema.safeParse(write).success).toBe(true)
 })
@@ -173,17 +177,20 @@ describe('Query Hints in Tools › Options', () => {
   })
 
   it('uses the same dependent rows in Search, Modified and Appearance and never blocks Apply on a hidden number', async () => {
-    const { update } = await mount('appearance')
+    const { update } = await mount('appearance', { [align]: 'off' })
+    expect([...field(align)!.querySelectorAll('option')].map(option => [option.value, option.textContent])).toEqual([
+      ['off', 'Off'], ['projection', 'Projection group'], ['statement', 'Statement'], ['editor', 'Editor']
+    ])
     expect(field(gap)).toBeNull()
     await search('Maximum alignment gap')
     expect(field(gap)).toBeNull()
     await search('')
-    await click(field(align)!)
+    await enter(field(align)!, 'editor')
     await enter(field(gap)!, '12')
     await click(button('Modified (2)'))
     expect(field(gap)?.value).toBe('12')
     await enter(field(gap)!, '')
-    await click(field(align)!)
+    await enter(field(align)!, 'off')
     expect(field(gap)).toBeNull()
     await click(button('Apply'))
     expect(update).toHaveBeenCalledExactlyOnceWith({ [gap]: 12 }, { [gap]: 20 })

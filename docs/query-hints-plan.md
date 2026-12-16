@@ -134,7 +134,7 @@ boolean rules. Test identical applicability in regular, Search and Modified view
 | `textEditor.queryHints.outputType.bigquery.mode` | `onDemand` | Show BigQuery types on request |
 | `textEditor.queryHints.nullability.mode` | `off` | Keep types and hide nullable markers |
 | `textEditor.queryHints.insertTarget.mode` | `statement` | Only map the current INSERT |
-| `textEditor.queryHints.appearance.align` | `true` | Align compatible consecutive projections |
+| `textEditor.queryHints.appearance.align` | `statement` | Align output and ordinal hints within each statement |
 | `textEditor.queryHints.appearance.style` | `softFill` | Tint the background of labels that inherit the shared style |
 | `textEditor.queryHints.outputType.appearance.style` | `brackets` | Show `[tinyint]` without changing the style of other hints |
 | `textEditor.queryHints.run.mode` | `off` | Omit the Run action and keep output links |
@@ -413,8 +413,10 @@ model reuse with identical URI/version or line count, and rebind. Account for Mo
 Verify caret and scroll stability. Use one renderer per fact.
 
 Place a muted hint after an alias and trailing comma, before a line comment. With leading commas attach to the expression
-on its own line. Align only consecutive single-item lines within a projection, using measured editor columns. Fall back
-to compact placement for tabs, multiple items per line, wrap, narrow windows and excessive padding. Never insert
+on its own line. By default, align trailing projection and ORDER BY or GROUP BY ordinal hints within each statement.
+Let users align across queries in the same editor, align only consecutive outputs in each projection, or turn alignment off.
+Measure editor columns and line up additional labels where space permits. Fall back to compact placement
+for tabs, multiple items per line, wrap, narrow windows and excessive padding. Never insert
 alignment spaces into the model. Keep actions out of selection, text hit-testing, drag operations, model ranges and
 SQL. Check zoom, folds, sticky scroll, IME composition, multi-cursor edits and very wide glyphs. Maintain the
 11 px hint floor even with 8 px editor text. Tag hint hits and exclude them from `bindDefinitionPointer` hover

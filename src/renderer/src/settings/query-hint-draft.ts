@@ -21,7 +21,7 @@ function applies(row: HintRow, filter: Filter) {
 /** Same applicability in Options, Search and Modified. Leave disabled hints configurable while the master is off. */
 function applicable(row: HintRow, values: HintOverrides) {
   switch (row.def.key) {
-    case 'textEditor.queryHints.appearance.maxGap': return values['textEditor.queryHints.appearance.align']
+    case 'textEditor.queryHints.appearance.maxGap': return (values['textEditor.queryHints.appearance.align'] ?? 'off') !== 'off'
     case 'textEditor.queryHints.describeSchema.inline': return values['textEditor.queryHints.describedSchema']
     case 'textEditor.queryHints.ordinal.maxLength': return values['textEditor.queryHints.ordinal.expression'] === 'expression'
     default: return true

@@ -9,7 +9,9 @@ import {
 const snapshot = page => page.evaluate(() => window.__variaQueryHints.snapshot())
 const mount = (page, items, options) => page.evaluate(({ items, options }) => window.__variaQueryHints.mount(items, options), { items, options })
 const dispose = page => page.evaluate(() => window.__variaQueryHints.dispose())
-const anchor = (line, column, label) => ({ line, column, label, evidence: 'Indexed column', projection: 1 })
+const anchor = (line, column, label, kind = 'outputType') =>
+  ({ line, column, label, kind, evidence: 'Indexed column', projection: 1, statementScope: 1 })
+const linedUp = (...xs) => xs.every(Number.isFinite) && Math.max(...xs) - Math.min(...xs) <= 2
 
 /** Inspect the painted glyph position, excluding padding used to align short expressions. */
 async function positions(labels) {
@@ -46,13 +48,13 @@ export async function checkQueryHintEditor(page, mod, application) {
   expect(original.text.replaceAll('\r\n', '\n')).toBe(sql)
   const items = [anchor(2, 6, 'tinyint'), anchor(3, 18, 'varchar(64)'), anchor(4, 10, 'decimal(12,2)')]
   const action = { line: 1, column: 1, statement: true, label: 'View results', evidence: 'Retained result' }
-  expect(await mount(page, [...items, action], { align: true })).toBe(true)
+  expect(await mount(page, [...items, action], { align: 'projection' })).toBe(true)
   await expect(labels).toHaveCount(3)
   await expect(queryHintActions(page).filter({ hasText: 'View results' })).toBeVisible()
   await expect(editorLines(page).nth(2)).toHaveText(/customer_name,\s+varchar\(64\)\s+--\s+billing\s+contact/)
   await expect.poll(async () => {
     const xs = await positions(labels)
-    return xs.length === 3 && xs.every(x => x !== null) && Math.max(...xs) - Math.min(...xs) <= 2
+    return xs.length === 3 && linedUp(...xs)
   }).toBe(true)
   const { text, version, selections, scrollLeft, scrollTop } = original
   expect(await snapshot(page)).toMatchObject({ text, version, selections, scrollLeft, scrollTop })
@@ -69,7 +71,7 @@ export async function checkQueryHintEditor(page, mod, application) {
   await expect(editorTextbox(page)).toBeFocused()
   expect(await snapshot(page)).toMatchObject({ text, version, selections, scrollLeft, scrollTop })
 
-  expect(await mount(page, [...items, action, { ...action, label: 'View history' }], { align: false, actionCap: 1 })).toBe(true)
+  expect(await mount(page, [...items, action, { ...action, label: 'View history' }], { align: 'off', actionCap: 1 })).toBe(true)
   await expect(queryHintOverflow(page)).toBeVisible()
   await expect.poll(async () => {
     const xs = await positions(labels)
@@ -86,7 +88,61 @@ export async function checkQueryHintEditor(page, mod, application) {
   await page.keyboard.press(`${mod}+V`)
   await expect.poll(async () => (await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(sql)
   await dispose(page)
+  await checkAlignedMultiple(page, mod, application)
   console.log('Query hints preserve SQL, selection and scroll and support aligned and compact layouts, inspection and overflow.')
+}
+
+async function checkAlignedMultiple(page, mod, application) {
+  const sql = 'SELECT\n    a,\n    b,\n    cde\nFROM dbo.SampleOrders\nORDER BY 2'
+  await pasteScript(page, mod, application, sql)
+  await page.keyboard.press('Escape')
+  const labels = queryHintLabels(page)
+  const items = [
+    anchor(2, 6, 'tinyint'),
+    anchor(3, 6, 'varchar(64)'), anchor(3, 6, 'nullable', 'nullability'),
+    anchor(4, 8, 'decimal(12,2)'), anchor(4, 8, 'nullable', 'nullability'),
+    { line: 6, column: 11, label: 'b', kind: 'ordinal', evidence: 'ORDER BY position 2', statementScope: 1 }
+  ]
+  const show = async (sites, align) => {
+    const { text, version, selections } = await snapshot(page)
+    expect(await mount(page, sites, align ? { align } : undefined)).toBe(true)
+    await expect(labels).toHaveText(sites.map(item => item.label))
+    await expect.poll(async () => {
+      const xs = await positions(labels)
+      if (xs.length !== sites.length || !xs.every(Number.isFinite)) return false
+      const [a, b, bNull, cde, cdeNull, ordinal, next] = xs
+      if (!linedUp(a, b, cde) || !linedUp(bNull, cdeNull)) return false
+      if (align === 'projection') return ordinal - a > 4
+      if (!linedUp(a, b, cde, ordinal)) return false
+      return next === undefined || (align === 'editor' ? linedUp(a, next) : next - a > 20)
+    }).toBe(true)
+    // Measure the visible gap between tints independently of the two columns of text.
+    const pairs = await labels.evaluateAll(nodes => [1, 3].map(i => {
+      const type = nodes[i].getBoundingClientRect(), nullable = nodes[i + 1].getBoundingClientRect()
+      const inset = node => Number(/^inset\(0px ([\d.]+)px(?: round .+)?\)$/.exec(getComputedStyle(node).clipPath)?.[1])
+      return { gap: nullable.left - type.right + inset(nodes[i]) + inset(nodes[i + 1]), dy: nullable.top - type.top }
+    }))
+    for (const { gap, dy } of pairs) {
+      expect(gap).toBeGreaterThanOrEqual(5)
+      expect(Math.abs(dy)).toBeLessThanOrEqual(1)
+    }
+    await expect.poll(() => painted(labels)).toMatchObject(sites.map(() => ({ fill: 9 })))
+    expect(await snapshot(page)).toMatchObject({ text, version, selections })
+  }
+  await show(items)
+  await captureEditor(page, 'aligned-multiple')
+  await show(items, 'projection')
+  await captureEditor(page, 'aligned-group')
+  await dispose(page)
+
+  const next = 'SELECT invoice_total'
+  await pasteScript(page, mod, application, sql + ';\n\n' + next + '\nFROM dbo.Invoices')
+  await page.keyboard.press('Escape')
+  const batch = [...items, { ...anchor(8, next.length + 1, 'money'), projection: 2, statementScope: 2 }]
+  await show(batch)
+  await show(batch, 'editor')
+  await captureEditor(page, 'aligned-editor', 210)
+  await dispose(page)
 }
 
 export async function checkQueryHintHover(page, languageCalls) {
@@ -132,9 +188,9 @@ const imagePath = name => 'artifacts/query-hints-' + name + '.png'
 const labels = page => queryHintLabels(page)
 const option = (page, label) => quickInputRows(page).filter({ hasText: label })
 
-async function captureEditor(page, name) {
+async function captureEditor(page, name, height = 170) {
   const box = await editorSurface(page).boundingBox()
-  await page.screenshot({ path: imagePath(name), clip: { ...box, width: Math.min(box.width, 720), height: Math.min(box.height, 170) } })
+  await page.screenshot({ path: imagePath(name), clip: { ...box, width: Math.min(box.width, 720), height: Math.min(box.height, height) } })
 }
 
 async function settings(page, values) {
@@ -195,7 +251,15 @@ async function checkLabelStyles(page, complete) {
     await captureEditor(page, 'style-' + name)
   }
 
-  // Change one control at a time. The nullable label and ordinal must keep their own appearance.
+  // Verify both size overrides before comparing alignment. Monaco can cap the larger one at line height.
+  await settings(page, { 'outputType.appearance.fontSize': '11', 'ordinal.appearance.fontSize': '19' })
+  await expect.poll(async () => {
+    const [first, second, nullable, order] = await painted(all)
+    const [a, b, , ordinal] = await positions(all)
+    return first?.size === 11 && second?.size === 11 && nullable?.size === base[2].size &&
+      order?.size > base[3].size && order.size <= 19 && linedUp(a, b, ordinal)
+  }).toBe(true)
+  await settings(page, { 'ordinal.appearance.fontSize': null })
   await settings(page, { 'outputType.appearance.fontSize': '15' })
   const larger = { ...base[0], size: 15 }
   await expect.poll(() => painted(all)).toEqual([larger, larger, ...base.slice(2)])
@@ -336,8 +400,14 @@ async function configure(page, application, failures) {
 
   await move('appearance', 'Appearance')
   await configureAppearance(ui, capture)
-  await ui.control('appearance.align').check()
-  await expect(ui.control('appearance.maxGap')).toBeEnabled()
+  const align = ui.control('appearance.align')
+  await expect(align).toHaveValue('statement')
+  await align.selectOption('off')
+  await expect(ui.control('appearance.maxGap')).toHaveCount(0)
+  for (const mode of ['projection', 'editor', 'statement']) {
+    await align.selectOption(mode)
+    await expect(ui.control('appearance.maxGap')).toBeEnabled()
+  }
   await ui.control('appearance.labels').fill('1')
   await expect(ui.control('appearance.opacity')).toHaveAttribute('min', '70')
   await capture('appearance')
@@ -547,17 +617,18 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await expect(editorLines(page).nth(1)).toHaveText(/^\s*a,\s+tinyint\s*$/)
   await expect(editorLines(page).nth(2)).toHaveText(/^\s*b\s+varchar\(64\)\s*$/)
   expect((await requests()).at(-1).params).toMatchObject({ families: ['outputType'], context: { providerId: 'sqlserver', connectionId, database: 'AppData' } })
-  await captureEditor(page, 'output-types')
   const active = (await requests()).length
   const gap = async () => {
     const xs = await positions(labels(page))
     return xs.length === 2 && xs.every(x => x !== null) ? Math.abs(xs[0] - xs[1]) : NaN
   }
-  await settings(page, { 'appearance.align': true })
   await expect.poll(gap).toBeLessThanOrEqual(2)
   await captureEditor(page, 'output-types-aligned')
-  await settings(page, { 'appearance.align': null })
+  await settings(page, { 'appearance.align': 'off' })
   await expect.poll(gap).toBeGreaterThan(2)
+  await captureEditor(page, 'output-types')
+  await settings(page, { 'appearance.align': null })
+  await expect.poll(gap).toBeLessThanOrEqual(2)
   expect(await requests()).toHaveLength(active)
   await palette(page, 'Inspect Query Hints')
   await expect(quickInputBox(page)).toBeFocused()
@@ -628,6 +699,12 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   })
   const complete = ['tinyint', 'varchar(64)', 'nullable', 'b']
   await expect(labels(page)).toHaveText(complete)
+  await editorTextbox(page).focus()
+  await page.keyboard.press(`${mod}+Home`)
+  await expect.poll(async () => {
+    const [a, b, nullable, ordinal] = await positions(labels(page))
+    return linedUp(a, b, ordinal) && nullable > b
+  }).toBe(true)
   await captureEditor(page, 'sqlserver')
   const analyzed = (await requests()).length
   await checkLabelStyles(page, complete)
@@ -682,6 +759,10 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   // Keep global types disabled. The saved BigQuery override must survive the restart.
   await settings(page, { enabled: true, 'outputType.mode': 'off', 'nullability.mode': 'off' })
   await expect(labels(page)).toHaveText(['INT64', 'STRING', 'customer'])
+  await expect.poll(async () => {
+    const xs = await positions(labels(page))
+    return xs.length === 3 && linedUp(...xs)
+  }).toBe(true)
   await captureEditor(page, 'bigquery')
   const calls = (await languageCalls('language.queryHints')).slice(disabled)
   expect(calls.at(-1).params).toMatchObject({ families: ['ordinal', 'outputType'], context: { providerId: 'bigquery', connectionId } })

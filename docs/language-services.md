@@ -96,8 +96,14 @@ shared setting. Pick separate dark and light colors or enter a six-digit hex val
 Clear either field to follow that theme again. The previews show contrast against the built-in themes.
 Aim for at least 4.5:1 and check the editor if you use a custom theme.
 
-**Reset appearance** clears just that hint's overrides and keeps its visibility. Use **Layout and visibility**
-for alignment, spacing and label limits. See [the settings reference](settings.md) for individual controls.
+**Reset appearance** clears just that hint's overrides and keeps its visibility.
+
+Under **Layout and visibility**, **Alignment** defaults to **Statement**. This lines up trailing output
+labels with position hints in `ORDER BY` and, in GoogleSQL, `GROUP BY` within each statement. Choose
+**Projection group** to align only consecutive outputs within each projection, **Editor** to align across
+queries in the editor, or **Off** to keep hints beside their expressions. Additional columns of labels
+line up where space allows. When alignment is on, **Maximum alignment gap** limits the space between SQL and labels.
+See [the settings reference](settings.md) for individual controls.
 
 ## Using IntelliSense
 

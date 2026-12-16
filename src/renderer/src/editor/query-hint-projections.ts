@@ -20,6 +20,7 @@ export interface ProjectionLabel {
   readonly span: Span
   readonly anchor: number
   readonly projection?: number
+  readonly statementScope?: number
   readonly label: string
   readonly evidence: string
   readonly priority: number
@@ -100,14 +101,24 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
   const limit = Math.min(queryHintLimits.items, settings['textEditor.queryHints.maxItems'] ?? queryHintLimits.items)
   if (graph.provider !== view.provider || graph.items.length > limit || !settings['textEditor.queryHints.enabled'] || view.muted) return labels
   const byId = new Map(graph.items.map(item => [item.id, item]))
-  const current = activeScope(graph.items.filter(node => node.kind === 'scope'), caret, text.length)
+  const scopes = graph.items.filter(node => node.kind === 'scope')
+  // Validated owners precede their children. Resolve once for the snapshot, including offscreen scopes.
+  const roots = new Map<number, number>()
+  for (const scope of scopes) {
+    const root = scope.parent === undefined ? scope.id : roots.get(scope.parent)
+    if (root !== undefined) roots.set(scope.id, root)
+  }
+  const current = activeScope(scopes, caret, text.length)
   const selection = selectionState(context.selections)
   const compact = settings['textEditor.queryHints.appearance.compactNames']
   const detailed = (id: ProjectionId) => settings[`${hintPrefix}.${id}.detail`] === 'detailed'
   const accept = (id: ProjectionId, item: Output | Extract<QueryHintItem, { kind: 'ordinal' }>, smart: boolean, span: Span) =>
     showsHint(settings, id, view, { smart, current: item.scope === current, hasSelection: selection.hasSelection, selected: selection.selected(span) })
-  const add = (id: ProjectionId, span: Span, label: string, evidence: string, projection?: number) => {
-    labels.push({ id, span, anchor: span.end, label, evidence, projection, priority: settings[`${hintPrefix}.${id}.priority`] ?? 50 })
+  const add = (id: ProjectionId, span: Span, label: string, evidence: string, scope: number) => {
+    const statementScope = roots.get(scope)
+    if (statementScope === undefined) return
+    labels.push({ id, span, anchor: span.end, label, evidence, statementScope,
+      ...id !== 'ordinal' && { projection: scope }, priority: settings[`${hintPrefix}.${id}.priority`] ?? 50 })
   }
   for (const item of graph.items) {
     if (item.kind === 'ordinal') {
@@ -122,7 +133,8 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
       const target = expression || !name ? sourceText() : short(name, compact ? 48 : 256)
       if (!target || /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(target)) continue
       const clause = item.clause === 'orderBy' ? 'ORDER BY' : 'GROUP BY'
-      add('ordinal', item.span, detailed('ordinal') ? `${clause} ${output.ordinal} → ${target}` : target, `Output column ${output.ordinal} · ${clause}`)
+      add('ordinal', item.span, detailed('ordinal') ? `${clause} ${output.ordinal} → ${target}` : target,
+        `Output column ${output.ordinal} · ${clause}`, item.scope)
       continue
     }
     if (item.kind !== 'output') continue

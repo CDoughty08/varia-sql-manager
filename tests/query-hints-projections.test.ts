@@ -35,6 +35,42 @@ describe('inline query projection labels', () => {
     expect(labels(always).map(item => item.label)).toEqual(['tinyint', 'varchar(64)', 'nullable', 'name'])
   })
 
+  it('keeps local projection alignment separate from statement ownership across nested and ordinal sites', () => {
+    const inner = 'SELECT a FROM t GROUP BY 1'
+    const cte = `c AS (SELECT a FROM (${inner}) d)`
+    const first = `WITH ${cte} SELECT a FROM c;`
+    const second = 'SELECT b FROM u ORDER BY 1'
+    const text = first + '\n' + second
+    const span = (part: string) => ({ start: text.indexOf(part), end: text.indexOf(part) + part.length })
+    const column = (part: string) => ({ start: span(part).start + 7, end: span(part).start + 8 })
+    const lastDigit = (part: string) => ({ start: span(part).end - 1, end: span(part).end })
+    const type = { value: { base: 'STRING' }, evidence: 'index' }
+    const input = queryHintGraphSchema(text).parse({ ...graph, provider: 'bigquery', items: [
+      { kind: 'scope', id: 0, span: span(first), returnsRows: true },
+      { kind: 'scope', id: 1, span: span(cte), parent: 0 },
+      { kind: 'scope', id: 2, span: span(inner), parent: 1 },
+      { kind: 'output', id: 3, scope: 2, ordinal: 1, form: 'column', span: column(inner), type,
+        nullable: { value: true, evidence: 'index' } },
+      { kind: 'ordinal', id: 4, scope: 2, output: 3, clause: 'groupBy', span: lastDigit(inner) },
+      { kind: 'scope', id: 5, span: span(second), returnsRows: true },
+      { kind: 'output', id: 6, scope: 5, ordinal: 1, form: 'column', span: column(second), type },
+      { kind: 'ordinal', id: 7, scope: 5, output: 6, clause: 'orderBy', span: lastDigit(second) }
+    ] })
+    const render = (caret: number, data = input) => projectionLabels(data, {
+      settings: { ...activeHintSettings.defaults, ...always }, text, caret, selections: [], view: { provider: 'bigquery' }
+    })
+    for (const caret of [column(inner).start, text.length]) {
+      const labels = render(caret)
+      expect(labels.map(item => [item.id, item.statementScope, item.projection])).toEqual([
+        ['outputType', 0, 2], ['nullability', 0, 2], ['ordinal', 0, undefined],
+        ['outputType', 5, 5], ['ordinal', 5, undefined]
+      ])
+      for (const label of labels.filter(item => item.id === 'ordinal')) expect(label).not.toHaveProperty('projection')
+    }
+    const missing = { ...input, items: input.items.filter(item => item.id !== 1) }
+    expect(render(0, missing).map(label => label.statementScope)).toEqual([5, 5])
+  })
+
   it('keeps a T-SQL prefix alias visible in Smart while anchoring after the expression', () => {
     const text = 'SELECT renamed = t.Id FROM dbo.T t'
     const start = text.indexOf('t.Id'), end = start + 4

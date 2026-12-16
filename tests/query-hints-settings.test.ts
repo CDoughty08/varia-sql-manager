@@ -347,10 +347,14 @@ describe('query hint draft', () => {
       for (const key of [inline, length] as const) expect(draft.visible({ key, ...filter })).toHaveLength(1)
     }
     const gap = 'textEditor.queryHints.appearance.maxGap'
+    const align = 'textEditor.queryHints.appearance.align'
+    draft.set(align, 'off')
     draft.set(gap, 12)
     for (const filter of [{}, { search: 'alignment' }, { modified: true }]) expect(draft.visible({ key: gap, ...filter })).toHaveLength(0)
-    draft.set('textEditor.queryHints.appearance.align', true)
-    for (const filter of [{}, { search: 'alignment' }, { modified: true }]) expect(draft.visible({ key: gap, ...filter })).toHaveLength(1)
+    for (const mode of ['projection', 'statement', 'editor'] as const) {
+      draft.set(align, mode)
+      for (const filter of [{}, { search: 'alignment' }, { modified: true }]) expect(draft.visible({ key: gap, ...filter })).toHaveLength(1)
+    }
     expect(() => draft.set(gap, 10000)).toThrow()
     expect(() => new QueryHintDraft(makeHintSettings(['outputType']), {}).set('textEditor.queryHints.run.mode', 'always')).toThrow()
   })
