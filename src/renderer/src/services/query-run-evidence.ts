@@ -17,7 +17,7 @@ import type { ConnectionService } from './connections'
 
 type Model = editor.ITextModel
 type Provider = 'sqlserver' | 'bigquery'
-export interface QueryRunJob { readonly connectionId: string; readonly project: string; readonly location: string; readonly jobId: string }
+export interface QueryRunJob { readonly connectionId: string; readonly project: string; readonly location: string; readonly jobId: string; readonly statement?: string }
 export interface QueryRunEvidence {
   readonly queryId: string
   readonly provider: Provider
@@ -301,7 +301,7 @@ export class QueryRunEvidenceService implements Disposable {
       ...set && set.truncatedCells > 0 ? { cellsTruncated: true as const } : {},
       ...grid ? { grid } : {},
       ...big && job && proof.jobVerified && job.location && jobLocationSchema.safeParse(job.location).success
-        ? { job: { connectionId: o.connectionId, project: job.project, location: job.location, jobId: job.jobId } } : {},
+        ? { job: { connectionId: o.connectionId, project: job.project, location: job.location, jobId: job.jobId, statement: job.statementType } } : {},
       ...local && count(set.rowsRead) && (!big || !set.truncated && set.rowsRead === set.rowsStored) ? { returnedRows: set.rowsRead } : {},
       ...local && count(set.rowsStored) ? { retainedRows: set.rowsStored } : {},
       ...total !== undefined ? { remoteRows: total } : {},

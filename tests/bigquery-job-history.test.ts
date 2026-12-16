@@ -488,6 +488,21 @@ describe('Job History documents', () => {
     expect(restore).not.toHaveBeenCalled()
   })
 
+  it('verifies the first job lookup against the executed statement before enabling Re-run', async () => {
+    const { service, api, documents } = history()
+    const active = documents.active?.id
+    const write = { ...own, statement: 'MERGE' }
+    for (const statement of ['SELECT', 'INSERT', undefined]) {
+      api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, statement }) })
+      expect(await service.openOwnJob(write, () => true)).toBe(false)
+      expect(documents.active?.id).toBe(active)
+    }
+    api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true, statement: 'MERGE' }) })
+    expect(await service.openOwnJob(write, () => true)).toBe(true)
+    await service.openSql(documents.active!.id, true)
+    expect(service.get(documents.active!.id)?.confirm?.job.statement).toBe('MERGE')
+  })
+
   it('keeps Re-run confirmation if the verified job did not provide a statement type', async () => {
     const { service, grid, api, documents } = history()
     api.bigQueryJob.mockResolvedValueOnce({ ok: true, value: details({ referenceVerified: true }) })

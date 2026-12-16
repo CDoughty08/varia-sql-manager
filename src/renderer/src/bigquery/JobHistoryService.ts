@@ -58,7 +58,7 @@ export interface JobHistoryState {
   readonly label: string
   readonly filters: JobHistoryFilters
   /** The verified View job pin outlives the Details pane and the grid mount. */
-  readonly runPin?: QueryRunJob & { readonly statement?: string }
+  readonly runPin?: QueryRunJob
   /** The scripts whose statements show under them in the grid, oldest first (at most jobHistoryLimits.expanded). */
   readonly expanded: readonly HistoryJobRef[]
   /** The filter box (job id, user, destination, SQL preview), applied by the backend. */
@@ -156,7 +156,7 @@ function jobFromCells(text: readonly (string | null | undefined)[]): SelectedJob
 
 const changedRunMessage = 'The job details no longer match this run. Open Job History to select a job again.'
 
-function verifiedRunDetails(pin: QueryRunJob & { readonly statement?: string }, value: JobHistoryDetails): boolean {
+function verifiedRunDetails(pin: QueryRunJob, value: JobHistoryDetails): boolean {
   const detail = value.job
   return !!detail.referenceVerified && detail.jobId === pin.jobId && detail.location === pin.location && detail.project === pin.project
     && detail.type === 'query' && detail.state === 'done' && !detail.error && !detail.hidden && !detail.parentJobId

@@ -282,7 +282,7 @@ describe('exact run evidence', () => {
     expect(gate).toHaveBeenCalledOnce()
     expect(f.api.execute).toHaveBeenCalledOnce()
     expect(f.api.execute.mock.calls[0][0].runHints).toEqual({ session: 'fresh', schema: true })
-    expect(f.evidence()).toMatchObject({ job: { project: 'varia-alpha', location: 'US', jobId: 'job_1' },
+    expect(f.evidence()).toMatchObject({ job: { project: 'varia-alpha', location: 'US', jobId: 'job_1', statement: 'SELECT' },
       remoteRows: 100, schema: [{ name: 'a', type: 'INT64' }] })
     expect(f.evidence()?.returnedRows).toBeUndefined()
     expect(f.evidence()?.retainedRows).toBeUndefined()
