@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { jobIdSchema } from '../bigquery/jobs'
 import type { QueryOptions, QueryResult } from '../contracts'
+import type { ProviderId } from '../providers'
 import type { QueryHintDataType } from './facts'
 
 const guard = { guarded: z.literal(true).optional(), estimateEpoch: z.string().max(64).regex(/^(?:[0-9a-f]{32}|[0-9a-f]{64})$/).optional() }
@@ -40,19 +41,22 @@ const columns = z.array(column).min(1).max(maxColumns)
 const resultPart = z.object({
   start: z.number().int().nonnegative(), end: z.number().int().positive(),
   index: z.number().int().min(0).max(maxParts - 1), batchNumber, resultId,
-  width: z.number().int().min(1).max(maxColumns), schema: columns.optional(), jobId: jobIdSchema.optional()
+  width: z.number().int().min(1).max(maxColumns), schema: columns.optional(), jobId: jobIdSchema.optional(),
+  totalVerified: z.literal(true).optional()
 }).strict()
 export const queryRunProofSchema = z.object({
   queryId: z.uuid(), session: z.enum(['initial', 'fresh', 'reuse']), contextEpoch: z.uuid(),
   kind: z.enum(['select', 'dml', 'batch']), start: z.number().int().nonnegative(), end: z.number().int().positive(),
   resultId: resultId.optional(), schema: columns.optional(),
   batches: batchNumber.optional(), parts: z.array(resultPart).min(1).max(maxParts).optional(),
-  jobVerified: z.literal(true).optional()
+  jobVerified: z.literal(true).optional(), totalVerified: z.literal(true).optional()
 }).strict()
 export type QueryRunProof = z.infer<typeof queryRunProofSchema>
 
 /** Discard a malformed optional observation without losing a user's successful result or handles. */
-export function validatedRunProof(value: unknown, request: Pick<QueryOptions, 'runHints' | 'queryId'> & { length: number }): QueryRunProof | undefined {
+export function validatedRunProof(value: unknown, request: Pick<QueryOptions, 'runHints' | 'queryId'> & {
+  length: number; provider?: ProviderId
+}): QueryRunProof | undefined {
   if (!request.runHints || (Array.isArray((value as QueryRunProof)?.schema) && (value as QueryRunProof).schema!.length > maxColumns)) return
   const raw = (value as QueryRunProof)?.parts
   if (Array.isArray(raw) && (raw.length > maxParts ||
@@ -63,9 +67,11 @@ export function validatedRunProof(value: unknown, request: Pick<QueryOptions, 'r
   if (data.queryId !== request.queryId || data.session !== request.runHints.session || data.end <= data.start || data.end > request.length
     || (request.runHints.session === 'reuse' && data.contextEpoch !== request.runHints.contextEpoch)
     || (data.resultId !== undefined && data.kind !== 'select')
+    || (data.totalVerified && (request.provider !== 'bigquery' || data.resultId === undefined))
+    || (request.provider === 'sqlserver' && (data.jobVerified || data.session === 'fresh'))
     || (data.schema && (!request.runHints.schema || data.resultId === undefined || data.schema.some((item, i) => item.ordinal !== i + 1)))) return
   if (data.kind !== 'batch') return !data.parts && !data.batches ? data : undefined
-  if (!data.batches || data.jobVerified && data.batches !== 1) return
+  if (!data.batches || (request.provider === 'bigquery' && !data.jobVerified) || (data.jobVerified && data.batches !== 1)) return
   const parts = data.parts ?? []
   let end = data.start, batch = 1
   const results = new Set<number>(), positions = new Set<number>(), jobs = new Set<string>()
@@ -73,6 +79,7 @@ export function validatedRunProof(value: unknown, request: Pick<QueryOptions, 'r
     if (part.start < end || part.end <= part.start || part.end > data.end || part.batchNumber < batch || part.batchNumber > data.batches
       || positions.has(part.index) || part.index >= parts.length || results.has(part.resultId)
       || (data.jobVerified ? !part.jobId || jobs.has(part.jobId) : part.jobId !== undefined || i !== part.index)
+      || (part.totalVerified && (request.provider !== 'bigquery' || !part.jobId))
       || part.schema && (!request.runHints.schema || part.schema.length !== part.width || part.schema.some((field, n) => field.ordinal !== n + 1))) return
     end = part.end
     batch = part.batchNumber
@@ -87,6 +94,9 @@ export function validateRunResult(value: unknown, params: unknown): unknown {
   if (!value || typeof value !== 'object' || !('runProof' in value)) return value
   const { runProof, ...summary } = value as QueryResult
   const request = params as QueryOptions | undefined
-  const checked = request?.runHints && typeof request.sql === 'string' && validatedRunProof(runProof, { runHints: request.runHints, queryId: request.queryId, length: request.sql.length })
+  const checked = request?.runHints && typeof request.sql === 'string' && validatedRunProof(runProof, {
+    runHints: request.runHints, queryId: request.queryId, length: request.sql.length,
+    provider: request.dataset !== undefined || request.noDefaultDataset ? 'bigquery' : request.database !== undefined ? 'sqlserver' : undefined
+  })
   return checked ? { ...summary, runProof: checked } : summary
 }

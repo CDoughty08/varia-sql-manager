@@ -101,17 +101,35 @@ internal static class QueryRunEvidenceChecks
         var child = new BigQueryChild("child_1", "US", 1, true, "SELECT", null, null, null, ScriptStartLine: 2,
             ScriptStartColumn: 1, ScriptFrameCount: 1, ScriptEvaluationKind: "STATEMENT", Project: "varia-a");
         var other = child with { Id = "child_2", ScriptStartColumn = 16 };
-        QueryRunProof? Children(BigQueryChild firstChild, bool complete = true, long? count = 2, bool paired = true)
+        QueryRunProof? Children(BigQueryChild firstChild, bool complete = true, long? count = 2, bool paired = true,
+            bool schema = true, long? firstTotal = 300, ResultDescriptor? firstGrid = null)
         {
             var observed = new RunObservations();
-            observed.Add(0, [first], other);
-            if (paired) observed.Add(1, [first], firstChild);
+            observed.Add(0, schema ? [first] : null, other, 200);
+            if (paired) observed.Add(1, schema ? [first] : null, firstChild, firstTotal);
             var statement = QueryRunEvidence.GoogleScript(script, "varia-a", "US", "parent", count, [other, firstChild], complete, observed);
-            return QueryRunEvidence.Finish(args with { Sql = script }, epoch, statement, [one, two], 0, null, true, observed);
+            return QueryRunEvidence.Finish(args with { Sql = script, RunHints = new("initial", schema) }, epoch, statement,
+                [one with { RowsTotal = 200 }, firstGrid ?? (two with { RowsRead = 300, RowsTotal = 300 })], 0, null, true, observed);
         }
-        check(Children(child) is { JobVerified: true, Parts: [{ ResultId: 20, JobId: "child_1" } left, { ResultId: 19, JobId: "child_2" } right] }
+        check(Children(child) is { JobVerified: true, TotalVerified: null, Parts: [
+                { ResultId: 20, JobId: "child_1", TotalVerified: true } left, { ResultId: 19, JobId: "child_2", TotalVerified: true } right] }
             && script[left.Start..left.End] == "SELECT 1 AS a;" && script[right.Start..right.End] == "SELECT 2 AS a;",
             "BigQuery matches exact frames to independently verified child pages even when listing order differs");
+        check(Children(child, schema: false, firstTotal: null) is { Parts: [
+                { Index: 1, Schema: null, TotalVerified: null }, { Index: 0, Schema: null, TotalVerified: true }] }
+            && Children(child, firstTotal: 299) is { Parts: [{ Schema.Length: 1, TotalVerified: null }, { TotalVerified: true }] },
+            "absent or conflicting child totals leave sibling counts and independent schemas intact");
+        var matched = two with { RowsRead = 300, RowsTotal = 300 };
+        foreach (var inconsistent in new[] { matched with { RowsRead = 299 }, matched with { RowsTotal = 301 },
+            matched with { RowsStored = 301 }, matched with { RowsAvailable = 301 } })
+            check(Children(child, firstGrid: inconsistent) is { Parts: [{ TotalVerified: null }, { TotalVerified: true }] },
+                "the original grid descriptor must agree with its own reported total");
+        const long unsafeTotal = BigQueryLimits.MaxSafeInteger + 1;
+        check(Children(child, firstTotal: unsafeTotal, firstGrid: two with { RowsRead = unsafeTotal, RowsTotal = unsafeTotal })
+                is { Parts: [{ TotalVerified: null }, { TotalVerified: true }] }
+            && Children(child, firstTotal: 0, firstGrid: two with { RowsRead = 0, RowsTotal = 0, RowsAvailable = 0, RowsStored = 0 })
+                is { Parts: [{ TotalVerified: true }, { TotalVerified: true }] },
+            "a reported zero is distinct from an unknown or unsafe total");
         foreach (var bad in new[] { child with { ScriptStartColumn = 16 }, child with { ScriptStartLine = 1 },
             child with { ScriptEvaluationKind = "EXPRESSION" }, child with { ScriptFrameCount = 2 }, child with { InProcedure = true },
             child with { Project = "other" }, child with { Location = "EU" }, child with { Id = "parent" }, child with { Id = other.Id },
@@ -126,15 +144,21 @@ internal static class QueryRunEvidenceChecks
                 "no positional mapping for unproved scripts: " + unsupported);
         var wideScript = new RunObservations();
         var escaped = Enumerable.Range(1, 16).Select(i => first with { Ordinal = i, Name = new('列', 128) }).ToArray();
-        var repeated = Enumerable.Range(0, 16).Select(i => one with { ResultId = (uint)i + 1, Index = i,
+        var repeated = Enumerable.Range(0, 16).Select(i => one with { ResultId = (uint)i + 1, Index = i, RowsTotal = 200,
             Columns = [.. Enumerable.Repeat(one.Columns[0], 16)] }).ToList();
-        foreach (var s in repeated) wideScript.Add(s.Index, escaped);
+        foreach (var s in repeated) wideScript.Add(s.Index, escaped, child with { Id = new((char)('a' + s.Index), 1024) }, 200);
         var maximumScript = new RunStatement("batch", 0, 32, Projections: [.. repeated.Select(s =>
             new RunProjection(2 * s.Index, 2 * s.Index + 2, 1, new string?[16], s.Index, new string((char)('a' + s.Index), 1024)))]);
         var maximumProof = QueryRunEvidence.Finish(args, epoch, maximumScript, repeated, 0, null, true, wideScript);
-        check(wideScript.Remaining == 0 && maximumProof?.Parts?.Sum(p => p.Schema?.Length) == QueryRunEvidence.MaxColumns
+        check(wideScript.Remaining == 0 && maximumProof?.Parts is { } all && all.Sum(p => p.Schema?.Length) == QueryRunEvidence.MaxColumns
+            && all.All(p => p.TotalVerified == true)
             && JsonSerializer.SerializeToUtf8Bytes(maximumProof).Length < 256 * 1024,
             "even 16 maximum child IDs and escaped names share the envelope and column allowance");
+        var full = new RunObservations();
+        full.Add(0, [.. Enumerable.Repeat(first, QueryRunEvidence.MaxColumns)], other, 200);
+        full.Add(1, [first], child, 300);
+        check(full.Remaining == 0 && !full.Columns.ContainsKey(1) && full.Children[child.Id].ReportedTotal == 300,
+            "the column allowance never suppresses the independent child total");
         using var raw = JsonDocument.Parse("""{"fields":[{"name":"a","type":"STRING","mode":"REQUIRED"},{"name":"b","type":"INT64","mode":"REPEATED"},{"name":"c","type":"BYTES"},{"name":"d","type":"NUMERIC","precision":"9","mode":"NULLABLE"}]}""");
         check(QueryRunEvidence.GoogleColumns(raw.RootElement) is [{ Ordinal: 1, Name: "a", Type: "STRING", Nullable: false },
             { Type: null, Nullable: null }, { Type: null, Nullable: null }, { Type: null, Nullable: true }],

@@ -99,6 +99,15 @@ describe('exact execution labels', () => {
     expect(action.mock.calls).toEqual([['viewHistory', undefined], ['viewResults', 0], ['viewResults', 1]])
   })
 
+  it('shows a verified child count even when its sibling and script totals are unknown', () => {
+    const script: QueryRunEvidence = { ...batch, provider: 'bigquery', returnedRows: undefined, retainedRows: undefined,
+      parts: parts.map(part => ({ ...part, provider: 'bigquery', returnedRows: undefined, retainedRows: undefined,
+        remoteRows: part.index === 1 ? 100 : undefined })) }
+    const prefs = { ...off, 'textEditor.queryHints.rowCount.mode': 'always', 'textEditor.queryHints.rowCount.includeBatch': true } as const
+    expect(show(script, prefs, { positionAt }).names).toEqual(['Result 2 · 100 rows in BigQuery · truncated'])
+    expect(show(script, { ...prefs, 'textEditor.queryHints.rowCount.truncated': false }, { positionAt }).names).toEqual([])
+  })
+
   it('keeps child jobs independently switchable and dispatches by result index', () => {
     const script: QueryRunEvidence = { ...batch, provider: 'bigquery', job: { ...job, script: true },
       parts: parts.map(part => ({ ...part, provider: 'bigquery', job: { ...job, jobId: 'child_' + part.index, parentJobId: job.jobId } })) }
@@ -202,6 +211,11 @@ describe('exact execution labels', () => {
     const remote = { ...run, provider: 'bigquery', remoteRows: 1, returnedRows: undefined, retainedRows: undefined, grid: undefined } as const
     expect(show(remote, prefs).names).toEqual(['1 row in BigQuery'])
     expect(show(remote, { ...prefs, 'textEditor.queryHints.rowCount.returned': false }).names).toEqual([])
+    const capped = { ...remote, remoteRows: 1203, retainedRows: 100, truncated: true }
+    expect(show(capped, prefs).names).toEqual(['1,203 rows in BigQuery · truncated'])
+    expect(show(capped, { ...prefs, 'textEditor.queryHints.rowCount.detail': 'detailed' }).names)
+      .toEqual(['1,203 rows in BigQuery · 100 rows retained at completion · truncated'])
+    expect(show({ ...capped, remoteRows: undefined }, prefs).names).toEqual(['100 rows retained at completion · truncated'])
   })
 
   it('only offers a job on BigQuery, without exposing identity when hidden', () => {

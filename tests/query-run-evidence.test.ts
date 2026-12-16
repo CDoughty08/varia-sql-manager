@@ -594,6 +594,8 @@ describe('exact run evidence', () => {
     queryId: request.queryId, session: request.runHints!.session, contextEpoch: epoch, kind: 'batch' as const,
     start: 0, end: pair.length, batches: 1, parts
   })
+  const scriptParts = parts.map(p => ({ ...p, jobId: 'child' + p.index,
+    schema: p.schema?.map(column => ({ ...column, type: 'INT64' })) }))
 
   it('does not pick a duplicate result, share an entry key, or follow a reassigned descriptor', async () => {
     for (const mode of ['duplicate id', 'duplicate key', 'late duplicate', 'changed index', 'incomplete']) {
@@ -747,7 +749,7 @@ describe('exact run evidence', () => {
         resultSets: [set, other], ...big ? { job } : {},
         runProof: { ...batch(request), end: sql.length, ...big ? { jobVerified: true } : {},
           parts: [{ ...parts[0], start, end }, { ...parts[1], start: first.length + 1, end: sql.length }]
-            .map(part => big ? { ...part, jobId: 'child' + part.index } : part) }
+            .map(part => big ? { ...part, jobId: 'child' + part.index, schema: scriptParts[part.index].schema } : part) }
       }) }))
       await f.queries.execute(f.id)
       const run = f.evidence()
@@ -824,6 +826,8 @@ describe('exact run evidence', () => {
     expect(check({})).toHaveProperty('runProof', valid)
     const [a, b] = parts
     for (const patch of [{ batches: 2 }, { batches: 0 }, { resultId: 12 }, { parts: Array(17).fill(a) },
+      { totalVerified: true }, { parts: [{ ...a, totalVerified: true }, b] },
+      { jobVerified: true, parts: scriptParts.map(p => ({ ...p, totalVerified: true })) },
       { jobVerified: true }, { parts: [{ ...a, jobId: 'child' }, b] }, { parts: [{ ...a, schema: Array(257).fill({ ordinal: 1 }) }, b] },
       { parts: [{ ...a, width: 2 }, b] }, { parts: [a, { ...b, index: 0 }] }, { parts: [a, { ...b, resultId: 12 }] },
       { parts: [a, { ...b, start: 1 }] }, { parts: [a, { ...b, end: pair.length + 1 }] },
@@ -833,20 +837,108 @@ describe('exact run evidence', () => {
     }
   })
 
+  it('requires a verified BigQuery parent even when a script omits all child metadata', async () => {
+    const f = fixture(pair, true)
+    await f.queries.execute(f.id)
+    const req = f.api.execute.mock.calls[0][0]
+    const summary = f.reply(req, { job: { project: 'varia-alpha', jobId: 'parent', location: 'US', statementType: 'SCRIPT' } })
+    const check = (patch: object) => validateResult('query.execute', { ...summary, runProof: { ...batch(req), ...patch } }, req)
+    const parent = { jobVerified: true, parts: undefined }
+    expect(check(parent)).toHaveProperty('runProof', { ...batch(req), ...parent })
+    for (const patch of [{ parts }, { parts: undefined }, { ...parent, batches: 2 }]) {
+      const result = check(patch)
+      expect(result).not.toHaveProperty('runProof')
+      expect(result).toHaveProperty('resultSets', summary.resultSets)
+    }
+  })
+
+  it('allows a BigQuery total only on a verified SELECT with its own result ID', async () => {
+    const f = fixture(pair, true)
+    await f.queries.execute(f.id)
+    const req = f.api.execute.mock.calls[0][0]
+    const [a, b] = scriptParts.map(part => ({ ...part, totalVerified: true }))
+    const valid = { ...batch(req), jobVerified: true, parts: [a, b] }
+    const check = (patch: object) => validateResult('query.execute', { ...f.reply(req), runProof: { ...valid, ...patch } }, req)
+    expect(check({})).toHaveProperty('runProof', valid)
+    for (const patch of [{ totalVerified: true }, { jobVerified: undefined }, { parts: [{ ...a, jobId: undefined }, b] },
+      { parts: [{ ...a, resultId: undefined }, b] }, { parts: [{ ...a, totalVerified: false }, b] }]) {
+      expect(check(patch)).not.toHaveProperty('runProof')
+      expect(check(patch)).toHaveProperty('resultSets')
+    }
+    const single = f.reply(req)
+    for (const patch of [{ resultId: undefined, schema: undefined }, { kind: 'dml', resultId: undefined, schema: undefined }]) {
+      expect(validateResult('query.execute', { ...single, runProof: { ...single.runProof, totalVerified: true, ...patch } }, req))
+        .not.toHaveProperty('runProof')
+    }
+  })
+
+  it('aggregates only comparable verified script totals, independent of schema and retained grids', async () => {
+    for (const [mode, reported] of [['both', 100], ['missing', 5], ['contradiction', 99],
+      ['unavailable', 100], ['unstored', 100], ['overflow', Number.MAX_SAFE_INTEGER]] as const) {
+      const f = fixture(pair, true)
+      f.options.schema = false
+      const first: ResultDescriptor = { ...set, residence: 'memory', rowsTotal: reported,
+        rowsRead: mode === 'contradiction' ? 100 : reported,
+        rowsAvailable: mode === 'unavailable' ? 101 : 5, rowsStored: mode === 'unstored' ? 101 : 5 }
+      const second: ResultDescriptor = { ...other, residence: 'remote', rowsStored: 0, rowsRead: 42, rowsAvailable: 42, rowsTotal: 42 }
+      f.update(first)
+      f.add(second)
+      const job = { project: 'varia-alpha', jobId: 'parent', location: 'US', statementType: 'SCRIPT' }
+      f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+        resultSets: [first, second], job,
+        runProof: { ...batch(request), jobVerified: true, parts: [
+          { ...scriptParts[0], schema: undefined, totalVerified: mode === 'missing' ? undefined : true },
+          { ...scriptParts[1], schema: undefined, totalVerified: true }
+        ] }
+      }) }))
+      await f.queries.execute(f.id)
+      const run = f.evidence()!
+      expect(run.remoteRows, mode).toBe(mode === 'both' ? 142 : undefined)
+      expect(run.parts?.[0].remoteRows, mode).toBe(mode === 'both' || mode === 'overflow' ? reported : undefined)
+      expect(run.parts?.[0].returnedRows).toBeUndefined()
+      expect(run.parts?.[1]).toMatchObject({ remoteRows: 42, grid: { resultId: 15 }, job: { jobId: 'child1' } })
+      expect(run.parts?.[1].schema).toBeUndefined()
+      f.release()
+      expect(f.evidence()?.parts?.[1].grid).toBeUndefined()
+      expect(f.evidence()?.parts?.[1].remoteRows).toBe(42)
+    }
+  })
+
+  it('keeps comparable local counts without substituting them for a missing BigQuery child total', async () => {
+    const f = fixture(pair, true)
+    const first: ResultDescriptor = { ...set, residence: 'memory', rowsRead: 5, rowsTotal: 5, truncated: undefined }
+    const second: ResultDescriptor = { ...other, residence: 'memory', rowsAvailable: 14, rowsTotal: 14 }
+    f.update(first)
+    f.add(second)
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+      resultSets: [first, second], job: { project: 'varia-alpha', jobId: 'parent', location: 'US', statementType: 'SCRIPT' },
+      runProof: { ...batch(request), jobVerified: true, parts: [scriptParts[0], { ...scriptParts[1], totalVerified: true }] }
+    }) }))
+    await f.queries.execute(f.id)
+    const run = f.evidence()!
+    expect(run).toMatchObject({ returnedRows: 19, retainedRows: 19, truncated: false })
+    expect(run.remoteRows).toBeUndefined()
+    expect(run.parts?.[0].remoteRows).toBeUndefined()
+    expect(run.parts?.[1].remoteRows).toBe(14)
+  })
+
   it('matches a child to the verified parent and actual result ID even when source order differs', async () => {
     const f = fixture(pair, true)
     f.add(other)
     const job = { project: 'varia-alpha', jobId: 'parent', location: 'US', statementType: 'SCRIPT' }
     f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
-      resultSets: [set, { ...other, residence: 'remote', rowsTotal: 555 }], job,
+      resultSets: [{ ...set, rowsTotal: 12 }, { ...other, residence: 'remote', rowsTotal: 555, rowsRead: 555, rowsStored: 0 }], job,
       runProof: { ...batch(request), jobVerified: true, parts: [
-        { ...parts[0], index: 1, resultId: 15, jobId: 'child_A' }, { ...parts[1], index: 0, resultId: 12, jobId: 'child_B' }
+        { ...scriptParts[0], index: 1, resultId: 15, jobId: 'child_A', totalVerified: true },
+        { ...scriptParts[1], index: 0, resultId: 12, jobId: 'child_B' }
       ] }
     }) }))
     await f.queries.execute(f.id)
     const value = f.evidence()!
     expect(value.job).toMatchObject({ script: true, jobId: 'parent' })
     expect(value.parts?.[0]).toMatchObject({ index: 1, grid: { entryKey: 'e2' }, remoteRows: 555 })
+    expect(value.parts?.[1]).toMatchObject({ index: 0, grid: { entryKey: 'e1' }, retainedRows: 5 })
+    expect(value.parts?.[1].remoteRows).toBeUndefined()
     expect(value.returnedRows).toBeUndefined()
     expect(value.remoteRows).toBeUndefined()
     expect(await f.service.openJob(f.id, value.queryId, undefined, 1)).toBe(true)
@@ -867,7 +959,7 @@ describe('exact run evidence', () => {
           destination: { project: 'varia-alpha', dataset: 'ds', table: 't', temporary: true } }] }
       f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
         resultSets: [set, other], job, runProof: { ...batch(request), jobVerified: true,
-          parts: parts.map(part => ({ ...part, jobId: 'child' + part.index })) }
+          parts: scriptParts }
       }) }))
       await f.queries.execute(f.id)
       const value = f.evidence()
@@ -969,9 +1061,12 @@ describe('exact run evidence', () => {
     const f = fixture(select, true)
     const gate = vi.fn(async () => true)
     f.queries.setCostGate(gate)
-    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
-      resultSets: [{ ...set, residence: 'remote', rowsTotal: 100, rowsStored: 0, rowsRead: 0, truncated: undefined }]
-    }) }))
+    f.api.execute.mockImplementationOnce(async request => {
+      const result = f.reply(request, {
+        resultSets: [{ ...set, residence: 'remote', rowsTotal: 100, rowsStored: 0, rowsRead: 100, rowsAvailable: 100, truncated: undefined }]
+      })
+      return { ok: true, value: { ...result, runProof: { ...result.runProof!, totalVerified: true } } }
+    })
     await f.queries.execute(f.id)
     expect(gate).toHaveBeenCalledOnce()
     expect(f.api.execute).toHaveBeenCalledOnce()
@@ -985,6 +1080,27 @@ describe('exact run evidence', () => {
     f.connection.generation++
     f.publish()
     expect(f.evidence()).toBeUndefined()
+  })
+
+  it('never confuses a truncated BigQuery count or an unverified first page with rows actually read', async () => {
+    for (const residence of ['memory', 'remote'] as const) {
+      const f = fixture(select, true)
+      for (const known of [true, false]) {
+        f.api.execute.mockImplementationOnce(async request => {
+          const total = known ? 100 : 5
+          const result = f.reply(request, {
+            resultSets: [{ ...set, residence, rowsTotal: total, rowsRead: total, rowsStored: residence === 'memory' ? 5 : 0 }]
+          })
+          if (known) result.runProof = { ...result.runProof!, totalVerified: true }
+          return { ok: true, value: result }
+        })
+        await f.queries.execute(f.id)
+        expect(f.evidence()?.returnedRows).toBeUndefined()
+        expect(f.evidence()?.remoteRows).toBe(known ? 100 : undefined)
+        expect(f.evidence()?.retainedRows).toBe(residence === 'memory' ? 5 : undefined)
+        expect(f.evidence()?.grid?.resultId).toBe(set.resultId)
+      }
+    }
   })
 
   it('rejects incomplete or extra results, unsuccessful executions and late responses after Stop', async () => {
@@ -1108,7 +1224,7 @@ describe('exact run evidence', () => {
     expect(validateResult('query.execute', result, req)).toEqual(result)
     for (const patch of [{ queryId: crypto.randomUUID() }, { session: 'reuse' }, { end: 1000 }, { sql: select },
       { schema: [{ ordinal: 2 }] }, { schema: [{ ordinal: 1, type: 'decimal(2,6)' }] }, { schema: [{ ordinal: 1, type: '<img>' }] }, { schema: [{ ordinal: 1, name: 'a\nb' }] },
-      { schema: Array(257).fill({ ordinal: 1 }) }]) {
+      { totalVerified: true }, { schema: Array(257).fill({ ordinal: 1 }) }]) {
       const validated = validateResult('query.execute', { ...result, runProof: { ...result.runProof, ...patch } }, req)
       expect(validated).not.toHaveProperty('runProof')
       expect(validated).toHaveProperty('resultSets')

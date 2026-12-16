@@ -1037,13 +1037,18 @@ server changes, or it is lost.
   one-based ordinals with independently optional `name`, `type` and `nullable`. The metadata fits 256 KiB
   even with escaped names. Missing facets remain unknown. Main drops invalid or unsolicited proof, and
   the renderer separates it from ordinary result events and query history.
-  For a verified SELECT sequence, `kind: "batch"` adds `batches` (one for a BigQuery script).
+  For a verified SELECT sequence, `kind: "batch"` adds `batches`. A BigQuery script requires
+  `batches: 1` and `jobVerified: true` on the parent even when child details are unavailable.
   Optional `parts` lists all matched results in source order. Each has `start`, `end`, zero-based grid
   `index`, one-based `batchNumber`, output `width`, `resultId`, optional `schema` and, for BigQuery,
   the verified child `jobId`. At most 16 parts share the same 256-column allowance. Child IDs are
   unique within the verified parent project and location. Exact job pages, complete child coverage
   and unique top-level source frames are required. A missing parts list permits no aggregate or grid
   inference. Named result markers play no role in this mapping.
+  BigQuery marks a single SELECT result or an individual script part with `totalVerified: true`
+  only when that job's first page reports a total covering its rows and matching the same grid's
+  `rowsTotal` and `rowsRead`. A fallback page length cannot establish a total. The flag is independent
+  of schema capture and absent on script parents. The renderer sums only fully verified totals.
   BigQuery can mark a verified top-level run with `jobVerified: true`. Following its link calls
   `bigquery.jobs.get` and requires `job.referenceVerified: true` plus the same project, location and job ID.
   A child link requires a SELECT with the exact parent ID. A script link requires a top-level SCRIPT.

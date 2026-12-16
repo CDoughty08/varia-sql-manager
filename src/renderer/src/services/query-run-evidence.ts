@@ -528,7 +528,7 @@ export class QueryRunEvidenceService implements Disposable {
   /** Carry forward only the opaque session proof. Generated SQL has no source statement to annotate. */
   completePreview(id: string, queryId: string, request: QueryRunHints, length: number, summary?: QueryResult, raw?: QueryRunProof) {
     const state = this.deps.queries.getSnapshot()[id], provenance = state?.provenance
-    const proof = raw && validatedRunProof(raw, { queryId, length, runHints: request })
+    const proof = raw && validatedRunProof(raw, { queryId, length, runHints: request, provider: this.deps.documents.get(id)?.provider ?? 'sqlserver' })
     if (!provenance?.ctePreview || provenance.queryId !== queryId || state.running || !knownSession(state) ||
       proof?.kind !== 'select' || !summary || summary.status !== 'completed' || summary.error ||
       summary.database !== provenance.database || state.summary !== summary) return
@@ -541,7 +541,7 @@ export class QueryRunEvidenceService implements Disposable {
   complete(id: string, queryId: string, summary?: QueryResult, raw?: QueryRunProof) {
     const o = this.captures.get(id)
     if (!o || queryId !== o.queryId || o.value) return
-    const proof = !o.unverifiedSession && raw ? validatedRunProof(raw, { queryId, length: o.length, runHints: o.request }) : undefined
+    const proof = !o.unverifiedSession && raw ? validatedRunProof(raw, { queryId, length: o.length, runHints: o.request, provider: o.provider }) : undefined
     const { queries, results } = this.deps
     const state = queries.getSnapshot()[id]
     if ((!proof || proof.kind === 'batch') && !o.historyBatch) o.history = false
@@ -589,22 +589,27 @@ export class QueryRunEvidenceService implements Disposable {
       ? { connectionId: o.connectionId, project: job.project, location: job.location, jobId: job.jobId,
           ...proof.kind === 'batch' ? { script: true } : {} } : undefined
     const retained: ResultSetEntry[] = []
-    const observe = (set: ResultDescriptor | undefined, schema: Part['schema']) => {
+    const observe = (set: ResultDescriptor | undefined, { schema, totalVerified }: Pick<Part, 'schema' | 'totalVerified'>) => {
       const entry = set && result?.queryId === queryId ? uniqueGrid(result.sets, set) : undefined
       const grid = entry && set ? { entryKey: entry.key, resultId: set.resultId, generation: o.generation } : undefined
       if (grid && entry) retained.push(entry)
+      // Capped readers can count unread rows towards rowsRead. A fallback page length can also
+      // appear as rowsTotal, so require the original page's report for this exact result.
+      const local = set && set.residence !== 'remote'
+      const verified = big && set && totalVerified && count(set.rowsTotal) && set.rowsTotal === set.rowsRead
+        && set.rowsTotal >= set.rowsStored && set.rowsTotal >= set.rowsAvailable ? set.rowsTotal : undefined
       return {
         truncated: !!set && (!!set.truncated || set.truncatedCells > 0),
         ...grid ? { grid } : {},
-        ...set && set.residence !== 'remote' && count(set.rowsRead) ? { returnedRows: set.rowsRead } : {},
-        ...set && set.residence !== 'remote' && count(set.rowsStored) ? { retainedRows: set.rowsStored } : {},
-        ...big && set && count(set.rowsTotal) ? { remoteRows: set.rowsTotal } : {},
+        ...local && count(set.rowsRead) && (!big || !set.truncated && set.rowsRead === set.rowsStored) ? { returnedRows: set.rowsRead } : {},
+        ...local && count(set.rowsStored) ? { retainedRows: set.rowsStored } : {},
+        ...verified !== undefined ? { remoteRows: verified } : {},
         ...!o.omitSchema && set && schema?.length === set.columns.length
           ? { schema: schema.map(({ ordinal: _ordinal, ...facets }) => facets) } : {}
       }
     }
     const parts = matchingParts(summary, proof, o, parent)?.map((part): RunPart => ({
-      ...identity, ...observe(summary.resultSets[part.index], part.schema), kind: 'select', span: span(part), index: part.index,
+      ...identity, ...observe(summary.resultSets[part.index], part), kind: 'select', span: span(part), index: part.index,
       ...parent && part.jobId ? { job: { connectionId: parent.connectionId, project: parent.project, location: parent.location,
         jobId: part.jobId, parentJobId: parent.jobId } } : {}
     }))
@@ -615,7 +620,7 @@ export class QueryRunEvidenceService implements Disposable {
       ...proof.kind === 'dml' && count(summary.recordsAffected) ? { affectedRows: summary.recordsAffected } : {},
       ...parts ? { parts, truncated: parts.some(part => part.truncated), returnedRows: total(parts, 'returnedRows'),
         retainedRows: total(parts, 'retainedRows'), remoteRows: total(parts, 'remoteRows') }
-        : observe(boundGrid(summary, proof, o.generation), proof.schema)
+        : observe(boundGrid(summary, proof, o.generation), proof)
     }
     o.source.shifts.length = 0
     if (!this.budget.retain(o, value, () => this.invalidate(id))) return this.invalidate(id)

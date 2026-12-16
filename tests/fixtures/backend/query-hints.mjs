@@ -61,11 +61,12 @@ export function runHintFixture(params, big, column) {
   const sql = params.sql.replaceAll('\r\n', '\n')
   if (sql === (big ? hintBatch.bigquery : hintBatch.sqlserver)) {
     const type = big ? 'INT64' : 'int', names = ['orders', 'returns']
-    const sets = names.map((name, index) => ({ columns: [column(name, type)], rows: [[String((index + 1) * 10)]] }))
+    const sets = names.map((name, index) => ({ columns: [column(name, type)], rows: [[String((index + 1) * 10)]],
+      ...big ? { rowsTotal: 1 } : {} }))
     const parts = names.map((name, index) => {
       const start = index === 0 ? params.sql.indexOf('SELECT') : params.sql.lastIndexOf('SELECT')
       return { start, end: params.sql.indexOf(';', start) + 1, index, batchNumber: 1, width: 1,
-        ...big ? { jobId: scriptJob.jobId + '_' + (index + 1) } : {},
+        ...big ? { jobId: scriptJob.jobId + '_' + (index + 1), totalVerified: true } : {},
         ...params.runHints.schema ? { schema: [{ ordinal: 1, name, type, nullable: false }] } : {} }
     })
     return {
@@ -89,7 +90,7 @@ export function runHintFixture(params, big, column) {
     : reviewed ? [big ? ['matched', 'INT64'] : ['answer', 'int']]
     : big ? [['id', 'INT64'], ['customer', 'STRING']] : [['a', 'int'], ['b', 'varchar(96)']]
   const row = cte ? ['24'] : reviewed ? [big ? '17' : '42'] : ['1', 'Example']
-  const sets = insert ? [] : [{ columns: shape.map(([name, type]) => column(name, type)), rows: [row] }]
+  const sets = insert ? [] : [{ columns: shape.map(([name, type]) => column(name, type)), rows: [row], ...big ? { rowsTotal: 1 } : {} }]
   const jobId = cte ? 'varia_smoke_cte_prices' : reviewed ? 'varia_smoke_run_statement' : hintJob.jobId
   const patch = {
     elapsedMs: 42, recordsAffected: insert ? 1 : -1,
@@ -98,7 +99,7 @@ export function runHintFixture(params, big, column) {
   }
   const proof = {
     queryId: params.queryId, session: params.runHints.session, contextEpoch: params.runHints.contextEpoch ?? crypto.randomUUID(),
-    kind: insert ? 'dml' : 'select', start: 0, end: params.sql.length, ...big ? { jobVerified: true } : {},
+    kind: insert ? 'dml' : 'select', start: 0, end: params.sql.length, ...big ? { jobVerified: true, totalVerified: true } : {},
     ...!insert && params.runHints.schema ? { schema: shape.map(([name, type], i) => ({ ordinal: i + 1, name, type, nullable: true })) } : {}
   }
   return { sets, patch, proof }
