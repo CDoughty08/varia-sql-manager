@@ -413,13 +413,21 @@ describe('matching BigQuery query hint evidence', () => {
     expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
   })
 
-  it.each(['scheduled', 'estimate', 'error'] as const)('keeps the new parameter diagnostic (%s) while Execute prices the original payload', async phase => {
-    const f = fixture({}, enabled, 'parameters'), owner = f.parameters!, sql = 'SELECT @p'
+  it.each([
+    { phase: 'scheduled', count: 1 }, { phase: 'estimate', count: 1 }, { phase: 'error', count: 1 },
+    { phase: 'scheduled', count: 257 }, { phase: 'estimate', count: 257 }
+  ])('keeps the new parameter diagnostic ($phase, $count occurrences) while Execute prices the original payload', async ({ phase, count }) => {
+    const f = fixture({}, enabled, 'parameters'), owner = f.parameters!, sql = 'SELECT ' + Array(count).fill('@p').join(', ')
     const id = f.tab.id, chip = () => f.service.getSnapshot().get(id)
     f.model.edit(sql)
     owner.updateBinding(id, 'named:p', { value: 'original' })
     const sent = owner.buildForSql(id, sql, undefined, 'observe')
-    if (!sent.ok || !sent.proof) throw new Error('Expected verified parameters')
+    if (!sent.ok) throw new Error('Expected bound parameters')
+    if (count === 1) expect(sent.proof?.slots).toHaveLength(1)
+    else {
+      expect(sent.proof).toBeUndefined()
+      expect(sent.bindingRevision).toBe(owner.parameterRevision(id))
+    }
     // Execute has captured its wire, but the asynchronous safety check has not yet released it to the cost gate.
     owner.updateBinding(id, 'named:p', { value: 'current' })
     const refresh = async () => {
@@ -435,6 +443,7 @@ describe('matching BigQuery query hint evidence', () => {
     const request = f.api.bigQueryDryRun.mock.calls.at(-1)![0]
     expect(request).toMatchObject({ sql, parameters: [{ name: 'p', type: 'STRING', value: 'original' }] })
     expect(request).not.toHaveProperty('hintEvidence')
+    expect(request).not.toHaveProperty('bindingRevision')
     f.pending[0].resolve(estimate(15 * GiB))
     expect(await decision).toBe(phase !== 'scheduled')
     expect(f.asked).toHaveLength(1)
