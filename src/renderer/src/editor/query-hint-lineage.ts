@@ -21,6 +21,12 @@ export function lineageLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
     if (edge.kind === 'assigns') continue
     const input = nodes.get(edge.from)
     if (input?.kind !== 'expression' && input?.kind !== 'output') continue
+    // Explicit table columns are navigable declaration sites, not expressions that
+    // produced the rows. Let the consuming column name the temporary object itself.
+    if (edge.kind === 'contributes' && input.kind === 'output' && !input.form) {
+      const declaration = nodes.get(input.scope)
+      if (declaration?.kind === 'scope' && (declaration.declarationKind === 'temp' || declaration.declarationKind === 'tableVariable')) continue
+    }
     const map = edge.kind === 'contributes' ? inputs : branches
     const list = map.get(edge.to) ?? []
     list.push(input)

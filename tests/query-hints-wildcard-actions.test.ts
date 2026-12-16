@@ -49,22 +49,23 @@ describe('actions from a query hint', () => {
   })
 })
 
-function fixture(budget = new HintCacheBudget()) {
+function fixture(budget = new HintCacheBudget(), provider: 'sqlserver' | 'bigquery' = 'sqlserver') {
   type Context = ConstructorParameters<typeof WildcardHints>[0]
-  const star: QueryHintStar['star'] = { id: 1, scope: 0, kind: 'star', span: { start: 7, end: 8 } }
+  const star: QueryHintStar['star'] = { id: 1, scope: 0, kind: 'star', source: 2, span: { start: 7, end: 8 } }
   const invoke = vi.fn(async () => {})
   const site = { star, qualified: false, columns: [{ name: 'a', sql: 't.a', type: 'int' }, { name: 'a', sql: 'u.a' }], invoke }
   const resolve = vi.fn(async () => [site])
   const quickInput = new QuickInputService({ capture: () => null, restore: vi.fn() })
   const repaint = vi.fn()
-  let visible = true, live = true
+  let visible = true, live = true, firstLine = 1
   const owner = new WildcardHints({
     budget,
-    editor: { getVisibleRanges: () => visible ? [{ startLineNumber: 1, endLineNumber: 1 }] : [], focus: vi.fn() } as unknown as Context['editor'],
-    model: { getPositionAt: (offset: number) => ({ column: offset + 1, lineNumber: 1 }), getValueLength: () => 16 } as Context['model'],
+    editor: { getVisibleRanges: () => visible ? [{ startLineNumber: firstLine, endLineNumber: firstLine }] : [], focus: vi.fn() } as unknown as Context['editor'],
+    model: { getPositionAt: (offset: number) => ({ column: offset + 1, lineNumber: offset > 9 ? 2 : 1 }), getValueLength: () => 16 } as Context['model'],
     facts: {
-      version: 1, provider: 'sqlserver', isIncomplete: false, reasons: [], edges: [],
-      items: [{ kind: 'scope', id: 0, span: { start: 0, end: 15 } }, star]
+      version: 1, provider, isIncomplete: true, reasons: ['unknownWidth'], edges: [],
+      items: [{ kind: 'scope', id: 0, span: { start: 0, end: 15 } }, star,
+        { kind: 'source', id: 2, scope: 0, span: { start: 14, end: 15 }, local: true }]
     },
     resolver: { resolveQueryHintStars: resolve }, quickInput, current: () => live, repaint
   })
@@ -73,12 +74,50 @@ function fixture(budget = new HintCacheBudget()) {
     ...defaultSettings, 'textEditor.queryHints.enabled': true,
     'textEditor.queryHints.starPreview.mode': 'always', 'textEditor.queryHints.starPreview.maxColumns': 1,
     'textEditor.queryHints.starAction.mode': 'always', 'textEditor.queryHints.starCount.mode': 'always', ...prefs
-  }, { provider: 'sqlserver' }, caret, [], actions)
+  }, { provider }, caret, [], actions)
   return { site, owner, quickInput, actions, invoke, labels, resolve, repaint,
+    scroll: (line: number) => { firstLine = line; owner.refresh() },
     hide: () => { visible = false; return owner.refresh() }, rebind: () => { live = false } }
 }
 
 describe('wildcard hint lifetimes', () => {
+  it('does not suspend a trace for a wildcard without a source binding', () => {
+    const f = fixture()
+    delete f.site.star.source
+    f.owner.refresh(100)
+    expect(f.owner.resolving).toBe(false)
+    expect(f.resolve).not.toHaveBeenCalled()
+  })
+
+  it('uses the final modifier line as the anchor and compares GoogleSQL column names without case', async () => {
+    const f = fixture(undefined, 'bigquery')
+    f.site.star.span.end = 14
+    f.site.columns[1].name = 'A'
+    f.scroll(1)
+    expect(f.resolve).not.toHaveBeenCalled()
+    f.scroll(2)
+    await Promise.resolve()
+    const labels = f.labels()
+    expect(labels[0]).toMatchObject({ line: 2, label: '2 columns · duplicate names' })
+    await f.actions[labels[1].action!]()
+    expect(f.quickInput.getSnapshot().title).toContain('duplicate names')
+    f.owner.closePicker()
+    expect(f.quickInput.visible).toBe(false)
+    await f.actions[labels[1].action!]()
+    f.quickInput.show({ ariaLabel: 'Other', placeholder: '', noun: 'items', items: [], onDidAccept() {} })
+    f.owner.closePicker()
+    expect(f.quickInput.visible).toBe(true)
+    f.quickInput.dispose()
+  })
+
+  it('preserves case-distinct SQL Server output names', async () => {
+    const f = fixture()
+    f.site.columns[1].name = 'A'
+    f.owner.refresh()
+    await Promise.resolve()
+    expect(f.labels()[0].label).toBe('2 columns')
+  })
+
   it('filters each surface independently, bounds the preview and clears it when scrolled away', async () => {
     const f = fixture()
     expect(f.owner.refresh()).toBe(true)
@@ -146,7 +185,7 @@ describe('wildcard hint lifetimes', () => {
     expect(f.owner.resolving).toBe(true)
     await Promise.resolve()
     const derived = f.owner.graph
-    expect(derived.items.map(item => item.kind)).toEqual(['scope', 'output', 'output'])
+    expect(derived.items.map(item => item.kind)).toEqual(['scope', 'output', 'output', 'source'])
     expect(f.owner.current(derived, original)).toBe(true)
     expect(f.owner.current(derived, undefined)).toBe(false)
     expect(budget.retain({}, { text: 'x'.repeat(1950) }, () => {})).toBe(true)

@@ -1382,7 +1382,8 @@ export class SqlQuickFixService implements Disposable {
     const bound = this.captureBinding(model, ctx, editor)
     const valid = () => bound() && current()
     const text = model.getValue()
-    const targets = this.starsForModel(model, text, graph.version, graph.provider)
+    // Passive work may reuse an existing Quick Fix parse. Only the budgeted visible sites can outlive this call.
+    const targets = this.starsForModel(model, text, graph.version, graph.provider, false)
     const invoke = isModelReadOnly(this.deps.monaco, model) ? undefined : async (target: StarTarget, result: ExpandStarResult) => {
       if (!valid()) return
       await this.runExpandStarConfirm(prepareStarEdit(this.deps.monaco, model, editor, target, text.slice(target.span.start, target.span.end), result, valid))
@@ -1395,7 +1396,8 @@ export class SqlQuickFixService implements Disposable {
     model: Monaco.editor.ITextModel,
     text: string,
     version: number,
-    dialect: ExpandStarDialect
+    dialect: ExpandStarDialect,
+    retain = true
   ): readonly StarTarget[] {
     const cached = this.starCache.get(model)
     if (cached && cached.version === version && cached.dialect === dialect) return cached.stars
@@ -1405,7 +1407,7 @@ export class SqlQuickFixService implements Disposable {
     } catch {
       stars = []
     }
-    this.starCache.set(model, { version, dialect, stars })
+    if (retain) this.starCache.set(model, { version, dialect, stars })
     return stars
   }
 
@@ -1613,7 +1615,8 @@ export class SqlQuickFixService implements Disposable {
     for (const [connectionId, entry] of Object.entries(entries)) {
       if (!entry) continue
       seen.add(connectionId)
-      const sig = `${entry.requestId ?? ''}|${entry.status?.state ?? ''}|${entry.status?.builtAt ?? ''}|${entry.status?.objects ?? ''}|${entry.status?.stale ?? ''}|${entry.error ?? ''}`
+      const sig = JSON.stringify([entry.requestId, entry.status?.state, entry.status?.objects, entry.status?.builtAt,
+        entry.status?.stale, entry.status?.staleMark, entry.error])
       if (this.indexSignatures.get(connectionId) !== sig) {
         this.indexSignatures.set(connectionId, sig)
         this.clearConnectionCache(connectionId)

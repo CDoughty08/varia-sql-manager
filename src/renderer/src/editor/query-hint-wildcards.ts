@@ -17,6 +17,7 @@ interface Context {
   resolver: Pick<SqlQuickFixService, 'resolveQueryHintStars'>
   quickInput: QuickInputService
   current(): boolean
+  beforeRefresh?(): void
   repaint(): void
 }
 
@@ -55,10 +56,10 @@ export class WildcardHints {
     this.stitched = undefined
     this.pending = false
     this.sites = []
-    this.close()
+    this.closePicker()
   }
 
-  private close() {
+  closePicker() {
     const { quickInput } = this.context
     if (this.picker !== undefined && this.picker === quickInput.getSnapshot().session) quickInput.hide('blur')
     this.picker = undefined
@@ -70,22 +71,24 @@ export class WildcardHints {
     const ranges = editor.getVisibleRanges()
     const visible = new Set<number>()
     let range = 0
-    const stars = facts.items.filter(node => node.kind === 'star').sort((a, b) => a.span.start - b.span.start)
+    const stars = facts.items.filter(node => node.kind === 'star').sort((a, b) => a.span.end - b.span.end)
     for (const node of stars) {
-      const line = model.getPositionAt(node.span.start).lineNumber
+      if (node.source === undefined && !node.sources) continue
+      const line = model.getPositionAt(node.span.end).lineNumber
       while (ranges[range]?.endLineNumber < line) range++
       if (!ranges[range]) break
       if (line >= ranges[range].startLineNumber) visible.add(node.id)
     }
     const key = [mappingLimit, ...visible].join(',')
     if (key === this.visible) { this.context.budget.touch(this); return false }
+    if (this.visible !== undefined) this.context.beforeRefresh?.()
     this.visible = key
     const generation = ++this.generation
     this.context.budget.release(this)
     this.sites = []
     this.stitched = undefined
     this.pending = !!visible.size
-    this.close()
+    this.closePicker()
     if (!visible.size) return true
     const valid = () => generation === this.generation && current()
     void resolver.resolveQueryHintStars(model, facts, editor, valid, site => visible.has(site.id)).then(sites => {
@@ -106,7 +109,7 @@ export class WildcardHints {
       if (!this.context.budget.retain(this, { retained, additions }, () => {
         this.sites = []
         this.stitched = undefined
-        this.close()
+        this.closePicker()
         repaint()
       })) return
       // The new entry may itself have retired the source graph.
@@ -135,7 +138,7 @@ export class WildcardHints {
       const visible = (id: Family) => settings[`textEditor.queryHints.${id}.${qualified ? 'qualified' : 'bare'}`] &&
         showsHint(settings, id, view, { smart: true, current: statement, selected, hasSelection })
       const at = model.getPositionAt(end)
-      const duplicates = new Set(columns.map(col => col.name)).size !== columns.length
+      const duplicates = new Set(columns.map(col => view.provider === 'bigquery' ? col.name.toLowerCase() : col.name)).size !== columns.length
       const count = ordinalName(columns.length)
       const add = (id: Family, label: string, evidence: string, run?: QueryHintAction) => {
         const action = run ? actions.push(() => { if (current() && this.sites.includes(site)) return run() }) - 1 : undefined

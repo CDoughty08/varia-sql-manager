@@ -193,9 +193,10 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
       for (const change of mappedConversions(item) ?? []) {
         const prefix = change.context === 'write' && combinedScopes.has(item.scope) ? 'Combined set result · ' : ''
         const column = input ? '#' + item.ordinal + ' ' + short(input.trim(), compact ? 24 : 96) + ' · ' : ''
-        for (const entry of conversionLabels(change, graph.provider, settings, (id, smart) => accept(id, item, smart, span))) {
-          add(entry.id, span, short(column + entry.label, compact ? 96 : 384),
-            short(column + prefix + entry.evidence, hintEvidenceLimit), item.scope)
+        // Anchor and select conversions on the exact operand, even when its projection has an alias.
+        for (const entry of conversionLabels(change, graph.provider, settings, (id, smart) => accept(id, item, smart, item.span))) {
+          add(entry.id, item.span, short(column + entry.label, compact ? 96 : 384),
+            short(column + prefix + entry.evidence, hintEvidenceLimit), input ? item.scope : undefined)
         }
       }
     }
