@@ -385,6 +385,39 @@ describe('guarded statement dispatch', () => {
     expect(f.queries.getSnapshot()[f.id]?.running).toBeUndefined()
   })
 
+  it.each(['reservation', 'results', 'started'])('stops a local cancellation during %s before submitting SQL', async phase => {
+    const f = positioned()
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    const history = vi.fn()
+    f.queries.onQueryRecorded = history
+    let cancelled = false
+    const cancel = () => {
+      if (cancelled) return
+      cancelled = true
+      void f.queries.cancel(f.id)
+    }
+    if (phase === 'reservation') f.queries.subscribe(() => { if (f.queries.isRunning(f.id)) cancel() })
+    if (phase === 'results') f.results.begin.mockImplementationOnce(cancel)
+    if (phase === 'started') f.events.subscribe(event => { if (event.type === 'query.started') cancel() })
+    await f.run()
+    expect(cancelled).toBe(true)
+    expect(f.api.execute).not.toHaveBeenCalled()
+    expect(f.api.cancel).not.toHaveBeenCalled()
+    expect(history).not.toHaveBeenCalled()
+    expect(f.queries.getSnapshot()[f.id]?.running).toBeUndefined()
+  })
+
+  it('requires the verified session to belong to the current connection', async () => {
+    const f = fixture()
+    await f.queries.execute(f.id)
+    const proof = f.service.executionContext(f.id)!
+    expect(proof.current()).toBe(true)
+    const session = f.queries.getSnapshot()[f.id]!.session!
+    Object.assign(session, { connectionId: crypto.randomUUID() })
+    expect(proof.current()).toBe(false)
+    expect(f.service.executionContext(f.id)).toBeUndefined()
+  })
+
   it.each(['approval', 'dispatch'])('does not record a statement cancelled before submission during %s', async step => {
     const f = positioned(true)
     const history = vi.fn()
@@ -401,6 +434,23 @@ describe('guarded statement dispatch', () => {
     expect(f.api.execute).not.toHaveBeenCalled()
     expect(history).not.toHaveBeenCalled()
     expect(f.queries.getSnapshot()[f.id]?.running).toBeUndefined()
+  })
+
+  it('explains how to run a bound BigQuery statement without silently dropping parameters', async () => {
+    const sql = 'SELECT @x'
+    const f = fixture(sql, true)
+    const notify = vi.fn()
+    f.queries.notify = notify
+    f.queries.setCostGate(async () => true)
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    f.queries.statementEstimate = vi.fn(async () => undefined)
+    f.queries.bigQueryParametersForSql = () => ({ ok: true, signature: 'x', parameters: [{ name: 'x', type: 'INT64', value: '42' }] })
+    await f.queries.execute(f.id, undefined, undefined, {
+      sql, startLine: 1, startColumn: 1, lens: { kind: 'select', ...f.service.executionContext(f.id)! }
+    })
+    expect(notify).toHaveBeenCalledWith('Use Execute to run a statement with BigQuery parameters.')
+    expect(f.queries.statementEstimate).not.toHaveBeenCalled()
+    expect(f.api.execute).not.toHaveBeenCalled()
   })
 
   it.each(['missing', 'stale', 'denied', 'valid'])('requires exact BigQuery approval even with an affirmative ordinary gate (%s)', async state => {
@@ -1422,6 +1472,7 @@ describe('exact run evidence', () => {
   it('requires a matching target, backend binding revision and region even when the handle stays live', async () => {
     const target = fixture()
     target.documents.update(target.id, { targetId: crypto.randomUUID() })
+    expect(target.service.executionContext(target.id)).toBeUndefined()
     await target.queries.execute(target.id)
     expect(target.api.execute.mock.calls[0][0].runHints).toBeUndefined()
     expect(target.evidence()).toBeUndefined()
@@ -1524,6 +1575,63 @@ describe('exact run evidence', () => {
     other.pad = ' '.repeat(limit - new TextEncoder().encode(JSON.stringify(remaining) + JSON.stringify(other)).length)
     expect(budget.retain(other, other, vi.fn())).toBe(true)
     expect(f.evidence()?.queryId).toBe(prior.queryId)
+  })
+
+  it.each(['schema', 'history'] as const)('keeps a synchronous %s revocation when charging a late history receipt', async change => {
+    const limit = 1024, budget = new HintCacheBudget(limit)
+    const f = fixture(select, false, budget)
+    f.options.history = true
+    const record = vi.fn<NonNullable<QueryService['onQueryRecorded']>>()
+    f.queries.onQueryRecorded = record
+    await f.queries.execute(f.id)
+    const receipt = record.mock.calls[0][1]!, id = crypto.randomUUID()
+    const size = (value: object) => new TextEncoder().encode(JSON.stringify(value)).length
+    const pad = (bytes: number) => ({ pad: ' '.repeat(bytes - size({ pad: '' })) })
+    const revoke = vi.fn(() => {
+      f.options[change] = false
+      f.publish()
+      f.options[change] = true
+      f.publish()
+    })
+    expect(budget.retain({}, pad(limit - size(f.evidence()!)), revoke)).toBe(true)
+    receipt(id)
+    expect(revoke).toHaveBeenCalledOnce()
+    const value = f.evidence()!
+    expect(value.historyId).toBe(change === 'history' ? undefined : id)
+    expect(!!value.schema).toBe(change !== 'schema')
+    expect(value.grid).toBeDefined()
+    expect(budget.retain({}, pad(limit - size(value)), vi.fn())).toBe(true)
+    expect(f.evidence()).toBe(value)
+  })
+
+  it('keeps a valid result when its optional receipt would exceed the entire cache', async () => {
+    const f = fixture(select, false, new HintCacheBudget(340))
+    f.options.history = true
+    f.queries.onQueryRecorded = (_input, receipt) => receipt?.(crypto.randomUUID())
+    await f.queries.execute(f.id)
+    expect(f.evidence()?.grid).toBeDefined()
+    expect(f.evidence()?.historyId).toBeUndefined()
+  })
+
+  it.each(['estimate', 'whole run'])('does not let a superseded %s evict the query started by an eviction listener', async kind => {
+    const budget = new HintCacheBudget(512)
+    const f = fixture(select, false, budget)
+    f.options.history = f.options.historyBatch = f.options.estimated = true
+    let newer: Promise<void> | undefined
+    expect(budget.retain({}, { pad: ' '.repeat(500) }, () => { newer = f.queries.execute(f.id) })).toBe(true)
+    if (kind === 'estimate') {
+      f.api.estimatePlan = async req => ({ ok: true, value: {
+        database: 'master', plans: [{ xml: '<plan/>', batchNumber: 1, iteration: 1 }],
+        scope: { requestId: req.requestId, start: 0, end: req.sql.length, wholeRun: false }
+      } })
+      await f.queries.estimate(f.id)
+    } else {
+      f.api.execute.mockImplementationOnce(async req => ({ ok: true, value: f.reply(req, { runProof: undefined }) }))
+      await f.queries.execute(f.id)
+    }
+    expect(newer).toBeDefined()
+    await newer
+    expect(f.evidence()?.queryId).toBe(f.api.execute.mock.calls.at(-1)![0].queryId)
   })
 
   it.each(['rerun', 'schema', 'grid'])('honors a synchronous %s change during shared-cache eviction', async change => {

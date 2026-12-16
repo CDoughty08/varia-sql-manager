@@ -506,6 +506,91 @@ function cteSample(extraSources = '') {
   }] } }
 }
 
+it.each([' ', '\t', ''])('keeps the CTE preview at a statement boundary only before whitespace (separator %j)', async separator => {
+  const first = cteSample(';')
+  const { slot, editor, controller, quickInput } = fixture({
+    'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.ctePreview.mode': 'statement'
+  }, 1, { ...first, text: first.text + separator + 'SELECT 2' })
+  slot.setVisible(true)
+  await tick()
+  expect(controller.inspect(tab)).toBe(true)
+  expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['Preview CTE c'])
+  quickInput.hide('cancel')
+  editor.setPosition({ lineNumber: 1, column: first.text.length + 1 })
+  await tick()
+  expect(controller.inspect(tab)).toBe(separator !== '')
+})
+
+async function runAndPreviewFixture() {
+  const sample = cteSample()
+  sample.graph.ctePreviews[0].verifiedDependencies = true
+  const setup = fixture({
+    'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.ctePreview.mode': 'always',
+    'textEditor.queryHints.run.mode': 'always', 'textEditor.queryHints.run.readsOnly': false
+  }, 1, { ...sample, connected: true })
+  const { slot, controller, editor, doc, queries, quickInput } = setup
+  Object.assign(doc, { database: 'Sales' })
+  Object.assign(queries, { canRunCte: () => true })
+  editor.setPosition({ lineNumber: 1, column: 12 })
+  slot.setVisible(true)
+  await tick()
+  const chooseRun = () => {
+    expect(controller.inspect(tab)).toBe(true)
+    const run = quickInput.getSnapshot().rows.findIndex(row => row.item.label === 'Run this statement')
+    expect(run).toBeGreaterThanOrEqual(0)
+    quickInput.accept(run)
+  }
+  return { ...setup, chooseRun }
+}
+
+it('retires a resolving Run even when a newer Preview CTE is cancelled at the same caret', async () => {
+  const { controller, queries, resolvePositioned, chooseRun } = await runAndPreviewFixture()
+  const resolve = resolvePositioned.getMockImplementation()!
+  const pending = deferred<void>()
+  resolvePositioned.mockImplementationOnce(async () => { await pending.promise; return resolve() })
+  chooseRun()
+  await tick()
+  expect(resolvePositioned).toHaveBeenCalledOnce()
+  const preview = controller.previewCte(tab)
+  expect(controller.runReview.getSnapshot()?.title).toBe('Preview CTE c')
+  controller.runReview.cancel()
+  await preview
+  pending.resolve()
+  await tick()
+  expect(controller.runReview.getSnapshot()).toBeUndefined()
+  expect(queries.execute).not.toHaveBeenCalled()
+})
+
+it.each(['Run', 'Preview CTE'])('retires the %s dispatch grant as soon as the other action starts', async first => {
+  const { controller, queries, chooseRun } = await runAndPreviewFixture()
+  const pending = deferred<void>(), current = vi.fn()
+  queries.execute.mockImplementationOnce(async (_id, _preview, _rerun, args) => {
+    queries.version++
+    queries.notify()
+    current(args.lens.current())
+    await pending.promise
+    current(args.lens.current())
+  })
+  const preview = () => controller.previewCte(tab)
+  const runFirst = first === 'Run'
+  const firstReview = runFirst ? chooseRun() : preview()
+  await tick()
+  const request = controller.runReview.getSnapshot()!
+  expect(request.action).toBe(runFirst ? 'Run statement' : 'Run preview')
+  controller.runReview.answer(request, true)
+  await tick()
+  expect(current.mock.calls).toEqual([[true]])
+  const secondReview = runFirst ? preview() : chooseRun()
+  await tick()
+  expect(controller.runReview.getSnapshot()?.action).toBe(runFirst ? 'Run preview' : 'Run statement')
+  controller.runReview.cancel()
+  pending.resolve()
+  await tick()
+  await Promise.all([firstReview, secondReview])
+  expect(current.mock.calls).toEqual([[true], [false]])
+  expect(queries.execute).toHaveBeenCalledOnce()
+})
+
 it('offers CTE inspection only at a visible definition and revokes its keyboard command on change', async () => {
   const sample = cteSample()
   const { slot, controller, editor, model, queryHints, settings } = fixture({
@@ -1461,6 +1546,31 @@ describe('editor query hints', () => {
       expect(quickInput.getSnapshot().rows).toHaveLength(1)
       quickInput.hide('cancel')
     }
+  })
+
+  it.each([true, false])('offers a retry only while the history receipt still exists, expired=%s', async expired => {
+    const { slot, controller, quickInput, publishRun, runs, notify } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.viewHistory.mode': 'always',
+      'textEditor.queryHints.duration.mode': 'always', 'environment.queryHistory.enabled': true
+    }, 1, { text, graph, connected: true })
+    const run: QueryRunEvidence = {
+      queryId: 'one', provider: 'sqlserver', kind: 'select', span: { start: 0, end: text.length },
+      completedAt: Date.now(), elapsedMs: 42, historyId: crypto.randomUUID(), truncated: false
+    }
+    slot.setVisible(true)
+    publishRun(run)
+    await tick()
+    runs.openHistory.mockImplementationOnce(async () => {
+      if (expired) publishRun({ ...run, historyId: undefined })
+      return false
+    })
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.accept(quickInput.getSnapshot().rows.findIndex(row => row.item.label === 'View in history'))
+    await tick()
+    expect(runs.openHistory).toHaveBeenCalledOnce()
+    expect(runs.current(tab, run.queryId)).toBe(true)
+    expect(notify).toHaveBeenCalledTimes(expired ? 0 : 1)
+    if (!expired) expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('Try again') }))
   })
 
   it.each(['View results', 'View job'])('supersedes a delayed BigQuery job reveal without stale feedback after %s', async next => {
