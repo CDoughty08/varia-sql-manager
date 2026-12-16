@@ -7,7 +7,7 @@ Theme files (format 1) override palette slots, color keys, and SQL token colors.
 key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that name. In CSS, a key is available as
 `var(--varia-editor-background)`: `--varia-` followed by the key with dots replaced by hyphens.
 
-## Palette slots (68)
+## Palette slots (106)
 
 | Slot | Drives | Varia Dark | Varia Light |
 | --- | --- | --- | --- |
@@ -77,10 +77,91 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `syntaxBracket1` | SQL brackets at the outermost level; the editor colors matched brackets by depth. | `#dcc06a` | `#7a5c00` |
 | `syntaxBracket2` | SQL brackets one level in. | `#cd9ff0` | `#8338b4` |
 | `syntaxBracket3` | SQL brackets two levels in; deeper brackets repeat the three colors. | `#74b4ef` | `#1d68ad` |
+| `hintOutputType` | Output type query hint. | `#78dcca` | `#00534b` |
+| `hintNullability` | Nullability query hint. | `#d2abfa` | `#60258f` |
+| `hintInsertTarget` | INSERT destination query hint. | `#80d2ee` | `#075776` |
+| `hintImplicitConversion` | Implicit conversion query hint. | `#efbd88` | `#7a4200` |
+| `hintNarrowing` | Narrowing risk query hint. | `#ffaaa6` | `#992d38` |
+| `hintLineage` | Column source query hint. | `#91baff` | `#134a84` |
+| `hintOrdinal` | Ordinal column references query hint. | `#ecbc7a` | `#6d3e01` |
+| `hintArgument` | Positional argument names query hint. | `#b6c0ff` | `#4e4094` |
+| `hintStarCount` | Wildcard column count query hint. | `#9bd5cb` | `#005749` |
+| `hintStarPreview` | Wildcard column list query hint. | `#96c4f5` | `#174e84` |
+| `hintStarAction` | Expand wildcard query hint. | `#88d5ff` | `#045374` |
+| `hintRelationship` | Join relationship query hint. | `#9ccefc` | `#144b80` |
+| `hintPartialKey` | Partial composite key query hint. | `#ffb898` | `#8c360e` |
+| `hintSetMapping` | Set operation mapping query hint. | `#aabafb` | `#354a8b` |
+| `hintRun` | Run statement query hint. | `#a0adff` | `#3a45b9` |
+| `hintDescribeSchema` | Describe output schema query hint. | `#8cdbc5` | `#005644` |
+| `hintLastRun` | Last run query hint. | `#bac2d6` | `#3c4a63` |
+| `hintDuration` | Execution duration query hint. | `#c4afe7` | `#604185` |
+| `hintRowCount` | Row count query hint. | `#a8b6c8` | `#3c516b` |
+| `hintViewResults` | View results query hint. | `#93caee` | `#15497d` |
+| `hintViewHistory` | View query history query hint. | `#bcb4f9` | `#474887` |
+| `hintViewPlan` | View execution plan query hint. | `#a2caf7` | `#284b87` |
+| `hintViewJob` | View BigQuery job query hint. | `#97d4ec` | `#095578` |
+| `hintCteColumns` | CTE column count query hint. | `#96d3c5` | `#015249` |
+| `hintCteReferences` | CTE references query hint. | `#a4bfff` | `#344882` |
+| `hintCteSchema` | CTE schema query hint. | `#8bd5db` | `#005567` |
+| `hintCtePreview` | Preview CTE data query hint. | `#b4bdfa` | `#433f9d` |
+| `hintTempColumns` | Temporary table column count query hint. | `#a9d1bd` | `#15543c` |
+| `hintTempReads` | Temporary table reads query hint. | `#9ec9e7` | `#214e76` |
+| `hintTempWrites` | Temporary table writes query hint. | `#f6ba99` | `#803a1a` |
+| `hintTempSchema` | Temporary table schema query hint. | `#97d7d7` | `#14535e` |
+| `hintObjectKind` | Object kind query hint. | `#cabcf6` | `#58428e` |
+| `hintObjectColumns` | Object column count query hint. | `#8ed5c7` | `#005449` |
+| `hintObjectIndexes` | Object index count query hint. | `#d3b3f5` | `#633988` |
+| `hintObjectPeek` | Peek at object query hint. | `#89ccf5` | `#115381` |
+| `hintScanBytes` | Estimated bytes scanned query hint. | `#ffd28c` | `#704100` |
+| `hintScanCost` | Estimated scan cost query hint. | `#f7b791` | `#7e360c` |
+| `hintEstimateDetails` | Estimate details query hint. | `#e8c693` | `#5d4306` |
 | `shadow` | Shadows. | `#00000085` | `#10182824` |
 | `backdrop` | Modal scrim. | `#0a0c10b3` | `#1c1f2652` |
 
-## Color keys (322)
+## Color keys (360)
+
+### Query hints
+
+| Key | Source | Default | Varia Dark | Varia Light | Description |
+| --- | --- | --- | --- | --- | --- |
+| `editorHint.outputType` | Varia | `$hintOutputType` | `#78dcca` | `#00534b` | Output type label in a query editor. |
+| `editorHint.nullability` | Varia | `$hintNullability` | `#d2abfa` | `#60258f` | Nullability label in a query editor. |
+| `editorHint.insertTarget` | Varia | `$hintInsertTarget` | `#80d2ee` | `#075776` | INSERT destination label in a query editor. |
+| `editorHint.implicitConversion` | Varia | `$hintImplicitConversion` | `#efbd88` | `#7a4200` | Implicit conversion label in a query editor. |
+| `editorHint.narrowing` | Varia | `$hintNarrowing` | `#ffaaa6` | `#992d38` | Narrowing risk label in a query editor. |
+| `editorHint.lineage` | Varia | `$hintLineage` | `#91baff` | `#134a84` | Column source label in a query editor. |
+| `editorHint.ordinal` | Varia | `$hintOrdinal` | `#ecbc7a` | `#6d3e01` | Ordinal column references label in a query editor. |
+| `editorHint.argument` | Varia | `$hintArgument` | `#b6c0ff` | `#4e4094` | Positional argument names label in a query editor. |
+| `editorHint.starCount` | Varia | `$hintStarCount` | `#9bd5cb` | `#005749` | Wildcard column count label in a query editor. |
+| `editorHint.starPreview` | Varia | `$hintStarPreview` | `#96c4f5` | `#174e84` | Wildcard column list label in a query editor. |
+| `editorHint.starAction` | Varia | `$hintStarAction` | `#88d5ff` | `#045374` | Expand wildcard label in a query editor. |
+| `editorHint.relationship` | Varia | `$hintRelationship` | `#9ccefc` | `#144b80` | Join relationship label in a query editor. |
+| `editorHint.partialKey` | Varia | `$hintPartialKey` | `#ffb898` | `#8c360e` | Partial composite key label in a query editor. |
+| `editorHint.setMapping` | Varia | `$hintSetMapping` | `#aabafb` | `#354a8b` | Set operation mapping label in a query editor. |
+| `editorHint.run` | Varia | `$hintRun` | `#a0adff` | `#3a45b9` | Run statement label in a query editor. |
+| `editorHint.describeSchema` | Varia | `$hintDescribeSchema` | `#8cdbc5` | `#005644` | Describe output schema label in a query editor. |
+| `editorHint.lastRun` | Varia | `$hintLastRun` | `#bac2d6` | `#3c4a63` | Last run label in a query editor. |
+| `editorHint.duration` | Varia | `$hintDuration` | `#c4afe7` | `#604185` | Execution duration label in a query editor. |
+| `editorHint.rowCount` | Varia | `$hintRowCount` | `#a8b6c8` | `#3c516b` | Row count label in a query editor. |
+| `editorHint.viewResults` | Varia | `$hintViewResults` | `#93caee` | `#15497d` | View results label in a query editor. |
+| `editorHint.viewHistory` | Varia | `$hintViewHistory` | `#bcb4f9` | `#474887` | View query history label in a query editor. |
+| `editorHint.viewPlan` | Varia | `$hintViewPlan` | `#a2caf7` | `#284b87` | View execution plan label in a query editor. |
+| `editorHint.viewJob` | Varia | `$hintViewJob` | `#97d4ec` | `#095578` | View BigQuery job label in a query editor. |
+| `editorHint.cteColumns` | Varia | `$hintCteColumns` | `#96d3c5` | `#015249` | CTE column count label in a query editor. |
+| `editorHint.cteReferences` | Varia | `$hintCteReferences` | `#a4bfff` | `#344882` | CTE references label in a query editor. |
+| `editorHint.cteSchema` | Varia | `$hintCteSchema` | `#8bd5db` | `#005567` | CTE schema label in a query editor. |
+| `editorHint.ctePreview` | Varia | `$hintCtePreview` | `#b4bdfa` | `#433f9d` | Preview CTE data label in a query editor. |
+| `editorHint.tempColumns` | Varia | `$hintTempColumns` | `#a9d1bd` | `#15543c` | Temporary table column count label in a query editor. |
+| `editorHint.tempReads` | Varia | `$hintTempReads` | `#9ec9e7` | `#214e76` | Temporary table reads label in a query editor. |
+| `editorHint.tempWrites` | Varia | `$hintTempWrites` | `#f6ba99` | `#803a1a` | Temporary table writes label in a query editor. |
+| `editorHint.tempSchema` | Varia | `$hintTempSchema` | `#97d7d7` | `#14535e` | Temporary table schema label in a query editor. |
+| `editorHint.objectKind` | Varia | `$hintObjectKind` | `#cabcf6` | `#58428e` | Object kind label in a query editor. |
+| `editorHint.objectColumns` | Varia | `$hintObjectColumns` | `#8ed5c7` | `#005449` | Object column count label in a query editor. |
+| `editorHint.objectIndexes` | Varia | `$hintObjectIndexes` | `#d3b3f5` | `#633988` | Object index count label in a query editor. |
+| `editorHint.objectPeek` | Varia | `$hintObjectPeek` | `#89ccf5` | `#115381` | Peek at object label in a query editor. |
+| `editorHint.scanBytes` | Varia | `$hintScanBytes` | `#ffd28c` | `#704100` | Estimated bytes scanned label in a query editor. |
+| `editorHint.scanCost` | Varia | `$hintScanCost` | `#f7b791` | `#7e360c` | Estimated scan cost label in a query editor. |
+| `editorHint.estimateDetails` | Varia | `$hintEstimateDetails` | `#e8c693` | `#5d4306` | Estimate details label in a query editor. |
 
 ### Base
 

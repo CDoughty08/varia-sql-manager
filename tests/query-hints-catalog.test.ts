@@ -43,7 +43,7 @@ describe('query hint catalogue', () => {
     expect(inTopic('exploreSchema')).toHaveLength(20)
   })
 
-  it('has distinct labels and single-line display samples', () => {
+  it('has distinct labels and single-line samples without style markers', () => {
     const labels = new Set<string>()
     for (const id of queryHintIds) {
       const { label, sample } = queryHintCatalog[id]
@@ -52,10 +52,11 @@ describe('query hint catalogue', () => {
         expect(text, id).toBe(text.trim())
         expect(text, id).not.toMatch(/[\r\n\t]/)
       }
+      expect(sample, id).not.toMatch(/^\[.*\]$|^⟨.*⟩$|^· /)
       expect(labels.has(label.toLowerCase()), id).toBe(false)
       labels.add(label.toLowerCase())
     }
-    expect(queryHintCatalog.outputType.sample).toBe('[tinyint]')
-    expect(queryHintCatalog.insertTarget.sample).toBe('[→ FirstName]')
+    expect(queryHintCatalog.outputType.sample).toBe('tinyint')
+    expect(queryHintCatalog.insertTarget.sample).toBe('→ FirstName')
   })
 })

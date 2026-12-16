@@ -1,12 +1,16 @@
 import type { editor } from 'monaco-editor'
 import { iconSpec, type CodiconId } from '../../../shared/icons'
 import { queryHintLimits } from '../../../shared/query-hints/facts'
-import type { HintValues } from '../../../shared/settings/query-hints'
+import type { HintAppearanceId } from '../../../shared/settings/query-hint-appearance'
+import type { HintOverrides, HintValues } from '../../../shared/settings/query-hints'
+import { formatHint, queryHintColors } from '../../../shared/theme/query-hints'
 import { spaceScale } from '../../../shared/theme/metrics'
 import { quickInputLimits } from '../quickinput/QuickInputService'
 
 /** An already eligible label with a one-based Monaco anchor. For a projection, anchor after the expression or alias. */
 export interface QueryHintLabel {
+  /** The local producer owns this identifier. It is never inferred from SQL or label text. */
+  readonly kind?: HintAppearanceId
   readonly line: number
   readonly column: number
   readonly label: string
@@ -19,8 +23,10 @@ export interface QueryHintLabel {
   readonly priority?: number
 }
 
-type AppearanceKey = 'align' | 'maxGap' | 'labels' | 'actionCap' | 'fontSize' | 'maxWidth' | 'hideCaret' | 'brackets' | 'opacity' | 'hover'
-export type QueryHintAppearance = { readonly [K in AppearanceKey]: HintValues[`textEditor.queryHints.appearance.${K}`] }
+type AppearanceKey = 'align' | 'maxGap' | 'labels' | 'actionCap' | 'fontSize' | 'maxWidth' | 'hideCaret' | 'style' | 'opacity' | 'hover'
+export type QueryHintAppearance = { readonly [K in AppearanceKey]: HintValues[`textEditor.queryHints.appearance.${K}`] } & {
+  readonly overrides?: HintOverrides
+}
 export interface HintRow {
   readonly line: number
   readonly labels: QueryHintLabel[]
@@ -54,7 +60,8 @@ export function prepareHints(model: Pick<editor.ITextModel, 'getLineCount' | 'ge
     bytes += encoder.encode(label).length + encoder.encode(evidence).length
     if (bytes > queryHintLimits.metadataBytes) return []
     const icon = statement && item.icon && iconSpec(item.icon)?.source === 'codicon' ? item.icon : undefined
-    labels.push({ line, column, label, evidence, projection, statement, priority, action, icon })
+    const kind = typeof item.kind === 'string' && Object.hasOwn(queryHintColors, item.kind) ? item.kind : undefined
+    labels.push({ line, column, label, evidence, projection, statement, priority, action, icon, kind })
   }
   return labels.sort(byPosition)
 }
@@ -136,8 +143,10 @@ export function hintRows(sorted: readonly QueryHintLabel[], appearance: QueryHin
 }
 
 /** Shorten the display only. Inspection keeps the complete label. */
-export function inlineLabel(label: string, appearance: QueryHintAppearance, width: (text: string) => number): string {
-  const format = (text: string) => appearance.brackets ? `[${text}]` : text
+export function inlineLabel(label: string, appearance: QueryHintAppearance, measure: (text: string) => number, style = appearance.style): string {
+  const format = (text: string) => formatHint(text, style)
+  // Soft fill includes both surrounding spaces, even though neither is part of the label.
+  const width = (text: string) => measure(style === 'softFill' ? '\u00a0' + text + '\u00a0' : text)
   if (width(format(label)) <= appearance.maxWidth) return format(label)
   if (width(format('…')) > appearance.maxWidth) return ''
   const chars = Array.from(label)

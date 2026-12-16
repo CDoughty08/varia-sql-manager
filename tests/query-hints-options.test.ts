@@ -10,8 +10,10 @@ import OptionsDialog from '../src/renderer/src/settings/OptionsDialog'
 import { SettingsService } from '../src/renderer/src/settings/SettingsService'
 import { editOptions, followOptions, optionsWrite, startOptionsEdit } from '../src/renderer/src/settings/options-edit'
 import { defaultSettings, settingKeys, type SettingKey, type SettingsValues } from '../src/shared/settings/catalog'
-import { activeHintIds, activeHintSettings, type ActiveHintKey } from '../src/shared/settings/query-hints'
+import { activeHintIds, activeHintSettings, hintAppearanceKey, type ActiveHintKey } from '../src/shared/settings/query-hints'
 import { guardedSettingsPatchSchema, SettingsConflictError, settingsPatchSchema, type SettingsExpected, type SettingsPatch, type SettingsState } from '../src/shared/settings/schema'
+import { queryHintColors } from '../src/shared/theme/query-hints'
+import { resolveBuiltin } from '../src/shared/theme/resolve'
 
 const output = 'textEditor.queryHints.outputType.mode'
 const engine = 'textEditor.queryHints.outputType.bigquery.mode'
@@ -77,6 +79,14 @@ describe('Query Hints in Tools › Options', () => {
     })
   }
   const search = (value: string) => enter(host.querySelector<HTMLInputElement>('[data-options-search]')!, value)
+  const picker = () => host.querySelector<HTMLInputElement>('[aria-label="Hint to customize"]')!
+  const sample = (type: 'dark' | 'light') => host.querySelector<HTMLElement>(`[data-hint-preview="${type}"]`)!
+  const style = hintAppearanceKey('outputType', 'style')
+  const font = hintAppearanceKey('outputType', 'fontSize')
+  const opacity = hintAppearanceKey('outputType', 'opacity')
+  const dark = hintAppearanceKey('outputType', 'darkColor')
+  const light = hintAppearanceKey('outputType', 'lightColor')
+  const resultsLight = hintAppearanceKey('viewResults', 'lightColor')
   async function mount(name: string, initial: Partial<SettingsValues> = {}, setting?: SettingKey) {
     let values = { ...defaultSettings, ...initial }, revision = 1, notify: (state: SettingsState) => void
     const update = vi.fn(async (patch: SettingsPatch, expected?: SettingsExpected) => {
@@ -177,6 +187,120 @@ describe('Query Hints in Tools › Options', () => {
     expect(field(gap)).toBeNull()
     await click(button('Apply'))
     expect(update).toHaveBeenCalledExactlyOnceWith({ [gap]: 12 }, { [gap]: 20 })
+  })
+
+  it('mounts one label at a time, previewing all five styles and shared size and opacity in both themes', async () => {
+    const { update } = await mount('appearance')
+    const labels = new Set<string>(activeHintIds)
+    labels.delete('trace')
+    expect(new Set([...picker().querySelectorAll('option')].map(option => option.value))).toEqual(labels)
+    expect(host.querySelectorAll('[aria-label="Customize a hint"] [data-setting]')).toHaveLength(5)
+    expect(field(resultsLight)).toBeNull()
+    expect(field(dark)?.placeholder).toBe(queryHintColors.outputType.dark)
+    expect(field(light)?.placeholder).toBe(queryHintColors.outputType.light)
+    expect(sample('dark').style.fontSize).toBe('12px')
+    expect(sample('light').dataset.style).toBe('softFill')
+    await enter(field('textEditor.queryHints.appearance.style')!, 'middleDot')
+    await enter(field('textEditor.queryHints.appearance.fontSize')!, '17')
+    expect(field(font)?.textContent).toContain('Inherit (17 px)')
+    expect(sample('light').textContent).toBe('· tinyint')
+    const before = sample('dark').style.color
+    await enter(field(font)!, '32')
+    await enter(field(opacity)!, '70')
+    expect(sample('dark').style.color).not.toBe(before)
+    for (const [value, label] of Object.entries({ brackets: '[tinyint]', plain: 'tinyint', angleMarks: '⟨tinyint⟩', middleDot: '· tinyint', softFill: 'tinyint' })) {
+      await enter(field(style)!, value)
+      for (const scheme of ['dark', 'light'] as const) {
+        expect(sample(scheme).dataset.style).toBe(value)
+        expect(sample(scheme).textContent).toBe(label)
+        expect(sample(scheme).style.fontSize).toBe('32px')
+        expect(Boolean(sample(scheme).style.backgroundColor)).toBe(value === 'softFill')
+      }
+    }
+    await enter(picker(), 'viewResults')
+    expect(field(style)).toBeNull()
+    expect(sample('dark').textContent).toBe('· View results')
+    expect(sample('light').style.fontSize).toBe('17px')
+    await enter(picker(), 'outputType')
+    expect(field(opacity)?.value).toBe('70')
+    expect(button('Reset Output type appearance').disabled).toBe(false)
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it('preserves unfinished colors and the original guard across hint switches, validation and external updates', async () => {
+    const { update, push } = await mount('appearance', { [dark]: '#aabbcc' })
+    const ink = sample('dark').style.color
+    await enter(field(dark)!, '#12')
+    expect(field(dark)?.getAttribute('aria-invalid')).toBe('true')
+    expect(sample('dark').style.color).toBe(ink)
+    await enter(picker(), 'viewResults')
+    await enter(field(resultsLight)!, '#123456')
+    await push({ [dark]: '#8899aa' })
+    await page('general')
+    await click(button('Apply'))
+    expect(update).not.toHaveBeenCalled()
+    expect(picker().value).toBe('outputType')
+    expect(document.activeElement).toBe(field(dark))
+    expect(field(dark)?.value).toBe('#12')
+    expect(document.getElementById(field(dark)!.getAttribute('aria-errormessage')!)?.textContent).toContain('six-digit')
+    await enter(field(dark)!, '#123456')
+    await click(button('Apply'))
+    expect(update).toHaveBeenCalledExactlyOnceWith({ [dark]: '#123456', [resultsLight]: '#123456' }, { [dark]: '#aabbcc', [resultsLight]: '' })
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Output type · Dark theme color')
+    await click(button('Keep my changes'))
+    await click(button('Apply'))
+    expect(update).toHaveBeenLastCalledWith({ [dark]: '#123456', [resultsLight]: '#123456' }, { [dark]: '#8899aa', [resultsLight]: '' })
+  })
+
+  it('warns on low contrast without blocking save, supports keyboard swatches and resets only the chosen appearance', async () => {
+    const { update, settings } = await mount('appearance', { [output]: 'off', [font]: '22', [resultsLight]: '#334455' })
+    const swatch = host.querySelector<HTMLInputElement>('[aria-label="Pick Dark theme color"]')!
+    await act(async () => { swatch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    expect(settings.dialog.getSnapshot().open).toBe(true)
+    const background = resolveBuiltin('dark').colors['editor.background']
+    await enter(swatch, background)
+    expect(field(dark)?.value).toBe(background)
+    expect(host.querySelector('[aria-label="Dark preview"]')?.textContent).toContain('Low contrast 1.00:1')
+    expect(field(light)?.value).toBe('')
+    await click(button('Apply'))
+    expect(update).toHaveBeenCalledExactlyOnceWith({ [dark]: background }, { [dark]: '' })
+    await click(button('Reset Dark theme color'))
+    expect(swatch.value).toBe(queryHintColors.outputType.dark.toLowerCase())
+    expect(field(font)?.value).toBe('22')
+    await click(button('Reset Output type appearance'))
+    expect(field(font)?.value).toBe('inherit')
+    await click(button('Apply'))
+    expect(update).toHaveBeenLastCalledWith({ [dark]: null, [font]: null }, { [dark]: background, [font]: '22' })
+    await click(button('Reset Page'))
+    await click(button('Apply'))
+    expect(update).toHaveBeenLastCalledWith({ [resultsLight]: null }, { [resultsLight]: '#334455' })
+    expect(settings.get(output)).toBe('off')
+  })
+
+  it('targets the right hint through links, exact search and Modified, even when the dialog is already open', async () => {
+    const { settings, update } = await mount('appearance', {}, resultsLight)
+    expect(picker().value).toBe('viewResults')
+    expect(document.activeElement).toBe(field(resultsLight))
+    await act(async () => { settings.openDialog('textEditor.queryHints.appearance', font) })
+    expect(document.activeElement).toBe(field(font))
+    await search('Dark theme color')
+    const matches = host.querySelector<HTMLInputElement>('.options-search-group .options-hint-selector select')!
+    expect(matches.value).toBe('outputType')
+    expect(host.querySelectorAll('[data-setting$=".appearance.darkColor"]')).toHaveLength(1)
+    await enter(matches, 'nullability')
+    expect(field(hintAppearanceKey('nullability', 'darkColor'))).not.toBeNull()
+    expect(field(dark)).toBeNull()
+    await search(resultsLight)
+    expect(host.querySelectorAll('[data-setting]')).toHaveLength(1)
+    await enter(field(resultsLight)!, '#abc123')
+    await click(host.querySelector<HTMLElement>('.options-search-crumb')!)
+    expect(picker().value).toBe('viewResults')
+    expect(field(resultsLight)?.value).toBe('#abc123')
+    await search('')
+    await click(button('Modified (1)'))
+    await click(button('Revert View results · Light theme color'))
+    expect(button('Apply').disabled).toBe(true)
+    expect(update).not.toHaveBeenCalled()
   })
 
   it.each([true, false])('keeps unrelated edits when choosing whether to retain a conflicting draft (%s)', async keep => {

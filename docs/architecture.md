@@ -305,6 +305,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     zone. Limit drawing to visible lines and at most 100 rows. Recheck ownership before navigating from the keyboard
     inspector. Retire on edit, rebind, composition or disposal, including any open picker. Tagged hits bypass
     definition gestures. The unpackaged smoke hook supplies positions and labels without a language request.
+  - Resolve label appearance by hint ID in `shared/theme/query-hints.ts`. Inline text and statement actions
+    inherit style, size and opacity independently. A blank colour uses the live `editorHint.<id>` theme token.
+    Only validated six-digit hex overrides, bounded numbers and registered styles may affect rendering. Options
+    previews use the built-in themes. Measure the styled text at its fitted size before clipping or moving it to
+    overflow. Keep all marks and spacing in the view and preserve plain labels for keyboard inspection.
 - **Query languages.** A query document's `provider` (absent for SQL Server) picks its Monaco language (`queryLanguages`:
   Monaco's `sql`, or Varia's `googlesql` from `languages/googlesql.ts`); the document kind stays `sql`, so
   `isQueryDocument` is unchanged. `DocumentService` sets it from the connection a query opens on or moves to, switches

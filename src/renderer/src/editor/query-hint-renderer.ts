@@ -2,6 +2,7 @@ import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import { codiconClass } from '../../../shared/icons'
 import { languageLimits } from '../../../shared/language-service'
 import { minimumFontSize, spaceScale } from '../../../shared/theme/metrics'
+import { editorHintAppearance, formatHint } from '../../../shared/theme/query-hints'
 import type { Disposable } from '../core/types'
 import { monoFontFamily } from '../fonts'
 import type { QuickInputService } from '../quickinput/QuickInputService'
@@ -43,7 +44,23 @@ export function renderQueryHints(
   const widget = { getId: () => 'varia.queryHints', getDomNode: () => actions, getPosition: () => null }
   editor.addOverlayWidget(widget)
   const id = `query-hint-${++nextView}`
-  // Monaco supplies a class, not a DOM element, per injection. Only numeric layout values enter these scoped rules.
+  // Only validated theme keys, hex colours and bounded numbers enter these rules.
+  // The provider never supplies presentation data or CSS class names.
+  const values = appearance.overrides ?? {
+    'textEditor.queryHints.appearance.style': appearance.style,
+    'textEditor.queryHints.appearance.fontSize': appearance.fontSize,
+    'textEditor.queryHints.appearance.opacity': hintOpacity(appearance.opacity)
+  }
+  const styles = new Map<string, ReturnType<typeof editorHintAppearance>>()
+  function styleOf(item: QueryHintLabel) {
+    const kind = item.kind ?? (item.statement ? 'viewResults' : 'outputType')
+    let resolved = styles.get(kind)
+    if (!resolved) {
+      resolved = editorHintAppearance(kind, values)
+      styles.set(kind, resolved)
+    }
+    return resolved
+  }
   const style = page.createElement('style')
   container.append(style)
   const context = page.createElement('canvas').getContext('2d')
@@ -134,6 +151,16 @@ export function renderQueryHints(
     editor.onDidScrollChange(e => { if (e.scrollTopChanged || e.scrollLeftChanged) queue() })
   ]
   if (appearance.hideCaret) listeners.push(editor.onDidChangeCursorPosition(queue))
+  // Monaco paints the selection underneath injected text. Shield unfilled labels
+  // from that colour only while there is a selection, without repainting per move.
+  const hasSelection = () => editor.getSelections()?.some(range => !range.isEmpty()) ?? false
+  let selecting = hasSelection()
+  if (hints.some(item => !item.statement && styleOf(item).style !== 'softFill')) {
+    listeners.push(editor.onDidChangeCursorSelection(() => {
+      const active = hasSelection()
+      if (active !== selecting) { selecting = active; queue() }
+    }))
+  }
   page.addEventListener('visibilitychange', check)
   container.addEventListener('mousemove', guard, true)
   container.addEventListener('mousedown', guard, true)
@@ -152,10 +179,27 @@ export function renderQueryHints(
       ranges: editor.getVisibleRanges(), width, spaceWidth, wrappingColumn, hiddenLine: hidden(),
       text: line => model!.getLineContent(line), offset: (line, column) => editor.getOffsetForColumn(line, column)
     })
-    if (context) context.font = `${size}px ${monoFontFamily}`
-    const measure = (value: string) => context?.measureText(value).width ?? value.length * spaceWidth
+    let measuring = 0
+    const measure = (value: string, px = size) => {
+      if (context && measuring !== px) {
+        context.font = `${px}px ${monoFontFamily}`
+        measuring = px
+      }
+      return context?.measureText(value).width ?? value.length * spaceWidth
+    }
+    const fitSize = (px: number) => Math.max(minimumFontSize, Math.min(px, lineHeight))
     const decorations: Monaco.editor.IModelDeltaDecoration[] = []
-    const css = [`.monaco-editor .${id}.query-hint-inline { display: inline; font-size: ${size}px; opacity: ${hintOpacity(appearance.opacity) / 100}; }`]
+    const css: string[] = []
+    const painted = new Map<ReturnType<typeof styleOf>, string>()
+    function inlineClass(look: ReturnType<typeof styleOf>, px: number) {
+      const existing = painted.get(look)
+      if (existing) return existing
+      const name = `${id}-ink-${painted.size}`
+      painted.set(look, name)
+      const surface = selecting && look.style !== 'softFill' ? 'var(--varia-editor-background)' : look.background
+      css.push(`.monaco-editor .${name}.query-hint-inline { display: inline; font-size: ${px}px; color: ${look.color}; background-color: ${surface}; }`)
+      return name
+    }
     hover = new Map()
     for (const row of rows) {
       const line = row.line, text = model!.getLineContent(line)
@@ -164,14 +208,16 @@ export function renderQueryHints(
       const lastTab = wrappingColumn < 0 ? -1 : text.lastIndexOf('\t')
       for (const item of row.labels) {
         const column = hintColumn(text, item)
-        const clipped = inlineLabel(item.label, appearance, measure)
+        const look = styleOf(item), px = fitSize(look.fontSize)
+        const tail = look.style === 'softFill' ? '\u00a0' : ''
+        const clipped = inlineLabel(item.label, appearance, value => measure(value, px), look.style)
         if (!clipped) { row.overflow.push(item); continue }
-        const content = '\u00a0' + clipped.replaceAll(' ', '\u00a0')
+        const content = '\u00a0' + clipped.replaceAll(' ', '\u00a0') + tail
         if (wrappingColumn >= 0) {
           // Monaco wraps injected text at the editor font's cell widths. A later tab can advance to the next stop.
           const columns = wrappedCells(content, tabSize, wide)
           const tab = lastTab >= column - 1 ? tabSize - 1 : 0
-          const cost = Math.max(columns, Math.ceil(measure(content) / spaceWidth)) + tab
+          const cost = Math.max(columns, Math.ceil(measure(content, px) / spaceWidth)) + tab
           if (cost > cells) { row.overflow.push(item); continue }
           cells -= cost
         }
@@ -185,7 +231,7 @@ export function renderQueryHints(
           options: {
             showIfCollapsed: true,
             before: row.gap ? { ...tag, content: '\u00a0', inlineClassName: `query-hint-gap ${key}` } : undefined,
-            after: { ...tag, content, inlineClassName: `query-hint-inline ${id} ${key}` }
+            after: { ...tag, content, inlineClassName: `query-hint-inline ${id} ${key} ${inlineClass(look, px)}` }
           }
         })
       }
@@ -218,6 +264,13 @@ export function renderQueryHints(
         button.type = 'button'
         button.className = more ? 'query-hint-overflow' : 'query-hint-action'
         button.textContent = label
+        if (!more) {
+          const look = styleOf(items[0])
+          button.style.fontSize = `${fitSize(look.fontSize)}px`
+          button.style.setProperty('--hint-ink', look.color)
+          button.style.setProperty('--hint-fill', look.background)
+          button.setAttribute('aria-label', items[0].label)
+        }
         if (!more && items[0].icon) {
           const icon = page.createElement('span')
           icon.className = codiconClass(items[0].icon)
@@ -244,9 +297,11 @@ export function renderQueryHints(
       const overflowWidth = (count: number) => Math.ceil(measure('+' + count)) + spaceScale[3]
       const reserve = overflowWidth(overflow.length + labels.length)
       for (const item of labels) {
-        const needed = Math.ceil(measure(item.label)) + spaceScale[3] + (item.icon ? size + spaceScale[1] : 0)
+        const look = styleOf(item), px = fitSize(look.fontSize)
+        const label = formatHint(item.label, look.style)
+        const needed = Math.ceil(measure(label, px)) + spaceScale[3] + (item.icon ? px + spaceScale[1] : 0)
         if (needed > appearance.maxWidth || free - needed < (overflow.length || item !== labels.at(-1) ? reserve : 0)) overflow.push(item)
-        else { free -= needed; add([item], item.label, false) }
+        else { free -= needed; add([item], label, false) }
       }
       if (overflow.length && free >= overflowWidth(overflow.length)) add(overflow, `+${overflow.length}`, true)
       fragment.append(row)

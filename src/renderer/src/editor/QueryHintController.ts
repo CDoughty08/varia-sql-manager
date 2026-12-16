@@ -71,7 +71,8 @@ const appearance = (values: SettingsValues): QueryHintAppearance => ({
   fontSize: values['textEditor.queryHints.appearance.fontSize'],
   maxWidth: values['textEditor.queryHints.appearance.maxWidth'],
   hideCaret: values['textEditor.queryHints.appearance.hideCaret'],
-  brackets: values['textEditor.queryHints.appearance.brackets'],
+  style: values['textEditor.queryHints.appearance.style'],
+  overrides: values,
   opacity: values['textEditor.queryHints.appearance.opacity'],
   hover: values['textEditor.queryHints.appearance.hover']
 })
@@ -80,7 +81,7 @@ const sameBinding = (a?: Binding, b?: Binding) => a?.model === b?.model && a?.ke
 const sameLabels = (items: readonly QueryHintLabel[], previous?: readonly QueryHintLabel[]) =>
   previous?.length === items.length && items.every((label, i) => {
     const old = previous[i]
-    return old.line === label.line && old.column === label.column && old.label === label.label &&
+    return old.kind === label.kind && old.line === label.line && old.column === label.column && old.label === label.label &&
       old.evidence === label.evidence && old.priority === label.priority && old.projection === label.projection &&
       old.statement === label.statement && old.action === label.action && old.icon === label.icon
   })
@@ -359,9 +360,9 @@ export class QueryHintController implements Disposable {
     const overlay = facts && run && values['textEditor.queryHints.resultSchema'] ? runOverlay(facts, run) : undefined
     const items: QueryHintLabel[] = facts ? projectionLabels(facts, {
       text: model.getValue(), caret, selections, settings: values, view, overlay
-    }).map(({ anchor, label, evidence, projection, priority }) => {
+    }).map(({ id: kind, anchor, label, evidence, projection, priority }) => {
       const { lineNumber, column } = model.getPositionAt(anchor)
-      return { line: lineNumber, column, label, evidence, projection, priority }
+      return { kind, line: lineNumber, column, label, evidence, projection, priority }
     }) : []
     let refresh: number | undefined
     if (run && runs && (!facts || facts.items.length <= limit)) items.push(...runLabels(run, {

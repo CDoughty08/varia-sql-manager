@@ -1,9 +1,11 @@
 import { bothProviders, providerIds, type ProviderId } from '../providers'
 import { queryHintCatalog, type QueryHintId } from '../query-hints/catalog'
-import { choice, hintControls, range, toggle } from './query-hint-controls'
+import { hintAppearanceControls, hintAppearanceKey, hintAppearanceOptions, sharedHintText, type HintAppearanceId, type HintAppearanceOption } from './query-hint-appearance'
+import { choice, hintControls, hintPrefix, range, toggle } from './query-hint-controls'
 import type { SettingDef, SettingPage } from './types'
 
-export const hintPrefix = 'textEditor.queryHints'
+export { hintAppearanceKey, hintAppearanceOptions, hintStyles, isHintColor, type HintAppearanceId, type HintAppearanceOption, type HintStyle } from './query-hint-appearance'
+export { hintPrefix } from './query-hint-controls'
 const modes = { off: 'Off', onDemand: 'On demand', smart: 'Smart', statement: 'Current statement', always: 'Always' }
 export const hintModeLabels = { inherit: 'Inherit', ...modes }
 export type HintMode = keyof typeof hintModeLabels
@@ -24,13 +26,11 @@ const appearance = {
   inlineDensity: choice('Inline density', density, 'compact'),
   statementDensity: choice('Statement density', density, 'compact'),
   compactNames: toggle('Use short names'),
-  brackets: toggle('Show brackets'),
+  ...sharedHintText,
   align: toggle('Align consecutive projections', false),
   maxGap: range('Maximum alignment gap', 1, 80, 20, 'columns'),
   labels: range('Maximum labels per line', 1, 12, 3),
   maxWidth: range('Maximum hint width', 40, 800, 280, 'px'),
-  fontSize: range('Hint font size', 11, 32, 11, 'px'),
-  opacity: range('Text opacity', 70, 100, 85, '%'),
   hover: toggle('Show details on hover'),
   hideCaret: toggle('Hide on the caret line', false),
   hideEditing: toggle('Hide while editing'),
@@ -53,7 +53,7 @@ const pages = {
 const pageDescriptions: Partial<Record<keyof typeof pages, string>> = {
   general: 'Show information alongside SQL without changing the query. Hints use local analysis and available metadata.',
   inline: 'Choose what to show beside each expression. Complex expressions can have unknown types and receive no label.',
-  appearance: 'Adjust label spacing, readability and visibility while you work.',
+  appearance: 'Choose a shared style, size and opacity for labels. Override them and set colors for each hint.',
   sqlserver: 'Override visibility for SQL Server. Inherit follows each inline setting, then the general default.',
   bigquery: 'Override visibility for BigQuery. Inherit follows each inline setting, then the general default.'
 }
@@ -67,13 +67,18 @@ const help: Record<string, string> = {
   localInference: 'Infer types locally from the SQL and metadata already available to the editor.',
   inlineDensity: 'Choose how much space inline labels use.',
   compactNames: 'Shorten names in labels where possible.',
-  brackets: 'Enclose labels in square brackets, such as [tinyint].',
+  style: 'Choose how inline and statement labels appear by default.',
   align: 'Line up labels on consecutive projections where space allows.',
   maxGap: 'Skip alignment when the gap would be wider than this many columns.',
   labels: 'Show the highest priority labels first. Additional labels are available through overflow.',
   maxWidth: 'Limit the width of each label in pixels.',
-  fontSize: 'Choose the size of inline labels independently of the SQL text.',
+  fontSize: 'Choose the size of inline and statement labels independently of the SQL text.',
   opacity: 'Adjust label opacity while preserving readable contrast.',
+  'appearance.style': 'Choose a style for this hint. Inherit follows the shared hint style.',
+  'appearance.fontSize': 'Choose a size for this hint. Inherit follows the shared hint font size.',
+  'appearance.opacity': 'Choose an opacity for this hint. Inherit follows the shared text opacity.',
+  'appearance.darkColor': 'Enter a six-digit hex color such as #B4D8FA or leave this empty to use the dark theme color for this hint.',
+  'appearance.lightColor': 'Enter a six-digit hex color such as #265584 or leave this empty to use the light theme color for this hint.',
   hover: 'Show details when the pointer rests on a hint.',
   hideCaret: 'Keep the line containing the text cursor clear of hints.',
   hideEditing: 'Temporarily hide hints during edits.',
@@ -90,6 +95,7 @@ const help: Record<string, string> = {
   'outputType.casing': 'Use the dialect’s type names or force uppercase or lowercase.',
   'nullability.states': 'Choose Both states to include known non-nullable results.',
   'nullability.style': 'Use words or a compact symbol to indicate nullability.',
+  'trace.style': 'Highlight traced SQL ranges with a background, outline or underline.',
   'ordinal.orderBy': 'Identify the projected column referenced by a position in ORDER BY.',
   'ordinal.groupBy': 'Identify positional references in GoogleSQL GROUP BY. SQL Server does not use these positions.',
   'ordinal.expression': 'Choose the source expression or prefer its alias when available.',
@@ -102,13 +108,13 @@ const dependencies = {
   objectSite: ['objectKind', 'objectColumns', 'objectIndexes', 'objectPeek']
 } as const satisfies Record<string, readonly QueryHintId[]>
 const statementOptions = ['statementDensity', 'icons', 'actionCap'] as const
-const inlineOptions = ['inlineDensity', 'brackets', 'align', 'maxGap', 'labels'] as const
+const inlineOptions = ['inlineDensity', 'align', 'maxGap', 'labels'] as const
 type StatementId = { [K in QueryHintId]: HintSpec[K]['surface'] extends 'statement' ? K : never }[QueryHintId]
 type RequiredBy<K> = K extends keyof typeof dependencies ? (typeof dependencies)[K][number]
   : K extends typeof statementOptions[number] ? StatementId
   : K extends typeof inlineOptions[number] ? Exclude<QueryHintId, StatementId> : QueryHintId
 type Active<T, I> = { [K in keyof T as Extract<I, RequiredBy<K>> extends never ? never : K]: T[K] }
-type Control = ReturnType<typeof choice | typeof toggle | typeof range>
+type Control = ReturnType<typeof choice | typeof toggle | typeof range> | (typeof hintAppearanceControls)[HintAppearanceOption]
 type Definition<Key extends string, T> = Key extends string ? T & { readonly key: Key, readonly page: string, readonly description: string } : never
 type Group<Prefix extends string, T> = {
   [K in keyof T & string]: Definition<`${Prefix}.${K}`, T[K]>
@@ -116,11 +122,12 @@ type Group<Prefix extends string, T> = {
 type PerId<I extends QueryHintId> = {
   [K in I]: Group<`${typeof hintPrefix}.${K}`, (typeof hintControls)[K] & (K extends 'run' ? Omit<typeof common, 'scope'> & { scope: typeof runScope } : typeof common)>
     | Definition<`${typeof hintPrefix}.${K}.${HintSpec[K]['providers'][number]}.mode`, typeof common.mode>
+    | (K extends HintAppearanceId ? Group<`${typeof hintPrefix}.${K}.appearance`, typeof hintAppearanceControls> : never)
 }[I]
 type HintDefinition<I extends QueryHintId> = Group<typeof hintPrefix, Active<typeof general, I>>
   | Group<`${typeof hintPrefix}.appearance`, Active<typeof appearance, I>> | PerId<I>
 type Def = HintDefinition<QueryHintId>
-type Value<T> = T extends { type: 'enum', values: readonly { value: infer V }[] } ? V : T extends { type: 'integer' } ? number : boolean
+type Value<T> = T extends { type: 'enum', values: readonly { value: infer V }[] } ? V : T extends { type: 'integer' } ? number : T extends { type: 'text' } ? string : boolean
 export type HintValues = { readonly [D in Def as D['key']]: Value<D> }
 export type HintKey = keyof HintValues
 export type HintOverrides = Partial<HintValues>
@@ -150,8 +157,9 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
     const hint = id && queryHintCatalog[id]
     const label = hint ? `${hint.label} · ${control.label}` : control.label
     const option = key.split('.').at(-1)!
-    const guidance = provider ? pageDescriptions[provider] : (id && help[`${id}.${option}`]) || help[option]
-    const description = `${guidance ?? label + ' in the query editor.'}${hint ? ' The editor can show ' + hint.sample + '.' : ''}`
+    const section = id && (page === 'appearance' ? page : id)
+    const guidance = provider ? pageDescriptions[provider] : (section && help[`${section}.${option}`]) || help[option]
+    const description = `${guidance ?? label + ' in the query editor.'}${hint && page !== 'appearance' ? ' The editor can show ' + hint.sample + '.' : ''}`
     const group = provider ? 'Visibility overrides' : hint?.label
     const title = provider ? `${pages[provider]} · ${label}` : undefined
     const def = { ...control, key, page: `${hintPrefix}.${page}`, group, label, title, description, keywords: ['CodeLens', 'inlay', id ?? page, key] }
@@ -176,6 +184,9 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
       scope: id === 'run' ? runScope : common.scope
     }
     for (const [key, control] of Object.entries(controls)) add(page, `${hintPrefix}.${id}.${key}`, control, id)
+    if (id !== 'trace') {
+      for (const option of hintAppearanceOptions) add('appearance', hintAppearanceKey(id, option), hintAppearanceControls[option], id)
+    }
     for (const provider of providerIds) {
       if (supportsHint(id, provider)) add(provider, hintModeKey(id, provider), common.mode, id, provider)
     }

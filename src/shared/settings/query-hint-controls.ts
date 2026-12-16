@@ -1,5 +1,6 @@
 import type { QueryHintId } from '../query-hints/catalog'
 
+export const hintPrefix = 'textEditor.queryHints'
 export const toggle = (label: string, initial = true) => ({ label, type: 'boolean', default: initial } as const)
 export const range = (label: string, min: number, max: number, initial: number, unit?: string) =>
   ({ label, type: 'integer', min, max, default: initial, unit } as const)

@@ -8,12 +8,12 @@ import { renderQueryHints, type QueryHintView } from './query-hint-renderer'
 export function queryHintTestHook(workbench: Workbench) {
   const { monaco, documents, connections, panes, workspace, editorGroups, quickInput, editorPeek } = workbench
   const { rows } = makeHintSettings(['outputType', 'viewResults'])
-  const controls = rows.map(row => row.def).filter(def => def.page === `${hintPrefix}.appearance`)
+  const controls = rows.filter(row => !row.id && row.def.page === `${hintPrefix}.appearance`).map(row => row.def)
   const appearance = (options: Partial<QueryHintAppearance>) => Object.fromEntries(controls.map(def => {
     const key = def.key.slice(def.key.lastIndexOf('.') + 1) as keyof QueryHintAppearance
     const parsed = valueSchema(def).safeParse(options[key])
     return [key, parsed.success ? parsed.data : key === 'align' ? true : def.default]
-  })) as QueryHintAppearance
+  })) as Omit<QueryHintAppearance, 'overrides'>
   let active: { id: string, view: QueryHintView } | undefined
   const dispose = () => { active?.view.dispose(); active = undefined }
   return {

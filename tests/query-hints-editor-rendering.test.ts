@@ -8,10 +8,12 @@ import { queryHintTestHook } from '../src/renderer/src/editor/query-hint-test'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
 import { alpha, composite, contrast, hexColor } from '../src/shared/theme/color'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
+import { editorHintAppearance, formatHint, queryHintColors, resolveHintAppearance } from '../src/shared/theme/query-hints'
+import { hintStyles, type HintAppearanceId, type HintStyle } from '../src/shared/settings/query-hint-appearance'
 import { loadMonaco, type LoadedMonaco } from './fixtures/monaco-runtime'
 
 const appearance: QueryHintAppearance = {
-  align: true, maxGap: 20, brackets: true, labels: 3, actionCap: 2, maxWidth: 280, hideCaret: false,
+  align: true, maxGap: 20, style: 'brackets', labels: 3, actionCap: 2, maxWidth: 280, hideCaret: false,
   fontSize: 11, opacity: 85, hover: true
 }
 const label = (line: number, column = 2, name = 'int'): QueryHintLabel =>
@@ -23,6 +25,45 @@ const viewport = {
 }
 
 describe('query hint layout', () => {
+  it.each(['light', 'dark'] as const)('keeps all default %s labels readable over their Soft fill', type => {
+    const { colors } = resolveBuiltin(type)
+    const canvas = hexColor(colors['editor.background'])
+    for (const kind of Object.keys(queryHintColors) as HintAppearanceId[]) {
+      const defaults = resolveHintAppearance(kind, {})
+      expect(defaults).toMatchObject({ style: 'softFill', fontSize: 12, opacity: 85 })
+      const ink = hexColor(colors[`editorHint.${kind}`])
+      expect(ink).toEqual(hexColor(queryHintColors[kind][type]))
+      const fill = composite(alpha(ink, 9), canvas)
+      expect(contrast(alpha(ink, defaults.opacity), fill), kind).toBeGreaterThanOrEqual(4.5)
+      for (const key of ['editor.background', 'editor.lineHighlightBackground'] as const) {
+        const surface = composite(hexColor(colors[key]), canvas)
+        expect(contrast(alpha(ink, defaults.opacity), surface), kind).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+  })
+
+  it('inherits size, opacity and style independently and rejects CSS in a colour slot', () => {
+    const values = {
+      'textEditor.queryHints.appearance.style': 'middleDot',
+      'textEditor.queryHints.appearance.fontSize': 16,
+      'textEditor.queryHints.appearance.opacity': 91,
+      'textEditor.queryHints.outputType.appearance.style': 'angleMarks',
+      'textEditor.queryHints.outputType.appearance.fontSize': '13',
+      'textEditor.queryHints.outputType.appearance.darkColor': '#aedce8',
+      'textEditor.queryHints.outputType.appearance.lightColor': '#ecdded}body{display:none}'
+    } as const
+    expect(resolveHintAppearance('outputType', values)).toMatchObject({
+      fontSize: 13, opacity: 91, style: 'angleMarks', darkColor: '#aedce8', lightColor: queryHintColors.outputType.light
+    })
+    const ink = editorHintAppearance('outputType', values).color
+    expect(ink).not.toContain('body')
+    expect(ink).toContain('#aedce8')
+    expect(ink).toContain('var(--varia-editorHint-outputType')
+    expect(resolveHintAppearance('ordinal', values)).toMatchObject({ style: 'middleDot', opacity: 91, fontSize: 16 })
+    expect((Object.keys(hintStyles) as HintStyle[]).map(style => formatHint('int', style)))
+      .toEqual(['int', '· int', '⟨int⟩', 'int', '[int]'])
+  })
+
   it('uses measured positions after a trailing comma, stays before comments and keeps leading commas with their own expression', () => {
     const items = [label(1), label(2, 9), label(3, 4)]
     expect(items.map(item => hintColumn(viewport.text(item.line), item))).toEqual([3, 10, 4])
@@ -76,6 +117,8 @@ describe('query hint layout', () => {
     expect(prepareHints(model, Array(600).fill(label(1, 1, '列'.repeat(200))))).toEqual([])
     expect(inlineLabel('A😀BCDE', { ...appearance, maxWidth: 40 }, text => Array.from(text).length * 8)).toBe('[A😀…]')
     expect(inlineLabel('smallint', { ...appearance, maxWidth: 40 }, text => text.length * 19)).toBe('')
+    expect(inlineLabel('tinyint', { ...appearance, maxWidth: 60 }, text => text.length * 7, 'softFill')).toBe('tinyi…')
+    expect(inlineLabel('tinyint', { ...appearance, maxWidth: 60 }, text => text.length * 7, 'plain')).toBe('tinyint')
   })
 })
 
@@ -111,6 +154,36 @@ function fixture() {
 }
 
 describe('pinned Monaco hint rendering', () => {
+  it('applies independent text styles to adjacent labels and actions without changing model text', async () => {
+    const { editor, input, owner, root, model } = fixture()
+    const text = model.getValue()
+    const items: QueryHintLabel[] = [
+      { ...label(1, 9, 'int'), kind: 'outputType' },
+      { ...label(1, 19, 'nullable'), kind: 'nullability' },
+      { ...label(1, 1, 'View results'), kind: 'viewResults', statement: true }
+    ]
+    renderQueryHints(monaco, editor, input, owner, items, { ...appearance, overrides: {
+      'textEditor.queryHints.outputType.appearance.style': 'angleMarks',
+      'textEditor.queryHints.nullability.appearance.style': 'middleDot',
+      'textEditor.queryHints.viewResults.appearance.style': 'brackets',
+      'textEditor.queryHints.viewResults.appearance.fontSize': '13'
+    } })
+    await vi.waitFor(() => expect(Array.from(root.querySelectorAll('.query-hint-inline'), node =>
+      node.textContent?.trim().replaceAll('\u00a0', ' '))).toEqual(['⟨int⟩', '· nullable']))
+    const action = root.querySelector<HTMLButtonElement>('.query-hint-action')!
+    expect(action.textContent).toBe('[View results]')
+    expect(action.getAttribute('aria-label')).toBe('View results')
+    expect(action.style.fontSize).toBe('13px')
+    expect(model.getValue()).toBe(text)
+    const rules = () => editor.getContainerDomNode().querySelector('style')?.textContent
+    expect(rules()).toContain('background-color: transparent')
+    editor.setSelection(model.getFullModelRange())
+    await vi.waitFor(() => expect(rules()).toContain('background-color: var(--varia-editor-background)'))
+    expect(editor.getSelection()?.equalsRange(model.getFullModelRange())).toBe(true)
+    editor.setPosition({ lineNumber: 1, column: 1 })
+    await vi.waitFor(() => expect(rules()).toContain('background-color: transparent'))
+  })
+
   it.each([
     ["SELECT abc, N'" + 'e\u0301'.repeat(12) + "'", 'int'],
     ['SELECT abc,\t123456789012345678901', 'int'],
@@ -255,7 +328,8 @@ describe('pinned Monaco hint rendering', () => {
     const view = renderQueryHints(monaco, editor, input, owner, items, { ...appearance, actionCap: 1 })!
     const action = root.querySelector<HTMLButtonElement>('.query-hint-action')!
     const more = root.querySelector<HTMLButtonElement>('.query-hint-overflow')!
-    expect(action.textContent).toBe('<b>Results</b>')
+    expect(action.textContent).toBe('[<b>Results</b>]')
+    expect(action.getAttribute('aria-label')).toBe('<b>Results</b>')
     expect(action.childElementCount).toBe(0)
     expect(more.textContent).toBe('+1')
     more.click()

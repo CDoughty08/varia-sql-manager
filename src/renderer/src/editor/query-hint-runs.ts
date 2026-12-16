@@ -75,7 +75,7 @@ export function runLabels(run: QueryRunEvidence, context: RunPresentation): Quer
   const labels: QueryHintLabel[] = []
   const add = (id: RunHint, label: string, evidence: string) => {
     const action = id === 'viewResults' || id === 'viewJob' || id === 'viewPlan' ? context.action(id) : undefined
-    labels.push({ statement: true, line: anchor.lineNumber, column: anchor.column, label, evidence, action,
+    labels.push({ kind: id, statement: true, line: anchor.lineNumber, column: anchor.column, label, evidence, action,
       icon: action !== undefined && settings['textEditor.queryHints.appearance.icons']
         ? id === 'viewJob' ? 'history' : id === 'viewPlan' ? 'graph' : 'output' : undefined,
       priority: settings[`textEditor.queryHints.${id}.priority`] })

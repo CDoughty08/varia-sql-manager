@@ -16,7 +16,7 @@ async function positions(labels) {
   return labels.evaluateAll(nodes => nodes.map(node => {
     const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-      const start = text.data.indexOf('[')
+      const start = text.data.search(/\S/)
       if (start === -1) continue
       const range = document.createRange()
       range.setStart(text, start)
@@ -49,7 +49,7 @@ export async function checkQueryHintEditor(page, mod, application) {
   expect(await mount(page, [...items, action], { align: true })).toBe(true)
   await expect(labels).toHaveCount(3)
   await expect(queryHintActions(page).filter({ hasText: 'View results' })).toBeVisible()
-  await expect(editorLines(page).nth(2)).toHaveText(/customer_name,\s*\[varchar\(64\)\]\s*--\s+billing\s+contact/)
+  await expect(editorLines(page).nth(2)).toHaveText(/customer_name,\s+varchar\(64\)\s+--\s+billing\s+contact/)
   await expect.poll(async () => {
     const xs = await positions(labels)
     return xs.length === 3 && xs.every(x => x !== null) && Math.max(...xs) - Math.min(...xs) <= 2
@@ -145,6 +145,92 @@ async function settings(page, values) {
 const activity = async languageCalls => Promise.all(['query.execute', 'query.executeMulti', 'language.hydrate', 'bigquery.dryRun']
   .map(async method => (await languageCalls(method)).length))
 
+const accent = { dark: '#ffcd80', light: '#884800' }
+const resetKeys = patch => Object.fromEntries(Object.keys(patch).map(key => [key, null]))
+
+// Chromium can serialize color-mix() as color(srgb ...) or rgba(). Compare the actual sRGB channels.
+const painted = locator => locator.evaluateAll(nodes => {
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 1
+  const context = canvas.getContext('2d', { willReadFrequently: true })
+  const rgba = color => {
+    context.clearRect(0, 0, 1, 1)
+    context.fillStyle = color
+    context.fillRect(0, 0, 1, 1)
+    return context.getImageData(0, 0, 1, 1).data
+  }
+  return nodes.map(node => {
+    const css = getComputedStyle(node)
+    const [r, g, b, a] = rgba(css.color)
+    // The editor composites the 9% tint over its own background, keeping contrast
+    // stable across selected text. Allow rounding when reading a canvas pixel.
+    const surface = rgba(css.getPropertyValue('--varia-editor-background'))
+    const fill = rgba(css.backgroundColor)
+    const soft = fill[3] === 255 && [r, g, b].every((channel, i) =>
+      Math.abs(fill[i] - (surface[i] * 0.91 + channel * 0.09)) <= 1)
+    return {
+      size: parseFloat(css.fontSize), ink: [r, g, b], opacity: Math.round(a * 100 / 255),
+      fill: !fill[3] ? 0 : soft ? 9 : Array.from(fill)
+    }
+  })
+})
+
+async function checkLabelStyles(page, complete) {
+  const all = labels(page), { text, version, selections } = await snapshot(page)
+  const base = await painted(all)
+  expect(base).toMatchObject(complete.map(() => ({ size: 12, opacity: 85, fill: 9 })))
+  expect(base[0]).toEqual(base[1])
+  const variants = [
+    ['brackets', 'brackets', '[tinyint]', '[varchar(64)]'],
+    ['middleDot', 'middle-dot', '· tinyint', '· varchar(64)'],
+    ['angleMarks', 'angle-marks', '⟨tinyint⟩', '⟨varchar(64)⟩'],
+    ['plain', 'plain', 'tinyint', 'varchar(64)'],
+    ['softFill', 'soft-fill', 'tinyint', 'varchar(64)']
+  ]
+  for (const [style, name, first, second] of variants) {
+    await settings(page, { 'outputType.appearance.style': style })
+    await expect(all).toHaveText([first, second, ...complete.slice(2)])
+    const type = { ...base[0], fill: style === 'softFill' ? 9 : 0 }
+    await expect.poll(() => painted(all)).toEqual([type, type, ...base.slice(2)])
+    await captureEditor(page, 'style-' + name)
+  }
+
+  // Change one control at a time. The nullable label and ordinal must keep their own appearance.
+  await settings(page, { 'outputType.appearance.fontSize': '15' })
+  const larger = { ...base[0], size: 15 }
+  await expect.poll(() => painted(all)).toEqual([larger, larger, ...base.slice(2)])
+  await settings(page, { 'outputType.appearance.opacity': '100' })
+  const opaque = { size: 15, opacity: 100, fill: 9 }
+  await expect.poll(() => painted(all)).toMatchObject([opaque, opaque, ...base.slice(2)])
+  const colors = { 'outputType.appearance.darkColor': accent.dark, 'outputType.appearance.lightColor': accent.light }
+  await settings(page, colors)
+  const dark = { ...opaque, ink: [255, 205, 128] }, light = { ...opaque, ink: [136, 72, 0] }
+  await expect.poll(() => painted(all)).toEqual([dark, dark, ...base.slice(2)])
+  const mixed = { 'nullability.appearance.style': 'middleDot', 'ordinal.appearance.style': 'angleMarks' }
+  await settings(page, mixed)
+  const mixedText = ['tinyint', 'varchar(64)', '· nullable', '⟨b⟩']
+  await expect(all).toHaveText(mixedText)
+  await expect.poll(() => painted(all)).toEqual([dark, dark, ...base.slice(2).map(item => ({ ...item, fill: 0 }))])
+  await captureEditor(page, 'styles-dark')
+  const theme = mode => page.evaluate(mode => window.varia.setThemePreference({ mode }), mode)
+  const original = await page.evaluate(async () => (await window.varia.getThemeState()).value.preference.mode)
+  try {
+    expect(await theme('light')).toMatchObject({ ok: true, value: { active: { type: 'light' } } })
+    await expect.poll(() => painted(all)).toMatchObject([light, light, { fill: 0 }, { fill: 0 }])
+    await expect(all).toHaveText(mixedText)
+    await captureEditor(page, 'styles-light')
+  } finally {
+    expect(await theme(original)).toMatchObject({ ok: true, value: { active: { type: 'dark' } } })
+  }
+  await settings(page, {
+    ...resetKeys(colors), ...resetKeys(mixed),
+    'outputType.appearance.fontSize': null, 'outputType.appearance.opacity': null, 'outputType.appearance.style': null
+  })
+  await expect(all).toHaveText(complete)
+  await expect.poll(() => painted(all)).toEqual(base)
+  expect(await snapshot(page)).toMatchObject({ text, version, selections })
+}
+
 async function palette(page, title) {
   await editorTextbox(page).focus()
   await page.keyboard.press('F1')
@@ -169,6 +255,47 @@ async function checkMenu(page) {
   await page.keyboard.press('Escape')
   await page.keyboard.press('Escape')
   await expect(openMenus(page)).toHaveCount(0)
+}
+
+async function configureAppearance(ui, capture) {
+  const output = field => ui.control('outputType.appearance.' + field)
+  await expect(ui.control('appearance.style')).toHaveValue('softFill')
+  await expect(ui.hintKind).toHaveValue('outputType')
+  await expect(ui.hintPreview('dark')).toHaveAttribute('data-style', 'softFill')
+  await output('style').selectOption('angleMarks')
+  await output('fontSize').selectOption('15')
+  await output('opacity').selectOption('100')
+  await output('lightColor').fill(accent.light)
+  await output('darkColor').fill('#12')
+  await expect(output('darkColor')).toHaveAttribute('aria-invalid', 'true')
+  await output('darkColor').fill('#111111')
+  await expect(ui.themePreview('Dark')).toContainText('Low contrast')
+  await ui.appearance.scrollIntoViewIfNeeded()
+  await capture('contrast')
+  await output('darkColor').fill(accent.dark)
+  await expect(ui.appearance).not.toContainText('Low contrast')
+  for (const type of ['dark', 'light']) {
+    await expect(ui.hintPreview(type)).toHaveText('⟨tinyint⟩')
+    await expect(ui.hintPreview(type)).toHaveCSS('font-size', '15px')
+  }
+  await expect.poll(() => painted(ui.hintPreview('dark'))).toMatchObject([{ ink: [255, 205, 128] }])
+  await expect.poll(() => painted(ui.hintPreview('light'))).toMatchObject([{ ink: [136, 72, 0] }])
+  await capture('colors')
+  await ui.button('Apply').click()
+  await expect(ui.dialog).toContainText('Changes applied')
+  await ui.hintKind.selectOption('viewResults')
+  await ui.control('viewResults.appearance.style').selectOption('middleDot')
+  await expect(ui.hintPreview('light')).toHaveText('· View results')
+  await ui.hintKind.selectOption('outputType')
+  await expect(output('darkColor')).toHaveValue(accent.dark)
+  await ui.button('Reset Output type appearance').click()
+  for (const field of ['style', 'fontSize', 'opacity']) await expect(output(field)).toHaveValue('inherit')
+  for (const field of ['darkColor', 'lightColor']) await expect(output(field)).toHaveValue('')
+  await expect(ui.hintPreview('dark')).toHaveAttribute('data-style', 'softFill')
+  await ui.hintKind.selectOption('viewResults')
+  await expect(ui.hintPreview('dark')).toHaveText('· View results')
+  await ui.button('Reset View results appearance').click()
+  await ui.hintKind.selectOption('outputType')
 }
 
 async function configure(page, application, failures) {
@@ -208,6 +335,7 @@ async function configure(page, application, failures) {
   await capture('bigquery-plan')
 
   await move('appearance', 'Appearance')
+  await configureAppearance(ui, capture)
   await ui.control('appearance.align').check()
   await expect(ui.control('appearance.maxGap')).toBeEnabled()
   await ui.control('appearance.labels').fill('1')
@@ -303,10 +431,31 @@ async function checkRunHints(page, mod, application, languageCalls, provider, co
   await quickInput(page).screenshot({ path: imagePath(provider + '-observed') })
   await page.keyboard.press('Escape')
   await expect(quickInput(page)).toBeHidden()
-  await shows('View results').click()
+  const resultStyle = {
+    'viewResults.appearance.style': 'brackets', 'viewResults.appearance.fontSize': '13',
+    'viewResults.appearance.opacity': '100', 'viewResults.appearance.darkColor': accent.dark
+  }
+  const view = shows('View results')
+  if (!big) {
+    const analyzed = (await languageCalls('language.queryHints')).length
+    await page.mouse.move(0, 0)
+    await settings(page, resultStyle)
+    await expect(view).toHaveText('[View results]')
+    await expect(view).toHaveAccessibleName('View results')
+    await expect.poll(() => painted(view)).toEqual([{ size: 13, ink: [255, 205, 128], opacity: 100, fill: 0 }])
+    await expect(shows('42 ms')).toHaveText('42 ms')
+    await captureEditor(page, 'style-action')
+    expect(await languageCalls('language.queryHints')).toHaveLength(analyzed)
+  }
+  await view.click()
   await expect(resultGrid(page)).toBeVisible()
   await page.screenshot({ path: imagePath(provider + '-view-results') })
   await hide()
+  if (!big) {
+    await settings(page, resetKeys(resultStyle))
+    await expect(view).toHaveText('View results')
+    await expect.poll(() => painted(view)).toMatchObject([{ size: 12, opacity: 85, fill: 9 }])
+  }
   expect(await languageCalls('bigquery.jobs.get')).toHaveLength(jobs)
   if (big) {
     await shows('View job').click()
@@ -394,11 +543,22 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   expect(await requests()).toHaveLength(0)
   await expect(labels(page)).toHaveCount(0)
   await option(page, 'Always').click()
-  await expect(labels(page)).toHaveText(['[tinyint]', '[varchar(64)]'])
-  await expect(editorLines(page).nth(1)).toHaveText(/a,\s+\[tinyint\]/)
-  await expect(editorLines(page).nth(2)).toHaveText(/b\s+\[varchar\(64\)\]/)
+  await expect(labels(page)).toHaveText(['tinyint', 'varchar(64)'])
+  await expect(editorLines(page).nth(1)).toHaveText(/^\s*a,\s+tinyint\s*$/)
+  await expect(editorLines(page).nth(2)).toHaveText(/^\s*b\s+varchar\(64\)\s*$/)
   expect((await requests()).at(-1).params).toMatchObject({ families: ['outputType'], context: { providerId: 'sqlserver', connectionId, database: 'AppData' } })
   await captureEditor(page, 'output-types')
+  const active = (await requests()).length
+  const gap = async () => {
+    const xs = await positions(labels(page))
+    return xs.length === 2 && xs.every(x => x !== null) ? Math.abs(xs[0] - xs[1]) : NaN
+  }
+  await settings(page, { 'appearance.align': true })
+  await expect.poll(gap).toBeLessThanOrEqual(2)
+  await captureEditor(page, 'output-types-aligned')
+  await settings(page, { 'appearance.align': null })
+  await expect.poll(gap).toBeGreaterThan(2)
+  expect(await requests()).toHaveLength(active)
   await palette(page, 'Inspect Query Hints')
   await expect(quickInputBox(page)).toBeFocused()
   await expect(option(page, 'varchar(64)')).toContainText('Indexed column')
@@ -434,7 +594,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await page.keyboard.down('Control')
   try {
     await page.keyboard.down('Alt')
-    await expect(labels(page)).toHaveText(['[tinyint]', '[varchar(64)]', '[b]'])
+    await expect(labels(page)).toHaveText(['tinyint', 'varchar(64)', 'b'])
     await expect(queryHintOverflow(page)).toHaveText('+1')
     await captureEditor(page, 'overflow')
   } finally {
@@ -466,31 +626,33 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await settings(page, {
     defaultMode: 'always', 'outputType.mode': null, 'nullability.mode': null, 'ordinal.mode': null, 'appearance.labels': null
   })
-  const complete = ['[tinyint]', '[varchar(64)]', '[nullable]', '[b]']
+  const complete = ['tinyint', 'varchar(64)', 'nullable', 'b']
   await expect(labels(page)).toHaveText(complete)
   await captureEditor(page, 'sqlserver')
   const analyzed = (await requests()).length
-  await settings(page, { 'appearance.brackets': false, 'outputType.casing': 'upper', 'nullability.style': 'symbol' })
+  await checkLabelStyles(page, complete)
+  expect(await requests()).toHaveLength(analyzed)
+  await settings(page, { 'outputType.casing': 'upper', 'nullability.style': 'symbol' })
   await expect(labels(page)).toHaveText(['TINYINT', 'VARCHAR(64)', '?', 'b'])
   await captureEditor(page, 'compact')
-  await settings(page, { 'appearance.brackets': null, 'outputType.casing': null, 'nullability.style': null })
+  await settings(page, { 'outputType.casing': null, 'nullability.style': null })
   await expect(labels(page)).toHaveText(complete)
   // Smart tracks the column at the caret. A selection filter applies even during temporary reveal.
   await editorTextbox(page).focus()
   await page.keyboard.press(`${mod}+Home`)
   await settings(page, { defaultMode: 'smart' })
-  await expect(labels(page)).toHaveText(['[b]'])
+  await expect(labels(page)).toHaveText(['b'])
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('End')
   await page.keyboard.press('ArrowLeft')
-  await expect(labels(page)).toHaveText(['[tinyint]', '[b]'])
+  await expect(labels(page)).toHaveText(['tinyint', 'b'])
   await captureEditor(page, 'smart')
   await settings(page, { 'outputType.scope': 'selection', 'nullability.scope': 'selection', 'ordinal.scope': 'selection' })
   await expect(labels(page)).toHaveCount(0)
   await page.keyboard.press('Shift+ArrowLeft')
-  await expect(labels(page)).toHaveText(['[tinyint]'])
+  await expect(labels(page)).toHaveText(['tinyint'])
   await palette(page, 'Show Query Hints Now')
-  await expect(labels(page)).toHaveText(['[tinyint]'])
+  await expect(labels(page)).toHaveText(['tinyint'])
   await captureEditor(page, 'selection')
   await page.keyboard.press('Escape')
   await page.keyboard.press('ArrowLeft')
@@ -519,7 +681,7 @@ export async function checkBigQueryHints(page, mod, application, languageCalls, 
   await page.keyboard.press('Escape')
   // Keep global types disabled. The saved BigQuery override must survive the restart.
   await settings(page, { enabled: true, 'outputType.mode': 'off', 'nullability.mode': 'off' })
-  await expect(labels(page)).toHaveText(['[INT64]', '[STRING]', '[customer]'])
+  await expect(labels(page)).toHaveText(['INT64', 'STRING', 'customer'])
   await captureEditor(page, 'bigquery')
   const calls = (await languageCalls('language.queryHints')).slice(disabled)
   expect(calls.at(-1).params).toMatchObject({ families: ['ordinal', 'outputType'], context: { providerId: 'bigquery', connectionId } })

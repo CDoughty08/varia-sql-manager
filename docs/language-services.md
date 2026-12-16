@@ -17,8 +17,9 @@ Copying, saving or running the SQL leaves them out. The analysis runs locally. I
 requests a BigQuery estimate or loads a table on your behalf.
 
 For example, suppose SQL Server has indexed the columns `a tinyint` and `b varchar(64)` in `dbo.Sample`.
-In **Options › Text Editor › Query Hints › Inline**, set Output type visibility to **Always**. With brackets
-on and other hints off the editor can show
+In **Options › Text Editor › Query Hints › Inline**, set Output type visibility to **Always**. Under
+**Appearance › Customize a hint**, choose **Output type** and set its style to **Brackets**. With the
+other hints off, the editor can show the following labels.
 
 ```text
 SELECT
@@ -80,9 +81,23 @@ follows the caret. Always includes every eligible site within the configured lim
 filters apply even during reveal. Turning off the master switch stops hint analysis and clears visible labels.
 
 Preview a preset before applying it. Include existing customizations only when you want to change them.
-Undo a preset in the draft, or cancel to discard pending changes. **Appearance** controls alignment,
-spacing, font size, opacity and label limits. See [the settings reference](settings.md) for individual controls.
-The existing **Expand `*`** Quick Fix remains available independently.
+Undo a preset in the draft, or cancel to discard pending changes. The existing **Expand `*`** Quick Fix
+remains available independently.
+
+### Style the labels
+
+Open **Options › Text Editor › Query Hints › Appearance**. Under **Label defaults**, choose a style,
+font size and text opacity for inline hints and statement actions. **Soft fill** adds a faint tint
+behind the text by default. Other styles show **Middle dot** (`· tinyint`), **Angle marks** (`⟨tinyint⟩`),
+**Plain text** (`tinyint`) or **Brackets** (`[tinyint]`).
+
+Under **Customize a hint**, select one kind to override any of those choices. **Inherit** follows the
+shared setting. Pick separate dark and light colors or enter a six-digit hex value such as `#265584`.
+Clear either field to follow that theme again. The previews show contrast against the built-in themes.
+Aim for at least 4.5:1 and check the editor if you use a custom theme.
+
+**Reset appearance** clears just that hint's overrides and keeps its visibility. Use **Layout and visibility**
+for alignment, spacing and label limits. See [the settings reference](settings.md) for individual controls.
 
 ## Using IntelliSense
 
