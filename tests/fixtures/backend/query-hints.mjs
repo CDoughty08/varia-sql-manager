@@ -271,6 +271,64 @@ function scopeReply(result, text, families) {
   return result
 }
 
+export const inspectionSample = provider => {
+  const sql = provider === 'sqlserver'
+  const stage = sql ? '#stage' : 'stage'
+  const table = sql ? 'dbo.Orders' : '`varia-fake.sales.orders`'
+  return [
+    // Leave room for a full read or write action beside the name in a split editor.
+    sql ? 'CREATE TABLE' : 'CREATE TEMP TABLE',
+    sql ? '  #stage (id int);' : '  stage (id INT64);',
+    `INSERT INTO ${stage} VALUES (1);`,
+    'WITH sales AS (',
+    `    SELECT id FROM ${stage}`,
+    ')',
+    'SELECT sales.id FROM sales',
+    `JOIN ${table} o ON o.id = sales.id`
+  ].join('\n')
+}
+
+function inspectionReply(result, text, families) {
+  const requested = (...ids) => ids.some(id => families.includes(id))
+  const sql = result.provider === 'sqlserver'
+  const stage = sql ? '#stage' : 'stage'
+  const table = sql ? 'dbo.Orders' : '`varia-fake.sales.orders`'
+  const span = (fragment, from = 0) => {
+    const start = text.indexOf(fragment, from)
+    return { start, end: start + fragment.length }
+  }
+  const write = span('INSERT').start, select = span('WITH').start, outer = span('SELECT sales.id').start
+  const name = value => ({ value, evidence: 'syntax' })
+  const type = { value: { base: sql ? 'int' : 'INT64' }, evidence: 'syntax' }
+  result.items.push(
+    { kind: 'scope', id: 0, declarationKind: 'temp', declaration: stage, identifier: span(stage),
+      span: { start: 0, end: span(';').end },
+      ...requested('tempColumns', 'tempSchema') ? { columnsComplete: true } : {},
+      ...requested('tempReads', 'tempWrites') ? { referencesComplete: true } : {} },
+    { kind: 'output', id: 1, scope: 0, ordinal: 1, span: span('id'), name: name('id'), ...requested('tempSchema') ? { type } : {} },
+    { kind: 'scope', id: 2, span: { start: write, end: span(';', write).end } },
+    { kind: 'source', id: 3, scope: 2, span: span(stage, write), usage: 'write', definitionId: 0 },
+    { kind: 'scope', id: 4, span: { start: select, end: text.length }, returnsRows: true },
+    { kind: 'scope', parent: 4, id: 5, declarationKind: 'cte', declaration: 'sales', identifier: span('sales', select),
+      span: { start: span('sales', select).start, end: span(')', select).end },
+      ...requested('cteColumns', 'cteSchema') ? { columnsComplete: true } : {},
+      ...requested('cteReferences') ? { referencesComplete: true } : {} },
+    { kind: 'output', id: 6, scope: 5, ordinal: 1, span: span('id', select), name: name('id'),
+      ...requested('cteSchema') ? { type: { ...type, evidence: 'inferred' } } : {} },
+    { kind: 'source', id: 7, scope: 5, span: span(stage, select), usage: 'read', definitionId: 0 },
+    { kind: 'source', id: 8, scope: 4, span: span('sales', span('FROM', outer).end), usage: 'read', definitionId: 5 }
+  )
+  if (requested('objectKind', 'objectColumns', 'objectIndexes', 'objectPeek')) {
+    const path = sql ? ['AppData', 'dbo', 'Orders'] : ['varia-fake', 'sales', 'orders']
+    result.items.push({
+      kind: 'source', id: 9, scope: 4, usage: 'read', name: name(path[2]), span: span(table),
+      object: { kind: 'table', path, alias: 'o', ...requested('objectColumns') ? { columns: 4 } : {},
+        ...sql && requested('objectIndexes') ? { indexes: 2 } : {} }
+    })
+  }
+  return result
+}
+
 export const conversionSql = {
   sqlserver: "INSERT dbo.Contacts (Code)\nSELECT\n    s.Reference\nFROM dbo.Incoming s\nWHERE s.Units > 2;\nSELECT CAST('west' AS varchar(2))",
   bigquery: "INSERT Sales.Contacts (Code)\nSELECT\n    'west'\nFROM Sales.Incoming s\nWHERE s.Units > NUMERIC '2'"
@@ -313,6 +371,7 @@ export function queryHintReply({ context, version, text, families }) {
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
   const sample = text.replaceAll('\r\n', '\n')
   if (context.connectionId) {
+    if (sample === inspectionSample(provider)) return inspectionReply(result, text, families)
     if (sample === conversionSql[provider]) return conversionReply(result, text, families)
     if (provider === 'sqlserver' && sample === inferenceSample) return inferenceReply(result, text, families)
     const dialect = value => provider === 'bigquery' ? value.replace('SUBSTRING', 'SUBSTR') : value

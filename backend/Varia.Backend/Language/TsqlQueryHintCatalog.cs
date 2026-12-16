@@ -53,13 +53,15 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
         }
     }
 
-    private sealed class Source(IEqualityComparer<string> comparer)
+    internal sealed class Source(IEqualityComparer<string> comparer)
     {
         internal readonly Dictionary<string, Column> Columns = new(comparer);
         internal Star? Expansion;
         internal int? Parent;
         internal Column? Return;
-        internal bool Ambiguous;
+        internal bool Ambiguous, Inspect, CountColumns, CountIndexes;
+        internal int Width, Indexes;
+        internal QueryHintObject? Object;
     }
 
     private sealed class Database(LookupDatabase db, ObjectTable table, IEqualityComparer<string> comparer)
@@ -121,6 +123,25 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
         return Relation(db, function, schema).Return ??= new();
     }
 
+    // Catalog lookup uses the same leases, effective USE, exact database and bounded
+    // child scan as output types. Never consult a completion or hydration fallback.
+    internal Source? Inspect(string? current, string[] path, bool columns, bool indexes)
+    {
+        if (path.Length is < 1 or > 3 || path.Any(part => !IdentifierOk(part)) ||
+            path[^1].StartsWith('#') || path[^1].StartsWith('@')) return null;
+        var name = path.Length == 3 ? path[0] : current;
+        var schema = path.Length >= 2 ? path[^2] : name == home ? defaultSchema : null;
+        if (name is null || schema is null || !IdentifierOk(name) || !IdentifierOk(schema) ||
+            contained && (name != home || current != home)) return null;
+        if (!databases.TryGetValue(name, out var db)) databases.Add(name, db = Open(name));
+        if (db is null || db.Info.Held is not { FailedPart: false } held || held.Database != name) return null;
+        var source = Relation(db, path[^1], schema);
+        source.Inspect = true;
+        source.CountColumns |= columns;
+        source.CountIndexes |= indexes;
+        return source;
+    }
+
     private static Source Relation(Database db, string table, string schema)
     {
         if (!db.Tables.TryGetValue(table, out var schemas)) db.Tables.Add(table, schemas = new(db.Comparer));
@@ -165,7 +186,7 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
                 if (!Visit()) return false;
                 if (table.Parent(at) >= 0 || !db.Tables.TryGetValue(table.Name(at), out var schemas) ||
                     table.Schema(at) is not { } schema || !schemas.TryGetValue(schema, out var source) ||
-                    table.Kind(at) is not ("table" or "view" or "function")) continue;
+                    table.Kind(at) is not ("table" or "view" or "function") && !(source.Inspect && table.Kind(at) == "procedure")) continue;
                 if (source.Parent is not null) source.Ambiguous = true;
                 else
                 {
@@ -183,15 +204,21 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
                 result.Found = true;
                 result.Detail = table.Typed(index);
             }
-            IEnumerable<int> children = parents.Values.All(source => source.Columns.Count == 0 && source.Expansion is null) ? []
+            IEnumerable<int> children = parents.Values.All(source => source.Columns.Count == 0 && source.Expansion is null &&
+                !source.CountColumns && !source.CountIndexes) ? []
                 : lookupKeys is { HasChildren: true }
                 ? parents.Keys.SelectMany(lookupKeys.Children)
                 : Enumerable.Range(table.NamesCount, table.Count - table.NamesCount);
             foreach (var at in children)
             {
                 if (!Visit()) return false;
-                if (!parents.TryGetValue(table.Parent(at), out var source) || table.Kind(at) != "column" ||
-                    table.Kind(source.Parent!.Value) == "function") continue;
+                if (!parents.TryGetValue(table.Parent(at), out var source)) continue;
+                // PK/UQ constraints may be returned by IndexLookup.Indexes as well as
+                // their backing physical indexes. Count the latter exactly once.
+                if (table.Kind(at) == "index") source.Indexes++;
+                if (table.Kind(at) != "column") continue;
+                source.Width++;
+                if (table.Kind(source.Parent!.Value) is not ("table" or "view")) continue;
                 var name = table.Name(at);
                 if (source.Expansion is { } star && !source.Ambiguous &&
                     !star.Collect(name, table.Typed(at), ref projectedColumns)) return false;
@@ -201,15 +228,23 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
                 column.Detail = table.Typed(at);
             }
             var invalidated = stale(db.Info.Held);
-            foreach (var source in parents.Values)
+            foreach (var (at, source) in parents)
             {
                 token.ThrowIfCancellationRequested();
                 if (invalidated)
                 {
                     if (source.Return is { } result) result.Reason = "incompleteMetadata";
                     foreach (var column in source.Columns.Values) column.Reason = "incompleteMetadata";
+                    continue;
                 }
-                else if (!source.Ambiguous) source.Expansion?.Complete();
+                if (source.Ambiguous) continue;
+                source.Expansion?.Complete();
+                if (!source.Inspect || table.Schema(at) is not { } schema ||
+                    !IdentifierOk(table.Name(at)) || !IdentifierOk(schema)) continue;
+                var kind = table.Kind(at);
+                source.Object = new([db.Info.Held.Database, schema, table.Name(at)], kind,
+                    Columns: source.CountColumns && source.Width > 0 && kind is "table" or "view" or "function" ? source.Width : null,
+                    Indexes: source.CountIndexes && source.Width > 0 && kind is "table" or "view" ? source.Indexes : null);
             }
         }
         if (heavyLookup && databases.Values.Any(db => db?.Info.Held is { } read && stale(read)))

@@ -9,7 +9,7 @@ internal sealed partial class GoogleSqlQueryHints
     private bool Conversions => implicitConversions || narrowing;
     private bool Projects => types || nullability || ordinals;
     private bool Evaluate => types || nullability || sets || Conversions;
-    private bool BindSources => Evaluate || ordinals || inserts || Follow || stars;
+    private bool BindSources => Evaluate || ordinals || inserts || Track || stars;
 
     // Projection ids are consecutive within a branch. Wait until widths, routes and all branch types
     // are known before publishing common types and conversions on their exact operand spans.
@@ -48,6 +48,7 @@ internal sealed partial class GoogleSqlQueryHints
         {
             values.Remove(--next);
             wildcardTypes.Remove(next);
+            inspectedColumns.Remove(next);
         }
         slots.RemoveRange(start.Slot, slots.Count - start.Slot);
         links.RemoveRange(start.Links, links.Count - start.Links);
@@ -82,6 +83,9 @@ internal sealed partial class GoogleSqlQueryHints
             token.ThrowIfCancellationRequested();
             if (!facts.Add(item with { Id = next++ })) return;
         }
+        // CompleteReferences checks coverage against published usage spans, including preallocated sources.
+        foreach (var scope in inspectedColumns) facts.CompleteColumns(scope);
+        if (completedReferences is not null) facts.CompleteReferences(completedReferences);
     }
 
     private void Results(int[] starts, int width, List<(int From, int To)>[]? routes, int? target, bool unequalNames)
@@ -134,7 +138,7 @@ internal sealed partial class GoogleSqlQueryHints
             var operation = slots[slots[rightId].Scope!.Value].SetOperator;
             if (element is not null) element = element with { Nullable = SetNullable(operation, a?.Nullable, b?.Nullable) };
             values[id] = new(type, SetNullable(operation, left.Nullable, right.Nullable), Target: new(type), Element: element);
-            if (types || sets) slots[id] = slots[id] with { SetType = new(new(type), "inferred") };
+            if (request.WantsSetType) slots[id] = slots[id] with { SetType = new(new(type), "inferred") };
             if (!Conversions) continue;
             Convert(slots[id], left, new(type), "set");
             Convert(slots[rightId], right, new(type), "set");

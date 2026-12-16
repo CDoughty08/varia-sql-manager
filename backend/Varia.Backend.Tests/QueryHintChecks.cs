@@ -332,9 +332,19 @@ internal static class QueryHintChecks
             Reject("narrowing", [null, new("INT64"), null]);
         }
 
-        QueryHintResult Filled(int extra)
+        var inspection = new QueryHintItem(1, "source", new(14, 15), Scope: 0, Name: new("t", "index"),
+            Usage: "read", Object: new(path, "table"));
+        foreach (var mixed in new[] { inspection with { Path = path }, inspection with { Local = true } })
         {
-            var facts = new QueryHintBuilder(request, 0);
+            var facts = new QueryHintBuilder(request with { Families = ["narrowing", "objectPeek"] }, 0);
+            facts.Add(new QueryHintItem(0, "scope", new(0, request.Text.Length)));
+            try { facts.Add(mixed); check(false, "a wildcard source claimed a second inspection identity"); }
+            catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "keep wildcard and inspected sources separate"); }
+        }
+
+        QueryHintResult Filled(int extra, bool inspect = false)
+        {
+            var facts = new QueryHintBuilder(inspect ? request with { Families = ["narrowing", "objectPeek"] } : request, 0);
             facts.Project(new(path, columns, DataTypes: types));
             facts.Add(new QueryHintItem(0, "scope", new(0, request.Text.Length)));
             facts.Add(new QueryHintItem(1, "star", new(7, 8), Scope: 0, Source: 2));
@@ -342,7 +352,13 @@ internal static class QueryHintChecks
             // Each ASCII path component counts twice (projection + source), each column once.
             var remaining = QueryHintBuilder.MaxMetadataBytes + extra - 2 * path.Sum(part => part.Length) - columns.Length -
                 JsonSerializer.SerializeToUtf8Bytes(types, Wire).Length;
-            for (var i = 3; remaining > 0; i++, remaining -= 1024)
+            if (inspect)
+            {
+                facts.Add(new QueryHintItem(3, "source", new(14, 15), Scope: 0, Name: new("t", "index"), Usage: "read",
+                    Object: new(path, "table", Alias: "x")));
+                remaining -= path.Sum(part => part.Length) + 2; // object path, name and alias
+            }
+            for (var i = inspect ? 4 : 3; remaining > 0; i++, remaining -= 1024)
                 facts.Add(new QueryHintItem(i, "source", new(14, 15), Scope: 0,
                     Name: new(new string('a', Math.Min(remaining, 1024)), "syntax")));
             return facts.Build();
@@ -350,6 +366,9 @@ internal static class QueryHintChecks
         check(Filled(0) is { Projections: [{ DataTypes: [not null, null, not null] }] } &&
             Filled(1) is { Projections: null, Items.Count: 0, Reasons: ["budget"] },
             "canonical type arrays include null placeholders and punctuation in the shared byte limit");
+        check(Filled(0, inspect: true) is { Projections.Count: 1 } &&
+            Filled(1, inspect: true) is { Projections: null, Items.Count: 0, Reasons: ["budget"] },
+            "object inspection and typed wildcard metadata must fit together or the entire answer is suppressed");
     }
 
     private static void Bounds(Action<bool, string> check)

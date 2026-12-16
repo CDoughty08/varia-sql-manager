@@ -43,12 +43,13 @@ export const guideCatalog = {
   },
   'query-hints': {
     title: 'Read a query without running it',
-    summary: 'See output types, nullability and sort positions. Trace INSERT and set operations through wildcards in SQL Server and BigQuery.',
-    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION', 'wildcard', 'Expand *', 'foreign key', 'composite key', 'EXEC', 'CALL', 'arguments', 'decimal', 'outer join', 'window functions', 'ARRAY', 'STRUCT', 'UNNEST', 'implicit conversion', 'narrowing', 'overflow'],
+    summary: 'See output types and sort positions, trace imported columns, and inspect temporary tables and indexed objects.',
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION', 'wildcard', 'Expand *', 'foreign key', 'composite key', 'EXEC', 'CALL', 'arguments', 'decimal', 'outer join', 'window functions', 'ARRAY', 'STRUCT', 'UNNEST', 'implicit conversion', 'narrowing', 'overflow', 'CTE', 'temporary table', 'Peek'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
       { id: 'inspect', title: 'Inspect labels from the keyboard' },
+      { id: 'schema', title: 'Explore schemas and references' },
       { id: 'trace', title: 'Check the order of imported columns' }
     ],
     related: ['run-query', 'bigquery'],
@@ -75,7 +76,12 @@ export const guideCatalog = {
       'textEditor.queryHints.localInference', 'textEditor.queryHints.implicitConversion.mode', 'textEditor.queryHints.narrowing.mode',
       'textEditor.queryHints.narrowing.explicitCasts', 'textEditor.queryHints.narrowing.potential',
       'textEditor.queryHints.outputType.computed', 'textEditor.queryHints.outputType.aggregates', 'textEditor.queryHints.outputType.windows',
-      'textEditor.queryHints.outputType.depth', 'textEditor.queryHints.nullability.states', 'textEditor.queryHints.nullability.origin', 'textEditor.queryHints.insertTarget.targetType', 'textEditor.queryHints.setMapping.typeDetail'],
+      'textEditor.queryHints.outputType.depth', 'textEditor.queryHints.nullability.states', 'textEditor.queryHints.nullability.origin', 'textEditor.queryHints.insertTarget.targetType', 'textEditor.queryHints.setMapping.typeDetail',
+      'textEditor.queryHints.cteColumns.mode', 'textEditor.queryHints.cteReferences.mode', 'textEditor.queryHints.cteSchema.mode',
+      'textEditor.queryHints.tempColumns.mode', 'textEditor.queryHints.tempReads.mode', 'textEditor.queryHints.tempWrites.mode',
+      'textEditor.queryHints.tempSchema.mode', 'textEditor.queryHints.tempReads.countBy', 'textEditor.queryHints.objectKind.mode',
+      'textEditor.queryHints.objectColumns.mode', 'textEditor.queryHints.objectIndexes.mode', 'textEditor.queryHints.objectPeek.mode',
+      'textEditor.queryHints.appearance.objectSite'],
     gestures: [],
     sourceAreas: ['backend/Varia.Backend/Language/TsqlQueryHintInference.cs', 'backend/Varia.Backend/Language/GoogleSqlQueryHintExpressions.cs',
       'src/renderer/src/editor/query-hint-conversions.ts', 'backend/Varia.Backend/Language/TsqlQueryHintConversions.cs',
@@ -83,6 +89,7 @@ export const guideCatalog = {
       'src/renderer/src/editor/QueryHintController.ts', 'src/renderer/src/editor/query-hint-projections.ts',
       'src/renderer/src/editor/query-hint-relationships.ts', 'backend/Varia.Backend/Language/QueryHintRelationships.cs',
       'src/renderer/src/editor/query-hint-mappings.ts', 'src/renderer/src/editor/query-hint-trace.ts', 'src/renderer/src/editor/query-hint-trace-view.ts',
+      'src/renderer/src/editor/query-hint-inspection.ts', 'src/renderer/src/editor/query-hint-inspection-actions.ts',
       'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']
   },
   'query-output': {

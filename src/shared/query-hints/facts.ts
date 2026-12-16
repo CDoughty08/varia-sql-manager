@@ -55,6 +55,11 @@ const operand = {
   qualifier: hintLabelSchema.optional(), relation: id.optional(), sourceFree: z.literal(true).optional()
 }
 const ordinal = z.int().positive().max(languageLimits.documentCharacters)
+const object = z.strictObject({
+  path: z.tuple([hintLabelSchema, hintLabelSchema, hintLabelSchema]),
+  kind: z.enum(['table', 'view', 'procedure', 'function', 'routine']),
+  alias: hintLabelSchema.optional(), columns: id.optional(), indexes: id.optional()
+})
 const objectPath = z.array(hintLabelSchema).length(3)
 const projection = z.strictObject({
   path: objectPath, columns: z.array(hintLabelSchema).min(1).max(queryHintLimits.items),
@@ -72,10 +77,11 @@ const item = z.discriminatedUnion('kind', [
     wildcardMatch: z.enum(['position', 'name']).optional(),
     valuesRow: z.int().positive().max(queryHintLimits.items).optional(),
     declarationKind: z.enum(['cte', 'derived', 'temp', 'tableVariable']).optional(),
-    declaration: hintLabelSchema.optional(), identifier: hintSpanSchema.optional()
+    declaration: hintLabelSchema.optional(), identifier: hintSpanSchema.optional(),
+    columnsComplete: z.literal(true).optional(), referencesComplete: z.literal(true).optional()
   }),
   z.strictObject({ ...named, kind: z.literal('source'), path: objectPath.optional(), local: z.literal(true).optional(),
-    definitionId: id.optional(), usage: z.enum(['read', 'write']).optional() }),
+    definitionId: id.optional(), usage: z.enum(['read', 'write']).optional(), object: object.optional() }),
   z.strictObject({ ...operand, kind: z.literal('expression'), form: z.literal('column').optional() }),
   z.strictObject({ ...site, kind: z.literal('conversion'), conversion }),
   z.strictObject({ ...typed, kind: z.literal('target'), ordinal, implicit: z.literal(true).optional() }),
@@ -343,6 +349,8 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
         metadataBytes += encoder.encode(node.declaration).length
         if (metadataBytes > queryHintLimits.metadataBytes) return false
       }
+      if ((node.columnsComplete || node.referencesComplete) &&
+        (!node.declarationKind || node.declarationKind === 'derived')) return false
       if (node.destination) {
         if (scope || node.returnsRows) return false
         for (const part of node.destination) metadataBytes += encoder.encode(part).length
@@ -364,6 +372,21 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
         projectionEnd: start, next: 1, targetEnd: start, target: 1, names: new Map()
       })
     } else if (scope) {
+      if (node.kind === 'source' && node.object) {
+        const { kind, path, alias, indexes, columns } = node.object
+        if (node.local || node.path || passive && !passive.connected || node.definitionId !== undefined || !node.usage ||
+          !node.name || !('value' in node.name) || node.name.value !== path[2] ||
+          node.usage === 'write' && kind !== 'table' && kind !== 'view' ||
+          columns !== undefined && (kind === 'procedure' || kind === 'routine') ||
+          indexes !== undefined && kind !== 'table' && kind !== 'view') return false
+        if (value.provider === 'bigquery') {
+          if (kind === 'procedure' || kind === 'function' || indexes !== undefined || !isBigQueryName('project', path[0]) ||
+            !isBigQueryName('dataset', path[1]) || ['_SESSION', 'INFORMATION_SCHEMA'].includes(path[1].toUpperCase()) ||
+            !isBigQueryName(kind === 'routine' ? 'routine' : 'table', path[2])) return false
+        } else if (kind === 'routine' || alias && alias.length > 128 || path.some(part => part.length > 128) || /^[#@]/.test(path[2])) return false
+        for (const part of path) metadataBytes += encoder.encode(part).length
+        if (alias) metadataBytes += encoder.encode(alias).length
+      }
       if (node.kind === 'conversion') {
         const change = node.conversion
         if (!conversionUnit(change.from, value.provider) || !conversionUnit(change.to, value.provider)) return false
@@ -486,8 +509,13 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
     items.set(node.id, node)
   }
   if (unknownWidth && !value.reasons.includes('unknownWidth')) return false
+  const references = new Set<string>()
   let sourceRefs = value.edges.length
   for (const node of items.values()) {
+    if (node.kind === 'scope' && node.columnsComplete) {
+      const scope = scopes.get(node.id)
+      if (!scope?.next || scope.next === 1 || scope.names.size !== scope.next - 1) return false
+    }
     if ((node.kind === 'expression' || node.kind === 'output') && node.relation !== undefined) {
       const relation = items.get(node.relation)
       if (relation?.kind !== 'source' || relation.scope !== node.scope || relation.usage === 'write') return false
@@ -496,6 +524,11 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
       if (node.path) return false
       const definition = items.get(node.definitionId)
       if (definition?.kind !== 'scope' || !definition.declarationKind) return false
+      if (definition.referencesComplete) {
+        const location = node.span.start + '/' + node.span.end
+        if (!node.usage || references.has(location)) return false
+        references.add(location)
+      }
       if (scopes.get(definition.id)?.root !== scopes.get(node.scope)?.root &&
         (definition.span.end > node.span.start || !['temp', 'tableVariable'].includes(definition.declarationKind))) return false
     }

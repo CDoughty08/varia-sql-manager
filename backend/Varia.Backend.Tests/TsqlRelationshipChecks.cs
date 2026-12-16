@@ -63,6 +63,10 @@ internal static partial class TsqlQueryHintChecks
         check(proc.Items is [_, { Argument: { Routine: "procedure", Parameter: "@amount", Mode: "IN", Type: "int", Literal: true } },
             { Argument: { Parameter: "@status", Mode: "INOUT", SameName: true, Literal: false } }],
             "procedure argument positions exclude the return assignment and preserve output mode");
+        var inspected = await Run("DECLARE @status int; EXEC @status = app.SaveAmount 5, @status OUTPUT", "objectPeek", "argument");
+        check(inspected.Items is [{ Kind: "scope" }, { Scope: 0, Object: { Kind: "procedure", Path: ["Keys", "app", "SaveAmount"] } },
+            { Scope: 0, Argument.Parameter: "@amount" }, { Scope: 0, Argument.Parameter: "@status" }],
+            "procedure inspection and positional arguments share a single execution scope");
         check((await Run("SELECT app.Tax(42)", "argument")).Items is [_, { Argument: { Routine: "udf", Parameter: "@amount" } }],
             "SQL Server scalar routine uses an exact schema and typed ordinal");
         foreach (var sql in new[] { "EXEC app.SaveAmount @amount=7, @status=1", "EXEC ('SELECT 1')", "EXEC app.SaveAmount 1",

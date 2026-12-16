@@ -748,8 +748,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     {group.label && <div className="options-section-head">
       <h4 className="options-category">{highlight(groupHeading(form.page.id, group.label))}</h4>
       {group.description && <p className="options-section-description">{group.description}</p>}
-      {(form.page.id === 'textEditor.queryHints.inline' || form.page.id === 'textEditor.queryHints.trace') &&
-        <HintActions first={group.rows[0].key} onEdit={changeHints} />}
+      {(form.page.id === 'textEditor.queryHints.inline' || form.page.id === 'textEditor.queryHints.trace' || form.page.id === 'textEditor.queryHints.statement') && <HintActions first={group.rows[0].key} onEdit={changeHints} />}
     </div>}
     <div className="options-grid">
       {group.rows.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} effective={effectiveModeSummary(hints, row.key)}

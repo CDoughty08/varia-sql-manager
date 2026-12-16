@@ -6,7 +6,8 @@ namespace Varia.Backend.Language;
 
 internal sealed partial class TsqlQueryHints
 {
-    private sealed record Definition(int Id, string Name, Dictionary<string, int> Columns);
+    private sealed record Definition(int Id, string Name, Dictionary<string, int> Columns,
+        Func<string, bool>? MayHaveColumn = null);
     private sealed record Input(string[] Path, QueryHintSpan Span, string? Alias, Definition? Local, NamedTableReference? Table)
     {
         internal string Qualifier => Alias ?? Path[^1];
@@ -156,6 +157,7 @@ internal sealed partial class TsqlQueryHints
                 slots[first + i] = (item with { Name = new(names[i].Value, "syntax") }, column);
             }
         }
+        if (inspect) facts.CompleteColumns(scope);
         return new(scope, slots[scope].Item.Declaration!, fields);
     }
 
@@ -193,7 +195,12 @@ internal sealed partial class TsqlQueryHints
             return null;
         }
         var first = Project(query, scope, depth, out _);
-        return Define(scope, first, query.SelectElements.Count, columns);
+        var definition = Define(scope, first, query.SelectElements.Count, columns);
+        if (definition is null && inspect && first >= 0 && query.SelectElements.Any(item => item is SelectStarExpression))
+            // A wildcard obscures ordinals, but known local names can still rule out
+            // an unrelated schema function. Never expose these names as bound fields.
+            return new(scope, slots[scope].Item.Declaration!, [], objects ? InspectionNames(columns, query) : null);
+        return definition;
     }
 
     private void Into(SelectStatement select)
@@ -308,10 +315,20 @@ internal sealed partial class TsqlQueryHints
 
     private void WriteUse(InsertSpecification insert, int root, WithCtesAndXmlNamespaces? clause)
     {
-        if (!lineage && !trace) return;
+        if (!Track) return;
         var variable = (insert.Target as VariableTableReference)?.Variable;
         var table = (insert.Target as NamedTableReference)?.SchemaObject;
-        if (variable is null && (table is null || !Temp(table) || PossibleCteTarget(table, clause))) return;
+        if (table is not null && PossibleCteTarget(table, clause)) return;
+        if (variable is null && (table is null || !Temp(table)))
+        {
+            if (inspect && table is not null)
+            {
+                var path = table.Identifiers.Select(p => p?.Value ?? "").ToArray();
+                if (path.Length is >= 1 and <= 3 && path.All(Safe) && !path[^1].StartsWith('#'))
+                    AddInspection(root, Span(table), path, null, "write", "relation");
+            }
+            return;
+        }
         var name = variable?.Name ?? table!.BaseIdentifier.Value;
         var definitions = variable is null ? temps : tableVariables;
         if (definitions.GetValueOrDefault(Key(name)) is not { } local || local.Name != name) return;

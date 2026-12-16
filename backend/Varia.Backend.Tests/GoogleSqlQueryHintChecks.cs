@@ -44,6 +44,7 @@ internal static partial class GoogleSqlQueryHintChecks
         WildcardMappings(check);
         WildcardLineage(check);
         Limits(check);
+        Inspection(check);
         Metadata(check, connection);
     }
 
@@ -88,7 +89,7 @@ internal static partial class GoogleSqlQueryHintChecks
             Bind("SELECT NULL", ["nullability"]) is { IsIncomplete: false, Items: [_, { Type: null, Nullable.Value: true }] } &&
             Bind("SELECT mystery FROM Orders", ["ordinal"]) is { IsIncomplete: false, Items: [_, { Ordinal: 1, Type: null, Nullable: null }] } &&
             Bind("SELECT 1", ["lineage"]) is { Items.Count: 2, IsIncomplete: false } &&
-            Bind("SELECT 1", ["outputType", "lineage", "cteSchema"]) is { Reasons: ["unsupported"], Items: [_, { Type.Value.Base: "INT64" }] },
+            Bind("SELECT 1", ["outputType", "lineage", "ctePreview"]) is { Reasons: ["unsupported"], Items: [_, { Type.Value.Base: "INT64" }] },
             "GoogleSQL supports independent families and marks partial family coverage");
         const string focused = "DECLARE x INT64; SELECT 1; SELECT x; SELECT 2;";
         var at = focused.IndexOf("SELECT x", StringComparison.Ordinal);
@@ -1199,6 +1200,136 @@ internal static partial class GoogleSqlQueryHintChecks
         catch (OperationCanceledException) { check(true, "GoogleSQL analysis observes cancellation before parsing"); }
     }
 
+    private static void Inspection(Action<bool, string> check)
+    {
+        const string cte = "WITH c AS (SELECT '🧭' AS v, 2 AS n)\r\nSELECT a.n FROM c a JOIN c b ON a.n=b.n";
+        foreach (var family in new[] { "cteColumns", "cteReferences", "cteSchema" })
+        {
+            var result = Bind(cte, [family]);
+            var owner = result.Items.Single(i => i.DeclarationKind == "cte");
+            var outputs = result.Items.Where(i => i.Kind == "output" && i.Scope == owner.Id).ToArray();
+            check((owner.ColumnsComplete == true) == (family != "cteReferences") &&
+                (owner.ReferencesComplete == true) == (family == "cteReferences") &&
+                outputs is [{ Name.Value: "v", Ordinal: 1 }, { Name.Value: "n", Ordinal: 2 }] &&
+                (outputs[0].Type?.Value?.Base == "STRING") == (family == "cteSchema") &&
+                result.Items.Count(i => i.DefinitionId == owner.Id && i.Usage == "read" && cte[i.Span.Start..i.Span.End] == "c") == 2,
+                $"GoogleSQL {family} separately proves the ordered schema and complete reference list");
+        }
+        const string functionJoin = "WITH c AS (SELECT 1 AS x) SELECT c.x FROM c CROSS JOIN Sales.Items(1) AS f";
+        foreach (var modes in new string[][] { ["cteReferences"], ["cteReferences", "objectPeek"] })
+        {
+            var joined = Bind(functionJoin, modes);
+            var owner = joined.Items.SingleOrDefault(i => i.DeclarationKind == "cte");
+            check(owner?.ReferencesComplete == true &&
+                joined.Items.Count(i => i.Usage == "read" && i.DefinitionId == owner.Id) == 1,
+                "a qualified table function leaves the CTE read intact with or without object inspection");
+        }
+        var opaqueFunction = Bind("SELECT 1, f.x FROM Sales.Items(1) AS f", ["outputType", "lineage"]);
+        check(opaqueFunction.Items.Where(i => i.Kind == "output").ToArray() is
+            [{ Type.Value.Base: "INT64" }, { Type: null, Origin: null, Relation: null }] &&
+            opaqueFunction.Items.All(i => i.Object is null),
+            "a table function supplies no column evidence but independent expressions retain their type");
+        const string correlated = "WITH c AS (SELECT [1] AS vals) SELECT i FROM c d CROSS JOIN d.vals i";
+        foreach (var modes in new string[][] { ["cteReferences"], ["cteReferences", "cteSchema"] })
+        {
+            var correlatedRead = Bind(correlated, modes);
+            var owner = correlatedRead.Items.Single(i => i.DeclarationKind == "cte");
+            check(owner.ReferencesComplete == true &&
+                correlatedRead.Items.Count(i => i.Usage == "read" && i.DefinitionId == owner.Id) == 1 &&
+                (correlatedRead.Items.Any(i => i.Type?.Value?.Base == "ARRAY<INT64>") == (modes.Length == 2)),
+                "an implicit UNNEST uses a private array shape to verify references independently of schema labels");
+            check(Bind(correlated.Replace("[1]", "@items"), modes).Items.All(i => i.ReferencesComplete != true),
+                "an unverified implicit array cannot prove all CTE references");
+        }
+        const string union = "WITH c AS (SELECT 1 AS x) SELECT x FROM c UNION ALL SELECT 2";
+        var schemaOnly = Bind(union, ["cteSchema"]);
+        check(schemaOnly.Items.Any(i => i is { DeclarationKind: "cte", ColumnsComplete: true }) &&
+            schemaOnly.Items.Any(i => i is { Name.Value: "x", Type.Value.Base: "INT64" }) &&
+            schemaOnly.Items.All(i => i.SetType is null) && schemaOnly.Items.Count(i => i.Type is not null) == 1 &&
+            Bind(union, ["cteSchema", "setMapping"]).Items.Any(i => i.SetType?.Value?.Base == "INT64"),
+            "GoogleSQL schema inspection withholds unrelated projection and common set types");
+        const string combined = "CREATE TEMP TABLE dst(n FLOAT64); " +
+            "INSERT dst WITH c AS (SELECT 1 AS n) SELECT s.* REPLACE (s.n + 1 AS n) FROM c AS s";
+        foreach (var family in new[] { "implicitConversion", "narrowing" })
+        {
+            var graph = Bind(combined, ["tempWrites", "cteReferences", "cteColumns", family]);
+            var definition = graph.Items.Single(i => i.DeclarationKind == "cte");
+            var temp = graph.Items.Single(i => i.DeclarationKind == "temp");
+            check(definition is { ColumnsComplete: true, ReferencesComplete: true } && temp.ReferencesComplete == true &&
+                graph.Items.Single(i => i.Usage == "write").DefinitionId == temp.Id &&
+                graph.Items.Single(i => i.Kind == "target") is { Implicit: true, Type.Value.Base: "FLOAT64" } &&
+                graph.Items.Single(i => i.Kind == "star") is { Source: { } id, Replacements: [var expression], Scope: { } scope } &&
+                graph.Items[scope].WildcardMatch == "position" && graph.Items[expression].Type?.Value?.Base == "INT64" &&
+                graph.Items.Single(i => i.Usage == "read") is { Name.Value: "s", Local: true } read &&
+                read.Id == id && read.DefinitionId == definition.Id && graph.Items.All(i => i.Conversion is null),
+                "inspection retains one CTE use and typed wildcard ingredients for " + family);
+        }
+        var declared = Bind("CREATE TEMP TABLE t(label STRING(3)); INSERT t(label) VALUES ('long'); SELECT label FROM t",
+            ["tempSchema", "tempReads", "tempWrites", "narrowing", "outputType"]);
+        check(declared.Items[0] is { ColumnsComplete: true, ReferencesComplete: true } &&
+            declared.Items[1] is { Form: null, Type.Value.Capacity: { Unit: "characters", Size: 3 } } &&
+            declared.Items.Last(i => i.Kind == "output").Type is { Value: { Base: "STRING", Capacity: null } } &&
+            declared.Items.Single(i => i.Kind == "conversion").Conversion is { Context: "write", CertainLoss: true },
+            "declared widths remain available in a temporary schema and write conversion but disappear on read");
+        var ddl = Bind("CREATE TEMP TABLE t(label STRING(3)); SELECT label FROM t", ["outputType", "tempSchema"]);
+        check(ddl.Items.Where(i => i.Kind == "output").ToArray() is
+            [{ Form: null, Type.Value.Capacity.Size: 3 }, { Form: "column", Type.Value.Base: "STRING" }],
+            "the schema inspector never turns a DDL identifier into a second output label");
+        var gap = Bind("WITH c AS (SELECT * FROM t) SELECT * FROM c", ["cteColumns", "cteReferences"]);
+        check(gap.Items.Single(i => i.DeclarationKind == "cte") is { ColumnsComplete: null, ReferencesComplete: true },
+            "an opaque CTE can still have proven references");
+        var reused = Bind("WITH a AS (SELECT e AS v FROM (WITH d AS (SELECT 1 AS n) SELECT n FROM d) src " +
+            "CROSS JOIN UNNEST(@pending) e), b AS (SELECT 1 AS n), c AS (SELECT * FROM b) SELECT * FROM c",
+            ["cteColumns", "narrowing"]);
+        check(reused.Items.Where(i => i.DeclarationKind == "cte").ToArray() is
+            [{ Declaration: "b", ColumnsComplete: true }, { Declaration: "c", ColumnsComplete: null }] &&
+            reused.Items.All(i => i.Type is null),
+            "an opaque array retires the nested declaration's column proof before reusing its scope ID");
+        var unbound = Bind("WITH c AS (SELECT x AS v FROM UNNEST(@items) x) SELECT c.* REPLACE (c.v AS v) FROM c",
+            ["cteSchema", "cteReferences", "starPreview", "narrowing"]);
+        check(unbound.Items.Single(i => i.Kind == "star") is { Source: { } shape, Replacements: [var replacement] } &&
+            unbound.Items[shape] is { Local: true, DefinitionId: null, Usage: null } &&
+            unbound.Items[replacement] is { Type: null, Form: null, Relation: null } &&
+            unbound.Items.All(i => i.ColumnsComplete is null && i.ReferencesComplete is null),
+            "a named shape can support a wildcard without proving a CTE read or a replacement type");
+        var detached = Bind("SELECT 7 FROM _SESSION.earlier", ["tempReads", "objectPeek", "outputType"]);
+        check(detached.IsIncomplete && detached.Items is [_, { Type.Value.Base: "INT64" }],
+            "an unverified session table cannot turn a placeholder into a verified source");
+        const string localWrite = "CREATE TEMP TABLE src(id INT64); CREATE TEMP TABLE dst(id INT64); INSERT dst ";
+        var readWrite = Bind(localWrite + "SELECT id FROM src", ["tempWrites", "tempReads"]);
+        check(readWrite.Items.Where(i => i.DeclarationKind == "temp").ToArray() is
+            [{ Id: var src, ReferencesComplete: true }, { Id: var dst, ReferencesComplete: true }] &&
+            readWrite.Items.Single(i => i.Usage == "write").DefinitionId == dst &&
+            readWrite.Items.Single(i => i.Usage == "read").DefinitionId == src &&
+            readWrite.Items.All(i => i.Kind != "target") && readWrite.Edges.Count == 0,
+            "an omitted target list preserves both the input read and the write without requesting mappings");
+        var fallback = Bind(localWrite + "SELECT COUNT(*) FROM src HAVING COUNT(*) > 0", ["tempWrites", "tempReads"]);
+        check(fallback.IsIncomplete && fallback.Items.Single(i => i.Usage == "write").DefinitionId ==
+            fallback.Items.Single(i => i.Declaration == "dst").Id &&
+            fallback.Items.All(i => i.ReferencesComplete is null && i.Kind != "target") && fallback.Edges.Count == 0,
+            "an unsupported projection leaves the known write without claiming an exhaustive reference list");
+        var hidden = Bind("WITH c AS (SELECT 1 AS x) SELECT x FROM c WHERE EXISTS(SELECT 1 FROM c)", ["cteReferences"]);
+        check(hidden.Reasons.Contains("unresolved") && hidden.Items.All(i => i.ReferencesComplete is null),
+            "an unbound predicate reference suppresses partial counts and explains the omission");
+        var many = string.Join(" UNION ALL ", Enumerable.Repeat("SELECT 1 FROM c", QueryHintBuilder.MaxItems + 1));
+        var oversized = Bind($"WITH c AS (SELECT 1 AS x) SELECT 1 WHERE EXISTS ({many})", ["cteReferences"]);
+        check(oversized.Reasons.Contains("budget") && oversized.Items.All(i => i.ReferencesComplete is null),
+            "the inspection limit covers hidden references even when the outer graph is tiny");
+        const string temps = "CREATE TEMP TABLE t (id INT64); INSERT INTO t VALUES (1); SELECT id FROM t; DROP TABLE t; " +
+            "CREATE TEMP TABLE t AS SELECT 'x' AS name; SELECT name FROM t";
+        foreach (var family in new[] { "tempReads", "tempWrites", "tempColumns", "tempSchema" })
+        {
+            var result = Bind(temps, [family]);
+            var definitions = result.Items.Where(i => i.DeclarationKind == "temp").ToArray();
+            check(definitions.Length == 2 && definitions.All(i => (i.ColumnsComplete == true) == (family is "tempColumns" or "tempSchema")
+                && (i.ReferencesComplete == true) == (family is "tempReads" or "tempWrites")) &&
+                definitions.All(d => result.Items.Count(i => i.DefinitionId == d.Id && i.Usage == "read") == 1) &&
+                result.Items.Single(i => i.Usage == "write").DefinitionId == definitions[0].Id &&
+                (result.Items.Single(i => i.Scope == definitions[0].Id && i.Kind == "output").Type?.Value?.Base == "INT64") == (family == "tempSchema"),
+                $"GoogleSQL {family} keeps temp declaration lifetimes and separates reads from writes");
+        }
+    }
+
     private static void PersistentStars(Action<bool, string> check, BigQueryConnection connection)
     {
         using var search = new ObjectSearchService(new FreshnessChecks.ProfileHost()) { EvictionEnabled = true };
@@ -1240,6 +1371,28 @@ internal static partial class GoogleSqlQueryHintChecks
             Bind(sql, families.Length == 0 ? ["starCount"] : families, lookup, connection.Id, _ => session, current: Current);
 
         PersistentStarConversions(check, Stars);
+        var inspected = Stars("SELECT o.Id, o.* REPLACE (o.Id + 1 AS Id) FROM Sales.Orders AS o",
+            "objectColumns", "starPreview", "implicitConversion", "trace");
+        check(inspected.Items.Single(i => i.Object is not null) is
+                { Object: { Path: [Project, Dataset, "Orders"], Alias: "o", Columns: 4 }, Usage: "read", Path: null } readSite &&
+            inspected.Items.Single(i => i.Kind == "star") is { Source: { } selected, Replacements: [var replacementId] } &&
+            inspected.Items[selected] is { Name.Value: "o", Path: [Project, Dataset, "Orders"], Object: null } range &&
+            range.Span == readSite.Span && inspected.Items.Single(i => i.Kind == "output") is { Type: null, Relation: { } projectedSource } &&
+            projectedSource == selected && inspected.Items[replacementId] is { Kind: "expression", Type.Value.Base: "INT64" } &&
+            inspected.Projections is [{ Types.Length: 4, DataTypes: [{ Base: "INT64" }, null, null, null] }],
+            "object inspection and wildcard expansion preserve the exact range, trace and replacement IDs");
+        var typed = Stars("SELECT o.* REPLACE ((o.Id) AS Id) FROM Sales.Orders AS o", "objectPeek", "starPreview", "narrowing");
+        check(typed.Items.Single(i => i.Kind == "star") is { Source: { } binding, Replacements: [var operand] } &&
+            typed.Items[operand] is { Kind: "expression", Type.Value.Base: "INT64", Form: "column", Relation: var replacedInput } &&
+            replacedInput == binding && typed.Items[binding] is { Path: [Project, Dataset, "Orders"], Object: null } &&
+            typed.Items.Single(i => i.Object is not null) is { Id: var inspectedId, Usage: "read", Path: null } &&
+            inspectedId > operand && typed.Edges.Count == 0,
+            "Peek appends a separate object after a typed replacement even when lineage and trace are disabled");
+        var view = Stars("SELECT * FROM Sales.ListedView; SELECT Id FROM Sales.ListedView",
+            "objectColumns", "starPreview", "outputType");
+        check(view.Projections is null && view.Items.Single(i => i.Kind == "output").Type is null &&
+            view.Items.Count(i => i.Object is { Kind: "view", Columns: 4 }) == 2,
+            "a view's verified count cannot authorize a table projection or a direct column type");
         foreach (var family in new[] { "starCount", "starPreview", "starAction" })
         {
             const string sql = "SELECT t.* FROM Sales.Orders AS t";
@@ -1564,9 +1717,21 @@ internal static partial class GoogleSqlQueryHintChecks
             new("tags", false, "ARRAY<STRING>", true, null), new("price", false, "NUMERIC(10,2)", false, null),
             new("Dup", false, "STRING", true, null), new("dup", false, "INT64", false, null)
         ]);
+        var structured = BigQueryEntries.FromTable(new() { Schema = new() { Fields = [
+            new() { Name = "payload", Type = "RECORD", Fields = [new() { Name = "nested", Type = "STRING" }] },
+            new() { Name = "name", Type = "STRING" }
+        ] } });
+        var ambiguous = BigQueryEntries.FromTable(new() { Schema = new() { Fields = [
+            new() { Name = "one", Type = "STRING" }, new() { Name = "ONE", Type = "STRING" }
+        ] } });
         BigQueryEntry Entry(string name, BigQueryDetail? value) => new("bqTable", "bqTables", null, name, 1, null, Detail: value);
         var customer = CustomerKey();
         var read = new BigQueryReader(search.Limits, search.Pool, null).Read(Project, Dataset, [
+            new("bqView", "bqViews", null, "Summary", 1, null, Detail: detail),
+            new("bqRoutine", "bqRoutines", "scalar", "Compute", 1, null, Detail: new(null, null, null, [])),
+            new("bqRoutine", "bqRoutines", "procedure", "Rebuild", 1, null, Detail: new(null, null, null, [])),
+            Entry("Tree", structured), Entry("Ambiguous", ambiguous),
+            new("bqView", "bqViews", null, "TreeView", 1, null, Detail: structured),
             Entry("KeyOrders", OrdersWithKey()), Entry("StructOrders", OrdersWithKey(shadow: true)),
             Entry("Customers", customer), Entry("Twin", customer),
             .. Enumerable.Range(1, 6).Select(i => Entry("Clients" + i, CustomerKey())),
@@ -1612,6 +1777,66 @@ internal static partial class GoogleSqlQueryHintChecks
         bool Current(DatabaseIndex held) => search.BigQueryHintsCurrent(connection.Id, held);
         QueryHintResult Local(string sql, string? dataset = Dataset, string[]? families = null) =>
             Bind(sql, families ?? ["outputType"], lookup, connection.Id, _ => session, dataset, Current);
+        foreach (var name in new[] { "Tree", "TreeView" })
+        {
+            var source = Local($"SELECT 1 FROM Sales.{name}", families: ["objectColumns"]);
+            check(source.Items.Single(i => i.Kind == "source").Object?.Columns == 2,
+                "GoogleSQL counts only top-level fields in a complete schema for " + name);
+            check(Local($"SELECT 1 FROM Sales.{name}", families: ["objectPeek"]).Items.All(i => i.Object?.Columns is null),
+                "GoogleSQL omits counts when only Peek is enabled");
+        }
+        var repeated = Local(string.Concat(Enumerable.Repeat("SELECT 1 FROM Sales.Orders a; ", 64)) +
+            "SELECT o.Id FROM Sales.Orders o", families: ["objectKind", "outputType"]);
+        check(!repeated.IsIncomplete && repeated.Items.Count(i => i.Object?.Alias == "a") == 64 &&
+            repeated.Items.Last(i => i.Kind == "output").Type?.Value?.Base == "INT64" &&
+            repeated.Items.Single(i => i.Object?.Alias == "o").Object?.Path is [Project, Dataset, "Orders"],
+            "repeated references share an exact owner lookup without exhausting the budget for subsequent types");
+        var partial = Local("SELECT 1 FROM Sales.Ambiguous", families: ["objectKind", "objectColumns"]);
+        check(partial.Items.Single(i => i.Kind == "source").Object is { Kind: "table", Columns: null }
+            && partial.Reasons.Contains("incompleteMetadata"), "a path gap suppresses only the column count");
+        foreach (var family in new[] { "objectKind", "objectColumns", "objectPeek" })
+        {
+            var result = Local("SELECT 1 FROM Sales.Orders o", families: [family]);
+            check(result.Items.Single(i => i.Kind == "source").Object is
+                { Path: [Project, Dataset, "Orders"], Kind: "table", Alias: "o", Columns: null, Indexes: null },
+                "GoogleSQL does not count a legacy flat schema for " + family);
+        }
+        foreach (var (sql, kind) in new[] { ("SELECT * FROM Sales.Summary", "view"),
+            ("CALL Sales.Rebuild()", "routine"), ("SELECT Sales.Compute(2)", "routine") })
+            check(Local(sql, families: ["objectPeek"]).Items.Any(i => i.Object?.Kind == kind),
+                "GoogleSQL verifies the held object before Peek for " + sql);
+        foreach (var sql in new[] { "WITH Orders AS (SELECT 1 AS Id) SELECT * FROM Orders", "SELECT * FROM Sales.orders",
+            "SELECT * FROM Sales.Listed", "SELECT * FROM Sales.Bulk", "SELECT * FROM _SESSION.Orders", "CALL Sales.Orders()",
+            "CALL Sales.Compute()", "SELECT Sales.Rebuild(2)" })
+            check(Local(sql, families: ["objectKind", "objectPeek"]).Items.All(i => i.Object is null),
+                "GoogleSQL excludes shadowed, stale and unsupported objects: " + sql);
+        var reviewedRoutine = Local("SELECT Sales.asFloat(c.id), c.address.zip FROM Sales.Catalog AS c",
+            families: ["objectColumns", "objectPeek", "argument", "outputType", "nullability"]);
+        check(reviewedRoutine.Items.Where(i => i.Kind == "output").ToArray() is
+                [{ Type.Value.Base: "FLOAT64" }, { Type.Value.Base: "STRING", Nullable.Value: true }] &&
+            reviewedRoutine.Items.Single(i => i.Kind == "argument").Argument?.Parameter == "x" &&
+            reviewedRoutine.Items.Single(i => i.Object?.Kind == "table").Object is { Columns: 8, Alias: "c" } &&
+            reviewedRoutine.Items.Single(i => i.Object?.Kind == "routine").Object?.Path is [Project, Dataset, "asFloat"],
+            "object labels, routine parameters and nested expression evidence share held metadata");
+        var called = Local("CALL Sales.SaveAmount(2, result)", families: ["objectPeek", "argument"]);
+        check(called.Items.Count(i => i.Kind == "scope") == 1 &&
+            called.Items.Single(i => i.Kind == "source").Object?.Kind == "routine" &&
+            called.Items.Count(i => i.Argument is not null) == 2, "CALL inspection and parameter hints share one statement");
+        var barrier = Local("SELECT 1 AS n; CALL Sales.SaveAmount(2, result); SELECT 2 AS later",
+            families: ["objectPeek", "outputType"]);
+        check(barrier.IsIncomplete && barrier.Items.Single(i => i.Kind == "output") is { Name.Value: "n", Type.Value.Base: "INT64" } &&
+            barrier.Items.Single(i => i.Object is not null).Object?.Kind == "routine",
+            "Peek without argument hints preserves the CALL barrier and preceding projections");
+        var builtIn = Local("SELECT NET.HOST('x'), `varia-emulator`.NET.HOST('x')", families: ["objectPeek", "argument"]);
+        check(builtIn.Items.Single(i => i.Object is not null).Object?.Path is [Project, "NET", "HOST"] &&
+            builtIn.Items.Single(i => i.Argument is not null).Argument?.Parameter == "userInput",
+            "a namespaced built-in cannot borrow the qualified routine's Peek or parameter evidence");
+        var relation = Local("SELECT c.Id FROM Sales.KeyOrders o JOIN Sales.Customers c " +
+            "ON c.Id = o.CustomerId AND o.Tenant=c.Tenant", families: ["relationship", "objectColumns", "outputType"]);
+        check(relation.Items.Count(i => i.Object?.Columns == 2) == 2 &&
+            relation.Items.Single(i => i.Kind == "relationship").Key?.Enforcement == "unenforced" &&
+            relation.Items.Single(i => i.Kind == "output").Type?.Value?.Base == "INT64",
+            "inspecting both table schemas preserves the independent relationship and indexed output");
         IndexedInference(check, (sql, families) => Local(sql, families: families));
         Relationships(check, (sql, families) => Local(sql, families: families));
         foreach (var (family, tail) in new[] { ("relationship", " AND o.Tenant=c.Tenant"), ("partialKey", "") })

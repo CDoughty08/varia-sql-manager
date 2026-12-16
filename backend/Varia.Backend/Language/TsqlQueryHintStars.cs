@@ -56,9 +56,9 @@ internal sealed partial class TsqlQueryHints
                 else if (conversions && bound.FirstOrDefault(b => b.Qualifier == input.Name)?.Local is { } local)
                 {
                     // The same FROM was bound by Sources, which rejects ambiguous aliases. Reuse
-                    // its definition ID. A full trace already emits a separate read at this site.
+                    // its definition ID. Tracing and inspection already emit a read at this site.
                     typedStarScopes.Add(local.Id);
-                    if (!trace && !lineage) input.DefinitionId = local.Id;
+                    if (!Track) input.DefinitionId = local.Id;
                 }
             }
             plannedStars.Add((first + i, inputs));

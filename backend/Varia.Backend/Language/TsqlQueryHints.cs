@@ -9,6 +9,9 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     QueryHintBuilder facts, CancellationToken token)
 {
     private readonly bool types = request.Families.Contains("outputType");
+    private readonly bool inspect = request.Inspect;
+    private readonly bool objects = request.Objects;
+    private bool Track => trace || lineage || inspect;
     private readonly bool conversions = request.WantsConversions;
     private readonly bool explicitCasts = request.Families.Contains("narrowing");
     private bool EvaluateTypes => types || nullability || conversions;
@@ -32,11 +35,11 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
 
     internal void Bind()
     {
-        if (request.Families.Any(f => !QueryHintRequest.IsStar(f) && f is not
+        if (request.Families.Any(f => !QueryHintRequest.IsInspection(f) && !QueryHintRequest.IsStar(f) && f is not
             ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage" or
                 "argument" or "relationship" or "partialKey" or "implicitConversion" or "narrowing")))
             facts.Incomplete("unsupported");
-        if (!Projections && !inserts && !sets && !trace && !lineage && !stars && !ReviewEnabled) return;
+        if (!Projections && !inserts && !sets && !Track && !starLabels && !ReviewEnabled) return;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var tokens = parser.GetTokenStream(new StringReader(request.Text), out var lexErrors);
         token.ThrowIfCancellationRequested();
@@ -60,20 +63,21 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         foreach (var (item, _) in slots)
         {
             token.ThrowIfCancellationRequested();
-            if (!facts.Add(item)) return;
+            if (!facts.Add(inspections.TryGetValue(item.Id, out var inspection) ? Inspect(item, inspection) : item)) return;
         }
         foreach (var edge in edges)
         {
             token.ThrowIfCancellationRequested();
             if (!facts.Add(edge)) return;
         }
+        if (references is not null && traversed) facts.CompleteReferences(references);
     }
 
     private void Plan(TSqlScript script)
     {
         // PlanStars proves its own inputs and never expands temporary tables. A
         // wildcard-only request must not spend its graph on unrelated declarations.
-        var bindDeclarations = Projections || inserts || sets || trace || lineage;
+        var bindDeclarations = Projections || inserts || sets || Track;
         foreach (var batch in script.Batches)
         {
             variables.Clear();
@@ -140,7 +144,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                         break;
                     case SelectStatement { Into: null } select:
                         InvalidateAssignments(select.QueryExpression);
-                        if ((Projections || sets || trace || lineage || starLabels) && InFocus(select)) Select(select);
+                        if ((Projections || sets || Track || starLabels) && InFocus(select)) Select(select);
                         Review(select, first);
                         break;
                     case InsertStatement { InsertSpecification.InsertSource: SelectInsertSource or ValuesInsertSource } insert:
@@ -148,7 +152,8 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                         Review(insert, first);
                         InvalidateWrites(insert);
                         break;
-                    case ExecuteStatement execute when arguments:
+                    case ExecuteStatement execute when arguments || objects:
+                        if (objects && InFocus(execute)) Procedure(execute);
                         Review(execute, first);
                         // A procedure may change the caller's temporary state.
                         if (statement != batch.Statements[^1] || batch != script.Batches[^1]) facts.Incomplete("unsupported");
@@ -158,8 +163,11 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                         facts.Incomplete("unsupported");
                         return;
                 }
+                if ((references is not null || objects) && InFocus(statement))
+                    statement.Accept(new InspectionVisitor(this, first));
             }
         }
+        traversed = request.Focus is null;
     }
 
     private bool InFocus(TSqlStatement statement) => request.Focus is not { } focus ||
@@ -184,12 +192,12 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         if (select.QueryExpression is QuerySpecification query && SimpleProjection(query))
         {
             var wildcard = (trace || lineage || starLabels) && HasStar(query);
-            if (!Projections && !trace && !lineage && !wildcard) return;
+            if (!Projections && !Track && !wildcard) return;
             var scope = slots.Count;
             slots.Add((new(scope, "scope", Span(select), ReturnsRows: true), null));
             // A wildcard-only request needs just the direct local shape. Keep the full declaration
             // binder for column type inheritance and for trace, even alongside a wildcard.
-            var standalone = wildcard && !Projections && !trace && !lineage;
+            var standalone = wildcard && !Projections && !Track;
             if (!standalone && !With(select.WithCtesAndXmlNamespaces, scope)) return;
             var first = Project(query, scope, 0, out var inputs, skipSources: standalone, wildcard: wildcard);
             if (wildcard && first >= 0 && !OverBudget) PlanStars(select.WithCtesAndXmlNamespaces, query, first, inputs);
@@ -240,7 +248,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         }
         if (ordinals && query.OrderByClause is { } orderBy)
             OrderBy(orderBy, scope, first, query.SelectElements.Count);
-        if ((trace || lineage) && !OverBudget) TraceProjection(query, scope, first, inputs);
+        if (Track && !OverBudget) TraceProjection(query, scope, first, inputs);
         return first;
     }
 
@@ -296,6 +304,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         // and its nested scopes for later INSERT targets, without probing ordinary VALUES or SELECT inputs.
         var owner = slots[scope].Item;
         var infer = EvaluateTypes || inserts && InTempDefinition(owner) ||
+            request.Schema && owner.DeclarationKind is not null ||
             sets && (owner.DeclarationKind is not null || owner.Parent is not null && owner.ValuesRow is null);
         slots.Add((item, infer ? Compile(expression, inputs ?? [], scope) : null));
     }

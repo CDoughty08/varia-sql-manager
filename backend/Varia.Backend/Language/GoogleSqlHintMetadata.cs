@@ -12,14 +12,16 @@ internal sealed partial class GoogleSqlHintCatalog
     private readonly Dictionary<BigQueryMetadata, BigQuerySchema> schemas = new(ReferenceEqualityComparer.Instance);
     private int schemaBytes = BigQueryMetadata.MaxBytes, schemaNodes = 8192;
 
+    // SAFE. can modify a built-in. A matching dataset cannot prove a routine or its signature.
+    private static bool BuiltInPath(string[] parts) => Key(parts[0]) == "SAFE" ||
+        parts.Length == 2 && BqTokenRules.IsNamespacedBuiltIn(parts[0], parts[1]);
+
     // A flattened column, rendered routine signature or a bulk row cannot establish a key or a call.
     private Metadata? ReviewDetail(GoogleSqlNameNode name, string kind)
     {
         if (lookup is null || Path(name) is not { } parts ||
             kind != "table" && (parts.Length < 2 || !BqNames.IsRoutine(parts[^1]))) return null;
-        // SAFE. can modify a built-in. A dataset sharing a built-in namespace cannot prove a UDF call.
-        if (kind == "scalar" && (Key(parts[0]) == "SAFE" ||
-            parts.Length == 2 && BqTokenRules.IsNamespacedBuiltIn(parts[0], parts[1]))) return null;
+        if (kind == "scalar" && BuiltInPath(parts)) return null;
         context ??= readContext();
         if (context.Resolve(parts) is not { } path) return null;
         var (relation, fallback) = FindOwner(path, kind);

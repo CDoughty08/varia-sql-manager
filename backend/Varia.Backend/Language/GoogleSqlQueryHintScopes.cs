@@ -35,7 +35,7 @@ internal sealed partial class GoogleSqlQueryHints
     }
 
     private sealed record Relation(string[] Path, string? Alias, QueryHintSpan Span, Definition? Definition,
-        GoogleSqlTableReference? Table)
+        GoogleSqlTableReference? Table, GoogleSqlTableFunctionExpression? Function = null)
     {
         internal string? KeyName { get; } = Alias is not null ? Key(Alias) : Path.Length == 0 ? null : Key(Path[^1]);
         internal bool Correlated(HashSet<string> names) => Path.Length > 1 && names.Contains(Key(Path[0]));
@@ -133,6 +133,13 @@ internal sealed partial class GoogleSqlQueryHints
                     }
                     else sources.Add(input);
                     break;
+                // A qualified table function can coexist with other provable inputs.
+                // Its output columns stay opaque regardless of object inspection.
+                case GoogleSqlTableFunctionExpression function when TablePath(function.Name) is { Length: >= 2 } functionPath:
+                    var labelName = function.Alias is null ? null : Identifier(function.Alias.Alias);
+                    if (function.Alias is not null && labelName is null) return Reject("unsupported");
+                    sources.Add(new(functionPath, labelName, Span(function.Name), null, null, function));
+                    break;
                 case GoogleSqlSubqueryTableExpression subquery:
                     var derived = new Definition(null, null, null);
                     if (subquery.Alias?.Alias is { } id)
@@ -193,7 +200,7 @@ internal sealed partial class GoogleSqlQueryHints
                 chosen = input;
             }
         }
-        if (chosen is null) return Missing("unresolved");
+        if (chosen is null || chosen.Function is not null) return Missing("unresolved");
         int? output = null;
         if (chosen.Definition is { } def)
         {
@@ -232,7 +239,7 @@ internal sealed partial class GoogleSqlQueryHints
         if (temporary.GetValueOrDefault(key) is { } existing && (create.Modifiers.Count == 1 || existing.Name != path[^1]))
             return Reject("ambiguous");
         var temp = new Definition("temp", path[^1], new(id.Start, id.End));
-        var publish = Follow || Projects || Conversions ||
+        var publish = Track || Projects || Conversions ||
             create.AsQuery is { } requested && HasRequestedShape(requested.Query);
         if (!publish)
         {
@@ -292,9 +299,13 @@ internal sealed partial class GoogleSqlQueryHints
                 plain &= declared.Target is not null && BqNames.IsColumn(name);
                 if (!publish) { temp.PrivateValues!.Add(field, declared); continue; }
                 values[next] = declared;
+                var type = request.SchemaFor(temp.Kind) && declared.Type is not null ? declared.Target ?? Display(declared) : null;
+                // The declaration contributes to schema inspection only. Leave its projection form unset.
                 if (!Add(new QueryHintItem(next++, "output", new(column.Name.Start, column.Name.End),
-                    Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax")))) return false;
+                    Scope: temp.Scope, Ordinal: temp.Columns.Count, Name: new(name, "syntax"),
+                    Type: type is null ? null : new(type, "syntax")))) return false;
             }
+            if (publish && request.ColumnsFor(temp.Kind) && temp.Columns.Count > 0) inspectedColumns.Add(temp.Scope);
             if (plain) temp.DeclaredTargets = [.. columns.Cast<GoogleSqlColumnDefinition>().Select(column => Identifier(column.Name)!)];
 
             bool UnknownDeclaration(string reason)
@@ -329,7 +340,15 @@ internal sealed partial class GoogleSqlQueryHints
 
     private bool TempWrite(GoogleSqlInsertStatement insert, int scope, string[] path)
     {
-        if (!Follow || !TempPath(path) || temporary.GetValueOrDefault(Key(path[^1])) is not { } temp) return true;
+        if (!Track) return true;
+        if (!TempPath(path) || temporary.GetValueOrDefault(Key(path[^1])) is not { } temp)
+        {
+            if (!inspect) return true;
+            var shadow = TempPath(path) && temporary.ContainsKey(Key(path[^1]));
+            var target = !shadow && request.Objects ? catalog.Inspect(insert.Target) : null;
+            return Add(new QueryHintItem(next++, "source", Span(insert.Target), Scope: scope,
+                Name: new(path[^1], "syntax"), Usage: "write", Object: target));
+        }
         return temp.Name != path[^1] ? Reject("unresolved") :
             Add(new QueryHintItem(next++, "source", Span(insert.Target), Scope: scope, Name: new(temp.Name, "syntax"),
                 DefinitionId: temp.Scope, Usage: "write"));

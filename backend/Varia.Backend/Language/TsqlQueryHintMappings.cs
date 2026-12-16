@@ -7,7 +7,7 @@ internal sealed partial class TsqlQueryHints
     private void Insert(InsertStatement statement)
     {
         var insert = statement.InsertSpecification;
-        if (!inserts && !trace && !lineage && !conversions)
+        if (!inserts && !Track && !conversions)
         {
             if (insert.InsertSource is ValuesInsertSource && !types && !nullability) return;
             if (insert.InsertSource is SelectInsertSource source && !Projections &&
@@ -20,7 +20,7 @@ internal sealed partial class TsqlQueryHints
         // An unproved destination list cannot authorize assignments. The SELECT's own star sources,
         // local projection and set positions are independent of the destination order.
         var omittedSource = insert.Columns.Count == 0 ? insert.InsertSource as SelectInsertSource : null;
-        if (omittedSource is not null && (implicitList is not null || Projections || sets || trace || lineage || starLabels) &&
+        if (omittedSource is not null && (implicitList is not null || Projections || sets || Track || starLabels) &&
             insert.OutputClause is null && insert.OutputIntoClause is null &&
             insert.Target is NamedTableReference or VariableTableReference)
         {
@@ -28,13 +28,13 @@ internal sealed partial class TsqlQueryHints
             var before = slots.Count;
             MapSelect(omittedSource.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
             // Unsupported branches can return before Targets records a known local write.
-            if (slots.Count != before || OverBudget || !lineage && !trace) return;
+            if (slots.Count != before || OverBudget || !Track) return;
         }
         // A VALUES expression can have its own type even when no target order was requested or proved.
-        var projectRows = EvaluateTypes && insert.OutputClause is null && insert.OutputIntoClause is null &&
+        var projectRows = (EvaluateTypes || inspect) && insert.OutputClause is null && insert.OutputIntoClause is null &&
             insert.InsertSource is ValuesInsertSource { IsDefaultValues: false, RowValues.Count: > 0 };
         var missingTargets = Width(insert) == 0 && !projectRows;
-        if ((omittedSource is not null || missingTargets) && (lineage || trace))
+        if (Track && (omittedSource is not null || missingTargets))
         {
             // A known local write is useful even without a proven destination list. Never pair by table order.
             var id = slots.Count;
@@ -64,6 +64,7 @@ internal sealed partial class TsqlQueryHints
         }
         var root = slots.Count;
         if (!Targets(insert, Span(statement))) return;
+        if (inspect && !inserts && !trace && !lineage && !EvaluateTypes) return;
         var width = Width(insert);
         var expected = width > 0 ? width : values.RowValues[0].ColumnValues.Count;
         var uniform = values.RowValues.All(row => row.ColumnValues.Count == expected);
@@ -156,7 +157,7 @@ internal sealed partial class TsqlQueryHints
             return;
         }
         var known = !branches.Any(b => HasStar(b.Query));
-        if (!Projections && !trace && !lineage && (insert is null || !inserts) &&
+        if (!Projections && !Track && (insert is null || !inserts) &&
             (!sets || branches.Count == 1) && (!starLabels || known)) return;
         var root = slots.Count;
         if (insert is null) slots.Add((new(root, "scope", span, ReturnsRows: true), null));
@@ -168,9 +169,12 @@ internal sealed partial class TsqlQueryHints
         var destination = insert is null ? 0 : Width(insert);
         var width = destination > 0 ? destination : branches[0].Query.SelectElements.Count;
         var assignment = destination > 0 && (inserts || trace || conversions);
-        var route = assignment || branches.Count > 1 && (sets || trace || lineage || conversions);
-        var matches = known && branches.All(b => b.Query.SelectElements.Count == width);
-        if (known && !matches) facts.Incomplete("unsupported");
+        // Inspection can visit additional sources without proving assignments, set
+        // results or wildcard mappings through those branches.
+        var admitted = branches.All(b => MappingInput(b.Query));
+        var route = admitted && (assignment || branches.Count > 1 && (sets || trace || lineage || conversions));
+        var matches = admitted && known && branches.All(b => b.Query.SelectElements.Count == width);
+        if (!admitted || known && !matches) facts.Incomplete("unsupported");
         var starts = new List<int>();
         foreach (var (query, operation) in branches)
         {
@@ -194,6 +198,10 @@ internal sealed partial class TsqlQueryHints
         foreach (var other in starts.Skip(1)) Pair("branch", other, starts[0], width);
     }
 
+    private bool MappingInput(QuerySpecification query) => query.FromClause is null ||
+        query.FromClause.TableReferences is [NamedTableReference or QueryDerivedTable or VariableTableReference] ||
+        stars && HasStar(query);
+
     // ScriptDom's guarded parse bounds both parenthesis depth and SELECT count. Walk in source order
     // so an operator labels the leftmost SELECT on its right, including mixed-precedence sets.
     private bool Branches(QueryExpression expression, string? operation, List<(QuerySpecification, string?)> branches)
@@ -202,8 +210,7 @@ internal sealed partial class TsqlQueryHints
         if (expression.ForClause is not null) return false;
         if (expression is QuerySpecification query)
         {
-            if (!Flat(query) && (!SimpleProjection(query) || !(stars && HasStar(query)) &&
-                query.FromClause?.TableReferences is not [QueryDerivedTable or VariableTableReference])) return false;
+            if (!SimpleProjection(query) || !inspect && !MappingInput(query)) return false;
             branches.Add((query, operation));
             return true;
         }
@@ -238,9 +245,12 @@ internal sealed partial class TsqlQueryHints
         {
             if (OverBudget) return;
             input.Source = slots.Count;
-            slots.Add((new(slots.Count, "source", input.Span, Scope: scope, Name: new(input.Path[^1], "syntax"),
+            if (objects && input.Table is not null)
+                AddInspection(scope, input.Span, input.Path, input.Alias, "read", "relation");
+            else slots.Add((new(slots.Count, "source", input.Span, Scope: scope, Name: new(input.Path[^1], "syntax"),
                 DefinitionId: input.Local?.Id, Usage: "read"), null));
         }
+        if (!trace && !lineage) return;
         for (var i = 0; i < query.SelectElements.Count && !OverBudget; i++)
         {
             token.ThrowIfCancellationRequested();

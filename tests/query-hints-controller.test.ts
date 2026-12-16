@@ -1,6 +1,9 @@
 // @vitest-environment happy-dom
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Emitter, EventBus } from '../src/renderer/src/core/events'
+import { queryHintActions } from '../src/renderer/src/editor/query-hint-actions'
+import type { CommandArgs } from '../src/renderer/src/core/types'
+import type { EditorPeekService } from '../src/renderer/src/languages/EditorPeekService'
 import { editorContribution } from '../src/renderer/src/contributions/editor'
 import { QueryHintController } from '../src/renderer/src/editor/QueryHintController'
 import { queryHintViews } from '../src/renderer/src/editor/query-hint-target'
@@ -13,6 +16,7 @@ import { WildcardHints } from '../src/renderer/src/editor/query-hint-wildcards'
 import { previousWelcomeQueryText, welcomeQueryText } from '../src/renderer/src/services/documents'
 import { languageLimits } from '../src/shared/language-service'
 import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
+import { activeHintIds } from '../src/shared/settings/query-hints'
 import type { QueryHintId } from '../src/shared/query-hints/catalog'
 import type { QueryHintsResult } from '../src/shared/query-hints/ipc'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
@@ -82,6 +86,14 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { t
   }
   const queryHints = vi.fn(async (source: typeof model, _ids: readonly QueryHintId[], _signal: AbortSignal):
     Promise<QueryHintsResult | 'preempted' | undefined> => ({ ...sample.graph, version: source.getVersionId() }))
+  const execute = vi.fn(async (id: string, args: CommandArgs) => {
+    expect(id).toBe('editor.activateQueryHint')
+    expect(queryHintActions.valid(args)).toBe(true)
+    await queryHintActions.accept(args)
+    expect(queryHintActions.valid(args)).toBe(false)
+  })
+  const peek = vi.fn<EditorPeekService['run']>(async () => true)
+  connectionId ??= sample.graph.items.some(i => i.kind === 'source' && i.object) ? crypto.randomUUID() : undefined
   const sqlLanguage = {
     ...signal(), queryHints, isForegroundBusy: () => false, onForegroundChange: () => () => {},
     hintBinding: () => ({ documentId: tab, context: { providerId: doc.provider, connectionId }, generation: connectionId ? 1 : undefined, key: doc.provider, epoch: 1 })
@@ -94,7 +106,8 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { t
     monaco, quickInput, settings, documents, events, queries, workspace, sqlLanguage,
     editorGroups: { ...signal(), groupOf: () => group }, panes: { ...signal(), getSnapshot: () => ({ editor: true }) },
     backend: { ...signal(), getSnapshot: () => ({ state: { status: 'ready', generation: 1 } }) }, connections: signal(),
-    objectSearch: { ...signal(), getSnapshot: () => ({ indexes: {} }) }, editorPeek: { cancelHover: vi.fn() }
+    objectSearch: { ...signal(), getSnapshot: () => ({ indexes: {} }) }, editorPeek: { cancelHover: vi.fn(), run: peek },
+    commands: () => ({ execute })
   } as unknown as ConstructorParameters<typeof QueryHintController>[0])
   const slot = controller.bindEditor(editor)
   onTestFinished(() => {
@@ -108,8 +121,276 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { t
     vi.restoreAllMocks()
     vi.useRealTimers()
   })
-  return { controller, slot, editor, other, focus, model, queries, queryHints, resolveStars, settings, doc, group, documents, workspace, events, quickInput }
+  return { controller, slot, peek, execute, editor, other, focus, model, queries, queryHints, resolveStars, settings, doc, group, documents, workspace, events, quickInput }
 }
+
+const cte = 'WITH c AS (SELECT 1 AS n)\r\nSELECT a.n FROM c a JOIN c b ON a.n = b.n'
+const cteGraph = queryHintGraphSchema(cte).parse({
+  provider: 'sqlserver', isIncomplete: false, reasons: [], edges: [],
+  items: [
+    { kind: 'scope', id: 0, span: { start: 0, end: cte.length } },
+    { kind: 'scope', id: 1, parent: 0, span: { start: 5, end: cte.indexOf('\r') }, identifier: { start: 5, end: 6 },
+      declaration: 'c', declarationKind: 'cte', columnsComplete: true, referencesComplete: true },
+    { kind: 'output', id: 2, scope: 1, ordinal: 1, name: { value: 'n', evidence: 'syntax' },
+      span: { start: 18, end: 19 }, type: { value: { base: 'int' }, evidence: 'inferred' } },
+    ...['c a', 'c b'].map((site, i) => ({ kind: 'source', id: i + 3, scope: 0,
+      span: { start: cte.indexOf(site), end: cte.indexOf(site) + 1 }, usage: 'read', definitionId: 1 }))
+  ]
+})
+
+describe('inspecting query hints in Monaco', () => {
+  it('keeps the one-use grant out of serialized command arguments and checks eligibility after observers run', async () => {
+    const run = vi.fn()
+    let current = true
+    await queryHintActions.execute({
+      async execute(_, args) {
+        expect(args).toEqual({ tabId: tab })
+        expect(queryHintActions.valid(args)).toBe(true)
+        await queryHintActions.accept({ ...args })
+        expect(queryHintActions.valid(args)).toBe(true)
+        current = false
+        await queryHintActions.accept(args)
+        current = true
+        expect(queryHintActions.valid(args)).toBe(false)
+        await queryHintActions.accept(args)
+        return true
+      }
+    }, tab, () => current, run)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('retires the navigation list on target change and rejects selection changes before the next paint', async () => {
+    const { editor, slot, controller, quickInput, execute, queries } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteReferences.mode': 'always'
+    }, 1, { text: cte, graph: cteGraph })
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    editor.setSelection(new monaco.Selection(1, 2, 1, 1))
+    quickInput.accept(0)
+    expect(execute).not.toHaveBeenCalled()
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.accept(0)
+    expect(quickInput.getSnapshot().rows).toHaveLength(2)
+    const session = quickInput.getSnapshot().session
+    queries.version++
+    queries.notify()
+    expect(quickInput.visible).toBe(false)
+    quickInput.accept(1, session)
+    expect(editor.getPosition()).toEqual({ lineNumber: 1, column: 1 })
+    expect(execute).toHaveBeenCalledOnce()
+  })
+
+  it.each(['label', 'reference'])('retires the %s before repaint when trace stays active and reveal ends', async step => {
+    const sql = cte + ';\r\nSELECT 1'
+    const combined = queryHintGraphSchema(sql).parse({ ...cteGraph, items: [...cteGraph.items,
+      { kind: 'scope', id: 5, span: { start: sql.lastIndexOf('SELECT'), end: sql.length }, returnsRows: true }
+    ] })
+    const { slot, controller, editor, quickInput, execute, queryHints } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteReferences.mode': 'statement',
+      'textEditor.queryHints.trace.mode': 'always', 'textEditor.queryHints.trace.trigger': 'caret'
+    }, 1, { text: sql, graph: combined })
+    const origin = { lineNumber: 3, column: 1 }
+    editor.setPosition(origin)
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(false)
+    controller.toggleReveal(tab)
+    expect(controller.inspect(tab)).toBe(true)
+    if (step === 'reference') quickInput.accept(0)
+    expect(quickInput.getSnapshot().rows).toHaveLength(step === 'label' ? 1 : 2)
+    const { session } = quickInput.getSnapshot()
+    controller.toggleReveal(tab)
+    quickInput.accept(0, session)
+    expect(execute).toHaveBeenCalledTimes(step === 'label' ? 0 : 1)
+    expect(editor.getPosition()).toEqual(origin)
+    await tick()
+    expect(controller.inspect(tab)).toBe(false)
+    expect(queryHints).toHaveBeenCalledOnce()
+  })
+
+  it('reveals the chosen UTF-16 reference, retires the list on edit and never requests another lookup', async () => {
+    const { editor, slot, controller, quickInput, model, queryHints, execute } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteReferences.mode': 'always'
+    }, 1, { text: cte, graph: cteGraph })
+    slot.setVisible(true)
+    await tick()
+    expect(queryHints.mock.calls[0][1]).toEqual(['cteReferences'])
+    expect(controller.inspect(tab)).toBe(true)
+    expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['c · 2 references'])
+    quickInput.accept(0)
+    expect(execute).toHaveBeenCalledOnce()
+    expect(quickInput.getSnapshot().rows).toHaveLength(2)
+    quickInput.accept(1)
+    expect(model.getOffsetAt(editor.getSelection()!.getStartPosition())).toBe(cte.indexOf('c b'))
+    expect(model.getValueInRange(editor.getSelection()!)).toBe('c')
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.accept(0)
+    const old = quickInput.getSnapshot().session
+    model.setValue('SELECT 1')
+    expect(quickInput.visible).toBe(false)
+    quickInput.accept(0, old)
+    expect(execute).toHaveBeenCalledTimes(2)
+    expect(queryHints).toHaveBeenCalledOnce()
+  })
+
+  const partial = queryHintGraphSchema(cte).parse({
+    ...cteGraph, isIncomplete: true, reasons: ['unresolved'],
+    items: cteGraph.items.map(item => item.kind === 'scope' ? { ...item, referencesComplete: undefined } : item)
+  })
+
+  it('explains an empty inspector without carrying the reason across an edit', async () => {
+    const f = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteReferences.mode': 'always'
+    }, 1, { text: cte, graph: partial })
+    const { command, reportWarning } = hintCommands(f)
+    const { run } = command('editor.inspectQueryHints')
+    f.slot.setVisible(true)
+    await tick()
+    run()
+    expect(reportWarning).toHaveBeenCalledExactlyOnceWith('Some hints are hidden because the editor could not resolve every reference.')
+    expect(f.quickInput.visible).toBe(false)
+    f.model.setValue('SELECT 1')
+    run()
+    expect(reportWarning).toHaveBeenLastCalledWith('There are no visible hints to inspect. Try Show Query Hints Now or check Query Hints in Options.')
+    expect(f.queryHints).toHaveBeenCalledOnce()
+  })
+
+  it('explains an incomplete reference list without hiding a proven schema or exposing source text', async () => {
+    const { slot, controller, quickInput } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteSchema.mode': 'always',
+      'textEditor.queryHints.cteReferences.mode': 'always'
+    }, 1, { text: cte, graph: partial })
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    expect(quickInput.getSnapshot().message).toEqual({
+      severity: 'info', text: 'Some hints are hidden because the editor could not resolve every reference.'
+    })
+    expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['c · View schema'])
+    quickInput.accept(0)
+    expect(quickInput.getSnapshot().message).toBeUndefined()
+    expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['1. n · int'])
+  })
+
+  it('keeps the chosen schema action when projection labels push a lower priority reference list past the cap', async () => {
+    const prefix = cte + ';\r\nSELECT '
+    const sql = prefix + Array(50).fill('1').join(', ')
+    const combined = queryHintGraphSchema(sql).parse({
+      ...cteGraph, items: [...cteGraph.items,
+        { kind: 'scope', id: 5, span: { start: sql.lastIndexOf('SELECT'), end: sql.length }, returnsRows: true },
+        ...Array.from({ length: 50 }, (_, i) => ({
+          kind: 'output', id: 6 + i, scope: 5, ordinal: 1 + i, form: 'literal',
+          span: { start: prefix.length + 3 * i, end: prefix.length + 3 * i + 1 },
+          type: { value: { base: 'int' }, evidence: 'inferred' }, nullable: { value: false, evidence: 'inferred' }
+        }))
+      ]
+    })
+    const { slot, controller, quickInput } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.maxItems': 100,
+      'textEditor.queryHints.outputType.mode': 'always', 'textEditor.queryHints.nullability.mode': 'always',
+      'textEditor.queryHints.nullability.states': 'both',
+      'textEditor.queryHints.cteReferences.mode': 'always', 'textEditor.queryHints.cteReferences.priority': 0,
+      'textEditor.queryHints.cteSchema.mode': 'always', 'textEditor.queryHints.cteSchema.priority': 100
+    }, 1, { text: sql, graph: combined })
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    const rows = quickInput.getSnapshot().rows.map(row => row.item.label)
+    expect(rows).toHaveLength(100)
+    expect(rows).not.toContain('c · 2 references')
+    expect(rows[0]).toBe('c · View schema')
+    quickInput.accept(0)
+    expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['1. n · int'])
+  })
+
+  it('preserves the schema list across editor reflow when the visible wildcard sites are unchanged', async () => {
+    const sql = cte.replace('a.n', '*  ')
+    const start = sql.indexOf('*')
+    const wildcard = queryHintGraphSchema(sql).parse({
+      ...cteGraph, isIncomplete: true, reasons: ['unknownWidth'],
+      items: [...cteGraph.items, { kind: 'star', id: 5, scope: 0, span: { start, end: start + 1 } }]
+    })
+    const { slot, editor, controller, quickInput } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteSchema.mode': 'always',
+      'textEditor.queryHints.starCount.mode': 'always'
+    }, 1, { text: sql, graph: wildcard })
+    const ranges = vi.spyOn(editor, 'getVisibleRanges').mockReturnValue([new monaco.Range(1, 1, 2, 25)])
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.accept(0)
+    const session = quickInput.getSnapshot().session
+    ranges.mockClear()
+    editor.layout({ width: 740, height: 210 })
+    await tick()
+    expect(ranges).toHaveBeenCalled()
+    expect(quickInput.getSnapshot()).toMatchObject({ session, visible: true, rows: [{ item: { label: '1. n · int' } }] })
+  })
+
+  it('keeps schema type detail independent from the projection label and from reference navigation', async () => {
+    const { slot, controller, quickInput, queryHints, settings, execute } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteSchema.mode': 'always'
+    }, 1, { text: cte, graph: cteGraph })
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.accept(0)
+    expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['1. n · int'])
+    settings.set({ 'textEditor.queryHints.cteSchema.typeDetail': false })
+    expect(quickInput.visible).toBe(false)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.accept(0)
+    expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['1. n'])
+    settings.set({ 'textEditor.queryHints.cteSchema.mode': 'off', 'textEditor.queryHints.cteReferences.mode': 'always',
+      'textEditor.queryHints.cteReferences.list': false })
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.accept(0)
+    expect(quickInput.visible).toBe(false)
+    expect(execute).toHaveBeenCalledTimes(2)
+    expect(queryHints.mock.calls.map(call => call[1])).toEqual([['cteSchema'], ['cteReferences']])
+  })
+
+  it.each(['sqlserver', 'bigquery'] as const)('grants %s Peek the original path and position, with no passive action', async provider => {
+    const path = [provider === 'sqlserver' ? 'Sales' : 'sales-one', 'dbo', 't']
+    const sample = queryHintGraphSchema(text).parse({ ...graph, provider, items: [...graph.items,
+      { kind: 'source', id: 2, scope: 0, usage: 'read', name: { value: 't', evidence: 'syntax' },
+        span: { start: 14, end: 15 }, object: { path, kind: 'table' } }] })
+    const { editor, slot, model, controller, quickInput, peek, queryHints, execute, doc } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.objectPeek.mode': 'always'
+    }, 1, { text, graph: sample })
+    doc.provider = provider
+    const reveal = vi.spyOn(editor, 'revealPositionInCenterIfOutsideViewport')
+    const caret = editor.getPosition()
+    slot.setVisible(true)
+    await tick()
+    expect(queryHints.mock.calls[0][1]).toEqual(['objectPeek'])
+    expect(peek).not.toHaveBeenCalled()
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.accept(0)
+    expect(execute).toHaveBeenCalledOnce()
+    expect(peek).toHaveBeenCalledOnce()
+    const [mode, place, , current, node] = peek.mock.calls[0]
+    expect(mode).toBe('card')
+    expect(place.editor).toBe(editor)
+    expect(place.model).toBe(model)
+    expect(place.position).toEqual(model.getPositionAt(14))
+    expect(reveal).toHaveBeenCalledWith(place.position)
+    expect(editor.getPosition()).toEqual(caret)
+    expect(node?.ref).toMatchObject({ object: provider === 'sqlserver'
+      ? { kind: 'table', database: path[0], schema: path[1], name: path[2] }
+      : { kind: 'bqTable', project: path[0], dataset: path[1], name: path[2] } })
+    expect(current?.()).toBe(true)
+    controller.toggleMute(tab)
+    expect(current?.()).toBe(false)
+    expect(queryHints).toHaveBeenCalledOnce()
+    expect(controller.setMode(tab, 'objectIndexes', 'always')).toBe(provider === 'sqlserver')
+  })
+})
 
 const insert = 'INSERT INTO t(a) SELECT b'
 const traceGraph = queryHintGraphSchema(insert).parse({
@@ -792,7 +1073,7 @@ describe('editor query hints', () => {
     expect(queryHints).not.toHaveBeenCalled()
     expect(controller.toggleReveal(tab)).toBe(true)
     await tick()
-    expect(queryHints.mock.calls[0][1]).toEqual(['argument', 'implicitConversion', 'insertTarget', 'lineage', 'narrowing', 'nullability', 'outputType', 'partialKey', 'relationship', 'setMapping', 'starAction', 'starCount', 'starPreview', 'trace'])
+    expect(queryHints.mock.calls[0][1]).toEqual(activeHintIds.filter(id => id !== 'ordinal').sort())
     expect(queryHintViews.has(editor)).toBe(true)
     expect(controller.toggleMute(tab)).toBe(true)
     expect(queryHintViews.has(editor)).toBe(false)

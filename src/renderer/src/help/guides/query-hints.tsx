@@ -28,7 +28,19 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
     </>,
     inspect: <>
       <p>In the editor, use <CommandRef id="editor.showQueryHints" context="queryEditor" /> to reveal on-demand labels. Hints set to Off stay off.</p>
-      <p>Use <CommandRef id="editor.inspectQueryHints" context="queryEditor" /> to see a label or its source when space is tight. Choosing a label moves the caret there. Choosing an action invokes it.</p>
+      <p>Use <CommandRef id="editor.inspectQueryHints" context="queryEditor" /> to find a label or see its source when space is tight. Choose a label to move there or choose an action to open its details.</p>
+    </>,
+    schema: <>
+      <figure className="help-sample">
+        <figcaption>Sample · follow a common table expression (CTE)</figcaption>
+        <pre aria-label="Sample CTE"><code>{'WITH sales AS (SELECT 1 AS id)\nSELECT id FROM sales'}</code></pre>
+        <p>This fictional query has one output column and one reference to <code>sales</code>. No connection is needed. With the reference list enabled, choose the count to jump to the name after <code>FROM</code>.</p>
+      </figure>
+      <p>Choose <SettingRef id="textEditor.queryHints.cteColumns.mode" />, <SettingRef id="textEditor.queryHints.cteReferences.mode" /> and <SettingRef id="textEditor.queryHints.cteSchema.mode" /> separately. A wildcard of unknown width can hide the schema even when the references are known.</p>
+      <p>For temporary tables declared in your script, choose <SettingRef id="textEditor.queryHints.tempColumns.mode" /> and <SettingRef id="textEditor.queryHints.tempSchema.mode" /> to see the known columns. SQL Server can include table variables.</p>
+      <p>Enable <SettingRef id="textEditor.queryHints.tempReads.mode" /> and <SettingRef id="textEditor.queryHints.tempWrites.mode" /> to find reads and INSERT destinations. A self-join reads a table twice in one statement. Choose what to count with <SettingRef id="textEditor.queryHints.tempReads.countBy" />.</p>
+      <p>For connected queries, turn on <SettingRef id="textEditor.queryHints.objectKind.mode" /> and <SettingRef id="textEditor.queryHints.objectColumns.mode" />. SQL Server also offers <SettingRef id="textEditor.queryHints.objectIndexes.mode" />. A missing count can mean the index has incomplete information.</p>
+      <p>Use <SettingRef id="textEditor.queryHints.appearance.objectSite" /> to move object details to their source lines. With <SettingRef id="textEditor.queryHints.objectPeek.mode" /> enabled, choose Peek to open the object inspector for that reference.</p>
     </>,
     trace: <>
       <p>Choose <SettingRef id="textEditor.queryHints.lineage.mode" /> to follow an alias through a common table expression or derived table. For example, if <code>sales.amount</code> comes from <code>Orders.Total</code>, Nearest shows <code>sales.amount</code> and Base shows <code>Orders.Total</code>. Limit the number of steps or summarize multiple sources.</p>

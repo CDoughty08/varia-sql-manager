@@ -1,4 +1,5 @@
 import type { editor } from 'monaco-editor'
+import { iconSpec, type CodiconId } from '../../../shared/icons'
 import { queryHintLimits } from '../../../shared/query-hints/facts'
 import type { HintValues } from '../../../shared/settings/query-hints'
 import { spaceScale } from '../../../shared/theme/metrics'
@@ -15,6 +16,7 @@ export interface QueryHintLabel {
   readonly evidence: string
   readonly projection?: number
   readonly statement?: boolean
+  readonly icon?: CodiconId
   /** Index into this editor revision's local actions. The language service cannot send an action. */
   readonly action?: number
   readonly priority?: number
@@ -89,7 +91,8 @@ export function prepareHints(model: Pick<editor.ITextModel, 'getLineCount' | 'ge
     if (column > text.length + 1 || /[\uDC00-\uDFFF]/.test(text.charAt(column - 1))) continue
     bytes += encoder.encode(label).length + encoder.encode(evidence).length
     if (bytes > queryHintLimits.metadataBytes) return []
-    labels.push({ line, column, label, evidence, projection, statement, priority, action })
+    const icon = statement && item.icon && iconSpec(item.icon)?.source === 'codicon' ? item.icon : undefined
+    labels.push({ line, column, label, evidence, projection, statement, priority, action, icon })
   }
   return labels.sort(byPosition)
 }

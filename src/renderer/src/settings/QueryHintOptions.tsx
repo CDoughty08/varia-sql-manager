@@ -21,7 +21,8 @@ const modes = new Map(activeHintSettings.rows.filter(row => row.id && row.def.ke
 
 function effective(hints: QueryHintDraft, id: QueryHintId, provider: ProviderId) {
   const result = hints.effective(id, provider)
-  return `${hintModeLabels[result.mode]} (${sources[result.source]})`
+  const source = result.source === 'hint' && queryHintCatalog[id].surface === 'statement' ? 'statement setting' : sources[result.source]
+  return `${hintModeLabels[result.mode]} (${source})`
 }
 
 /** Shared by hint pages, provider overrides, Search and Modified. */

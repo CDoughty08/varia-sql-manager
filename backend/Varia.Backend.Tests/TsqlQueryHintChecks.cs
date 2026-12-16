@@ -35,6 +35,7 @@ internal static partial class TsqlQueryHintChecks
         await Stars(service, check);
         await Mappings(service, check);
         await Scopes(service, check);
+        await Inspection(service, check);
         await Indexed(service, check);
         await Inference(service, check);
         await Relationships(service, check);
@@ -109,9 +110,9 @@ internal static partial class TsqlQueryHintChecks
         check(Outputs(await Bind(service, "SELECT 7", families: ["nullability"])) is [{ Type: null, Nullable.Value: false }] &&
             Outputs(await Bind(service, "SELECT 7", families: ["outputType"])) is [{ Type.Value.Base: "int", Nullable: null }] &&
             Outputs(await Bind(service, "SELECT 7", families: ["ordinal"])) is [{ Ordinal: 1, Type: null, Nullable: null }] &&
-            await Bind(service, "SELECT 7", families: ["cteSchema"]) is { Reasons: ["unsupported"], Items.Count: 0 },
+            await Bind(service, "SELECT 7", families: ["ctePreview"]) is { Reasons: ["unsupported"], Items.Count: 0 },
             "select local families independently and avoid unrequested analysis");
-        check(await Bind(service, "SELECT 7", families: ["outputType", "cteSchema"]) is
+        check(await Bind(service, "SELECT 7", families: ["outputType", "ctePreview"]) is
             { IsIncomplete: true, Reasons: ["unsupported"], Items: [_, { Type.Value.Base: "int", Nullable: null }] },
             "an unsupported family does not erase known output types or claim a complete analysis");
         var unknown = await Bind(service, "SELECT NULL, 2147483648, 'é', CAST(NULL AS varchar(9000)), missing+1, 2 AS [a" + '\u202e' + "b]");
@@ -291,6 +292,13 @@ internal static partial class TsqlQueryHintChecks
             split.Items[5] is { Name.Value: "x", Path: ["One", "app", "T"] } &&
             text[split.Items[6].Span.Start..split.Items[6].Span.End] == "app.t",
             "case-sensitive SQL sources stay distinct, visible columns follow ordinal order, repeated inputs share one list");
+        var inspected = await Bind(service, "SELECT x.* FROM T AS x", id, ["starPreview", "narrowing", "objectColumns", "objectIndexes"]);
+        check(inspected.Items.Single(i => i.Object is not null) is
+            { Usage: "read", Object: { Path: ["One", "app", "T"], Alias: "x", Columns: 4, Indexes: 0 } } read &&
+            inspected.Items.Single(i => i.Kind == "star").Source is { } starId && inspected.Items[starId].Span == read.Span &&
+            inspected.Projections is [{ Path: ["One", "app", "T"], Columns: ["id1", "id2", "id3"],
+                Types: ["int", "int", "int"], DataTypes: [{ Base: "int" }, { Base: "int" }, { Base: "int" }] }],
+            "one lease proves all catalog columns and only the visible typed wildcard projection for the same source");
         check(!one.HasLookup && !one.Leased(IndexLedgerTier.Names) && !one.Leased(IndexLedgerTier.Children) &&
             before == (one.Recency.NamesStamp, one.Recency.ChildrenStamp),
             "star resolution neither promotes the database nor builds arrays or retains a lease");
@@ -339,6 +347,12 @@ internal static partial class TsqlQueryHintChecks
             narrow.Items.Where(i => i.Kind == "star").ToArray() is [{ Source: null }, { Source: null }, { Source: not null }] &&
             narrow.Projections is [{ Path: ["One", "app", "T"], DataTypes: [{ Base: "int" }, { Base: "int" }, { Base: "int" }] }],
             "only a mapped wildcard spends the conversion budget, preserving independent narrowing evidence");
+        var counts = await Bind(service, "SELECT * FROM TooWide.app.T; SELECT CAST('abcdef' AS varchar(2))", id,
+            ["objectColumns", "narrowing"]);
+        check(counts.Projections is null && counts.Items.Any(i => i.Object?.Columns == QueryHintBuilder.MaxItems + 2) &&
+            counts.Items.Any(i => i.Conversion is { Explicit: true, CertainLoss: true }) &&
+            counts.Items.Single(i => i.Kind == "star") is { Source: null, Sources: null },
+            "counting indexed columns does not request an unrelated wildcard shape or displace conversion proof");
         foreach (var sql in new[] { "SELECT * FROM Broken.app.T", "SELECT * FROM Sparse.app.T",
             "SELECT * FROM Legacy.app.T", "SELECT * FROM Unknown.app.T",
             "SELECT t.* FROM T AS x", "SELECT * FROM T x JOIN app.Missing y ON 1=1", "SELECT * FROM #T" })
@@ -540,6 +554,19 @@ internal static partial class TsqlQueryHintChecks
             var bad = await Bind(service, sql, families: ["trace", "insertTarget", "setMapping"]);
             check(bad.IsIncomplete && !bad.Edges.Any(e => e.Kind is "assigns" or "branch"),
                 "never publish even a matching prefix for malformed, mismatched or unsupported mappings: " + sql);
+        }
+        foreach (var family in new[] { "objectKind", "tempReads" })
+        {
+            const string joined = "SELECT t.x FROM X t JOIN Y y ON t.id=y.id";
+            foreach (var prefix in new[] { "INSERT T (a) ", "SELECT 1 UNION ALL ", "SELECT * FROM (SELECT 1 AS x) d UNION ALL " })
+            {
+                var inspected = await Bind(service, prefix + joined,
+                    families: [family, "trace", "insertTarget", "setMapping", "outputType"]);
+                check(inspected.IsIncomplete && inspected.Items.Count(i => i.Usage == "read") >= 2 &&
+                    inspected.Items.All(i => i.WildcardMatch is null && i.SetType is null) &&
+                    inspected.Edges.All(e => e.Kind is not ("assigns" or "branch")),
+                    family + " can inspect a joined input without enabling unsupported mappings: " + prefix);
+            }
         }
         var wide = string.Join(',', Enumerable.Repeat("1", 1000));
         check(await Bind(service, $"SELECT {wide} UNION ALL SELECT {wide}", families: ["setMapping"]) is
@@ -836,7 +863,7 @@ internal static partial class TsqlQueryHintChecks
                 "a supported grouping preserves the single declared destination and one local write");
         }
         foreach (var prefix in new[] { "CREATE TABLE #t(a int NULL); INSERT #t", "DECLARE @v TABLE (a int NULL); INSERT @v" })
-        foreach (var request in new string[][] { ["lineage"], ["trace"], ["lineage", "insertTarget"] })
+        foreach (var request in new string[][] { ["lineage"], ["trace"], ["lineage", "insertTarget"], ["tempWrites"], ["tempWrites", "trace"] })
         {
             var defaultWrite = await Bind(service, prefix + " DEFAULT VALUES", families: request);
             check(defaultWrite.Items.Count(i => i.Usage == "write") == 1 && defaultWrite.Items.All(i => i.Implicit is null) &&
@@ -893,6 +920,69 @@ internal static partial class TsqlQueryHintChecks
         check((await Bind(service, deep, families: ["lineage"])).IsIncomplete, "hostile nesting is bounded");
     }
 
+    private static async Task Inspection(SqlService service, Action<bool, string> check)
+    {
+        const string cte = "WITH c (n, v) AS (SELECT CAST(1 AS tinyint), 'x')\r\nSELECT a.n FROM c a JOIN c b ON a.n=b.n";
+        foreach (var family in new[] { "cteColumns", "cteReferences", "cteSchema" })
+        {
+            var result = await Bind(service, cte, families: [family]);
+            var owner = result.Items.Single(i => i.DeclarationKind == "cte");
+            var outputs = result.Items.Where(i => i.Kind == "output" && i.Scope == owner.Id).ToArray();
+            check((owner.ColumnsComplete == true) == (family != "cteReferences") &&
+                (owner.ReferencesComplete == true) == (family == "cteReferences") &&
+                outputs is [{ Name.Value: "n", Ordinal: 1 }, { Name.Value: "v", Ordinal: 2 }] &&
+                (outputs[0].Type?.Value?.Base == "tinyint") == (family == "cteSchema") &&
+                result.Items.Count(i => i.DefinitionId == owner.Id && i.Usage == "read" && cte[i.Span.Start..i.Span.End] == "c") == 2,
+                $"T-SQL {family} independently certifies the explicit schema or the complete reference list");
+        }
+        const string union = "WITH c AS (SELECT 1 AS x) SELECT x FROM c UNION ALL SELECT 2";
+        var schemaOnly = await Bind(service, union, families: ["cteSchema"]);
+        check(schemaOnly.Items.Any(i => i is { DeclarationKind: "cte", ColumnsComplete: true }) &&
+            schemaOnly.Items.Any(i => i is { Name.Value: "x", Type.Value.Base: "int" }) &&
+            schemaOnly.Items.All(i => i.SetType is null) && schemaOnly.Items.Count(i => i.Type is not null) == 1 &&
+            (await Bind(service, union, families: ["cteSchema", "setMapping"])).Items.Any(i => i.SetType?.Value?.Base == "int"),
+            "T-SQL schema inspection withholds unrelated projection and common set types");
+        var declared = await Bind(service, "DECLARE @v TABLE (n int NOT NULL); SELECT n FROM @v",
+            families: ["tempSchema", "nullability"]);
+        check(Outputs(declared) is [{ Form: null, Nullable: null, Type.Value.Base: "int" },
+            { Form: "column", Nullable.Value: false, Type: null }],
+            "a schema publishes the declared type while nullability stays on the expression reading it");
+        foreach (var family in new[] { "implicitConversion", "narrowing" })
+        {
+            var mixed = await Bind(service, "DECLARE @t TABLE (id tinyint); WITH c AS (SELECT CAST(1 AS bigint) AS id) INSERT @t(id) SELECT * FROM c",
+                families: [family, "cteReferences", "tempWrites"]);
+            var owner = mixed.Items.Single(i => i.DeclarationKind == "cte");
+            check(owner.ReferencesComplete == true && mixed.Items.Count(i => i.DefinitionId == owner.Id && i.Usage == "read") == 1 &&
+                mixed.Items.Single(i => i.Kind == "output" && i.Scope == owner.Id).Type?.Value?.Base == "bigint" &&
+                mixed.Items.Single(i => i.Kind == "target").Type?.Value?.Base == "tinyint" &&
+                mixed.Items.Single(i => i.Kind == "star").Source is { } src && mixed.Items[src].Local == true &&
+                mixed.Items.Count(i => i.Usage == "write") == 1,
+                family + " preserves a typed local wildcard without counting its read twice");
+        }
+        var gap = await Bind(service, "WITH c AS (SELECT * FROM t) SELECT * FROM c", families: ["cteColumns", "cteReferences"]);
+        check(gap.Items.Single(i => i.DeclarationKind == "cte") is { ColumnsComplete: null, ReferencesComplete: true },
+            "a wildcard leaves a referenceable CTE without a proven column count");
+        var missing = await Bind(service, "WITH c AS (SELECT 1 AS x) SELECT x FROM c WHERE EXISTS (SELECT x FROM c)",
+            families: ["cteColumns", "cteReferences"]);
+        check(missing.Reasons.Contains("unresolved") &&
+            missing.Items.Single(i => i.DeclarationKind == "cte") is { ColumnsComplete: true, ReferencesComplete: null },
+            "a hidden predicate use never becomes a misleading partial reference count");
+
+        const string temps = "CREATE TABLE #t (id int); INSERT #t VALUES (1); SELECT id FROM #t; DROP TABLE #t; " +
+            "SELECT 'abc' AS label INTO #t; SELECT label FROM #t; DECLARE @v TABLE (n int); INSERT @v(n) VALUES (4); SELECT n FROM @v";
+        foreach (var family in new[] { "tempReads", "tempWrites", "tempColumns", "tempSchema" })
+        {
+            var result = await Bind(service, temps, families: [family]);
+            var definitions = result.Items.Where(i => i.DeclarationKind is "temp" or "tableVariable").ToArray();
+            check(definitions.Length == 3 && definitions.All(i => (i.ColumnsComplete == true) == (family is "tempColumns" or "tempSchema")
+                && (i.ReferencesComplete == true) == (family is "tempReads" or "tempWrites")) &&
+                definitions.All(d => result.Items.Count(i => i.DefinitionId == d.Id && i.Usage == "read") == 1) &&
+                result.Items.Where(i => i.Usage == "write").Select(i => i.DefinitionId).SequenceEqual([definitions[0].Id, definitions[2].Id]) &&
+                (result.Items.Single(i => i.Scope == definitions[1].Id && i.Kind == "output").Type?.Value?.Base == "varchar") == (family == "tempSchema"),
+                $"T-SQL {family} distinguishes redefinitions, table variables, implicit writes and SELECT INTO");
+        }
+    }
+
     private static async Task Indexed(SqlService service, Action<bool, string> check)
     {
         var profile = ServerProfile.Fallback("16.0") with { Contained = false, DefaultSchema = "app" };
@@ -902,6 +992,76 @@ internal static partial class TsqlQueryHintChecks
         var two = Catalog("Two", "app", "Thing", caseSensitive: true);
         index.Put(one);
         index.Put(two);
+        index.Put(Catalog("Objects", "app", "Thing", inspection: true));
+        foreach (var (targetName, prefix) in new[] { ("Thing", ""), ("[#t]", "CREATE TABLE #t (Id int); ") })
+        foreach (var list in new[] { "(Id)", "" })
+        {
+            var shadowedWrite = await Bind(service, prefix + $"WITH {targetName} AS (SELECT Id FROM app.Thing) " +
+                $"INSERT {targetName}{list} SELECT 1", id, ["tempWrites", "objectPeek", "insertTarget", "narrowing"]);
+            check(shadowedWrite.Items.Any(i => i is { Usage: "read", Object.Kind: "table" }) &&
+                shadowedWrite.Items.All(i => i.Usage != "write" && i.Implicit is null && i.Conversion?.Context != "write") &&
+                shadowedWrite.Items.Count(i => i is { Kind: "target", Type: null }) == (list.Length == 0 ? 0 : 1),
+                "a shadowed destination cannot borrow write inspection or type evidence from " + targetName);
+        }
+        foreach (var family in new[] { "objectKind", "objectColumns", "objectIndexes", "objectPeek" })
+        {
+            var result = await Bind(service, "SELECT 1 FROM Objects.app.Thing AS t", id, [family]);
+            check(result.Items.Single(i => i.Kind == "source").Object is
+                { Path: ["Objects", "app", "Thing"], Kind: "table", Alias: "t" } obj &&
+                obj.Columns == (family == "objectColumns" ? 8 : null) && obj.Indexes == (family == "objectIndexes" ? 2 : null),
+                $"T-SQL {family} binds an exact object and excludes PK/UQ constraint entries from physical indexes");
+        }
+        foreach (var (sql, kind) in new[] { ("SELECT * FROM Objects.app.V", "view"),
+            ("EXEC Objects.app.P", "procedure"), ("SELECT Objects.app.F(1)", "function") })
+            check((await Bind(service, sql, id, ["objectPeek"])).Items.Any(i => i.Object?.Kind == kind),
+                "static catalog kind is proven before Peek for " + sql);
+        foreach (var sql in new[]
+        {
+            "SELECT Objects.app.value('(/a)[1]', 'int') FROM (SELECT CAST('<a>1</a>' AS xml) AS app) AS Objects",
+            "WITH Objects AS (SELECT CAST('<a>1</a>' AS xml) AS app) SELECT Objects.app.value('(/a)[1]', 'int') FROM Objects",
+            "SELECT (SELECT Objects.app.F(1)) FROM app.Thing AS [objects]",
+            "SELECT Objects.app.F(1) FROM app.Thing t JOIN app.Thing AS Objects ON 1=1"
+        })
+        {
+            var method = await Bind(service, sql, id, ["objectKind", "objectPeek"]);
+            check(method.Items.Any(i => i is { Kind: "source", Usage: "read" }) && method.Items.All(i => i.Object?.Kind != "function"),
+                "a column method cannot offer an unrelated catalog function: " + sql);
+        }
+        foreach (var sql in new[]
+        {
+            "SELECT 1 FROM (SELECT CAST('<a/>' AS xml) AS app) AS Objects CROSS APPLY Objects.app.nodes('/a') AS t(c)",
+            "SELECT (SELECT COUNT(*) FROM Objects.app.nodes('/a') AS t(c)) FROM (SELECT CAST('<a/>' AS xml) AS app) AS [objects]",
+            "USE Objects; WITH c AS (SELECT CAST('<a>1</a>' AS xml) AS app) SELECT app.value('(/a)[1]', 'int') FROM c",
+            "USE Objects; WITH c AS (SELECT CAST('<a/>' AS xml) AS app, x.* FROM (SELECT 1 AS id) x) SELECT app.value('(/a)[1]', 'int') FROM c",
+            "USE Objects; WITH c(app) AS (SELECT * FROM (SELECT CAST('<a/>' AS xml) AS doc) d) SELECT app.value('(/a)[1]', 'int') FROM c",
+            "USE Objects; WITH c(app) AS (SELECT CAST('<a/>' AS xml) UNION ALL SELECT CAST('<b/>' AS xml)) SELECT app.value('(/a)[1]', 'int') FROM c",
+            "USE Objects; SELECT app.value('(/a)[1]', 'int') FROM (SELECT CAST('<a/>' AS xml) AS app UNION ALL SELECT CAST('<b/>' AS xml)) d",
+            "USE Objects; WITH c AS (SELECT * FROM (SELECT CAST('<a/>' AS xml) AS app) d) SELECT app.value('(/a)[1]', 'int') FROM c",
+            "USE Objects; WITH c(app) AS (SELECT CAST('<a/>' AS xml)) SELECT 1 FROM c CROSS APPLY app.nodes('/a') AS t(c)",
+            "USE Objects; SELECT app.value('(/a)[1]', 'int') FROM (SELECT CAST('<a/>' AS xml) AS app) AS x",
+            "USE Objects; SELECT (SELECT app.value('(/a)[1]', 'int')) FROM (SELECT CAST('<a/>' AS xml)) AS x(app)",
+            "USE Objects; DECLARE @t TABLE (app xml); SELECT app.value('(/a)[1]', 'int') FROM @t",
+            "USE Objects; CREATE TABLE #t (app xml); SELECT app.value('(/a)[1]', 'int') FROM #t"
+        })
+        {
+            var method = await Bind(service, sql, id, ["objectKind", "objectPeek"]);
+            check(method.Items.Any(i => i.Kind == "scope") && method.Items.All(i => i.Object?.Kind != "function"),
+                "neither table nor scalar methods on visible local columns can offer a catalog function: " + sql);
+        }
+        foreach (var sql in new[] { "SELECT Objects.app.[value](1)",
+            "SELECT (SELECT 1 FROM app.Thing AS Objects), Objects.app.F(1) FROM app.Thing t",
+            "SELECT 1 FROM Objects.app.nodes('/a') AS t(c)",
+            "SELECT 1 FROM Objects.app.nodes('/a') AS Objects(c)",
+            "USE Objects; SELECT app.F(1) FROM app.Thing AS app",
+            "USE Objects; SELECT app.F(1) FROM (SELECT 1 AS app) AS t(other)",
+            "USE Objects; WITH c(other) AS (SELECT * FROM (SELECT 1 AS app) x) SELECT app.F(1) FROM c",
+            "USE Objects; SELECT 1 FROM (SELECT app.F(1) AS app) AS t" })
+            check((await Bind(service, sql, id, ["objectPeek"])).Items.Any(i => i.Object?.Kind == "function"),
+                "only a visible source qualifier or local column can veto a qualified function call: " + sql);
+        foreach (var sql in new[] { "WITH Thing AS (SELECT 1 AS id) SELECT * FROM Thing", "SELECT * FROM [remote].One.app.Thing",
+            "SELECT * FROM Objects.app.P", "EXEC Objects.app.Thing", "SELECT * FROM ##shared", "SELECT * FROM Two.app.thing" })
+            check((await Bind(service, sql, id, ["objectKind", "objectPeek"])).Items.All(i => i.Object is null),
+                "local, unsupported or mismatched objects cannot offer Peek: " + sql);
         check(one.Lookup(new IndexBudget(0)) is null, "deny lookup array admission for the scan-path check");
         var before = (one.Recency.NamesStamp, one.Recency.ChildrenStamp);
         var many = "SELECT " + string.Join(',', Enumerable.Repeat("t.Code", 150)) + " FROM thing AS t";
@@ -1028,7 +1188,7 @@ internal static partial class TsqlQueryHintChecks
             [{ Type: null }, { Type.Value.Base: "int" }], "a dropped home database cannot lend its default schema to master");
     }
 
-    private static DatabaseIndex Catalog(string database, string schema, string name, bool caseSensitive = false, int extra = 0, bool duplicate = false, bool metadata = true)
+    private static DatabaseIndex Catalog(string database, string schema, string name, bool caseSensitive = false, int extra = 0, bool duplicate = false, bool metadata = true, bool inspection = false)
     {
         var b = new ObjectTable.Builder();
         b.Text(schema);
@@ -1044,6 +1204,24 @@ internal static partial class TsqlQueryHintChecks
         {
             b.Text(name.ToLowerInvariant());
             b.Add("view", "Views", null, schema, name.ToLowerInvariant(), null, false);
+        }
+        if (inspection)
+        {
+            foreach (var (kind, label) in new[] { ("procedure", "P"), ("function", "F"), ("function", "value"), ("function", "nodes"), ("view", "V") })
+            {
+                b.Text(label);
+                b.Add(kind, "Objects", null, schema, label, null, false);
+            }
+            foreach (var (kind, label, subtype) in new[]
+            {
+                ("index", "IX", "nonclustered"), ("index", "PK", "clustered"),
+                ("key", "PK", "primary"), ("key", "UK", "unique")
+            })
+            {
+                b.Text(label);
+                var child = b.Add(kind, "Objects", subtype, null, label, null, false);
+                b.Attach(child, parent, false);
+            }
         }
         var details = b.Details;
         details.IncludeSqlMetadata = metadata;

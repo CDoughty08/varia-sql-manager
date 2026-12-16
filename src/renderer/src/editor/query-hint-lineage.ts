@@ -4,7 +4,7 @@ import { wildcardDetails } from './query-hint-wildcard-mappings'
 
 type Operand = Extract<QueryHintItem, { kind: 'output' | 'expression' }>
 type Output = Extract<Operand, { kind: 'output' }>
-const quote = (part: string) => /[.",\s]/.test(part) ? '"' + part.replaceAll('"', '""') + '"' : part
+export const quoteHintName = (part: string) => /[.",\s]/.test(part) ? '"' + part.replaceAll('"', '""') + '"' : part
 
 /** Resolve only proven contributor edges. Never collapse a clipped traversal into a single claimed source. */
 export function lineageLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, QueryHintItem>, prefs: HintOverrides) {
@@ -86,9 +86,9 @@ export function lineageLabels(graph: QueryHintGraph, nodes: ReadonlyMap<number, 
         ? JSON.stringify([relation.id, /^[\x20-\x7e]+$/.test(column) ? column.toLowerCase() : column])
         : JSON.stringify([node.relation, node.qualifier, ...parts])
       if (sources.has(key)) return true
-      const full = parts.map(quote).join('.')
+      const full = parts.map(quoteHintName).join('.')
       const display = qualification === 'full' ? full : qualification === 'alias' && node.qualifier
-        ? [node.qualifier, column].map(quote).join('.') : parts.slice(-2).map(quote).join('.')
+        ? [node.qualifier, column].map(quoteHintName).join('.') : parts.slice(-2).map(quoteHintName).join('.')
       sources.set(key, { display, full })
       return true
     }

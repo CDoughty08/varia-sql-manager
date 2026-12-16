@@ -174,6 +174,34 @@ and mappings work with the three wildcard controls off. In GoogleSQL, `USING` ca
 one source. A `REPLACE` column follows the replacement expression. If any input is unresolved,
 the base source label stays hidden.
 
+### Inspect schemas and references
+
+In **Options › Text Editor › Query Hints › Statements**, choose each count, list and action independently.
+Smart shows a row for the active statement. A temporary declaration can also show its row when you put
+the caret on a use. Choose a row item or use **Inspect Query Hints** from the keyboard. If analysis
+is incomplete, the list explains why some hints are missing. When space runs out, open the **+** menu
+to see more. **Appearance** controls icons, density and the number of items per row.
+
+- **Common table expressions.** Turn on the column count, reference count or **View schema**. Select a
+  reference to reveal its exact range. Choose a column in the schema list to see its expression. For
+  example, `WITH sales AS (SELECT 1 AS id) SELECT id FROM sales` has one column and one reference.
+  An unknown wildcard width can hide the schema while leaving the reference count available.
+- **Temporary tables.** Inspect declarations from this script, including SQL Server table variables if
+  enabled. Choose the declaration, uses or both for each hint. A drop and recreation starts a new list.
+  Read and write counts cover recognized source references and INSERT destinations. Choose statements
+  to count a self-join once or references to count both sites. Either list can jump to each original use.
+  Unresolved uses and unsupported statements can prevent a complete count.
+- **Indexed objects.** Show the kind, count of catalog columns or **Peek** on a recognized table, view
+  or routine. The editor requires a current, unambiguous match in the connected index. SQL Server
+  column counts include hidden columns. SQL Server index counts include the physical backing index of
+  a key once. BigQuery counts only top-level fields and requires complete field paths. Choose which
+  kinds to include, how to qualify names and whether to show repeated references within a statement.
+  Move object facts from the statement row to each source line under **Appearance**.
+
+The schema and reference lists use local facts. Unknown types stay blank. Opening **Peek** explicitly
+asks the existing object inspector for that object's metadata. It uses the captured object even when
+the caret is elsewhere. Editing the text or changing the target retires pending actions.
+
 ### Control what appears
 
 Right-click in the editor and open **Query Hints**. **Show Hints Now** temporarily reveals eligible hints
@@ -189,7 +217,8 @@ Off stays off during reveal. On demand waits for reveal or a configured modifier
 follows the caret. Always includes every eligible site within the configured limits. Selection and statement
 filters apply even during reveal. Turning off the master switch stops hint analysis and clears visible labels.
 
-Preview a preset before applying it. Include existing customizations only when you want to change them.
+Choose **Per-hint settings** to apply a preset across both providers, or target the overrides
+for one provider. Preview the changes and include existing customizations only when you want to change them.
 Undo a preset in the draft, or cancel to discard pending changes. If another option hides an edited field,
 **Modified** still lists its pending value and lets you revert it. **Appearance** controls alignment,
 spacing, font size, opacity and label limits. See [the settings reference](settings.md) for individual controls.

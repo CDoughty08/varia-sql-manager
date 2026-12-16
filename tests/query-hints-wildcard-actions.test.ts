@@ -77,7 +77,7 @@ function fixture(budget = new HintCacheBudget(), provider: 'sqlserver' | 'bigque
   }, { provider }, caret, [], actions)
   return { site, owner, quickInput, actions, invoke, labels, resolve, repaint,
     scroll: (line: number) => { firstLine = line; owner.refresh() },
-    hide: () => { visible = false; owner.refresh() }, rebind: () => { live = false } }
+    hide: () => { visible = false; return owner.refresh() }, rebind: () => { live = false } }
 }
 
 describe('wildcard hint lifetimes', () => {
@@ -120,9 +120,9 @@ describe('wildcard hint lifetimes', () => {
 
   it('filters each surface independently, bounds the preview and clears it when scrolled away', async () => {
     const f = fixture()
-    f.owner.refresh()
+    expect(f.owner.refresh()).toBe(true)
     await Promise.resolve()
-    f.owner.refresh()
+    expect(f.owner.refresh()).toBe(false)
     expect(f.resolve).toHaveBeenCalledTimes(1)
     expect(f.labels({ 'textEditor.queryHints.starCount.mode': 'statement' }, 15)
       .some(label => label.label.includes('2 columns'))).toBe(true)
@@ -135,7 +135,7 @@ describe('wildcard hint lifetimes', () => {
     await f.actions[labels[0].action!]()
     expect(f.quickInput.getSnapshot().rows).toHaveLength(1)
     expect(f.quickInput.getSnapshot().visible).toBe(true)
-    f.hide()
+    expect(f.hide()).toBe(true)
     expect(f.quickInput.getSnapshot().visible).toBe(false)
     await f.actions[labels[1].action!]()
     expect(f.resolve).toHaveBeenCalledTimes(1)

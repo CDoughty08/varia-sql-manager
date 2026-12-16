@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { QueryHintDraft } from '../src/renderer/src/settings/query-hint-draft'
 import { providerIds } from '../src/shared/providers'
-import { queryHintCatalog, queryHintIds } from '../src/shared/query-hints/catalog'
+import { queryHintCatalog, queryHintIds, queryHintSample } from '../src/shared/query-hints/catalog'
 import { requestsHint, resolveHintMode, showsHint, type HintSite } from '../src/shared/query-hints/visibility'
 import { settingDefs, settingKeyPattern, settingsLimits, type SettingDef } from '../src/shared/settings/catalog'
 import { hintModeKey, makeHintSettings, supportsHint, type HintMode, type HintValues } from '../src/shared/settings/query-hints'
@@ -16,6 +16,14 @@ const focused: HintSite = { smart: true, current: true, selected: false, hasSele
 const distant = { ...focused, smart: false, current: false }
 
 describe('independent query hint settings', () => {
+  it('uses the visible schema action and provider-specific temporary table names in examples', () => {
+    expect(queryHintSample('cteSchema')).toBe('sales · View schema')
+    expect(queryHintSample('tempSchema', 'sqlserver')).toBe('#stage · View schema')
+    expect(queryHintSample('tempSchema', 'bigquery')).toBe('stage · View schema')
+    expect(queryHintSample('tempReads', 'bigquery')).toBe('stage · 3 read statements')
+    expect(queryHintSample('objectPeek')).toBe('Peek Orders')
+  })
+
   it('disambiguates conflict titles across providers and can filter indexed views independently', () => {
     const titles = fixtures.rows.filter(row => row.id === 'outputType' && row.def.key.endsWith('.mode'))
       .map(({ def }) => def.title ?? def.label)
@@ -275,15 +283,21 @@ it('fits the longest hint overrides alongside unrelated preferences and preserve
   const unknown = Object.fromEntries(Array.from({ length: settingsLimits.unknownKeys }, (_, i) => ['future.label' + i, 'Résumé'.repeat(16)]))
   const file = storedSettings({ ...existing, ...overrides, 'environment.network.proxyServer': 'http://proxy.example.com:8080' }, unknown)
   expect(Buffer.byteLength(JSON.stringify(file, null, 2) + '\n')).toBeLessThanOrEqual(settingsLimits.fileBytes)
-  // This build understands the shipped subset and treats later hints as unknown.
-  const downgraded = parseStoredSettings(storedSettings(overrides))!
+  // Keep one recognized family and simulate an older reader by moving the rest into a
+  // future namespace. The downgrade still reaches its limit as more families ship.
+  const future = Object.fromEntries(Object.entries(overrides).map(([key, value]) => [
+    key.startsWith('textEditor.queryHints.outputType.') ? key : key.replace('.queryHints.', '.futureHints.'), value
+  ]))
+  const downgraded = parseStoredSettings(storedSettings(future))!
   const retained = Object.entries(downgraded.unknown)
   expect(retained).toHaveLength(settingsLimits.unknownKeys)
   const rewritten = JSON.parse(JSON.stringify(storedSettings({ ...downgraded.overrides, 'textEditor.sql.tabSize': 2 }, downgraded.unknown)))
-  const upgraded = new QueryHintDraft(fixtures, rewritten.values)
+  const knownKey = (key: string) => key.replace('.futureHints.', '.queryHints.')
+  const restored = Object.fromEntries(Object.entries(rewritten.values).map(([key, value]) => [knownKey(key), value]))
+  const upgraded = new QueryHintDraft(fixtures, restored)
   expect(upgraded.values[output]).toBe(overrides[output])
-  for (const [key, value] of retained) expect(upgraded.values[key as keyof HintValues]).toBe(value)
-  const discarded = Object.keys(overrides).filter(key => key.endsWith('.mode') && !Object.hasOwn(rewritten.values, key)) as (keyof HintValues)[]
+  for (const [key, value] of retained) expect(upgraded.values[knownKey(key) as keyof HintValues]).toBe(value)
+  const discarded = Object.keys(overrides).filter(key => key.endsWith('.mode') && !Object.hasOwn(restored, key)) as (keyof HintValues)[]
   expect(discarded.length).toBeGreaterThan(0)
   for (const key of discarded) expect(upgraded.values[key]).toBe(defaults[key])
   expect(upgraded.values).not.toHaveProperty(['textEditor.sql.tabSize'])

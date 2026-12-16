@@ -1,7 +1,7 @@
 import { expect } from './smoke.mjs'
-import { conversionSql, fullKeySample, googleStarSample, groupedSample, hintSamples, implicitSample, keySample, importSample, inferenceSample, namedSample, nestedSample, scopeSample, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
+import { conversionSql, fullKeySample, googleStarSample, groupedSample, hintSamples, implicitSample, keySample, importSample, inferenceSample, inspectionSample, namedSample, nestedSample, scopeSample, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
-  clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus,
+  clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus, peekCard,
   queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
   quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice
 } from './ui.mjs'
@@ -243,6 +243,14 @@ async function configure(page, application, failures) {
   await ui.control('trace.navigation').focus()
   await capture('tracing-navigation')
 
+  await move('statement', 'Statements')
+  await ui.control('cteReferences.list').focus()
+  await capture('statement-cte')
+  await ui.control('tempReads.countBy').focus()
+  await capture('statement-temp')
+  await ui.control('objectPeek.tables').focus()
+  await capture('statement-object')
+
   await move('appearance', 'Appearance')
   await ui.control('appearance.align').check()
   await expect(ui.control('appearance.maxGap')).toBeEnabled()
@@ -296,6 +304,66 @@ async function configure(page, application, failures) {
   await dialogClosed(view, 'Options')
   await page.bringToFront()
   await editorTextbox(page).focus()
+}
+
+async function checkInspection(page, mod, languageCalls, provider) {
+  const sql = provider === 'sqlserver'
+  const script = inspectionSample(provider)
+  await pasteScript(page, mod, script)
+  await page.keyboard.press('Escape')
+  await page.keyboard.press(`${mod}+Home`)
+  const stage = sql ? '#stage' : 'stage', table = sql ? 'Orders' : 'orders'
+  const cases = [
+    ['cteColumns', 'sales · 1 column'], ['cteReferences', 'sales · 1 reference'], ['cteSchema', 'sales · View schema'],
+    ['tempColumns', stage + ' · 1 column'], ['tempReads', stage + ' · 1 read statement'],
+    ['tempWrites', stage + ' · 1 write statement'], ['tempSchema', stage + ' · View schema'],
+    ['objectKind', table + ' · table'], ['objectColumns', table + ' · 4 columns'],
+    ...sql ? [['objectIndexes', table + ' · 2 indexes']] : [], ['objectPeek', 'Peek ' + table]
+  ]
+  const modeKey = id => [id, 'mode'].join('.')
+  const modes = Object.fromEntries(cases.map(([id]) => [modeKey(id), 'onDemand']))
+  const definitions = (await languageCalls('language.definition')).length
+  const peeks = (await languageCalls('explorer.peek')).length
+  for (const [id, label] of cases) {
+    await settings(page, { enabled: true, defaultMode: 'off', ...modes, [modeKey(id)]: 'always' })
+    const button = queryHintActions(page)
+    await expect(button).toHaveText([label])
+    await expect(labels(page)).toHaveCount(0)
+    expect((await languageCalls('language.queryHints')).at(-1).params.families).toEqual([id])
+    const file = (sql ? '' : 'bigquery-') + id.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase())
+    const box = await editorSurface(page).boundingBox()
+    await page.screenshot({ path: imagePath(file), clip: { ...box, width: Math.min(box.width, 720), height: Math.min(box.height, 230) } })
+    if (id === 'cteReferences' || id === 'tempReads' || id === 'tempWrites') {
+      const reference = id === 'cteReferences' ? 'FROM sales' : id === 'tempReads' ? 'FROM ' + stage : 'INSERT INTO ' + stage
+      const line = script.split('\n').findIndex(row => row.includes(reference)) + 1
+      expect(line).toBeGreaterThan(0)
+      await button.click()
+      await expect(quickInputRows(page)).toContainText([`Line ${line}, column`])
+      await quickInput(page).screenshot({ path: imagePath(file + '-list') })
+      await page.keyboard.press('Enter')
+      await expect.poll(async () => (await snapshot(page)).selections[0]).toMatchObject({ positionLineNumber: line })
+    } else if (id === 'cteSchema' || id === 'tempSchema') {
+      await palette(page, 'Inspect Query Hints')
+      await option(page, label).click()
+      await expect(quickInputRows(page)).toContainText([sql ? '1. id · int' : '1. id · INT64'])
+      await quickInput(page).screenshot({ path: imagePath(file + '-list') })
+      await page.keyboard.press('Escape')
+    } else if (sql && id === 'objectPeek') {
+      expect(await languageCalls('explorer.peek')).toHaveLength(peeks)
+      await button.click()
+      const card = peekCard(page, 'dbo.Orders')
+      await expect(card).toBeVisible()
+      await expect.poll(async () => (await languageCalls('explorer.peek')).at(-1)?.params.target)
+        .toMatchObject({ kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' })
+      await page.screenshot({ path: imagePath('object-peek-card') })
+      await page.keyboard.press('Escape')
+      await expect(card).toBeHidden()
+    }
+    expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(script)
+  }
+  expect(await languageCalls('language.definition')).toHaveLength(definitions)
+  await settings(page, { enabled: false, defaultMode: 'statement', ...inspectionOff })
+  await expect(queryHintActions(page)).toHaveCount(0)
 }
 
 async function checkConversions(page, mod, provider, languageCalls) {
@@ -649,6 +717,12 @@ async function checkWideStar(page, mod) {
 }
 
 /** Use only Varia's normal commands, settings and model. No proof labels are mounted in the activated checks. */
+// Keep inspection out of the independent projection cache and reveal checks.
+const inspectionOff = Object.fromEntries([
+  'cteColumns', 'cteReferences', 'cteSchema', 'tempColumns', 'tempReads', 'tempWrites', 'tempSchema',
+  'objectKind', 'objectColumns', 'objectIndexes', 'objectPeek'
+].map(id => [[id, 'mode'].join('.'), 'off']))
+
 export async function checkSqlServerHints(page, mod, application, languageCalls, connectionId, failures) {
   const requests = () => languageCalls('language.queryHints')
   const before = await activity(languageCalls)
@@ -751,7 +825,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
     'insertTarget.mode': null, 'setMapping.mode': null, 'trace.mode': null, 'lineage.mode': null,
     'implicitConversion.mode': null, 'narrowing.mode': null,
     'starCount.mode': null, 'starPreview.mode': null, 'starAction.mode': null,
-    'argument.mode': null, 'partialKey.mode': null, 'relationship.mode': null
+    'argument.mode': null, 'partialKey.mode': null, 'relationship.mode': null, ...inspectionOff
   })
   const complete = ['[tinyint]', '[varchar(64)]', '[nullable]', '[b]']
   await expect(labels(page)).toHaveText(complete)
@@ -811,6 +885,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await checkKeyHints(page, mod)
   await checkConversions(page, mod, 'sqlserver')
   await checkMappings(page, mod)
+  await checkInspection(page, mod, languageCalls, 'sqlserver')
   await expect(labels(page)).toHaveCount(0)
   await checkWildcards(page, mod, languageCalls)
   expect(await activity(languageCalls)).toEqual(before)
@@ -891,7 +966,10 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await expect(quickInput(page)).toBeHidden()
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(googleStarSample)
   expect(await languageCalls('language.lookup')).toHaveLength(lookups)
-  await settings(page, { enabled: false, defaultMode: 'statement', 'starCount.mode': null, 'starPreview.mode': null })
+  await settings(page, { enabled: false, defaultMode: 'statement', 'starCount.mode': null, 'starPreview.mode': null,
+    'outputType.bigquery.mode': 'off' })
+  await checkInspection(page, mod, languageCalls, 'bigquery')
+  await settings(page, { 'outputType.bigquery.mode': 'always' })
   await pasteScript(page, mod, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect(await activity(languageCalls)).toEqual(before)
