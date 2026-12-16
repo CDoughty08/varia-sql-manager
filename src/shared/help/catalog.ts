@@ -67,6 +67,7 @@ export const guideCatalog = {
     settings: ['textEditor.queryHints.enabled', 'textEditor.queryHints.outputType.mode', 'textEditor.queryHints.nullability.mode',
       'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align', 'textEditor.queryHints.insertTarget.mode',
       'textEditor.queryHints.setMapping.mode', 'textEditor.queryHints.trace.mode', 'textEditor.queryHints.trace.trigger',
+      'textEditor.queryHints.lineage.mode', 'textEditor.queryHints.setMapping.byName',
       'textEditor.queryHints.starCount.mode', 'textEditor.queryHints.starPreview.mode', 'textEditor.queryHints.starAction.mode'],
     gestures: [],
     sourceAreas: ['src/renderer/src/editor/QueryHintController.ts', 'src/renderer/src/editor/query-hint-projections.ts',

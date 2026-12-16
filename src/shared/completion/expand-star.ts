@@ -106,7 +106,9 @@ function chargeJoin(scope: CteScope, links: number) {
 // Use a broader shadow check for SQL Server, where a local name can match under
 // a different case, accent or width. Resolution still requires exact spelling.
 function cteKey(scope: CteScope, name: string): string {
-  return scope.google ? name.toLowerCase() : name.normalize('NFKD').replace(/\p{M}/gu, '').toUpperCase()
+  return scope.google ? name.toLowerCase() : name.normalize('NFKD').replace(/\p{M}/gu, '')
+    .replace(/[\u30a1-\u30f6\u30fd]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60))
+    .replace(/ẞ/g, 'SS').toUpperCase().trimEnd()
 }
 
 function lookupCte(scope: CteScope, name: string): ParsedCte | undefined {

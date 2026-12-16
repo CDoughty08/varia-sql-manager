@@ -16,8 +16,9 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
     private readonly bool inserts = request.Families.Contains("insertTarget");
     private readonly bool sets = request.Families.Contains("setMapping");
     private readonly bool trace = request.Families.Contains("trace");
-    private bool Projections => types || nullability || ordinals;
+    private bool Projects => types || nullability || ordinals;
     private readonly Dictionary<string, Value> locals = new(StringComparer.Ordinal);
+    private readonly HashSet<string> sourceFreeLocals = new(StringComparer.Ordinal);
     private int next;
 
     internal static void Bind(QueryHintRequest request, BigQueryLookup? lookup, QueryHintBuilder facts,
@@ -31,10 +32,10 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
     private void Analyze()
     {
         token.ThrowIfCancellationRequested();
-        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace") && !QueryHintRequest.IsStar(f)))
+        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage") && !QueryHintRequest.IsStar(f)))
             facts.Incomplete("unsupported");
-        if (!Projections && !inserts && !sets && !trace && !stars) return;
-        var (script, stats) = GoogleSqlParser.ParseWithStats(request.Text, new(MaxNestingDepth: 64));
+        if (!Projects && !inserts && !sets && !Follow && !stars) return;
+        var (script, stats) = GoogleSqlParser.ParseWithStats(request.Text, new(MaxNestingDepth: 64, ExtendedSetMatching: true));
         token.ThrowIfCancellationRequested();
         if (stats.BudgetExhausted || script.HasErrors || script.HasUnparsedStatements)
         {
@@ -45,9 +46,9 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         }
 
         // SET can change the job's default dataset for the entire script, including preceding statements.
-        // Keep dynamic SQL, temp DDL and procedural blocks out of this simple lexical environment as well.
+        // Only explicit, unconditional temporary DDL belongs in the lexical environment.
         if (script.Statements.Any(s => s is not (GoogleSqlEmptyStatement or GoogleSqlDeclareStatement or
-            GoogleSqlQueryStatement or GoogleSqlInsertStatement)))
+            GoogleSqlQueryStatement or GoogleSqlInsertStatement or GoogleSqlCreateStatement or GoogleSqlUtilityStatement)))
         {
             facts.Incomplete("unsupported");
             return;
@@ -56,11 +57,23 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         foreach (var statement in script.Statements)
         {
             token.ThrowIfCancellationRequested();
+            // A rejected read or INSERT mapping is local to that statement. A failed
+            // declaration, unsafe DDL or exhausted graph still terminates this analysis.
+            if (facts.Exhausted) return;
+            if (request.Focus is { } selection && selection.End <= statement.Span.Start) break;
             switch (statement)
             {
                 case GoogleSqlEmptyStatement: break;
                 case GoogleSqlDeclareStatement declaration when declarations:
                     if (!Declare(declaration)) return;
+                    break;
+                case GoogleSqlCreateStatement create:
+                    declarations = false;
+                    if (!CreateTemp(create)) return;
+                    break;
+                case GoogleSqlUtilityStatement drop:
+                    declarations = false;
+                    if (!DropTemp(drop)) return;
                     break;
                 case GoogleSqlQueryStatement or GoogleSqlInsertStatement when request.Focus is { } focus &&
                     (focus.End <= statement.Span.Start || focus.Start >= statement.Span.End):
@@ -68,31 +81,42 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     break;
                 case GoogleSqlQueryStatement statementWithStars when stars && StarSources(statementWithStars.Query, out var body, out var inputs):
                     declarations = false;
-                    if (!Project(body, Span(statementWithStars), inputs: inputs)) return;
+                    if (Follow || Projects)
+                        MapSelect(statementWithStars.Query, Span(statementWithStars), starInputs: inputs);
+                    else Project(body, Span(statementWithStars), null, null, null, out _, inputs, skipRelations: true);
                     break;
                 case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression select } query when Flat(select):
                     declarations = false;
-                    if (!Projections && !trace && !(stars && select.Items.Any(Star))) break;
-                    if (HasInvalidOperand(select) || select.GroupByClause is not null && !ordinals && !trace) facts.Incomplete("unsupported");
-                    else if (!Project(select, Span(query))) return;
+                    if (!Projects && !Follow && !(stars && select.Items.Any(Star))) break;
+                    if (HasInvalidOperand(select) || select.GroupByClause is not null && !ordinals && !Follow)
+                        facts.Incomplete("unsupported");
+                    else Project(select, Span(query), null, null, null, out _);
                     break;
                 case GoogleSqlQueryStatement query:
                     declarations = false;
-                    if ((Projections || sets || trace) && !MapSelect(query.Query, Span(query))) return;
+                    if (Projects || sets || Follow) MapSelect(query.Query, Span(query));
                     break;
                 case GoogleSqlInsertStatement insert:
                     declarations = false;
-                    if (!Insert(insert)) return;
+                    if (Projects || inserts || sets || Follow) Insert(insert);
                     break;
                 default:
                     facts.Incomplete("unsupported");
                     return;
+            }
+            // INSERT ... SELECT may itself read from the old shape. Invalidate provenance only
+            // after binding its input, including when focus skips over the write statement.
+            if (Follow && temporary.Count != 0 && statement is GoogleSqlInsertStatement write)
+            {
+                if (TablePath(write.Target) is not { } path) { facts.Incomplete("unsupported"); return; }
+                if (TempPath(path) && temporary.GetValueOrDefault(Key(path[^1])) is { } temp) temp.Written = true;
             }
         }
     }
 
     private bool Declare(GoogleSqlDeclareStatement declaration)
     {
+        var sourceFree = Follow && (declaration.DefaultExpression is null || SourceFree(declaration.DefaultExpression));
         var value = declaration.Type switch
         {
             GoogleSqlSimpleTypeNode { Collate: null } simple when Scalar(simple.TypeName.Text) is { } type &&
@@ -109,8 +133,29 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                 facts.Incomplete("ambiguous");
                 return false;
             }
+            if (sourceFree) sourceFreeLocals.Add(Key(name));
         }
         return true;
+    }
+
+    // A declared scalar type says nothing about where its value came from. In particular,
+    // DEFAULT can read a table or depend on another declaration that read one.
+    private bool SourceFree(GoogleSqlExpressionNode expression)
+    {
+        for (var depth = 0; depth < 64; depth++)
+        {
+            switch (expression)
+            {
+                case GoogleSqlLiteralExpression or GoogleSqlTypedLiteralExpression: return true;
+                case GoogleSqlIdentifierExpression id:
+                    return Identifier(id.Identifier) is { } name && sourceFreeLocals.Contains(Key(name));
+                case GoogleSqlParenthesizedExpression parens: expression = parens.Inner; break;
+                case GoogleSqlUnaryExpression unary: expression = unary.Operand; break;
+                case GoogleSqlCastExpression { FormatClause: null } cast: expression = cast.Expression; break;
+                default: return false;
+            }
+        }
+        return false;
     }
 
     private bool SimpleGrouping(GoogleSqlGroupByClause group)
@@ -124,9 +169,11 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         return true;
     }
 
-    private bool Flat(GoogleSqlSelectExpression select) =>
+    private bool SimpleProjection(GoogleSqlSelectExpression select) =>
         select is { AsModifier: null, HavingClause: null, QualifyClause: null, WindowClause: null } &&
-        (select.GroupByClause is null || SimpleGrouping(select.GroupByClause)) &&
+        (select.GroupByClause is null || SimpleGrouping(select.GroupByClause));
+
+    private bool Flat(GoogleSqlSelectExpression select) => SimpleProjection(select) &&
         select.FromClause?.Source is null or GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null };
 
     private static bool Star(GoogleSqlSelectItem item) => item is not GoogleSqlExpressionSelectItem output || Star(output.Expression);
@@ -177,22 +224,58 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         return false;
     }
 
-    private bool Project(GoogleSqlSelectExpression select, QueryHintSpan span, int? parent = null,
-        GoogleSqlSetOperationExpression? operation = null, List<StarInput>? inputs = null)
+    private bool Project(GoogleSqlSelectExpression select, QueryHintSpan span, int? parent, GoogleSqlSetOperationExpression? operation,
+        Definition? definition, out int start, List<StarInput>? inputs = null, bool skipRelations = false)
     {
+        start = 0;
         var scope = next++;
-        if (!span.Valid(request.Text)) { facts.Incomplete("unsupported"); return false; }
+        if (!span.Valid(request.Text)) return Reject("unsupported");
         if (!facts.Add(new QueryHintItem(scope, "scope", span, Parent: parent,
-            ReturnsRows: parent is null ? true : null, SetOperator: operation?.OperatorKeyword.Text.ToLowerInvariant()))) return false;
-        // A simple grouping clause still has addressable output positions. Do not infer grouped type
-        // or nullability from the input row. Keep only the proven prefix for GROUP BY and ORDER BY.
-        var direct = inputs is null or [{ Projection: not null }];
-        var infer = (types || nullability) && select.GroupByClause is null && direct;
+            ReturnsRows: parent is null && definition is null ? true : null,
+            SetOperator: operation?.OperatorKeyword.Text.ToLowerInvariant(),
+            DeclarationKind: definition?.Kind, Declaration: definition?.Name, Identifier: definition?.Identifier))) return false;
+        if (definition is not null) definition.Scope = scope;
+        List<Relation> sources = [];
+        var source = skipRelations ? null : select.FromClause?.Source as GoogleSqlTableReference;
+        // A single undeclared session table leaves the explicit projection intact in any scope.
+        // Keep hasFrom true and skip tracing so a column cannot become a script variable.
+        if (source is { ForSystemTime: null, WithOffset: null, TableSample: null } &&
+            TablePath(source.Name) is { Length: 2 } sessionPath && TempPath(sessionPath) &&
+            !temporary.ContainsKey(Key(sessionPath[1])) && (source.Alias is null || Identifier(source.Alias.Alias) is not null))
+        {
+            if (Follow) facts.Incomplete("unresolved");
+            source = null;
+            skipRelations = true;
+        }
+        if (!skipRelations && (Follow || ctes.Count > 0 ||
+            (inserts || sets || Projects) && select.FromClause?.Source is GoogleSqlJoinTableExpression ||
+            (inputs is null || Projects) && (temporary.Count > 0 || select.FromClause?.Source is GoogleSqlSubqueryTableExpression)))
+        {
+            if (!ReadSources(select.FromClause?.Source, scope, sources))
+            {
+                if (inputs is null || facts.Exhausted) return false;
+                // StarSources independently proved the names. Discard partial relations
+                // so no explicit field can bind to a subset of the FROM clause.
+                sources.Clear();
+                skipRelations = true;
+            }
+            source = sources is [var single] ? single.Table : null;
+        }
+        // Literals and explicit casts do not need a named table. Unresolved columns in a
+        // derived or local FROM must never fall back to an equally named script variable.
+        var infer = (types || nullability) && select.GroupByClause is null;
+        // Reserve only the linked wildcard inputs before the contiguous output list. Their exposed
+        // aliases and canonical paths are independent of the syntax relations used by lineage.
+        Dictionary<GoogleSqlSelectItem, List<StarInput>>? starLinks = null;
+        if (inputs is not null && select.Items.Count <= QueryHintBuilder.MaxItems)
+        {
+            starLinks = new(ReferenceEqualityComparer.Instance);
+            if (!PrepareStars(select, scope, inputs, starLinks)) return false;
+        }
         List<int>? outputs = ordinals ? [] : null;
-        // A star can insert a source ID between two expressions. Record actual output IDs for trace.
-        List<(GoogleSqlExpressionNode Expression, int Id)>? traced = trace && direct ? [] : null;
         int? ordinal = 1;
-        var source = select.FromClause?.Source as GoogleSqlTableReference;
+        start = next;
+        for (var i = 0; i < sources.Count; i++) sources[i].Id = start + select.Items.Count + i;
         foreach (var item in select.Items)
         {
             token.ThrowIfCancellationRequested();
@@ -210,17 +293,38 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             }
             if (Star(item))
             {
-                if (!AddStar(item, scope, slot, inputs)) return false;
+                var linked = starLinks?.GetValueOrDefault(item);
+                if (!facts.Add(new QueryHintItem(next++, "star", slot, Scope: scope,
+                    Source: linked is [var one] ? one.Id : null,
+                    Sources: linked is { Count: > 1 } ? [.. linked.Select(input => input.Id)] : null))) return false;
                 ordinal = null;
                 continue;
             }
 
             var output = (GoogleSqlExpressionSelectItem)item;
             if (ordinal.HasValue) outputs?.Add(next);
-            traced?.Add((output.Expression, next));
-            if (!Output(output.Expression, scope, ordinal++, infer, source, output.Alias?.Alias, !direct)) return false;
+            definition?.Add(OutputName(output), next);
+            var direct = types && select.GroupByClause is null && sources is [{ Definition.Types: not null }];
+            var origin = Follow || direct ? Resolve(output.Expression, sources) : null;
+            var inherited = direct && origin?.Output is { } from ? origin.Input.Definition?.Types?.GetValueOrDefault(from) : null;
+            if (!Output(output.Expression, scope, ordinal++, infer, source, output.Alias?.Alias,
+                Follow ? origin : null, select.FromClause is not null, inherited, definition?.Types)) return false;
         }
-        if (traced is not null && !TraceProjection(traced, scope, source, inputs?[0].Id)) return false;
+        if (Follow && !skipRelations)
+        {
+            foreach (var input in sources)
+            {
+                if (!facts.Add(new QueryHintItem(next++, "source", input.Span, Scope: scope,
+                    Name: input.Path.Length > 0 ? new(input.Path[^1], "syntax") : null,
+                    DefinitionId: input.Definition is { Kind: not null } local ? local.Scope : null, Usage: "read"))) return false;
+            }
+            for (var i = 0; i < select.Items.Count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (select.Items[i] is GoogleSqlExpressionSelectItem item && !Star(item) &&
+                    !Trace(item.Expression, scope, start + i, sources)) return false;
+            }
+        }
         if (outputs is not { } prefix) return true;
         if (select.GroupByClause is { } group)
             foreach (var item in group.Items)
@@ -258,20 +362,26 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         item.Alias is { } alias ? Identifier(alias.Alias) : OperandName(item.Expression);
 
     private bool Output(GoogleSqlExpressionNode expression, int scope, int? ordinal, bool infer,
-        GoogleSqlTableReference? source = null, GoogleSqlToken? alias = null, bool localSource = false)
+        GoogleSqlTableReference? source = null, GoogleSqlToken? alias = null, Origin? origin = null, bool hasFrom = false,
+        string? inherited = null, Dictionary<int, string>? definitionTypes = null)
     {
         var slot = Span(expression);
         var name = alias is not null ? Identifier(alias) : OperandName(expression);
         if (alias is not null && name is null) facts.Incomplete("unsupported");
         int? aliasEnd = alias is { } trailing && trailing.Start >= slot.End && trailing.End > slot.End &&
             new QueryHintSpan(trailing.Start, trailing.End).Valid(request.Text) ? trailing.End : null;
-        var value = infer ? Infer(expression, source) : Unsupported;
+        var value = inherited is not null ? new Value(inherited, null) :
+            infer ? Infer(expression, source, allowLocals: !hasFrom) : Unsupported;
+        if (definitionTypes is not null && value.Type is not null) definitionTypes[next] = value.Type;
         if (types && value.Type is null || nullability && value.Nullable is null) facts.Incomplete(value.Reason);
+        var form = Form(expression, hasFrom);
         return facts.Add(new QueryHintItem(next++, "output", slot, Scope: scope, Ordinal: ordinal,
             Name: name is null ? null : new(name, "syntax"),
             Type: types && value.Type is { } type ? new(new(type), value.Evidence) : null,
             Nullable: nullability && value.Nullable is { } nullable ? new(nullable, "inferred") : null,
-            Form: Form(expression, source, localSource), AliasEnd: aliasEnd));
+            Form: form, AliasEnd: aliasEnd, Origin: origin?.Path,
+            Qualifier: origin?.Input.Alias, Relation: origin?.Input.Id,
+            SourceFree: Follow && form is "literal" or "local" && SourceFree(expression) ? true : null));
     }
 
     private static string? OperandName(GoogleSqlExpressionNode expression) => expression switch
@@ -283,11 +393,18 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
 
     private bool Insert(GoogleSqlInsertStatement insert)
     {
-        if (insert.SourceQuery is null && !types && !nullability && !inserts && !trace) return true;
-        if (insert.SourceQuery is GoogleSqlSelectExpression && !Projections && !inserts && !trace) return true;
+        if (insert.SourceQuery is null && !types && !nullability && !inserts && !Follow) return true;
+        if (insert.SourceQuery is GoogleSqlSelectExpression && !Projects && !inserts && !Follow) return true;
         if (insert.Columns.Count == 0 || insert.Columns[^1].TrailingComma is not null)
         {
             facts.Incomplete("unsupported");
+            // A missing column list prevents positional mapping but does not hide a proven write.
+            if (insert.Columns.Count == 0 && Follow && TablePath(insert.Target) is { } path &&
+                TempPath(path) && temporary.GetValueOrDefault(Key(path[^1]))?.Name == path[^1])
+            {
+                var scopeId = next++;
+                return facts.Add(new QueryHintItem(scopeId, "scope", Span(insert))) && TempWrite(insert, scopeId, path);
+            }
             return true;
         }
         if (insert.SourceQuery is { } query) return MapSelect(query, Span(insert), insert);
@@ -315,7 +432,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                 if (!Output(row.Values[j].Expression, scope, j + 1, types || nullability)) return false;
             }
             if (matches && (inserts || trace) && !Pair("assigns", scope, root, width)) return false;
-            if (trace)
+            if (Follow)
                 for (var j = 0; j < row.Values.Count; j++)
                     if (!Trace(row.Values[j].Expression, scope, scope + j + 1)) return false;
         }
@@ -348,7 +465,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                 Name: new(Identifier(id), "syntax")))) return false;
             next++;
         }
-        return true;
+        return TempWrite(insert, root, path);
     }
 
     // Preserve only explicitly written path components. Never fill in project/dataset defaults for a syntax fact.
@@ -377,82 +494,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             (path.Length < 3 || BqNames.IsProject(path[0])) && path.All(p => QueryHintRequest.SafeLabel(p)) ? path : null;
     }
 
-    private bool MapSelect(GoogleSqlQueryExpression query, QueryHintSpan span, GoogleSqlInsertStatement? insert = null)
-    {
-        var branches = new List<(GoogleSqlSelectExpression Query, GoogleSqlSetOperationExpression? Operation)>();
-        if (!Branches(query, branches)) { facts.Incomplete("unsupported"); return true; }
-        if (!Projections && !trace && (insert is null || !inserts) && branches.Count == 1) return true;
-        var root = next;
-        if (insert is null)
-        {
-            if (!facts.Add(new QueryHintItem(next++, "scope", span, ReturnsRows: true))) return false;
-        }
-        else if (!Targets(insert)) return next == root;
-
-        // A mismatch or a star anywhere invalidates every positional route, even the matching prefix.
-        var width = insert?.Columns.Count ?? branches[0].Query.Items.Count;
-        var known = !branches.Any(b => b.Query.Items.Any(Star));
-        var matches = known && branches.All(b => b.Query.Items.Count == width);
-        if (known && !matches) facts.Incomplete("unsupported");
-        var route = matches && (sets || trace || insert is not null && inserts);
-        var first = next;
-        foreach (var (select, operation) in branches)
-        {
-            token.ThrowIfCancellationRequested();
-            var scope = next;
-            if (!Project(select, Span(select), root, operation)) return false;
-            if (!route) continue;
-            if (scope != first)
-            {
-                if (!Pair("branch", scope, first, width)) return false;
-            }
-            else if (insert is not null && (inserts || trace) && !Pair("assigns", scope, root, width)) return false;
-        }
-        return true;
-    }
-
-    // A long UNION ALL chain is left-deep even when there are no nested parentheses.
-    private bool Branches(GoogleSqlQueryExpression query, List<(GoogleSqlSelectExpression, GoogleSqlSetOperationExpression?)> branches)
-    {
-        // A trailing ORDER BY or LIMIT belongs at the end of the entire chain. The parser
-        // can retain it on a SELECT, a set or a closing parenthesis. Grouped arms start over.
-        var pending = new Stack<(GoogleSqlQueryExpression, GoogleSqlSetOperationExpression?, bool)>();
-        pending.Push((query, null, true));
-        while (pending.TryPop(out var entry))
-        {
-            token.ThrowIfCancellationRequested();
-            var (node, operation, allowTail) = entry;
-            switch (node)
-            {
-                case GoogleSqlSelectExpression select when Flat(select):
-                    if (!allowTail && (select.OrderByClause is not null || select.LimitClause is not null)) return false;
-                    if (HasInvalidOperand(select)) return false;
-                    branches.Add((select, operation));
-                    break;
-                case GoogleSqlParenthesizedQueryExpression parens:
-                    if (!allowTail && (parens.OrderByClause is not null || parens.LimitClause is not null)) return false;
-                    if (ordinals && parens.OrderByClause is not null) facts.Incomplete("unsupported");
-                    pending.Push((parens.Inner, operation, true));
-                    break;
-                case GoogleSqlSetOperationExpression { ColumnMatchKeywords.Count: 0, ModifierKeyword: { } modifier } set:
-                    if (!allowTail && (set.OrderByClause is not null || set.LimitClause is not null)) return false;
-                    if (ordinals && set.OrderByClause is not null) facts.Incomplete("unsupported");
-                    var op = set.OperatorKeyword.Text.ToLowerInvariant();
-                    if (!modifier.IsKeyword("DISTINCT") && !(op == "union" && modifier.IsKeyword("ALL"))) return false;
-                    if (set.Left is GoogleSqlSetOperationExpression left &&
-                        (!left.OperatorKeyword.IsKeyword(op) || left.ModifierKeyword?.IsKeyword(modifier.Text) != true)) return false;
-                    // A second tail on the same ungrouped arm would duplicate or reorder its clauses.
-                    pending.Push((set.Right, set, allowTail && set.OrderByClause is null && set.LimitClause is null));
-                    pending.Push((set.Left, operation, false));
-                    break;
-                default:
-                    return false;
-            }
-        }
-        return true;
-    }
-
-    // Output/target ids directly follow their scope. Extra trace operands and ordinal sites come afterwards.
+    // The first output or target follows its base ID. Extra trace operands and ordinal sites follow the list.
     private bool Pair(string kind, int from, int to, int width)
     {
         for (var i = 1; i <= width; i++)
@@ -463,52 +505,53 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         return true;
     }
 
-    private bool TraceProjection(List<(GoogleSqlExpressionNode Expression, int Id)> outputs, int scope,
-        GoogleSqlTableReference? source, int? sourceId)
+    // These built-ins parse their date part or normalization mode as an identifier.
+    // Only skip the exact syntax slot, keeping real values such as the optional time zone.
+    private static bool SyntaxArgument(GoogleSqlFunctionCallExpression call, out int index)
     {
-        string? qualifier = null;
-        if (source is not null)
+        var name = call.Name.Segments[0].Tokens[0].Text.ToUpperInvariant();
+        var normalize = name is "NORMALIZE" or "NORMALIZE_AND_CASEFOLD";
+        index = name switch
         {
-            if (TablePath(source.Name) is { } path &&
-                (source.Alias is { } alias ? Identifier(alias.Alias) : path[^1]) is { } name)
-            {
-                qualifier = Key(name);
-                if (sourceId is null)
-                {
-                    sourceId = next;
-                    if (!facts.Add(new QueryHintItem(next++, "source", Span(source.Name), Scope: scope,
-                        Name: new(path[^1], "syntax")))) return false;
-                }
-            }
-            else facts.Incomplete("unsupported");
-        }
-        foreach (var (expression, id) in outputs)
+            "DATE_DIFF" or "DATETIME_DIFF" or "TIME_DIFF" or "TIMESTAMP_DIFF" => 2,
+            "DATE_TRUNC" or "DATETIME_TRUNC" or "TIME_TRUNC" or "TIMESTAMP_TRUNC" => 1,
+            _ when (normalize || name == "LAST_DAY") && call.Arguments.Count > 1 => 1,
+            _ => -1
+        };
+        if (index < 0) return true;
+        if (call.Arguments.Count <= index || call.Arguments.Any(arg => arg.Name is not null || arg.Alias is not null)) return false;
+        var expression = call.Arguments[index].Expression;
+        if (expression is GoogleSqlIdentifierExpression { Identifier.Kind: GoogleSqlTokenKind.Word } id)
         {
-            token.ThrowIfCancellationRequested();
-            if (!Trace(expression, scope, id, sourceId, qualifier)) return false;
+            var word = id.Identifier.Text.ToUpperInvariant();
+            return normalize ? word is "NFC" or "NFD" or "NFKC" or "NFKD" :
+                word is "MICROSECOND" or "MILLISECOND" or "SECOND" or "MINUTE" or "HOUR" or
+                    "DAY" or "WEEK" or "ISOWEEK" or "MONTH" or "QUARTER" or "YEAR" or "ISOYEAR";
         }
-        return true;
+        return !normalize && expression is GoogleSqlFunctionCallExpression
+        {
+            Name.Segments: [{ Tokens: [var week] }], DistinctKeyword: null, NullsHandlingKeyword: null,
+            HavingExtreme: null, InCallOrderBy: null, InCallLimit: null, OverClause: null,
+            Arguments: [{ Name: null, Alias: null, Expression: GoogleSqlIdentifierExpression { Identifier.Kind: GoogleSqlTokenKind.Word } day }]
+        } && week.IsKeyword("WEEK") && day.Identifier.Text.ToUpperInvariant() is
+            "SUNDAY" or "MONDAY" or "TUESDAY" or "WEDNESDAY" or "THURSDAY" or "FRIDAY" or "SATURDAY";
     }
 
-    // A simple operand is already an output. For a calculation keep each leaf's own span, never its type
-    // arguments or the contents of subqueries. Source edges are syntax links within this projection only.
-    private bool Trace(GoogleSqlExpressionNode expression, int scope, int output, int? source = null, string? qualifier = null)
+    // A simple operand is already an output. Calculations retain each leaf's own span.
+    private bool Trace(GoogleSqlExpressionNode expression, int scope, int output, List<Relation>? sources = null)
     {
-        // Publish only after proving every operand. A supported prefix is not a complete trace.
-        var leaves = new List<(GoogleSqlExpressionNode Node, string? Name, bool Column)>();
+        // A partial expression would make a multi-source origin look like a single source.
+        // Validate every input before emitting any of its edges.
+        var leaves = new List<(GoogleSqlExpressionNode Node, Origin? Source)>();
         var pending = new Stack<GoogleSqlExpressionNode>();
         pending.Push(expression);
         while (pending.TryPop(out var current))
         {
             token.ThrowIfCancellationRequested();
+            if (leaves.Count + pending.Count >= QueryHintBuilder.MaxItems) return Reject("budget");
             switch (current)
             {
                 case GoogleSqlBinaryExpression binary:
-                    if (leaves.Count + pending.Count + 2 > QueryHintBuilder.MaxItems)
-                    {
-                        facts.Incomplete("budget");
-                        return true;
-                    }
                     pending.Push(binary.Right);
                     pending.Push(binary.Left);
                     continue;
@@ -521,6 +564,30 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                 case GoogleSqlUnaryExpression unary:
                     pending.Push(unary.Operand);
                     continue;
+                // A qualified routine can read other tables. Its arguments alone cannot prove its inputs.
+                case GoogleSqlFunctionCallExpression { Name.Segments: [{ Tokens: [{ Kind: GoogleSqlTokenKind.Word }] }],
+                    HavingExtreme: null, InCallOrderBy: null, InCallLimit: null, OverClause: null } call:
+                    if (call.Arguments.Count > QueryHintBuilder.MaxItems) return Reject("budget");
+                    if (!SyntaxArgument(call, out var syntax)) { facts.Incomplete("unsupported"); return true; }
+                    for (var i = call.Arguments.Count - 1; i >= 0; i--)
+                        if (i != syntax) pending.Push(call.Arguments[i].Expression);
+                    continue;
+                case GoogleSqlCaseExpression condition:
+                    if (condition.WhenClauses.Count > QueryHintBuilder.MaxItems / 2) return Reject("budget");
+                    if (condition.ElseClause is { } fallback) pending.Push(fallback.Result);
+                    for (var i = condition.WhenClauses.Count - 1; i >= 0; i--)
+                    {
+                        pending.Push(condition.WhenClauses[i].Result);
+                        pending.Push(condition.WhenClauses[i].Condition);
+                    }
+                    if (condition.InputExpression is { } input) pending.Push(input);
+                    continue;
+                case GoogleSqlSubqueryExpression { Query: GoogleSqlSelectExpression
+                    { FromClause: null, WhereClause: null, GroupByClause: null, OrderByClause: null, LimitClause: null,
+                        Items: [GoogleSqlExpressionSelectItem sole] } scalar } when Flat(scalar):
+                    // A source-free scalar SELECT cannot introduce a nearer alias.
+                    pending.Push(sole.Expression);
+                    continue;
                 case GoogleSqlLiteralExpression or GoogleSqlTypedLiteralExpression or GoogleSqlIdentifierExpression or
                     GoogleSqlMemberAccessExpression { Target: GoogleSqlIdentifierExpression }:
                     break;
@@ -529,42 +596,36 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     return true;
             }
 
-            var name = OperandName(current);
-            var column = current is GoogleSqlIdentifierExpression or GoogleSqlMemberAccessExpression;
-            leaves.Add((current, name, column));
-            if (source is null || !column) continue;
-            if (name is null) { facts.Incomplete("unsupported"); return true; }
-            if (current is GoogleSqlMemberAccessExpression { Target: GoogleSqlIdentifierExpression owner })
+            var origin = Resolve(current, sources);
+            if (origin is null && current is GoogleSqlIdentifierExpression or GoogleSqlMemberAccessExpression)
             {
-                if (Identifier(owner.Identifier) is not { } prefix || Key(prefix) != qualifier)
+                if (sources is { Count: > 0 } || !SourceFree(current))
                 {
                     facts.Incomplete("unresolved");
                     return true;
                 }
             }
-            else if (Key(name) == qualifier || locals.ContainsKey(Key(name)))
-            {
-                facts.Incomplete("ambiguous");
-                return true;
-            }
+            leaves.Add((current, origin));
         }
-        foreach (var (node, name, column) in leaves)
+        foreach (var (current, origin) in leaves)
         {
             token.ThrowIfCancellationRequested();
             var operand = output;
-            if (!ReferenceEquals(node, expression))
+            if (!ReferenceEquals(current, expression))
             {
+                var name = OperandName(current);
                 operand = next++;
-                if (!facts.Add(new QueryHintItem(operand, "expression", Span(node), Scope: scope,
-                    Name: name is null ? null : new(name, "syntax"))) ||
+                if (!facts.Add(new QueryHintItem(operand, "expression", Span(current), Scope: scope,
+                    Name: name is null ? null : new(name, "syntax"), Origin: origin?.Path,
+                    Qualifier: origin?.Input.Alias, Relation: origin?.Input.Id, SourceFree: origin is null ? true : null)) ||
                     !facts.Add(new QueryHintEdge("contributes", operand, output, "syntax"))) return false;
             }
-            if (column && source is { } id && !facts.Add(new QueryHintEdge("contributes", id, operand, "syntax"))) return false;
+            if (!SourceLinks(origin, operand)) return false;
         }
         return true;
     }
 
-    private string Form(GoogleSqlExpressionNode expression, GoogleSqlTableReference? source, bool localSource)
+    private string Form(GoogleSqlExpressionNode expression, bool hasFrom)
     {
         while (expression is GoogleSqlParenthesizedExpression parens) expression = parens.Inner;
         return expression switch
@@ -575,7 +636,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             GoogleSqlCastExpression => "cast",
             GoogleSqlIdentifierExpression id when id.Identifier.IsKeyword("DEFAULT") => "expression",
             GoogleSqlIdentifierExpression id when Identifier(id.Identifier) is { } name =>
-                !localSource && source is null && locals.ContainsKey(Key(name)) ? "local" : "column",
+                !hasFrom && locals.ContainsKey(Key(name)) ? "local" : "column",
             GoogleSqlMemberAccessExpression { Target: GoogleSqlIdentifierExpression owner } member
                 when Identifier(owner.Identifier) is not null && Identifier(member.Member) is not null => "column",
             _ => "expression"
@@ -589,7 +650,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
     internal static readonly Value Unsupported = new(null, null);
     internal static readonly Value Unresolved = new(null, null, Reason: "unresolved");
 
-    private Value Infer(GoogleSqlExpressionNode expression, GoogleSqlTableReference? source, int depth = 0)
+    private Value Infer(GoogleSqlExpressionNode expression, GoogleSqlTableReference? source, int depth = 0, bool allowLocals = true)
     {
         token.ThrowIfCancellationRequested();
         if (depth >= 64) return new(null, null, Reason: "budget");
@@ -604,17 +665,17 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                 Operand: GoogleSqlLiteralExpression { Token.Kind: GoogleSqlTokenKind.NumberLiteral } number } unary:
                 return Number(unary.Operator.Text + number.Token.Text);
             case GoogleSqlParenthesizedExpression parens:
-                return Infer(parens.Inner, source, depth + 1);
+                return Infer(parens.Inner, source, depth + 1, allowLocals);
             case GoogleSqlCastExpression { TargetType: GoogleSqlSimpleTypeNode { Parameters: null, Collate: null } target,
                 FormatClause: null } cast when Scalar(target.TypeName.Text) is { } type:
                 var nullable = cast.CastKeyword.IsKeyword("SAFE_CAST") ? true :
-                    nullability ? Infer(cast.Expression, source, depth + 1).Nullable : null;
+                    nullability ? Infer(cast.Expression, source, depth + 1, allowLocals).Nullable : null;
                 return new(type, nullable, "syntax");
             case GoogleSqlIdentifierExpression id when id.Identifier.IsKeyword("DEFAULT"):
                 return Unsupported;
             case GoogleSqlIdentifierExpression id when Identifier(id.Identifier) is { } name:
                 if (source is not null) return catalog.Column(source, null, name);
-                return locals.GetValueOrDefault(Key(name), Unresolved);
+                return allowLocals ? locals.GetValueOrDefault(Key(name), Unresolved) : Unresolved;
             case GoogleSqlMemberAccessExpression { Target: GoogleSqlIdentifierExpression owner } member
                 when source is not null && Identifier(owner.Identifier) is { } qualifier && Identifier(member.Member) is { } column:
                 return catalog.Column(source, qualifier, column);

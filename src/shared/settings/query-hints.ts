@@ -194,15 +194,15 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
   return { rows: rows as readonly HintRow[], definitions, pages: settingsPages, defaults }
 }
 
-export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'starCount', 'starPreview', 'starAction'] as const
+export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage', 'starCount', 'starPreview', 'starAction'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.appearance.hideEditing',
   'textEditor.queryHints.trace.priority',
-  'textEditor.queryHints.insertTarget.targetType', 'textEditor.queryHints.setMapping.byName',
+  'textEditor.queryHints.insertTarget.targetType',
   'textEditor.queryHints.setMapping.typeDetail',
   'textEditor.queryHints.outputType.computed', 'textEditor.queryHints.outputType.aggregates',
-  'textEditor.queryHints.outputType.windows', 'textEditor.queryHints.outputType.ctes',
+  'textEditor.queryHints.outputType.windows',
   'textEditor.queryHints.outputType.depth', 'textEditor.queryHints.nullability.origin'
 ])
 export type ActiveHintKey = typeof activeHintSettings.definitions[number]['key']

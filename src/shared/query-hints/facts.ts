@@ -33,6 +33,10 @@ const anchor = { id, span: hintSpanSchema }
 const site = { ...anchor, scope: id }
 const named = { ...site, name: facet(hintLabelSchema).optional() }
 const typed = { ...named, type: facet(dataType).optional(), nullable: facet(z.boolean()).optional() }
+const operand = {
+  ...typed, origin: z.array(hintLabelSchema).min(1).max(5).optional(),
+  qualifier: hintLabelSchema.optional(), relation: id.optional(), sourceFree: z.literal(true).optional()
+}
 const ordinal = z.int().positive().max(languageLimits.documentCharacters)
 const objectPath = z.array(hintLabelSchema).length(3)
 const projection = z.strictObject({
@@ -46,19 +50,23 @@ const item = z.discriminatedUnion('kind', [
     ...anchor, kind: z.literal('scope'), parent: id.optional(), returnsRows: z.literal(true).optional(),
     destination: z.array(hintLabelSchema).min(1).max(4).optional(),
     setOperator: z.enum(['union', 'intersect', 'except']).optional(),
-    valuesRow: z.int().positive().max(queryHintLimits.items).optional()
+    valuesRow: z.int().positive().max(queryHintLimits.items).optional(),
+    declarationKind: z.enum(['cte', 'derived', 'temp', 'tableVariable']).optional(),
+    declaration: hintLabelSchema.optional(), identifier: hintSpanSchema.optional()
   }),
-  z.strictObject({ ...named, kind: z.literal('source'), path: objectPath.optional(), local: z.literal(true).optional() }),
-  z.strictObject({ ...typed, kind: z.literal('expression') }),
+  z.strictObject({ ...named, kind: z.literal('source'), path: objectPath.optional(), local: z.literal(true).optional(),
+    definitionId: id.optional(), usage: z.enum(['read', 'write']).optional() }),
+  z.strictObject({ ...operand, kind: z.literal('expression') }),
   z.strictObject({ ...typed, kind: z.literal('target'), ordinal }),
   z.strictObject({
-    ...typed, kind: z.literal('output'), ordinal: ordinal.optional(),
+    ...operand, kind: z.literal('output'), ordinal: ordinal.optional(),
     // Keep the expression range for inspection and mapping. Place a label after any explicit alias.
     form: z.enum(['column', 'cast', 'literal', 'local', 'expression']).optional(),
     aliasEnd: offset.optional(),
     aliasStart: offset.optional()
   }),
-  z.strictObject({ ...site, kind: z.literal('ordinal'), output: id, clause: z.enum(['orderBy', 'groupBy']) }),
+  // A SQL Server declaration can give the output a different name outside its SELECT.
+  z.strictObject({ ...named, kind: z.literal('ordinal'), output: id, clause: z.enum(['orderBy', 'groupBy']) }),
   // A star is a gap in the projection, never a one-column expression. Hints resolve it through Expand *.
   z.strictObject({ ...site, kind: z.literal('star'), source: id.optional(), sources: z.array(id).min(2).max(64).optional() })
 ])
@@ -101,12 +109,19 @@ interface ScopeState {
 const nameKey = (name: string) => /^[\x20-\x7e]+$/.test(name) ? name.toLowerCase() : name
 
 // Only the dialect adapter can prove SQL semantics. Check all structural claims again at the graph boundary.
-function legalEdge(from: QueryHintItem, to: QueryHintItem, kind: QueryHintEdge['kind'], scopes: Map<number, ScopeState>): boolean {
+function legalEdge(from: QueryHintItem, to: QueryHintItem, kind: QueryHintEdge['kind'], scopes: Map<number, ScopeState>, items: Map<number, QueryHintItem>): boolean {
   if (from.id === to.id || from.kind === 'scope' || to.kind === 'scope') return false
   const left = scopes.get(from.scope)
   const right = scopes.get(to.scope)
   // Cross-statement flow needs separate proof of a script-local declaration and its lifetime.
-  if (!left || !right || left.root !== right.root) return false
+  if (!left || !right) return false
+  if (left.root !== right.root) {
+    if (kind !== 'contributes' || from.kind !== 'output' || (to.kind !== 'expression' && to.kind !== 'output') ||
+      to.relation === undefined || left.end > right.start) return false
+    const declaration = items.get(from.scope), use = items.get(to.relation)
+    return declaration?.kind === 'scope' && (declaration.declarationKind === 'temp' || declaration.declarationKind === 'tableVariable') &&
+      use?.kind === 'source' && use.definitionId === declaration.id && use.usage === 'read'
+  }
   switch (kind) {
     case 'assigns':
       return from.kind === 'output' && to.kind === 'target' && from.ordinal === to.ordinal && left.next === right.target
@@ -182,6 +197,14 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
     if (parent !== undefined && (!scope || start < scope.start || end > scope.end)) return false
     if (node.kind === 'scope') {
       if (scope && node.returnsRows) return false
+      if (node.declarationKind || node.declaration || node.identifier) {
+        const token = node.identifier
+        if (!node.declarationKind || !node.declaration || !token || token.start < start || token.end > end ||
+          !hintBoundary(text, token.start) || !hintBoundary(text, token.end) ||
+          node.declarationKind === 'tableVariable' && value.provider !== 'sqlserver') return false
+        metadataBytes += encoder.encode(node.declaration).length
+        if (metadataBytes > queryHintLimits.metadataBytes) return false
+      }
       if (node.destination) {
         if (scope || node.returnsRows) return false
         for (const part of node.destination) metadataBytes += encoder.encode(part).length
@@ -218,6 +241,13 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
           || node.clause === 'groupBy' && value.provider !== 'bigquery'
           || start < (scope.ordinalEnd ?? scope.projectionEnd) || end - start > 6
           || text.slice(start, end) !== String(output.ordinal)) return false
+        if (node.name) {
+          const owner = items.get(node.scope)
+          if (value.provider !== 'sqlserver' || owner?.kind !== 'scope' ||
+            owner.declarationKind !== 'cte' && owner.declarationKind !== 'derived' ||
+            !output.name || !('value' in output.name) || output.name.evidence !== 'syntax' ||
+            ('value' in node.name ? node.name.evidence !== 'syntax' : node.name.unknown !== 'unresolved')) return false
+        }
         scope.ordinalEnd = end
       }
       if (node.kind === 'output' || node.kind === 'star') {
@@ -246,6 +276,12 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
         if (fact && 'evidence' in fact && !validEvidence(value.provider, node, scope, fact.evidence)) return false
         if (passive && fact && 'evidence' in fact && (!localEvidence(fact.evidence) || !passive.connected && fact.evidence === 'index')) return false
       }
+      if (node.kind === 'output' || node.kind === 'expression') {
+        if (node.qualifier && !node.origin) return false
+        if (node.sourceFree && (node.origin || node.relation !== undefined)) return false
+        for (const part of node.origin ?? []) metadataBytes += encoder.encode(part).length
+        if (node.qualifier) metadataBytes += encoder.encode(node.qualifier).length
+      }
       if ('name' in node && node.name && 'value' in node.name) metadataBytes += encoder.encode(node.name.value).length
       if ('type' in node && node.type && 'value' in node.type) {
         const { base, collation } = node.type.value
@@ -258,6 +294,17 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
   if (unknownWidth && !value.reasons.includes('unknownWidth')) return false
   let sourceRefs = value.edges.length
   for (const node of items.values()) {
+    if ((node.kind === 'expression' || node.kind === 'output') && node.relation !== undefined) {
+      const relation = items.get(node.relation)
+      if (relation?.kind !== 'source' || relation.scope !== node.scope || relation.usage === 'write') return false
+    }
+    if (node.kind === 'source' && node.definitionId !== undefined) {
+      if (node.path) return false
+      const definition = items.get(node.definitionId)
+      if (definition?.kind !== 'scope' || !definition.declarationKind) return false
+      if (scopes.get(definition.id)?.root !== scopes.get(node.scope)?.root &&
+        (definition.span.end > node.span.start || !['temp', 'tableVariable'].includes(definition.declarationKind))) return false
+    }
     if (node.kind !== 'star') continue
     if (node.sources && (node.source !== undefined || new Set(node.sources).size !== node.sources.length)) return false
     for (const id of node.sources ?? (node.source === undefined ? [] : [node.source])) {
@@ -279,7 +326,7 @@ function validLinks(value: QueryHintGraph, items: Map<number, QueryHintItem>, sc
     const to = items.get(link.to)
     const key = [link.kind, link.from, link.to].join('/')
     if (link.kind === 'branchByName' && value.provider !== 'bigquery') return false
-    if (!from || !to || !legalEdge(from, to, link.kind, scopes) || seen.has(key)) return false
+    if (!from || !to || !legalEdge(from, to, link.kind, scopes, items) || seen.has(key)) return false
     seen.add(key)
     if (link.kind === 'contributes') continue
     if (from.kind !== 'output' || (to.kind !== 'target' && to.kind !== 'output')) return false

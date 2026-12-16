@@ -34,9 +34,25 @@ function vertices(graph: QueryHintGraph) {
   const cached = indexes.get(graph)
   if (cached) return cached
   const entries = new Map<number, Vertex>()
+  const derived = new Map<number, Span>()
+  if (graph.provider === 'bigquery') {
+    for (const node of graph.items) {
+      if (node.kind === 'scope' && node.declarationKind === 'derived' && node.identifier) derived.set(node.id, node.identifier)
+    }
+  }
   for (const node of graph.items) {
     if (node.kind === 'scope' || node.kind === 'ordinal' || node.kind === 'star') continue
-    const span = node.kind === 'output' ? { start: node.aliasStart ?? node.span.start, end: node.aliasEnd ?? node.span.end } : node.span
+    let span = node.kind === 'output' ? { start: node.aliasStart ?? node.span.start, end: node.aliasEnd ?? node.span.end } : node.span
+    if (node.kind === 'source' && graph.provider === 'bigquery' && (node.usage === 'read' || node.local)) {
+      // Wildcard binding needs the full subquery. Only its alias is a trace stop. Anonymous
+      // subqueries retain the defining output edges without a source covering unrelated columns.
+      if (!node.name && !node.path) continue
+      const alias = node.definitionId === undefined ? undefined : derived.get(node.definitionId)
+      if (alias) {
+        if (alias.start < span.start || alias.end > span.end) continue
+        span = alias
+      }
+    }
     entries.set(node.id, { node, span, inputs: [], outputs: [] })
   }
   for (const edge of graph.edges) {
@@ -75,13 +91,15 @@ export function columnTrace(graph: QueryHintGraph, { settings, view, caret, sele
     if (score < best || score === best && vertex.node.kind === 'output') { root = vertex; best = score }
   }
   if (!root) return
-  let current: Extract<QueryHintItem, { kind: 'scope' }> | undefined
+  // Top-level scopes are ordered and disjoint. A derived alias belongs to the outer read,
+  // even though its token also lies within the nested declaration's span.
+  let statement: Span | undefined
   for (const node of graph.items) {
-    if (node.kind === 'scope' && node.span.start <= caret && caret <= node.span.end
-      && (!current || node.span.end - node.span.start <= current.span.end - current.span.start)) current = node
+    if (node.kind === 'scope' && node.parent === undefined && node.span.start <= caret && caret <= node.span.end) statement = node.span
   }
+  const current = !!statement && statement.start <= root.span.start && root.span.end <= statement.end
   if (!showsHint(settings, 'trace', explicit ? { ...view, reveal: true } : view, {
-    smart: true, current: current?.id === root.node.scope, hasSelection,
+    smart: true, current, hasSelection,
     selected: hasSelection && selection.start < root.span.end && selection.end > root.span.start
   })) return
 
@@ -118,16 +136,18 @@ export function columnTrace(graph: QueryHintGraph, { settings, view, caret, sele
         visit(edge.from, walk, depth + 1, edge)
       }
     } else {
-      for (const edge of vertex.outputs) {
-        // The first arm carries the set's assignment. When siblings are hidden, follow the
-        // position to its destination without highlighting the first arm or counting a hop for it.
-        let route: QueryHintEdge | undefined = edge
-        while (!siblings && (route?.kind === 'branch' || route?.kind === 'branchByName')) {
-          if (routed.has(route.to)) { route = undefined; break }
-          routed.add(route.to)
-          route = entries.get(route.to)?.outputs.find(output => output.kind !== 'contributes')
+      // The first arm can supply several consumers as well as a destination. When it is hidden,
+      // follow all its outgoing edges once without highlighting it or consuming another hop.
+      const routes = siblings ? vertex.outputs : [...vertex.outputs]
+      for (const edge of routes) {
+        if (!siblings && (edge.kind === 'branch' || edge.kind === 'branchByName')) {
+          if (routed.has(edge.to)) continue
+          routed.add(edge.to)
+          const onward = entries.get(edge.to)
+          if (onward) routes.push(...onward.outputs)
+          continue
         }
-        if (route) visit(route.to, walk, depth + 1, route)
+        visit(edge.to, walk, depth + 1, edge)
       }
       if (siblings && direction === 'both' && depth > 0) {
         for (const edge of vertex.inputs) {

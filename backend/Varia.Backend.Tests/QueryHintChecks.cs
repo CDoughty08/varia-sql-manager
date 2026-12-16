@@ -341,18 +341,30 @@ internal static class QueryHintChecks
         {
             var combined = NewFacts();
             foreach (var id in inputs) combined.Add(new QueryHintItem(id, "source", new(7, 8), Scope: 0, Local: true));
-            combined.Add(new QueryHintItem(100, "expression", new(7, 8), Scope: 0));
-            for (int i = 0; i < QueryHintBuilder.MaxEdges / inputs.Length; i++)
-                combined.Add(new QueryHintItem(101 + i, "star", new(7, 8), Scope: 0, Sources: inputs));
-            for (int i = 1; i <= QueryHintBuilder.MaxEdges % inputs.Length; i++)
-                combined.Add(new QueryHintEdge("contributes", i, 100, "syntax"));
-            check(combined.Build().Items.Count > 0, "mixed references fit exactly at the graph edge limit");
+            var target = inputs.Length + 1;
+            combined.Add(new QueryHintItem(target, "output", new(7, 8), Scope: 0));
+            var full = QueryHintBuilder.MaxEdges / inputs.Length;
+            for (var i = 1; i <= full; i++)
+                combined.Add(new QueryHintItem(target + i, "star", new(7, 8), Scope: 0, Sources: inputs));
+            var rest = QueryHintBuilder.MaxEdges % inputs.Length;
+            for (var i = 1; i <= rest; i++) combined.Add(new QueryHintEdge("contributes", i, target, "syntax"));
+            check(combined.Build() is { Items.Count: > 0 } exactGraph && exactGraph.Edges.Count == rest,
+                "exact combined source and trace budget is available");
             var accepted = addStar
-                ? combined.Add(new QueryHintItem(200, "star", new(7, 8), Scope: 0, Source: 1))
-                : combined.Add(new QueryHintEdge("contributes", inputs[^1], 100, "syntax"));
+                ? combined.Add(new QueryHintItem(target + full + 1, "star", new(7, 8), Scope: 0, Source: 1))
+                : combined.Add(new QueryHintEdge("contributes", rest + 1, target, "syntax"));
             check(!accepted && combined.Build() is { Items.Count: 0, Edges.Count: 0, Reasons: ["budget"] },
-                "a star or edge beyond the combined graph limit drops the entire graph");
+                "one extra wildcard reference or trace edge drops the entire graph");
         }
+        const string ordered = "SELECT 7 AS a ORDER BY 1";
+        var orderedFacts = new QueryHintBuilder(request with { Text = ordered, Families = ["ordinal"] }, null);
+        orderedFacts.Add(new QueryHintItem(0, "scope", new(0, ordered.Length), ReturnsRows: true));
+        orderedFacts.Add(new QueryHintItem(1, "output", new(7, 8), Scope: 0, Ordinal: 1, Name: new("a", "syntax")));
+        var site = new QueryHintItem(2, "ordinal", new(ordered.Length - 1, ordered.Length), Scope: 0, Output: 1, Clause: "orderBy");
+        try { orderedFacts.Add(site with { Name = new("b", "syntax") }); check(false, "ordinary SELECT accepted a local rename"); }
+        catch (RequestException ex) { check(ex.Code == "BACKEND_ERROR", "only renamed declarations have a separate ordinal name"); }
+        check(orderedFacts.Add(site), "the same ordinal is valid without a local rename");
+
         foreach (var invalid in new QueryHintItem[]
         {
             new(1, "source", new(7, 8), Scope: 0, Name: new("a\u202eb", "syntax")),

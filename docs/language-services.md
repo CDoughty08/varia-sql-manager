@@ -39,6 +39,24 @@ to move to the expression, or select an action to invoke it.
 | Nullability | Show nullable expressions or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
 | Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
 
+### Find the source of an output
+
+Turn on **Column source** for aliases or all supported outputs. If a common table expression (CTE) named
+`sales` renames `Orders.Total` to `amount`, a query that selects `sales.amount AS Revenue` can show
+`← sales.amount` for **Nearest** or `← Orders.Total` for **Base**. Choose how much of the name to include
+and how many steps to follow. An origin comes from the SQL and can be visible even without a connection.
+It does not verify that the source exists or describe the data returned.
+
+Follow supported CTEs, derived tables and temporary objects using the same column trace commands. Set a
+source limit or summarize several inputs with a count. Ambiguous names, incomplete expressions and paths
+beyond the hop limit can leave an output unlabelled. After a write can change which rows a temporary
+table contains, **Base** stops at that table. You can still trace a read to a declared column.
+The output type option for CTEs controls labels inside the definition separately from types in the outer query.
+
+GoogleSQL **Name-based mapping** shows the matching name and position in the first branch of a supported
+`BY NAME` or `CORRESPONDING` operation. A name match can change position. Disable **Positional mapping**
+to concentrate on those sets, or choose **Only mismatches** to focus on reordered columns.
+
 ### Inspect a wildcard
 
 For `SELECT *` or `SELECT t.*`, choose **Wildcard column count**, **Wildcard column list** and **Expand wildcard**

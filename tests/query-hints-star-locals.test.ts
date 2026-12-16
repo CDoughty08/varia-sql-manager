@@ -28,7 +28,10 @@ describe('GoogleSQL wildcard source identity', () => {
     'SELECT [i].* FROM (SELECT 1 AS x) AS [I] CROSS JOIN (SELECT 2 AS y) AS [İ]',
     'WITH [İ] AS (SELECT 1 AS x) SELECT * FROM [i]',
     'WITH [ı] AS (SELECT 1 AS x) SELECT * FROM [I]',
-    'WITH [Résumé] AS (SELECT 1 AS x) SELECT * FROM resume'
+    'WITH [Résumé] AS (SELECT 1 AS x) SELECT * FROM resume',
+    'WITH [あ] AS (SELECT 1 AS x) SELECT * FROM [ア]',
+    'WITH [か] AS (SELECT 1 AS x) SELECT * FROM [ｶ]',
+    'WITH [Straẞe] AS (SELECT 1 AS x) SELECT * FROM [Strasse]'
   ])('does not guess the SQL Server collation for %s', async sql => {
     const lookup = vi.fn()
     const result = await expandStarAtOffset(sql, sql.indexOf('*'), { dialect: 'sqlserver', defaults: { database: 'Sales' }, lookup })

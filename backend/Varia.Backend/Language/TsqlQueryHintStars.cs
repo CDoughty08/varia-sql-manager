@@ -18,7 +18,7 @@ internal sealed partial class TsqlQueryHints
 
     // Assign identities from the parser, never from a lower-cased or dot-joined name. The Quick Fix
     // resolver owns the final visible list, qualifier rendering, quote style and expansion policy.
-    private void PlanStars(SelectStatement select, QuerySpecification query, int scope)
+    private void PlanStars(SelectStatement select, QuerySpecification query, int first)
     {
         if (query.FromClause is not { } from) return;
         var ctes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -47,10 +47,10 @@ internal sealed partial class TsqlQueryHints
             else if (star.Qualifier.Identifiers is [var id] && sources.FirstOrDefault(s => s.Name == id.Value) is { } one) inputs = [one];
             else continue;
             starLinks += inputs.Length;
-            if (starLinks > QueryHintBuilder.MaxEdges) return;
+            if (OverBudget) return;
             foreach (var input in inputs)
                 if (input.Table is not null) input.Expansion ??= catalog?.RequestStar(database, input.Table, preview);
-            plannedStars.Add((scope + i + 1, inputs));
+            plannedStars.Add((first + i, inputs));
         }
 
         bool Collect(TableReference reference, int depth = 0)

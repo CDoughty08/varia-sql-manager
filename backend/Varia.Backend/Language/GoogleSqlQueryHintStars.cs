@@ -13,7 +13,7 @@ internal sealed partial class GoogleSqlQueryHints
         internal readonly HashSet<string> Columns = columns;
         internal readonly QueryHintProjection? Projection = projection;
         internal HashSet<string>? UsingKeys;
-        internal int? Id;
+        internal int Id = -1;
     }
 
     // Resolve local declarations first. A catalog hit cannot disambiguate a local name or
@@ -63,7 +63,7 @@ internal sealed partial class GoogleSqlQueryHints
                     list[0].UsingKeys = seen;
                     return true;
                 case GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null } table
-                    when Single(table.Name) is { } name && ctes.TryGetValue(name, out var columns):
+                    when Single(table.Name) is { } name && !name.Contains('.') && ctes.TryGetValue(name, out var columns):
                     var exposed = table.Alias is null ? name : Identifier(table.Alias.Alias);
                     if (exposed is null || !aliases.Add(exposed)) return false;
                     list.Add(new(Span(table.Name), exposed, columns));
@@ -72,6 +72,8 @@ internal sealed partial class GoogleSqlQueryHints
                     if (Single(persistent.Name) is { } possibleCte && names.Contains(possibleCte) ||
                         TablePath(persistent.Name) is not { } path ||
                         (path.Length == 1 ? names : aliases).Contains(path[0])) return false;
+                    // Neither a script-local table nor a DROP tombstone proves a persistent schema.
+                    if (TempPath(path) && (path.Length == 2 || temporary.ContainsKey(Key(path[^1])))) return false;
                     var range = persistent.Alias is null ? path[^1] : Identifier(persistent.Alias.Alias);
                     if (range is null || !aliases.Add(range) ||
                         catalog.Wildcard(persistent, request.Families.Contains("starPreview")) is not { } shape) return false;
@@ -105,38 +107,35 @@ internal sealed partial class GoogleSqlQueryHints
         return names;
     }
 
-    private bool AddStar(GoogleSqlSelectItem item, int scope, QueryHintSpan slot, List<StarInput>? inputs)
+    private bool PrepareStars(GoogleSqlSelectExpression select, int scope, List<StarInput> inputs,
+        Dictionary<GoogleSqlSelectItem, List<StarInput>> links)
     {
-        int[]? ids = null;
-        if (item is GoogleSqlStarSelectItem star && inputs is not null)
+        foreach (var item in select.Items)
         {
+            token.ThrowIfCancellationRequested();
+            if (item is not GoogleSqlStarSelectItem star) continue;
+            var linked = inputs;
             if (star.Qualifier is { } path)
             {
                 // Do not mistake a struct field for an alias.
-                inputs = Single(path) is { } name && inputs.All(input => !input.Columns.Contains(name)) &&
-                    inputs.FirstOrDefault(input => input.Name == name) is { } one ? [one] : null;
+                if (Single(path) is not { } name || inputs.Any(input => input.Columns.Contains(name)) ||
+                    inputs.FirstOrDefault(input => input.Name == name) is not { } one) continue;
+                linked = [one];
             }
-            if (inputs is not null && ValidModifiers(star, inputs))
+            if (!ValidModifiers(star, linked)) continue;
+            foreach (var input in linked)
             {
-                ids = new int[inputs.Count];
-                for (var i = 0; i < inputs.Count; i++)
-                {
-                    var input = inputs[i];
-                    if (input.Id is null)
-                    {
-                        var projection = input.Projection;
-                        if (projection is not null && projected.Add(projection) && !facts.Project(projection)) return false;
-                        input.Id = next++;
-                        if (!facts.Add(new QueryHintItem(input.Id.Value, "source", input.Span, Scope: scope,
-                            Name: input.Name is null ? null : new(input.Name, "syntax"), Path: projection?.Path,
-                            Local: projection is null ? true : null))) return false;
-                    }
-                    ids[i] = input.Id.Value;
-                }
+                if (input.Id >= 0) continue;
+                var projection = input.Projection;
+                if (projection is not null && projected.Add(projection) && !facts.Project(projection)) return false;
+                input.Id = next++;
+                if (!facts.Add(new QueryHintItem(input.Id, "source", input.Span, Scope: scope,
+                    Name: input.Name is null ? null : new(input.Name, "syntax"), Path: projection?.Path,
+                    Local: projection is null ? true : null))) return false;
             }
+            links.Add(star, linked);
         }
-        return facts.Add(new QueryHintItem(next++, "star", slot, Scope: scope,
-            Source: ids is [var single] ? single : null, Sources: ids is { Length: > 1 } ? ids : null));
+        return true;
     }
 
     private bool ValidModifiers(GoogleSqlStarSelectItem star, List<StarInput> inputs)

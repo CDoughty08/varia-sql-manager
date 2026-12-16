@@ -13,7 +13,9 @@ internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, in
     QueryHintFacet<QueryHintType>? Type = null, QueryHintFacet<bool?>? Nullable = null,
     string? Form = null, int? AliasEnd = null, int? Output = null, string? Clause = null, int? AliasStart = null,
     string[]? Destination = null, string? SetOperator = null, int? ValuesRow = null,
-    string[]? Path = null, bool? Local = null, int[]? Sources = null);
+    string[]? Origin = null, string? Qualifier = null, int? Relation = null, string? DeclarationKind = null,
+    string? Declaration = null, QueryHintSpan? Identifier = null, int? DefinitionId = null, string? Usage = null,
+    bool? SourceFree = null, string[]? Path = null, bool? Local = null, int[]? Sources = null);
 internal sealed record QueryHintProjection(string[] Path, string[] Columns, string?[]? Types = null);
 internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
 internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
@@ -42,6 +44,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
     private readonly Dictionary<(string, string, string), QueryHintProjection> projections = [];
     private int metadata, starReferences, projectedColumns;
     private bool exhausted;
+    internal bool Exhausted => exhausted;
 
     internal void Incomplete(string reason)
     {
@@ -84,7 +87,7 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             item.Parent is not null || item.ReturnsRows is not null || item.Scope is null ||
             item.SetOperator is not null || item.Destination is not null || item.ValuesRow is not null ||
             item.Kind is "source" or "star" or "ordinal" && (item.Type is not null || item.Nullable is not null) ||
-            item.Kind is "star" or "ordinal" && item.Name is not null) throw Invalid();
+            item.Kind == "star" && item.Name is not null) throw Invalid();
         if (item.Kind != "output" && (item.Form is not null || item.AliasEnd is not null || item.AliasStart is not null) ||
             item.AliasStart is { } aliasStart && (request.Context.ProviderId != Providers.SqlServer ||
                 item.AliasEnd is not null || aliasStart < items[item.Scope!.Value].Span.Start ||
@@ -100,6 +103,9 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
                 item.Clause == "groupBy" && request.Context.ProviderId != Providers.BigQuery ||
                 !request.Text.AsSpan(item.Span.Start, item.Span.End - item.Span.Start)
                     .SequenceEqual(number.ToString(System.Globalization.CultureInfo.InvariantCulture))) throw Invalid();
+            if (item.Name is { } local && (request.Context.ProviderId != Providers.SqlServer ||
+                items[item.Scope!.Value].DeclarationKind is not ("cte" or "derived") || output.Name?.Evidence != "syntax" ||
+                local.Evidence != "syntax" && local.Unknown != "unresolved")) throw Invalid();
         }
         else if (item.Output is not null || item.Clause is not null) throw Invalid();
         if (item.Kind != "star" && (item.Source is not null || item.Sources is not null) ||
@@ -109,6 +115,25 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             item.Kind is not ("output" or "target") && item.Ordinal is not null ||
             item.Kind == "target" && item.Ordinal is null || item.Ordinal is <= 0 or > TsqlLanguageService.MaxTextCharacters) throw Invalid();
         var bytes = item.Name?.Value is { } name ? LabelBytes(name) : 0;
+        if (item.SourceFree is not null && (item.SourceFree != true || item.Kind is not ("expression" or "output") ||
+            item.Origin is not null || item.Relation is not null)) throw Invalid();
+        if (item.Origin is not null || item.Qualifier is not null || item.Relation is not null)
+        {
+            if (item.Kind is not ("expression" or "output") || item.Origin is { Length: < 1 or > 5 } ||
+                item.Qualifier is not null && item.Origin is null) throw Invalid();
+            if (item.Origin is not null) foreach (var segment in item.Origin) bytes += LabelBytes(segment);
+            if (item.Qualifier is not null) bytes += LabelBytes(item.Qualifier);
+        }
+        if (item.DeclarationKind is not null || item.Declaration is not null || item.Identifier is not null)
+        {
+            if (item.Kind != "scope" || item.DeclarationKind is not ("cte" or "derived" or "temp" or "tableVariable") ||
+                item.Declaration is null || item.Identifier is not { } identifier || !identifier.Valid(request.Text) ||
+                identifier.Start < item.Span.Start || identifier.End > item.Span.End ||
+                item.DeclarationKind == "tableVariable" && request.Context.ProviderId != Providers.SqlServer) throw Invalid();
+            bytes += LabelBytes(item.Declaration);
+        }
+        if ((item.DefinitionId is not null || item.Usage is not null) &&
+            (item.Kind != "source" || item.Usage is not (null or "read" or "write"))) throw Invalid();
         if (item.Destination is not null)
             foreach (var part in item.Destination) bytes += LabelBytes(part);
         if (item.Type?.Value is { } type)
@@ -174,6 +199,10 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
             if (item.Source is { } id) CheckSource(item, id);
             if (item.Sources is not null)
                 foreach (var key in item.Sources) CheckSource(item, key);
+            if (item.Relation is { } relation && (!items.TryGetValue(relation, out var input) || input.Kind != "source" || input.Scope != item.Scope))
+                throw Invalid();
+            if (item.DefinitionId is { } definition && (!items.TryGetValue(definition, out var scope) ||
+                scope.Kind != "scope" || scope.DeclarationKind is null)) throw Invalid();
         }
         if (unreferenced is { Count: > 0 }) throw Invalid();
         return new(request.Version, request.Context.ProviderId, [.. items.Values], edges, reasons.Count != 0, [.. reasons],

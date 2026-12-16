@@ -15,6 +15,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     private readonly bool inserts = request.Families.Contains("insertTarget");
     private readonly bool sets = request.Families.Contains("setMapping");
     private readonly bool trace = request.Families.Contains("trace");
+    private readonly bool lineage = request.Families.Contains("lineage");
     private bool Projections => types || nullability || ordinals;
     private readonly List<QueryHintEdge> edges = [];
     private readonly List<(QueryHintItem Item, TsqlQueryHintCatalog.Column? Column)> slots = [];
@@ -27,9 +28,9 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
 
     internal void Bind()
     {
-        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace") && !QueryHintRequest.IsStar(f)))
+        if (request.Families.Any(f => f is not ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage") && !QueryHintRequest.IsStar(f)))
             facts.Incomplete("unsupported");
-        if (!Projections && !inserts && !sets && !trace && !stars) return;
+        if (!Projections && !inserts && !sets && !trace && !lineage && !stars) return;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var tokens = parser.GetTokenStream(new StringReader(request.Text), out var lexErrors);
         token.ThrowIfCancellationRequested();
@@ -46,10 +47,19 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             facts.Incomplete("budget");
             return;
         }
-        foreach (var (item, column) in slots)
+        for (var i = 0; i < slots.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            if (!facts.Add(column is null ? item : Indexed(item, column))) return;
+            var (item, column) = slots[i];
+            if (column is not null) item = Indexed(item, column);
+            // Definitions always precede uses. Propagate only a proven direct type, never a nullable flag.
+            if (inheritedTypes.TryGetValue(i, out var source))
+            {
+                if (slots[source].Item.Type?.Value is { } type) item = item with { Type = new(type, "inferred") };
+                else facts.Incomplete("unresolved");
+            }
+            slots[i] = (item, null);
+            if (!facts.Add(item)) return;
         }
         foreach (var edge in edges)
         {
@@ -60,9 +70,14 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
 
     private void Plan(TSqlScript script)
     {
+        // PlanStars proves its own inputs and never expands temporary tables. A
+        // wildcard-only request must not spend its graph on unrelated declarations.
+        var bindDeclarations = Projections || inserts || sets || trace || lineage;
         foreach (var batch in script.Batches)
         {
             variables.Clear();
+            sourceFreeLocals.Clear();
+            tableVariables.Clear();
             foreach (var statement in batch.Statements)
             {
                 token.ThrowIfCancellationRequested();
@@ -74,6 +89,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                     facts.Incomplete("unsupported");
                     return;
                 }
+                ctes.Clear();
                 switch (statement)
                 {
                     case PredicateSetStatement set when (set.Options & ~(SetOptions.QuotedIdentifier | SetOptions.NoCount)) == 0:
@@ -87,18 +103,46 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                         {
                             token.ThrowIfCancellationRequested();
                             var name = declaration.VariableName.Value;
-                            if (!variables.TryAdd(name, TsqlQueryHintTypes.Explicit(declaration.DataType, cast: false)))
+                            if (tableVariables.ContainsKey(Key(name)))
+                            {
                                 variables[name] = null;
+                                tableVariables[Key(name)] = null;
+                                facts.Incomplete("ambiguous");
+                            }
+                            else if (!variables.TryAdd(name, TsqlQueryHintTypes.Explicit(declaration.DataType, cast: false)))
+                                variables[name] = null;
+                            if (variables[name] is not null && (declaration.Value is null || SourceFree(declaration.Value))) sourceFreeLocals[Key(name)] = name;
+                            else sourceFreeLocals.Remove(Key(name));
                         }
                         break;
-                    case SetVariableStatement:
-                        // Assignment can change the value, never the declared type. No value-flow assumptions.
+                    case SetVariableStatement assignment:
+                        // A SET may introduce a scalar subquery. Retain the type but stop claiming a source-free value.
+                        if (!SourceFree(assignment.Expression)) sourceFreeLocals.Remove(Key(assignment.Variable.Name));
+                        break;
+                    case DeclareTableVariableStatement { Body: { } body }:
+                        if (bindDeclarations) DeclareTable(statement, body.VariableName, body.Definition, variable: true);
+                        break;
+                    case CreateTableStatement create when Temp(create.SchemaObjectName):
+                        if (bindDeclarations) DeclareTable(statement, create.SchemaObjectName.BaseIdentifier, create.Definition, variable: false);
+                        break;
+                    case DropTableStatement drop when drop.Objects.All(Temp):
+                        foreach (var dropped in drop.Objects)
+                        {
+                            var key = Key(dropped.BaseIdentifier.Value);
+                            temps.Remove(key);
+                            if (bindDeclarations) droppedTemps.Add(key);
+                        }
+                        break;
+                    case SelectStatement { Into: { } into } select when Temp(into):
+                        if (bindDeclarations) Into(select);
                         break;
                     case SelectStatement { Into: null } select:
-                        if ((Projections || sets || trace || stars) && InFocus(select)) Select(select);
+                        InvalidateAssignments(select.QueryExpression);
+                        if ((Projections || sets || trace || lineage || stars) && InFocus(select)) Select(select);
                         break;
                     case InsertStatement { InsertSpecification.InsertSource: SelectInsertSource or ValuesInsertSource } insert:
                         if (InFocus(insert)) Insert(insert);
+                        InvalidateWrites(insert);
                         break;
                     default:
                         // DDL, dynamic SQL, control flow or an unknown SET may invalidate later bindings.
@@ -128,36 +172,55 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             facts.Incomplete("unsupported");
             return;
         }
-        if (select.QueryExpression is QuerySpecification query &&
-            query.ForClause is null && query.GroupByClause is null && query.HavingClause is null &&
-            query.SelectElements.All(element => element is SelectScalarExpression or SelectStarExpression))
+        if (select.QueryExpression is QuerySpecification query && SimpleProjection(query))
         {
-            var flat = select.WithCtesAndXmlNamespaces is null && Flat(query);
-            var withStars = stars && query.SelectElements.Any(element => element is SelectStarExpression);
-            if (!flat && !withStars) { facts.Incomplete("unsupported"); return; }
-            if (Projections || trace || withStars)
-                Projection(query, Span(select), starRoot: withStars ? select : null, flat: flat);
+            var wildcard = stars && query.SelectElements.Any(element => element is SelectStarExpression);
+            if (!Projections && !trace && !lineage && !wildcard) return;
+            // A join leaves literal types and sort positions intact. Sources validates every
+            // input, and Project cannot use single-table metadata for a multi-input SELECT.
+            if (!wildcard && !Flat(query) && !trace && !lineage &&
+                query.FromClause?.TableReferences is not ([QueryDerivedTable or VariableTableReference or QualifiedJoin] or { Count: > 1 }))
+            {
+                facts.Incomplete("unsupported");
+                return;
+            }
+            var scope = slots.Count;
+            slots.Add((new(scope, "scope", Span(select), ReturnsRows: true), null));
+            // A wildcard-only request needs just the direct local shape. Keep the full declaration
+            // binder for column type inheritance and for trace, even alongside a wildcard.
+            var standalone = wildcard && !Projections && !trace && !lineage;
+            if (!standalone && !With(select.WithCtesAndXmlNamespaces, scope)) return;
+            var first = Project(query, scope, 0, skipSources: standalone, wildcard: wildcard);
+            if (wildcard && first >= 0 && !OverBudget) PlanStars(select, query, first);
         }
-        else if (select.WithCtesAndXmlNamespaces is null && (Projections || sets || trace)) MapSelect(select.QueryExpression, Span(select));
+        else if (Projections || sets || trace || lineage) MapSelect(select.QueryExpression, Span(select), clause: select.WithCtesAndXmlNamespaces);
         else facts.Incomplete("unsupported");
     }
 
-    private static bool Flat(QuerySpecification query) =>
+    private static bool SimpleProjection(QuerySpecification query) =>
         query.ForClause is null && query.GroupByClause is null && query.HavingClause is null &&
-        (query.FromClause is null || query.FromClause.TableReferences is [NamedTableReference]) &&
-        query.SelectElements.All(element => element is SelectScalarExpression or SelectStarExpression);
+        query.SelectElements.Count > 0 && query.SelectElements.All(element => element is SelectScalarExpression or SelectStarExpression);
 
-    private void Projection(QuerySpecification query, QueryHintSpan span, int? parent = null, string? operation = null,
-        SelectStatement? starRoot = null, bool flat = true)
+    private static bool Flat(QuerySpecification query) => SimpleProjection(query) &&
+        (query.FromClause is null || query.FromClause.TableReferences is [NamedTableReference]);
+
+    private int Project(QuerySpecification query, int scope, int depth, bool skipSources = false, bool wildcard = false)
     {
-        var source = flat ? query.FromClause?.TableReferences[0] as NamedTableReference : null;
-        var scope = slots.Count;
-        slots.Add((new(scope, "scope", span, Parent: parent, ReturnsRows: parent is null ? true : null, SetOperator: operation), null));
+        List<Input>? inputs = skipSources ? [] : Sources(query, scope, depth);
+        if (inputs is null)
+        {
+            facts.Incomplete("unresolved");
+            if (!wildcard) return -1;
+            // An unsupported join can still have independently verifiable wildcard contributors.
+            inputs = [];
+        }
+        var source = inputs.Count == 1 ? inputs[0].Table : null;
+        var first = slots.Count;
         int? ordinal = 1;
         foreach (var element in query.SelectElements)
         {
             token.ThrowIfCancellationRequested();
-            if (OverBudget) return;
+            if (OverBudget) return -1;
             if (element is SelectStarExpression star)
             {
                 slots.Add((new(slots.Count, "star", Span(star), Scope: scope), null));
@@ -165,20 +228,22 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                 continue;
             }
             var scalar = (SelectScalarExpression)element;
-            Output(scalar.Expression, scope, ordinal++, source, scalar);
+            Output(scalar.Expression, scope, ordinal++, source, scalar, inputs);
         }
         if (ordinals && query.OrderByClause is { } orderBy)
-            OrderBy(orderBy, scope, query.SelectElements.Count);
-        if (starRoot is not null && !OverBudget) PlanStars(starRoot, query, scope);
-        if (trace && flat && !OverBudget) TraceProjection(query, scope, source);
+            OrderBy(orderBy, scope, first, query.SelectElements.Count);
+        if ((trace || lineage) && !OverBudget) TraceProjection(query, scope, first, inputs);
+        return first;
     }
 
     private void Output(ScalarExpression expression, int scope, int? ordinal, NamedTableReference? source = null,
-        SelectScalarExpression? scalar = null)
+        SelectScalarExpression? scalar = null, List<Input>? inputs = null)
     {
         var parts = expression is ColumnReferenceExpression { ColumnType: ColumnType.Regular } columnRef
             ? columnRef.MultiPartIdentifier?.Identifiers : null;
-        var name = scalar?.ColumnName?.Value ?? (parts is { Count: > 0 } ? parts[^1].Value : null);
+        // COLLATE keeps its operand for lineage but the expression has no implicit column name.
+        var name = scalar?.ColumnName?.Value ??
+            (parts is { Count: > 0 } && expression is ColumnReferenceExpression { Collation: null } ? parts[^1].Value : null);
         if (name is not null && !QueryHintRequest.SafeLabel(name, 128))
         {
             facts.Incomplete("unsupported");
@@ -206,10 +271,18 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             }
         }
         var item = new QueryHintItem(slots.Count, "output", expressionSpan, Scope: scope, Ordinal: ordinal,
-            Name: name is null ? null : new(name, "syntax"), Form: form, AliasEnd: aliasEnd, AliasStart: aliasStart);
+            Name: name is null ? null : new(name, "syntax"), Form: form, AliasEnd: aliasEnd, AliasStart: aliasStart,
+            SourceFree: (trace || lineage) && SourceFree(expression) ? true : null);
         if (!types && !nullability) slots.Add((item, null));
         else if (parts is { Count: 1 or 2 })
         {
+            if (inputs is not null && Resolve(inputs, parts)?.Local is not null)
+            {
+                slots.Add((item, null));
+                if (!trace && !lineage) BindField((ColumnReferenceExpression)expression, item.Id, inputs, true);
+                if (nullability) facts.Incomplete("unsupported");
+                return;
+            }
             var column = source is null ? null : catalog?.Request(database, source, parts);
             if (column is null) facts.Incomplete("unresolved");
             slots.Add((item, column));
@@ -217,7 +290,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         else slots.Add((Local(item, expression), null));
     }
 
-    private void OrderBy(OrderByClause orderBy, int scope, int count)
+    private void OrderBy(OrderByClause orderBy, int scope, int first, int count)
     {
         foreach (var sort in orderBy.OrderByElements)
         {
@@ -229,9 +302,8 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             var digits = request.Text.AsSpan(span.Start, span.End - span.Start);
             if (digits[0] == '0' || !int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var position)
                 || position < 1 || position > count) continue;
-            // One slot per select element, immediately after its scope. A star and every following slot
-            // lack a proven ordinal, even when the sort position fits the syntactic list.
-            var output = slots[scope + position].Item;
+            // Declarations precede the output list. A wildcard ends the proven ordinal prefix.
+            var output = slots[first + position - 1].Item;
             if (output.Kind != "output" || output.Scope != scope || output.Ordinal != position) continue;
             slots.Add((new(slots.Count, "ordinal", span, Scope: scope, Output: output.Id, Clause: "orderBy"), null));
         }

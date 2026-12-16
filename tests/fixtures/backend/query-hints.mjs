@@ -91,6 +91,52 @@ function mappingReply(result, text, families, sample) {
   return result
 }
 
+export const scopeSample = 'WITH sales AS (\n    SELECT o.Total AS amount\n    FROM dbo.Orders AS o\n)\nSELECT sales.amount AS Revenue\nFROM sales'
+export const namedSample = 'SELECT 1 AS id, 2 AS amount\nUNION ALL BY NAME\nSELECT 3 AS amount, 4 AS id'
+
+function scopeReply(result, text, families) {
+  const named = result.provider === 'bigquery'
+  const name = value => ({ value, evidence: 'syntax' })
+  const span = (part, last = false) => {
+    const start = last ? text.lastIndexOf(part) : text.indexOf(part)
+    return { start, end: start + part.length }
+  }
+  const link = (from, to) => result.edges.push({ kind: named ? 'branchByName' : 'contributes', from, to, evidence: 'syntax' })
+  result.items.push({ id: 0, kind: 'scope', span: span(text), returnsRows: true })
+  if (named) {
+    const typed = families.includes('outputType')
+    const int64 = { value: { base: 'INT64' }, evidence: 'inferred' }
+    for (const [id, first, last] of [[1, '1', 'amount'], [4, '3', 'id']]) {
+      result.items.push({ id, kind: 'scope', parent: 0,
+        span: { start: span('SELECT', id === 4).start, end: span(last, id === 4).end },
+        ...id === 4 ? { setOperator: 'union' } : {} })
+      for (let ordinal = 1; ordinal <= 2; ordinal++) {
+        const column = (ordinal === 1) === (id === 1) ? 'id' : 'amount'
+        result.items.push({ id: id + ordinal, scope: id, kind: 'output', ordinal, form: 'literal',
+          ...typed ? { type: int64 } : {},
+          name: name(column), span: span(String(Number(first) + ordinal - 1)), aliasEnd: span(column, id === 4).end })
+      }
+    }
+    link(5, 3)
+    link(6, 2)
+  } else {
+    result.items.push(
+      { id: 1, kind: 'scope', parent: 0, declarationKind: 'cte', declaration: 'sales', identifier: span('sales'),
+        span: { start: span('sales').start, end: span(')').end } },
+      { id: 2, kind: 'source', scope: 1, span: span('dbo.Orders'), usage: 'read' },
+      { id: 3, kind: 'output', scope: 1, form: 'column', name: name('amount'), ordinal: 1, span: span('o.Total'),
+        aliasEnd: span('amount').end, origin: ['dbo', 'Orders', 'Total'], qualifier: 'o', relation: 2 },
+      { id: 4, kind: 'source', scope: 0, span: span('sales', true), definitionId: 1, usage: 'read' },
+      { id: 5, kind: 'output', scope: 0, form: 'column', name: name('Revenue'), ordinal: 1, span: span('sales.amount'),
+        aliasEnd: span('Revenue').end, origin: ['sales', 'amount'], relation: 4 }
+    )
+    link(2, 3)
+    link(3, 5)
+    link(4, 5)
+  }
+  return result
+}
+
 export function queryHintReply({ context, version, text, families }) {
   const provider = context.providerId
   const items = []
@@ -129,6 +175,8 @@ export function queryHintReply({ context, version, text, families }) {
       }]
     }
   }
+  if (provider === 'sqlserver' && sample === scopeSample || provider === 'bigquery' && sample === namedSample)
+    return scopeReply(result, text, families)
   if (provider === 'sqlserver' && [importSample, traceSample, valuesSample].includes(sample))
     return mappingReply(result, text, families, sample)
   const grouped = provider === 'bigquery' && sample === groupedSample

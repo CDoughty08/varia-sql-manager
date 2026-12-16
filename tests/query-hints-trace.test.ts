@@ -62,6 +62,65 @@ describe('trace graph', () => {
     }
   })
 
+  it('routes a hidden first set arm to every onward CTE consumer within the hop limit', () => {
+    const text = 'WITH c AS (SELECT a.x FROM ds.A a UNION ALL SELECT b.y FROM ds.B b) SELECT c.x AS result, c.x+1 FROM c'
+    const at = (token: string) => span(text.indexOf(token), token.length)
+    const graph = queryHintGraphSchema(text).parse({
+      provider: 'bigquery', isIncomplete: false, reasons: [],
+      items: [
+        { id: 0, kind: 'scope', span: at(text), returnsRows: true },
+        { id: 1, kind: 'scope', parent: 0, span: { start: at('c AS').start, end: at(')').end },
+          declarationKind: 'cte', declaration: 'c', identifier: at('c') },
+        { id: 2, kind: 'output', scope: 1, ordinal: 1, span: at('a.x') },
+        { id: 3, kind: 'scope', parent: 0, span: at('SELECT b.y FROM ds.B b'), setOperator: 'union' },
+        { id: 4, kind: 'output', scope: 3, ordinal: 1, span: at('b.y') },
+        { id: 5, kind: 'scope', parent: 0, span: at('SELECT c.x AS result, c.x+1 FROM c') },
+        { id: 6, kind: 'output', scope: 5, ordinal: 1, span: at('c.x'), aliasEnd: at('result').end },
+        { id: 7, kind: 'output', scope: 5, ordinal: 2, span: at('c.x+1') },
+        { id: 8, kind: 'expression', scope: 5, span: span(text.lastIndexOf('c.x'), 3) }
+      ],
+      edges: [[4, 2], [2, 6], [2, 8], [8, 7]].map(([from, to]) => ({
+        from, to, kind: from === 4 ? 'branch' : 'contributes', evidence: 'syntax'
+      }))
+    })
+    const walk = (maxHops: number) => trace(graph, at('b.y').start, {
+      'textEditor.queryHints.trace.siblings': false, 'textEditor.queryHints.trace.maxHops': maxHops
+    })
+    expect(walk(1)?.hops.map(h => text.slice(h.span.start, h.span.end))).toEqual(['b.y', 'c.x AS result', 'c.x'])
+    expect(walk(1)?.truncated).toBe(true)
+    expect(walk(2)?.hops.map(h => h.depth)).toEqual([0, 1, 1, 2])
+    expect(walk(2)?.truncated).toBe(false)
+  })
+
+  it.each([true, false])('never treats a whole GoogleSQL derived query as a trace site (named %s)', named => {
+    const field = named ? 'd.x' : 'x'
+    const body = '(SELECT 1 AS x, 2 AS unused)' + (named ? ' d' : '')
+    const text = 'SELECT ' + field + ' FROM ' + body
+    const at = (token: string) => span(text.indexOf(token), token.length)
+    const identifier = span(text.length - 1)
+    const graph = queryHintGraphSchema(text).parse({
+      provider: 'bigquery', isIncomplete: false, reasons: [],
+      items: [
+        { id: 0, kind: 'scope', span: at(text), returnsRows: true },
+        { id: 1, kind: 'scope', parent: 0, span: at(body),
+          ...named && { declarationKind: 'derived', declaration: 'd', identifier } },
+        { id: 2, kind: 'output', scope: 1, ordinal: 1, span: at('1'), aliasEnd: at('1 AS x').end },
+        { id: 3, kind: 'output', scope: 1, ordinal: 2, span: at('2'), aliasEnd: at('unused').end },
+        { id: 4, kind: 'output', scope: 0, ordinal: 1, span: at(field), relation: 5 },
+        { id: 5, kind: 'source', scope: 0, usage: 'read', span: at(body),
+          ...named && { definitionId: 1, name: { value: 'd', evidence: 'syntax' } } }
+      ],
+      edges: [5, 2].map(from => ({ from, to: 4, kind: 'contributes', evidence: 'syntax' }))
+    })
+    const always = { 'textEditor.queryHints.trace.mode': 'always' } as const
+    expect(trace(graph, at('unused').start, always)).toBeUndefined()
+    expect(trace(graph, at('1').start, always, at('1 AS x, 2 AS unused'), true)).toBeUndefined()
+    expect(trace(graph, at(field).start)?.hops.map(h => text.slice(h.span.start, h.span.end)))
+      .toEqual(named ? [field, 'd', '1 AS x'] : [field, '1 AS x'])
+    expect(trace(graph, at('1').start)?.hops.map(h => h.span)).toEqual([at('1 AS x'), at(field)])
+    if (named) expect(trace(graph, identifier.start)?.hops.map(h => h.span)).toEqual([identifier, at(field)])
+  })
+
   it('traces only the fifth destination across an 80-column swap without guessing by name', () => {
     const list = Array.from({ length: 80 }, (_, i) => 'c' + String(i + 1).padStart(2, '0'))
     const target = 'INSERT INTO t(' + list.join(',') + ') SELECT '

@@ -259,6 +259,10 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     limits concurrent requests to two across windows. The backend separately holds two reservations at most
     until the actual workers finish, even when cancellation releases a caller first. Validate responses against
     the originating text and binding. A missing dialect binder yields incomplete analysis with no fabricated facts.
+  - A local source links to its declaration scope by ID. Only a proven earlier temporary definition can
+    contribute across statement boundaries. Keep source paths segmented until presentation. Publish operand
+    links atomically per expression so unknown inputs cannot masquerade as a single base column. Bound
+    traversal depth and total work, and follow name-based set edges separately from ordinal matches.
   - Visible wildcard sites use `resolveHotStars` with exact parser spans and complete local projections. Keep
     passive analysis off the foreground lookup path. `WildcardHints` drops results on scroll or owner changes.
     Both action surfaces use the same Expand * resolver, confirmation and single undoable edit. Bind hint
