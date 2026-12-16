@@ -59,10 +59,21 @@ internal sealed partial class GoogleSqlQueryHints
                     pending.Push(join.Right);
                     pending.Push(join.Left);
                     continue;
-                case GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null } table
-                    when TablePath(table.Name) is { } path:
+                case GoogleSqlTableReference { ForSystemTime: null, WithOffset: null, TableSample: null } table:
                     var alias = table.Alias is { } a ? Identifier(a.Alias) : null;
                     if (alias is null && table.Alias is not null) return Reject("unsupported");
+                    // A quoted CTE can contain characters that a physical table name cannot.
+                    // A dotted token could also spell a catalog path, so neither interpretation is safe.
+                    if (ctes.Count > 0 && Single(table.Name) is { } reference && ctes.TryGetValue(Key(reference), out var local))
+                    {
+                        if (reference.Contains('.')) return Reject("ambiguous");
+                        if (local.Name == reference)
+                        {
+                            sources.Add(new([reference], alias, Span(table.Name), local, null));
+                            break;
+                        }
+                    }
+                    if (TablePath(table.Name) is not { } path) return Reject("unsupported");
                     Definition? definition = null;
                     if (path.Length == 1)
                     {
@@ -71,10 +82,6 @@ internal sealed partial class GoogleSqlQueryHints
                         if (ctes.TryGetValue(Key(path[0]), out definition) && Key(definition.Name!) != Key(path[0]))
                             return Reject("ambiguous");
                     }
-                    // A single quoted name can also spell a dotted table path. A local match
-                    // rules out proving the permanent object, even for a wildcard-only request.
-                    else if (Single(table.Name) is { } quoted && ctes.ContainsKey(Key(quoted)))
-                        return Reject("ambiguous");
                     if (definition is null && TempPath(path))
                     {
                         if (temporary.TryGetValue(Key(path[^1]), out definition))

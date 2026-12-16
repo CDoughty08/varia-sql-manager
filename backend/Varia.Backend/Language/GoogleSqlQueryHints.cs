@@ -85,7 +85,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     if (!Projects && !Follow && !(stars && select.Items.Any(Star))) break;
                     if (HasInvalidOperand(select) || select.GroupByClause is not null && !ordinals && !Follow)
                         facts.Incomplete("unsupported");
-                    else Project(select, Span(query), null, null, null, out _);
+                    else Project(select, Span(query), null, null, null, out _, out _);
                     break;
                 case GoogleSqlQueryStatement query:
                     declarations = false;
@@ -241,9 +241,10 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
     private enum StarDemand { None, LocalOnly, Full }
 
     private bool Project(GoogleSqlSelectExpression select, QueryHintSpan span, int? parent, GoogleSqlSetOperationExpression? operation,
-        Definition? definition, out int start, StarDemand demand = StarDemand.None)
+        Definition? definition, out int start, out bool detachedStar, StarDemand demand = StarDemand.None)
     {
         start = 0;
+        detachedStar = false;
         var scope = next++;
         if (!span.Valid(request.Text)) return Reject("unsupported");
         if (!facts.Add(new QueryHintItem(scope, "scope", span, Parent: parent,
@@ -258,12 +259,12 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         var wildcard = demand != StarDemand.None && select.Items.Any(Star);
         // Keep the projection of an undeclared session table without resolving its columns
         // as script variables. The FROM clause still exists, even without a binding.
-        var detached = (parent is null && definition is null || !select.Items.Any(Star)) &&
-            source is { ForSystemTime: null, WithOffset: null, TableSample: null } &&
+        var detached = source is { ForSystemTime: null, WithOffset: null, TableSample: null } &&
             TablePath(source.Name) is { Length: 2 } sessionPath && TempPath(sessionPath) &&
             !temporary.ContainsKey(Key(sessionPath[1])) && (source.Alias is null || Identifier(source.Alias.Alias) is not null);
         if (detached)
         {
+            detachedStar = wildcard;
             if (Follow) facts.Incomplete("unresolved");
             source = null;
         }

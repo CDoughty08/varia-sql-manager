@@ -108,7 +108,7 @@ interface ScopeState {
 }
 
 // Be conservative for non-ASCII identifiers until the binder can supply a proven comparison key.
-const nameKey = (name: string) => /^[\x20-\x7e]+$/.test(name) ? name.toLowerCase() : name
+export const queryHintNameKey = (name: string) => /^[\x20-\x7e]+$/.test(name) ? name.toLowerCase() : name
 
 // Only the dialect adapter can prove SQL semantics. Check all structural claims again at the graph boundary.
 function legalEdge(from: QueryHintItem, to: QueryHintItem, kind: QueryHintEdge['kind'], scopes: Map<number, ScopeState>, items: Map<number, QueryHintItem>): boolean {
@@ -133,7 +133,7 @@ function legalEdge(from: QueryHintItem, to: QueryHintItem, kind: QueryHintEdge['
     case 'branchByName': {
       if (from.kind !== 'output' || to.kind !== 'output' || from.scope === to.scope || !from.name || !('value' in from.name)) return false
       if (left.next === undefined || right.next === undefined || left.names.size !== left.next - 1 || right.names.size !== right.next - 1) return false
-      const key = nameKey(from.name.value)
+      const key = queryHintNameKey(from.name.value)
       return left.names.get(key) === from.id && right.names.get(key) === to.id
     }
     case 'contributes':
@@ -270,7 +270,7 @@ export function validHintGraph(value: QueryHintGraph, text: string, passive?: { 
           if (node.ordinal !== scope.next) return false
           if (scope.next !== undefined) scope.next++
           if (node.name && 'value' in node.name && localEvidence(node.name.evidence)) {
-            const key = nameKey(node.name.value)
+            const key = queryHintNameKey(node.name.value)
             scope.names.set(key, scope.names.has(key) ? -1 : node.id)
           }
         }

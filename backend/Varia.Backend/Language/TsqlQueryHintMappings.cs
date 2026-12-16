@@ -21,8 +21,10 @@ internal sealed partial class TsqlQueryHints
             insert.Target is NamedTableReference or VariableTableReference)
         {
             if (inserts || trace) facts.Incomplete("unsupported");
+            var before = slots.Count;
             MapSelect(input.Select, Span(statement), insert, statement.WithCtesAndXmlNamespaces);
-            return;
+            // Unsupported branches can return before Targets records a known local write.
+            if (slots.Count != before || OverBudget || !lineage && !trace) return;
         }
         if (insert.Columns.Count == 0 && (lineage || trace))
         {

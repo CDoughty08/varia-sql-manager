@@ -546,11 +546,19 @@ internal static class TsqlQueryHintChecks
             check(sessionInsert.Edges is [{ Kind: "assigns" }] && sessionSet.Edges is [{ Kind: "branch" }] &&
                 sessionInsert.Items.Concat(sessionSet.Items).All(i => i.Type is null && i.Kind != "source" && i.Origin is null),
                 "flat T-SQL INSERT and set arms keep positional routes independently of session metadata and tracing");
-            var sessionStar = await Bind(service, "INSERT dst(a,b) SELECT d.* FROM (SELECT 1 AS x, 2 AS y) d " +
-                "UNION ALL SELECT 7, s.* FROM #scratch s", families: ["insertTarget", "setMapping", .. extra]);
+            const string sessionArm = "SELECT CAST(7 AS tinyint), s.* FROM #scratch s";
+            var child = await Bind(service, "INSERT dst(a,b) " + sessionArm, families: ["outputType", .. extra]);
+            check(Outputs(child) is [{ Type.Value.Base: "tinyint", Ordinal: 1 }, { Kind: "star", Source: null, Sources: null }] &&
+                child.Items.All(i => i.Kind != "source" && i.Origin is null && i.Relation is null) && child.Projections is null,
+                "a T-SQL cast survives an undeclared session wildcard inside an INSERT");
+            var sessionStar = await Bind(service, "INSERT dst(a,b) SELECT d.* FROM (SELECT 1 AS x, 2 AS y) d UNION ALL " +
+                sessionArm, families: ["outputType", "insertTarget", "setMapping", .. extra]);
+            var arm = sessionStar.Items.Single(i => i.SetOperator == "union");
             check(sessionStar.IsIncomplete && sessionStar.Edges.All(e => e.Kind is not ("assigns" or "branch" or "branchByName")) &&
-                sessionStar.Items.All(i => i.Kind != "source" || i.Name?.Value != "#scratch"),
-                "an unresolved T-SQL session star cannot certify the width of a set or an INSERT");
+                Outputs(sessionStar).Where(i => i.Scope == arm.Id).ToArray() is
+                    [{ Type.Value.Base: "tinyint", Ordinal: 1 }, { Kind: "star", Source: null, Sources: null }] &&
+                sessionStar.Items.All(i => i.Scope != arm.Id || i.Kind != "source"),
+                "the explicit cast survives but an unresolved T-SQL session star cannot certify a set or INSERT width");
             var sessionCte = await Bind(service, "WITH c AS (SELECT TOP (1) CAST(7 AS tinyint) AS k, s.n " +
                 "FROM #scratch AS s ORDER BY 1) SELECT c.k FROM c", families: ["outputType", "nullability", "ordinal", .. extra]);
             check(Outputs(sessionCte) is [{ Type.Value.Base: "tinyint" } cast, { Type: null, Origin: null, Relation: null },
@@ -791,6 +799,14 @@ internal static class TsqlQueryHintChecks
                 $"INSERT [#t]{columns} SELECT 1", families: ["lineage", "trace"]);
             check(shadow.Items.Any(i => i.DeclarationKind == "temp") && shadow.Items.All(i => i.Usage != "write"),
                 "an updatable CTE does not prove a write to the equally named temporary table");
+        }
+        foreach (var family in new[] { "lineage", "trace" })
+        foreach (var prefix in new[] { "CREATE TABLE #t(a int); INSERT #t", "DECLARE @v TABLE (a int); INSERT @v" })
+        foreach (var source in new[] { "SELECT COUNT(*) FROM dbo.T GROUP BY k", "SELECT * FROM dbo.T" })
+        {
+            var localWrite = await Bind(service, prefix + " " + source, families: [family]);
+            check(localWrite.Items.Count(i => i.Usage == "write") == 1 && !localWrite.Edges.Any(e => e.Kind == "assigns"),
+                "retain exactly one proven local write without guessing omitted column assignments: " + family + " " + prefix + " " + source);
         }
         var unmapped = await Bind(service, "CREATE TABLE #t(a int); INSERT #t(a) VALUES(1)", families: ["lineage"]);
         check(unmapped.Items.Any(i => i.Usage == "write") && unmapped.Edges.Count == 0,

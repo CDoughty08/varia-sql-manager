@@ -131,7 +131,9 @@ internal sealed partial class GoogleSqlQueryHints
             var declares = index == 0 ? definition : null;
             var site = declares is not null || root is null ? span : Span(select);
             if (armScopes is not null) armScopes[index] = next;
-            if (!Project(select, site, root, op, declares, out starts[index], demand)) return false;
+            if (!Project(select, site, root, op, declares, out starts[index], out var detachedStar, demand)) return false;
+            // Keep projecting siblings, but a session star without a binding precludes the entire route.
+            if (detachedStar) wildcardMatch = null;
         }
         // A later unsupported FROM expression must not leave an apparently valid route prefix.
         if (wildcardMatch is not null && armScopes is not null)
