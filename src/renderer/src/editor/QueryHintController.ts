@@ -489,13 +489,23 @@ export class QueryHintController implements Disposable {
   private edited(slot: Slot) {
     const model = slot.editor.getModel()
     if (model) this.service.noteEdit(model)
-    if (!slot.binding) { this.sync(); return }
-    this.release(slot)
-    slot.trace.reset()
-    slot.reveal = false
-    this.closePicker(slot)
-    this.clearView(slot)
+    if (slot.binding) {
+      this.release(slot)
+      slot.trace.reset()
+      slot.reveal = false
+      this.closePicker(slot)
+      this.clearView(slot)
+    }
     this.sync()
+    // Direct model edits (including undo/redo) can notify the editor before the parameter
+    // owner advances its revision. Reconcile only a still-mounted, newly stale binding.
+    const { binding } = slot, params = this.deps.parameters
+    if (binding?.provider === 'bigquery' && params) {
+      const revision = params.parameterRevision(binding.id)
+      queueMicrotask(() => {
+        if (slot.binding === binding && params.parameterRevision(binding.id) !== revision) this.sync()
+      })
+    }
   }
 
   private clearView(slot: Slot) {

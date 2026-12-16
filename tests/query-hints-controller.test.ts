@@ -737,6 +737,40 @@ describe('editor query hints', () => {
     expect(queries.execute).not.toHaveBeenCalled()
   })
 
+  it('repaints GoogleSQL after direct edits, undo and redo advance the parameter revision on the model', async () => {
+    let revision = 1
+    const parameters = {
+      parameterRevision: () => revision,
+      onDidChangeParameters: () => ({ dispose() {} }),
+      describeHintParameters: () => ({ verified: new Set<number>() })
+    }
+    const { slot, model, doc, queryHints, editor } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
+      'textEditor.googleSql.dryRunDiagnostics': false
+    }, 1, { text, graph, parameters })
+    doc.provider = 'bigquery'
+    // The owner changes the revision on the model event. Only value edits emit a separate notification.
+    const owner = model.onDidChangeContent(() => { revision++ })
+    onTestFinished(() => owner.dispose())
+    slot.setVisible(true)
+    await tick()
+    expect(queryHintViews.has(editor)).toBe(true)
+    const refreshed = async (expected: string) => {
+      expect(model.getValue()).toBe(expected)
+      expect(queryHintViews.has(editor)).toBe(false)
+      await tick()
+      expect(queryHintViews.has(editor)).toBe(true)
+      expect(queryHints).toHaveBeenCalledTimes(revision)
+    }
+    model.pushEditOperations([], [{ range: model.getFullModelRange(), text: text + ' ' }], () => null)
+    model.pushStackElement()
+    await refreshed(text + ' ')
+    await model.undo()
+    await refreshed(text)
+    await model.redo()
+    await refreshed(text + ' ')
+  })
+
   it('retires both BigQuery views immediately and waits one typing pause after the last parameter edit', async () => {
     const changed = new Emitter<string>()
     let revision = 1
