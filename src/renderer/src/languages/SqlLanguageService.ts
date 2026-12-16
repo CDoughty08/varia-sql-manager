@@ -445,6 +445,11 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     if (!await this.waitFor(refresh.settled, actionToken)) return false
     return refresh.work
   }
+  /** A late close also revokes a metadata request on the same document ID, even across database changes. */
+  waitForDocumentClose(documentId: string, signal: AbortSignal): Promise<boolean> | undefined {
+    const closing = this.closing.get(documentId)
+    if (closing) return this.waitFor(closing, cancellationToken(signal))
+  }
   /** Hints are the only language broker operation on a single-target GoogleSQL model. */
   hintBinding(model: Monaco.editor.ITextModel): HintBinding | undefined {
     if (this.disposed || model.isDisposed() || model.getValueLength() > languageLimits.documentCharacters) return

@@ -1,7 +1,27 @@
 // The smoke test exercises IPC and the real editor. Only these exact, fictional snapshots have indexed facts.
 export const hintSamples = {
   sqlserver: 'SELECT\n    a,\n    b\nFROM dbo.SampleColumns\nORDER BY 2',
+  describe: 'SELECT\n    a,\n    UPPER(b) AS customer\nFROM dbo.SampleColumns',
   bigquery: 'SELECT\n    id,\n    customer\nFROM `varia-fake.sales.orders`\nORDER BY 2'
+}
+
+function describeFixture(text) {
+  const a = text.indexOf('    a') + 4
+  const upper = text.indexOf('UPPER(b)')
+  return {
+    statement: { start: 0, end: text.length },
+    columns: [
+      { ordinal: 1, name: 'a', span: { start: a, end: a + 1 }, type: { base: 'tinyint' }, nullable: false },
+      { ordinal: 2, name: 'customer', span: { start: upper, end: upper + 'UPPER(b)'.length },
+        type: { base: 'varchar', capacity: { size: 64, unit: 'bytes' } }, nullable: true }
+    ]
+  }
+}
+
+export function describeOutputReply({ text, version, database }, connection) {
+  if (connection?.server !== 'language-server-a' || database !== 'AppData' || text.replaceAll('\r\n', '\n') !== hintSamples.describe)
+    return { status: 'unavailable', version }
+  return { status: 'available', version, ...describeFixture(text) }
 }
 
 // The caret ends on FROM, outside the existing Quick Fix's automatic wildcard trigger.
@@ -370,6 +390,26 @@ export function queryHintReply({ context, version, text, families }) {
   const items = []
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
   const sample = text.replaceAll('\r\n', '\n')
+  if (context.connectionId && provider === 'sqlserver' && sample === hintSamples.describe) {
+    const { statement, columns: [first, second] } = describeFixture(text)
+    items.push({
+      id: 0, kind: 'scope', span: statement, returnsRows: true,
+      ...families.includes('describeSchema') ? { describeCandidate: true } : {}
+    }, {
+      id: 1, ordinal: 1, kind: 'output', scope: 0, form: 'column', span: first.span,
+      name: { value: first.name, evidence: 'syntax' },
+      ...families.includes('outputType') ? { type: { value: first.type, evidence: 'index' } } : {},
+      ...families.includes('nullability') ? { nullable: { value: false, evidence: 'index' } } : {}
+    }, {
+      id: 2, ordinal: 2, kind: 'output', scope: 0, form: 'expression', span: second.span,
+      name: { value: second.name, evidence: 'syntax' }, aliasEnd: text.indexOf(second.name) + second.name.length
+    })
+    if (families.includes('outputType') || families.includes('nullability')) {
+      result.isIncomplete = true
+      result.reasons.push('unsupported')
+    }
+    return result
+  }
   if (context.connectionId) {
     if (sample === inspectionSample(provider)) return inspectionReply(result, text, families)
     if (sample === conversionSql[provider]) return conversionReply(result, text, families)

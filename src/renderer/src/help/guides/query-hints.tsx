@@ -27,6 +27,8 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
       <p>Use <SettingRef id="textEditor.queryHints.relationship.mode" /> to see a declared foreign key between two joined tables. BigQuery keys are unenforced. With <SettingRef id="textEditor.queryHints.partialKey.mode" />, a join on CustomerId can remind you that a composite key also uses TenantId. Choose <SettingRef id="textEditor.queryHints.partialKey.predicate" /> to inspect the missing comparison when it fits. Decide whether it belongs in this query before editing.</p>
     </>,
     inspect: <>
+      <p>In a new SQL Server query with one simple SELECT without comments or wildcards, clear any selection and choose <CommandRef id="editor.describeOutputSchema" context="queryEditor" />. Check the server and database first. For a supported query, confirming sends the entire document, including literals, to SQL Server for metadata. Cancel leaves it local.</p>
+      <p>Choose <SettingRef id="textEditor.queryHints.describeSchema.mode" /> to show the action in the editor. To use the response beside the outputs, enable both <SettingRef id="textEditor.queryHints.describedSchema" /> and <SettingRef id="textEditor.queryHints.describeSchema.inline" />. The ordinary type and nullability filters still apply.</p>
       <p>In the editor, use <CommandRef id="editor.showQueryHints" context="queryEditor" /> to reveal on-demand labels. Hints set to Off stay off.</p>
       <p>Use <CommandRef id="editor.inspectQueryHints" context="queryEditor" /> to find a label or see its source when space is tight. Choose a label to move there or choose an action to open its details.</p>
     </>,

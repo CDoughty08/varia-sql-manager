@@ -30,7 +30,7 @@ it('registers the working projection and inspection controls and no future setti
   expect(defaultSettings['textEditor.queryHints.nullability.states']).toBe('nullable')
   expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage', 'starCount', 'starPreview', 'starAction', 'argument', 'relationship', 'partialKey', 'implicitConversion', 'narrowing',
     'cteColumns', 'cteReferences', 'cteSchema', 'tempColumns', 'tempReads', 'tempWrites', 'tempSchema',
-    'objectKind', 'objectColumns', 'objectIndexes', 'objectPeek'])
+    'objectKind', 'objectColumns', 'objectIndexes', 'objectPeek', 'describeSchema'])
   expect(settingKeys.filter(key => key.startsWith('textEditor.queryHints.'))).toEqual(activeHintSettings.definitions.map(def => def.key))
   for (const key of ['outputType.computed', 'outputType.aggregates', 'outputType.windows', 'nullability.origin',
     'setMapping.typeDetail', 'insertTarget.targetType', 'implicitConversion.writes', 'narrowing.encoding', 'narrowing.certain']) {
@@ -133,16 +133,16 @@ describe('Query Hints in Tools › Options', () => {
     expect(preview()?.textContent).toContain('Always (provider override)')
     expect(preview()?.textContent).not.toContain('Ordinal column references')
     await click(button('Use preset'))
-    expect(button(`Modified (${activeHintIds.length - 1})`)).toBeDefined()
+    const modes = activeHintIds.map(id => `textEditor.queryHints.${id}.mode` as const).filter(key => defaultSettings[key] !== 'onDemand')
+    expect(button(`Modified (${modes.length - 1})`)).toBeDefined()
     await click(button('Undo preset'))
     expect(button('Modified (0)')).toBeDefined()
     expect(update).not.toHaveBeenCalled()
     await click(host.querySelector<HTMLInputElement>('#hint-customized')!)
     await click(button('Use preset'))
     await click(button('Apply'))
-    const modes = activeHintIds.map(id => `textEditor.queryHints.${id}.mode` as const)
     expect(update).toHaveBeenCalledExactlyOnceWith(Object.fromEntries(modes.map(key => [key, 'onDemand'])),
-      Object.fromEntries(modes.map(key => [key, key === ordinal ? 'off' : 'inherit'])))
+      Object.fromEntries(modes.map(key => [key, key === ordinal ? 'off' : defaultSettings[key]])))
     expect(button('Undo preset').disabled).toBe(true)
     expect(button('Modified (0)')).toBeDefined()
   })

@@ -53,7 +53,8 @@ internal sealed record QueryHintItem(int Id, string Kind, QueryHintSpan Span, in
     bool? Implicit = null, QueryHintArgument? Argument = null, QueryHintKey? Key = null,
     string? Computation = null, bool? NullExtended = null,
     QueryHintFacet<QueryHintType>? SetType = null, QueryHintConversion? Conversion = null,
-    bool? ColumnsComplete = null, bool? ReferencesComplete = null, QueryHintObject? Object = null);
+    bool? ColumnsComplete = null, bool? ReferencesComplete = null, QueryHintObject? Object = null,
+    bool? DescribeCandidate = null);
 internal sealed record QueryHintProjection(string[] Path, string[] Columns, string?[]? Types = null, QueryHintType?[]? DataTypes = null);
 internal sealed record QueryHintEdge(string Kind, int From, int To, string Evidence);
 internal sealed record QueryHintResult(int Version, string Provider, IReadOnlyList<QueryHintItem> Items, IReadOnlyList<QueryHintEdge> Edges,
@@ -128,6 +129,9 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
         if (exhausted || items.Count >= MaxItems) { exhausted = true; return false; }
         if (item.Id < 0 || !item.Span.Valid(request.Text) || items.ContainsKey(item.Id) ||
             !Facet(item.Name) || !Facet(item.Type) || !Facet(item.Nullable)) throw Invalid();
+        if (item.DescribeCandidate is not null && (item.DescribeCandidate != true || !request.MayDescribe || sequence is null ||
+            item.Kind != "scope" || item.Parent is not null || item.ReturnsRows != true || item.DeclarationKind is not null))
+            throw Invalid();
         var owner = item.Kind == "scope" ? item.Parent : item.Scope;
         if (owner is { } id && (!items.TryGetValue(id, out var parent) || parent.Kind != "scope" ||
                 item.Span.Start < parent.Span.Start || item.Span.End > parent.Span.End)) throw Invalid();

@@ -105,6 +105,14 @@ export function editorContribution({ commands, documents, editorOptions, editorG
     }
   }
   const registrations = [
+    commands.register('editor.describeOutputSchema', {
+      ...hintCommand(() => {}),
+      when: args => !isSsis(args) && !!queryHints?.canDescribe(tab(args)),
+      run: async args => {
+        const id = tab(args)
+        if (!isSsis(args) && queryHints?.canDescribe(id)) await queryHints.describe(id)
+      }
+    }),
     commands.register('editor.activateQueryHint', {
       targetState: hintCommand(() => {}).targetState,
       capture: args => args,

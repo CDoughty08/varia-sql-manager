@@ -41,6 +41,9 @@ internal sealed record QueryHintRequest(string RequestId, string DocumentId, int
         "tempColumns" or "tempSchema" or "tempReads" or "tempWrites" || IsObject(id);
 
     internal static bool IsObject(string id) => id is "objectKind" or "objectColumns" or "objectIndexes" or "objectPeek";
+    internal bool MayDescribe => Families.Contains("describeSchema") && Focus is null &&
+        Context is { ProviderId: Providers.SqlServer, ConnectionId: not null } &&
+        Text.Length <= DescribeOutputRequest.MaxText && !Text.Contains('\0');
     internal bool Inspect => Families.Any(IsInspection);
     internal bool Objects => Families.Any(IsObject);
     internal bool Schema => Families.Any(id => id is "cteSchema" or "tempSchema");
@@ -107,7 +110,7 @@ internal sealed record QueryHintRequest(string RequestId, string DocumentId, int
                 throw Invalid();
     }
 
-    private static bool Uuid(string? value) => value is { Length: 36 } && Guid.TryParseExact(value, "D", out var id) &&
+    internal static bool Uuid(string? value) => value is { Length: 36 } && Guid.TryParseExact(value, "D", out var id) &&
         (id == Guid.Empty || id == Guid.AllBitsSet ||
             value[14] is >= '1' and <= '8' && char.ToLowerInvariant(value[19]) is '8' or '9' or 'a' or 'b');
 

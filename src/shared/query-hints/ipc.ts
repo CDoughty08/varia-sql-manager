@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { bigQueryNameRules, isBigQueryName } from '../bigquery/names'
 import { languageLimits, languageRefreshRequestSchema } from '../language-service'
 import { queryHintCatalog, queryHintIds } from './catalog'
+import { describeLimits } from './describe'
 import { hintBoundary, hintGraphShape, hintLabelSchema, hintSpanSchema, queryHintLimits, validHintGraph } from './facts'
 
 export const hintAnalysisLimits = { concurrent: 2, editMs: 500, cacheBytes: 16 * 1024 * 1024 } as const
@@ -54,6 +55,9 @@ export function matchesQueryHintsRequest(result: QueryHintsResult, request: Quer
   const connected = !!request.context.connectionId
   if (result.version !== request.version || result.provider !== request.context.providerId ||
     (!connected && result.attachSequence !== undefined)) return false
+  if ((request.focus || result.attachSequence === undefined || !request.families.includes('describeSchema') ||
+      request.text.length > describeLimits.characters || request.text.includes('\0')) &&
+      result.items.some(item => item.kind === 'scope' && item.describeCandidate)) return false
   if (result.projections && (result.attachSequence === undefined || !request.families.some(id =>
     id === 'starPreview' || id === 'starCount' || id === 'starAction' || id === 'insertTarget' ||
     id === 'setMapping' || id === 'trace' || id === 'lineage' || id === 'implicitConversion' || id === 'narrowing') ||

@@ -285,6 +285,20 @@ internal static partial class TsqlQueryHintChecks
         index.Put(two);
         var before = (one.Recency.NamesStamp, one.Recency.ChildrenStamp);
         const string text = "SELECT x.*, y.*, *, x.* FROM T AS x JOIN app.t AS y ON 1 = 1";
+        var separateCast = await Bind(service, "SELECT CAST('abcdef' AS varchar(2)); SELECT * FROM app.T", id, ["narrowing"]);
+        check(separateCast.Projections is not { Count: > 0 } && separateCast.Items.Any(i => i.Conversion?.CertainLoss == true),
+            "a standalone wildcard cannot spend the conversion budget for an independent narrowing hint");
+        var wildcard = await Bind(service, "SELECT * FROM app.T", id, ["describeSchema", "implicitConversion", "starPreview"]);
+        check(wildcard.Items.All(i => i.DescribeCandidate is null) &&
+            wildcard.Items.Any(i => i is { Kind: "star", Source: not null }) &&
+            wildcard.Projections is [{ DataTypes: [{ Base: "int" }, { Base: "int" }, { Base: "int" }] }],
+            "a refused Describe preserves typed wildcard inputs for a requested preview");
+        var setInput = await Bind(service, "SELECT * FROM app.T UNION ALL SELECT 1, 2, 3", id,
+            ["describeSchema", "implicitConversion"]);
+        check(setInput.Items.All(i => i.DescribeCandidate is null) &&
+            setInput.Items.Any(i => i is { Kind: "star", Source: not null }) &&
+            setInput.Projections is [{ DataTypes: [{ Base: "int" }, { Base: "int" }, { Base: "int" }] }],
+            "a refused Describe preserves typed wildcard inputs to a set conversion without a preview");
         var split = await Bind(service, text, id, ["starPreview"]);
         check(split is { Projections: [{ Path: ["One", "app", "T"], Columns: ["id1", "id2", "id3"], Types: ["int", "int", "int"] },
                 { Path: ["One", "app", "t"], Columns: ["other1"], Types: ["int"] }] } &&
@@ -993,6 +1007,15 @@ internal static partial class TsqlQueryHintChecks
         index.Put(one);
         index.Put(two);
         index.Put(Catalog("Objects", "app", "Thing", inspection: true));
+        const string eligible = "SELECT t.Id FROM app.Thing AS t";
+        foreach (var focus in new QueryHintSpan?[] { null, new(0, 1) })
+        {
+            var mixed = await Bind(service, eligible, id, ["describeSchema", "objectKind"], focus, "Objects");
+            check(!mixed.IsIncomplete && (mixed.Items.Single(i => i.Kind == "scope").DescribeCandidate == true) == (focus is null) &&
+                mixed.Items.Single(i => i.Kind == "source").Object is { Kind: "table", Path: ["Objects", "app", "Thing"] } &&
+                Outputs(mixed) is [{ Ordinal: 1, Name.Value: "Id", Type: null }],
+                "object inspection stays local with Describe and only an unfocused whole read gets its action");
+        }
         foreach (var (targetName, prefix) in new[] { ("Thing", ""), ("[#t]", "CREATE TABLE #t (Id int); ") })
         foreach (var list in new[] { "(Id)", "" })
         {

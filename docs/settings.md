@@ -348,6 +348,7 @@ Show information alongside SQL without changing the query. Hints use local analy
 | `textEditor.queryHints.hold` | Hold to reveal | One of `none` (Use the command only), `altShift` (Alt + Shift), `ctrlAlt` (Ctrl + Alt) | Use the command only | All | At once | Temporarily reveal eligible hints while holding these keys. Show hints now also works without a gesture. |
 | `textEditor.queryHints.maxItems` | Maximum items to display | Integer 100–2,000 | 2,000 | All | At once | Hide hints when the local analysis contains more items than this limit. Also cap the number of visible labels. |
 | `textEditor.queryHints.localInference` | Use local type inference | Boolean | True | All | At once | Infer types, conversions and narrowing risks locally from the SQL and metadata already available to the editor. |
+| `textEditor.queryHints.describedSchema` | Use SQL Server described schemas | Boolean | True | All | At once | Use SQL Server described schemas in the query editor. |
 
 ### Text Editor › Query Hints › Inline
 
@@ -589,6 +590,10 @@ Inspect local declarations and indexed objects. A reference list opens at the or
 | `textEditor.queryHints.objectPeek.tables` | Peek at object · Tables | Boolean | True | All | At once | Peek at object · Tables in the query editor. The editor can show Peek Orders. |
 | `textEditor.queryHints.objectPeek.views` | Peek at object · Views | Boolean | True | All | At once | Peek at object · Views in the query editor. The editor can show Peek Orders. |
 | `textEditor.queryHints.objectPeek.routines` | Peek at object · Routines | Boolean | True | All | At once | Peek at object · Routines in the query editor. The editor can show Peek Orders. |
+| `textEditor.queryHints.describeSchema.mode` | Describe output schema · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | On demand | All | At once | Inherit uses the general visibility setting unless a provider overrides it. The editor can show Describe output schema. |
+| `textEditor.queryHints.describeSchema.detail` | Describe output schema · Label detail | One of `brief` (Brief), `detailed` (Detailed) | Brief | All | At once | Choose a brief or detailed label. The editor can show Describe output schema. |
+| `textEditor.queryHints.describeSchema.priority` | Describe output schema · Display priority | Integer 0–100 | 50 | All | At once | Higher values take precedence when labels compete for space. The editor can show Describe output schema. |
+| `textEditor.queryHints.describeSchema.inline` | Describe output schema · Use verified output facts inline | Boolean | False | All | At once | Describe output schema · Use verified output facts inline in the query editor. The editor can show Describe output schema. |
 
 ### Text Editor › Query Hints › Tracing
 
@@ -659,6 +664,7 @@ Override visibility for SQL Server. Inherit follows each hint setting, then the 
 | `textEditor.queryHints.objectColumns.sqlserver.mode` | Object column count · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each hint setting, then the general default. The editor can show Orders · 8 columns. Named "SQL Server overrides · Object column count · Visibility" outside its section. |
 | `textEditor.queryHints.objectIndexes.sqlserver.mode` | Object index count · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each hint setting, then the general default. The editor can show Orders · 2 indexes. Named "SQL Server overrides · Object index count · Visibility" outside its section. |
 | `textEditor.queryHints.objectPeek.sqlserver.mode` | Peek at object · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each hint setting, then the general default. The editor can show Peek Orders. Named "SQL Server overrides · Peek at object · Visibility" outside its section. |
+| `textEditor.queryHints.describeSchema.sqlserver.mode` | Describe output schema · Visibility | One of `inherit` (Inherit), `off` (Off), `onDemand` (On demand), `smart` (Smart), `statement` (Current statement), `always` (Always) | Inherit | All | At once | Override visibility for SQL Server. Inherit follows each hint setting, then the general default. The editor can show Describe output schema. Named "SQL Server overrides · Describe output schema · Visibility" outside its section. |
 
 ### Text Editor › Query Hints › BigQuery overrides
 
@@ -940,4 +946,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (561 today).
+A patch holds at most one entry per setting (567 today).

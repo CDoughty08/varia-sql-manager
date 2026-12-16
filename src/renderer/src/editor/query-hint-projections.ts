@@ -1,6 +1,7 @@
 import { queryHintLimits, type QueryHintGraph, type QueryHintItem, type QueryHintDataType } from '../../../shared/query-hints/facts'
 import { showsHint, type HintView } from '../../../shared/query-hints/visibility'
 import { hintPrefix, type HintOverrides } from '../../../shared/settings/query-hints'
+import type { OutputOverlay } from './query-hint-output-schema'
 import { mappingLabels } from './query-hint-mappings'
 import { mappedConversions, wildcardDetails } from './query-hint-wildcard-mappings'
 import { lineageLabels } from './query-hint-lineage'
@@ -18,6 +19,7 @@ export interface ProjectionContext {
   readonly selections: readonly Span[]
   readonly settings: HintOverrides
   readonly view: HintView
+  readonly overlay?: OutputOverlay
 }
 export interface ProjectionLabel {
   readonly id: ProjectionId
@@ -230,24 +232,30 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
     const smart = item.form !== 'column' || item.aliasEnd !== undefined || item.aliasStart !== undefined ||
       caret >= span.start && caret <= span.end
     const local = settings['textEditor.queryHints.localInference']
-    const type = item.type
+    const reported = context.overlay?.get(item.id)
+    const type = reported?.type ?? item.type
     if (!hiddenTypes.has(item.scope) && type && 'value' in type && (local || type.evidence !== 'inferred') && eligibleOutput(item, settings)
       && accept('outputType', item, smart, span)) {
       const label = formatType(type.value, settings, graph.provider)
-      const evidence = item.form === 'expression' && type.evidence === 'index' ? 'Indexed metadata' : source[type.evidence]
+      const changed = reported?.typeConflict && (local || !item.type || !('value' in item.type) || item.type.evidence !== 'inferred')
+      const description = item.form === 'expression' && type.evidence === 'index' ? 'Indexed metadata' : source[type.evidence]
+      const evidence = description + (changed ? ' · Replaces a conflicting local type' : '')
       add('outputType', span, detailed('outputType') ? `Type ${label}` : label, evidence, item.scope)
     }
-    const nullable = item.nullable
+    const nullable = reported?.nullable ?? item.nullable
     if (!nullable || !('value' in nullable) || !local && nullable.evidence === 'inferred') continue
     const states = settings['textEditor.queryHints.nullability.states']
-    if (states === 'changed' ? !item.nullExtended : states !== 'both' && !nullable.value) continue
+    const extended = local && item.nullExtended && nullable.value
+    if (states === 'changed' ? !extended : states !== 'both' && !nullable.value) continue
     if (!accept('nullability', item, nullable.evidence !== 'index' || smart, span)) continue
-    const words = nullable.value ? 'nullable' : 'not null'
+    const words = nullable.value ? nullable.evidence === 'described' ? 'may be null' : 'nullable' : 'not null'
     const symbol = nullable.value ? '?' : '!'
-    const origin = item.nullExtended && settings['textEditor.queryHints.nullability.origin'] ? ' · source not null' : ''
+    const origin = extended && settings['textEditor.queryHints.nullability.origin'] ? ' · source not null' : ''
     const label = (settings['textEditor.queryHints.nullability.style'] === 'symbol' ? symbol : words) + origin
+    const changed = reported?.nullabilityConflict && (local || !item.nullable || !('value' in item.nullable) || item.nullable.evidence !== 'inferred')
+    const evidence = source[nullable.evidence] + (changed ? ' · Replaces a conflicting local nullability' : '')
     add('nullability', span, detailed('nullability') ? `${label} · ${source[nullable.evidence]}` : label,
-      `${words}${origin} · ${source[nullable.evidence]}`, item.scope)
+      `${words}${origin} · ${evidence}`, item.scope)
   }
   return labels
 }

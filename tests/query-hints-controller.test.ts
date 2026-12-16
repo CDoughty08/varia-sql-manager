@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Emitter, EventBus } from '../src/renderer/src/core/events'
+import type { VariaApi } from '../src/shared/contracts'
 import { queryHintActions } from '../src/renderer/src/editor/query-hint-actions'
+import { DescribeOutputService } from '../src/renderer/src/languages/DescribeOutputService'
 import type { CommandArgs } from '../src/renderer/src/core/types'
 import type { EditorPeekService } from '../src/renderer/src/languages/EditorPeekService'
 import { editorContribution } from '../src/renderer/src/contributions/editor'
@@ -16,7 +18,7 @@ import { WildcardHints } from '../src/renderer/src/editor/query-hint-wildcards'
 import { previousWelcomeQueryText, welcomeQueryText } from '../src/renderer/src/services/documents'
 import { languageLimits } from '../src/shared/language-service'
 import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
-import { activeHintIds } from '../src/shared/settings/query-hints'
+import { activeHintIds, supportsHint } from '../src/shared/settings/query-hints'
 import type { QueryHintId } from '../src/shared/query-hints/catalog'
 import type { QueryHintsResult } from '../src/shared/query-hints/ipc'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
@@ -25,7 +27,7 @@ import { loadMonaco, type LoadedMonaco } from './fixtures/monaco-runtime'
 let monaco: LoadedMonaco['monaco']
 beforeAll(async () => { monaco = (await loadMonaco()).monaco }, 120_000)
 
-const text = 'SELECT a FROM t'
+const text = 'SELECT a FROM dbo.t'
 const graph = queryHintGraphSchema(text).parse({
   provider: 'sqlserver', isIncomplete: false, reasons: [], edges: [],
   items: [
@@ -34,7 +36,7 @@ const graph = queryHintGraphSchema(text).parse({
       type: { value: { base: 'tinyint' }, evidence: 'index' } }
   ]
 })
-const tab = 'query'
+const tab: string = crypto.randomUUID()
 const tick = (ms = 150) => vi.advanceTimersByTimeAsync(ms)
 const onDemand = { 'textEditor.queryHints.defaultMode': 'onDemand' } as const
 
@@ -49,7 +51,7 @@ function signal() {
   }
 }
 
-function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { text, graph }, connectionId?: string) {
+function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: { text: string; graph: typeof graph; connected?: boolean } = { text, graph }, fixedId?: string) {
   const root = document.createElement('div')
   document.body.append(root)
   const model = monaco.editor.createModel(sample.text, 'sql')
@@ -66,16 +68,18 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { t
   vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => window.clearTimeout(id))
 
   const quickInput = new QuickInputService({ capture: () => null, restore: vi.fn() })
-  const doc = { id: tab, provider: 'sqlserver', multiMode: undefined as string | undefined, kind: undefined as string | undefined }
+  const connected = sample.connected ?? (fixedId !== undefined || sample.graph.items.some(i => i.kind === 'source' && i.object))
+  const connectionId = connected ? fixedId ?? crypto.randomUUID() : undefined
+  const doc = { id: tab, connectionId, provider: 'sqlserver', multiMode: undefined as string | undefined, kind: undefined as string | undefined }
   const group = { id: 'group', active: tab, hidden: false }
   const workspace = { ...signal(), hidden: false, sqlHidden: { hidden: (): boolean => workspace.hidden } }
   const documents = {
     ...signal(), getSnapshot: () => ({ activeId: group.active }),
-    get: (id: string) => id === tab ? doc : undefined, activeEditors: () => [editor, other]
+    get: (id: string) => id === tab ? doc : undefined, getModel: () => model, activeEditors: () => [editor, other]
   }
   const queries = {
     ...signal(), running: undefined as string | undefined, version: 0, sessionLocation: () => undefined,
-    getSnapshot: () => ({ [tab]: { running: { kind: queries.running } } }), executionVersion: (): number => queries.version
+    getSnapshot: () => ({ [tab]: { running: queries.running && { kind: queries.running } } }), executionVersion: (): number => queries.version
   }
   const events = new EventBus()
   let values: SettingsValues = { ...defaultSettings, 'textEditor.queryHints.typingPause': 100, ...prefs }
@@ -85,7 +89,9 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { t
     set(changes: Partial<SettingsValues>) { revision++; values = { ...values, ...changes }; settings.notify() }
   }
   const queryHints = vi.fn(async (source: typeof model, _ids: readonly QueryHintId[], _signal: AbortSignal):
-    Promise<QueryHintsResult | 'preempted' | undefined> => ({ ...sample.graph, version: source.getVersionId() }))
+    Promise<QueryHintsResult | 'preempted' | undefined> =>
+    ({ ...sample.graph, version: source.getVersionId(), items: sample.graph.items.map(item =>
+      item.kind === 'scope' && _ids.includes('describeSchema') ? { ...item, describeCandidate: true as const } : item) }))
   const execute = vi.fn(async (id: string, args: CommandArgs) => {
     expect(id).toBe('editor.activateQueryHint')
     expect(queryHintActions.valid(args)).toBe(true)
@@ -93,21 +99,35 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { t
     expect(queryHintActions.valid(args)).toBe(false)
   })
   const peek = vi.fn<EditorPeekService['run']>(async () => true)
-  connectionId ??= sample.graph.items.some(i => i.kind === 'source' && i.object) ? crypto.randomUUID() : undefined
   const sqlLanguage = {
     ...signal(), queryHints, isForegroundBusy: () => false, onForegroundChange: () => () => {},
+    waitForDocumentClose: () => undefined,
     hintBinding: () => ({ documentId: tab, context: { providerId: doc.provider, connectionId }, generation: connectionId ? 1 : undefined, key: doc.provider, epoch: 1 })
   }
+  const backend = { ...signal(), getSnapshot: () => ({ state: { status: 'ready', generation: 1 } }) }
+  const connections = {
+    ...signal(), isLiveSqlServer: () => connected,
+    get: () => ({ id: connectionId, database: 'Sales', server: 'Example', generation: 1 })
+  }
+  const send = vi.fn<VariaApi['languageDescribeOutput']>(async request => ({ ok: true, value: {
+    version: request.version, status: 'available', statement: { start: 0, end: text.length },
+    columns: [{ ordinal: 1, name: 'a', span: { start: 7, end: 8 }, type: { base: 'varchar', capacity: { size: 64, unit: 'bytes' } } }]
+  } }))
+  const objectSearch = { ...signal(), getSnapshot: () => ({ indexes: {} }) }
+  const describeOutput = new DescribeOutputService({
+    documents, queries, connections, settings, sqlLanguage, backend, objectSearch, quickInput,
+    notifications: { notify: vi.fn() }, api: { languageDescribeOutput: send, languageCancel: vi.fn() }
+  } as unknown as ConstructorParameters<typeof DescribeOutputService>[0])
   const resolveStars = vi.fn((source: typeof model, graph: QueryHintsResult, _editor: typeof editor, current: () => boolean,
     eligible: (star: QueryHintStar['star']) => boolean) =>
     resolveHotStars(graph, findStarsInQuery(source.getValue(), graph.provider), {}, source.getValueLength(), 200, current, undefined, eligible))
   const controller = new QueryHintController({
     sqlQuickFixes: { resolveQueryHintStars: resolveStars },
+    describeOutput, commands: () => ({ execute }),
     monaco, quickInput, settings, documents, events, queries, workspace, sqlLanguage,
     editorGroups: { ...signal(), groupOf: () => group }, panes: { ...signal(), getSnapshot: () => ({ editor: true }) },
-    backend: { ...signal(), getSnapshot: () => ({ state: { status: 'ready', generation: 1 } }) }, connections: signal(),
-    objectSearch: { ...signal(), getSnapshot: () => ({ indexes: {} }) }, editorPeek: { cancelHover: vi.fn(), run: peek },
-    commands: () => ({ execute })
+    backend, connections,
+    objectSearch, editorPeek: { cancelHover: vi.fn(), run: peek }
   } as unknown as ConstructorParameters<typeof QueryHintController>[0])
   const slot = controller.bindEditor(editor)
   onTestFinished(() => {
@@ -121,7 +141,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample = { t
     vi.restoreAllMocks()
     vi.useRealTimers()
   })
-  return { controller, slot, peek, execute, editor, other, focus, model, queries, queryHints, resolveStars, settings, doc, group, documents, workspace, events, quickInput }
+  return { controller, slot, editor, other, focus, model, queries, queryHints, execute, send, resolveStars, describeOutput, peek, settings, doc, group, documents, workspace, events, quickInput }
 }
 
 const cte = 'WITH c AS (SELECT 1 AS n)\r\nSELECT a.n FROM c a JOIN c b ON a.n = b.n'
@@ -986,6 +1006,171 @@ describe('column trace in Monaco', () => {
 })
 
 describe('editor query hints', () => {
+  it('keeps Peek independent from consent and shares the local graph budget with approved metadata', async () => {
+    const sample = queryHintGraphSchema(text).parse({ ...graph, items: [...graph.items,
+      { kind: 'source', id: 2, scope: 0, usage: 'read', name: { value: 't', evidence: 'syntax' },
+        span: { start: 18, end: 19 }, object: { path: ['Sales', 'dbo', 't'], kind: 'table' } }] })
+    const { slot, controller, peek, send, quickInput, describeOutput, queryHints } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.objectPeek.mode': 'always',
+      'textEditor.queryHints.describeSchema.mode': 'always', 'textEditor.queryHints.describeSchema.inline': true,
+      'textEditor.queryHints.outputType.mode': 'always'
+    }, 1, { text, graph: sample })
+    const retained = vi.spyOn(describeOutput.hintBudget, 'retain')
+    const labels = () => quickInput.getSnapshot().rows.map(row => row.item.label)
+    slot.setVisible(true)
+    await tick()
+    expect(queryHints.mock.calls[0][1]).toEqual(['describeSchema', 'objectPeek', 'outputType'])
+    expect(controller.inspect(tab)).toBe(true)
+    expect(labels().some(label => label.startsWith('Peek'))).toBe(true)
+    quickInput.accept(labels().indexOf('Describe schema…'))
+    expect(quickInput.getSnapshot().title).toBe('Describe output schema')
+    expect(send).not.toHaveBeenCalled()
+    expect(peek).not.toHaveBeenCalled()
+    quickInput.accept(1)
+    await tick()
+    expect(send).toHaveBeenCalledOnce()
+    expect(retained.mock.calls.map(([, result]) => result)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: 'sqlserver' }), expect.objectContaining({ status: 'available' })
+    ]))
+    quickInput.hide('cancel')
+    expect(controller.inspect(tab)).toBe(true)
+    expect(labels()).toContain('varchar(64)')
+    quickInput.accept(labels().findIndex(label => label.startsWith('Peek')))
+    expect(peek).toHaveBeenCalledOnce()
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('keeps Describe dormant until explicitly approved, then reconciles inline evidence only with the owning editor', async () => {
+    const { slot, controller, queryHints, execute, send, quickInput, settings, editor, model } = fixture({
+      'textEditor.queryHints.defaultMode': 'always', 'textEditor.queryHints.describeSchema.inline': true
+    }, 1, { text, graph, connected: true })
+    slot.setVisible(true)
+    await tick()
+    expect(queryHints.mock.calls[0][1]).not.toContain('describeSchema')
+    expect(controller.canDescribe(tab)).toBe(true)
+    controller.toggleReveal(tab)
+    await tick()
+    expect(queryHints.mock.calls[1][1]).toContain('describeSchema')
+    expect(send).not.toHaveBeenCalled()
+    expect(controller.inspect(tab)).toBe(true)
+    const labels = () => quickInput.getSnapshot().rows.map(row => row.item.label)
+    const pick = labels().indexOf('Describe schema…')
+    expect(pick).toBeGreaterThanOrEqual(0)
+    quickInput.accept(pick)
+    expect(execute).toHaveBeenCalledWith('editor.activateQueryHint', { tabId: tab }, 'toolbar')
+    expect(quickInput.getSnapshot().title).toBe('Describe output schema')
+    expect(send).not.toHaveBeenCalled()
+    quickInput.accept(1)
+    await tick()
+    expect(send).toHaveBeenCalledOnce()
+    expect(quickInput.getSnapshot().title).toBe('SQL Server output schema')
+    quickInput.accept()
+    expect(editor.getPosition()?.column).toBe(8)
+    expect(controller.inspect(tab)).toBe(true)
+    expect(labels()).toContain('varchar(64)')
+    expect(labels()).not.toContain('tinyint')
+    quickInput.hide('cancel')
+    expect(model.getValue()).toBe(text)
+    settings.set({ 'textEditor.queryHints.describedSchema': false })
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    expect(labels()).toContain('tinyint')
+    expect(labels()).not.toContain('varchar(64)')
+    quickInput.hide('cancel')
+    expect(controller.canDescribe(tab)).toBe(true)
+    const explicit = controller.describe(tab)
+    quickInput.accept(1)
+    await explicit
+    quickInput.hide('cancel')
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    expect(labels()).toContain('tinyint')
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('presents an approved schema across display changes without sending again, and drops it on Off', async () => {
+    const { slot, controller, send, quickInput, settings } = fixture({
+      'textEditor.queryHints.defaultMode': 'always', 'textEditor.queryHints.describeSchema.inline': false
+    }, 1, { text, graph, connected: true })
+    slot.setVisible(true)
+    await tick()
+    const pending = controller.describe(tab)
+    quickInput.accept(1)
+    await pending
+    quickInput.hide('cancel')
+    const labels = async () => {
+      await tick()
+      expect(controller.inspect(tab)).toBe(true)
+      const labels = quickInput.getSnapshot().rows.map(row => row.item.label)
+      quickInput.hide('cancel')
+      return labels
+    }
+    expect(await labels()).toContain('tinyint')
+    settings.set({ 'textEditor.queryHints.describeSchema.inline': true })
+    expect(await labels()).toContain('varchar(64)')
+    settings.set({ 'textEditor.queryHints.outputType.casing': 'upper' })
+    expect(await labels()).toContain('VARCHAR(64)')
+    settings.set({ 'textEditor.queryHints.describedSchema': false })
+    expect(await labels()).toContain('TINYINT')
+    settings.set({ 'textEditor.queryHints.describedSchema': true })
+    expect(await labels()).toContain('VARCHAR(64)')
+    controller.setMode(tab, 'describeSchema', 'off')
+    controller.restoreModes(tab)
+    expect(await labels()).toContain('TINYINT')
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('offers Describe at the end of a SELECT before a newline and leaves the following blank line alone', async () => {
+    const { slot, controller, editor, model, quickInput, send } = fixture({
+      'textEditor.queryHints.defaultMode': 'statement', 'textEditor.queryHints.describeSchema.mode': 'statement'
+    }, 1, { text, graph, connected: true })
+    model.setValue(text + '\n')
+    editor.setPosition({ lineNumber: 1, column: text.length + 1 })
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(expect.arrayContaining(['Describe schema…', 'tinyint']))
+    quickInput.hide('cancel')
+    editor.setPosition({ lineNumber: 2, column: 1 })
+    await tick()
+    expect(controller.inspect(tab)).toBe(false)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('does not schedule a provider call from mode changes or selection and revokes a pending consent on mute or hide', async () => {
+    const { slot, controller, queryHints, send, quickInput, editor, settings } = fixture(onDemand, 1, { text, graph, connected: true })
+    slot.setVisible(true)
+    await tick()
+    expect(queryHints).not.toHaveBeenCalled()
+    const pending = controller.describe(tab)
+    const session = quickInput.getSnapshot().session
+    expect(quickInput.visible).toBe(true)
+    controller.toggleMute(tab)
+    expect(quickInput.visible).toBe(false)
+    quickInput.accept(1, session)
+    await pending
+    expect(controller.canDescribe(tab)).toBe(false)
+    controller.toggleMute(tab)
+    const second = controller.describe(tab)
+    slot.setVisible(false)
+    await second
+    expect(quickInput.visible).toBe(false)
+    slot.setVisible(true)
+    editor.setSelection(new monaco.Selection(1, 1, 1, 8))
+    expect(controller.canDescribe(tab)).toBe(false)
+    editor.setPosition({ lineNumber: 1, column: 1 })
+    expect(controller.canDescribe(tab)).toBe(true)
+    controller.setMode(tab, 'describeSchema', 'off')
+    expect(controller.canDescribe(tab)).toBe(false)
+    await controller.describe(tab)
+    controller.restoreModes(tab)
+    settings.set({ 'textEditor.queryHints.enabled': false })
+    expect(controller.canDescribe(tab)).toBe(false)
+    await tick()
+    expect(send).not.toHaveBeenCalled()
+    expect(queryHints).not.toHaveBeenCalled()
+  })
+
   it('revokes a pending wildcard edit and closes its preview on presentation changes with trace active', async () => {
     const text = 'SELECT * FROM t'
     const star: QueryHintStar['star'] = { kind: 'star', id: 1, scope: 0, source: 2, span: { start: 7, end: 8 } }
@@ -1073,7 +1258,7 @@ describe('editor query hints', () => {
     expect(queryHints).not.toHaveBeenCalled()
     expect(controller.toggleReveal(tab)).toBe(true)
     await tick()
-    expect(queryHints.mock.calls[0][1]).toEqual(activeHintIds.filter(id => id !== 'ordinal').sort())
+    expect(queryHints.mock.calls[0][1]).toEqual(activeHintIds.filter(id => supportsHint(id, 'sqlserver') && id !== 'ordinal' && id !== 'describeSchema').sort())
     expect(queryHintViews.has(editor)).toBe(true)
     expect(controller.toggleMute(tab)).toBe(true)
     expect(queryHintViews.has(editor)).toBe(false)
@@ -1285,6 +1470,9 @@ describe('editor query hints', () => {
     expect(controller.isMuted(tab)).toBe(false)
     expect(controller.configure(tab)).toBe(true)
     expect(quickInput.getSnapshot().rows[0].item.description).toBe('[INT64]')
+    expect(quickInput.getSnapshot().rows.map(row => row.item.id)).not.toContain('describeSchema')
+    expect(controller.configure(tab, 'describeSchema')).toBe(false)
+    expect(controller.setMode(tab, 'describeSchema', 'always')).toBe(false)
   })
 
   it('lets selections, secondary cursors, Peek and Monaco widgets use Escape before ending a reveal', () => {

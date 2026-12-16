@@ -6,6 +6,7 @@ import { languageLimits } from '../src/shared/language-service'
 import type { ProviderId } from '../src/shared/providers'
 import { hintAnalysisLimits, type QueryHintsRequest, type QueryHintsResult } from '../src/shared/query-hints/ipc'
 import { SnapshotStore } from '../src/renderer/src/core/store'
+import { HintCacheBudget } from '../src/renderer/src/languages/HintCacheBudget'
 import { QueryHintsService, type QueryHintDemand } from '../src/renderer/src/languages/QueryHintsService'
 import { pendingLimits, SqlLanguageService } from '../src/renderer/src/languages/SqlLanguageService'
 import type { BackendSnapshot } from '../src/renderer/src/services/backend'
@@ -29,7 +30,7 @@ const answer = ({ version, context, text }: QueryHintsRequest, patch: Partial<Qu
 })
 const config = { settingsRevision: 1, analysisKey: 'session-1', families: ['outputType', 'nullability'] } as const
 
-async function fixture() {
+async function fixture(hintBudget = new HintCacheBudget()) {
   const connections = new ConnectionService()
   const docs = documentFixture({ provider: id => connections.get(id)?.providerId })
   const api = {
@@ -54,7 +55,7 @@ async function fixture() {
   await language.refresh()
   const backend = new State(ready(1)), demand = new State<ReturnType<QueryHintDemand['read']>>(config)
   const indexes = new State<{ indexes: Record<string, { status: ObjectIndexStatus }> }>({ indexes: {} })
-  const hints = new QueryHintsService(language, docs.documents, connections, backend, { read: demand.getSnapshot, subscribe: demand.subscribe }, indexes)
+  const hints = new QueryHintsService(language, docs.documents, connections, backend, { read: demand.getSnapshot, subscribe: demand.subscribe }, indexes, { hintBudget })
   cleanup.push(() => { hints.dispose(); language.dispose(); docs.documents.dispose(); connections.dispose() })
   const connect = (providerId: ProviderId) => {
     const id = crypto.randomUUID()
@@ -73,6 +74,27 @@ async function fixture() {
 }
 
 describe('QueryHintsService', () => {
+  it('charges local analysis and supplemental estimates to the same LRU, releasing a model on hide', async () => {
+    const budget = new HintCacheBudget(800), supplement = {}, evicted = vi.fn()
+    const f = await fixture(budget)
+    const first = f.query('SELECT 1')
+    await tick()
+    expect(f.hints.get(first.model)).toBeDefined()
+    expect(budget.retain(supplement, { schema: 'x'.repeat(390) }, evicted)).toBe(true)
+    const second = f.query('SELECT 2')
+    await tick()
+    expect(f.hints.get(first.model)).toBeUndefined()
+    expect(f.hints.get(second.model)).toBeDefined()
+    expect(evicted).not.toHaveBeenCalled()
+    second.view.dispose()
+    expect(budget.retain({}, { other: 'x'.repeat(200) }, vi.fn())).toBe(true)
+    expect(evicted).not.toHaveBeenCalled()
+    const third = f.query('SELECT 3')
+    await tick()
+    expect(f.hints.get(third.model)).toBeDefined()
+    expect(evicted).toHaveBeenCalledOnce()
+  })
+
   it.each(['sqlserver', 'bigquery'] as const)('shares one %s analysis between views only after a successful settings revision', async provider => {
     const f = await fixture()
     f.demand.set({ ...config, settingsRevision: 0 })
@@ -281,15 +303,24 @@ describe('QueryHintsService', () => {
     f.documents.update(id, { connectionId, database: 'Accounts' })
     expect(f.api.languageCancel).toHaveBeenCalledWith([f.send.mock.calls[0][0].requestId])
     expect(f.api.languageClose).toHaveBeenCalledTimes(1)
+    const cancelled = new AbortController()
+    const abandoned = f.language.waitForDocumentClose(id, cancelled.signal)
+    cancelled.abort()
+    await expect(abandoned).resolves.toBe(false)
+    const ready = vi.fn()
+    const cleanup = f.language.waitForDocumentClose(id, new AbortController().signal)?.then(ready)
     f.api.languageClose.mockReturnValueOnce(closed.promise)
     await tick()
     old.resolve(answer(f.send.mock.calls[0][0]))
     await tick(0)
     expect(f.api.languageClose.mock.calls).toEqual([[id], [id]])
+    expect(ready).not.toHaveBeenCalled()
     expect(f.send).toHaveBeenCalledTimes(1)
     expect(f.hints.get(model)).toBeUndefined()
     closed.resolve({ ok: true, value: { closed: true } })
     await tick(0)
+    await cleanup
+    expect(ready).toHaveBeenCalledWith(true)
     expect(f.send.mock.calls[1][0].context).toEqual({ providerId: 'bigquery', connectionId, project: 'sample-proj', dataset: 'Accounts' })
     expect(f.hints.get(model)?.provider).toBe('bigquery')
     expect(await f.language.diagnostics(model, f.token)).toBeUndefined()

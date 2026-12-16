@@ -260,7 +260,7 @@ const targetedRoleRequest = z.object({
 let closeApproved = false
 // Methods that open connections, run queries/DDL/SSIS/kills or touch BigQuery credentials must not start once close is approved.
 const closeBlockedMethods = new Set([
-  'connections.connect', 'connections.databases', 'connections.changePassword', 'actions.execute',
+  'connections.connect', 'connections.databases', 'connections.changePassword', 'language.describeOutput', 'actions.execute',
   'ssis.execute', 'activity.kill', 'bigquery.account', 'bigquery.projects',
   'bigquery.copyToTable', 'bigquery.windowedProfile',
   'query.execute', 'query.executeMulti', 'query.attach', 'results.remoteQuery'
@@ -2226,7 +2226,7 @@ app.whenReady().then(async () => {
       // An Object Explorer load, a script, an object action, an SSIS Catalog read or write, a session's Details, a waiting
       // language lookup/completion/hover with a requestId, or a connect with a requestId is registered before it is sent, so its cancel
       // channel can always find it.
-      const languageRequestId = method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' || method === 'language.resolveStatement' || method === 'language.formatSql' || method === 'language.queryHints' ? (validated as { requestId?: string }).requestId : undefined
+      const languageRequestId = method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' || method === 'language.resolveStatement' || method === 'language.formatSql' || method === 'language.queryHints' || method === 'language.describeOutput' ? (validated as { requestId?: string }).requestId : undefined
       const cancellable = cancellableRequests(method, { explorer: explorerRequests, scripting: scriptingRequests, actions: actionRequests, ssis: ssisRequests, activity: activityRequests, connections: connectionRequests, language: languageRequests, queryStore: queryStoreRequests, bigQueryProfile: bigQueryProfileRequests }, prepared.context?.requestId, languageRequestId)
       const load = cancellable?.begin(prepared.context?.requestId ?? languageRequestId ?? (validated as RpcMethods['explorer.children' | 'explorer.index' | 'explorer.search' | 'explorer.peek' | 'explorer.peekDependencies' | 'explorer.peekDefinition' | 'explorer.dependencies' | 'scripting.script' | 'actions.describe' | 'actions.script' | 'actions.execute' | 'ssis.describe' | 'ssis.execute' | 'ssis.catalogSetup' | 'ssis.execution' | 'ssis.packageRuns' | 'activity.details' | 'activity.sessionPlan' | 'activity.bufferPoolSnapshot' | 'deadlocks.list' | 'deadlocks.get' | 'queryStore.query' | 'bigquery.windowedProfile']['params']).requestId)
       // A long action's STATS progress goes back only to the window that sent it (varia:actions-progress).

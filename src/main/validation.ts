@@ -41,6 +41,7 @@ import { agentErrorLogsResultSchema, agentErrorLogsSchema } from '../shared/agen
 import { languageParseResultSchema, languageParseSchema } from '../shared/agent/parse.ts'
 import { languageCloseSchema, languageRequestSchema, languageCompleteRequestSchema, languageHoverRequestSchema, languageDiagnosticsRequestSchema, languageCompletionsSchema, languageHoverSchema, languageStatusSchema, languageRefreshRequestSchema, languageRefreshResultSchema, languageDiagnosticResultSchema, languageDefinitionSchema } from '../shared/language-service'
 import { matchesQueryHintsRequest, queryHintsRequestSchema, queryHintsResultSchema, type QueryHintsResult } from '../shared/query-hints/ipc'
+import { describeOutputRequestSchema, describeOutputResultSchema, matchesDescribeRequest, type DescribeOutputResult } from '../shared/query-hints/describe'
 export {
   queryHistoryClearSchema,
   queryHistoryDeleteSchema,
@@ -126,6 +127,7 @@ export const requestSchemas = {
   'language.hover': languageHoverRequestSchema,
   'language.diagnostics': languageDiagnosticsRequestSchema,
   'language.queryHints': queryHintsRequestSchema,
+  'language.describeOutput': describeOutputRequestSchema,
   'language.refresh': languageRefreshRequestSchema,
   'language.close': languageCloseSchema,
   'language.definition': languageRequestSchema,
@@ -285,6 +287,7 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
   'language.hover': languageHoverSchema,
   'language.diagnostics': languageDiagnosticResultSchema,
   'language.queryHints': queryHintsResultSchema,
+  'language.describeOutput': describeOutputResultSchema,
   'language.refresh': languageRefreshResultSchema,
   'language.close': z.object({ closed: z.boolean() }).strict(),
   'language.definition': languageDefinitionSchema,
@@ -360,6 +363,10 @@ export function validateResult(method: RpcMethod, value: unknown, params?: unkno
   if (!schema) return value
   const parsed = schema.safeParse(value)
   if (!parsed.success) throw new Error('The backend sent an invalid answer.')
+  if (method === 'language.describeOutput') {
+    const request = describeOutputRequestSchema.safeParse(params)
+    if (!request.success || !matchesDescribeRequest(parsed.data as DescribeOutputResult, request.data)) throw new Error('The backend sent an invalid answer.')
+  }
   if (method === 'language.queryHints') {
     const request = queryHintsRequestSchema.safeParse(params)
     if (!request.success || !matchesQueryHintsRequest(parsed.data as QueryHintsResult, request.data)) throw new Error('The backend sent an invalid answer.')

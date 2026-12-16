@@ -29,6 +29,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     private readonly Dictionary<string, QueryHintType?> variables = new(StringComparer.Ordinal);
     private string? database = target;
     private bool? quotedIdentifiers;
+    private QueryHintSpan? describeCandidate;
 
     private bool oversized;
     private bool OverBudget => oversized || slots.Count > QueryHintBuilder.MaxItems || edges.Count > QueryHintBuilder.MaxEdges - starLinks;
@@ -37,9 +38,11 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     {
         if (request.Families.Any(f => !QueryHintRequest.IsInspection(f) && !QueryHintRequest.IsStar(f) && f is not
             ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage" or
-                "argument" or "relationship" or "partialKey" or "implicitConversion" or "narrowing")))
+                "argument" or "relationship" or "partialKey" or "implicitConversion" or "narrowing" or "describeSchema")))
             facts.Incomplete("unsupported");
-        if (!Projections && !inserts && !sets && !Track && !starLabels && !ReviewEnabled) return;
+        var local = Projections || inserts || sets || Track || starLabels || ReviewEnabled;
+        var describe = request.MayDescribe;
+        if (!local && !describe) return;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
         var tokens = parser.GetTokenStream(new StringReader(request.Text), out var lexErrors);
         token.ThrowIfCancellationRequested();
@@ -50,6 +53,8 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             facts.Incomplete("unsupported");
             return;
         }
+        if (describe) describeCandidate = DescribeRead.Match(script, tokens, token)?.Statement;
+        if (!local && describeCandidate is null) return;
         Plan(script);
         if (OverBudget || catalog?.Resolve() == false)
         {
@@ -144,7 +149,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                         break;
                     case SelectStatement { Into: null } select:
                         InvalidateAssignments(select.QueryExpression);
-                        if ((Projections || sets || Track || starLabels) && InFocus(select)) Select(select);
+                        if ((Projections || sets || Track || starLabels || describeCandidate is not null) && InFocus(select)) Select(select);
                         Review(select, first);
                         break;
                     case InsertStatement { InsertSpecification.InsertSource: SelectInsertSource or ValuesInsertSource } insert:
@@ -192,9 +197,11 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
         if (select.QueryExpression is QuerySpecification query && SimpleProjection(query))
         {
             var wildcard = (trace || lineage || starLabels) && HasStar(query);
-            if (!Projections && !Track && !wildcard) return;
+            var span = Span(select);
+            var candidate = span == describeCandidate;
+            if (!Projections && !Track && !wildcard && !candidate) return;
             var scope = slots.Count;
-            slots.Add((new(scope, "scope", Span(select), ReturnsRows: true), null));
+            slots.Add((new(scope, "scope", span, ReturnsRows: true, DescribeCandidate: candidate ? true : null), null));
             // A wildcard-only request needs just the direct local shape. Keep the full declaration
             // binder for column type inheritance and for trace, even alongside a wildcard.
             var standalone = wildcard && !Projections && !Track;

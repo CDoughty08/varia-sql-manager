@@ -224,9 +224,10 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
 export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage',
   'starCount', 'starPreview', 'starAction', 'argument', 'relationship', 'partialKey', 'implicitConversion', 'narrowing',
   'cteColumns', 'cteReferences', 'cteSchema', 'tempColumns', 'tempReads', 'tempWrites', 'tempSchema',
-  'objectKind', 'objectColumns', 'objectIndexes', 'objectPeek'] as const
+  'objectKind', 'objectColumns', 'objectIndexes', 'objectPeek', 'describeSchema'] as const
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
+  'textEditor.queryHints.describeSchema.scope',
   'textEditor.queryHints.appearance.hideEditing',
   'textEditor.queryHints.trace.priority'
 ])
