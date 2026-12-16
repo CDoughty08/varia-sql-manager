@@ -370,15 +370,21 @@ type LineNoticeScope = 'document' | 'range'
 interface LineNotice {
   readonly severity: ToastInput['severity']
   readonly message: string
-  /** The first skipped statement's line when the notice was raised; its mark then follows later edits. */
+  /** The first skipped statement's line when the notice was raised (or put back); its mark then follows later edits. */
   readonly firstLine: number
   /** The last skipped statement's last line then, so a clean range run can tell it covered every statement named. */
   readonly lastLine: number
   readonly target?: editor.IStandaloneCodeEditor
   readonly docId?: string
 }
+/** An editor's notice that names lines at one moment, with the lines its mark had followed the statements to by then. */
+interface CapturedLineNotice {
+  readonly notice: LineNotice
+  readonly firstLine: number
+  readonly lastLine: number
+}
 /** An editor's notices that name lines at one moment, so an undone format can put them back as they were. */
-type LineNoticeState = Readonly<Record<LineNoticeScope, LineNotice | undefined>>
+type LineNoticeState = Readonly<Record<LineNoticeScope, CapturedLineNotice | undefined>>
 
 /**
  * Renderer service coordinating SQL formatting profiles, scoped defaults, hardened `.varia-format.json`
@@ -692,23 +698,34 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     if (!mark.model.isDisposed() && typeof mark.model.deltaDecorations === 'function') mark.model.deltaDecorations([...mark.decorationIds], [])
   }
 
+  /**
+   * The editor's notices that name lines, each with where its mark has followed the statements it names: edits since it
+   * was raised (lines typed above them) move them off the lines the notice first named.
+   */
   private lineNoticeState(model: editor.ITextModel): LineNoticeState {
-    return { document: this.lineNotices.document.get(model), range: this.lineNotices.range.get(model) }
+    const capture = (scope: LineNoticeScope): CapturedLineNotice | undefined => {
+      const notice = this.lineNotices[scope].get(model)
+      if (!notice) return undefined
+      const mark = this.skippedSpanMarks.get(this.formatNoticeKey(model, scope))
+      const tracked = mark?.decorationIds[0] !== undefined ? model.getDecorationRange?.(mark.decorationIds[0]) : null
+      return { notice, firstLine: tracked?.startLineNumber ?? notice.firstLine, lastLine: tracked?.endLineNumber ?? notice.lastLine }
+    }
+    return { document: capture('document'), range: capture('range') }
   }
 
   /**
    * Puts the editor's notices that name lines back as they were `before` a format whose report changed them (to `after`),
    * when that format is undone (a save prompt cancelled after format on save): its line numbers describe a layout the
-   * editor no longer has. A notice dismissed or cleared since stays gone. The text is back as it was, so a restored
-   * notice's Go to statement is placed at the line it named.
+   * editor no longer has. A notice dismissed or cleared since stays gone. The text is back as it was just before the
+   * format, so a restored notice's mark goes on the lines its old mark had followed the statements to by then.
    */
   private restoreLineNotices(model: editor.ITextModel, before: LineNoticeState, after: LineNoticeState): void {
     for (const scope of ['document', 'range'] as const) {
-      const notice = before[scope]
+      const prior = before[scope]
       const current = this.lineNotices[scope].get(model)
-      if (current !== after[scope] || current === notice) continue
-      if (notice === undefined) this.dismissLineNotice(model, scope)
-      else this.raiseLineNotice(model, scope, notice)
+      if (current !== after[scope]?.notice || current === prior?.notice) continue
+      if (prior === undefined) this.dismissLineNotice(model, scope)
+      else this.raiseLineNotice(model, scope, { ...prior.notice, firstLine: prior.firstLine, lastLine: prior.lastLine })
     }
   }
 

@@ -5334,4 +5334,78 @@ describe('Skipped spans name the lines the user sees (large GoogleSQL scripts)',
       notifications.dispose()
     }
   })
+
+  it('puts a warning back after a cancelled save on the lines its mark had followed the statements to, not the ones it first named', async () => {
+    const notifications = new NotificationService()
+    const formatSql = vi.fn()
+    const svc = new SqlFormattingService({ formatSql } as unknown as SqlFormattingApi, makeSettings({ 'textEditor.sqlFormatting.formatOnSave': true }), notifications)
+    const source = Array.from({ length: 20 }, (_, i) => `select ${i + 1};`).join('\n')
+    const m = createFakeModel(source)
+    const record = m.model as unknown as Record<string, unknown>
+    // Marks keep a start and end line; the edit below moves them as Monaco's decorations would.
+    const marks = new Map<string, { start: number; end: number }>()
+    let nextMark = 0
+    record.deltaDecorations = vi.fn((old: string[], next: { range: { startLineNumber: number; endLineNumber: number } }[]) => {
+      for (const id of old) marks.delete(id)
+      return next.map(d => { const id = `m${++nextMark}`; marks.set(id, { start: d.range.startLineNumber, end: d.range.endLineNumber }); return id })
+    })
+    record.getDecorationRange = (id: string) => {
+      const mark = marks.get(id)
+      return mark ? { startLineNumber: mark.start, startColumn: 1, endLineNumber: mark.end, endColumn: 1 } : null
+    }
+    let undoTo = ''
+    Object.assign(m.model, { undo: () => m.setValue(undoTo) })
+    const ed = createFakeCodeEditor(m.model)
+    const setPosition = (ed.editor as unknown as { setPosition: ReturnType<typeof vi.fn> }).setPosition
+    const doc: QueryDocument = { id: 'moved-notice', name: 'Moved.sql', dirty: true, savedVersionId: null, database: 'master' }
+    const skipping = (formattedSql: string, from: number, to: number, formattedFrom?: number) => ({ ok: true, value: makeFormatResult(formattedSql, {
+      changed: formattedSql !== m.model.getValue(),
+      report: { skippedSpans: [{ ...span(from, to), ...formattedFrom ? { formattedStartLine: formattedFrom, formattedEndLine: formattedFrom + to - from } : {} }] } as unknown as FormatSqlResult['report']
+    }) })
+    const keyed = () => notifications.getSnapshot().visible.filter(toast => toast.key !== undefined)
+    const goTo = (toast: { actions?: readonly { label: string; run: () => void }[] }) => {
+      setPosition.mockClear()
+      toast.actions!.find(a => a.label === 'Go to statement')!.run()
+      return setPosition.mock.calls.at(-1)?.[0]
+    }
+    try {
+      // Format Document skips lines 10-12; Format Selection skips lines 3-4.
+      formatSql.mockResolvedValueOnce(skipping(source, 10, 12))
+      await svc.formatDocument(ed.editor, doc)
+      ed.setSelection({ startLineNumber: 1, startColumn: 1, endLineNumber: 20, endColumn: 11 })
+      formatSql.mockResolvedValueOnce(skipping(source, 3, 4))
+      await svc.formatSelection(ed.editor, doc)
+      expect(keyed().map(toast => toast.key)).toEqual([expect.stringContaining('moved-notice'), expect.stringMatching(/:range$/)])
+
+      // Three lines typed at the top move both statements, and their marks with them.
+      const edited = `\n\n\n${source}`
+      m.setValue(edited)
+      for (const mark of marks.values()) { mark.start += 3; mark.end += 3 }
+      expect(goTo(keyed()[0]!)).toEqual({ lineNumber: 13, column: 1 })
+
+      // The save formats, its report replaces both warnings, and the cancelled prompt undoes the format.
+      undoTo = edited
+      formatSql.mockResolvedValueOnce(skipping(edited.toUpperCase(), 13, 15, 13))
+      const rollback = await svc.maybeFormatOnSave(doc, m.model, ed.editor)
+      expect(keyed().map(toast => toast.message)).toEqual([expect.stringMatching(/^Formatted SQL \(Skipped 1 /)])
+      rollback!()
+      expect(m.model.getValue()).toBe(edited)
+
+      // Go to statement lands where the statements are now, not on the lines the warnings first named.
+      const restored = keyed()
+      expect(restored.map(toast => toast.key)).toEqual([expect.stringContaining('moved-notice'), expect.stringMatching(/:range$/)])
+      expect(goTo(restored[0]!)).toEqual({ lineNumber: 13, column: 1 })
+      expect(goTo(restored[1]!)).toEqual({ lineNumber: 6, column: 1 })
+      expect([...marks.values()]).toEqual(expect.arrayContaining([{ start: 13, end: 15 }, { start: 6, end: 7 }]))
+
+      // A clean Format Selection over where the range warning's statements are now (lines 6-7) covers it.
+      ed.setSelection({ startLineNumber: 6, startColumn: 1, endLineNumber: 7, endColumn: 10 })
+      formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult('select 3;\nselect 4;') })
+      await svc.formatSelection(ed.editor, doc)
+      expect(keyed().map(toast => toast.key)).toEqual([expect.stringContaining('moved-notice')])
+    } finally {
+      svc.dispose()
+      notifications.dispose()
+    }
+  })
 })
