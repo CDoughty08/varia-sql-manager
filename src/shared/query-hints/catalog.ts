@@ -29,13 +29,13 @@ export const queryHintCatalog = {
   starCount: { ...inline, topic: 'exploreSchema', label: 'Wildcard column count', sample: '24 columns' },
   starPreview: { ...inline, topic: 'exploreSchema', label: 'Wildcard column list', sample: 'Preview columns' },
   starAction: { ...inline, topic: 'exploreSchema', label: 'Expand wildcard', sample: 'Expand *' },
-  relationship: { ...inline, topic: 'exploreSchema', label: 'Join relationship', sample: 'Orders.CustomerId → Customers.Id' },
+  relationship: { ...inline, topic: 'exploreSchema', label: 'Join relationship', sample: 'Enforced FK · FK_Sales · o → c · Unique target' },
   partialKey: { ...inline, topic: 'exploreSchema', label: 'Partial composite key', sample: 'FK also uses TenantId' },
   setMapping: { ...inline, topic: 'reviewImports', label: 'Set operation mapping', sample: '→ CustomerId' },
   trace: { ...inline, topic: 'reviewImports', label: 'Trace column references', sample: 'Orders.Total → Revenue' },
 
   run: { ...explicit, label: 'Run statement', sample: 'Run this statement' },
-  describeSchema: { ...explicit, providers: sqlServerOnly, label: 'Describe output schema', sample: 'Describe output schema' },
+  describeSchema: { ...explicit, providers: sqlServerOnly, label: 'Describe output schema', sample: 'Describe schema…' },
   lastRun: { ...statement, topic: 'reviewExecution', label: 'Last run', sample: 'Ran 2 minutes ago' },
   duration: { ...statement, topic: 'reviewExecution', label: 'Execution duration', sample: '42 ms' },
   rowCount: { ...statement, topic: 'reviewExecution', label: 'Row count', sample: '120 rows returned' },
@@ -43,27 +43,32 @@ export const queryHintCatalog = {
   viewHistory: { ...statement, topic: 'reviewExecution', label: 'View query history', sample: 'View in history' },
   viewPlan: { ...statement, topic: 'reviewExecution', label: 'View execution plan', sample: 'View actual plan' },
   viewJob: { ...statement, topic: 'reviewExecution', providers: bigQueryOnly, label: 'View BigQuery job', sample: 'View job' },
-  cteColumns: { ...statement, topic: 'exploreSchema', label: 'CTE column count', sample: '4 columns' },
-  cteReferences: { ...statement, topic: 'exploreSchema', label: 'CTE references', sample: '2 references' },
-  cteSchema: { ...statement, topic: 'exploreSchema', label: 'CTE schema', sample: 'View CTE schema' },
-  ctePreview: { ...explicit, label: 'Preview CTE data', sample: 'Review CTE query' },
-  tempColumns: { ...statement, topic: 'exploreSchema', label: 'Temporary table column count', sample: '3 columns' },
-  tempReads: { ...statement, topic: 'exploreSchema', label: 'Temporary table reads', sample: '3 reads' },
-  tempWrites: { ...statement, topic: 'exploreSchema', label: 'Temporary table writes', sample: '1 write' },
-  tempSchema: { ...statement, topic: 'exploreSchema', label: 'Temporary table schema', sample: 'View table schema' },
-  objectKind: { ...statement, topic: 'exploreSchema', label: 'Object kind', sample: 'Table' },
-  objectColumns: { ...statement, topic: 'exploreSchema', label: 'Object column count', sample: '8 columns' },
-  objectIndexes: { ...statement, topic: 'exploreSchema', providers: sqlServerOnly, label: 'Object index count', sample: '2 indexes' },
-  objectPeek: { ...statement, topic: 'exploreSchema', label: 'Peek at object', sample: 'Peek at Orders' },
-  scanBytes: { ...statement, topic: 'reviewExecution', providers: bigQueryOnly, label: 'Estimated bytes scanned', sample: 'Estimated 5 GiB' },
+  cteColumns: { ...statement, topic: 'exploreSchema', label: 'CTE column count', sample: 'sales · 4 columns' },
+  cteReferences: { ...statement, topic: 'exploreSchema', label: 'CTE references', sample: 'sales · 2 references' },
+  cteSchema: { ...statement, topic: 'exploreSchema', label: 'CTE schema', sample: 'sales · View schema' },
+  ctePreview: { ...explicit, label: 'Preview CTE data', sample: 'Preview CTE sales' },
+  tempColumns: { ...statement, topic: 'exploreSchema', label: 'Temporary table column count', sample: '#stage · 3 columns' },
+  tempReads: { ...statement, topic: 'exploreSchema', label: 'Temporary table reads', sample: '#stage · 3 read statements' },
+  tempWrites: { ...statement, topic: 'exploreSchema', label: 'Temporary table writes', sample: '#stage · 1 write statement' },
+  tempSchema: { ...statement, topic: 'exploreSchema', label: 'Temporary table schema', sample: '#stage · View schema' },
+  objectKind: { ...statement, topic: 'exploreSchema', label: 'Object kind', sample: 'Orders · table' },
+  objectColumns: { ...statement, topic: 'exploreSchema', label: 'Object column count', sample: 'Orders · 8 columns' },
+  objectIndexes: { ...statement, topic: 'exploreSchema', providers: sqlServerOnly, label: 'Object index count', sample: 'Orders · 2 indexes' },
+  objectPeek: { ...statement, topic: 'exploreSchema', label: 'Peek at object', sample: 'Peek Orders' },
+  scanBytes: { ...statement, topic: 'reviewExecution', providers: bigQueryOnly, label: 'Estimated bytes scanned', sample: 'Estimated 5.00 GiB' },
   scanCost: { ...statement, topic: 'reviewExecution', providers: bigQueryOnly, label: 'Estimated scan cost', sample: 'Estimated $0.03' },
   estimateDetails: { ...statement, topic: 'reviewExecution', providers: bigQueryOnly, label: 'Estimate details', sample: 'View estimate' }
 } as const satisfies Record<string, QueryHintDescriptor>
 
 export type QueryHintId = keyof typeof queryHintCatalog
 export function queryHintSample(id: QueryHintId, provider?: ProviderId): string {
-  if (id === 'viewPlan' && provider === 'bigquery') return 'Check plan'
-  return id === 'outputType' && provider === 'bigquery' ? 'INT64' : queryHintCatalog[id].sample
+  const sample = queryHintCatalog[id].sample
+  if (provider !== 'bigquery') return sample
+  if (id === 'viewPlan') return 'Check plan'
+  if (id === 'outputType') return 'INT64'
+  if (id === 'relationship') return 'Unenforced FK · FK_Sales · o → c'
+  if (id === 'partialKey') return 'Unenforced FK also uses TenantId'
+  return id.startsWith('temp') ? sample.replace(/^#/, '') : sample
 }
 
 export const queryHintIds = Object.keys(queryHintCatalog) as readonly QueryHintId[]

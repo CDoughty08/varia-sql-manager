@@ -289,6 +289,22 @@ describe('Query Hints in Tools › Options', () => {
     expect(update).not.toHaveBeenCalled()
   })
 
+  it('previews named actions and metadata with the same wording as the editor', async () => {
+    await mount('appearance')
+    for (const [id, label] of Object.entries({
+      describeSchema: 'Describe schema…', ctePreview: 'Preview CTE sales', cteSchema: 'sales · View schema',
+      tempSchema: '#stage · View schema', tempWrites: '#stage · 1 write statement', objectKind: 'Orders · table',
+      objectPeek: 'Peek Orders', scanBytes: 'Estimated 5.00 GiB'
+    })) {
+      await enter(picker(), id)
+      expect(sample('dark').textContent).toBe(label)
+      expect(sample('light').textContent).toBe(label)
+    }
+    expect(queryHintSample('tempSchema', 'bigquery')).toBe('stage · View schema')
+    expect(queryHintSample('relationship', 'bigquery')).toBe('Unenforced FK · FK_Sales · o → c')
+    expect(queryHintSample('partialKey', 'bigquery')).toBe('Unenforced FK also uses TenantId')
+  })
+
   it('preserves unfinished colors and the original guard across hint switches, validation and external updates', async () => {
     const { update, push } = await mount('appearance', { [dark]: '#aabbcc' })
     const ink = sample('dark').style.color

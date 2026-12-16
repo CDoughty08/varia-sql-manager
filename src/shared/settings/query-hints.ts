@@ -190,7 +190,7 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
     const sample = id === 'viewPlan' && option === 'showJobId' ? queryHintSample(id, 'bigquery') + ' · job_123'
       : id === 'outputType' && option === 'depth' ? 'ARRAY<STRUCT<INT64>>'
         : id && page !== 'appearance' && queryHintSample(id, provider)
-    const description = `${guidance ?? label + ' in the query editor.'}${sample ? ' The editor can show ' + sample + '.' : ''}`
+    const description = `${guidance ?? label + ' in the query editor.'}${sample ? ' The editor can show ' + sample + (sample.endsWith('…') ? '' : '.') : ''}`
     const group = provider ? 'Visibility overrides' : hint?.label
     const title = provider ? `${pages[provider]} · ${label}` : undefined
     const keywords = ['CodeLens', 'inlay', id ?? page, key]
