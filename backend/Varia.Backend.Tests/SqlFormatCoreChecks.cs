@@ -54,6 +54,21 @@ internal static class SqlFormatCoreChecks
                 $"Doc.AnchoredVerbatim reports its printed lines ({JsonSerializer.Serialize(eol)}): {string.Join(",", anchored.Anchors?.Select(p => $"{p.Key}={p.Value}") ?? [])} in\n{anchored.Text}");
         }
 
+        // Laid-out anchored content reports the lines its text spans, starting past a pending trailing line comment that
+        // ends the line before it, and measures as its content when a group decides whether it fits.
+        {
+            var printed = SqlFormatCore.Print(Doc.Concat(
+                Doc.Text("SELECT 1;"),
+                new LineSuffixDoc("-- one", 2, IsLineComment: true),
+                Doc.Anchored(Doc.Concat(Doc.Text("select a"), Doc.HardLine, Doc.Indent(Doc.Text("from t")), Doc.Text(";")), 3),
+                Doc.HardLine,
+                Doc.Group(Doc.Concat(Doc.Text("SELECT"), Doc.Indent(Doc.Concat(Doc.Line, Doc.Anchored(Doc.Text("alpha_beta_gamma"), 4)))))),
+                new DocPrintConfig(MaxLineWidth: 12, IndentSize: 4));
+            var lines = printed.Text.Split('\n');
+            check(printed.Anchors is { Count: 2 } a && a[3] == (2, 3) && a[4] == (5, 5) && lines[1] == "select a" && lines[4] == "    alpha_beta_gamma",
+                $"Doc.Anchored reports its printed lines and measures as its content: {string.Join(",", printed.Anchors?.Select(p => $"{p.Key}={p.Value}") ?? [])} in\n{printed.Text}");
+        }
+
         // 2. Greedy width-driven Fill (IN-list packing)
         var fillParts = new List<Doc>
         {

@@ -33,6 +33,13 @@ internal abstract record Doc
     public static Doc AnchoredVerbatim(string value, int anchorId, int anchorOffset = 0) =>
         string.IsNullOrEmpty(value) ? Empty : new VerbatimDoc(value, anchorId, Math.Clamp(anchorOffset, 0, value.Length));
 
+    /// <summary>
+    /// Laid-out content whose output lines <see cref="SqlFormatCore.Print"/> reports under <paramref name="anchorId"/>
+    /// (<see cref="DocPrintResult.Anchors"/>): from the line its first text lands on to the line its last text ends on.
+    /// </summary>
+    public static Doc Anchored(Doc content, int anchorId) =>
+        content is EmptyDoc || anchorId <= 0 ? content : new AnchorDoc(content, anchorId);
+
     public static Doc BlankLines(int count) => new BlankLinesDoc(Math.Clamp(count, 0, 5));
 
     public static Doc Group(Doc content, bool forceBreak = false) => new GroupDoc(content, forceBreak);
@@ -123,6 +130,18 @@ internal sealed record TextDoc(string Value, bool IsLineComment = false, bool Ow
 internal sealed record VerbatimDoc(string Value, int AnchorId = 0, int AnchorOffset = 0) : Doc
 {
     public override bool HasForcedBreak { get; } = Value.Contains('\n');
+}
+
+/// <summary>Content the printer reports the output lines of (<see cref="Doc.Anchored"/>); it prints as its content.</summary>
+internal sealed record AnchorDoc(Doc Content, int AnchorId) : Doc
+{
+    public override bool HasForcedBreak { get; } = Content.HasForcedBreak;
+}
+
+/// <summary>Where an <see cref="AnchorDoc"/>'s content ends: the printer puts it on its own stack, zero width.</summary>
+internal sealed record AnchorEndDoc(int AnchorId) : Doc
+{
+    public override bool HasForcedBreak => false;
 }
 
 internal sealed record LineDoc(bool Soft, bool Hard) : Doc
@@ -340,6 +359,7 @@ internal static class SqlFormatCore
         var lastWasVerbatim = false;
         var steps = 0;
         Dictionary<int, (int StartLine, int EndLine)>? anchors = null;
+        Dictionary<int, int>? anchorStarts = null;
         // Line breaks before lineScanPos, which is always a line start: later edits only touch the line being written.
         var lineScanPos = 0;
         var lineBreaksBefore = 0;
@@ -587,6 +607,22 @@ internal static class SqlFormatCore
 
                 case AlignDoc align:
                     stack.Add(cmd with { Indent = cmd.Indent.WithAlign(align.Spaces), Doc = align.Content });
+                    break;
+
+                case AnchorDoc anchored:
+                    // A pending trailing line comment ends the current line before the content's first text.
+                    anchorStarts ??= [];
+                    anchorStarts.TryAdd(anchored.AnchorId, CurrentLine() + (HasPendingLineComment(pendingSuffixes) ? 1 : 0));
+                    stack.Add(cmd with { Doc = new AnchorEndDoc(anchored.AnchorId) });
+                    stack.Add(cmd with { Doc = anchored.Content });
+                    break;
+
+                case AnchorEndDoc anchorEnd:
+                    if (anchorStarts is not null && anchorStarts.Remove(anchorEnd.AnchorId, out var anchorStart))
+                    {
+                        anchors ??= [];
+                        anchors.TryAdd(anchorEnd.AnchorId, (anchorStart, Math.Max(anchorStart, CurrentLine())));
+                    }
                     break;
 
                 case GroupDoc group:
@@ -1055,6 +1091,11 @@ internal static class SqlFormatCore
                 case AlignDoc align:
                     stack.Push(align.Content);
                     break;
+                case AnchorDoc anchored:
+                    stack.Push(anchored.Content);
+                    break;
+                case AnchorEndDoc:
+                    break;
                 case GroupDoc group:
                     if (group.ForceBreak) return false;
                     stack.Push(group.Content);
@@ -1182,6 +1223,11 @@ internal static class SqlFormatCore
                 case AlignDoc align:
                     probe.Push(new ProbeFrame(frame.Mode, align.Content));
                     break;
+                case AnchorDoc anchored:
+                    probe.Push(new ProbeFrame(frame.Mode, anchored.Content));
+                    break;
+                case AnchorEndDoc:
+                    break;
                 case GroupDoc group:
                     if (group.ForceBreak) return false;
                     probe.Push(new ProbeFrame(Mode.Flat, group.Content));
@@ -1265,6 +1311,11 @@ internal static class SqlFormatCore
                 case AlignDoc align:
                     lookahead.Push(new ProbeFrame(c.Mode, align.Content));
                     break;
+                case AnchorDoc anchored:
+                    lookahead.Push(new ProbeFrame(c.Mode, anchored.Content));
+                    break;
+                case AnchorEndDoc:
+                    break;
                 case GroupDoc group:
                     lookahead.Push(new ProbeFrame(group.ForceBreak ? Mode.Break : Mode.Flat, group.Content));
                     break;
@@ -1324,6 +1375,11 @@ internal static class SqlFormatCore
                     break;
                 case AlignDoc align:
                     probe.Push(align.Content);
+                    break;
+                case AnchorDoc anchored:
+                    probe.Push(anchored.Content);
+                    break;
+                case AnchorEndDoc:
                     break;
                 case GroupDoc group:
                     if (group.ForceBreak) return false;
