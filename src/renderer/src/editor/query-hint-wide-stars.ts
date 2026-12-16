@@ -21,12 +21,12 @@ function visible(context: Context, hint: CostHygieneHint, caret: number, selecti
   if (!site || site.usesDefaults && context.unverifiedDefaults || site.start > start || site.end < end ||
     site.end > model.getValueLength() || start < 0 || start >= end ||
     !settings[`textEditor.queryHints.starAction.${site.qualified ? 'qualified' : 'bare'}`] || context.existing(hint.span)) return false
-  const atLineEnd = () => {
+  const atStatementBoundary = () => {
     const { lineNumber, column } = model.getPositionAt(caret)
-    return column === model.getLineMaxColumn(lineNumber)
+    return column === model.getLineMaxColumn(lineNumber) || /\s/.test(model.getLineContent(lineNumber).charAt(column - 1))
   }
   return showsHint(settings, 'starAction', view, {
-    smart: true, current: site.start <= caret && (caret < site.end || caret === site.end && atLineEnd()),
+    smart: true, current: site.start <= caret && (caret < site.end || caret === site.end && atStatementBoundary()),
     selected: selections.some(s => s.start !== s.end && s.start < end && s.end > start),
     hasSelection: selections.some(s => s.start !== s.end)
   })

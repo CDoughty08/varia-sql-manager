@@ -794,7 +794,8 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       if (!estimate || this.entries.get(tabId) !== entry || this.connection(tabId)?.id !== connection.id) return true
       return this.prompts(connection, estimate, entry, signal, rerunOf)
     }
-    if (prebuiltParams?.proof && prebuiltParams.proof.revision !== this.deps.parameters?.parameterRevision(tabId)) {
+    const captured = prebuiltParams?.proof?.revision ?? prebuiltParams?.bindingRevision
+    if (captured !== undefined && captured !== this.deps.parameters?.parameterRevision(tabId)) {
       // Ordinary Execute captured these values before the safety check. Price exactly that payload
       // without retiring the newer binding’s diagnostic, timer or cache, even on cancellation.
       if (sql.length > dryRunLimits.characters) return true

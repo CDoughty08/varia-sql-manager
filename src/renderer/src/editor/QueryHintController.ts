@@ -87,7 +87,7 @@ interface Slot {
   clock?: Timer
   frame?: number
   cursor?: string
-  selectionRevision: number
+  navigationRevision: number
   hold?: Timer
   held: boolean
   reveal: boolean
@@ -322,7 +322,7 @@ export class QueryHintController implements Disposable {
       if (!this.disposed) this.demandChanged.emit()
     }
     const slot: Slot = {
-      editor: instance, page, dispose: release, visible: false, composing: false, held: false, reveal: false, selectionRevision: 0,
+      editor: instance, page, dispose: release, visible: false, composing: false, held: false, reveal: false, navigationRevision: 0,
       trace: new QueryHintTrace(instance, this.deps.quickInput, (graph, ownerOnly) => !!slot.binding &&
         this.deps.documents.getSnapshot().activeId === slot.binding.id && this.target(slot.binding.id) === slot &&
         slot.binding.model.getVersionId() === graph.version && (slot.stars && !ownerOnly
@@ -342,7 +342,12 @@ export class QueryHintController implements Disposable {
       instance.onDidChangeModelLanguage(sync),
       instance.onDidChangeModelContent(() => this.edited(slot)),
       instance.onDidChangeCursorSelection(({ selection, secondarySelections }) => {
-        if (slot.binding) slot.selectionRevision++
+        if (slot.binding) slot.navigationRevision++
+        if (slot.wideApproval) {
+          // A round trip before the next frame needs a fresh action, even at the original caret.
+          slot.wideApproval = undefined
+          slot.cursor = undefined
+        }
         slot.trace.selectionChanged(selection, secondarySelections.length > 0)
         if (slot.batchPicker && !slot.batchPicker.current()) this.closePicker(slot)
         this.queue(slot)
@@ -569,9 +574,10 @@ export class QueryHintController implements Disposable {
     slot.watch = undefined
   }
 
-  // Run and Preview CTE share the same review. A newer gesture also retires a pending
-  // resolution or dispatch approval, even if the new review is cancelled.
+  // A newer review supersedes pending result navigation and any previous resolution
+  // or dispatch approval, even if the new review is cancelled.
   private async reviewExecution(slot: Slot, current: () => boolean, review: (signal: AbortSignal) => Promise<void>) {
+    this.runAction = undefined
     const previous = this.runIntent
     const intent = { slot, current, stop: new AbortController() }
     this.runIntent = intent
@@ -815,20 +821,21 @@ export class QueryHintController implements Disposable {
         const jobPlan = kind === 'viewPlan' && run.provider === 'bigquery'
         const action = { id, kind }
         this.runAction = action
-        if (kind === 'viewResults' && run.kind === 'batch' && target === undefined) {
-          this.pickBatchResult(slot, binding, runs, run, () => this.runAction === action)
-          return
-        }
         const mode = this.mode(id, kind), revision = settings.getSnapshot().revision
-        const selectionRevision = slot.selectionRevision
-        // A graph or clock repaint may replace the label. Keep the newest click across paints,
-        // but moving away and back or restoring an override must never revive a dismissed lookup.
-        const allowed = () => action === this.runAction && !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
-          slot.selectionRevision === selectionRevision && settings.getSnapshot().revision === revision &&
-          !model.isDisposed() && model.getVersionId() === version &&
+        const navigationRevision = slot.navigationRevision
+        this.runIntent?.stop.abort()
+        // Opening the destination can park the editor. Keep the newest click through that
+        // transition and clock repaints, but never revive a dismissed reveal or selection.
+        const ownsClick = () => action === this.runAction && slot.navigationRevision === navigationRevision
+        const allowed = () => ownsClick() && !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
+          settings.getSnapshot().revision === revision && !model.isDisposed() && model.getVersionId() === version &&
           (slot.binding ? slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
             this.view(slot, binding).reveal === view.reveal && samePosition()
             : !jobPlan || this.deps.documents.getSnapshot().activeId !== id)
+        if (kind === 'viewResults' && run.kind === 'batch' && target === undefined) {
+          if (allowed()) this.pickBatchResult(slot, binding, runs, run, ownsClick)
+          return
+        }
         const open = async (part?: number) => {
           if (!allowed() || runs.evidence(id, model) !== run) return
           const args: [] | [number] = part === undefined ? [] : [part]
@@ -997,6 +1004,7 @@ export class QueryHintController implements Disposable {
     if (!slot?.binding) return false
     const tab = this.tab(slot.binding)
     tab.muted = !tab.muted
+    if (this.runAction?.id === id) this.runAction = undefined
     tab.cteRevision = (tab.cteRevision ?? 0) + 1
     tab.runRevision++
     for (const other of this.slots.values()) if (other.binding?.id === id) {
@@ -1012,9 +1020,10 @@ export class QueryHintController implements Disposable {
   toggleReveal(id: string) {
     const slot = this.target(id)
     if (!slot || this.isMuted(id)) return false
+    const revealed = slot.reveal || slot.held
     slot.reveal = !slot.reveal
     this.release(slot)
-    this.sync(slot)
+    if (revealed !== slot.reveal) this.revealChanged(slot)
     return true
   }
 
@@ -1147,7 +1156,7 @@ export class QueryHintController implements Disposable {
 
   // A retained run can paint before the local graph arrives after returning from history.
   // The picker owns that exact run and selection independently of later label repaints.
-  private pickBatchResult(slot: Slot, binding: Binding, runs: QueryRunEvidenceService, run: QueryRunEvidence, latest: () => boolean) {
+  private pickBatchResult(slot: Slot, binding: Binding, runs: QueryRunEvidenceService, run: QueryRunEvidence, ownsClick: () => boolean) {
     const { id, model } = binding
     const { settings, documents, notifications } = this.deps
     const { values, revision } = settings.getSnapshot()
@@ -1155,7 +1164,7 @@ export class QueryHintController implements Disposable {
     const selections = slot.editor.getSelections(), version = model.getVersionId()
     if (!selections) return
     const current = () => {
-      if (!latest() || this.disposed || slot.binding !== binding || documents.getSnapshot().activeId !== id || this.target(id) !== slot ||
+      if (!ownsClick() || this.disposed || slot.binding !== binding || documents.getSnapshot().activeId !== id || this.target(id) !== slot ||
         model.getVersionId() !== version || settings.getSnapshot().revision !== revision || this.isMuted(id) ||
         this.mode(id, 'viewResults') !== mode || this.isRevealed(id) !== revealed) return false
       const live = slot.editor.getSelections()
@@ -1234,11 +1243,16 @@ export class QueryHintController implements Disposable {
     })
   }
 
+  private revealChanged(slot: Slot) {
+    slot.navigationRevision++
+    this.sync(slot)
+  }
+
   private clearReveal(slot: Slot) {
     const repaint = slot.reveal || slot.held
     this.release(slot)
     slot.reveal = false
-    if (repaint) this.sync(slot)
+    if (repaint) this.revealChanged(slot)
   }
 
   blur(owner?: Window) {
@@ -1270,7 +1284,7 @@ export class QueryHintController implements Disposable {
         slot.hold = undefined
         if (!slot.binding || !slot.editor.hasTextFocus() || this.deps.quickInput.visible || this.isMuted(slot.binding.id)) return
         slot.held = true
-        this.sync(slot)
+        if (!slot.reveal) this.revealChanged(slot)
       }, 300)
     }
   }
@@ -1281,9 +1295,9 @@ export class QueryHintController implements Disposable {
   }
 
   private endHold(slot: Slot) {
-    const repaint = slot.held
+    const repaint = slot.held && !slot.reveal
     this.release(slot)
-    if (repaint) this.sync(slot)
+    if (repaint) this.revealChanged(slot)
   }
 
   dispose() {

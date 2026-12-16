@@ -1,5 +1,5 @@
 import { formatBytes } from '../bigquery/cost'
-import { findStarsInQuery, matchesStarPath, selectedStarSources, starPathKey, type ExpandStarDefaults, type StarFromSource, type StarTarget } from '../completion/expand-star'
+import { findStarsInQuery, matchesStarPath, selectedStarSources, starPathKey, supportsBigQueryStarShape, type ExpandStarDefaults, type StarFromSource, type StarTarget } from '../completion/expand-star'
 import type { IndexLookup, TextSpan } from '../completion/model'
 import { languageLookupLimits, type LanguageLookupAnswer, type LanguageLookupObject, type LanguageLookupPath } from '../language-lookup'
 import { googleSqlReservedKeywords } from './catalog'
@@ -1070,7 +1070,7 @@ export async function analyzeBigQueryCostHygieneResult(
     // For t.* rule out a same-named STRUCT field in every input before treating t as an alias.
     const qualifier = star.qualifier?.[0]?.toLowerCase()
     const ranges = new Set<string>()
-    const editable = !star.inExists && !(usesDefaults && changesDefaults) && star.sources.every(src => {
+    const editable = !star.inExists && !(usesDefaults && changesDefaults) && supportsBigQueryStarShape(star, targetSources) && star.sources.every(src => {
       if (src.kind !== 'object') return false
       // A preceding range variable can make sales.items an implicit UNNEST even when a
       // catalog table has exactly that path. Its columns cannot authorize a replacement.

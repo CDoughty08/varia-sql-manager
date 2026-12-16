@@ -403,18 +403,9 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
       maxReplacementCharacters: languageLimits.documentCharacters - sql.length + star.span.end - star.span.start
     })
     if (!current()) return false
-    if (expired) {
-      this.deps.notify?.('The cached column list is no longer available. Use the editor Quick Fix to expand SELECT *.', 'info')
-      return false
-    }
-    if ((expanded.status !== 'ok' && expanded.status !== 'capExceeded') || !expanded.replacement || expanded.budgetExceeded) {
-      this.deps.notify?.(expanded.message ?? 'Could not expand SELECT * right now.', 'warning')
-      return false
-    }
     // Preserve the normal confirmation window even when the lookup TTL elapses. A replacement
     // or eviction of any contributing table, including an alias disambiguator, voids the edit.
-    const valid = () => {
-      if (!current()) return false
+    const retained = () => {
       if (!owner) return true
       const cache = this.caches.get(this.cacheKey(target.connection))
       return !!published && !!cache && star.sources.every(source => {
@@ -422,6 +413,15 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
         return !!path && cache.retainsLatest(path, published.answers)
       })
     }
+    if (expired || !retained()) {
+      this.deps.notify?.('The cached column list is no longer available. Use the editor Quick Fix to expand SELECT *.', 'info')
+      return false
+    }
+    if ((expanded.status !== 'ok' && expanded.status !== 'capExceeded') || !expanded.replacement || expanded.budgetExceeded) {
+      this.deps.notify?.(expanded.message ?? 'Could not expand SELECT * right now.', 'warning')
+      return false
+    }
+    const valid = () => current() && retained()
     const handle = prepareStarEdit(this.deps.monaco, model, editor, star, sql.slice(star.span.start, star.span.end), expanded, valid)
     if (!this.deps.confirmExpandStar) {
       this.deps.notify?.('Use the editor Quick Fix to expand SELECT *.', 'warning')
