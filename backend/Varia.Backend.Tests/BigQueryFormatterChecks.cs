@@ -601,15 +601,15 @@ internal static class BigQueryFormatterChecks
 
         // 13. Parse-Failure Policies, Templates/Directives & Range Formatting
         {
-            const string partialBad = "select a from t;\nSELECT * FROM tbl PIVOT(SUM(x) FOR y IN ('a'));\nselect b from u;";
+            const string partialBad = "select a from t;\nSELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);\nselect b from u;";
             var skipRes = Fmt(partialBad, options: new { colLayout = "inline", nlAfterSelect = false },
                 behavior: new { parseFailurePolicy = "skipStatement", insertFinalNewline = false, verifyFormattingOutput = true });
             check(!skipRes.Aborted && skipRes.Report.Verified && skipRes.Report.Idempotent
                 && skipRes.FormattedSql.Contains("SELECT a\nFROM t;", StringComparison.Ordinal)
-                && skipRes.FormattedSql.Contains("PIVOT(SUM(x) FOR y IN ('a'));", StringComparison.Ordinal)
+                && skipRes.FormattedSql.Contains("SELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);", StringComparison.Ordinal)
                 && skipRes.FormattedSql.Contains("SELECT b\nFROM u;", StringComparison.Ordinal)
                 && skipRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
-                $"parseFailurePolicy=skipStatement formats valid sibling statements and preserves unsupported PIVOT verbatim (got:\n{skipRes.FormattedSql})");
+                $"parseFailurePolicy=skipStatement formats valid sibling statements and preserves an unsupported GRAPH_TABLE query verbatim (got:\n{skipRes.FormattedSql})");
 
             var abortRes = Fmt(partialBad,
                 behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
@@ -936,10 +936,10 @@ internal static class BigQueryFormatterChecks
             var h6Range = Fmt("BEGIN\n  select a from t;\nEND;",
                 enabledClasses: new { layout = false, casing = true, normalize = false, rewrite = false },
                 range: new FormatSqlRange(2, 2, 2, 19));
-            var h6Abort = Fmt("select a from t;\nSELECT * FROM tbl PIVOT(SUM(x) FOR y IN ('a'));",
+            var h6Abort = Fmt("select a from t;\nSELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);",
                 enabledClasses: new { layout = false, casing = true, normalize = false, rewrite = false },
                 behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
-            var h6Skip = Fmt("select a from t;\nSELECT * FROM tbl PIVOT(SUM(x) FOR y IN ('a'));",
+            var h6Skip = Fmt("select a from t;\nSELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);",
                 enabledClasses: new { layout = false, casing = true, normalize = false, rewrite = false },
                 behavior: new { parseFailurePolicy = "skipStatement", insertFinalNewline = false, verifyFormattingOutput = true });
             check(!h6Range.Aborted && h6Range.FormattedSql == "BEGIN\n  SELECT a FROM t;\nEND;"
@@ -2251,7 +2251,7 @@ internal static class BigQueryFormatterChecks
             var m4River = Fmt("select distinct\n  /* col comment */\n  a as col_a,\n  long_col as col_b\nfrom t;",
                 options: new { clauseAlign = "river", commaPos = "leading", alignAs = true, alignOnEquals = true, alignCaseThen = true });
             check(!m4River.Aborted && m4River.Report.Verified && m4River.Report.Idempotent
-                && m4River.FormattedSql.Contains("SELECT DISTINCT /* col comment */", StringComparison.Ordinal),
+                && m4River.FormattedSql.Contains("SELECT DISTINCT\n                /* col comment */\n                a AS col_a", StringComparison.Ordinal),
                 $"PR987-Adv3-M4: River SELECT DISTINCT with item-0 block comment is 2nd-pass idempotent (abort={m4River.AbortReason}, got:\n{m4River.FormattedSql})");
 
             // M5: explicitAsc='always' and whereAnchor='TRUE' do not insert before protected spans (`{% if %}` / `-- fmt: skip`)
@@ -3121,6 +3121,8 @@ internal static class BigQueryFormatterChecks
             check(ReferenceEquals(wideTable.ColumnsIgnoreCase, wideTable.ColumnsIgnoreCase) && wideTable.ColumnsIgnoreCase.Contains("COL_999"),
                 "PR1001 R2 Nit: SqlFormatCatalogTable.ColumnsIgnoreCase reuses cached HashSet instance across references");
         }
+
+        BigQueryFormatterLargeScriptChecks.Run(check);
 
         await Task.CompletedTask;
     }

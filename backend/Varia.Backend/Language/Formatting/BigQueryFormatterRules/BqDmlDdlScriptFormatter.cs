@@ -89,12 +89,17 @@ internal static class BqDmlDdlScriptFormatter
                 if (!VerifySingleFormattedStatement(ctx, stmt, i, stmtDoc, stmtCp, isFinalTopLevel, nextStartsWithProtected))
                 {
                     ctx.Rollback(stmtCp);
-                    stmtDoc = Doc.Verbatim(stmt.ToFullText().Trim());
+                    // The kept text starts with the statement's leading comments; the span's line is its first token's.
+                    var kept = stmt.ToFullText().Trim();
+                    var fromFirstToken = BqLayoutHelpers.TextFromFirstToken(stmt);
+                    var anchorId = ctx.NextOutputAnchorId();
+                    stmtDoc = Doc.AnchoredVerbatim(kept, anchorId, kept.EndsWith(fromFirstToken, StringComparison.Ordinal) ? kept.Length - fromFirstToken.Length : 0);
                     ctx.SkippedSpans.Add(new FormatSqlSkippedSpan(
                         "unsupportedConstruct",
                         stmt.Span.StartLine,
                         stmt.Span.EndLine,
-                        "Statement fell back to token-preserving formatting after verification mismatch."));
+                        "Statement fell back to token-preserving formatting after verification mismatch.",
+                        OutputAnchorId: anchorId));
                 }
                 parts.Add(stmtDoc);
             }
@@ -199,7 +204,7 @@ internal static class BqDmlDdlScriptFormatter
                     ?? FormatStatement(reCtx, reStmt, isFinalTopLevel, nextToken: null, nextTokenStartsWithProtectedSpan: nextTokenStartsWithProtectedSpan);
                 if (BqLayoutHelpers.HasLeadingComment(reScript.EndOfFile))
                 {
-                    var eofBlank = BqLayoutHelpers.CountLeadingBlankLines(reScript.EndOfFile) >= 2 && ctx.Options.MaxBlankLines > 0;
+                    var eofBlank = ctx.Options.MaxBlankLines > 0 && BqLayoutHelpers.HasBlankLineBeforeEofComment(reScript);
                     reDoc = Doc.Concat(
                         reDoc,
                         eofBlank ? Doc.BlankLines(1) : Doc.HardLine,
@@ -466,13 +471,15 @@ internal static class BqDmlDdlScriptFormatter
         BqFormatContext.EnsureStack();
         if (stmt is GoogleSqlUnparsedStatement unparsed)
         {
+            // Emit unparsed statement verbatim (preserve exact tokens and interior trivia!)
+            var anchorId = ctx.NextOutputAnchorId();
             ctx.SkippedSpans.Add(new FormatSqlSkippedSpan(
                 "parseError",
                 unparsed.Span.StartLine,
                 unparsed.Span.EndLine,
-                unparsed.Reason.Message));
-            // Emit unparsed statement verbatim (preserve exact tokens and interior trivia!)
-            return FormatUnparsedVerbatim(ctx, unparsed);
+                unparsed.Reason.Message,
+                OutputAnchorId: anchorId));
+            return FormatUnparsedVerbatim(ctx, unparsed, anchorId);
         }
 
         if (stmt is GoogleSqlEmptyStatement empty)
@@ -511,7 +518,7 @@ internal static class BqDmlDdlScriptFormatter
         return Doc.Concat(body, semi);
     }
 
-    private static Doc FormatUnparsedVerbatim(BqFormatContext ctx, GoogleSqlUnparsedStatement unparsed)
+    private static Doc FormatUnparsedVerbatim(BqFormatContext ctx, GoogleSqlUnparsedStatement unparsed, int anchorId)
     {
         // Keep leading comments before the unparsed statement cleanly formatted/preserved,
         // and emit the unparsed token span verbatim so nothing inside is mutated!
@@ -536,9 +543,9 @@ internal static class BqDmlDdlScriptFormatter
         {
             foreach (var tr in semi.LeadingTrivia) sb.Append(tr.Text);
             sb.Append(semi.Text);
-            return Doc.Concat(lead, Doc.Verbatim(sb.ToString().TrimEnd()), BqLayoutHelpers.EmitTrailingComments(ctx, semi));
+            return Doc.Concat(lead, Doc.AnchoredVerbatim(sb.ToString().TrimEnd(), anchorId), BqLayoutHelpers.EmitTrailingComments(ctx, semi));
         }
-        return Doc.Concat(lead, Doc.Verbatim(sb.ToString().TrimEnd()));
+        return Doc.Concat(lead, Doc.AnchoredVerbatim(sb.ToString().TrimEnd(), anchorId));
     }
 
     /// <summary>
@@ -592,7 +599,12 @@ internal static class BqDmlDdlScriptFormatter
                 if (sourceSemi is not null)
                 {
                     ctx.RecordEdit("normalize", "semicolons", ";", null);
-                    return BqLayoutHelpers.EmitOmittedTokenComments(ctx, sourceSemi);
+                    // Nothing follows the dropped `;`, so the line break after a comment above it would end the text
+                    // with a blank line that the next pass trims.
+                    var comments = BqLayoutHelpers.EmitOmittedTokenComments(ctx, sourceSemi);
+                    return comments is ConcatDoc { Parts: [.., LineDoc { Hard: true }] } c && !BqLayoutHelpers.HasTrailingComment(sourceSemi)
+                        ? Doc.Concat(c.Parts.Take(c.Parts.Count - 1).ToList())
+                        : comments;
                 }
                 return Doc.Empty;
             }
@@ -1251,7 +1263,17 @@ internal static class BqDmlDdlScriptFormatter
 
                 case GoogleSqlDdlTokenClause rawClause:
                     parts.Add(Doc.HardLine);
-                    parts.Add(FormatRawTokenSpan(ctx, rawClause.Tokens, leadingSpace: false));
+                    if (rawClause.Tokens is [{ Role: GoogleSqlTokenRole.Keyword } clauseKw, { Kind: GoogleSqlTokenKind.OpenParen } clauseOpen, ..])
+                    {
+                        // `TRANSFORM (...)`: a clause keyword, not a function call, so it is spaced from its list as keywords are.
+                        parts.Add(FormatRawTokenSpan(ctx, [clauseKw], leadingSpace: false));
+                        parts.Add(Doc.Text(BqLayoutHelpers.KwParenSpace(ctx, clauseKw, clauseOpen)));
+                        parts.Add(FormatRawTokenSpan(ctx, rawClause.Tokens.Skip(1).ToList(), leadingSpace: false));
+                    }
+                    else
+                    {
+                        parts.Add(FormatRawTokenSpan(ctx, rawClause.Tokens, leadingSpace: false));
+                    }
                     break;
             }
         }
@@ -1389,7 +1411,11 @@ internal static class BqDmlDdlScriptFormatter
         for (var i = 0; i < built.Count; i++)
         {
             var b = built[i];
-            if (b.HasNameComments || (commaPos != "trailing" && b.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead)))
+            // A comment before a later element (`/* c */ PRIMARY KEY (a)`) prints after its leading comma, where the next
+            // pass reads it as the comma's comment and does not align: it does not align here either.
+            if (b.HasNameComments
+                || (commaPos != "trailing" && b.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead))
+                || (commaPos == "leading" && i > 0 && BqLayoutHelpers.FirstToken(b.Element) is { } elementFirst && BqLayoutHelpers.HasLeadingComment(elementFirst)))
             {
                 ctx.Rollback(cp);
                 return false;
@@ -2145,7 +2171,7 @@ internal static class BqDmlDdlScriptFormatter
         "ASSERT", "GRANT", "REVOKE", "ROW", "ACCESS", "POLICY", "FILTER", "SEARCH", "VECTOR",
         "INDEX", "CAPACITY", "RESERVATION", "ASSIGNMENT", "MODEL", "TRANSFORM", "REPLICA",
         "UNDROP", "PRIVILEGES", "RESTRICT", "CASCADE", "ONLY", "VALUES", "BODY", "INPUT", "OUTPUT",
-        "IF", "EXISTS", "NOT", "NULL", "DEFAULT", "SET"
+        "IF", "EXISTS", "NOT", "NULL", "DEFAULT", "SET", "STORING"
     };
 
     private static readonly HashSet<string> IdentifierIntroKeywords = new(StringComparer.OrdinalIgnoreCase)
@@ -2166,6 +2192,7 @@ internal static class BqDmlDdlScriptFormatter
         || (prev.IsKeyword("ROUTINE") && cur.IsKeyword("IF"))
         || (prev.IsKeyword("INDEX") && cur.IsKeyword("IF"))
         || (prev.IsKeyword("POLICY") && cur.IsKeyword("IF"))
+        || (prev.IsKeyword("OR") && cur.IsKeyword("REPLACE"))
         || (prev.IsKeyword("MODEL") && cur.IsKeyword("IF"))
         || (prev.IsKeyword("COLUMN") && cur.IsKeyword("IF"))
         || (prev.IsKeyword("CONSTRAINT") && cur.IsKeyword("IF"))

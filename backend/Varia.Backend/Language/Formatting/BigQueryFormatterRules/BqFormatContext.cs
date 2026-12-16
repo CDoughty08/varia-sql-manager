@@ -63,6 +63,10 @@ internal sealed class BqFormatContext
     public List<DeclaredTokenEdit> DeclaredEdits { get; } = [];
     public List<FormatSqlConflict> Conflicts { get; } = [];
     public List<FormatSqlSkippedSpan> SkippedSpans { get; } = [];
+    private int _outputAnchorIds;
+
+    /// <summary>A new id for <see cref="Doc.AnchoredVerbatim"/>, so a skipped span can learn where its text was printed.</summary>
+    public int NextOutputAnchorId() => ++_outputAnchorIds;
     public List<string> AmbiguousColumns { get; } = [];
     private readonly HashSet<string> _ambiguousSet = new(StringComparer.OrdinalIgnoreCase);
 

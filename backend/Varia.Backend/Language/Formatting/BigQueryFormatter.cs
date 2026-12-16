@@ -152,7 +152,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             {
                 if (script.Statements.Count > 0)
                 {
-                    var eofBlank = BqLayoutHelpers.CountLeadingBlankLines(script.EndOfFile) >= 2 && options.MaxBlankLines > 0;
+                    var eofBlank = options.MaxBlankLines > 0 && BqLayoutHelpers.HasBlankLineBeforeEofComment(script);
                     parts.Add(eofBlank ? Doc.BlankLines(1) : Doc.HardLine);
                 }
                 var eofComments = EmitEofComments(ctx, script.EndOfFile);
@@ -165,6 +165,14 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             {
                 foreach (var (rule, before, after) in printed.CommentEdits)
                     ctx.RecordEdit("normalize", rule, before, after);
+            }
+            // Where the printer put each statement kept as written: a search of the output for its text can land on an
+            // earlier statement with the same text.
+            for (var i = 0; i < ctx.SkippedSpans.Count; i++)
+            {
+                var span = ctx.SkippedSpans[i];
+                if (span.OutputAnchorId > 0 && printed.Anchors?.TryGetValue(span.OutputAnchorId, out var lines) == true)
+                    ctx.SkippedSpans[i] = span with { OutputStartLine = lines.StartLine, OutputEndLine = lines.EndLine };
             }
             ctx.FlushMetrics();
 
@@ -594,6 +602,42 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     {
                         if (buf[i] is GoogleSqlNode child)
                             stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, child, nextScope, AllowQualify: true));
+                    }
+                    continue;
+                }
+
+                if (node is GoogleSqlPivotTableExpression or GoogleSqlUnpivotTableExpression or GoogleSqlMatchRecognizeTableExpression)
+                {
+                    GoogleSqlTableExpression pivotSource;
+                    if (node is GoogleSqlMatchRecognizeTableExpression matchNode)
+                    {
+                        pivotSource = matchNode.Source;
+                        RecordAliasEdit(matchNode.Alias, tblAsMode, "tableAliasAs");
+                    }
+                    else if (node is GoogleSqlPivotTableExpression pivotNode)
+                    {
+                        pivotSource = pivotNode.Source;
+                        RecordAliasEdit(pivotNode.Alias, tblAsMode, "tableAliasAs");
+                        foreach (var pivotItem in pivotNode.Aggregates)
+                            RecordAliasEdit(pivotItem.Alias, colAsMode, "colAliasAs");
+                        foreach (var pivotItem in pivotNode.PivotColumns)
+                            RecordAliasEdit(pivotItem.Alias, colAsMode, "colAliasAs");
+                    }
+                    else
+                    {
+                        var unpivotNode = (GoogleSqlUnpivotTableExpression)node;
+                        pivotSource = unpivotNode.Source;
+                        RecordAliasEdit(unpivotNode.Alias, tblAsMode, "tableAliasAs");
+                    }
+                    // Names inside the operator are the source's columns, never the enclosing SELECT's: no qualification.
+                    buf.Clear();
+                    node.CollectChildren(buf);
+                    for (var i = buf.Count - 1; i >= 0; i--)
+                    {
+                        if (buf[i] is not GoogleSqlNode child) continue;
+                        stack.Push(ReferenceEquals(child, pivotSource)
+                            ? new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, child, item.Scope, item.AllowQualify)
+                            : new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, child, Scope: null, AllowQualify: false));
                     }
                     continue;
                 }
@@ -1135,6 +1179,21 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             {
                 stack.Push((table, selectAliases, cteNames, tableQualifiers, currentRangeVars));
             }
+            else if (table is GoogleSqlPivotTableExpression or GoogleSqlUnpivotTableExpression or GoogleSqlMatchRecognizeTableExpression)
+            {
+                var pivotSource = table switch
+                {
+                    GoogleSqlPivotTableExpression pv => pv.Source,
+                    GoogleSqlMatchRecognizeTableExpression mr => mr.Source,
+                    _ => ((GoogleSqlUnpivotTableExpression)table).Source
+                };
+                CollectFromClauseLayoutOff(ctx, pivotSource, currentRangeVars, selectAliases, cteNames, tableQualifiers, tableNameNodes, stack, accumulateInto: currentRangeVars);
+                childBuf.Clear();
+                table.CollectChildren(childBuf);
+                for (var c = childBuf.Count - 1; c >= 0; c--)
+                    if (childBuf[c] is GoogleSqlNode child && !ReferenceEquals(child, pivotSource))
+                        stack.Push((child, selectAliases, cteNames, tableQualifiers, currentRangeVars));
+            }
             else
             {
                 childBuf.Clear();
@@ -1185,6 +1244,21 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                 case GoogleSqlTableFunctionExpression tvf when tvf.Alias is not null:
                     qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(tvf.Alias.Alias.Text));
                     break;
+                case GoogleSqlPivotTableExpression pivot:
+                    if (pivot.Alias is not null)
+                        qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(pivot.Alias.Alias.Text));
+                    stack.Push(pivot.Source);
+                    break;
+                case GoogleSqlUnpivotTableExpression unpivot:
+                    if (unpivot.Alias is not null)
+                        qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(unpivot.Alias.Alias.Text));
+                    stack.Push(unpivot.Source);
+                    break;
+                case GoogleSqlMatchRecognizeTableExpression match:
+                    if (match.Alias is not null)
+                        qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(match.Alias.Alias.Text));
+                    stack.Push(match.Source);
+                    break;
             }
         }
         return qualifiers;
@@ -1231,6 +1305,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         var listStack = new Stack<IReadOnlyList<GoogleSqlStatementNode>>();
         listStack.Push(script.Statements);
         var overlapsUnparsed = false;
+        var firstUnparsedStart = int.MaxValue;
 
         while (listStack.Count > 0)
         {
@@ -1278,11 +1353,16 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                         firstTok ??= tok;
                         lastTok = tok;
                     }
-                    if (firstTok is not null && lastTok is not null && firstTok.Start < codeEnd && lastTok.End > codeStart)
+                    if (firstTok is not null && lastTok is not null && firstTok.Start < codeEnd && lastTok.End > codeStart
+                        && (!overlapsUnparsed || firstTok.Start < firstUnparsedStart))
                     {
+                        // The first statement the range overlaps, and its own error: the script's first error can be
+                        // another statement's, outside the range.
                         overlapsUnparsed = true;
+                        firstUnparsedStart = firstTok.Start;
                         parseErrorLine = Math.Max(1, firstTok.Line);
-                        parseErrorMessage ??= "Syntax error prevents formatting this range.";
+                        parseErrorMessage = script.Diagnostics.FirstOrDefault(d => d.Start >= firstTok.Start && d.Start <= lastTok.End)?.Message
+                            ?? "Syntax error prevents formatting this range.";
                     }
                     if (matchedStartIdx >= 0)
                     {
@@ -1296,14 +1376,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         }
 
         if (overlapsUnparsed)
-        {
-            if (script.Diagnostics.Count > 0)
-            {
-                parseErrorLine = Math.Max(1, script.Diagnostics[0].Line);
-                parseErrorMessage = script.Diagnostics[0].Message;
-            }
             return StatementRangeStatus.ParseError;
-        }
         return StatementRangeStatus.Partial;
     }
 

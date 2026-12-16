@@ -441,6 +441,13 @@ internal static class BqRewriteRules
                 var existing = tvf.Alias is not null ? BqTokenRules.UnquoteBacktickSingle(tvf.Alias.Alias.Text) : null;
                 scope.Sources.Add(new BqQueryScope.TableSourceInfo(tvf, null, existing, null, false, null));
             }
+            else if (node is GoogleSqlPivotTableExpression or GoogleSqlUnpivotTableExpression or GoogleSqlMatchRecognizeTableExpression)
+            {
+                // The operator's output columns are not tracked, so nothing is ever qualified against it.
+                var alias = GetExistingAlias(node);
+                var existing = alias is not null ? BqTokenRules.UnquoteBacktickSingle(alias) : null;
+                scope.Sources.Add(new BqQueryScope.TableSourceInfo(node, null, existing, null, false, null));
+            }
         }
 
         return scope;
@@ -555,7 +562,10 @@ internal static class BqRewriteRules
             var childNested = inNestedOrFromExpr
                 || cur is GoogleSqlQueryExpression
                 || cur is GoogleSqlUnnestTableExpression
-                || cur is GoogleSqlTableFunctionExpression;
+                || cur is GoogleSqlTableFunctionExpression
+                || cur is GoogleSqlPivotTableExpression
+                || cur is GoogleSqlUnpivotTableExpression
+                || cur is GoogleSqlMatchRecognizeTableExpression;
 
             buf.Clear();
             cur.CollectChildren(buf);
@@ -600,6 +610,9 @@ internal static class BqRewriteRules
         GoogleSqlUnnestTableExpression un => un.Alias?.Alias.Text,
         GoogleSqlTableFunctionExpression tvf => tvf.Alias?.Alias.Text,
         GoogleSqlParenthesizedTableExpression par => par.Alias?.Alias.Text,
+        GoogleSqlPivotTableExpression pivot => pivot.Alias?.Alias.Text,
+        GoogleSqlUnpivotTableExpression unpivot => unpivot.Alias?.Alias.Text,
+        GoogleSqlMatchRecognizeTableExpression match => match.Alias?.Alias.Text,
         _ => null
     };
 

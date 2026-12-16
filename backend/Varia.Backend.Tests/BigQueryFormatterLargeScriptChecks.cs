@@ -1,0 +1,1107 @@
+using System.Text;
+using System.Text.Json;
+using Varia.Backend.BigQuery;
+using Varia.Backend.Language.Formatting;
+
+namespace Varia.Backend.Tests;
+
+/// <summary>
+/// Large multi-statement GoogleSQL scripts (scripting, DDL, DML, PIVOT/UNPIVOT, ML descriptors, JS UDF bodies, comments
+/// between statements) format without bogus skipped spans, and a genuine skipped span names the document lines where the
+/// statement really is, also behind multi-line sentinels (<c>-- fmt: off</c>, Dataform blocks) and in a range.
+/// </summary>
+internal static class BigQueryFormatterLargeScriptChecks
+{
+    private static readonly JsonSerializerOptions WireJson = new(JsonSerializerDefaults.Web);
+
+    // A nightly rollup: DECLARE/SET, temp tables, QUALIFY, PIVOT/UNPIVOT, MERGE, DML, BEGIN...EXCEPTION, transactions,
+    // LOOP/WHILE/FOR/REPEAT, labels, CALL, EXECUTE IMMEDIATE, EXPORT DATA, DDL, SQL and JS UDFs, literals of every kind,
+    // and a last statement without a semicolon.
+    internal const string RollupScript = """"
+        -- Nightly order rollup
+        # hash comment at top
+        DECLARE run_date DATE DEFAULT CURRENT_DATE('America/New_York');
+        DECLARE cutoff TIMESTAMP DEFAULT TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 DAY);
+        DECLARE regions ARRAY<STRING> DEFAULT ['us', 'eu', 'apac'];
+        DECLARE cfg STRUCT<max_rows INT64, label STRING> DEFAULT STRUCT(1000 AS max_rows, 'nightly' AS label);
+        DECLARE i INT64 DEFAULT 0;
+        DECLARE row_count INT64;
+        DECLARE x, y INT64 DEFAULT 1;
+
+        SET row_count = (SELECT COUNT(*) FROM `my-project.sales_ds.orders` WHERE order_date = run_date);
+        SET (x, y) = (SELECT AS STRUCT 1, 2);
+
+        /* Stage 1: temp tables */
+        CREATE TEMP TABLE recent_orders AS
+        SELECT
+          o.order_id,
+          o.customer_id,
+          o.amount,
+          o.created_at,
+          ROW_NUMBER() OVER (PARTITION BY o.customer_id ORDER BY o.created_at DESC) AS rn
+        FROM `my-project.sales_ds.orders` AS o
+        WHERE o.created_at >= cutoff
+          AND o.status IN ('PAID', 'SHIPPED')
+        QUALIFY rn <= 5;
+
+        CREATE TEMP TABLE customer_totals AS
+        WITH base AS (
+          SELECT customer_id, SUM(amount) AS total, COUNT(*) AS n
+          FROM recent_orders
+          GROUP BY customer_id
+        ), ranked AS (
+          SELECT *, RANK() OVER (ORDER BY total DESC) AS r
+          FROM base
+        )
+        SELECT * FROM ranked WHERE r <= 100;
+
+        CREATE OR REPLACE TEMP TABLE pivoted AS
+        SELECT * FROM (
+          SELECT customer_id, EXTRACT(MONTH FROM created_at) AS m, amount FROM recent_orders
+        )
+        PIVOT (SUM(amount) FOR m IN (1 AS jan, 2 AS feb, 3 AS mar));
+
+        CREATE TEMP TABLE unpivoted AS
+        SELECT * FROM pivoted
+        UNPIVOT (amount FOR month IN (jan, feb, mar));
+
+        -- merge into dims
+        MERGE `my-project.sales_ds.customer_dim` T
+        USING customer_totals S
+        ON T.customer_id = S.customer_id
+        WHEN MATCHED AND S.total > T.lifetime_value THEN
+          UPDATE SET lifetime_value = S.total, updated_at = CURRENT_TIMESTAMP()
+        WHEN NOT MATCHED BY TARGET THEN
+          INSERT (customer_id, lifetime_value, updated_at) VALUES (S.customer_id, S.total, CURRENT_TIMESTAMP())
+        WHEN NOT MATCHED BY SOURCE AND T.updated_at < cutoff THEN
+          DELETE;
+
+        INSERT INTO `my-project.sales_ds.audit_log` (event, at_ts, details)
+        VALUES ('rollup', CURRENT_TIMESTAMP(), JSON '{"rows": 10, "ok": true}'),
+               ('rollup2', CURRENT_TIMESTAMP(), JSON '{"rows": 0}');
+
+        UPDATE `my-project.sales_ds.orders` o
+        SET o.flag = TRUE
+        FROM customer_totals c
+        WHERE o.customer_id = c.customer_id AND c.r <= 10;
+
+        DELETE FROM `my-project.sales_ds.staging` WHERE load_date < DATE_SUB(run_date, INTERVAL 30 DAY);
+
+        BEGIN
+          DECLARE inner_count INT64 DEFAULT 0;
+          SET inner_count = (SELECT COUNT(*) FROM customer_totals);
+          IF inner_count = 0 THEN
+            SELECT 'no data' AS msg;
+          ELSEIF inner_count < 10 THEN
+            SELECT 'little data' AS msg;
+          ELSE
+            SELECT 'lots of data' AS msg, inner_count;
+          END IF;
+        EXCEPTION WHEN ERROR THEN
+          SELECT @@error.message, @@error.statement_text;
+        END;
+
+        BEGIN TRANSACTION;
+        INSERT INTO `my-project.sales_ds.t1` SELECT * FROM recent_orders;
+        DELETE FROM `my-project.sales_ds.t2` WHERE TRUE;
+        COMMIT TRANSACTION;
+
+        LOOP
+          SET i = i + 1;
+          IF i >= 3 THEN
+            LEAVE;
+          END IF;
+        END LOOP;
+
+        WHILE i < 10 DO
+          SET i = i + 1;
+          CONTINUE;
+        END WHILE;
+
+        FOR rec IN (SELECT customer_id, total FROM customer_totals LIMIT 5)
+        DO
+          INSERT INTO `my-project.sales_ds.top_customers` (customer_id, total) VALUES (rec.customer_id, rec.total);
+        END FOR;
+
+        REPEAT
+          SET i = i - 1;
+        UNTIL i <= 0
+        END REPEAT;
+
+        outer_loop: LOOP
+          SET i = i + 1;
+          IF i > 5 THEN LEAVE outer_loop; END IF;
+        END LOOP outer_loop;
+
+        CALL `my-project.sales_ds.refresh_stats`(run_date, 'full');
+
+        EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM `my-project.sales_ds.orders` WHERE amount > ?' INTO row_count USING 100;
+        EXECUTE IMMEDIATE FORMAT('SELECT %d', 5);
+
+        EXPORT DATA OPTIONS (
+          uri = 'gs://my-bucket/exports/orders-*.csv',
+          format = 'CSV',
+          overwrite = TRUE,
+          header = TRUE,
+          field_delimiter = ','
+        ) AS
+        SELECT order_id, amount FROM recent_orders ORDER BY order_id;
+
+        CREATE OR REPLACE TABLE `my-project.sales_ds.daily_summary`
+        PARTITION BY DATE(created_at)
+        CLUSTER BY customer_id
+        OPTIONS (description = 'Daily summary', labels = [('team', 'sales')])
+        AS
+        SELECT customer_id, DATE(created_at) AS d, SUM(amount) AS total, ANY_VALUE(created_at) AS created_at
+        FROM recent_orders
+        GROUP BY customer_id, d;
+
+        CREATE OR REPLACE VIEW `my-project.sales_ds.v_top` AS
+        SELECT c.*, SAFE.PARSE_DATE('%Y-%m-%d', '2024-01-01') AS d, SAFE_DIVIDE(c.total, c.n) AS avg_amt
+        FROM customer_totals c;
+
+        CREATE TEMP FUNCTION add_one(x INT64) AS (x + 1);
+
+        CREATE OR REPLACE FUNCTION `my-project.sales_ds.parse_json_js`(json_str STRING)
+        RETURNS ARRAY<STRUCT<k STRING, v FLOAT64>>
+        LANGUAGE js
+        AS r"""
+          var obj = JSON.parse(json_str);
+          var out = [];
+          for (var k in obj) { out.push({k: k, v: obj[k]}); }
+          // a ; semicolon inside the body
+          return out;
+        """;
+
+        CREATE TEMP FUNCTION multiline_js(a STRING)
+        RETURNS STRING
+        LANGUAGE js AS """
+          return a + ";" + 'x';
+        """;
+
+        SELECT
+          ARRAY<STRUCT<a INT64, b STRING>>[(1, 'x'), (2, 'y')] AS arr,
+          STRUCT<id INT64, tags ARRAY<STRING>>(1, ['a', 'b']) AS s,
+          [1, 2, 3] AS nums,
+          (SELECT AS STRUCT 1 AS a, 'b' AS b) AS st,
+          CASE WHEN amount > 100 THEN 'big' WHEN amount > 10 THEN 'mid' ELSE 'small' END AS bucket,
+          INTERVAL 5 DAY AS iv,
+          INTERVAL '1-2 3 4:5:6' YEAR TO SECOND AS iv2,
+          DATE '2024-01-01' AS d,
+          TIMESTAMP '2024-01-01 00:00:00 UTC' AS ts,
+          NUMERIC '1.23' AS num,
+          JSON '{"a": [1, 2]}' AS j,
+          b'bytes' AS byt,
+          r'raw\d+' AS re,
+          'it\'s escaped\n' AS esc,
+          """triple "quoted" string""" AS tq,
+          @param_one AS p1,
+          @@project_id AS proj,
+          add_one(2) AS plus
+        FROM recent_orders, UNNEST(regions) AS region WITH OFFSET AS pos
+        WHERE region != 'xx'
+        ORDER BY pos
+        LIMIT 10;
+
+        ASSERT (SELECT COUNT(*) FROM customer_totals) > 0 AS 'customer_totals must not be empty';
+
+        SELECT * EXCEPT (rn) REPLACE (amount * 2 AS amount)
+        FROM recent_orders
+        WHERE created_at BETWEEN cutoff AND CURRENT_TIMESTAMP()
+        WINDOW w AS (PARTITION BY customer_id ORDER BY created_at);
+
+        SELECT customer_id, SUM(amount) OVER w AS running
+        FROM recent_orders
+        WINDOW w AS (PARTITION BY customer_id ORDER BY created_at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW);
+
+        -- final statement without semicolon
+        SELECT 1 AS done
+        """";
+
+    // DDL, procedures, table functions, recursive CTEs, aggregates and subscripts, set operations, a CASE statement,
+    // nested exception blocks, LOAD DATA, ML.PREDICT descriptors and comments holding semicolons.
+    internal const string WarehouseScript = """"
+        CREATE SCHEMA IF NOT EXISTS `my-project.staging_ds` OPTIONS (location = 'US');
+        DROP TABLE IF EXISTS `my-project.staging_ds.tmp_events`;
+        TRUNCATE TABLE `my-project.staging_ds.events`;
+        ALTER TABLE `my-project.staging_ds.events` ADD COLUMN IF NOT EXISTS source STRING;
+        ALTER TABLE `my-project.staging_ds.events` SET OPTIONS (expiration_timestamp = TIMESTAMP '2030-01-01 00:00:00 UTC');
+
+        CREATE TABLE IF NOT EXISTS `my-project.staging_ds.events` (
+          event_id STRING NOT NULL,
+          user_id INT64,
+          payload JSON,
+          tags ARRAY<STRING>,
+          attrs STRUCT<name STRING, score FLOAT64>,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP()
+        )
+        PARTITION BY DATE(created_at)
+        CLUSTER BY user_id
+        OPTIONS (require_partition_filter = TRUE);
+
+        CREATE OR REPLACE PROCEDURE `my-project.staging_ds.load_events`(IN p_date DATE, OUT p_rows INT64)
+        BEGIN
+          DECLARE msg STRING;
+          INSERT INTO `my-project.staging_ds.events` (event_id, user_id, created_at)
+          SELECT GENERATE_UUID(), user_id, TIMESTAMP(p_date)
+          FROM `my-project.raw_ds.events_*`
+          WHERE _TABLE_SUFFIX BETWEEN FORMAT_DATE('%Y%m%d', p_date) AND FORMAT_DATE('%Y%m%d', DATE_ADD(p_date, INTERVAL 1 DAY));
+          SET p_rows = @@row_count;
+          IF p_rows = 0 THEN
+            RAISE USING MESSAGE = FORMAT('No rows for %t', p_date);
+          END IF;
+          RETURN;
+        END;
+
+        CREATE OR REPLACE TABLE FUNCTION `my-project.staging_ds.events_for`(uid INT64)
+        AS (
+          SELECT * FROM `my-project.staging_ds.events` WHERE user_id = uid
+        );
+
+        CREATE MATERIALIZED VIEW `my-project.staging_ds.mv_counts`
+        OPTIONS (enable_refresh = TRUE, refresh_interval_minutes = 60)
+        AS SELECT user_id, COUNT(*) AS n FROM `my-project.staging_ds.events` GROUP BY user_id;
+
+        WITH RECURSIVE nums AS (
+          SELECT 1 AS n
+          UNION ALL
+          SELECT n + 1 FROM nums WHERE n < 10
+        )
+        SELECT n FROM nums;
+
+        SELECT DISTINCT
+          e.user_id,
+          ARRAY_AGG(e.event_id IGNORE NULLS ORDER BY e.created_at DESC LIMIT 1)[SAFE_OFFSET(0)] AS last_event,
+          APPROX_QUANTILES(e.attrs.score, 100)[OFFSET(50)] AS median_score,
+          STRING_AGG(DISTINCT t, ', ' ORDER BY t) AS all_tags,
+          COUNTIF(e.attrs.score > 0.5) AS high,
+          JSON_VALUE(e.payload, '$.device.os') AS os,
+          e.payload.device.model AS model,
+          CAST(e.created_at AS STRING FORMAT 'YYYY-MM-DD') AS d,
+          SAFE_CAST('12' AS INT64) AS twelve,
+          IF(e.user_id IS NULL, 'anon', 'known') AS kind,
+          e.user_id IS DISTINCT FROM 5 AS not_five,
+          EXISTS (SELECT 1 FROM UNNEST(e.tags) AS tg WHERE tg = 'vip') AS is_vip,
+          'x' LIKE ANY ('a%', 'x%') AS like_any
+        FROM `my-project.staging_ds.events` FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR) AS e
+        LEFT JOIN UNNEST(e.tags) AS t
+        CROSS JOIN UNNEST(GENERATE_ARRAY(1, 3)) AS k
+        WHERE e.user_id IN UNNEST(@user_ids)
+          AND e.created_at > TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 7 DAY)
+        GROUP BY ALL
+        HAVING COUNT(*) > 1
+        ORDER BY e.user_id NULLS LAST;
+
+        SELECT * FROM `my-project.staging_ds.events` TABLESAMPLE SYSTEM (10 PERCENT);
+
+        SELECT user_id FROM a
+        EXCEPT DISTINCT
+        SELECT user_id FROM b
+        INTERSECT DISTINCT
+        SELECT user_id FROM c;
+
+        CASE
+          WHEN (SELECT COUNT(*) FROM a) > 0 THEN
+            SELECT 'has rows';
+          ELSE
+            SELECT 'empty';
+        END CASE;
+
+        BEGIN
+          BEGIN
+            SELECT 1/0;
+          EXCEPTION WHEN ERROR THEN
+            SELECT 'inner', @@error.message;
+            RAISE;
+          END;
+        EXCEPTION WHEN ERROR THEN
+          SELECT 'outer';
+        END;
+
+        LOAD DATA OVERWRITE `my-project.staging_ds.loaded`
+        FROM FILES (format = 'CSV', uris = ['gs://bucket/path/*.csv'], skip_leading_rows = 1);
+
+        CREATE OR REPLACE EXTERNAL TABLE `my-project.staging_ds.ext`
+        OPTIONS (format = 'PARQUET', uris = ['gs://bucket/p/*.parquet']);
+
+        INSERT `my-project.staging_ds.events` (event_id) WITH src AS (SELECT 'a' AS id) SELECT id FROM src;
+
+        SELECT * FROM ML.PREDICT(MODEL `my-project.ml.model1`, (SELECT * FROM `my-project.staging_ds.events`));
+
+
+        SELECT
+          a,
+          -- trailing comment ; with semicolon
+          b # hash ; comment
+        FROM t /* block ; comment */
+        WHERE c = 'semi;colon';
+
+        SELECT FORMAT("%s", "double \"quoted\"") AS dq, '''triple 'single' quotes''' AS ts3;
+
+        SELECT * FROM t1 JOIN t2 USING (id) FULL OUTER JOIN t3 ON t2.id = t3.id;
+
+        SELECT ARRAY(SELECT AS STRUCT x, y FROM UNNEST([STRUCT(1 AS x, 2 AS y)])) AS arr_struct;
+
+        SELECT RANGE(DATE '2024-01-01', DATE '2024-02-01') AS r;
+
+        SELECT 1
+        """";
+
+    private static readonly (string Name, object? Options, object? Classes)[] Profiles =
+    [
+        ("varia-calm", null, null),
+        ("strict-sql-server", new { tableAliasAs = "always", joinOuter = "explicit" }, null),
+        ("river", new { clauseAlign = "river", commaPos = "leading", alignAs = true, alignOnEquals = true, alignCaseThen = true }, null),
+        ("compact", new { maxLineWidth = 120, indentSize = 2, colLayout = "inlineIfFits", cteColLayout = "inlineIfFits", nlAfterSelect = false, blankBetweenStatements = 0, blankBetweenCtes = 0, andBreakPolicy = "inlineIfFits", orBreakPolicy = "inlineIfFits", updateSetLayout = "inlineIfFits" }, null),
+        ("casing-only", null, new { layout = false, casing = true, normalize = false, rewrite = false }),
+        ("bigquery-standard", new { indentSize = 2, bqTrailingComma = "add", bqTypeAliases = "canonical", bqHashComments = "toDash", semicolons = "finalOptional", tableAliasAs = "always" }, null)
+    ];
+
+    public static void Run(Action<bool, string> check)
+    {
+        var service = new SqlFormatService();
+
+        FormatSqlResult Fmt(string sql, object? options = null, object? classes = null, FormatSqlRange? range = null, string dialect = Providers.BigQuery) =>
+            service.Format(new FormatSqlArgs(
+                sql,
+                Dialect: dialect,
+                Range: range,
+                EnabledClasses: classes is null ? null : JsonSerializer.SerializeToElement(classes, WireJson),
+                Options: options is null ? null : JsonSerializer.SerializeToElement(options, WireJson),
+                Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson)),
+                null,
+                CancellationToken.None);
+
+        static string Fallbacks(FormatSqlResult r) => string.Join("; ", r.Report.SkippedSpans
+            .Where(s => s.Kind is not ("fmtOff" or "fmtSkip"))
+            .Select(s => $"{s.Kind} L{s.StartLine}-{s.EndLine}: {s.Reason}"));
+
+        static int LineOf(string sql, string marker)
+        {
+            var at = sql.IndexOf(marker, StringComparison.Ordinal);
+            var line = 1;
+            for (var i = 0; i < at; i++)
+                if (sql[i] == '\n') line++;
+            return line;
+        }
+
+        // 1. Valid large scripts format under every built-in profile with no skipped span, verified and idempotent.
+        foreach (var (label, script) in new[] { ("rollup", RollupScript), ("warehouse", WarehouseScript) })
+        {
+            foreach (var (name, options, classes) in Profiles)
+            {
+                var r = Fmt(script, options, classes);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
+                    $"Large {label} script formats under '{name}' with no skipped span (abort={r.AbortReason}, spans={Fallbacks(r)})");
+            }
+        }
+
+        // commaPos 'preserve' (Formatter Studio's preserve choice) keeps each comma on its source side. In a column list
+        // (CREATE TABLE, STRUCT types) the item's last token is its own comma, so a comma that ended its line read as one
+        // that started it: trailing commas turned leading, and every multi-column CREATE TABLE fell back with a warning.
+        foreach (var (label, script) in new[] { ("rollup", RollupScript), ("warehouse", WarehouseScript) })
+        {
+            var r = Fmt(script, new { commaPos = "preserve" });
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
+                $"Large {label} script formats under commaPos 'preserve' with no skipped span (abort={r.AbortReason}, spans={Fallbacks(r)})");
+        }
+        foreach (var (sql, expected) in new[]
+        {
+            ("CREATE TABLE t (\n  a INT64,\n  b STRING\n);", "    a INT64,\n    b STRING\n"),
+            ("CREATE TABLE t (\n  a INT64\n  , b STRING\n);", "    a INT64\n    , b STRING\n"),
+            ("CREATE TABLE t (\n  a INT64,\n  b STRING\n  , c DATE\n)\nPARTITION BY c\nCLUSTER BY a, b\nOPTIONS (description = 'x');", "    a INT64,\n    b STRING\n    , c DATE\n"),
+            ("CREATE TABLE t (\n  a INT64, -- first\n  b STRING\n);", "    a INT64,  -- first\n    b STRING\n"),
+            ("CREATE TABLE t (\n  a INT64 /* x */,\n  b STRING\n);", "    a INT64 /* x */,\n"),
+            ("SELECT\n  a,\n  b\nFROM t;", "    a,\n    b\n"),
+            ("SELECT\n  a\n  , b\nFROM t;", "    a\n    , b\n")
+        })
+        {
+            var r = Fmt(sql, new { commaPos = "preserve" });
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
+                $"commaPos 'preserve' keeps each comma on its source side: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // 2. A long script (both scripts repeated, CRLF) keeps verifying, with no skipped span.
+        {
+            var sb = new StringBuilder();
+            for (var i = 0; i < 12; i++)
+                sb.Append(RollupScript).Append(";\n").Append(WarehouseScript).Append(";\n");
+            var longScript = sb.ToString().Replace("\n", "\r\n", StringComparison.Ordinal);
+            var r = Fmt(longScript);
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains("\r\n", StringComparison.Ordinal),
+                $"A {longScript.Length:N0}-character CRLF script of many statements formats with no skipped span (abort={r.AbortReason}, spans={Fallbacks(r)})");
+        }
+
+        // 3. Minimized repros of constructs that used to fall back verbatim as parse errors.
+        foreach (var (sql, expected) in new[]
+        {
+            ("SELECT * FROM t PIVOT(SUM(sales) FOR quarter IN ('Q1', 'Q2'))", "FROM t PIVOT (SUM(sales) FOR quarter IN ('Q1', 'Q2'))"),
+            ("select * from t pivot(sum(sales) as total, count(*) as n for quarter in ('Q1' as q1, 'Q2' as q2)) as p", "PIVOT (SUM(sales) AS total, COUNT(*) AS n FOR quarter IN ('Q1' AS q1, 'Q2' AS q2)) AS p"),
+            ("SELECT * FROM (SELECT a, b FROM t) PIVOT(MAX(a) FOR b IN (1, 2))", ") PIVOT (MAX(a) FOR b IN (1, 2))"),
+            ("SELECT * FROM t UNPIVOT(val FOR col IN (q1, q2))", "FROM t UNPIVOT (val FOR col IN (q1, q2))"),
+            ("SELECT * FROM t UNPIVOT INCLUDE NULLS ((a, b) FOR s IN ((q1, q2) AS 'first', (q3, q4) AS 'second')) AS u", "UNPIVOT INCLUDE NULLS ((a, b) FOR s IN ((q1, q2) AS 'first', (q3, q4) AS 'second')) AS u"),
+            ("SELECT * FROM t AS x PIVOT(SUM(x.v) FOR x.k IN ('a')) JOIN u ON u.id = id", "FROM t AS x PIVOT (SUM(x.v) FOR x.k IN ('a'))"),
+            ("SELECT pivot FROM t pivot", "FROM t pivot"),
+            ("SELECT * FROM ML.PREDICT(MODEL `p.ds.m`, TABLE ds.t, STRUCT(0.5 AS threshold))", "ML.PREDICT(MODEL `p.ds.m`, TABLE ds.t, STRUCT(0.5 AS threshold))"),
+            ("SELECT * FROM APPENDS(TABLE ds.t, NULL, NULL)", "APPENDS(TABLE ds.t, NULL, NULL)"),
+            ("CREATE SEARCH INDEX IF NOT EXISTS idx ON `p-1.ds.t` (ALL COLUMNS) OPTIONS (analyzer = 'LOG_ANALYZER');", "CREATE SEARCH INDEX IF NOT EXISTS idx ON `p-1.ds.t`"),
+            ("create or replace vector index vi on ds.t (embedding) storing (a, b) options (index_type = 'IVF');", "CREATE OR REPLACE VECTOR INDEX vi ON ds.t"),
+            ("CREATE ROW ACCESS POLICY f ON ds.t GRANT TO ('user:a@example.com') FILTER USING (region = 'US');", "GRANT TO ('user:a@example.com') FILTER USING (region = 'US')"),
+            ("CREATE RESERVATION `admin.region-us.prod` OPTIONS (slot_capacity = 100);", "CREATE RESERVATION `admin.region-us.prod`"),
+            ("SELECT * FROM ds.t MATCH_RECOGNIZE (ORDER BY ts MEASURES COUNT(*) AS n PATTERN (a b+) DEFINE b AS b.x > a.x);", "MATCH_RECOGNIZE (ORDER BY ts MEASURES COUNT(*) AS n PATTERN (a b+) DEFINE b AS b.x > a.x)")
+        })
+        {
+            var r = Fmt(sql);
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
+                $"Formats without a skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // A comment on its own line after a trailing comma, under leading commas, printed `, -- note` and then `,  -- note`
+        // on the next pass: not idempotent, so the statement fell back verbatim with an unsupportedConstruct span.
+        foreach (var sql in new[]
+        {
+            "SELECT\n  a,\n  -- note\n  b\nFROM t;",
+            "SELECT a, b FROM t\nGROUP BY\n  a,\n  # note\n  b\nORDER BY\n  a,\n  /* note */\n  b;",
+            "CREATE TABLE t (\n  a INT64,\n  -- note\n  b STRING\n);",
+            "INSERT INTO t (a,\n  -- c\n  b) VALUES (1,\n  -- d\n  2);",
+            "UPDATE t SET a = 1,\n  -- e\n  b = 2 WHERE TRUE;"
+        })
+        {
+            foreach (var options in new object[] { new { commaPos = "leading" }, new { clauseAlign = "river", commaPos = "leading", alignAs = true } })
+            {
+                var r = Fmt(sql, options);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains(", ", StringComparison.Ordinal),
+                    $"Leading commas keep an own-line comment idempotently: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+
+        // A comment on its own line beside a clause keyword printed after the keyword (`WHERE -- c`, `INNER -- c` once
+        // JOIN gained INNER, `SELECT 1-- c` before a `;` on the next line); the next pass read it as the keyword's trailing
+        // comment and padded it by trailCommentGap, so the statement fell back verbatim with a warning. A comment that
+        // trailed the last item of an aligned list moved past the `;` on the next pass and lost its alignment padding.
+        foreach (var (sql, kept) in new[]
+        {
+            ("SELECT a FROM t\n-- join\nJOIN u ON t.a = u.a;", "-- join"),
+            ("SELECT a FROM t\nJOIN u ON t.a = u.a\n-- second join\nJOIN v ON v.a = u.a;", "-- second join"),
+            ("SELECT a FROM t\nLEFT JOIN u\n-- c\nON t.a = u.a;", "-- c"),
+            ("SELECT a FROM t WHERE\n  -- first\n  a = 1;", "-- first"),
+            ("SELECT a FROM t WHERE\n  /* first */\n  a = 1;", "/* first */"),
+            ("SELECT a\nFROM\n  -- src\n  t;", "-- src"),
+            ("WITH\n-- first\na AS (SELECT 1 AS x)\nSELECT * FROM a;", "-- first"),
+            ("INSERT INTO t\n-- cols\n(a) VALUES (1);", "-- cols"),
+            ("SELECT 1\n-- tail\n;", "-- tail"),
+            ("SELECT a, b FROM t\n# grouping\nGROUP BY a, b\nHAVING\n  -- only many\n  COUNT(*) > 1;", "-- only many"),
+            ("SELECT * FROM t1 JOIN t2 USING (id) FULL\n-- outer\nOUTER JOIN t3 ON t2.id = t3.id;", "-- outer"),
+            ("SELECT * FROM t1 AS a LEFT\n-- outer\nOUTER JOIN t2 AS b USING (id);", "-- outer"),
+            ("SELECT\n    a\n\n-- before\n   , -- after\n    b\nFROM t;", "-- before")
+        })
+        {
+            foreach (var (name, options, classes) in Profiles)
+            {
+                foreach (var gap in new[] { 2, 1, 4 })
+                {
+                    var merged = JsonSerializer.SerializeToElement(options ?? new { }, WireJson).Deserialize<Dictionary<string, object>>(WireJson)!;
+                    merged["trailCommentGap"] = gap;
+                    var r = Fmt(sql, merged, classes);
+                    check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                        && r.FormattedSql.Split('\n').Any(l => l.Trim() == kept),
+                        $"An own-line comment beside a clause keyword formats in place under {name}, trailCommentGap {gap}: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                }
+            }
+        }
+        {
+            var r = Fmt("SELECT a FROM t\n-- join\nJOIN u ON t.a = u.a;");
+            check(r.FormattedSql.Contains("-- join\nINNER JOIN u", StringComparison.Ordinal),
+                $"A comment above JOIN stays above the INNER JOIN it becomes (got:\n{r.FormattedSql})");
+            var where = Fmt("SELECT a FROM t WHERE\n  -- first\n  a = 1;");
+            check(where.FormattedSql.Contains("WHERE\n    -- first\n    a = 1;", StringComparison.Ordinal),
+                $"A comment above a WHERE predicate keeps its own line, indented with the predicate (got:\n{where.FormattedSql})");
+        }
+        // Under leading commas a comment after a comma prints beside it (`,  -- note`), and the next pass reads it as the
+        // comma's own: a river comma join padded it by trailCommentGap, and in a list that keeps no blank lines (function
+        // arguments, array literals) the blank line after it was dropped.
+        foreach (var sql in new[]
+        {
+            "SELECT * FROM a,\n-- note\nb;",
+            "SELECT f(a,\n  -- note\n\n  b) FROM t;",
+            "SELECT f(a,\n  -- one\n\n  -- two\n  b) FROM t;",
+            "SELECT [1,\n  -- one\n\n  -- two\n  2] AS a FROM t;"
+        })
+        {
+            foreach (var options in new object[] { new { commaPos = "leading" }, new { clauseAlign = "river" }, new { clauseAlign = "river", commaPos = "leading", alignAs = true } })
+            {
+                var r = Fmt(sql, options);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
+                    $"A comment after a comma formats idempotently: {sql} {JsonSerializer.Serialize(options)} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+        // A comma alone on its line with a comment above it and one below: the comma starts a line on the first pass, so the
+        // comment below prints beside it, `, -- c2`, which the next pass reads as the comma's own and pads by trailCommentGap
+        // (and a block comment then pulled the next item onto its line, and a blank line after it was dropped), so a valid
+        // statement fell back verbatim. Lists that print their commas inline (window PARTITION BY, ROLLUP, PIVOT IN,
+        // DECLARE) did it under every profile.
+        foreach (var template in new[]
+        {
+            "SELECT a{S}b FROM t;", "SELECT f(a{S}b) FROM t;", "INSERT INTO t (a{S}b) VALUES (1{S}2);", "SELECT a FROM t WHERE a LIKE ANY ('x'{S}'y');",
+            "SELECT * FROM a{S}b;", "SELECT a FROM t ORDER BY a{S}b;", "SELECT ROW_NUMBER() OVER (PARTITION BY a{S}b ORDER BY c) AS rn FROM t;",
+            "SELECT a FROM t GROUP BY ROLLUP (a{S}b);", "SELECT * FROM t PIVOT (SUM(v) FOR q IN ('a'{S}'b'));", "DECLARE x{S}y INT64;"
+        })
+        {
+            foreach (var separator in new[] { "\n-- c1\n,\n-- c2\n", "\n\n-- c1\n,\n-- c2\n\n", "\n/* c1 */\n,\n# c2\n", "\n-- c1\n,\n/* c2 */\n", "\n-- c1\n,\n/* c2 */\n\n", ",\n-- c2\n\n" })
+            {
+                var sql = template.Replace("{S}", separator, StringComparison.Ordinal);
+                foreach (var options in new object[] { new { commaPos = "leading" }, new { clauseAlign = "river", commaPos = "leading", alignAs = true }, new { }, new { clauseAlign = "river" }, new { commaPos = "leading", trailCommentGap = 4 } })
+                {
+                    var r = Fmt(sql, options);
+                    check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                        && r.FormattedSql.Contains("c2", StringComparison.Ordinal) && (!separator.Contains("c1", StringComparison.Ordinal) || r.FormattedSql.Contains("c1", StringComparison.Ordinal)),
+                        $"A comma between comments formats in place: {sql} {JsonSerializer.Serialize(options)} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                }
+            }
+        }
+        {
+            var r = Fmt("SELECT a\n-- c1\n,\n-- c2\nb FROM t;", new { commaPos = "leading" });
+            check(r.FormattedSql.Contains("    -- c1\n    ,  -- c2\n    b\n", StringComparison.Ordinal),
+                $"A comma between comments keeps each comment on its side, the one below spaced by trailCommentGap (got:\n{r.FormattedSql})");
+        }
+        foreach (var (sql, options) in new (string, object)[]
+        {
+            ("INSERT INTO t (\n  a, -- a\n  b -- b\n)\nSELECT\n  1, -- x\n  2 -- y\n;", new { alignTrailComments = true }),
+            ("SELECT\n  1000, -- x\n  2 -- y\n;", new { alignTrailComments = true }),
+            ("SELECT\n  1000 AS aaaa, -- x\n  2 AS b -- y\n;", new { alignTrailComments = true, alignAs = true }),
+            ("UPDATE t SET\n  aaaa = 1, -- x\n  b = 2 -- y\n;", new { alignTrailComments = true, alignEquals = true })
+        })
+        {
+            var r = Fmt(sql, options);
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
+                $"An aligned trailing comment before a final `;` formats idempotently: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // A blank line next to that comment moved across the comma on the next pass (a leading comma's blank line was not
+        // seen at all), and a comment inside an inline list (a window's PARTITION BY) gained a space: both fell back.
+        foreach (var sql in new[]
+        {
+            "SELECT\n  a,\n\n  -- note\n  b\nFROM t;",
+            "SELECT\n  a,\n  -- note\n\n  b\nFROM t;",
+            "SELECT\n  a,\n\n  -- note\n\n  b\nFROM t;",
+            "SELECT\n  a,\n\n  b\nFROM t;",
+            "SELECT\n  a\n\n  , b\nFROM t;",
+            "SELECT ROW_NUMBER() OVER (PARTITION BY a,\n  -- note\n  b ORDER BY c) AS rn FROM t;",
+            "SELECT ROW_NUMBER() OVER (ORDER BY a,\n -- note\n b) AS rn FROM t;",
+            "SELECT f(a,\n  # note\n  b), x IN (1,\n  -- one\n  2) FROM t;"
+        })
+        {
+            foreach (var (name, options, classes) in Profiles)
+            {
+                var r = Fmt(sql, options, classes);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
+                    $"An own-line comment or blank line in a list formats under '{name}' with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+
+        // Under leading commas a comment that ends a comma's line keeps the trailCommentGap it had before own-line comments
+        // were placed beside the comma (`,  -- note`), whether it trailed the comma or sat on its own line after it; a
+        // block comment keeps one space. Previewing the comment's normalization must not declare it twice, or the
+        // statement fails verification and falls back.
+        foreach (var gap in new[] { 1, 2, 4 })
+        {
+            var pad = "," + new string(' ', gap);
+            foreach (var (sql, expected, extra) in new (string, string, object?)[]
+            {
+                ("SELECT COALESCE(\n  a, -- first\n  b, -- second\n  0\n) AS v FROM ds.t;", pad + "-- first\n", null),
+                ("SELECT\n  a, -- first\n  b\nFROM ds.t;", pad + "-- first\n", null),
+                ("SELECT\n  a,\n  -- note\n  b\nFROM ds.t;", pad + "-- note\n", null),
+                ("SELECT a FROM ds.t ORDER BY a,\n  # note\n  b;", pad + "# note\n", null),
+                ("SELECT a FROM ds.t ORDER BY a,\n  # note\n  b;", pad + "-- note\n", new { bqHashComments = "toDash" }),
+                ("SELECT\n  a,\n  /* note */\n  b\nFROM ds.t;", ", /* note */\n", null),
+                ("SELECT\n  a,\n  /* note */\n  b\nFROM ds.t;", pad + "-- note\n", new { commentStyle = "line" }),
+                ("SELECT\n  a,\n  -- note\n  b\nFROM ds.t;", ", /* note */\n", new { commentStyle = "block" }),
+                ("SELECT\n  a, /* first */\n  b\nFROM ds.t;", ", /* first */\n", null),
+                ("CREATE TABLE ds.t (\n  a INT64, -- first\n  b STRING\n);", pad + "-- first\n", null),
+                ("SELECT * FROM ds.a,\n-- note\nds.b;", pad + "-- note\n", new { clauseAlign = "river" })
+            })
+            {
+                foreach (var baseOptions in new object[] { new { commaPos = "leading" }, new { clauseAlign = "river", commaPos = "leading", alignAs = true } })
+                {
+                    var merged = JsonSerializer.SerializeToElement(baseOptions, WireJson).Deserialize<Dictionary<string, object>>(WireJson)!;
+                    if (extra is not null)
+                        foreach (var (key, value) in JsonSerializer.SerializeToElement(extra, WireJson).Deserialize<Dictionary<string, object>>(WireJson)!)
+                            merged[key] = value;
+                    merged["trailCommentGap"] = gap;
+                    var r = Fmt(sql, merged);
+                    check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
+                        $"A comment ending a leading comma's line is spaced as {expected.TrimEnd()} under trailCommentGap {gap}: {sql} {JsonSerializer.Serialize(merged)} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                }
+            }
+        }
+
+        // A blank line that maxBlankLines 0 drops, or a comment that the next pass reads on the comma rather than on the item,
+        // decided the layout (inline or broken, aligned or not) on one pass only, so the statement fell back.
+        foreach (var (sql, options) in new (string, object)[]
+        {
+            ("SELECT\n  a,\n\n\n  b\nFROM ds.t;", new { maxBlankLines = 0 }),
+            ("SELECT a, b FROM ds.t GROUP BY a,\n\n b ORDER BY a,\n\n b;", new { maxBlankLines = 0 }),
+            ("SELECT\n  a,\n\n\n  b\nFROM ds.t;", new { maxBlankLines = 0, commaPos = "leading" }),
+            ("SELECT\n  a, -- c1\n\n  b, -- c2\n  c -- c3\nFROM ds.t;", new { maxBlankLines = 0, alignTrailComments = true }),
+            ("SELECT a -- c1\n  , b -- c2\n  , c -- c3\nFROM ds.t;", new { trailCommentGap = 5, alignTrailComments = true }),
+            ("SELECT a -- c1\n  , b -- c2\n  , c -- c3\nFROM ds.t;", new { alignTrailComments = true })
+        })
+        {
+            foreach (var (name, profile, classes) in Profiles.Where(p => p.Name is "compact" or "varia-calm"))
+            {
+                var merged = JsonSerializer.SerializeToElement(profile ?? new { }, WireJson).Deserialize<Dictionary<string, object>>(WireJson)!;
+                foreach (var (key, value) in JsonSerializer.SerializeToElement(options, WireJson).Deserialize<Dictionary<string, object>>(WireJson)!)
+                    merged[key] = value;
+                var r = Fmt(sql, merged, classes);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
+                    $"A dropped blank line or a comma's comment lays a list out the same on both passes under '{name}': {sql} {JsonSerializer.Serialize(options)} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+        {
+            var r = Fmt("SELECT a -- c1\n  , b -- c2\n  , c -- c3\nFROM ds.t;", new { colLayout = "inlineIfFits", alignTrailComments = true, trailCommentGap = 5 });
+            check(r.FormattedSql.Contains("    a,     -- c1\n    b,     -- c2\n    c      -- c3\n", StringComparison.Ordinal),
+                $"Trailing comments that move onto the commas stay aligned (got:\n{r.FormattedSql})");
+        }
+
+        // BigQuery ML's CREATE MODEL clauses are valid GoogleSQL: they used to raise a parse-error span.
+        foreach (var (sql, expected) in new[]
+        {
+            ("CREATE OR REPLACE MODEL ds.m2 TRANSFORM (ML.STANDARD_SCALER(x) OVER () AS x, y) OPTIONS (model_type = 'linear_reg') AS SELECT x, y FROM ds.t;", "TRANSFORM (ML.STANDARD_SCALER(x) OVER () AS x, y)"),
+            ("create model `p.ds.m`\ntransform (\n  * except (ts),\n  ml.quantile_bucketize(age, 4) over () as age_bucket, -- bucket\n  label\n)\noptions (model_type = 'logistic_reg')\nas select * from ds.training;", "TRANSFORM ("),
+            ("CREATE OR REPLACE MODEL ds.gen INPUT (prompt STRING) OUTPUT (content STRING) REMOTE WITH CONNECTION `us.conn` OPTIONS (endpoint = 'gemini-pro');", "INPUT (prompt STRING)\nOUTPUT (content STRING)"),
+            ("CREATE OR REPLACE MODEL ds.arima OPTIONS (model_type = 'ARIMA_PLUS') AS (training_data AS (SELECT d, v FROM ds.t), custom_holiday AS (SELECT 'US' AS region FROM ds.h));", "AS (training_data AS (SELECT d, v FROM ds.t), custom_holiday AS (")
+        })
+        {
+            foreach (var (name, options, classes) in Profiles)
+            {
+                var r = Fmt(sql, options, classes);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                    && (name == "casing-only" || r.FormattedSql.Contains(expected, StringComparison.Ordinal)),
+                    $"A CREATE MODEL clause formats under '{name}' with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+
+        // PIVOT and MATCH_RECOGNIZE break and indent their parentheses when they do not fit or hold a line comment.
+        {
+            var r = Fmt("SELECT * FROM t\nPIVOT (\n  SUM(x) -- total\n  FOR q IN ('a', -- first\n  'b')\n);");
+            check(!r.Aborted && r.Report.Verified && Fallbacks(r).Length == 0
+                && r.FormattedSql.Contains("FROM t PIVOT (\n    SUM(x)  -- total\n    FOR q IN (\n        'a',  -- first\n        'b'\n    )\n);", StringComparison.Ordinal),
+                $"A PIVOT with line comments indents its continuation lines (got:\n{r.FormattedSql})");
+            var quarters = string.Join(", ", Enumerable.Range(1, 7).Select(q => $"'Q{q}' AS q{q}"));
+            var wide = Fmt($"SELECT * FROM sales PIVOT (SUM(amount) AS total_amount, COUNT(*) AS n FOR quarter IN ({quarters})) AS p;");
+            check(!wide.Aborted && wide.Report.Verified && Fallbacks(wide).Length == 0
+                && wide.FormattedSql.Split('\n').All(line => line.Length <= 100)
+                && wide.FormattedSql.Contains("FROM sales PIVOT (\n    SUM(amount) AS total_amount,\n    COUNT(*) AS n\n    FOR quarter IN (", StringComparison.Ordinal),
+                $"A PIVOT wider than maxLineWidth breaks inside its parentheses (got:\n{wide.FormattedSql})");
+            var match = Fmt("SELECT * FROM ds.t MATCH_RECOGNIZE (PARTITION BY a ORDER BY ts MEASURES COUNT(*) AS n, LAST(y.v) AS lv PATTERN (x y+ z{1,3}) DEFINE y AS y.v > x.v, z AS z.v < 0) AS mr;");
+            check(!match.Aborted && match.Report.Verified && Fallbacks(match).Length == 0
+                && match.FormattedSql.Contains("MATCH_RECOGNIZE (\n    PARTITION BY a\n    ORDER BY ts\n    MEASURES COUNT(*) AS n, LAST(y.v) AS lv\n    PATTERN (x y+ z{1,3})\n    DEFINE y AS y.v > x.v, z AS z.v < 0\n) AS mr;", StringComparison.Ordinal),
+                $"A long MATCH_RECOGNIZE puts each clause on its own line and keeps its pattern as written (got:\n{match.FormattedSql})");
+        }
+
+        // A line comment after an operator's `)` broke its parentheses on the first pass only (the next pass reads it after
+        // the `;`), and so did an own-line comment above a final `;` that `finalOptional` drops (the next pass reads it as
+        // end-of-script trivia), so a valid statement fell back with a warning.
+        foreach (var (sql, calm) in new[]
+        {
+            ("SELECT * FROM t PIVOT (SUM(v) FOR k IN (1)) -- h\n;", "FROM t PIVOT (SUM(v) FOR k IN (1));  -- h"),
+            ("SELECT * FROM t UNPIVOT (v FOR k IN (a, b)) -- h\n;", "FROM t UNPIVOT (v FOR k IN (a, b));  -- h"),
+            ("SELECT * FROM t MATCH_RECOGNIZE (ORDER BY ts PATTERN (a) DEFINE a AS TRUE) -- h\n;", "MATCH_RECOGNIZE (ORDER BY ts PATTERN (a) DEFINE a AS TRUE);  -- h"),
+            ("SELECT *\nFROM t PIVOT (SUM(v) FOR k IN ('a', 'b')) -- pivoted", "FROM t PIVOT (SUM(v) FOR k IN ('a', 'b'));  -- pivoted"),
+            ("SELECT * FROM t PIVOT (SUM(v) FOR k IN (1) -- in\n) -- h\n;", "    FOR k IN (1)  -- in\n);  -- h"),
+            ("SELECT * FROM t PIVOT (SUM(v) FOR k IN (1)) /* h */;", "FROM t PIVOT (SUM(v) FOR k IN (1)) /* h */;"),
+            ("SELECT * FROM t PIVOT (SUM(v) FOR k IN (1))\n-- h\n;", "FROM t PIVOT (SUM(v) FOR k IN (1))\n-- h\n;"),
+            ("SELECT * FROM t UNPIVOT (v FOR k IN (a, b))\n-- h\n;", "FROM t UNPIVOT (v FOR k IN (a, b))\n-- h\n;"),
+            ("SELECT * FROM t MATCH_RECOGNIZE (ORDER BY ts PATTERN (a) DEFINE a AS TRUE)\n-- h\n;", "MATCH_RECOGNIZE (ORDER BY ts PATTERN (a) DEFINE a AS TRUE)\n-- h\n;"),
+            ("SELECT * FROM t PIVOT (SUM(v) FOR k IN (1)) AS p\n-- h\n;", "PIVOT (SUM(v) FOR k IN (1)) AS p\n-- h\n;")
+        })
+        {
+            foreach (var (name, options, classes) in Profiles.Append(("final-optional", new { semicolons = "finalOptional" }, null)))
+            {
+                foreach (var script in new[] { sql, "SELECT 1;\n" + sql + (sql.EndsWith(';') ? "\nSELECT 2;" : "") })
+                {
+                    var r = Fmt(script, options, classes);
+                    check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                        && (name != "varia-calm" || r.FormattedSql.Contains(calm, StringComparison.Ordinal)),
+                        $"A comment after a PIVOT, UNPIVOT or MATCH_RECOGNIZE formats under '{name}' with no skipped span: {script} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                }
+            }
+        }
+
+        // A block comment that starts its own line with code after it (`/* label */ expr`) printed after the text before it
+        // (`COALESCE(/* prefer new */ new_val, ...`), which the next pass read as that text's trailing comment, so a valid
+        // statement fell back with a warning; so did one alone on the line of the final `;` (`FROM t/* c */ ;`).
+        foreach (var (sql, comment, calm) in new[]
+        {
+            ("SELECT\n  COALESCE(\n    /* prefer new */ new_val,\n    old_val\n  ) AS v\nFROM t;", "/* prefer new */", "COALESCE(\n        /* prefer new */ new_val,\n        old_val\n    ) AS v\n"),
+            ("SELECT f(\n/* c */ a, b) FROM t;", "/* c */", "f(\n        /* c */ a,\n        b\n    )\n"),
+            ("SELECT\n  c.id,\n  /* name */ c.name\nFROM c;", "/* name */", "SELECT\n    c.id,\n    /* name */ c.name\nFROM c;"),
+            ("SELECT\n  /* id */ c.id,\n  /* name */ c.name\nFROM c;", "/* name */", "SELECT\n    /* id */ c.id,\n    /* name */ c.name\nFROM c;"),
+            ("SELECT a FROM t WHERE\n/* c */ a = 1;", "/* c */", "WHERE\n    /* c */ a = 1;"),
+            ("SELECT a FROM t ORDER BY\n/* c */ a;", "/* c */", "ORDER BY\n    /* c */ a;"),
+            ("SELECT a FROM t\n/* c */ WHERE a = 1;", "/* c */", "FROM t\n/* c */ WHERE a = 1;"),
+            ("SELECT a FROM t\n/* c */;", "/* c */", "FROM t\n/* c */;"),
+            ("SELECT a FROM t\n/* c */ ;", "/* c */", "FROM t\n/* c */;"),
+            ("INSERT INTO t (\n  a,\n  /* second */ b\n) VALUES (1, 2);", "/* second */", "(\n    a,\n    /* second */ b\n)")
+        })
+        {
+            foreach (var (name, options, classes) in Profiles)
+            {
+                var r = Fmt(sql, options, classes);
+                // Under leading commas the comment prints beside the comma, like an own-line line comment does.
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                    && (name == "casing-only" || r.FormattedSql.Split('\n').Any(l => l.TrimStart().TrimStart(',').TrimStart().StartsWith(comment, StringComparison.Ordinal)))
+                    && (name != "varia-calm" || r.FormattedSql.Contains(calm, StringComparison.Ordinal)),
+                    $"A block comment that starts its own line before code keeps its line under '{name}' with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+        // The same comment flattened into an aligned list lost its line: before the first SELECT item under river with alignAs
+        // (or without nlAfterSelect), row 0 printed beside the header, which the next pass read as the header's trailing
+        // comment; and before a CREATE TABLE constraint under leading commas, the columns aligned around it while the next
+        // pass read it as the comma's comment and did not align. Either way the valid statement fell back with a warning.
+        foreach (var (sql, options, expected) in new (string, object, string)[]
+        {
+            ("SELECT\n  /* b */ a,\n  b AS c\nFROM t;", new { clauseAlign = "river", alignAs = true }, "SELECT\n       /* b */ a,\n"),
+            ("SELECT\n  /* b */ a,\n  b AS c\nFROM t;", new { nlAfterSelect = false, alignAs = true }, "SELECT\n    /* b */ a,\n"),
+            ("SELECT\n  /* b */ a,\n  b AS c\nFROM t;", new { clauseAlign = "river", alignTrailComments = true }, "SELECT\n       /* b */ a,\n"),
+            ("CREATE TABLE t (\n  a INT64,\n  b INT64 DEFAULT 0,\n  /* b */ PRIMARY KEY (a) NOT ENFORCED\n);", new { commaPos = "leading" }, "    , /* b */ PRIMARY KEY(a) NOT ENFORCED\n")
+        })
+        {
+            var r = Fmt(sql, options);
+            check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
+                $"A block comment that starts the line of an aligned list's item keeps its line: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+        var commentedScripts = new[]
+        {
+            ("rollup", RollupScript.Replace("SELECT\n  o.order_id,", "SELECT\n  /* b */ o.order_id,", StringComparison.Ordinal)),
+            ("warehouse", WarehouseScript.Replace("  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP()\n)", "  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP(),\n  /* b */ PRIMARY KEY (event_id) NOT ENFORCED\n)", StringComparison.Ordinal))
+        };
+        check(commentedScripts.All(p => p.Item2.Contains("/* b */", StringComparison.Ordinal)), "The large scripts take the inserted block comments");
+        foreach (var (label, script) in commentedScripts)
+        {
+            foreach (var (name, options, classes) in Profiles.Append(("leading", new { commaPos = "leading" }, null)))
+            {
+                var r = Fmt(script, options, classes);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
+                    $"Large {label} script with a block comment starting a list item's line formats under '{name}' with no skipped span (abort={r.AbortReason}, spans={Fallbacks(r)})");
+            }
+        }
+        // Every item line of aligned lists, prefixed with a block comment, under the profiles and each alignment option.
+        var alignOptions = Profiles.Select(p => (p.Name, p.Options, p.Classes)).Concat(new (string, object?, object?)[]
+        {
+            ("river+alignAs", new { clauseAlign = "river", alignAs = true }, null),
+            ("nlAfterSelect off+alignAs", new { nlAfterSelect = false, alignAs = true }, null),
+            ("river+alignTrailComments", new { clauseAlign = "river", alignTrailComments = true }, null),
+            ("leading+alignDdl", new { commaPos = "leading", alignDdl = true }, null),
+            ("leading+alignEquals", new { commaPos = "leading", alignEquals = true, alignOnEquals = true }, null)
+        }).ToArray();
+        foreach (var list in new[]
+        {
+            "SELECT\n  a,\n  b AS c,\n  d AS ee\nFROM t;",
+            "CREATE TABLE t (\n  a INT64,\n  bb INT64 DEFAULT 0,\n  PRIMARY KEY (a) NOT ENFORCED,\n  c STRING\n);",
+            "UPDATE t\nSET\n  a = 1,\n  bb = 2\nWHERE x = 1;"
+        })
+        {
+            var lines = list.Split('\n');
+            for (var li = 1; li < lines.Length; li++)
+            {
+                if (!lines[li].StartsWith("  ", StringComparison.Ordinal)) continue;
+                var sql = string.Join('\n', lines.Select((l, k) => k == li ? "  /* b */ " + l[2..] : l));
+                foreach (var (name, options, classes) in alignOptions)
+                {
+                    var r = Fmt(sql, options, classes);
+                    check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
+                        $"A block comment starting line {li + 1} of an aligned list formats under '{name}' with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+                }
+            }
+        }
+        {
+            // A same-line block comment before the first of aligned SET statements stays in the first row.
+            var r = Fmt("-- header\n/* note */ SET a = 1;\nSET longer_var_b = 2;", new { alignEquals = true });
+            check(!r.Aborted && r.Report.Verified && Fallbacks(r).Length == 0
+                && r.FormattedSql.StartsWith("-- header\n/* note */ SET a = 1;\nSET longer_var_b = 2;", StringComparison.Ordinal),
+                $"A block comment before an aligned SET stays on its line (got:\n{r.FormattedSql})");
+        }
+
+        // A script ending in a comment below two or more blank lines kept one blank line fewer on each pass (the last
+        // statement's line break was not counted), so the whole document failed the idempotence check and nothing formatted.
+        foreach (var (sql, expected) in new[]
+        {
+            ("SELECT 1;\n\n\n-- footer\n", "SELECT 1;\n\n-- footer"),
+            ("SELECT 1;\n\n\n/* footer */", "SELECT 1;\n\n/* footer */"),
+            ("SELECT 1\n\n\n\n-- footer", "SELECT 1;\n\n-- footer"),
+            ("SELECT 1;\n\n-- footer", "SELECT 1;\n\n-- footer"),
+            ("SELECT 1;\n-- footer", "SELECT 1;\n-- footer"),
+            ("SELECT 1; -- trailing\n\n\n-- footer", "SELECT 1;  -- trailing\n\n-- footer")
+        })
+        {
+            foreach (var (name, options, classes) in Profiles)
+            {
+                var r = Fmt(RollupScript + ";\n" + sql, options, classes);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                    && (name is not ("varia-calm" or "strict-sql-server") || r.FormattedSql.EndsWith(expected, StringComparison.Ordinal)),
+                    $"A script ending in a comment below blank lines formats under '{name}': {sql} (abort={r.AbortReason}, spans={Fallbacks(r)}, got:\n{r.FormattedSql[^Math.Min(r.FormattedSql.Length, 80)..]})");
+            }
+        }
+
+        // A Hive-partitioned external table is valid GoogleSQL: it used to raise a parse-error span.
+        foreach (var (sql, expected) in new[]
+        {
+            ("CREATE EXTERNAL TABLE `p.d.ext` WITH PARTITION COLUMNS (dt DATE) OPTIONS (format = 'PARQUET', uris = ['gs://b/x/*'], hive_partition_uri_prefix = 'gs://b/x');", "WITH PARTITION COLUMNS ("),
+            ("create or replace external table d.ext (a int64) with partition columns (dt date, region string) with connection `us.conn` options (format = 'PARQUET', uris = ['gs://b/x/*']);", "WITH CONNECTION `us.conn`"),
+            ("CREATE EXTERNAL TABLE d.ext WITH CONNECTION `us.conn` WITH PARTITION COLUMNS OPTIONS (format = 'CSV', uris = ['gs://b/x/*']);", "WITH PARTITION COLUMNS\nOPTIONS")
+        })
+        {
+            foreach (var (name, options, classes) in Profiles)
+            {
+                var r = Fmt("SELECT 1;\n" + sql + "\nSELECT 2;", options, classes);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                    && (name == "casing-only" || r.FormattedSql.Contains(expected, StringComparison.Ordinal)),
+                    $"An external table WITH PARTITION COLUMNS formats under '{name}' with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+
+        // Set-operation modes and column matching are valid GoogleSQL: they used to raise a parse-error span.
+        foreach (var (sql, op) in new[]
+        {
+            ("SELECT a FROM ds.t1 UNION ALL CORRESPONDING SELECT a FROM ds.t2;", "UNION ALL CORRESPONDING"),
+            ("SELECT a FROM t1 FULL UNION ALL BY NAME SELECT a FROM t2;", "FULL UNION ALL BY NAME"),
+            ("SELECT a FROM t1 left outer union all by name on (a) SELECT a FROM t2;", "LEFT OUTER UNION ALL BY NAME ON (a)"),
+            ("SELECT a FROM t1 UNION ALL STRICT CORRESPONDING BY (a,b) SELECT a FROM t2;", "UNION ALL STRICT CORRESPONDING BY (a, b)"),
+            ("SELECT a FROM t1 INNER UNION DISTINCT CORRESPONDING SELECT a FROM t2;", "INNER UNION DISTINCT CORRESPONDING")
+        })
+        {
+            foreach (var (name, options, classes) in Profiles)
+            {
+                var r = Fmt(sql, options, classes);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
+                    && (name == "casing-only" || r.FormattedSql.Split('\n').Any(l => l.Trim() == op)),
+                    $"A set operation with a mode or column matching formats under '{name}' with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
+        }
+
+        // 4. A genuine skipped span names the statement's own document lines.
+        const string unsupported = "SELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);";
+        {
+            var script = RollupScript + ";\n\n" + WarehouseScript + ";\n" + unsupported + "\nSELECT 1;";
+            var line = LineOf(script, unsupported);
+            var r = Fmt(script);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            var outLine = LineOf(r.FormattedSql, unsupported);
+            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == line && spans[0].EndLine == line && r.FormattedSql.Contains(unsupported, StringComparison.Ordinal)
+                && spans[0].FormattedStartLine == outLine && spans[0].FormattedEndLine == outLine,
+                $"The unsupported statement after a long script is reported on its own line {line}, and on line {outLine} of the formatted text (spans={Fallbacks(r)}, formatted={spans.FirstOrDefault()?.FormattedStartLine})");
+        }
+
+        // The formatter re-indents a kept statement's first line in a block, trims its ends, and splits a line of several
+        // statements, so the source lines cannot be mapped onto the formatted text by diffing: the backend reports where
+        // the statement's text landed.
+        foreach (var (label, script) in new[]
+        {
+            ("inside BEGIN...END", "BEGIN\n  select a, b from t;\n  " + unsupported + "\n  select c from u;\nEND;"),
+            ("inside IF", "IF x > 1 THEN\n  select a, b from t;\n  " + unsupported + "\nELSE\n  select 1;\nEND IF;"),
+            ("with trailing spaces", "select a, b, c from t where x = 1;\n" + unsupported + "   \nselect 1;"),
+            ("indented", "select a, b, c from t where x = 1;\n  " + unsupported + "\nselect 1;"),
+            ("on one line with others", "select a, b from t; " + unsupported + " select c, d from u;"),
+            ("twice", unsupported + "\nselect a, b from t;\n" + unsupported + "\nselect 1;"),
+            ("below a fmt: off region", "-- fmt: off\nSELECT   1,\n   2;\n-- fmt: on\nselect a, b from t;\n" + unsupported + "\nselect 2;"),
+            ("after a multi-line Jinja tag", "{% set cols = [\n  'a',\n  'b'\n] %}\nselect a, b from t;\n" + unsupported + "\nselect 2;")
+        })
+        {
+            var r = Fmt(script);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            var lines = r.FormattedSql.Split('\n');
+            var expected = Enumerable.Range(1, lines.Length).Where(n => lines[n - 1].Contains(unsupported, StringComparison.Ordinal)).ToList();
+            check(!r.Aborted && spans.Count == expected.Count && expected.Count > 0
+                && spans.Select(s => s.FormattedStartLine ?? -1).SequenceEqual(expected)
+                && spans.All(s => s.FormattedEndLine == s.FormattedStartLine),
+                $"A kept statement {label} is reported at its formatted line(s) {string.Join(",", expected)} (got {string.Join(",", spans.Select(s => s.FormattedStartLine))}; formatted:\n{r.FormattedSql})");
+        }
+        // The kept statement was found by its text with whitespace removed, comments and literals included, so a
+        // commented-out or quoted copy above it took the span (and pushed a later real copy onto the wrong one).
+        var bare = unsupported.TrimEnd(';');
+        foreach (var (label, script, real) in new[]
+        {
+            ("below a line comment holding it", "-- old: " + unsupported + "\nselect a, b from t;\nselect c from u;\n" + unsupported + "\nselect 1;", 1),
+            ("below a block comment holding it", "/* old:\n" + unsupported + "\n*/\nselect a, b from t;\nselect c from u;\n" + unsupported + "\nselect 1;", 1),
+            ("below a trailing comment holding it", "select a, b from t; -- " + unsupported + "\nselect c from u;\n" + unsupported + "\nselect 1;", 1),
+            ("below a string holding it", "EXECUTE IMMEDIATE '" + bare + "';\nselect a, b from t;\nselect c from u;\n" + unsupported + "\nselect 1;", 1),
+            ("twice below a comment holding it", "# " + unsupported + "\nselect a from t;\n" + unsupported + "\nselect b from u;\n" + unsupported + "\nselect 1;", 2)
+        })
+        {
+            var r = Fmt(script);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            var lines = r.FormattedSql.Split('\n');
+            // The real copies are the last lines that hold the statement alone (a block comment's copy is above them).
+            var expected = Enumerable.Range(1, lines.Length).Where(n => lines[n - 1].Trim() == unsupported).TakeLast(real).ToList();
+            check(!r.Aborted && expected.Count == real && spans.Count == real
+                && spans.Select(s => s.FormattedStartLine ?? -1).SequenceEqual(expected),
+                $"A kept statement {label} is reported at its own formatted line(s) {string.Join(",", expected)} (got {string.Join(",", spans.Select(s => s.FormattedStartLine))}; formatted:\n{r.FormattedSql})");
+        }
+        // A kept statement without its `;` (the script's last, or one before END) is a prefix of an earlier valid statement,
+        // and a kept statement can be the tail of one: the search took that earlier statement's line.
+        foreach (var (label, script, kept) in new[]
+        {
+            ("last, without a semicolon", "SELECT a FROM t WHERE x = 1;\nSELECT b FROM u;\nSELECT c FROM v;\nSELECT a FROM t WHERE", "SELECT a FROM t WHERE"),
+            ("before END, without a semicolon", "BEGIN\n  SELECT a FROM t WHERE x = 1;\n  SELECT b FROM u;\n  SELECT a FROM t WHERE\nEND;", "SELECT a FROM t WHERE"),
+            ("before ELSE, without a semicolon", "IF x > 1 THEN\n  SELECT a FROM t WHERE x = 1;\n  SELECT a FROM t WHERE\nELSE\n  SELECT 1;\nEND IF;", "SELECT a FROM t WHERE"),
+            ("matching the tail of an earlier statement", "SELECT a FROM t WHERE x = 1;\nSELECT b FROM u;\nx = 1;", "x = 1;")
+        })
+        {
+            var r = Fmt(script);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            var lines = r.FormattedSql.Split('\n');
+            var expected = Enumerable.Range(1, lines.Length).Where(n => lines[n - 1].Trim() == kept).ToList();
+            check(!r.Aborted && expected.Count == 1 && spans.Count == 1
+                && spans[0].StartLine == Array.FindIndex(script.Split('\n'), l => l.Trim() == kept) + 1 && spans[0].FormattedStartLine == expected[0],
+                $"A kept statement {label} is reported at its own formatted line {string.Join(",", expected)} (spans={Fallbacks(r)}, got {spans.FirstOrDefault()?.FormattedStartLine}; formatted:\n{r.FormattedSql})");
+        }
+        {
+            // A statement that fails verification falls back verbatim, leading comment and all; its formatted line is
+            // where its first token landed, not its comment's.
+            const string script = "select a, b from t;\n  -- keep me\n  select x, y from u where z = 1;\nselect 2;";
+            var failing = new SqlFormatService([new BigQueryFormatter((stmt, idx) => idx == 1 ? Doc.Text("SELECT x FROM u;") : null)]);
+            var r = failing.Format(new FormatSqlArgs(script, Dialect: Providers.BigQuery,
+                Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson)), null, CancellationToken.None);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "unsupportedConstruct").ToList();
+            var outLine = LineOf(r.FormattedSql, "select x, y from u where z = 1;");
+            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 3 && outLine > 3 && spans[0].FormattedStartLine == outLine && spans[0].FormattedEndLine == outLine,
+                $"A statement that fell back after verification is reported at formatted line {outLine} (spans={Fallbacks(r)}, formatted={spans.FirstOrDefault()?.FormattedStartLine}, got:\n{r.FormattedSql})");
+        }
+        // The kept statement was found by searching the output for its code tokens, from the top: a statement kept as
+        // written whose tokens equal an earlier formatted statement's (the same query again, or one already formatted under
+        // kwCase preserve) took that earlier statement's lines, so Go to statement landed on a valid statement.
+        foreach (var (label, script, failing, keptText) in new[]
+        {
+            ("the same query earlier", "SELECT a, b FROM t;\nSELECT 1;\nSELECT a, b FROM t;", 2, "SELECT a, b FROM t;"),
+            ("an earlier formatted copy, comments inside", "SELECT\n    a\n    , b\nFROM t;\n\nSELECT 1;\n\nSELECT a\n-- c1\n,\n-- c2\nb FROM t;", 2, "SELECT a\n-- c1\n,\n-- c2\nb FROM t;"),
+            ("the same query earlier, without a semicolon", "SELECT a, b FROM t;\nSELECT 1;\nSELECT a, b FROM t", 2, "SELECT a, b FROM t")
+        })
+        {
+            var fallback = new SqlFormatService([new BigQueryFormatter((stmt, idx) => idx == failing ? Doc.Text("SELECT x FROM u;") : null)]);
+            var r = fallback.Format(new FormatSqlArgs(script, Dialect: Providers.BigQuery,
+                Options: JsonSerializer.SerializeToElement(new { commaPos = "leading", kwCase = "preserve" }, WireJson),
+                Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = true }, WireJson)), null, CancellationToken.None);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "unsupportedConstruct").ToList();
+            var outLine = r.FormattedSql.LastIndexOf(keptText, StringComparison.Ordinal) is var at and >= 0 ? LineOf(r.FormattedSql[..at] + "\u0001", "\u0001") : -1;
+            var keptLines = keptText.Split('\n').Length;
+            check(!r.Aborted && spans.Count == 1 && outLine > 1 && spans[0].FormattedStartLine == outLine && spans[0].FormattedEndLine == outLine + keptLines - 1,
+                $"A statement kept as written after {label} is reported at its own formatted lines {outLine}-{outLine + keptLines - 1} (spans={Fallbacks(r)}, formatted={spans.FirstOrDefault()?.FormattedStartLine}-{spans.FirstOrDefault()?.FormattedEndLine}, got:\n{r.FormattedSql})");
+            var wire = JsonSerializer.Serialize(r.Report.SkippedSpans, WireJson);
+            check(!wire.Contains("output", StringComparison.OrdinalIgnoreCase) && wire.Contains("\"formattedStartLine\"", StringComparison.Ordinal),
+                $"A skipped span's printer anchor never reaches the wire: {wire}");
+        }
+        {
+            // Layout OFF keeps every line break, so the formatted lines are the source lines.
+            var script = "select a from t;\n" + unsupported + "\nselect 1;";
+            var r = Fmt(script, classes: new { layout = false, casing = true, normalize = false, rewrite = false });
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 2 && spans[0].FormattedStartLine == 2,
+                $"Layout OFF reports a skipped span's formatted line as its source line (spans={Fallbacks(r)})");
+        }
+
+        // Each sentinel takes one line of the masked text, so lines below a multi-line one used to be reported too high.
+        foreach (var (label, prefix) in new[]
+        {
+            ("-- fmt: off region", "-- fmt: off\nSELECT   1,\n   2,\n     3;\n-- fmt: on\n\nSELECT a FROM t;\n"),
+            ("Dataform config block", "config {\n  type: \"table\",\n  schema: \"x\"\n}\n\nSELECT a FROM t;\n"),
+            ("multi-line Jinja tag", "{% set cols = [\n  'a',\n  'b'\n] %}\nSELECT a FROM t;\n")
+        })
+        {
+            var script = prefix + "\n" + unsupported + "\nSELECT 2 AS z;";
+            var line = LineOf(script, unsupported);
+            var r = Fmt(script);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == line && spans[0].EndLine == line,
+                $"A skipped span below a {label} names line {line} (spans={Fallbacks(r)})");
+        }
+        {
+            const string tsql = "-- fmt: off\nSELECT   1,\n   2,\n     3;\n-- fmt: on\nGO\nSELECT a FROM t;\nGO\nSELECT * FROM WHERE;\nGO\nSELECT 2 AS z;\n";
+            var r = Fmt(tsql, dialect: Providers.SqlServer);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 9,
+                $"A T-SQL skipped span below a -- fmt: off region names line 9 (spans={Fallbacks(r)})");
+        }
+        // A T-SQL parse error's reason starts `Line N, column M:` with N counted in the masked text, off by a fmt: off region's
+        // hidden lines. N names a document line like the span's StartLine (the editor moves both onto the formatted lines),
+        // also with Layout ON, where dropping it lost which line of a multi-line batch holds the error.
+        foreach (var prefix in new[] { "", "-- fmt: off\nSELECT   1,\n   2,\n   3,\n     4;\n-- fmt: on\nGO\n" })
+        {
+            var tsql = prefix + "select a, b, c from t where x = 1\nselect b from u\nGO\nselect c fromm where where\nGO\n";
+            var errorLine = LineOf(tsql, "select c fromm");
+            var laidOut = Fmt(tsql, dialect: Providers.SqlServer);
+            var spans = laidOut.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!laidOut.Aborted && spans.Count == 1 && spans[0].StartLine == errorLine && spans[0].Reason.StartsWith($"Line {errorLine}, column ", StringComparison.Ordinal),
+                $"A laid-out T-SQL skipped span's reason names its document line {errorLine} (spans={Fallbacks(laidOut)})");
+            var kept = Fmt(tsql, classes: new { layout = false, casing = true, normalize = true, rewrite = false }, dialect: Providers.SqlServer);
+            spans = kept.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!kept.Aborted && spans.Count == 1 && spans[0].StartLine == errorLine && spans[0].Reason.StartsWith($"Line {errorLine}, column ", StringComparison.Ordinal),
+                $"With Layout OFF a T-SQL skipped span's reason names its document line {errorLine} (spans={Fallbacks(kept)})");
+        }
+        {
+            const string tsql = "select a,b from t\nGO\nselect a,\n  b,\n  c\nfrom t\nwhere x = 1\n  and y = 2\n  and z fromm 3\nGO\n";
+            var r = Fmt(tsql, dialect: Providers.SqlServer);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 3 && spans[0].EndLine == 10 && spans[0].Reason.StartsWith("Line 9, column 9: ", StringComparison.Ordinal),
+                $"A laid-out T-SQL batch's parse error keeps the line and column inside the batch (spans={Fallbacks(r)})");
+        }
+
+        // 5. In a range, the span still names document lines.
+        {
+            var script = RollupScript + ";\n" + unsupported + "\nSELECT 3;";
+            var line = LineOf(script, unsupported);
+            var r = Fmt(script, range: new FormatSqlRange(line, 1, line + 1, 10));
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            var outLine = LineOf(r.FormattedSql, unsupported);
+            check(!r.Aborted && spans.Count >= 1 && spans.All(s => s.StartLine == line && s.FormattedStartLine == outLine),
+                $"A range's skipped span names document line {line}, and line {outLine} of the formatted document (spans={Fallbacks(r)})");
+        }
+        // A selection over part of a statement the formatter cannot parse took the script's first parse error, which can be
+        // another statement's above it, in masked lines (a fmt: off region above shifted it up).
+        const string brokenTail = "select a,b from GRAPH_TABLE(g MATCH (x) COLUMNS (x.id));";
+        foreach (var (label, prefix) in new[]
+        {
+            ("below another unparsable statement", "SELECT 1;\nSELECT * FROM GRAPH_TABLE(g MATCH (a) COLUMNS (a.id));\n\n\n\n"),
+            ("below a fmt: off region", "-- fmt: off\nSELECT   1,\n   2,\n   3;\n-- fmt: on\n"),
+            ("below both", "-- fmt: off\nSELECT   1,\n   2;\n-- fmt: on\nSELECT * FROM GRAPH_TABLE(g MATCH (a) COLUMNS (a.id));\n\n")
+        })
+        {
+            var script = prefix + brokenTail + "\nSELECT 2;";
+            var line = LineOf(script, brokenTail);
+            var r = Fmt(script, range: new FormatSqlRange(line, 1, line, 11));
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == line && spans[0].EndLine == line,
+                $"A selection in a statement the formatter cannot parse reports that statement's line {line} {label} (spans={Fallbacks(r)})");
+        }
+        // A selection of part of a valid statement that does not parse on its own (`a, b, c` of a SELECT list, or its WHERE
+        // line) was formatted as a script of its own: it warned that the formatter could not parse valid SQL. It now gets
+        // the token pass and the partial-range conflict, as in T-SQL; a part that parses on its own still lays out.
+        foreach (var (label, sql, range) in new (string, string, FormatSqlRange)[]
+        {
+            ("select-list items", "SELECT a, b, c\nFROM t\nWHERE x = 1;\nSELECT 2;", new FormatSqlRange(1, 8, 1, 15)),
+            ("WHERE line", "SELECT a, b, c\nFROM t\nWHERE x = 1;\nSELECT 2;", new FormatSqlRange(3, 1, 3, 13)),
+            ("FROM and WHERE lines", "select a, b, c\nfrom t\nwhere x = 1;\nselect 2;", new FormatSqlRange(2, 1, 3, 13)),
+            ("items of a long script", RollupScript + ";\nSELECT a, b, c\nFROM t;", new FormatSqlRange(LineOf(RollupScript, "o.order_id,") , 1, LineOf(RollupScript, "o.amount,"), 12))
+        })
+        {
+            var r = Fmt(sql, range: range);
+            check(!r.Aborted && r.Report.Verified && Fallbacks(r).Length == 0 && r.Report.Conflicts.Any(c => c.Rule == "partialStatementRange"),
+                $"Format Selection of {label} inside a valid statement reports no skipped span (spans={Fallbacks(r)}, conflicts={string.Join(",", r.Report.Conflicts.Select(c => c.Rule))}, got:\n{r.FormattedSql})");
+        }
+        {
+            var r = Fmt("select a, b, c\nfrom t\nwhere x = 1;\nselect 2;", range: new FormatSqlRange(2, 1, 3, 13));
+            check(r.FormattedSql.StartsWith("select a, b, c\nFROM t\nWHERE x = 1;", StringComparison.Ordinal),
+                $"Format Selection of a partial range still cases its keywords (got:\n{r.FormattedSql})");
+            var sub = Fmt("SELECT * FROM (select a,b from t) AS s;", range: new FormatSqlRange(1, 16, 1, 32));
+            check(!sub.Aborted && Fallbacks(sub).Length == 0 && sub.FormattedSql.Contains("SELECT", StringComparison.Ordinal) && !sub.FormattedSql.Contains("select a,b", StringComparison.Ordinal),
+                $"Format Selection of a subquery that parses on its own still lays it out (spans={Fallbacks(sub)}, got:\n{sub.FormattedSql})");
+        }
+        {
+            const string tsql = "-- fmt: off\nSELECT   1,\n   2,\n   3;\n-- fmt: on\nGO\nselect 1\nGO\nselect a,\n  b\nfrom t\nwhere x fromm 3\n  and y = 2\nGO\n";
+            var r = Fmt(tsql, range: new FormatSqlRange(9, 1, 13, 12), dialect: Providers.SqlServer);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
+            check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 12 && spans[0].Reason.StartsWith("Line 12, column ", StringComparison.Ordinal),
+                $"A T-SQL selection's parse error below a fmt: off region names document line 12 (spans={Fallbacks(r)})");
+        }
+    }
+}
