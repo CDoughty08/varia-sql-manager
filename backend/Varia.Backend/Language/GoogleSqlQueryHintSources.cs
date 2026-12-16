@@ -66,18 +66,28 @@ internal sealed partial class GoogleSqlQueryHints
         if (sources.Count == 0) value = locals.GetValueOrDefault(key, Unresolved);
         else
         {
+            // A case variant can also name a range variable or its offset.
+            // Never fall back to a field just because the exact alias lookup missed.
+            if (!root.All(char.IsAscii) && sources.Exists(r =>
+                r.KeyName != key && StringComparer.OrdinalIgnoreCase.Equals(r.KeyName, key) ||
+                r.Offset != key && StringComparer.OrdinalIgnoreCase.Equals(r.Offset, key))) return Ambiguous;
             var relation = sources.FirstOrDefault(r => r.KeyName == key);
             var offset = sources.FirstOrDefault(r => r.Offset == key);
             if (offset is not null || relation?.Element is not null)
             {
                 var slot = offset ?? relation!;
-                if (offset is not null && (slot.Element?.Type is null || slot.Element.Fields?.ContainsKey(key) == true) ||
+                // A qualifier distinguishes a scalar field from its value table, but
+                // a STRUCT or JSON field can also be the first part of that path.
+                if (offset is not null && slot.Element?.Type is null ||
+                    slot.Element?.Fields is { } fields && (catalog.CaseVariant(fields, root) ||
+                        fields.TryGetValue(key, out var shadow) &&
+                        (offset is not null || path.Count == 1 || shadow.Type is null or "STRUCT" or "JSON")) ||
                     sources.Exists(r => r != slot && !Excludes(r, root))) return Ambiguous;
                 value = From(slot, offset is not null ? new("INT64", false) : slot.Element!);
             }
             else if (relation is not null)
             {
-                if (path.Count == 1) return Ambiguous;
+                if (path.Count == 1 || AliasCollision(sources, root)) return Ambiguous;
                 value = Column(relation, path[at++]);
             }
             else
@@ -97,13 +107,28 @@ internal sealed partial class GoogleSqlQueryHints
         return value;
     }
 
+    // A field on a STRUCT or JSON column can look exactly like a qualified
+    // column. A positive collision vetoes both the type and any origin link.
+    private bool AliasCollision(List<Relation> sources, string name)
+    {
+        var key = Key(name);
+        return sources.Exists(source => source.Definition is { } local
+            ? catalog.CaseVariant(local.Columns, name) ||
+                local.Columns.ContainsKey(key) && LocalValue(local, key).Type is null or "STRUCT" or "JSON"
+            : source.Element?.Fields is { } fields ? catalog.PathCollision(fields, name)
+            : source.Table is { } table && catalog.PathCollision(table.Name, name));
+    }
+
     private bool Excludes(Relation source, string name)
     {
         var key = Key(name);
-        if (source.Offset == key || source.KeyName == key) return false;
+        if (StringComparer.OrdinalIgnoreCase.Equals(source.Offset, key) ||
+            StringComparer.OrdinalIgnoreCase.Equals(source.KeyName, key)) return false;
         if (source.Element is { } element)
-            return element.Type is not null && (element.Fields is null || !element.Fields.ContainsKey(key));
-        if (source.Definition is { } local) return !local.Unknown && !local.Columns.ContainsKey(key);
+            return element.Type is not null && (element.Fields is null ||
+                !element.Fields.ContainsKey(key) && !catalog.CaseVariant(element.Fields, name));
+        if (source.Definition is { } local)
+            return !local.Unknown && !local.Columns.ContainsKey(key) && !catalog.CaseVariant(local.Columns, name);
         return source.Table is { } table && catalog.Excludes(table.Name, name);
     }
 
@@ -112,9 +137,7 @@ internal sealed partial class GoogleSqlQueryHints
         var key = Key(column);
         if (source.Definition is { } local)
         {
-            if (local.Unknown || !local.Columns.TryGetValue(key, out var slot)) return Unresolved;
-            if (slot < 0) return Ambiguous;
-            var known = values.GetValueOrDefault(slot, Unresolved);
+            var known = LocalValue(local, key);
             return From(source, known with { Nullable = local.Written ? null : known.Nullable, TypeOnly = local.Written || known.TypeOnly,
                 Extended = !local.Written && known.Extended, Evidence = "inferred",
                 Computation = null, LiteralKind = null, UntypedNull = false });
@@ -132,11 +155,18 @@ internal sealed partial class GoogleSqlQueryHints
             InferredNullable = value.InferredNullable || value.Nullable != true
         } : value;
 
+    private Value LocalValue(Definition local, string key)
+    {
+        if (local.Unknown) return Unresolved;
+        if (local.PrivateValues is { } shape) return shape.GetValueOrDefault(key, Unresolved);
+        if (!local.Columns.TryGetValue(key, out var slot)) return Unresolved;
+        return slot < 0 ? Ambiguous : values.GetValueOrDefault(slot, Unresolved);
+    }
+
     private Value Target(GoogleSqlNameNode name, string[] path, string column)
     {
         if (TempPath(path) && temporary.TryGetValue(Key(path[^1]), out var temp))
-            return temp is not null && temp.Name == path[^1] && !temp.Unknown &&
-                temp.Columns.TryGetValue(Key(column), out var id) && id >= 0 ? values.GetValueOrDefault(id, Unresolved) : Unresolved;
+            return temp is not null && temp.Name == path[^1] ? LocalValue(temp, Key(column)) : Unresolved;
         return catalog.Column(name, column);
     }
 }

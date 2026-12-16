@@ -668,7 +668,8 @@ export function starExpansionNotice(page, count) {
 }
 export function queryRunReview(page, kind) {
   const dialog = page.getByRole('dialog', { name: 'Review ' + kind, exact: true })
-  return { dialog, sql: dialog.getByLabel('SQL to execute'), approve: dialog.getByRole('button', { name: 'Run statement', exact: true }) }
+  return { dialog, target: dialog.getByText(/^(?:SQL Server|BigQuery) · /), sql: dialog.getByLabel('SQL to execute'),
+    approve: dialog.getByRole('button', { name: 'Run statement', exact: true }) }
 }
 export function queryRunCost(page) {
   const dialog = page.getByRole('alertdialog', { name: 'Run this query?', exact: true })

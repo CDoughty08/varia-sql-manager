@@ -23,6 +23,9 @@ describe('bounded estimated plan contract', () => {
     const optedIn = { ...request, observeScope: true }
     expect(validateResult('plans.estimate', { ...result, scope }, optedIn)).toHaveProperty('scope', scope)
     expect(validateResult('plans.estimate', { ...result, scope }, request)).toEqual(result)
+    const bounded = { ...optedIn, sql: request.sql.padEnd(262_144) }
+    expect(validateResult('plans.estimate', { ...result, scope }, bounded)).toHaveProperty('scope', scope)
+    expect(validateResult('plans.estimate', { ...result, scope }, { ...bounded, sql: bounded.sql + ' ' })).toEqual(result)
     for (const plans of [[], [plan], [...result.plans, ...result.plans], [{ ...result.plans[0], iteration: 2 }]]) {
       expect(validateResult('plans.estimate', { ...result, plans, scope }, optedIn)).toEqual({ ...result, plans })
     }

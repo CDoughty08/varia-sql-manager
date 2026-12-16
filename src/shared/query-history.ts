@@ -87,6 +87,12 @@ export const queryHistoryClearSchema = z.object({
   keepPinned: z.boolean().optional()
 }).strict().optional()
 
+export interface QueryHistoryClearResult {
+  readonly deleted: number
+  /** Only Keep Pinned needs to distinguish the removed entries from those still available. */
+  readonly deletedIds?: readonly string[]
+}
+
 export interface QueryHistoryEntry {
   readonly id: string
   readonly executedAt: number

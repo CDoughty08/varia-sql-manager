@@ -221,7 +221,7 @@ function ActivePrompt({ active, onBeforeInitialFocus }: { readonly active: Activ
         <p className="bigquery-cost-sentence">{text.sentence}</p>
         <p className="field-note">{text.note}</p>
       </div>
-      <OptOut {...optOutProps(text.optOut, text.scopes)} />
+      {!liveActive.request.hideOptOut && <OptOut {...optOutProps(text.optOut, text.scopes)} />}
     </SubDialog>
   }
 

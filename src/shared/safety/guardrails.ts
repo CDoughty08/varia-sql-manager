@@ -65,7 +65,9 @@ export function matchesRunClassification(result: ClassifySafetyResult, dialect: 
   const [statement] = result.statements
   if (statement.batchNumber !== 1 || statement.startLine !== line || statement.startColumn !== 1) return false
   const verb = statement.kind.replace(/^WITH \.\.\. /, '').replace(/ \([^()]+\)$/, '')
-  if (verb !== kind.toUpperCase()) return false
+  // The GoogleSQL parser groups pipe queries with SELECT, while the classifier keeps the leading FROM.
+  const pipeQuery = dialect === 'bigquery' && kind === 'select' && statement.kind === 'FROM'
+  if (!pipeQuery && verb !== kind.toUpperCase()) return false
   return kind === 'select'
     ? result.readOnlySafe && statement.readOnlyAllowed && statement.category === 'readOnly'
     : !result.readOnlySafe && !statement.readOnlyAllowed &&

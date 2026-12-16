@@ -19,11 +19,14 @@ export interface Review {
 /** A single transient preview. Never publish its text to the document, recovery or history services. */
 export class StatementReview extends SnapshotStore<Review | undefined> {
   private finish?: (ok: boolean) => void
+  private sequence = 0
+  get generation() { return this.sequence }
   constructor() { super(undefined) }
 
   ask(request: Review): Promise<boolean> {
     if (this.finish || modalOpen()) return Promise.resolve(false)
     return new Promise(resolve => {
+      this.sequence++
       this.finish = resolve
       this.publish(request)
     })

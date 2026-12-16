@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { queryHintGraphSchema, queryHintLimits, type QueryHintEdge, type QueryHintGraph } from '../src/shared/query-hints/facts'
+import { queryHintGraphSchema, queryHintLimits, validHintGraph, type QueryHintEdge, type QueryHintGraph } from '../src/shared/query-hints/facts'
 
 function spans(text: string) {
   return (fragment: string) => {
@@ -90,6 +90,28 @@ describe('query hint dependencies and assignments', () => {
     const accepts = (count: number) => check.safeParse({ ...graph, items, edges: links.slice(0, count) }).success
     expect(accepts(queryHintLimits.edges)).toBe(true)
     expect(accepts(queryHintLimits.edges + 1)).toBe(false)
+  })
+
+  it('keeps replacement column proof separate from lineage and requires one owning BigQuery star', () => {
+    const text = 'SELECT * REPLACE (n AS x) FROM t'
+    const at = spans(text)
+    const parser = queryHintGraphSchema(text)
+    const star = { kind: 'star', id: 1, scope: 0, span: at('* REPLACE (n AS x)'), source: 2, replacements: [3] }
+    const column = { kind: 'expression', id: 3, scope: 0, span: at('n'), name: name('x'), form: 'column',
+      type: { value: { base: 'INT64' }, evidence: 'inferred' } }
+    const candidate = (fields = {}, owners = 1) => ({
+      provider: 'bigquery', isIncomplete: true, reasons: ['unknownWidth'], edges: [],
+      items: [{ kind: 'scope', id: 0, span: at(text) }, { ...star, replacements: owners ? [3] : undefined },
+        { kind: 'source', id: 2, scope: 0, span: at('t') }, { ...column, ...fields }, ...(owners > 1 ? [{ ...star, id: 4 }] : [])]
+    })
+    const parsed = parser.parse(candidate())
+    const valid = (family: string) => validHintGraph(parsed, text, { connected: false, metadataBytes: 0, families: [family] })
+    expect(valid('implicitConversion') && valid('narrowing')).toBe(true)
+    expect(valid('trace') || valid('outputType')).toBe(false)
+    for (const fields of [{ form: 'literal' }, { form: 'cast' }, { sourceFree: true }, { type: undefined },
+      { type: { unknown: 'ambiguous' } }, { name: undefined }, { span: at('t') }])
+      expect(parser.safeParse(candidate(fields)).success).toBe(false)
+    for (const owners of [0, 2]) expect(parser.safeParse(candidate({}, owners)).success).toBe(false)
   })
 
   it('charges symbolic sources and replacement spans against the same limit as explicit links', () => {
