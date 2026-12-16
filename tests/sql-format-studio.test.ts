@@ -4517,7 +4517,32 @@ describe('SqlFormattingService notices', () => {
     }
   })
 
-  it('keeps the warning in step with the report when a save skips formatting for unconfirmed Rewrite changes', async () => {
+  it('takes the ordinary path for a save with confirmRewriteDiff on: Rewrite rules are off, so nothing is skipped for them', async () => {
+    const { notifications, formatSql, svc } = setup({ 'textEditor.sqlFormatting.formatOnSave': true, 'textEditor.sqlFormatting.confirmRewriteDiff': true })
+    const keyed = () => notifications.getSnapshot().visible.filter(toast => toast.key !== undefined).map(toast => toast.message)
+    const m = createFakeModel('select 1')
+    const ed = createFakeCodeEditor(m.model)
+    const doc: QueryDocument = { id: 'rewrite-off-save', name: 'RewriteOff.sql', dirty: true, savedVersionId: null, database: 'master' }
+    try {
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('select 1', 40, false) })
+      await svc.formatDocument(ed.editor, doc)
+      expect(keyed()).toEqual([expect.stringMatching(/lines 40–52/)])
+      // A formatter that honours the request reports no Rewrite changes, so the save formats and its report moves the warning.
+      formatSql.mockResolvedValueOnce({ ok: true, value: spanResult('SELECT 1', 43, true) })
+      await svc.maybeFormatOnSave(doc, m.model, ed.editor)
+      expect(formatSql.mock.calls[1][0].enabledClasses?.rewrite).toBe(false)
+      expect(m.model.getValue()).toBe('SELECT 1')
+      expect(keyed()).toEqual([expect.stringMatching(/lines 43–55/)])
+      formatSql.mockResolvedValueOnce({ ok: true, value: makeFormatResult('SELECT 1') })
+      await svc.maybeFormatOnSave(doc, m.model, ed.editor)
+      expect(notifications.getSnapshot().visible).toEqual([])
+    } finally {
+      svc.dispose()
+      notifications.dispose()
+    }
+  })
+
+  it('keeps the warning in step with the report when the Rewrite safeguard skips a save', async () => {
     const { notifications, formatSql, svc } = setup({ 'textEditor.sqlFormatting.formatOnSave': true, 'textEditor.sqlFormatting.confirmRewriteDiff': true })
     const keyed = () => notifications.getSnapshot().visible.filter(toast => toast.key !== undefined).map(toast => toast.message)
     const rewriteSkip = 'Skipped automatic SQL formatting: unconfirmed Rewrite changes require manual Format Document.'
@@ -4534,9 +4559,11 @@ describe('SqlFormattingService notices', () => {
       await svc.formatDocument(ed.editor, doc)
       expect(keyed()).toEqual([expect.stringMatching(/lines 40–52/)])
       const id = notifications.getSnapshot().visible[0].id
+      // The save asks for Rewrite rules off; only a formatter that reports Rewrite changes anyway reaches the safeguard.
       // The same statements skipped: the warning stays as it is, beside the notice that the save did not format.
       formatSql.mockResolvedValueOnce(rewriting(40))
       expect(await svc.maybeFormatOnSave(doc, m.model, ed.editor)).toBeUndefined()
+      expect(formatSql.mock.calls[1][0].enabledClasses?.rewrite).toBe(false)
       expect(m.model.getValue()).toBe('select 1')
       expect(notifications.getSnapshot().visible.map(toast => [toast.id === id, toast.message])).toEqual([
         [true, expect.stringMatching(/lines 40–52/)],
