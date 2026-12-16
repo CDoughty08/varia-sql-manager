@@ -4,10 +4,10 @@ namespace Varia.Backend.Language;
 
 internal sealed partial class GoogleSqlQueryHints
 {
-    private static bool IsPath(GoogleSqlExpressionNode node)
+    private static GoogleSqlIdentifierExpression? PathRoot(GoogleSqlExpressionNode node)
     {
         while (node is GoogleSqlMemberAccessExpression member) node = member.Target;
-        return node is GoogleSqlIdentifierExpression;
+        return node as GoogleSqlIdentifierExpression;
     }
 
     private Value PathValue(GoogleSqlExpressionNode expression, List<Relation> sources, int scope, int depth)
