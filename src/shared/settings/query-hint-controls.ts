@@ -16,7 +16,10 @@ const sources = { qualification, firstOnly: toggle('First occurrence only'), tab
 const tempSites = { tableVariables: toggle('Include SQL Server table variables'), atUses: toggle('Show at uses', false), atDeclaration: toggle('Show at declaration') }
 const tempReferences = { ...tempSites, countBy: choice('Count by', { statement: 'Statements', reference: 'References' }, 'statement') }
 const starSites = { bare: toggle('Unqualified wildcards'), qualified: toggle('Qualified wildcards') }
-const writes = { explicitCasts: toggle('Include explicit casts', false) }
+const conversionSites = {
+  predicates: toggle('Predicates'), joins: toggle('Joins'), writes: toggle('Writes'), expressions: toggle('Expressions'),
+  sets: toggle('Set operations'), columnOnly: toggle('Only on columns', false)
+}
 const routines = { procedures: toggle('Procedures'), udfs: toggle('User-defined functions'), builtIns: toggle('Built-in functions') }
 const includeBatch = toggle('Include whole-run summaries', false)
 const job = { showJobId: toggle('Show job ID', false), children: toggle('Include verified child jobs') }
@@ -33,7 +36,7 @@ export const hintControls = {
     depth: range('Nested type depth', 0, 8, 2)
   },
   nullability: {
-    states: choice('Which states to show', { nullable: 'All nullable', both: 'Both states' }, 'nullable'),
+    states: choice('Which states to show', { nullable: 'All nullable', changed: 'Changed only', both: 'Both states' }, 'nullable'),
     style: choice('Label style', { words: 'Words', symbol: 'Compact symbol' }, 'words'),
     origin: toggle('Include source nullability', false)
   },
@@ -41,15 +44,16 @@ export const hintControls = {
     rows: choice('VALUES rows', { first: 'First row', all: 'All rows' }, 'first'),
     qualification: choice('Name qualification', { short: 'Column', alias: 'Table and column', full: 'Full target path' }, 'short'),
     skipIdentical: toggle('Hide matching names', false),
+    implicit: toggle('Include omitted target lists'),
     targetType: toggle('Show target type', false), ordinal: toggle('Show target number', false)
   },
   implicitConversion: {
-    predicates: toggle('Predicates'), joins: toggle('Joins'), writes: toggle('Writes'), expressions: toggle('Expressions'),
-    sets: toggle('Set operations'), columnOnly: toggle('Only on columns', false), widening: toggle('Widening conversions'), lossy: toggle('Potentially lossy conversions')
+    ...conversionSites, widening: toggle('Widening conversions'), lossy: toggle('Potentially lossy conversions')
   },
   narrowing: {
-    width: toggle('Width changes'), precision: toggle('Precision changes'), scale: toggle('Scale changes'),
-    encoding: toggle('Encoding changes'), ...writes, units: toggle('Show units'), potential: toggle('Include possible loss')
+    ...conversionSites, width: toggle('Width changes'), precision: toggle('Precision changes'), scale: toggle('Scale changes'),
+    encoding: toggle('Encoding changes'), explicitCasts: toggle('Include explicit casts', false), units: toggle('Show units'),
+    certain: toggle('Include proven overflow'), potential: toggle('Include possible loss')
   },
   lineage: {
     source: choice('Source level', { nearest: 'Nearest', base: 'Base' }, 'base'), qualification,

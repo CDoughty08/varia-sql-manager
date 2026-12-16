@@ -102,6 +102,19 @@ describe('language.queryHints', () => {
     for (const answer of [named('index'), { ...result, attachSequence: 1 }]) expect(() => validateResult(method, answer, offline)).toThrow('invalid answer')
   })
 
+  it('accepts operand conversions only for requested families and explicit casts only for narrowing', () => {
+    for (const explicit of [true, false]) {
+      const change = { kind: 'conversion', id: 3, scope: 1, span: result.items[1].span,
+        conversion: { from: { base: 'int' }, to: { base: 'smallint' }, column: false, context: 'expression', explicit } }
+      const answer = { ...result, items: [...result.items, change] }
+      expect(() => validateResult(method, answer, sql)).toThrow('invalid answer')
+      expect(validateResult(method, answer, { ...sql, families: ['narrowing'] })).toEqual(answer)
+      const validate = () => validateResult(method, answer, { ...sql, families: ['implicitConversion'] })
+      if (explicit) expect(validate).toThrow('invalid answer')
+      else expect(validate()).toEqual(answer)
+    }
+  })
+
   it('bounds cold metadata and accepts domain-scoped project keys with case-sensitive datasets', () => {
     const partial = { ...result, attachSequence: 0, isIncomplete: true, reasons: ['incompleteMetadata'], coldCount: 1, coldDatabases: ['sales'] }
     const large = { ...partial, coldCount: 17, coldTruncated: true, coldDatabases: Array.from({ length: 16 }, (_, n) => 'db' + n) }

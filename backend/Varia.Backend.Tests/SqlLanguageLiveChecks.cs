@@ -84,6 +84,7 @@ internal static class SqlLanguageLiveChecks
             // Build Search Objects index for both scratch connections (as the Electron workbench does on connect).
             await Call<ObjectIndexResult>("explorer.index", new ObjectIndexArgs(firstConnection.Id, Guid.NewGuid().ToString("D")));
             await Call<ObjectIndexResult>("explorer.index", new ObjectIndexArgs(secondConnection.Id, Guid.NewGuid().ToString("D")));
+            await TsqlQueryHintChecks.LiveAsync(check, service, firstConnection, probe);
             await SqlLanguageDiagnosticLiveChecks.RunAsync(check, service, firstConnection, secondConnection, Sql);
             await SqlCompletionLiveChecks.RunAsync(check, service, firstConnection);
             var firstId = Guid.NewGuid().ToString();

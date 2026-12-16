@@ -21,10 +21,11 @@ const modes = new Map(activeHintSettings.rows.filter(row => row.id && row.def.ke
 
 function effective(hints: QueryHintDraft, id: QueryHintId, provider: ProviderId) {
   const result = hints.effective(id, provider)
-  return `${hintModeLabels[result.mode]} (${sources[result.source]})`
+  const source = result.source === 'hint' && queryHintCatalog[id].surface === 'statement' ? 'statement setting' : sources[result.source]
+  return `${hintModeLabels[result.mode]} (${source})`
 }
 
-/** Shared by Inline, each provider page, Search and Modified. */
+/** Shared by Inline, Statements, each provider page, Search and Modified. */
 export function effectiveModeSummary(hints: QueryHintDraft, key: string) {
   const row = modes.get(key)
   if (!row?.id) return
@@ -41,7 +42,7 @@ export function HintActions({ first, onEdit }: { first: SettingKey, onEdit: Edit
   return <>
     <code className="options-hint-sample">{hint.sample}</code>
     <button type="button" className="ui-button options-hint-reset" data-control-variant="secondary" data-control-size="dense"
-      aria-label={`Reset ${hint.label} including provider overrides`} title="Reset this hint and both provider overrides"
+      aria-label={`Reset ${hint.label} including provider overrides`} title="Reset this hint and its provider overrides"
       onClick={() => onEdit(next => next.reset({ id }))}>Reset hint</button>
   </>
 }
@@ -67,7 +68,7 @@ export function HintPresets({ hints, onEdit }: { hints: QueryHintDraft, onEdit: 
       </label>
       <label>Preset target
         <select className="ui-field" value={provider ?? ''} onChange={event => setProvider(providerIds.find(id => event.target.value === id))}>
-          <option value="">Inline settings</option>
+          <option value="">Inline and statement settings</option>
           {providerIds.map(id => <option key={id} value={id}>{providers[id]} overrides</option>)}
         </select>
       </label>
