@@ -22,7 +22,7 @@ import type { ConnectionService } from './connections'
 
 type Model = editor.ITextModel
 type Provider = 'sqlserver' | 'bigquery'
-export interface QueryRunJob { readonly connectionId: string; readonly project: string; readonly location: string; readonly jobId: string; readonly parentJobId?: string; readonly script?: true }
+export interface QueryRunJob { readonly connectionId: string; readonly project: string; readonly location: string; readonly jobId: string; readonly statement?: string; readonly parentJobId?: string; readonly script?: true }
 export type QueryRunEvidence = RunSlice & {
   readonly historyId?: string
   readonly plans?: readonly QueryRunPlan[]
@@ -43,6 +43,8 @@ interface RunSlice {
   readonly remoteRows?: number
   readonly affectedRows?: number
   readonly truncated: boolean
+  readonly columnsTruncated?: true
+  readonly cellsTruncated?: true
   readonly grid?: { readonly entryKey: string; readonly generation: number; readonly resultId: number }
   readonly job?: QueryRunJob
   readonly schema?: readonly { readonly name?: string; readonly type?: string; readonly nullable?: boolean }[]
@@ -360,9 +362,7 @@ export class QueryRunEvidenceService implements Disposable {
       o.omitSchema = true
       if (!o.dispatched) o.request = { ...o.request, schema: false }
       if (o.value && (o.value.schema || o.value.parts?.some(p => p.schema))) {
-        const { schema: _schema, schemaEnd: _end, ...summary } = o.value
-        o.value = summary.parts ? { ...summary, parts: summary.parts.map(({ schema: _fields, schemaEnd: _partEnd, ...part }) => part) } : summary
-        this.budget.shrink(o, o.value)
+        o.value = this.withoutSchema(o, o.value)
         this.emit(id)
       }
     }
@@ -407,6 +407,14 @@ export class QueryRunEvidenceService implements Disposable {
     const visible = this.captures.get(id)?.value
     this.invalidate(id)
     if (!visible) this.emit(id)
+  }
+
+  private withoutSchema(o: Origin, value: QueryRunEvidence) {
+    const { schema: _schema, schemaEnd: _end, ...summary } = value
+    const next = summary.parts
+      ? { ...summary, parts: summary.parts.map(({ schema: _fields, schemaEnd: _partEnd, ...part }) => part) } : summary
+    this.budget.shrink(o, next)
+    return next
   }
 
   invalidate(id: string) {
@@ -655,11 +663,11 @@ export class QueryRunEvidenceService implements Disposable {
     const time = { completedAt: Date.parse(summary.completedAt), elapsedMs: summary.elapsedMs }
     const span = ({ start, end }: { start: number; end: number }) => ({ start: mapped(o.source, start), end: mapped(o.source, end) })
     const parent: QueryRunJob | undefined = big && job && proof.jobVerified && job.location && jobLocationSchema.safeParse(job.location).success
-      ? { connectionId: o.connectionId, project: job.project, location: job.location, jobId: job.jobId,
+      ? { connectionId: o.connectionId, project: job.project, location: job.location, jobId: job.jobId, statement: job.statementType,
           ...proof.kind === 'batch' ? { script: true } : {} } : undefined
     const retained: ResultSetEntry[] = []
     const schemaEnd = schemaTerminators(o.provider, source)
-    const observe = (set: ResultDescriptor | undefined, receipt: Pick<Part, 'start' | 'end' | 'schema' | 'totalVerified'>) => {
+    const observe = (set: ResultDescriptor | undefined, receipt: Pick<Part, 'start' | 'end' | 'schema' | 'totalVerified'>, columnsTruncated = false) => {
       const { schema, totalVerified } = receipt
       const entry = set && result?.queryId === queryId ? uniqueGrid(result.sets, set) : undefined
       const grid = entry && set ? { entryKey: entry.key, resultId: set.resultId, generation: o.generation } : undefined
@@ -670,19 +678,21 @@ export class QueryRunEvidenceService implements Disposable {
       const verified = big && set && totalVerified && count(set.rowsTotal) && set.rowsTotal === set.rowsRead
         && set.rowsTotal >= set.rowsStored && set.rowsTotal >= set.rowsAvailable ? set.rowsTotal : undefined
       return {
-        truncated: !!set && (!!set.truncated || set.truncatedCells > 0),
+        truncated: !!set && (!!set.truncated || set.truncatedCells > 0 || columnsTruncated),
+        ...set && columnsTruncated ? { columnsTruncated: true as const } : {},
+        ...set && set.truncatedCells > 0 ? { cellsTruncated: true as const } : {},
         ...grid ? { grid } : {},
         ...local && count(set.rowsRead) && (!big || !set.truncated && set.rowsRead === set.rowsStored) ? { returnedRows: set.rowsRead } : {},
         ...local && count(set.rowsStored) ? { retainedRows: set.rowsStored } : {},
         ...verified !== undefined ? { remoteRows: verified } : {},
-        ...!o.omitSchema && set && schema?.length === set.columns.length
+        ...!o.omitSchema && !columnsTruncated && set && schema?.length === set.columns.length
           ? { schema: schema.map(({ ordinal: _ordinal, ...facets }) => facets), schemaEnd: schemaEnd(span(receipt)) } : {}
       }
     }
     const parts = matchingParts(summary, proof, o, parent)?.map((part): RunPart => ({
       ...identity, ...observe(summary.resultSets[part.index], part), kind: 'select', span: span(part), index: part.index,
       ...parent && part.jobId ? { job: { connectionId: parent.connectionId, project: parent.project, location: parent.location,
-        jobId: part.jobId, parentJobId: parent.jobId } } : {}
+        jobId: part.jobId, statement: 'SELECT', parentJobId: parent.jobId } } : {}
     }))
     const value: QueryRunEvidence = {
       ...identity, ...time, kind: proof.kind, span: { start, end },
@@ -690,16 +700,21 @@ export class QueryRunEvidenceService implements Disposable {
       ...parent ? { job: parent } : {},
       ...proof.kind === 'dml' && count(summary.recordsAffected) ? { affectedRows: summary.recordsAffected } : {},
       ...parts ? { parts, truncated: parts.some(part => part.truncated), returnedRows: total(parts, 'returnedRows'),
+        ...parts.some(part => part.cellsTruncated) ? { cellsTruncated: true as const } : {},
         retainedRows: total(parts, 'retainedRows'), remoteRows: total(parts, 'remoteRows') }
-        : observe(boundGrid(summary, proof, o.generation), proof)
+        : observe(boundGrid(summary, proof, o.generation), proof, proof.columnsTruncated)
     }
     o.source.shifts.length = 0
-    if (!this.budget.retain(o, value, () => this.invalidate(id))) return this.invalidate(id)
-    o.value = value
+    // Eviction can replace this run or withdraw schema permission for all of its results.
+    const kept = this.budget.retain(o, value, () => this.invalidate(id))
+    if (this.captures.get(id) !== o) return
+    if (!kept || !this.matches(o)) return this.invalidate(id)
+    o.value = o.omitSchema && (value.schema || value.parts?.some(part => part.schema)) ? this.withoutSchema(o, value) : value
     for (const { key, handle, descriptor } of retained) o.handles.set(key, {
       handle, index: descriptor.index, batch: descriptor.batchNumber, width: descriptor.columns.length,
       stop: handle.subscribe(() => this.releaseStaleGrids(o))
     })
+    this.releaseStaleGrids(o)
     this.emit(id)
   }
 
@@ -748,7 +763,12 @@ export class QueryRunEvidenceService implements Disposable {
     const o = this.captures.get(id)
     const grid = this.slice(o, index)?.grid
     if (!o || !grid || !this.deps.revealGrid) return false
-    const current = () => allowed() && this.current(id, queryId) && this.captures.get(id) === o && this.slice(o, index)?.grid === grid && this.gridLive(o, grid)
+    const current = () => {
+      if (!allowed() || !this.current(id, queryId) || this.captures.get(id) !== o) return false
+      const part = this.slice(o, index)
+      return part?.grid === grid && (!part.truncated || this.deps.settings.get('textEditor.queryHints.viewResults.truncated'))
+        && this.gridLive(o, grid)
+    }
     return current() && this.deps.revealGrid(id, grid.entryKey, current) && current()
   }
 

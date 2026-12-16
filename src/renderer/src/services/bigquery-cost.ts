@@ -195,6 +195,7 @@ interface Entry {
   /** Temporary estimate override while holding Ctrl+Shift to preview a single resolved statement. */
   previewSeq?: number
   previewActive?: boolean
+  previewInspection?: object
   previewPrior?: EstimateState
   previewCached?: { readonly sql: string; readonly dataset?: string; readonly paramSig?: string; readonly result: BigQueryDryRunResult }
   /** A ticket is never reconstructed from the chip or the approval cache. */
@@ -334,10 +335,25 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     const entry = this.entries.get(tabId)
     if (!entry) return
     this.hintBudget.release(entry)
+    entry.previewInspection = undefined
     entry.ticket = undefined
     if (entry.evidence) {
       entry.evidence = undefined
       this.hintChanges.emit(tabId)
+    }
+  }
+
+  /** Moving focus into an inspector ends Ctrl+Shift. Keep only its matching preview
+   * ticket alive until it closes. All other invalidations still retire it immediately. */
+  holdStatementEstimate(tabId: string, model: Monaco.editor.ITextModel, evidence: BigQueryEstimateEvidence) {
+    const entry = this.entries.get(tabId)
+    if (!entry || evidence.kind !== 'statement' || this.hintEvidence(tabId, model) !== evidence) return
+    const owner = {}
+    entry.previewInspection = owner
+    return () => {
+      if (entry.previewInspection !== owner) return
+      entry.previewInspection = undefined
+      if (!entry.previewActive) this.invalidateHintEvidence(tabId)
     }
   }
 
@@ -640,7 +656,10 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     kind: EstimateTicket['kind'] | 'rerun' = 'document', signal?: AbortSignal): Promise<BigQueryDryRunResult | undefined> {
     const connection = this.connection(entry.id)
     if (!connection) return undefined
-    this.invalidateHintEvidence(entry.id)
+    // The edit debounce can fire after Ctrl+Shift has claimed a statement, even while
+    // its inspector is open. Keep the document's markers and chip independent of that ticket.
+    const keepPreview = kind === 'document' && entry.ticket?.kind === 'statement'
+    if (!keepPreview) this.invalidateHintEvidence(entry.id)
     const slice: BigQueryParameterSliceContext = { startLine: origin.line, startColumn: origin.column, ...lineMap?.length ? { lineMap } : {} }
     const builtParams = prebuiltParams ?? this.deps.parameters?.buildForSql(entry.id, sql, slice)
     if (builtParams && !builtParams.ok) {
@@ -664,7 +683,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     // A Fresh each run tab dry-runs outside the session too: its next run will not see the session's temp tables or SETs.
     const fresh = runsFresh(this.deps.documents.get(entry.id), this.deps.settings.get('queryExecution.bigQuery.queryMode'))
     const startColumn = lineMap?.length && origin.column > 1 ? origin.column : undefined
-    const ticket = kind === 'rerun' || paramSig || parameters?.length || entry.revision !== revision || entry.model.getVersionId() !== version
+    const ticket = keepPreview || kind === 'rerun' || paramSig || parameters?.length || entry.revision !== revision || entry.model.getVersionId() !== version
       ? undefined : this.captureHints(entry, kind, sql, origin.line, origin.column, lineMap)
     try { response = await this.deps.api.bigQueryDryRun({ connectionId: connection.id, sql, ...dataset ? { dataset } : { noDefaultDataset: true }, ...isMulti || fresh ? {} : { sessionId: entry.id }, ...lineMap?.length ? { lineMap: [...lineMap] } : {}, ...startColumn ? { startColumn } : {}, ...ticket ? { hintEvidence: ticket.request } : {}, ...parameters?.length ? { parameters } : {} }) }
     catch (error) { response = { ok: false, error: error instanceof Error ? error.message : 'The dry run failed.' } as ApiResult<BigQueryDryRunResult> }
@@ -809,10 +828,11 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     // A generated CTE checks different SQL. Preserve the source diagnostics, Ctrl+Shift
     // preview and cost chip. A partial run cannot replace a current error elsewhere in a script.
     const prior = generated ? undefined : entry.previewActive ? entry.previewPrior : this.getSnapshot().get(id)
+    const diagnostic = prior?.phase === 'refused' || prior?.phase === 'parameters' || prior?.phase === 'unavailable'
     const retire = !generated && (entry.timer !== undefined || entry.again || prior?.phase === 'checking' ||
-      prior?.phase === 'refused' && entry.model.getValue().trim() === sql.trim())
+      diagnostic && entry.model.getValue().trim() === sql.trim())
     const revision = generated ? entry.revision : ++entry.revision
-    const execution = generated || !retire && prior?.phase === 'refused' ? Symbol() : revision
+    const execution = generated || !retire && diagnostic ? Symbol() : revision
     entry.executed = execution
     if (!generated) {
       clearTimeout(entry.timer)
@@ -902,7 +922,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   clearStatementPreview(tabId: string): void {
     const entry = this.entries.get(tabId)
     if (!entry) return
-    if (entry.ticket?.kind === 'statement') this.invalidateHintEvidence(tabId)
+    if (entry.ticket?.kind === 'statement' && !entry.previewInspection) this.invalidateHintEvidence(tabId)
     const wasActive = !!entry.previewActive
     entry.previewSeq = (entry.previewSeq ?? 0) + 1
     entry.previewActive = false

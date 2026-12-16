@@ -79,6 +79,7 @@ interface Slot {
   view?: QueryHintView
   facts?: QueryHintsResult
   run?: QueryRunEvidence
+  canRun?: boolean
   clock?: Timer
   frame?: number
   cursor?: string
@@ -152,6 +153,7 @@ export class QueryHintController implements Disposable {
   private runIntent?: { slot: Slot; current(): boolean; stop: AbortController }
   private focused?: Slot
   private menuOwner?: Slot
+  private runLinkIntent = 0
   private disposed = false
 
   constructor(private readonly deps: Dependencies) {
@@ -530,7 +532,10 @@ export class QueryHintController implements Disposable {
       if (!slot.binding) continue
       if (slot.demand) slot.watch ??= this.service.watch(slot.binding.model)
       this.present(slot)
-      if (slot.facts && slot.demand?.families.includes('describeSchema')) this.queue(slot)
+      // A document task can disable Execute without changing the editor binding or the SQL.
+      // Keep its facts and repaint Run on both sides of the task.
+      if (slot.facts && (slot.demand?.families.includes('describeSchema') ||
+        slot.facts.executions && slot.canRun !== this.deps.queries.canExecute(slot.binding.id))) this.queue(slot)
     }
   }
 
@@ -622,7 +627,9 @@ export class QueryHintController implements Disposable {
     const owner = this.describeOwner(slot, binding)
     const describe = this.deps.describeOutput
     const canDescribe = slot.demand?.families.includes('describeSchema') && describe.available(owner)
-    const cursor = JSON.stringify([caret, selections, canDescribe])
+    const canRun = !!facts?.executions && this.deps.queries.canExecute(id)
+    slot.canRun = canRun
+    const cursor = JSON.stringify([caret, selections, canDescribe, canRun])
     const mappings = slot.demand?.families.some(id => id === 'insertTarget' || id === 'setMapping' || id === 'lineage' ||
       id === 'trace' || id === 'implicitConversion' || id === 'narrowing')
     if (facts && (mappings || slot.demand?.families.some(id => id === 'starPreview' || id === 'starCount' || id === 'starAction')) &&
@@ -709,6 +716,8 @@ export class QueryHintController implements Disposable {
       }, this.deps)) - 1
       items.push({ line: lineNumber, column, statement: true, label, evidence, priority, action: index, icon })
     }
+    const holdInspection = estimate && root && cost && estimate.kind === 'statement'
+      ? () => cost.holdStatementEstimate(binding.id, model, estimate) : undefined
     if (facts && estimate && root && cost) items.push(...estimateLabels(estimate, {
       settings: values, view, span: root.span, anchor: model.getPositionAt(root.span.start), selections,
       current: activeScope(facts.items.filter(item => item.kind === 'scope').filter(item => item.parent === undefined), caret) === root.id,
@@ -717,11 +726,12 @@ export class QueryHintController implements Disposable {
         // Repaint already retires the action on relevant settings changes. Other preferences
         // can replace the settings object without changing this view.
         if (cost.hintEvidence(binding.id, model) !== estimate) return
+        const release = holdInspection?.()
         quickInput.show({
           purpose: 'queryHints', ariaLabel: 'BigQuery estimate', title: 'BigQuery estimate', placeholder: 'Filter details',
           items: details.map((label, index) => ({ id: String(index), label })), sort: 'none', noun: 'details',
           onDidAccept: () => { if (sameBinding(binding, this.binding(slot))) editor.focus() },
-          onDidHide: () => { slot.inspection = undefined }
+          onDidHide: () => { slot.inspection = undefined; release?.() }
         })
         slot.inspection = { session: quickInput.getSnapshot().session, local: false }
       }) - 1
@@ -754,16 +764,18 @@ export class QueryHintController implements Disposable {
       positionAt: offset => model.getPositionAt(offset),
       action: (kind, target) => actions.push(async () => {
         if (runs.evidence(id, model) !== run) return
+        // A newer run link supersedes pending navigation even if it leaves this editor active.
+        const intent = ++this.runLinkIntent
         if (kind === 'viewResults' && run.kind === 'batch' && target === undefined) {
-          this.pickBatchResult(slot, binding, runs, run)
+          this.pickBatchResult(slot, binding, runs, run, intent)
           return
         }
         const mode = this.mode(id, kind), revision = settings.getSnapshot().revision
         const selectionRevision = slot.selectionRevision
-        // The visible label already authorized this click. A late graph, estimate or clock tick
-        // can replace it during history reads. Recheck the editor itself until navigation parks it.
-        // The run owner independently checks the exact receipt, job, plan or result handle.
-        const allowed = () => !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
+        // Opening another document may park this editor. Retain its permission only for the original
+        // tab and preferences. A relative-time repaint does not change that permission. The
+        // run owner independently checks the model and result identity.
+        const allowed = () => intent === this.runLinkIntent && !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
           settings.getSnapshot().revision === revision && !model.isDisposed() && model.getVersionId() === version &&
           (kind !== 'viewHistory' || slot.selectionRevision === selectionRevision) &&
           (!slot.binding || slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
@@ -787,7 +799,7 @@ export class QueryHintController implements Disposable {
     }))
     const tools = this.deps.execution
     if (tools && facts?.executions && facts.items.length <= limit && runs?.executionContext(id) &&
-      this.deps.queries.canExecute(id) && selections.length === 1 && selections[0].start === selections[0].end) {
+      canRun && selections.length === 1 && selections[0].start === selections[0].end) {
       const active = facts.executions.find(({ span }) => span.start <= caret && caret < span.end)
         ?? facts.executions.find(({ span }) => caret === span.end && (caret === text.length || /[\s;]/.test(text[caret])))
       for (const anchor of facts.executions) {
@@ -876,7 +888,7 @@ export class QueryHintController implements Disposable {
     slot.run = run
     if (atCaret && actions.includes(atCaret)) slot.cteAtCaret = { current: authorized, run: atCaret }
     slot.view = renderQueryHints(monaco, editor, quickInput, {
-      current,
+      current, holdInspection,
       activate: index => {
         if (actions[index]) void queryHintActions.execute(this.deps.commands(), id, authorized, actions[index])
       },
@@ -1091,7 +1103,7 @@ export class QueryHintController implements Disposable {
 
   // A retained run can paint before the local graph arrives after returning from history.
   // The picker owns that exact run and selection independently of later label repaints.
-  private pickBatchResult(slot: Slot, binding: Binding, runs: QueryRunEvidenceService, run: QueryRunEvidence) {
+  private pickBatchResult(slot: Slot, binding: Binding, runs: QueryRunEvidenceService, run: QueryRunEvidence, intent: number) {
     const { id, model } = binding
     const { settings, documents, notifications } = this.deps
     const { values, revision } = settings.getSnapshot()
@@ -1099,7 +1111,7 @@ export class QueryHintController implements Disposable {
     const selections = slot.editor.getSelections(), version = model.getVersionId()
     if (!selections) return
     const current = () => {
-      if (slot.binding !== binding || documents.getSnapshot().activeId !== id || this.target(id) !== slot ||
+      if (intent !== this.runLinkIntent || this.disposed || slot.binding !== binding || documents.getSnapshot().activeId !== id || this.target(id) !== slot ||
         model.getVersionId() !== version || settings.getSnapshot().revision !== revision || this.isMuted(id) ||
         this.mode(id, 'viewResults') !== mode || this.isRevealed(id) !== revealed) return false
       const live = slot.editor.getSelections()
