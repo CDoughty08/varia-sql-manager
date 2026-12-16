@@ -35,7 +35,13 @@ internal sealed partial class GoogleSqlQueryHints
                     if (Identifier(cte.Name) is not { } name) return Reject("unsupported");
                     if (!names.Add(Key(name))) return Reject("ambiguous");
                     var entry = new Definition("cte", name, new(cte.Name.Start, cte.Name.End));
-                    if (!MapSelect(cte.Query, Span(cte), parent: owner, definition: entry)) return false;
+                    if (!MapSelect(cte.Query, Span(cte), parent: owner, definition: entry))
+                    {
+                        // A proven wildcard shape can survive a CTE whose inputs we cannot trace.
+                        // Keep the statement owner, without binding its body to a partial namespace.
+                        return !facts.Exhausted && starInputs is not null && with.Body is GoogleSqlSelectExpression body &&
+                            Project(body, Span(body), owner, null, null, out _, starInputs, skipRelations: true);
+                    }
                     ctes[Key(name)] = entry;
                 }
                 query = with.Body;

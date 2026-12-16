@@ -83,7 +83,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                     declarations = false;
                     if (Follow || Projects)
                         MapSelect(statementWithStars.Query, Span(statementWithStars), starInputs: inputs);
-                    else Project(body, Span(statementWithStars), null, null, null, out _, inputs);
+                    else Project(body, Span(statementWithStars), null, null, null, out _, inputs, skipRelations: true);
                     break;
                 case GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression select } query when Flat(select):
                     declarations = false;
@@ -225,7 +225,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
     }
 
     private bool Project(GoogleSqlSelectExpression select, QueryHintSpan span, int? parent, GoogleSqlSetOperationExpression? operation,
-        Definition? definition, out int start, List<StarInput>? inputs = null)
+        Definition? definition, out int start, List<StarInput>? inputs = null, bool skipRelations = false)
     {
         start = 0;
         var scope = next++;
@@ -236,12 +236,19 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             DeclarationKind: definition?.Kind, Declaration: definition?.Name, Identifier: definition?.Identifier))) return false;
         if (definition is not null) definition.Scope = scope;
         List<Relation> sources = [];
-        var source = select.FromClause?.Source as GoogleSqlTableReference;
-        if (Follow || ctes.Count > 0 ||
+        var source = skipRelations ? null : select.FromClause?.Source as GoogleSqlTableReference;
+        if (!skipRelations && (Follow || ctes.Count > 0 ||
             (inserts || sets) && select.FromClause?.Source is GoogleSqlJoinTableExpression ||
-            (inputs is null || Projects) && (temporary.Count > 0 || select.FromClause?.Source is GoogleSqlSubqueryTableExpression))
+            (inputs is null || Projects) && (temporary.Count > 0 || select.FromClause?.Source is GoogleSqlSubqueryTableExpression)))
         {
-            if (!ReadSources(select.FromClause?.Source, scope, sources)) return false;
+            if (!ReadSources(select.FromClause?.Source, scope, sources))
+            {
+                if (inputs is null || facts.Exhausted) return false;
+                // StarSources independently proved the names. Discard partial relations
+                // so no explicit field can bind to a subset of the FROM clause.
+                sources.Clear();
+                skipRelations = true;
+            }
             source = sources is [var single] ? single.Table : null;
         }
         // Literals and explicit casts do not need a named table. Unresolved columns in a
@@ -293,7 +300,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             if (!Output(output.Expression, scope, ordinal++, infer, source, output.Alias?.Alias,
                 Follow ? origin : null, select.FromClause is not null, inherited, definition?.Types)) return false;
         }
-        if (Follow)
+        if (Follow && !skipRelations)
         {
             foreach (var input in sources)
             {
@@ -488,6 +495,38 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         return true;
     }
 
+    // These built-ins parse their date part or normalization mode as an identifier.
+    // Only skip the exact syntax slot, keeping real values such as the optional time zone.
+    private static bool SyntaxArgument(GoogleSqlFunctionCallExpression call, out int index)
+    {
+        var name = call.Name.Segments[0].Tokens[0].Text.ToUpperInvariant();
+        var normalize = name is "NORMALIZE" or "NORMALIZE_AND_CASEFOLD";
+        index = name switch
+        {
+            "DATE_DIFF" or "DATETIME_DIFF" or "TIME_DIFF" or "TIMESTAMP_DIFF" => 2,
+            "DATE_TRUNC" or "DATETIME_TRUNC" or "TIME_TRUNC" or "TIMESTAMP_TRUNC" => 1,
+            _ when (normalize || name == "LAST_DAY") && call.Arguments.Count > 1 => 1,
+            _ => -1
+        };
+        if (index < 0) return true;
+        if (call.Arguments.Count <= index || call.Arguments.Any(arg => arg.Name is not null || arg.Alias is not null)) return false;
+        var expression = call.Arguments[index].Expression;
+        if (expression is GoogleSqlIdentifierExpression { Identifier.Kind: GoogleSqlTokenKind.Word } id)
+        {
+            var word = id.Identifier.Text.ToUpperInvariant();
+            return normalize ? word is "NFC" or "NFD" or "NFKC" or "NFKD" :
+                word is "MICROSECOND" or "MILLISECOND" or "SECOND" or "MINUTE" or "HOUR" or
+                    "DAY" or "WEEK" or "ISOWEEK" or "MONTH" or "QUARTER" or "YEAR" or "ISOYEAR";
+        }
+        return !normalize && expression is GoogleSqlFunctionCallExpression
+        {
+            Name.Segments: [{ Tokens: [var week] }], DistinctKeyword: null, NullsHandlingKeyword: null,
+            HavingExtreme: null, InCallOrderBy: null, InCallLimit: null, OverClause: null,
+            Arguments: [{ Name: null, Alias: null, Expression: GoogleSqlIdentifierExpression { Identifier.Kind: GoogleSqlTokenKind.Word } day }]
+        } && week.IsKeyword("WEEK") && day.Identifier.Text.ToUpperInvariant() is
+            "SUNDAY" or "MONDAY" or "TUESDAY" or "WEDNESDAY" or "THURSDAY" or "FRIDAY" or "SATURDAY";
+    }
+
     // A simple operand is already an output. Calculations retain each leaf's own span.
     private bool Trace(GoogleSqlExpressionNode expression, int scope, int output, List<Relation>? sources = null)
     {
@@ -519,7 +558,9 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                 case GoogleSqlFunctionCallExpression { Name.Segments: [{ Tokens: [{ Kind: GoogleSqlTokenKind.Word }] }],
                     HavingExtreme: null, InCallOrderBy: null, InCallLimit: null, OverClause: null } call:
                     if (call.Arguments.Count > QueryHintBuilder.MaxItems) return Reject("budget");
-                    for (var i = call.Arguments.Count - 1; i >= 0; i--) pending.Push(call.Arguments[i].Expression);
+                    if (!SyntaxArgument(call, out var syntax)) { facts.Incomplete("unsupported"); return true; }
+                    for (var i = call.Arguments.Count - 1; i >= 0; i--)
+                        if (i != syntax) pending.Push(call.Arguments[i].Expression);
                     continue;
                 case GoogleSqlCaseExpression condition:
                     if (condition.WhenClauses.Count > QueryHintBuilder.MaxItems / 2) return Reject("budget");

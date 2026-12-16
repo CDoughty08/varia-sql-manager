@@ -18,7 +18,7 @@ internal sealed partial class GoogleSqlQueryHints
         internal readonly Dictionary<string, int> Columns = new(StringComparer.Ordinal);
         internal Dictionary<int, string>? Types;
         internal int Scope;
-        internal bool Unknown, Written;
+        internal bool Unknown, Written, DeclaredColumns;
 
         internal void Add(string? name, int output)
         {
@@ -137,7 +137,9 @@ internal sealed partial class GoogleSqlQueryHints
         {
             if (def.Unknown || !def.Columns.TryGetValue(key, out var slot)) return Missing("unresolved");
             if (slot < 0) return Missing("ambiguous");
-            if (!def.Written) output = slot;
+            // A write retires the rows of a CTAS as the sole origin, but a declared
+            // column is still a valid navigation target regardless of its contents.
+            if (!def.Written || def.DeclaredColumns) output = slot;
         }
         return new(chosen, [.. chosen.Path, column], output);
 
@@ -182,6 +184,7 @@ internal sealed partial class GoogleSqlQueryHints
         }
         else
         {
+            temp.DeclaredColumns = true;
             temp.Scope = next++;
             if (!facts.Add(new QueryHintItem(temp.Scope, "scope", Span(create), DeclarationKind: temp.Kind,
                 Declaration: temp.Name, Identifier: temp.Identifier))) return false;

@@ -158,6 +158,30 @@ internal static class GoogleSqlQueryHintChecks
         foreach (var expression in new[] { "COUNT(*)", "2 * 3" })
             check(Bind($"SELECT * REPLACE ({expression} AS a) FROM (SELECT {expression} AS a) d", ["starAction"])
                 is { Items: [_, { Local: true }, { Source: 1 }] }, "valid GoogleSQL star operand in a local shape and REPLACE: " + expression);
+        foreach (var inner in new[] { "SELECT x AS v FROM UNNEST([1]) AS x", "SELECT COUNT(*) AS v FROM ds.T HAVING TRUE" })
+        foreach (var text in new[]
+        {
+            $"SELECT 3 AS known, d.*, d.v AS copied FROM ({inner}) d ORDER BY 1",
+            $"WITH d AS ({inner}) SELECT 3 AS known, d.*, d.v AS copied FROM d ORDER BY 1"
+        })
+        foreach (var request in new[]
+        {
+            new[] { "starAction" }, new[] { "starAction", "lineage" }, new[] { "starAction", "outputType" },
+            new[] { "starAction", "trace", "lineage", "outputType", "ordinal" }
+        })
+        {
+            var result = Bind(text, request);
+            var site = result.Items.Single(i => i.Kind == "star");
+            var known = result.Items.Single(i => i.Name?.Value == "known");
+            check(result.Items.Count(i => i.ReturnsRows == true) == 1 && result.Projections is null &&
+                site.Source is { } id && result.Items[id] is { Local: true, Name.Value: "d" } &&
+                text[site.Span.Start..site.Span.End] == "d.*" && result.Edges.Count == 0 &&
+                result.Items.All(i => i.Origin is null && i.Usage is null) &&
+                result.Items.Single(i => i.Name?.Value == "copied") is { Type: null, Ordinal: null } &&
+                (known.Type?.Value?.Base == "INT64") == request.Contains("outputType") &&
+                (!request.Contains("ordinal") || result.Items.Single(i => i.Kind == "ordinal").Output == known.Id),
+                "a named wildcard shape is independent of unsupported inner scopes and preserves other slots: " + text);
+        }
         foreach (var text in new[]
         {
             "SELECT COUNT(*), 7 * 3", "SELECT * FROM Sales.Orders", "SELECT * FROM (SELECT * FROM Sales.Orders) s",
@@ -581,6 +605,21 @@ internal static class GoogleSqlQueryHintChecks
         check(scalar.Items.Where(i => i.Kind == "expression").ToArray() is
             [{ Origin: ["ds", "A", "id"] }, { Origin: ["ds", "B", "id"] }],
             "a source-free scalar subquery resolves through the enclosing aliases");
+        foreach (var family in new[] { "lineage", "trace" })
+        {
+            var functions = Bind("SELECT DATE_TRUNC(o.created_at, MONTH), DATE_DIFF(o.to_date, o.from_date, WEEK(MONDAY)), " +
+                "TIMESTAMP_TRUNC(o.posted_at, HOUR, o.zone_name), LAST_DAY(o.placed_at, YEAR), " +
+                "NORMALIZE(o.code, NFC), NORMALIZE_AND_CASEFOLD(o.label, NFKC), o.month FROM ds.Orders o", [family]);
+            check(!functions.IsIncomplete && functions.Items.Where(i => i.Origin is not null).Select(i => i.Origin![^1])
+                    .Order().SequenceEqual(new[] { "created_at", "to_date", "from_date", "posted_at", "zone_name",
+                        "placed_at", "code", "label", "month" }.Order()) &&
+                functions.Items.Count(i => i.Kind == "expression") == 8,
+                "date parts and normalization modes are syntax, while a time zone or an actual month column remains a value");
+            var invalid = Bind("SELECT DATE_TRUNC(o.created_at, o.grain), o.id FROM ds.Orders o", [family]);
+            check(invalid.IsIncomplete && invalid.Items.All(i => i.Kind != "expression") &&
+                invalid.Items.Where(i => i.Origin is not null).ToArray() is [{ Origin: ["ds", "Orders", "id"] }],
+                "an unrecognized syntax argument cannot leave an apparently complete source list");
+        }
 
         const string mappingDdl = "CREATE TEMP TABLE d (x INT64); ";
         const string joinedInput = "SELECT a.id FROM A a JOIN B b ON a.id=b.id";
@@ -620,6 +659,18 @@ internal static class GoogleSqlQueryHintChecks
         check(readers.Length == 2 && written.Edges.Single(e => written.Items[e.From].Origin is ["ds", "S", "id"]).To == readers[0].Id &&
             written.Edges.All(e => e.To != readers[1].Id || written.Items[e.From].Kind == "source"),
             "a temporary write no longer exposes the creating projection as the only source after the write");
+        const string declared = "CREATE TEMP TABLE t(n INT64); INSERT t(n) VALUES(1); SELECT n FROM t";
+        var readOffset = declared.LastIndexOf("SELECT", StringComparison.Ordinal);
+        foreach (var focus in new QueryHintSpan?[] { null, new(readOffset, readOffset + 6) })
+        {
+            var declaredGraph = Bind(declared, ["trace", "lineage"], focus: focus);
+            var column = declaredGraph.Items.Single(i => i is { Kind: "output", Form: null });
+            var consumer = declaredGraph.Items.Single(i => i.Origin is not null);
+            check(consumer.Origin is ["t", "n"] &&
+                declaredGraph.Edges.Contains(new QueryHintEdge("contributes", column.Id, consumer.Id, "syntax")) &&
+                declaredGraph.Items[consumer.Relation!.Value].DefinitionId == column.Scope,
+                "a written temporary table retains the column declaration as a trace site, including after a skipped write");
+        }
         var omitted = Bind("CREATE TEMP TABLE t AS SELECT s.id FROM ds.S s; INSERT t VALUES (9); SELECT id FROM t", ["lineage"]);
         check(omitted.Items.Where(i => i.DefinitionId is not null).Select(i => i.Usage).SequenceEqual(["write", "read"]) &&
             omitted.Edges.All(e => e.Kind == "contributes" && omitted.Items[e.From].Kind == "source"),
