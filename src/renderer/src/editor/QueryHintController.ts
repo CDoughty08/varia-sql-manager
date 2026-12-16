@@ -132,6 +132,7 @@ export class QueryHintController implements Disposable {
   private readonly stops: (() => void)[]
   private focused?: Slot
   private menuOwner?: Slot
+  private runLinkIntent = 0
   private disposed = false
 
   constructor(private readonly deps: Dependencies) {
@@ -660,11 +661,13 @@ export class QueryHintController implements Disposable {
       refresh: delay => { refresh = delay },
       action: kind => actions.push(async () => {
         if (runs.evidence(id, model) !== run) return
+        // A newer run link supersedes pending navigation even if it leaves this editor active.
+        const intent = ++this.runLinkIntent
         const mode = this.mode(id, kind), revision = settings.getSnapshot().revision
         // Opening Job History may park this editor. Retain its permission only for the original
         // tab and preferences. A relative-time repaint does not change that permission. The
         // run owner independently checks the model and result identity.
-        const allowed = () => !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
+        const allowed = () => intent === this.runLinkIntent && !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
           settings.getSnapshot().revision === revision &&
           (!slot.binding || slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
             this.view(slot, binding).reveal === view.reveal && samePosition())

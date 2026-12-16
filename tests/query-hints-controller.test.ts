@@ -26,6 +26,7 @@ import { isRunHint } from '../src/renderer/src/editor/query-hint-runs'
 import type { QueryHintId } from '../src/shared/query-hints/catalog'
 import type { QueryHintsResult } from '../src/shared/query-hints/ipc'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
+import { deferred } from './fixtures/documents'
 import { loadMonaco, type LoadedMonaco } from './fixtures/monaco-runtime'
 
 let monaco: LoadedMonaco['monaco']
@@ -117,8 +118,12 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: { te
   const evidenceChanged = new Emitter<string>()
   const runChanged = signal()
   let run: QueryRunEvidence | undefined
+  const notify = vi.fn()
+  const openRun = async (_id: string, _query: string, allowed: () => boolean) => allowed()
   const runs = {
     evidence: () => run, optionsChanged: vi.fn(),
+    current: (id: string, query: string) => id === tab && query === run?.queryId,
+    openJob: vi.fn(openRun), openGrid: vi.fn(openRun),
     subscribe: (listener: (id: string) => void) => runChanged.subscribe(() => listener(tab))
   }
   const publishRun = (next?: QueryRunEvidence) => { run = next; runChanged.notify() }
@@ -156,7 +161,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: { te
     resolveHotStars(graph, findStarsInQuery(source.getValue(), graph.provider), {}, source.getValueLength(), 200, current, undefined, eligible))
   const controller = new QueryHintController({
     sqlQuickFixes: { resolveQueryHintStars: resolveStars },
-    bigQueryCost, describeOutput, runs, commands: () => ({ execute }),
+    bigQueryCost, describeOutput, runs, notifications: { notify }, commands: () => ({ execute }),
     monaco, quickInput, settings, documents, events, queries, workspace, sqlLanguage,
     editorGroups: { ...signal(), groupOf: () => group }, panes: { ...signal(), getSnapshot: () => ({ editor: true }) },
     backend, connections,
@@ -175,7 +180,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: { te
     vi.restoreAllMocks()
     vi.useRealTimers()
   })
-  return { controller, slot, editor, other, focus, model, queries, queryHints, execute, send, describeOutput, peek,
+  return { controller, slot, editor, other, focus, model, queries, queryHints, execute, send, describeOutput, peek, runs, notify,
     bigQueryCost, evidenceChanged, resolveStars, publishRun, publishSchema, settings, doc, group, documents, workspace, events, quickInput }
 }
 
@@ -1157,6 +1162,44 @@ describe('editor query hints', () => {
       expect(quickInput.getSnapshot().rows).toHaveLength(1)
       quickInput.hide('cancel')
     }
+  })
+
+  it.each(['View results', 'View job'])('supersedes a delayed BigQuery job reveal without stale feedback after %s', async next => {
+    const { slot, controller, doc, quickInput, publishRun, runs, notify } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.viewJob.mode': 'always',
+      'textEditor.queryHints.viewResults.mode': 'always'
+    }, 1, { text, graph, connected: true })
+    doc.provider = 'bigquery'
+    slot.setVisible(true)
+    publishRun({
+      queryId: 'one', provider: 'bigquery', kind: 'select', span: { start: 0, end: text.length },
+      completedAt: Date.now(), elapsedMs: 42, truncated: false,
+      grid: { entryKey: 'e1', generation: 1, resultId: 1 },
+      job: { connectionId: doc.connectionId!, project: 'project', location: 'US', jobId: 'job' }
+    })
+    await tick()
+    const activate = (label: string) => {
+      expect(controller.inspect(tab)).toBe(true)
+      const index = quickInput.getSnapshot().rows.findIndex(row => row.item.label === label)
+      expect(index).toBeGreaterThanOrEqual(0)
+      quickInput.accept(index)
+    }
+    const pending = deferred<void>()
+    runs.openJob.mockImplementationOnce(async (_id, _query, allowed) => {
+      await pending.promise
+      // Job History already rejects an older job reveal, but a grid reveal keeps the tab active.
+      return next === 'View results' && allowed()
+    })
+    activate('View job')
+    const first = runs.openJob.mock.calls[0][2]
+    expect(first()).toBe(true)
+    activate(next)
+    const latest = next === 'View results' ? runs.openGrid.mock.calls[0][2] : runs.openJob.mock.calls[1][2]
+    pending.resolve()
+    await tick()
+    expect(first()).toBe(false)
+    expect(latest()).toBe(true)
+    expect(notify).not.toHaveBeenCalled()
   })
 
   it('prefers exact run metadata while preserving independent BigQuery estimates and timing', async () => {
