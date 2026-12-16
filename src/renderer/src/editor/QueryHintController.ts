@@ -84,6 +84,7 @@ interface Slot {
   clock?: Timer
   frame?: number
   cursor?: string
+  selectionRevision: number
   hold?: Timer
   held: boolean
   reveal: boolean
@@ -140,7 +141,7 @@ export class QueryHintController implements Disposable {
   private readonly suspended = new WeakMap<Model, number>()
   private readonly stops: (() => void)[]
   private focused?: Slot
-  private runAction = 0
+  private runAction?: { id: string; kind: ActiveHintId }
   private menuOwner?: Slot
   private disposed = false
 
@@ -297,7 +298,7 @@ export class QueryHintController implements Disposable {
       if (!this.disposed) this.demandChanged.emit()
     }
     const slot: Slot = {
-      editor: instance, page, dispose: release, visible: false, composing: false, held: false, reveal: false,
+      editor: instance, page, dispose: release, visible: false, composing: false, held: false, reveal: false, selectionRevision: 0,
       trace: new QueryHintTrace(instance, this.deps.quickInput, graph => !!slot.binding &&
         this.deps.documents.getSnapshot().activeId === slot.binding.id && this.target(slot.binding.id) === slot &&
         slot.binding.model.getVersionId() === graph.version && (slot.stars
@@ -318,6 +319,7 @@ export class QueryHintController implements Disposable {
       instance.onDidChangeModelLanguage(sync),
       instance.onDidChangeModelContent(() => this.edited(slot)),
       instance.onDidChangeCursorSelection(() => {
+        if (slot.binding) slot.selectionRevision++
         if (slot.batchPicker && !slot.batchPicker.current()) this.closePicker(slot)
         this.queue(slot)
       }),
@@ -696,17 +698,19 @@ export class QueryHintController implements Disposable {
       action: (kind, target) => actions.push(async () => {
         if (runs.evidence(id, model) !== run) return
         const jobPlan = kind === 'viewPlan' && run.provider === 'bigquery'
-        const action = ++this.runAction
+        const action = { id, kind }
+        this.runAction = action
         if (kind === 'viewResults' && run.kind === 'batch' && target === undefined) {
           this.pickBatchResult(slot, binding, runs, run)
           return
         }
         const mode = this.mode(id, kind), revision = settings.getSnapshot().revision
-        // The visible label already authorized this click. A late graph, estimate or clock tick
-        // can replace it during history reads. Recheck the editor itself until navigation parks it.
-        // The run owner independently checks the exact receipt, job, plan or result handle.
-        const allowed = () => (!jobPlan || action === this.runAction) && !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
-          settings.getSnapshot().revision === revision && !model.isDisposed() && model.getVersionId() === version &&
+        const selectionRevision = slot.selectionRevision
+        // A graph or clock repaint may replace the label. Keep the newest click across paints,
+        // but moving away and back or restoring an override must never revive a dismissed lookup.
+        const allowed = () => action === this.runAction && !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
+          slot.selectionRevision === selectionRevision && settings.getSnapshot().revision === revision &&
+          !model.isDisposed() && model.getVersionId() === version &&
           (slot.binding ? slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
             this.view(slot, binding).reveal === view.reveal && sameSelection()
             : !jobPlan || this.deps.documents.getSnapshot().activeId !== id)
@@ -961,6 +965,7 @@ export class QueryHintController implements Disposable {
     const tab = this.tab(slot.binding)
     if (hint === 'ctePreview' && mode !== this.mode(id, hint)) tab.cteRevision = (tab.cteRevision ?? 0) + 1
     if (hint === 'run' && this.mode(id, hint) !== mode) tab.runRevision++
+    if (this.runAction?.id === id && this.runAction.kind === hint && this.mode(id, hint) !== mode) this.runAction = undefined
     if (mode === 'inherit') delete tab.modes[hint]
     else tab.modes[hint] = mode
     this.deps.runs?.optionsChanged(id)
@@ -974,6 +979,7 @@ export class QueryHintController implements Disposable {
     const tab = this.tab(slot.binding)
     if (tab.modes.ctePreview) tab.cteRevision = (tab.cteRevision ?? 0) + 1
     if (tab.modes.run) tab.runRevision++
+    if (this.runAction?.id === id && tab.modes[this.runAction.kind]) this.runAction = undefined
     for (const hint of activeHintIds) delete tab.modes[hint]
     this.deps.runs?.optionsChanged(id)
     this.sync(id)

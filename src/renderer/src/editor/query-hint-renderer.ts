@@ -239,19 +239,29 @@ export function renderQueryHints(
       // A projection on a wrapping line may only spend the remaining cells. Avoid creating new visual lines.
       let cells = wrappingColumn < 0 ? Infinity : wrappingColumn - wrappedCells(text, tabSize, wide)
       const lastTab = wrappingColumn < 0 ? -1 : text.lastIndexOf('\t')
+      // In compact SQL such as SELECT 1,2 the next token needs a separator after an open
+      // label. Only the last label drawn at that anchor needs it, even when others overflow.
+      const separators = new Map<number, { after: { content: string }, cells: number }>()
       let gap = row.gap
       for (const [index, item] of row.labels.entries()) {
         const column = hintColumn(text, item)
         const look = styleOf(item), px = fitSize(look.fontSize)
         const { content, width: hintWidth } = contentFor(item)
         if (!content) { row.overflow.push(item); continue }
+        const previous = separators.get(column)
+        const separate = (look.style === 'plain' || look.style === 'middleDot') &&
+          column !== item.column && /\S/.test(text.charAt(column - 1))
+        const shown = separate ? content + '\u00a0' : content
+        let reserved = 0
         if (wrappingColumn >= 0) {
           // Monaco wraps injected text at the editor font's cell widths. A later tab can advance to the next stop.
           const columns = wrappedCells(content, tabSize, wide)
           const tab = lastTab >= column - 1 ? tabSize - 1 : 0
           const cost = Math.max(columns, Math.ceil(hintWidth / spaceWidth)) + tab
-          if (cost > cells) { row.overflow.push(item); continue }
-          cells -= cost
+          if (separate) reserved = Math.max(columns + 1, Math.ceil(measure(shown, px) / spaceWidth)) + tab - cost
+          const needed = cost + reserved - (previous?.cells ?? 0)
+          if (needed > cells) { row.overflow.push(item); continue }
+          cells -= needed
         }
         const key = `${id}-${decorations.length}`, slot = `${id}-slot-${index}`
         slots.add(slot)
@@ -260,12 +270,19 @@ export function renderQueryHints(
         if (gap) css.push(`.monaco-editor .${key}.query-hint-gap { display: inline-block; width: ${gap}px; }`)
         if (row.spaces[index]) css.push(`.monaco-editor .${key}.query-hint-inline { margin-inline-start: ${row.spaces[index]}px; }`)
         hover.set(key, `${item.label} · ${describe(item)}`)
+        // A following label supplies its own leading space. Leave the cached measurement intact.
+        if (previous) {
+          previous.after.content = previous.after.content.slice(0, -1)
+          separators.delete(column)
+        }
+        const after = { ...tag, content: shown, inlineClassName: `query-hint-inline ${id} ${key} ${slot} ${inlineClass(look, px)}${look.style === 'softFill' ? ' query-hint-soft' : ''}` }
+        if (separate) separators.set(column, { after, cells: reserved })
         decorations.push({
           range: { startLineNumber: line, endLineNumber: line, startColumn: column, endColumn: column },
           options: {
             showIfCollapsed: true,
             before: gap ? { ...tag, content: '\u00a0', inlineClassName: `query-hint-gap ${key}` } : undefined,
-            after: { ...tag, content, inlineClassName: `query-hint-inline ${id} ${key} ${slot} ${inlineClass(look, px)}${look.style === 'softFill' ? ' query-hint-soft' : ''}` }
+            after
           }
         })
         gap = 0

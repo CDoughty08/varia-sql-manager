@@ -68,6 +68,12 @@ it('registers the working projection and inspection controls and no future setti
   expect(queryHintSample('outputType', 'bigquery')).toBe('INT64')
   expect(queryHintSample('implicitConversion')).toBe('varchar(12) → int')
   expect(queryHintSample('narrowing')).toBe('Risk · varchar(128) → varchar(64) · bytes')
+  for (const [id, sample] of [['implicitConversion', 'INT64 → NUMERIC'], ['narrowing', 'Risk · STRING → STRING(3) · characters']] as const) {
+    expect(queryHintSample(id, 'sqlserver')).toBe(queryHintSample(id))
+    expect(queryHintSample(id, 'bigquery')).toBe(sample)
+    expect(activeHintSettings.definitions.find(def => def.key === `textEditor.queryHints.${id}.bigquery.mode`)?.description)
+      .toContain('The editor can show ' + sample + '.')
+  }
   expect(queryHintSample('starPreview')).toBe('Preview columns')
   expect(queryHintSample('viewPlan', 'sqlserver')).toBe('View actual plan')
   expect(queryHintSample('viewPlan', 'bigquery')).toBe('Check plan')

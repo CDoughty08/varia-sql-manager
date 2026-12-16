@@ -66,6 +66,8 @@ export function queryHintSample(id: QueryHintId, provider?: ProviderId): string 
   if (provider !== 'bigquery') return sample
   if (id === 'viewPlan') return 'Check plan'
   if (id === 'outputType') return 'INT64'
+  if (id === 'implicitConversion') return 'INT64 → NUMERIC'
+  if (id === 'narrowing') return 'Risk · STRING → STRING(3) · characters'
   if (id === 'relationship') return 'Unenforced FK · FK_Sales · o → c'
   if (id === 'partialKey') return 'Unenforced FK also uses TenantId'
   return id.startsWith('temp') ? sample.replace(/^#/, '') : sample

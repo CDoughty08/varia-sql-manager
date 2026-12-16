@@ -289,6 +289,49 @@ function fixture() {
 }
 
 describe('pinned Monaco hint rendering', () => {
+  it('separates open labels from compact SQL without doubling spaces at a shared anchor', () => {
+    const { editor, model, input, owner, root } = fixture()
+    const show = (text: string, first: HintStyle, second?: HintStyle) => {
+      model.setValue(text)
+      const items: QueryHintLabel[] = [{ ...label(1, 9), kind: 'outputType' }]
+      if (second) items.push({ ...label(1, 9, 'nullable'), kind: 'nullability' })
+      renderQueryHints(monaco, editor, input, owner, items, { ...appearance, overrides: {
+        'textEditor.queryHints.outputType.appearance.style': first,
+        'textEditor.queryHints.nullability.appearance.style': second ?? 'inherit'
+      } })
+      editor.render(true)
+      expect(model.getValue()).toBe(text)
+      return Array.from(root.querySelectorAll('.query-hint-inline'), node => node.textContent).join('').replaceAll('\u00a0', ' ')
+    }
+    expect(show('SELECT 1,2', 'middleDot')).toBe(' · int ')
+    expect(show('SELECT 1;SELECT 2', 'plain')).toBe(' int ')
+    expect(show('SELECT 1, 2', 'plain')).toBe(' int')
+    expect(show('SELECT 1;', 'middleDot')).toBe(' · int')
+    expect(show('SELECT 1,2', 'plain', 'middleDot')).toBe(' int · nullable ')
+    expect(show('SELECT 1,2', 'middleDot', 'brackets')).toBe(' · int [nullable]')
+    expect(show('SELECT 1,2', 'plain', 'softFill')).toBe(' int nullable ')
+  })
+
+  it('reserves the final separator when a peer overflows and reuses it when both hints fit', () => {
+    const { editor, model, input, owner } = fixture()
+    editor.updateOptions({ wordWrap: 'wordWrapColumn', wordWrapColumn: 40, fontSize: 16 })
+    const show = (room: number, items: QueryHintLabel[]) => {
+      const line = 'SELECT 1,'.padEnd(40 - room, '2')
+      model.setValue(line + '\nFROM t')
+      editor.render(true)
+      const top = editor.getTopForLineNumber(2)
+      renderQueryHints(monaco, editor, input, owner, items, { ...appearance, style: 'plain' })
+      editor.render(true)
+      expect(editor.getTopForLineNumber(2)).toBe(top)
+      return model.getAllDecorations().flatMap(({ options }) =>
+        options.after?.attachedData === queryHintTag ? [options.after.content.replaceAll('\u00a0', ' ')] : [])
+    }
+    const type = label(1, 9), nullable = label(1, 9, '?')
+    expect(show(4, [type])).toEqual([])
+    expect(show(5, [type, nullable])).toEqual([' int '])
+    expect(show(7, [type, nullable])).toEqual([' int', ' ? '])
+  })
+
   it('preserves both ends of adjacent labels when Monaco splits a long secondary hint', () => {
     const { editor, input, owner, root } = fixture()
     const long = 'c'.repeat(55)
