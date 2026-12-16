@@ -49,6 +49,7 @@ interface Binding {
   readonly id: string
   readonly model: Model
   readonly provider: ProviderId
+  readonly connected: boolean
   readonly key: string
 }
 
@@ -142,16 +143,7 @@ export class QueryHintController implements Disposable {
     let previous = settings.getSnapshot()
     let session = 0
     this.stops = [
-      deps.bigQueryCost?.subscribeHintEvidence(id => {
-        for (const slot of this.slots.values()) if (slot.binding?.id === id && slot.binding.provider === 'bigquery') {
-          // Expire old estimate actions immediately, keeping the graph identity so that a
-          // subsequent eviction still retires any trace and wildcard mappings before paint.
-          const facts = slot.facts
-          this.clearLabels(slot, true)
-          slot.facts = facts
-          this.queue(slot)
-        }
-      }) ?? (() => {}),
+      deps.bigQueryCost?.subscribeHintEvidence(id => this.refreshEstimates(id)) ?? (() => {}),
       () => bus.dispose(),
       deps.describeOutput.subscribe(() => {
         for (const slot of this.slots.values()) {
@@ -169,14 +161,15 @@ export class QueryHintController implements Disposable {
       }),
       settings.subscribe(() => {
         const next = settings.getSnapshot()
-        const repaint = activeHintSettings.definitions.some(({ key }) => previous.values[key] !== next.values[key]) ||
-          previous.values['queryExecution.bigQuery.costThreshold'] !== next.values['queryExecution.bigQuery.costThreshold'] ||
+        const repaint = activeHintSettings.definitions.some(({ key }) => previous.values[key] !== next.values[key])
+        const estimates = previous.values['queryExecution.bigQuery.costThreshold'] !== next.values['queryExecution.bigQuery.costThreshold'] ||
           previous.values['queryExecution.bigQuery.showCost'] !== next.values['queryExecution.bigQuery.showCost'] ||
           previous.values['textEditor.googleSql.dryRunDiagnostics'] !== next.values['textEditor.googleSql.dryRunDiagnostics']
         if (previous.values['textEditor.queryHints.hold'] !== next.values['textEditor.queryHints.hold']) {
           for (const slot of this.slots.values()) this.release(slot)
         }
         previous = next
+        if (estimates && !repaint) this.refreshEstimates()
         this.sync(repaint)
       }),
       this.service.subscribe(() => {
@@ -302,12 +295,25 @@ export class QueryHintController implements Disposable {
       this.sessions.get(id), query?.session?.spid, doc.sessionNotice, queries.executionVersion(id),
       provider === 'bigquery' && [doc.bigQueryMode ?? prefs.values['queryExecution.bigQuery.queryMode'], queries.sessionLocation(id),
         bq?.defaultProject, bq?.defaultProjectSet, bq?.defaultDataset, bq?.tempTableCount, bq?.transaction]])
-    return { id, model, provider, key }
+    return { id, model, provider, connected: !!binding.context.connectionId, key }
   }
 
   private view(slot: Slot, binding: Binding): HintView {
     const tab = this.tabs.get(binding.id)
     return { provider: binding.provider, muted: tab?.muted, modes: tab?.modes, reveal: slot.reveal || slot.held }
+  }
+
+  private refreshEstimates(id?: string) {
+    for (const slot of this.slots.values()) {
+      const binding = slot.binding
+      if (!binding?.connected || binding.provider !== 'bigquery' || id !== undefined && binding.id !== id) continue
+      // Expire old estimate actions immediately, keeping the graph identity so that a
+      // subsequent eviction still retires any trace and wildcard mappings before paint.
+      const facts = slot.facts
+      this.clearLabels(slot, true)
+      slot.facts = facts
+      this.queue(slot)
+    }
   }
 
   /** Called only by the existing dry-run scheduler. No setting or editor action starts a request here. */
@@ -317,7 +323,7 @@ export class QueryHintController implements Disposable {
     if (!this.disposed && values['textEditor.googleSql.dryRunDiagnostics']) {
       for (const slot of this.slots.values()) {
         const binding = slot.binding
-        if (binding?.id !== id || binding.provider !== 'bigquery' || !sameBinding(binding, this.binding(slot))) continue
+        if (binding?.id !== id || binding.provider !== 'bigquery' || !binding.connected || !sameBinding(binding, this.binding(slot))) continue
         const view = this.view(slot, binding)
         const wants = (hint: ActiveHintId) => requestsHint(resolveHintMode(values, hint, view).mode, view.reveal)
         schema ||= values['textEditor.queryHints.estimatedSchema'] && (wants('outputType') || wants('nullability'))
@@ -499,7 +505,7 @@ export class QueryHintController implements Disposable {
     slot.cursor = cursor
     const actions: QueryHintAction[] = []
     const text = model.getValue()
-    const cost = binding.provider === 'bigquery' ? this.deps.bigQueryCost : undefined
+    const cost = binding.provider === 'bigquery' && binding.connected ? this.deps.bigQueryCost : undefined
     const cap = values['textEditor.queryHints.maxItems']
     const estimate = facts.items.length <= cap && cost?.hintEvidence(binding.id, model)
     const root = estimate && estimateStatement(facts, estimate.span, text)

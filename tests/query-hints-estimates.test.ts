@@ -61,6 +61,16 @@ describe('BigQuery estimate labels', () => {
     expect(render({ 'textEditor.queryHints.scanBytes.scope': 'selection' }, {}, { selections: [span] }).items).toHaveLength(3)
   })
 
+  it('distinguishes an absent byte count from a reported zero in labels and details', () => {
+    const absent = render({}, { bytesProcessed: undefined, incomplete: 'zeroBytes' })
+    expect(absent.labels).toEqual(['View estimate'])
+    expect(absent.details).toEqual(['Document dry run', 'No scan estimate was reported.'])
+    expect(absent.items[0].evidence).toContain('No scan estimate was reported.')
+    const zero = render({}, { bytesProcessed: 0, incomplete: 'zeroBytes' })
+    expect(zero.details?.[1]).toContain('A zero estimate')
+    expect(zero.items.at(-1)?.evidence).toContain('A zero estimate')
+  })
+
   it('does not downplay bounds and applies threshold and completeness per row', () => {
     const partial = render({ 'textEditor.queryHints.scanCost.incomplete': false }, { incomplete: 'lowerBound' })
     expect(partial.labels).toEqual(['Lower bound ≈ 5.00 GiB', 'View estimate'])

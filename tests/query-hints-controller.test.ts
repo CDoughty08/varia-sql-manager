@@ -353,6 +353,33 @@ describe('column trace in Monaco', () => {
     expect(highlights()).toHaveLength(0)
   })
 
+  it('keeps a SQL Server command trace and its return selection across BigQuery estimate preferences', async () => {
+    const { editor, controller, settings, highlights, queryHints } = traceFixture({
+      'textEditor.queryHints.trace.trigger': 'command', 'textEditor.queryHints.trace.mode': 'onDemand'
+    })
+    const origin = new monaco.Selection(1, 16, 1, 15)
+    editor.setSelection(origin)
+    expect(controller.trace(tab)).toBe(true)
+    await tick()
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    for (const change of [
+      { 'queryExecution.bigQuery.showCost': 'bytes' },
+      { 'queryExecution.bigQuery.costThreshold': 42 },
+      { 'textEditor.googleSql.dryRunDiagnostics': false }
+    ] as const) {
+      settings.set(change)
+      await tick()
+      expect(highlights()).toHaveLength(2)
+      expect(controller.canStepTrace(tab)).toBe(true)
+      expect(editor.getPosition()?.column).toBe(25)
+    }
+    expect(controller.returnTrace(tab)).toBe(true)
+    expect(editor.getSelection()).toEqual(origin)
+    expect(queryHints).toHaveBeenCalledOnce()
+    settings.set({ 'textEditor.queryHints.trace.mode': 'off', 'textEditor.googleSql.dryRunDiagnostics': true })
+    expect(highlights()).toHaveLength(0)
+  })
+
   it('keeps an explicit pinned trace and its original selection across temporary label reveals', async () => {
     const { editor, controller, highlights, queryHints } = traceFixture({
       'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command'
@@ -454,6 +481,57 @@ describe('column trace in Monaco', () => {
 })
 
 describe('editor query hints', () => {
+  it('skips cost-only analysis while disconnected and keeps explicitly enabled offline ordinals', async () => {
+    const { controller, slot, doc, model, settings, queryHints } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.scanBytes.mode': 'always',
+      'textEditor.googleSql.dryRunDiagnostics': true
+    })
+    doc.provider = 'bigquery'
+    slot.setVisible(true)
+    await tick()
+    expect(controller.estimateOptions(tab)).toEqual({ enabled: false, schema: false })
+    model.setValue(text + ' ')
+    await tick()
+    expect(queryHints).not.toHaveBeenCalled()
+    settings.set({ 'textEditor.queryHints.ordinal.mode': 'always' })
+    await tick()
+    expect(queryHints).toHaveBeenCalledOnce()
+    expect(queryHints.mock.calls[0][1]).toEqual(['ordinal'])
+    expect(controller.inspect(tab)).toBe(false)
+  })
+
+  it('refreshes connected BigQuery labels and reconciles estimate demand without reloading an unchanged graph', async () => {
+    const { controller, slot, doc, settings, queryHints, quickInput, bigQueryCost } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.scanCost.mode': 'always',
+      'textEditor.queryHints.estimateDetails.mode': 'always', 'textEditor.queryHints.scanCost.thresholdOnly': true,
+      'textEditor.googleSql.dryRunDiagnostics': true, 'queryExecution.bigQuery.costThreshold': 1
+    }, 1, { text, graph, connected: true })
+    doc.provider = 'bigquery'
+    bigQueryCost.thresholdFor = () => settings.getSnapshot().values['queryExecution.bigQuery.costThreshold']
+    slot.setVisible(true)
+    const labels = async () => {
+      await tick()
+      expect(controller.inspect(tab)).toBe(true)
+      const rows = quickInput.getSnapshot().rows.map(row => row.item.label)
+      quickInput.hide('cancel')
+      return rows
+    }
+    expect(await labels()).toEqual(['Estimated $0.03', 'View estimate'])
+    settings.set({ 'queryExecution.bigQuery.costThreshold': 10 })
+    expect(await labels()).toEqual(['View estimate'])
+    settings.set({ 'queryExecution.bigQuery.costThreshold': 1 })
+    expect(await labels()).toContain('Estimated $0.03')
+    settings.set({ 'queryExecution.bigQuery.showCost': 'bytes' })
+    expect(await labels()).toEqual(['View estimate'])
+    settings.set({ 'textEditor.googleSql.dryRunDiagnostics': false })
+    expect(controller.estimateOptions(tab).enabled).toBe(false)
+    expect(controller.inspect(tab)).toBe(false)
+    expect(queryHints).toHaveBeenCalledOnce()
+    settings.set({ 'textEditor.googleSql.dryRunDiagnostics': true })
+    expect(await labels()).toEqual(['View estimate'])
+    expect(queryHints.mock.calls.map(call => call[1])).toEqual([['ordinal'], ['ordinal']])
+  })
+
   it('keeps cost-only grouping support and an owned estimate action across unrelated preferences', async () => {
     const { controller, slot, doc, settings, quickInput, queryHints, evidenceChanged, bigQueryCost, execute } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
@@ -525,7 +603,7 @@ describe('editor query hints', () => {
     const { slot, controller, doc, editor, quickInput, execute } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.estimateDetails.mode': 'always',
       'textEditor.queryHints.estimateDetails.scope': 'selection', 'textEditor.googleSql.dryRunDiagnostics': true
-    })
+    }, 1, { text, graph, connected: true })
     doc.provider = 'bigquery'
     slot.setVisible(true)
     editor.setSelection({ startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 })

@@ -121,8 +121,8 @@ export function estimateLabels(evidence: BigQueryEstimateEvidence, context: Esti
     ? value.startsWith('<') ? 'Lower bound · ' : 'Lower bound ≈ '
     : partial ? 'Incomplete · ' : 'Estimated ') + value
   const source = evidence.kind === 'document' ? 'Document dry run' : evidence.kind === 'statement' ? 'Statement dry run' : 'Execution estimate'
-  const explanation = evidence.faked ? 'The emulator did not provide a real estimate.' : evidence.incomplete
-    ? reason[evidence.incomplete] : bytes === undefined ? 'No scan estimate was reported.' : 'The amount processed can change before execution.'
+  const explanation = evidence.faked ? 'The emulator did not provide a real estimate.' : bytes === undefined
+    ? 'No scan estimate was reported.' : evidence.incomplete ? reason[evidence.incomplete] : 'The amount processed can change before execution.'
   const add = (id: CostHint, label: string, note: string, action?: number) => {
     labels.push({ statement: true, line: anchor.lineNumber, column: anchor.column, label, evidence: note, action,
       icon: action !== undefined && settings['textEditor.queryHints.appearance.icons'] ? 'info' : undefined,
