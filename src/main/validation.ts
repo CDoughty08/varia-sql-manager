@@ -6,7 +6,7 @@ import { planParseSchema, planDocumentSchema } from '../shared/plans'
 import { estimatedPlanRequestSchema, estimatedPlanResultSchema } from '../shared/estimated-plans'
 import { queryParseRequestSchema, queryParseResultSchema, tooLargeParseScript } from '../shared/query-parse'
 import { indexChangedMaxItems, indexStoreConfigureModes, type RpcMethod } from '../shared/contracts'
-import { bigQueryDryRunRequestSchema, bigQueryDryRunResultSchema } from '../shared/bigquery/dry-run'
+import { bigQueryDryRunRequestSchema, bigQueryDryRunResultSchema, editorEstimateSchema } from '../shared/bigquery/dry-run'
 import { bigQueryQueryParametersSchema } from '../shared/bigquery/parameters'
 import { resultsRemoteQuerySchema } from '../shared/bigquery/remote-view'
 import { bigQueryPreviewTargetSchema, bigQueryPropertiesRequestSchema, bigQueryPropertiesSchema } from '../shared/bigquery/objects'
@@ -359,7 +359,8 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
 }
 
 export function validateResult(method: RpcMethod, value: unknown, params?: unknown): unknown {
-  const schema = resultSchemas[method]
+  const hintRequest = method === 'bigquery.dryRun' ? (params as { hintEvidence?: unknown } | undefined)?.hintEvidence : undefined
+  const schema = hintRequest === 'estimate' || hintRequest === 'schema' ? editorEstimateSchema(hintRequest) : resultSchemas[method]
   if (!schema) return value
   const parsed = schema.safeParse(value)
   if (!parsed.success) throw new Error('The backend sent an invalid answer.')

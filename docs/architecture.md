@@ -272,8 +272,14 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     SQL. Pass the approved text only as a parameter to `sys.sp_describe_first_result_set`. Fail closed on
     unsupported source shapes, metadata permission, context or evidence. Never fall back to execution.
     `mergeOutputSchema` verifies every ordinal, span and known name without mutating local analysis. Charge
-    descriptions and local graphs to one `HintCacheBudget`. Discard a description on a target index rebuild or
-    binding change. Keep SQL Server's backend binding revision distinct from main's event sequence.
+    descriptions, BigQuery estimates and local graphs to one `HintCacheBudget`. Discard a description on a
+    target index rebuild or binding change. Keep SQL Server’s backend binding revision distinct from main’s
+    event sequence.
+  - Editor-only BigQuery estimates can opt into bounded evidence on an existing dry run. The cost service
+    owns live request identity, model revision, connection, session and parameter eligibility. Keep evidence
+    out of the execution approval cache, drop it on invalidation and share the in-memory limit with local
+    hint analysis. Render only validated fields from the exact source span. The visible labels, inspector and
+    accessibility text share per-kind filters. Provider errors and raw chip tooltips never supply hint text.
   - `TsqlQueryHints` uses guarded ScriptDom parsing to keep source spans and ordered projection slots. Resolve
     literals, explicit casts and batch-local declarations without a connection. Bind direct columns only against
     verified hot metadata. `TsqlQueryHintCatalog` groups lookups by database and bounds fallback work if the index

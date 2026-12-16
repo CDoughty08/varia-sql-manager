@@ -684,7 +684,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     onJobSettled: api.onBigQueryJobSettled ? cb => api.onBigQueryJobSettled!(cb) : undefined,
     connectionForTab: tabId => documents.get(tabId)?.connectionId
   })
+  let costHints: QueryHintController | undefined
   const bigQueryCost = new BigQueryCostService({
+    queries, hintOptions: id => costHints?.estimateOptions(id) ?? { enabled: false, schema: false },
     api, documents, connections, settings, events, monaco,
     ask: (request, signal, stillAsks, onAnswer) => costPrompts.ask(request, signal, stillAsks, onAnswer),
     optOut,
@@ -1148,11 +1150,14 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     openIndexDefinition: indexDefinitionOpener({ api, documents, connections, opened: () => focusLater(() => documents.focusActive()) })
   })
   const queryHints = new QueryHintController({
-    sqlQuickFixes,
+    bigQueryCost, sqlQuickFixes,
     commands: () => commands,
-    describeOutput: new DescribeOutputService({ api, documents, queries, connections, backend, sqlLanguage, objectSearch, settings, quickInput, notifications }),
+    describeOutput: new DescribeOutputService({
+      api, documents, queries, connections, backend, sqlLanguage, objectSearch, settings, quickInput, notifications
+    }, bigQueryCost.hintBudget),
     monaco, documents, connections, backend, sqlLanguage, objectSearch, settings, quickInput, editorPeek, editorGroups, panes, workspace, queries, events
   })
+  costHints = queryHints
   const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, sqlDiagnostics, sqlQuickFixes, bigQueryCostHygiene, queryHints, search: objectSearch })
   // A dependency is shown as Search Objects' Reveal shows a hit; a failed walk says why in the command banner.
   const dependencies = new DependenciesService({

@@ -87,7 +87,7 @@ import { decodeControl, encodeControl } from '../../src/shared/ipc/wire/msgpack.
 import { decodePage, encodePage } from '../../src/shared/ipc/wire/pages.ts'
 import { copyText, exportText, isHidden, validTurn } from '../../src/shared/results/text-writer.ts'
 import { parseDirective, shapes } from './backend/shapes.mjs'
-import { describeOutputReply, queryHintReply } from './backend/query-hints.mjs'
+import { describeOutputReply, hintSamples, queryHintReply } from './backend/query-hints.mjs'
 import { backendMethods } from '../../src/shared/ipc/methods.ts'
 import { nameKey } from '../../src/shared/ordinal-casing.ts'
 import { gunzipSync } from 'node:zlib'
@@ -2961,6 +2961,18 @@ async function workbench(id, method, params, credit) {
   }
   switch (method) {
     case 'system.health': return respond(id, { protocolVersion: 2, runtime: 'fake', platform: process.platform, smoVersion: 'fake', sqlClientVersion: 'fake', sqliteVersion: '3.0.0' })
+    case 'bigquery.dryRun': {
+      if (!params.hintEvidence || params.sql.replaceAll('\r\n', '\n') !== hintSamples.bigquery) {
+        return respond(id, { faked: true, bytesProcessed: 0 })
+      }
+      return respond(id, {
+        bytesProcessed: 5 * 2 ** 30, statementType: 'SELECT', bytesPresent: true, inSession: false,
+        contextEpoch: 'a'.repeat(params.sessionId ? 64 : 32),
+        ...params.hintEvidence === 'schema' ? { schemaComplete: true, schema: [
+          { name: 'id', type: 'INT64', mode: 'REQUIRED' }, { name: 'customer', type: 'STRING', mode: 'NULLABLE' }
+        ] } : {}
+      })
+    }
     case 'bigquery.account': return respond(id, { kind: 'emulator', account: 'Anonymous (emulator)' })
     case 'language.lookup': {
       const conn = workbenchConnections.get(params.connectionId)
@@ -3070,6 +3082,14 @@ async function workbench(id, method, params, credit) {
       const sql = String(params?.sql ?? '')
       const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
       const lines = sql.split(/\r?\n/)
+      if (dialect === 'bigquery' && lines.join('\n') === hintSamples.bigquery) {
+        const range = { startLine: 1, startColumn: 1, endLine: lines.length, endColumn: lines.at(-1).length + 1, kind: 'SELECT' }
+        return respond(id, {
+          dialect, found: true, primaryRange: range, preambleRanges: [], batchRange: { ...range, kind: 'SCRIPT' },
+          effectiveSql: sql, lineMap: [{ effectiveStartLine: 1, sourceStartLine: 1, lineCount: lines.length }],
+          summary: 'Lines 1–5', notes: [], isSingleQuery: true, fallbackToBatch: false
+        })
+      }
       const line = Math.max(1, Math.min(Number(params?.line) || 1, lines.length))
       if (!sql.trim()) {
         return respond(id, { dialect, found: false, preambleRanges: [], effectiveSql: '', lineMap: [], summary: 'No statement', notes: [] })

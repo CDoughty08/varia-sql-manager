@@ -2,7 +2,7 @@ import { expect } from './smoke.mjs'
 import { conversionSql, fullKeySample, googleStarSample, groupedSample, hintSamples, implicitSample, keySample, importSample, inferenceSample, inspectionSample, namedSample, nestedSample, scopeSample, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus, peekCard,
-  queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
+  movePane, pane, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
   quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice
 } from './ui.mjs'
 
@@ -149,6 +149,29 @@ async function captureEditor(page, name) {
   await page.screenshot({ path: imagePath(name), clip: { ...box, width: Math.min(box.width, 720), height: Math.min(box.height, 170) } })
 }
 
+// Reopening Query Editor can leave half the window for SQL. Give the statement
+// actions room beside the query so these checks exercise each button directly.
+async function withHintWidth(page, minimum, check) {
+  const explorer = pane(page, 'explorer')
+  const width = async () => (await editorSurface(page).boundingBox())?.width ?? 0
+  const restore = await width() < minimum && await explorer.isVisible()
+  try {
+    if (restore) {
+      await movePane(page, 'explorer', 'close')
+      await expect(explorer).toBeHidden()
+    }
+    await expect.poll(width).toBeGreaterThanOrEqual(minimum)
+    await check()
+  } finally {
+    if (restore && !await explorer.isVisible()) {
+      await editorTextbox(page).focus()
+      await page.keyboard.press('F8')
+      await expect(explorer).toBeVisible()
+      await editorTextbox(page).focus()
+    }
+  }
+}
+
 async function settings(page, values) {
   const patch = Object.fromEntries(Object.entries(values).map(([key, value]) => ['textEditor.queryHints.' + key, value]))
   expect(await page.evaluate(change => window.varia.updateSettings(change), patch)).toMatchObject({ ok: true })
@@ -252,6 +275,8 @@ async function configure(page, application, failures) {
   await capture('statement-object')
   await ui.control('describeSchema.inline').focus()
   await capture('describe')
+  await ui.control('scanBytes.unit').focus()
+  await capture('estimate')
 
   await move('appearance', 'Appearance')
   await ui.control('appearance.align').check()
@@ -1047,8 +1072,73 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await pasteScript(page, mod, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect(await activity(languageCalls)).toEqual(before)
+  await withHintWidth(page, 600, () => checkEstimateHints(page, mod, languageCalls))
   expect(await page.evaluate(() => window.varia.updateSettings({
-    'textEditor.googleSql.dryRunDiagnostics': null, 'textEditor.googleSql.costHygieneHints': null
+    'textEditor.googleSql.dryRunDiagnostics': null, 'queryExecution.bigQuery.showCost': null, 'textEditor.googleSql.costHygieneHints': null
   }))).toMatchObject({ ok: true })
   console.log('Query hints: the saved BigQuery override and GoogleSQL ordinals work in a second session.')
+}
+
+async function checkEstimateHints(page, mod, languageCalls) {
+  // A normal edit starts one existing diagnostic. Presentation and inspection cannot add more.
+  const actions = queryHintActions(page)
+  const dryRuns = async () => (await languageCalls('bigquery.dryRun')).length
+  const requests = await dryRuns()
+  await settings(page, { enabled: true, 'scanBytes.mode': 'always', 'scanCost.mode': 'always', 'estimateDetails.mode': 'always',
+    'outputType.detail': 'detailed' })
+  expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.dryRunDiagnostics': true }))).toMatchObject({ ok: true })
+  await expect(actions).toHaveCount(0)
+  await editorTextbox(page).focus()
+  await page.keyboard.press(`${mod}+End`)
+  await page.keyboard.type(' ')
+  await page.keyboard.press('Backspace')
+  await expect(actions).toHaveText(['Estimated 5.00 GiB', 'Estimated $0.03', 'View estimate'])
+  await captureEditor(page, 'estimate')
+  await palette(page, 'Inspect Query Hints')
+  await expect(option(page, 'Type STRING')).toContainText('BigQuery estimate')
+  await quickInput(page).screenshot({ path: imagePath('estimate-inspect') })
+  await page.keyboard.press('Escape')
+  await expect(quickInput(page)).toBeHidden()
+  expect(await dryRuns()).toBe(requests + 1)
+  await actions.filter({ hasText: 'View estimate' }).click()
+  await expect(option(page, 'US on-demand pricing')).toBeVisible()
+  await page.screenshot({ path: imagePath('estimate-details') })
+  await page.keyboard.press('Escape')
+  await settings(page, { 'scanBytes.mode': 'off', 'estimateDetails.mode': 'off' })
+  await expect(actions).toHaveText('Estimated $0.03')
+  await captureEditor(page, 'estimate-price')
+  expect(await page.evaluate(() => window.varia.updateSettings({ 'queryExecution.bigQuery.showCost': 'bytes' }))).toMatchObject({ ok: true })
+  await expect(actions).toHaveCount(0)
+  await settings(page, { 'scanBytes.mode': 'always', 'scanBytes.unit': 'mib' })
+  await expect(actions).toHaveText('Estimated 5,120 MiB')
+  await captureEditor(page, 'estimate-bytes')
+  await settings(page, { 'scanBytes.mode': 'off', 'estimateDetails.mode': 'always' })
+  await expect(actions).toHaveText('View estimate')
+  await actions.click()
+  await expect(quickInputRows(page)).toHaveCount(2)
+  await expect(quickInput(page)).not.toContainText(/\$|GiB|MiB|on-demand pricing/)
+  await page.keyboard.press('Escape')
+  expect(await dryRuns()).toBe(requests + 1)
+  // Taking focus in the details ends the modifier preview. Its verified explanation
+  // must remain readable until the picker closes without sending another request.
+  await expect(quickInput(page)).toBeHidden()
+  await editorTextbox(page).focus()
+  await page.keyboard.down(mod)
+  await page.keyboard.down('Shift')
+  try {
+    await expect(actions).toHaveAttribute('aria-description', /Statement dry run/)
+    await actions.click()
+    await expect(quickInputBox(page)).toBeFocused()
+  } finally {
+    await page.keyboard.up('Shift')
+    await page.keyboard.up(mod)
+  }
+  await expect(option(page, 'Statement dry run')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(quickInput(page)).toBeHidden()
+  await expect(actions).toHaveCount(0)
+  expect(await dryRuns()).toBe(requests + 2)
+  await settings(page, { enabled: false, 'scanBytes.mode': null, 'scanCost.mode': null, 'estimateDetails.mode': null,
+    'scanBytes.unit': null, 'outputType.detail': null })
+  await expect(actions).toHaveCount(0)
 }

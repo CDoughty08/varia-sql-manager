@@ -222,6 +222,25 @@ An inspection identifies conflicts with local inference. Editing, reconnecting, 
 rebuilding its index discards the response. Revealing hints and turning on either setting never send a
 description request.
 
+### Read a BigQuery estimate
+
+With dry-run diagnostics enabled, pause after editing a single GoogleSQL query. **Estimated bytes scanned**,
+**Estimated scan cost** and **Estimate details** reuse a matching dry run. Turning on a hint or opening
+**View estimate** never requests another dry run. A price uses the existing US on-demand rate and can differ
+from actual charges. **Query Execution › BigQuery › Cost › Bytes only** hides prices, including in details.
+
+Choose units for the scan size. For each hint, decide whether to require an estimate above the warning
+threshold or include incomplete estimates. Lower bounds are labelled. A missing or simulated estimate never
+appears as a numeric zero. These choices leave execution prompts and billing limits unchanged.
+
+**Use BigQuery dry-run schemas** can supplement type and nullability hints when the returned schema matches
+every output. Turning it off drops the schema and keeps any matching scan estimate. Turning it back on
+waits for the next ordinary dry run. A single statement preview can supply a schema for that SELECT alone.
+Open **View estimate** during a preview to keep reading its details after releasing the preview keys.
+An edit, target change, session change or unverifiable statement removes stale evidence. The hints stay
+hidden when the session defaults are unknown. Script estimates, remote result estimates and ambiguous
+output lists cannot establish a schema for an individual SELECT.
+
 ### Control what appears
 
 Right-click in the editor and open **Query Hints**. **Show Hints Now** temporarily reveals eligible hints
