@@ -1197,6 +1197,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Running turns a spinner after the name; unsaved changes are a dot in the close button's place, which the pointer or
    keyboard focus on Close turns back into the X. */
 .tab-select .tab-running { font-size: var(--varia-glyph-sm); }
+.tab-select .tab-cost-prompt { color: var(--varia-warningForeground); }
 .query-tab .dirty-dot { position: absolute; top: calc(50% - 3px); right: 13px; pointer-events: none; }
 .query-tab[data-dirty] .tab-close .codicon { visibility: hidden; }
 /* Transparent rather than hidden, so screen readers still hear that the query has unsaved changes. */
@@ -1412,7 +1413,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .output-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--varia-panel-background); }
 .document-view.query-document { overflow: clip; }
 .query-split-host { position: relative; flex: 1; min-height: 0; min-width: 0; container: query-document / inline-size; }
-.query-split { display: flex; flex-direction: column; height: 100%; width: 100%; --sash: 5px; --output-min: var(--varia-bar); }
+/* A query's BigQuery cost prompt covers its editor and output only (docs/bigquery.md, Cost): the Query Bar's Cancel, other
+   queries and other windows stay usable. Sized by the query, not the window, so it fits a small query window. */
+.document-prompt-layer { position: absolute; inset: 0; z-index: 8; display: grid; place-items: start center; padding: var(--varia-space-4) var(--varia-space-3); overflow: auto; background: var(--varia-dialog-backdropBackground); }
+.document-prompt-layer > .connection-modal.sub-dialog { width: min(420px, calc(100cqw - 24px)); max-height: none; }
+.document-prompt-layer > .connection-modal.sub-dialog.bigquery-cost-prompt-multi { width: min(500px, calc(100cqw - 24px)); }
+.query-split { display: flex; flex-direction: column; height: 100%; width: 100%; isolation: isolate; --sash: 5px; --output-min: var(--varia-bar); }
 .query-split > :is(.editor-container, .cross-engine-editor) { flex: 1 1 0; min-width: 0; min-height: 0; }
 .query-output-slot { min-width: 0; min-height: var(--output-min); overflow: clip;
   flex: 0 1 clamp(min(100px, 100% - var(--sash) - 120px), calc((100% - var(--sash)) * var(--below)), max(var(--output-min), 100% - var(--sash) - 120px)); }

@@ -99,6 +99,24 @@ describe('column filter popover', () => {
     expect(view.onClose).toHaveBeenCalledWith(false)
   })
 
+  it("stays open while its query's BigQuery cost prompt is answered, which may be asking about this value list", async () => {
+    // .query-split-host > (.query-split > output > grid) + .document-prompt-layer, as QuerySplit draws them.
+    const host = document.body.appendChild(document.createElement('div'))
+    const split = host.appendChild(document.createElement('div'))
+    const layer = host.appendChild(document.createElement('div'))
+    layer.className = 'document-prompt-layer'
+    const run = layer.appendChild(document.createElement('button'))
+    const view = fixture({ owner: split })
+    await view.settle()
+    act(() => { run.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    expect(view.onClose).not.toHaveBeenCalled()
+    // Another query's prompt is a press outside: it closes.
+    const other = document.body.appendChild(document.createElement('div')).appendChild(document.createElement('div'))
+    other.className = 'document-prompt-layer'
+    act(() => { other.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    expect(view.onClose).toHaveBeenCalledWith(false)
+  })
+
   it('opens beside its column, not over it, at its remembered size', async () => {
     // happy-dom's window is 1024 × 768: a column from 100 to 200 has room on its right.
     const right = fixture({ anchor: rect(100, 50, 100, 600), size: { width: 400, height: 0 } })

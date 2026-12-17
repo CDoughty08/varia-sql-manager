@@ -59,6 +59,28 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toMatch(/^\.query-bar \{[^}]*\bheight: var\(--varia-bar\);[^}]*\bflex-shrink: 0;/m)
   })
 
+  it("draws a query's BigQuery cost prompt over its own editor and output, never in flow or over the whole window", () => {
+    // In the query's .query-split-host, after .query-split (which waits inert behind it), so it shifts no layout, goes
+    // with its query into an OS query window, and leaves the Query Bar's Cancel usable (docs/bigquery.md, Cost).
+    const split = read('src', 'renderer', 'src', 'results', 'QuerySplit.tsx')
+    expect(split).toMatch(/<div className="query-split" data-position=\{preferred\} inert=\{visible && asking \? true : undefined\}/)
+    expect(split).toMatch(/\{visible && <QueryCostPrompt tabId=\{tabId\} name=\{name\} host=\{host\} \/>\}\s*<\/div>\s*\}\s*$/)
+    // Inline: not a portal, not aria-modal (which would hold every window's keys and inert the whole window).
+    const prompt = read('src', 'renderer', 'src', 'BigQueryCostPrompt.tsx')
+    expect(prompt).toMatch(/<ActivePrompt active=\{activeOf\(shown\)\} inline /)
+    const dialog = read('src', 'renderer', 'src', 'dialogs', 'SubDialog.tsx')
+    expect(dialog).toContain("aria-modal={inline ? undefined : 'true'}")
+    expect(dialog).toMatch(/if \(inline\) return <div className="document-prompt-layer"/)
+    const css = read('src', 'renderer', 'src', 'styles.css')
+    expect(css).toMatch(/^\.document-prompt-layer \{[^}]*\bposition: absolute;[^}]*\binset: 0;/m)
+    expect(css).toMatch(/^\.query-split-host \{[^}]*\bposition: relative;/m)
+    // The editor and output stack below the prompt whatever their own z-index (Monaco's find widget, its scrollbars).
+    expect(css).toMatch(/^\.query-split \{[^}]*\bisolation: isolate;/m)
+    // Coming back to a waiting query focuses its prompt, not the inert editor behind it.
+    const host = read('src', 'renderer', 'src', 'editor-groups', 'SqlEditorHost.ts')
+    expect(host).toMatch(/if \(focusQueryCostPrompt\(element\.closest\('\.query-split-host'\)\)\) return true\s*focusWindowOf\(element\)\s*editor\.focus\(\)/)
+  })
+
   it('clips the dock shells and the editor\'s slot, which never scroll, in styles.css', () => {
     // overflow: hidden would still let the browser scroll the box to reveal the caret or a focused element.
     const css = read('src', 'renderer', 'src', 'styles.css')

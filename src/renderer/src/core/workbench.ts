@@ -670,7 +670,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ended: (id, entry) => { queries.sessionClosed(id, entry) },
     bigQuery: id => { const connectionId = documents.get(id)?.connectionId; return !!connectionId && connections.get(connectionId)?.providerId === 'bigquery' }
   }
-  const costPrompts = new CostPromptService()
+  // A query tab's prompt shows over its own editor, in whichever window holds it (docs/bigquery.md, Cost).
+  const costPrompts = new CostPromptService({ hostsTab: tabId => isQueryDocument(documents.get(tabId)) })
+  const costPromptHomes = documents.subscribe(() => { costPrompts.rehome() })
   const multiExecutePrompts = new MultiExecutePromptService()
   // The saved choice is read after the service exists, so it re-renders the chips once a choice is known.
   let costChoiceChanged = () => {}
@@ -1520,6 +1522,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       reattachSubscriptions.forEach(unsubscribe => unsubscribe())
       failedAbortsSubscription?.()
       txnWarningSettingsSub()
+      costPromptHomes()
       // Hiding the quick input first aborts its loads and ends any theme preview before the services they use go away.
       listeners.forEach(listener => listener.dispose()); menus.dispose(); quickInput.dispose(); menuState.dispose(); keybindings.dispose()
       contributions.forEach(contribution => contribution.dispose())

@@ -1347,6 +1347,12 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
     presses, modals, menus, and `CloseWatcher`.
   - **Tier 3 (Empty or unusable surfaces):** Render centered `InlineError` inside the empty surface until it recovers.
+  - **A question one document must answer before its work goes on** (a query's BigQuery cost prompt, `QueryCostPrompt`):
+    draw it in that document, absolutely over its editor and output (`SubDialog` `inline`, `.document-prompt-layer` in
+    `.query-split-host`), and make what it covers `inert`. It goes with the document into any window and shifts nothing.
+    It is never `aria-modal`, which would hold every window's keys (`modalOpen`), make the whole window inert
+    (`guardModals`) and raise the main window (`watchModals` in `App.tsx`); it takes focus only when focus is with its
+    document.
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
     `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.

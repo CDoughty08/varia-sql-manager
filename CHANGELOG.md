@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixes
+
+#### Queries and results
+
+- **BigQuery cost prompt stays with its query:** The cost prompt now opens over the query it is for, in that query's own window, so it no longer opens behind a separate query window. Each query asks on its own: a query run in another editor or window shows its own prompt at once instead of waiting unseen behind the first. A tab waiting for an answer shows a warning mark.
+
 ## [0.12.0] - 2026-12-15
 
 Keep results beside the query that produced them, run one statement at a time and preview formatting for T\-SQL and GoogleSQL\. Compare results across tabs, investigate slow queries in Query Store and follow Agent jobs and SSIS executions across servers\. On upgrade, Varia copies your work into a separate profile for 0\.12\.

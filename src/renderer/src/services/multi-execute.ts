@@ -809,7 +809,8 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
             ...ownThreshold ? { ownThreshold: true as const } : {},
             prices: showPrices,
             ...cap !== undefined ? { cap } : {},
-            ...deps.optOut.dontAskInTab ? { tabScope: true as const } : {}
+            ...deps.optOut.dontAskInTab ? { tabScope: true as const } : {},
+            tabId
           }, signal, () => isStillValid()
             && currentPrompt()?.kind === kind
             && thresholdBytes() === threshold
@@ -1026,7 +1027,8 @@ async function executeCrossEngine(tabId: string, deps: MultiExecuteDeps, signal?
       prices: showPrices,
       totalBytes,
       totalProjectCount: bqTargets.length,
-      ...deps.optOut.dontAskInTab ? { tabScope: true as const } : {}
+      ...deps.optOut.dontAskInTab ? { tabScope: true as const } : {},
+      tabId
     }, signal, () => {
       if (!isCrossStillValid()) return false
       if ((deps.settings.get('queryExecution.bigQuery.showCost') !== 'bytes') !== showPrices) return false

@@ -448,6 +448,8 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     const press = (event: PointerEvent) => {
       const at = event.target as Element | null
       if (card.current?.contains(at) || (grid.contains(at) && at?.closest('.rg-cf'))) return
+      // Answering this query's BigQuery cost prompt, which may be asking about this very value list, keeps the popover.
+      if (at?.closest('.document-prompt-layer')?.parentElement?.contains(grid)) return
       onClose(false)
     }
     const dismiss = () => onClose(false)

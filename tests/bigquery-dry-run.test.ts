@@ -247,6 +247,8 @@ describe('the estimate before Execute', () => {
     f.setAnswer({ run: false })
     await expect(f.service.beforeExecute(f.tab.id, 'SELECT * FROM events')).resolves.toBe(false)
     expect(f.asked).toEqual([expect.objectContaining({ prompt: { kind: 'threshold', bytes: 1.41 * 2 ** 40 }, connection: 'acme-analytics', thresholdBytes: 10 * GiB, prices: true })])
+    // The prompt names its tab, so it shows over that query's editor, in its window.
+    expect(f.asked[0]?.tabId).toBe(f.tab.id)
     f.tick()
     await f.settle()
     expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(1)
@@ -257,6 +259,8 @@ describe('the estimate before Execute', () => {
     f.setAnswer({ run: true })
     await expect(f.service.beforeScript(connectionId, bytes(20 * GiB))).resolves.toMatchObject({ run: true })
     expect(f.asked).toEqual([expect.objectContaining({ prompt: { kind: 'threshold', bytes: 20 * GiB }, connection: 'acme-analytics' })])
+    // No tab owns it: it shows over the main window.
+    expect(f.asked[0]).not.toHaveProperty('tabId')
     f.setAnswer({ run: false })
     await expect(f.service.beforeScript(connectionId, bytes(20 * GiB))).resolves.toMatchObject({ run: false })
     // An aborted prompt or a lost connection runs nothing.
@@ -693,7 +697,8 @@ describe('the saved prompt choice', () => {
 })
 
 describe('the cost prompt', () => {
-  it("answers one prompt at a time: another tab's waits its turn instead of replacing the one on screen", async () => {
+  const connectionShownFor = (prompts: CostPromptService, tabId: string) => { const item = prompts.shownFor(tabId); return item?.kind === 'single' ? item.request.connection : undefined }
+  it("answers one prompt at a time over the main window when no tab owns it: the next waits its turn instead of replacing the one on screen", async () => {
     const prompts = new CostPromptService()
     const request = { prompt: { kind: 'threshold', bytes: 1 }, connection: 'c', thresholdBytes: 0, prices: true } as const
     const first = prompts.ask(request), second = prompts.ask({ ...request, connection: 'd' })
@@ -716,6 +721,128 @@ describe('the cost prompt', () => {
     prompts.answer(prompts.getSnapshot().pending!.id, { run: true })
     await expect(shown).resolves.toEqual({ run: true })
     expect(prompts.getSnapshot().pending).toBeUndefined()
+  })
+  it("shows each query tab's prompt over its own editor at once: another tab's run neither waits behind it nor replaces it", async () => {
+    const prompts = new CostPromptService()
+    const request = { prompt: { kind: 'threshold', bytes: 1 }, connection: 'c', thresholdBytes: 0, prices: true } as const
+    const a = prompts.ask({ ...request, tabId: 'tab-a' }), b = prompts.ask({ ...request, connection: 'd', tabId: 'tab-b' })
+    // Neither shows over the main window: each is drawn by its own query (QueryCostPrompt), in that query's window.
+    expect(prompts.getSnapshot().pending).toBeUndefined()
+    expect(connectionShownFor(prompts, 'tab-a')).toBe('c')
+    expect(connectionShownFor(prompts, 'tab-b')).toBe('d')
+    expect(prompts.shown().map(item => item.id)).toEqual([prompts.shownFor('tab-a')!.id, prompts.shownFor('tab-b')!.id])
+    // Answering the second tab's first leaves the first tab's on screen.
+    prompts.answer(prompts.shownFor('tab-b')!.id, { run: false })
+    await expect(b).resolves.toEqual({ run: false })
+    expect(prompts.shownFor('tab-a')).toBeDefined()
+    expect(prompts.shownFor('tab-b')).toBeUndefined()
+    // A tab-less prompt shows over the main window beside the tabs' own.
+    const script = prompts.ask(request)
+    expect(prompts.getSnapshot().pending?.request.connection).toBe('c')
+    expect(prompts.shownFor('tab-a')).toBeDefined()
+    prompts.answer(prompts.getSnapshot().pending!.id, { run: true })
+    await expect(script).resolves.toEqual({ run: true })
+    prompts.answer(prompts.shownFor('tab-a')!.id, { run: true })
+    await expect(a).resolves.toEqual({ run: true })
+    expect(prompts.shown()).toEqual([])
+    expect(prompts.getSnapshot().tabs.size).toBe(0)
+  })
+  it("queues a tab's second prompt behind its first, and a cancelled run's prompt leaves only its own tab", async () => {
+    const prompts = new CostPromptService()
+    const request = { prompt: { kind: 'threshold', bytes: 1 }, connection: 'c', thresholdBytes: 0, prices: true, tabId: 'tab-a' } as const
+    const first = prompts.ask(request), second = prompts.ask({ ...request, connection: 'd' })
+    const firstId = prompts.shownFor('tab-a')!.id
+    expect(prompts.shown()).toHaveLength(1)
+    prompts.answer(firstId, { run: true })
+    await expect(first).resolves.toEqual({ run: true })
+    expect(connectionShownFor(prompts, 'tab-a')).toBe('d')
+    // A second click on the first prompt's Run never answers the one now on screen.
+    prompts.answer(firstId, { run: true })
+    expect(prompts.shownFor('tab-a')).toBeDefined()
+    // Cancel in tab B closes tab B's prompt only.
+    const stop = new AbortController()
+    const other = prompts.ask({ ...request, tabId: 'tab-b' }, stop.signal)
+    stop.abort()
+    await expect(other).resolves.toEqual({ run: false })
+    expect(prompts.shownFor('tab-b')).toBeUndefined()
+    expect(prompts.shownFor('tab-a')).toBeDefined()
+    prompts.answer(prompts.shownFor('tab-a')!.id, { run: false })
+    await expect(second).resolves.toEqual({ run: false })
+  })
+  it("closes another tab's prompt on screen that an opt-out made moot, but not on a plain answer", async () => {
+    const prompts = new CostPromptService()
+    const request = { prompt: { kind: 'threshold', bytes: 1 }, connection: 'c', thresholdBytes: 0, prices: true } as const
+    let asks = true
+    const apply = (given: CostPromptAnswer) => { if (given.dontAskAgain) asks = false }
+    const a = prompts.ask({ ...request, tabId: 'tab-a' }, undefined, () => asks, apply)
+    const b = prompts.ask({ ...request, tabId: 'tab-b' }, undefined, () => asks, apply)
+    const c = prompts.ask({ ...request, tabId: 'tab-c' }, undefined, () => asks, apply)
+    // A plain Run in one tab leaves the others asking.
+    prompts.answer(prompts.shownFor('tab-a')!.id, { run: true })
+    await expect(a).resolves.toEqual({ run: true })
+    expect(prompts.shownFor('tab-b')).toBeDefined()
+    expect(prompts.shownFor('tab-c')).toBeDefined()
+    // Don't ask again for the connection in tab B: tab C's prompt, already on screen, no longer asks and closes as moot.
+    prompts.answer(prompts.shownFor('tab-b')!.id, { run: true, dontAskAgain: true, scope: 'connection' })
+    await expect(b).resolves.toEqual({ run: true, dontAskAgain: true, scope: 'connection' })
+    await expect(c).resolves.toEqual({ run: true, moot: true })
+    expect(prompts.shown()).toEqual([])
+  })
+  it('shows a prompt for a tab that cannot draw one over the main window, so it is never left unseen', async () => {
+    const prompts = new CostPromptService({ hostsTab: tabId => tabId === 'query' })
+    const request = { prompt: { kind: 'threshold', bytes: 1 }, connection: 'c', thresholdBytes: 0, prices: true } as const
+    const gone = prompts.ask({ ...request, tabId: 'closed' })
+    const own = prompts.ask({ ...request, tabId: 'query' })
+    expect(prompts.getSnapshot().pending).toBeDefined()
+    expect(prompts.shownFor('closed')).toBeUndefined()
+    expect(prompts.shownFor('query')).toBeDefined()
+    // A throwing check is no host either.
+    const broken = new CostPromptService({ hostsTab: () => { throw new Error('gone') } })
+    void broken.ask({ ...request, tabId: 'query' })
+    expect(broken.getSnapshot().pending).toBeDefined()
+    broken.dispose()
+    prompts.dispose()
+    await expect(gone).resolves.toEqual({ run: false })
+    await expect(own).resolves.toEqual({ run: false })
+  })
+  it('moves the prompts of a tab that went away to the main window, after a stop the same change makes, and still closes them on Cancel', async () => {
+    const open = new Set(['tab-a', 'tab-b'])
+    const prompts = new CostPromptService({ hostsTab: tabId => open.has(tabId) })
+    const request = { prompt: { kind: 'threshold', bytes: 1 }, connection: 'c', thresholdBytes: 0, prices: true } as const
+    const stopA = new AbortController(), stopB = new AbortController()
+    const a = prompts.ask({ ...request, tabId: 'tab-a' }, stopA.signal), b = prompts.ask({ ...request, tabId: 'tab-b' }, stopB.signal)
+    // Tab A closes and stops its run in the same change: nothing moves, nothing flashes over the main window.
+    open.delete('tab-a')
+    prompts.rehome()
+    stopA.abort()
+    await expect(a).resolves.toEqual({ run: false })
+    await Promise.resolve()
+    expect(prompts.getSnapshot().pending).toBeUndefined()
+    // Tab B stops being a query without stopping its run: its prompt shows over the main window instead.
+    open.delete('tab-b')
+    prompts.rehome()
+    expect(prompts.shownFor('tab-b')).toBeDefined()
+    await Promise.resolve()
+    expect(prompts.shownFor('tab-b')).toBeUndefined()
+    expect(prompts.getSnapshot().pending?.request.tabId).toBe('tab-b')
+    stopB.abort()
+    await expect(b).resolves.toEqual({ run: false })
+    expect(prompts.shown()).toEqual([])
+  })
+  it("keeps an open prompt's Don't ask again choice until it is answered, and only for a prompt on screen", async () => {
+    const prompts = new CostPromptService()
+    const request = { prompt: { kind: 'threshold', bytes: 1 }, connection: 'c', thresholdBytes: 0, prices: true, tabId: 'tab-a' } as const
+    const first = prompts.ask(request), second = prompts.ask(request)
+    const shown = prompts.shownFor('tab-a')!.id
+    prompts.setDraft(shown, { checked: true, scope: 'connection' })
+    prompts.setDraft(shown + 1, { checked: true, scope: 'tab' })
+    expect(prompts.draft(shown)).toEqual({ checked: true, scope: 'connection' })
+    expect(prompts.draft(shown + 1)).toBeUndefined()
+    prompts.answer(shown, { run: false })
+    await expect(first).resolves.toEqual({ run: false })
+    expect(prompts.draft(shown)).toBeUndefined()
+    prompts.dispose()
+    await expect(second).resolves.toEqual({ run: false })
   })
   it("runs a waiting prompt without showing it once the one before it made it moot (Don't ask again)", async () => {
     const prompts = new CostPromptService()

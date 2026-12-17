@@ -2,16 +2,17 @@
 // Monaco editing + undo/redo preserved across popout & dock-back, Quick Find, theme sync, full Dockview splits +
 // TabShelves pinned shelf + F2 rename + window-scoped Join All Editor Groups, multi-popout tear-off & cross-popout
 // move, per-tab dirty prompt vs OS × dock-back, Cross-Engine Dual-Dialect Split + <= 680 px responsive auto-stack +
-// MultiTargetPopover + Messages Go to line inside an OS query popout, and Results-in-popout coordination (F5/F6/F8).
+// MultiTargetPopover + Messages Go to line inside an OS query popout, Results-in-popout coordination (F5/F6/F8), and
+// per-query BigQuery cost prompts shown in the query's own window.
 import { electron, expect, within } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { explorerStatics } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, activeGroupEditorText, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, crossEngineGuardStrip, crossEnginePane, dockQueryPopoutBack,
-  documentTab, documentTabId, editorGroupForDocument, editorGroups, editorStatus, editorTextbox, editorViewLines, expectEditorShown, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
+  documentTab, documentTabId, editorGroupForDocument, editorGroups, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
   multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus,
-  pinDocumentButton, pressToClose, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
+  pinDocumentButton, pressToClose, queryBarButton, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
   submitConnect, tabNameBox, toolbarButton
 } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
@@ -126,7 +127,7 @@ try {
         case 'bigquery.indexEstimate':
           return ok({ bytesProcessed: 0 })
         case 'bigquery.dryRun':
-          return ok({ bytesProcessed: 1024 })
+          return ok({ bytesProcessed: globalThis.__qpState.dryRunBytes ?? 1024 })
         case 'live.subscribe':
           return ok({ subscriptionId: crypto.randomUUID(), intervalMs: 10000 })
         case 'live.unsubscribe':
@@ -146,6 +147,8 @@ try {
           return ok({ items: [], isIncomplete: false })
         case 'language.hover':
           return ok(null)
+        case 'language.lookup':
+          return ok({ index: 'none', answers: (params?.requests ?? []).map(request => ({ state: 'absent', path: request.path ?? [], items: [], truncated: false })) })
         case 'language.close':
         case 'language.refresh':
           return ok({ closed: true, refreshed: true })
@@ -571,6 +574,66 @@ try {
   await expect.poll(() => resultIdOf(resultGrid(aOutput))).toBe(nextId)
   expect(await application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(4)
   console.log('Split and popped-out output keeps query identity, independent focus, visibility and execution across moves.')
+
+  // 6. A BigQuery query's cost prompt shows over its own editor in the window that holds it: an OS query window's prompt
+  // opens in that window (never behind it in main, never as a main-window modal), and a second query's prompt in main
+  // shows beside it instead of queueing out of sight. Both are cancelled, so no query.execute is sent.
+  await application.evaluate(() => { globalThis.__qpState.dryRunBytes = Math.round(14.6 * 1024 ** 3) })
+  const executesBeforeCost = await application.evaluate(() => globalThis.__qpState.executeCalls)
+  const costPrompt = target => target.getByRole('alertdialog', { name: 'Run this query?', exact: true })
+  const waitingMark = (target, name) => documentTab(target, name).getByRole('img', { name: 'Waiting for cost confirmation', exact: true })
+  const newBigQuery = async sql => {
+    await toolbarButton(page, 'New query').click()
+    const id = await documentTabId(activeDocument(page))
+    const name = await activeDocumentName(page)
+    const group = editorGroupForDocument(page, { id })
+    await queryServer(group).selectOption({ label: 'bq-analytics-01' })
+    await expect(group.getByLabel('Query dataset', { exact: true })).toBeVisible()
+    await editorTextbox(group).focus()
+    await page.keyboard.press(`${mod}+a`)
+    await page.keyboard.insertText(sql)
+    return { id, name }
+  }
+  const popped = await newBigQuery('SELECT order_id FROM sales_prod.orders')
+  const bqPop = await moveQueryToWindow(application, documentTab(page, popped.name))
+  bqPop.on('pageerror', error => failures.push(error.message))
+  const poppedGroup = editorGroupForDocument(bqPop, { id: popped.id })
+  await editorTextbox(poppedGroup).focus()
+  await bqPop.keyboard.press('F5')
+  await expect(costPrompt(bqPop)).toBeVisible()
+  await expect(costPrompt(bqPop)).toContainText('bq-analytics-01')
+  await expect(costPrompt(bqPop)).toContainText('14.60 GiB')
+  await expect(waitingMark(bqPop, popped.name)).toBeVisible()
+  await expect(costPrompt(page)).toHaveCount(0)
+  await expect(page.locator('[aria-modal="true"]')).toHaveCount(0)
+
+  // A second BigQuery query, run in main while the popout's prompt waits, asks in main at once.
+  const local = await newBigQuery('SELECT customer_id FROM sales_prod.customers')
+  const localGroup = editorGroupForDocument(page, { id: local.id })
+  await page.keyboard.press('F5')
+  await expect(costPrompt(page)).toHaveCount(1)
+  await expect(costPrompt(page)).toBeVisible()
+  await expect(costPrompt(bqPop)).toHaveCount(1)
+  await expect(costPrompt(bqPop)).toBeVisible()
+  await expect(waitingMark(page, local.name)).toBeVisible()
+  await expect(page.locator('[aria-modal="true"]')).toHaveCount(0)
+
+  // Cancel each in its own window: both close, neither query runs, and each can execute again.
+  await costPrompt(bqPop).getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(costPrompt(bqPop)).toHaveCount(0)
+  await expect(costPrompt(page)).toBeVisible()
+  await costPrompt(page).getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(costPrompt(page)).toHaveCount(0)
+  for (const [target, group, name] of [[bqPop, poppedGroup, popped.name], [page, localGroup, local.name]]) {
+    await expect(waitingMark(target, name)).toHaveCount(0)
+    await expect(executingMark(documentTab(target, name))).toHaveCount(0)
+    await expect(queryBarButton(group, 'Execute')).toBeEnabled()
+  }
+  expect(await application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(executesBeforeCost)
+  await application.evaluate(() => { globalThis.__qpState.dryRunBytes = undefined })
+  await dockQueryPopoutBack(bqPop)
+  await expect.poll(windowCount).toBe(1)
+  console.log('Query popout checks: each BigQuery query asks its cost prompt in its own window, side by side, and Cancel leaves both idle.')
 
   expect(await application.evaluate(() => globalThis.__qpState.unhandled)).toEqual([])
   expect(failures).toEqual([])

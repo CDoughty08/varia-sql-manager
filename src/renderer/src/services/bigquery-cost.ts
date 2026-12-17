@@ -55,6 +55,9 @@ export interface CostPromptRequest {
   readonly ownThreshold?: true
   /** The prompt is for a query tab: Don't ask again offers "in this tab" beside "for" the connection. */
   readonly tabScope?: true
+  /** The query tab the prompt is for: it shows over that query's editor, in its window. Without one it shows over the
+   *  main window (Script As, a definition, the index's billed build). */
+  readonly tabId?: string
 }
 /** Where Don't ask again applies: the query tab alone (until it closes or changes connection), or the saved connection. */
 export type CostOptOutScope = 'tab' | 'connection'
@@ -800,7 +803,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       let applied: Promise<unknown> | undefined
       const answer = await this.deps.ask({
         prompt, connection: connection.displayName ?? connection.server, connectionId: connection.id, thresholdBytes: threshold(), ...this.deps.optOut.threshold(connection) ? { ownThreshold: true as const } : {}, prices: settings.get('queryExecution.bigQuery.showCost') !== 'bytes',
-        ...this.cap(connection) ? { cap: this.cap(connection) } : {}, ...rerunOf ? { rerunOf } : {}, ...tab ? { tabScope: true as const } : {}
+        ...this.cap(connection) ? { cap: this.cap(connection) } : {}, ...rerunOf ? { rerunOf } : {}, ...tab ? { tabScope: true as const } : {}, ...tabId ? { tabId } : {}
       }, signal, () => current()?.kind === kind,
       // Applied as the answer is given, before another tab's waiting prompt is checked: Don't ask again stops it too.
       given => {

@@ -22,6 +22,10 @@ import { QueryService } from '../src/renderer/src/services/queries'
 import type { MultiResultsSink } from '../src/renderer/src/results/multi-results-contract'
 import { documentFixture } from './fixtures/documents'
 
+/** The prompt on screen longest (each query tab shows its own; one that belongs to no tab shows over the main window). */
+const shownSingle = (prompts: CostPromptService) => { const item = prompts.shown()[0]; return item?.kind === 'single' ? item : undefined }
+const shownMulti = (prompts: CostPromptService) => { const item = prompts.shown()[0]; return item?.kind === 'multi' ? item : undefined }
+
 const GiB = 2 ** 30
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 
@@ -216,6 +220,8 @@ describe('executeMultiTab: Same-Engine execution orchestration', () => {
     expect(h.dryRunCalls).toHaveLength(1)
     expect('sessionId' in h.dryRunCalls[0]!).toBe(false)
     expect(h.singleAskSpy).toHaveBeenCalledTimes(1)
+    // The prompt names its tab, so it shows over that query's editor, in its window.
+    expect(h.singleAskSpy.mock.calls[0]![0].tabId).toBe(doc.id)
     expect(h.multiAskSpy).not.toHaveBeenCalled()
     expect(h.dontAskCalls).toEqual([b1.id])
     expect(h.executeMultiCalls).toHaveLength(1)
@@ -454,6 +460,7 @@ describe('executeMultiTab: Cross-Engine orchestration, read-only guard, and mult
     expect(h.multiAskSpy).toHaveBeenCalledTimes(1)
 
     const promptReq = h.multiAskSpy.mock.calls[0]![0]
+    expect(promptReq.tabId).toBe(doc.id)
     expect(promptReq.projects.map(p => p.connectionId)).toEqual([b1.id, b2.id])
     expect(promptReq.totalBytes).toBe(19 * GiB)
     expect(promptReq.totalProjectCount).toBe(4)
@@ -773,12 +780,12 @@ describe('executeMultiTab: pre-dispatch revalidation and queued cost prompt moot
     const run2 = executeMultiTab(tab2.id, deps)
     await new Promise(resolve => { setTimeout(resolve, 0) })
 
-    const firstPrompt = costPrompts.getSnapshot().pending
+    const firstPrompt = shownSingle(costPrompts)
     expect(firstPrompt).toBeDefined()
     costPrompts.answer(firstPrompt!.id, { run: true, dontAskAgain: true })
 
     // Second prompt must be mooted immediately without appearing on screen.
-    expect(costPrompts.getSnapshot().pending).toBeUndefined()
+    expect(shownSingle(costPrompts)).toBeUndefined()
     await expect(run1).resolves.toEqual({ status: 'executed', mode: 'fireAndForget', targetCount: 1, skippedDialog: true })
     await expect(run2).resolves.toEqual({ status: 'executed', mode: 'fireAndForget', targetCount: 1, skippedDialog: true })
     expect(executeMulti).toHaveBeenCalledTimes(2)
@@ -808,12 +815,12 @@ describe('executeMultiTab: pre-dispatch revalidation and queued cost prompt moot
     const cRun2 = executeMultiTab(cross2.id, deps)
     await new Promise(resolve => { setTimeout(resolve, 0) })
 
-    const firstMulti = costPrompts.getSnapshot().pendingMulti
+    const firstMulti = shownMulti(costPrompts)
     expect(firstMulti).toBeDefined()
     costPrompts.answer(firstMulti!.id, { run: true, dontAskAgain: true })
 
     // Second cross-engine prompt must be mooted immediately.
-    expect(costPrompts.getSnapshot().pendingMulti).toBeUndefined()
+    expect(shownMulti(costPrompts)).toBeUndefined()
     await expect(cRun1).resolves.toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 2 })
     await expect(cRun2).resolves.toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 2 })
     expect(executeMulti).toHaveBeenCalledTimes(4)
@@ -947,11 +954,11 @@ describe('executeMultiTab: pre-dispatch revalidation and queued cost prompt moot
     const r2 = executeMultiTab(inc2.id, deps)
     await new Promise(resolve => { setTimeout(resolve, 0) })
 
-    const p1 = costPrompts.getSnapshot().pending!
+    const p1 = shownSingle(costPrompts)!
     expect(p1.request.prompt.kind).toBe('incomplete')
     costPrompts.answer(p1.id, { run: true, dontAskAgain: true })
     // Even BEFORE incompleteSaveGate resolves, second prompt is mooted and never shown!
-    expect(costPrompts.getSnapshot().pending).toBeUndefined()
+    expect(shownSingle(costPrompts)).toBeUndefined()
     releaseIncompleteSave()
     await expect(r1).resolves.toMatchObject({ status: 'executed' })
     await expect(r2).resolves.toMatchObject({ status: 'executed' })
@@ -973,13 +980,13 @@ describe('executeMultiTab: pre-dispatch revalidation and queued cost prompt moot
     const rb2 = executeMultiTab(both2.id, deps)
     await new Promise(resolve => { setTimeout(resolve, 0) })
 
-    const pb1 = costPrompts.getSnapshot().pending!
+    const pb1 = shownSingle(costPrompts)!
     expect(pb1.request.prompt.kind).toBe('threshold')
     costPrompts.answer(pb1.id, { run: true, dontAskAgain: true })
     await new Promise(resolve => { setTimeout(resolve, 0) })
 
     // Second tab's threshold prompt was mooted, then re-evaluated to its incomplete estimate prompt!
-    const pb2 = costPrompts.getSnapshot().pending
+    const pb2 = shownSingle(costPrompts)
     expect(pb2).toBeDefined()
     expect(pb2!.request.prompt.kind).toBe('incomplete')
     costPrompts.answer(pb2!.id, { run: true })
@@ -1006,13 +1013,13 @@ describe('executeMultiTab: pre-dispatch revalidation and queued cost prompt moot
     const rc = executeMultiTab(crossBoth.id, deps)
     await new Promise(resolve => { setTimeout(resolve, 0) })
 
-    const pSingle = costPrompts.getSnapshot().pending!
+    const pSingle = shownSingle(costPrompts)!
     expect(pSingle.request.connection).toBe(b1.server)
     costPrompts.answer(pSingle.id, { run: true, dontAskAgain: true })
     await new Promise(resolve => { setTimeout(resolve, 0) })
 
     // Rebuilt multi-project prompt must contain ONLY b2 (never the already-opted-out b1)!
-    const rebuilt = costPrompts.getSnapshot().pendingMulti
+    const rebuilt = shownMulti(costPrompts)
     expect(rebuilt).toBeDefined()
     expect(rebuilt!.request.projects.map(p => p.connectionId)).toEqual([b2.id])
     costPrompts.answer(rebuilt!.id, { run: true })
@@ -1174,29 +1181,30 @@ describe('executeMultiTab: pre-dispatch revalidation and queued cost prompt moot
       ]
     })
 
+    // A prompt ahead of it in the same tab keeps the multi-project prompt waiting (each tab shows one at a time).
     // Case 1: Raising global costThreshold from 10 GiB -> 20 GiB while queued moots the multi-project prompt completely!
-    const blocker1 = costPrompts.ask({ prompt: { kind: 'threshold', bytes: 30 * GiB }, connection: 'other', thresholdBytes: 10 * GiB, prices: true })
+    const blocker1 = costPrompts.ask({ prompt: { kind: 'threshold', bytes: 30 * GiB }, connection: 'other', thresholdBytes: 10 * GiB, prices: true, tabId: crossDoc.id })
     const run1 = executeMultiTab(crossDoc.id, deps)
     await new Promise(resolve => { setTimeout(resolve, 0) })
-    const blockerPrompt1 = costPrompts.getSnapshot().pending!
+    const blockerPrompt1 = shownSingle(costPrompts)!
     settingValues = { ...settingValues, 'queryExecution.bigQuery.costThreshold': 20 }
     costPrompts.answer(blockerPrompt1.id, { run: true })
     await blocker1
-    expect(costPrompts.getSnapshot().pendingMulti).toBeUndefined()
+    expect(shownMulti(costPrompts)).toBeUndefined()
     await expect(run1).resolves.toMatchObject({ status: 'executed', mode: 'crossEngineReadOnly' })
 
     // Case 2: Lowering global costThreshold from 10 GiB -> 5 GiB while queued moots the stale [b1 @ 10 GiB] prompt and rebuilds [b1, b2 @ 5 GiB]!
     settingValues = { ...settingValues, 'queryExecution.bigQuery.costThreshold': 10 }
-    const blocker2 = costPrompts.ask({ prompt: { kind: 'threshold', bytes: 30 * GiB }, connection: 'other', thresholdBytes: 10 * GiB, prices: true })
+    const blocker2 = costPrompts.ask({ prompt: { kind: 'threshold', bytes: 30 * GiB }, connection: 'other', thresholdBytes: 10 * GiB, prices: true, tabId: crossDoc.id })
     const run2 = executeMultiTab(crossDoc.id, deps)
     await new Promise(resolve => { setTimeout(resolve, 0) })
-    const blockerPrompt2 = costPrompts.getSnapshot().pending!
+    const blockerPrompt2 = shownSingle(costPrompts)!
     settingValues = { ...settingValues, 'queryExecution.bigQuery.costThreshold': 5 }
     costPrompts.answer(blockerPrompt2.id, { run: true })
     await blocker2
     await new Promise(resolve => { setTimeout(resolve, 0) })
 
-    const rebuilt = costPrompts.getSnapshot().pendingMulti!
+    const rebuilt = shownMulti(costPrompts)!
     expect(rebuilt).toBeDefined()
     expect(rebuilt.request.projects.map(p => p.connectionId)).toEqual([b1.id, b2.id])
     expect(rebuilt.request.projects.every(p => p.thresholdBytes === 5 * GiB)).toBe(true)

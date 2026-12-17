@@ -674,8 +674,8 @@ Messages).
   create jobs. Text Editor › GoogleSQL › **Check queries with a dry run
   while editing** turns it off. A dry run sends the text to Google (docs/architecture.md).
 - **Before Execute** the diagnostics estimate is reused when it is for the same text and dataset; otherwise Execute dry-runs
-  first, and a pending diagnostics run is dropped. Varia asks in only two cases, each opening with focus on
-  Cancel as an alert dialog with a **Cost settings…** link:
+  first, and a pending diagnostics run is dropped. Varia asks in only two cases, each as an alert dialog with a
+  **Cost settings…** link (where it shows and when it takes focus: [Where the prompt shows](#where-the-prompt-shows)):
   - **Above the threshold** (default 10 GiB): "This query will process 1.41 TiB (about $8.81 on demand), more than the
     10.00 GiB threshold. Run it?", with Run, Cancel and **Don't ask again** (Don't ask again in this tab, below). The threshold is
     the connection's own when its Advanced Properties › Cost › **Prompt above** sets one (1 to 1,048,576 GiB, as Options'),
@@ -707,8 +707,8 @@ Messages).
     chip, whose tooltip says why. **Query › Ask Before Costly Queries in This Tab** (also in the palette) is ticked
     while the tab asks: unticking it is the same choice, made before the first costly run, and ticking it asks again.
     It is greyed out when Options or every connection the tab runs on already turns the prompt off; a tab can turn the
-    prompt off for itself, never back on over its connection. Prompts that belong to no tab (Script As, Peek and
-    Properties definitions, the index's billed build) offer only the connection's choice.
+    prompt off for itself, never back on over its connection. Prompts that belong to no tab ([Where the prompt
+    shows](#where-the-prompt-shows)) offer only the connection's choice.
   - **An incomplete estimate**, once per tab: a script (estimated only up to its first DDL or control statement),
     a 0-byte estimate for a query that reads tables (right for an empty table or skipped partitions, but external and
     row-level-security tables also report 0 bytes before they run), or an estimate BigQuery marks `LOWER_BOUND` or
@@ -718,14 +718,29 @@ Messages).
 
   Every billed path asks through these same prompts with the same threshold: Execute, Job History's Re-run, a windowed
   result's sort, filter, value list and sample, Script As › CREATE and the on-demand definitions of Peek and Properties,
-  Compare With… for tables and external tables, and the Search Objects index's billed build (`BigQueryCostService.prompts`).
+  Compare With… for tables and external tables, and Search Objects' details and billed index build (`BigQueryCostService.prompts`).
   The one exception is opt-in push-down column profiling ([Windowed Push-Down Quick Profiling](#windowed-push-down-quick-profiling)),
   where the panel's free dry-run estimate and explicit **Run Push-Down Profile** button serve as the approval instead of
   the connection's Prompt-above threshold.
 
-  One prompt shows at a time: another tab's waits its turn, so an answer always goes to the query it was shown for, and
-  one that the answer before it made moot (Don't ask again) is not shown; the incomplete-estimate warning it was
-  hiding still asks.
+  <a id="where-the-prompt-shows"></a>**Where the prompt shows.** A query tab's prompt (Execute, Job History's Re-run in the tab it opens, a
+  windowed result's work, a multi-server or Cross-Engine run) is drawn over that query's editor and output, in whichever
+  window holds the query: the main window or an OS query window ([Popout windows](popout-windows.md)). It always shows
+  with its query, never in another window, and moves with it; it does not bring that window forward. It is not a modal:
+  the Query Bar (whose Cancel stops the run), other queries and other windows stay usable, Tab moves on from it, and the
+  editor and output behind it wait, inert, until it is answered (`QueryCostPrompt` in `.query-split-host`). Each query
+  asks on its own, so queries in different editors or windows can each show their prompt at once; within one query a
+  second prompt waits its turn (a windowed result's sort whose estimate arrives while Execute asks, say). It takes focus
+  (on Cancel) when focus is with that query (its editor group, or a popover its output opened, such as a column's
+  filter) in a window the user is in; otherwise it waits on screen without taking focus, is announced, and takes focus
+  when something focuses the query (Ctrl+Tab, Go to Query, closing a dialog over it). While a query has a prompt, its tab
+  shows a warning mark, "Waiting for cost confirmation", in place of the running spinner (also for a tab not in view,
+  whose prompt shows when the tab does). Moving the query to another window while it asks keeps the prompt, its Don't
+  ask again choice and its focus. Prompts that belong to no tab (Script As, Peek and Properties definitions, Compare
+  With…, Search Objects' details and billed index build) show over the main window as a modal, one at a time.
+
+  An answer always goes to the query it was shown for. A prompt that another prompt's Don't ask again made moot closes
+  (or, waiting, is never shown); the incomplete-estimate warning it was hiding still asks.
 
   A dry run that fails (the network, a permission) does not block: the query runs and reports its own error. Cancel,
   closing the tab or disconnecting while the estimate is worked out or a prompt is open or waiting stops the run at once,
