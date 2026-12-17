@@ -103,7 +103,22 @@ internal static class QueryHintChecks
                 await Invoke(new { input.DocumentId }, "language.close");
                 return answer;
             }
-            async Task<IReadOnlyList<QueryRunAnchor>?> Anchors(string text) => (await Actions(text, ["run"], new(0, 1))).Executions;
+            async Task<IReadOnlyList<QueryRunAnchor>?> Anchors(string text) => (await Actions(text, ["run"])).Executions;
+            var prefix = string.Concat(Enumerable.Repeat("SELECT 1;\n", QueryRunAnchors.Limit));
+            var longScript = prefix + "SELECT 2";
+            check(await Actions(longScript, ["run"]) is { Executions: null, Reasons: ["budget"] } &&
+                await Actions(longScript, ["run"], new(prefix.Length, prefix.Length + 1)) is
+                    { Executions: [{ Kind: "select", VerifiedRead: true, Span.Start: var late }] } && late == prefix.Length,
+                "a focused query hint reports only the covered action after reaching the script limit");
+            var ctes = string.Concat(Enumerable.Repeat("WITH c AS (SELECT 1 AS n) SELECT n FROM c;\n", 31));
+            var overflow = ctes + "WITH a AS (SELECT 1 AS n), b AS (SELECT n FROM a) SELECT n FROM b";
+            check(await Actions(overflow, ["ctePreview"]) is { CtePreviews.Count: 31, Reasons: ["budget"] } &&
+                await Actions(overflow, ["ctePreview"], new(ctes.Length, ctes.Length + 1)) is
+                    { CtePreviews: [{ Name: "a" }, { Name: "b" }] },
+                "a capped statement keeps both CTEs together for explicit inspection");
+            const string named = "SELECT 1;\n-- #Name=\"Named\"\nSELECT 2";
+            check(await Actions(named, ["run"], new(named.Length - 1, named.Length)) is { Executions: null },
+                "a focused action still honors an attached result name");
             check(await Anchors("DELETE FROM t WHERE id = 1; SELECT 2") is
                     [{ Kind: "delete", VerifiedRead: false }, { Kind: "select", VerifiedRead: true, Span.Start: 28 }] &&
                 await Anchors("SELECT a FROM v") is [{ Kind: "select", VerifiedRead: false }] &&

@@ -46,6 +46,7 @@ export default function QueryHintsGuide({ documentId }: GuideProps) {
       <p>Use <SettingRef id="textEditor.queryHints.estimatedSchema" /> to include verified dry-run output metadata in type and nullability hints. Turning it off keeps the matching scan estimate. Enabling it waits for the next ordinary estimate.</p>
       <p>In the editor, use <CommandRef id="editor.showQueryHints" context="queryEditor" /> to reveal on-demand labels. Hints set to Off stay off.</p>
       <p>Use <CommandRef id="editor.inspectQueryHints" context="queryEditor" /> to find a label or see its source when space is tight. Choose a label to move the caret, or choose an action to open a grid, plan, history entry or job details.</p>
+      <p>If a long script reaches the analysis limit, place the caret on a later statement and inspect again. The editor can check that statement locally. Moving away restores the earlier hints.</p>
     </>,
     schema: <>
       <figure className="help-sample">

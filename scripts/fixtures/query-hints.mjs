@@ -799,6 +799,44 @@ async function checkConversions(page, mod, provider, languageCalls) {
     'appearance.labels': null, 'appearance.maxWidth': null })
 }
 
+async function checkFocusedInspection(page, mod, languageCalls) {
+  await pasteScript(page, mod, hintSamples.capped)
+  await page.keyboard.press('Escape')
+  await page.keyboard.press(`${mod}+Home`)
+  const { text, version } = await snapshot(page)
+  const requests = async () => (await languageCalls('language.queryHints')).map(call => call.params).filter(params => params.text === text)
+  const firstHint = () => expect.poll(async () => (await labels(page).allTextContents()).join('')).toContain('tinyint')
+  await settings(page, { 'outputType.mode': 'statement' })
+  await firstHint()
+  const initial = await requests()
+  expect(initial).toHaveLength(1)
+  expect(initial[0]).toMatchObject({ version, families: ['outputType'] })
+  expect(initial[0].focus).toBeUndefined()
+
+  // Wait for the ordinary caret repaint before invoking the only command that may page.
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('End')
+  await expect(labels(page)).toHaveCount(0)
+  await expect.poll(async () => (await snapshot(page)).selections[0]).toMatchObject({ positionLineNumber: 3, positionColumn: 9 })
+  expect(await requests()).toEqual(initial)
+  await palette(page, 'Inspect Query Hints')
+  await expect(option(page, 'varchar(64)')).toContainText('Line 3, column 9 · Indexed column')
+  await expect(quickInputRows(page)).toHaveCount(1)
+  const start = text.lastIndexOf('SELECT b') + 'SELECT '.length
+  const focused = await requests()
+  expect(focused).toEqual([initial[0], { ...initial[0], requestId: expect.any(String), focus: { start, end: start + 1 } }])
+  expect(focused[1].requestId).not.toBe(initial[0].requestId)
+  await quickInput(page).screenshot({ path: imagePath('inspect-focused') })
+  await page.keyboard.press('Escape')
+  await expect(editorTextbox(page)).toBeFocused()
+  await page.keyboard.press(`${mod}+Home`)
+  await firstHint()
+  expect(await requests()).toEqual(focused)
+  await settings(page, { 'outputType.mode': null })
+  await expect(labels(page)).toHaveCount(0)
+}
+
 async function checkInference(page, mod) {
   await settings(page, {
     defaultMode: 'off', 'outputType.mode': 'always', 'nullability.mode': 'always', 'nullability.origin': true,
@@ -1273,6 +1311,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await expect(labels(page)).toHaveText(complete)
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.sqlserver)
   await checkInference(page, mod)
+  await checkFocusedInspection(page, mod, languageCalls)
   await checkKeyHints(page, mod)
   await checkConversions(page, mod, 'sqlserver')
   await checkMappings(page, mod)

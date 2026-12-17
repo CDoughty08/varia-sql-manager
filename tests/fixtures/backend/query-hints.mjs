@@ -1,6 +1,7 @@
 // The smoke test exercises IPC and the real editor. Only these exact, fictional snapshots have indexed facts.
 export const hintSamples = {
   sqlserver: 'SELECT\n    a,\n    b\nFROM dbo.SampleColumns\nORDER BY 2',
+  capped: 'SELECT a\nFROM dbo.SampleColumns;\nSELECT b\nFROM dbo.SampleColumns',
   describe: 'SELECT\n    a,\n    UPPER(b) AS customer\nFROM dbo.SampleColumns',
   bigquery: 'SELECT\n    id,\n    customer\nFROM `varia-fake.sales.orders`\nORDER BY 2'
 }
@@ -454,11 +455,27 @@ function conversionReply(result, text, families) {
   return result
 }
 
-export function queryHintReply({ context, version, text, families }) {
+export function queryHintReply({ context, version, text, families, focus }) {
   const provider = context.providerId
   const items = []
   const result = { version, provider, items, edges: [], isIncomplete: false, reasons: [], ...context.connectionId ? { attachSequence: 0 } : {} }
   const sample = text.replaceAll('\r\n', '\n')
+  if (provider === 'sqlserver' && context.connectionId && context.database === 'AppData' &&
+    sample === hintSamples.capped && families.includes('outputType')) {
+    // Simulate a budget cut at a statement boundary without needing a huge script.
+    // Each reply starts its own IDs but spans always refer to the complete model.
+    const later = text.lastIndexOf('SELECT')
+    if (focus && focus.start < later) return result
+    const span = focus ? { start: later, end: text.length } : { start: 0, end: text.indexOf(';') + 1 }
+    const start = span.start + 'SELECT '.length
+    const value = focus ? { base: 'varchar', capacity: { size: 64, unit: 'bytes' } } : { base: 'tinyint' }
+    items.push(
+      { id: 0, kind: 'scope', span, returnsRows: true },
+      { id: 1, kind: 'output', scope: 0, ordinal: 1, form: 'column', span: { start, end: start + 1 },
+        name: { value: text[start], evidence: 'syntax' }, type: { value, evidence: 'index' } }
+    )
+    return focus ? result : { ...result, isIncomplete: true, reasons: ['budget'] }
+  }
   if (families.includes('ctePreview') && sample === cteInput(provider))
     return { ...result, ctePreviews: cteAnchors(text, context) }
   if (context.connectionId && families.includes('run') &&

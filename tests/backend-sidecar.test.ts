@@ -365,6 +365,33 @@ describe('real .NET sidecar over protocol v2', () => {
       expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
     }
   })
+  it.each(['sqlserver', 'bigquery'] as const)('recovers a later %s statement after the fact budget is exhausted', async providerId => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    const prefix = ('SELECT ' + Array.from({ length: 24 }, (_, i) => '1 AS n' + i).join(', ') + ';\r\n').repeat(90)
+    const text = prefix + 'SELECT 9 AS late_value'
+    const start = prefix.length + 7
+    const analyse = async (focus?: { start: number, end: number }) => {
+      const params: BackendMethods['language.queryHints']['params'] = {
+        documentId, requestId: crypto.randomUUID(), context: { providerId }, version: 1,
+        text, families: ['outputType'], ...focus && { focus }
+      }
+      const result = await call(connection, 'language.queryHints', params)
+      expect(validateResult('language.queryHints', result, params)).toEqual(result)
+      return result
+    }
+    try {
+      const full = await analyse()
+      expect(full.reasons).toContain('budget')
+      expect(full.items.some(item => item.span.start >= prefix.length)).toBe(false)
+      const later = await analyse({ start, end: start + 1 })
+      expect(later.items.find(item => item.kind === 'output')).toMatchObject({
+        span: { start }, name: { value: 'late_value' }, type: { value: { base: providerId === 'bigquery' ? 'INT64' : 'int' } }
+      })
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
+
   it.each(['sqlserver', 'bigquery'] as const)('supports a focused %s projection with source-relative spans', async providerId => {
     const connection = sharedBackend(), documentId = crypto.randomUUID()
     const request: BackendMethods['language.queryHints']['params'] = {

@@ -87,6 +87,9 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
     internal bool RunAnchor(QueryRunAnchor candidate)
     {
         if (sequence is null || !candidate.Span.Valid(request.Text)) return false;
+        // Plan the entire script so preceding session changes and result names still apply.
+        // Only published anchors count against the focused response's action limit.
+        if (request.Focus is { } focus && (focus.End <= candidate.Span.Start || focus.Start >= candidate.Span.End)) return true;
         if (executions.Count >= QueryRunAnchors.Limit) { executions.Clear(); Incomplete("budget"); return false; }
         executions.Add(candidate);
         return true;
@@ -137,7 +140,13 @@ internal sealed class QueryHintBuilder(QueryHintRequest request, long? sequence)
 
     internal bool Preview(QueryCteAnchor anchor)
     {
-        if (previews.Count >= QueryCtePreviews.MaxDefinitions) { Incomplete("budget"); return false; }
+        if (previews.Count >= QueryCtePreviews.MaxDefinitions)
+        {
+            // A partial group would make the statement look covered to the inspector.
+            previews.RemoveAll(item => item.Statement == anchor.Statement);
+            Incomplete("budget");
+            return false;
+        }
         if (exhausted || items.Count + previews.Count >= MaxItems || !Fits(LabelBytes(anchor.Name) + 8 * anchor.Definitions.Length))
         { exhausted = true; return false; }
         previews.Add(anchor);

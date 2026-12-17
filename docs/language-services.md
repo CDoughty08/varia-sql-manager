@@ -33,6 +33,13 @@ the fact, the site is filtered out or there was no room. **Inspect Query Hints**
 lists eligible labels with their source, including labels that would wrap or overlap SQL. Choose an entry
 to move to the expression, or select an action to invoke it.
 
+If a long script reaches the analysis limit, put the caret on a statement that has no hints and choose
+**Inspect Query Hints**. The editor can make one more local analysis request for that statement. It uses
+the current text and the same metadata, without running SQL. Moving outside the statement restores the
+original hints. Moving the caret alone never requests another part of the script. The **Maximum items to
+display** setting still applies. If the inspector names that limit, raise it in Query Hints options or
+work with a shorter script.
+
 | Inline hint | What to look for |
 | --- | --- |
 | Output type | Smart highlights the current column, renamed outputs and supported expressions. Choose whether to include literals, casts, direct columns, length, precision and scale. |

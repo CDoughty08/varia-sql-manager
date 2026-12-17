@@ -67,14 +67,23 @@ export class QueryHintTrace {
   /** Never retain the previous analysis. A direct refresh must still own the cache at the next paint. */
   suspendPin(refresh?: { previous: QueryHintsResult; next: QueryHintsResult }) {
     const trace = this.active
-    // A viewport refresh only changes the visible wildcard set. Keep an unpinned
-    // command too, but only while its cursor is still at the same hop.
-    const viewport = !!refresh && refresh.previous === refresh.next
-    if (!trace || (viewport ? !this.valid(trace) : !trace.pinned)) return
+    if (!trace) return
     if (refresh) {
-      if (trace.owner !== refresh.previous || trace.graph.version !== refresh.next.version ||
-        this.editor.getSelections()?.length !== 1 || !this.current(refresh.next, true)) return
-    } else if (!this.valid(trace)) return
+      const { previous, next } = refresh, selections = this.editor.getSelections()
+      if (trace.owner !== previous || trace.graph.version !== next.version ||
+        selections?.length !== 1 || !this.current(next, true)) return
+      if (previous === next) {
+        // A viewport refresh only changes the visible wildcard set.
+        if (!this.valid(trace)) return
+      } else if (!trace.pinned) {
+        // Focused inspection can add actions without replacing the underlying analysis.
+        // Keep an explicit command only at the same hop and re-prove it on the next paint.
+        if (!this.requested || !trace.cursor.equalsSelection(selections[0]) ||
+          previous.items !== next.items || previous.edges !== next.edges || previous.projections !== next.projections ||
+          previous.attachSequence !== next.attachSequence ||
+          previous.executions === next.executions && previous.ctePreviews === next.ctePreviews) return
+      }
+    } else if (!trace.pinned || !this.valid(trace)) return
     this.pin = {
       version: trace.graph.version, origin: trace.origin, root: trace.hops[0].span, hop: trace.hops[trace.index].span,
       refresh: refresh && new WeakRef(refresh.next), cursor: !trace.pinned ? trace.cursor : undefined
