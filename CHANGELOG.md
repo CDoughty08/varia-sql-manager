@@ -2,21 +2,22 @@
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-17
+
+Query hints stay in place as you move through SQL\. Align labels across tabbed lines, select columns with the keyboard, and keep type information visible after session settings and inline joins\.
+
 ### New and improved
 
-- **Query Hints → General** now includes **Alignment** and **Maximum alignment gap**. Both controls share their values with the Appearance page.
+- **Set alignment for all query hints:** Open Options → Text Editor → Query Hints → General to choose Alignment and Maximum alignment gap\. The Appearance page shares both settings\.
 
 ### Fixes
 
-#### Query editor
-
-- **Column selection** keeps growing or shrinking with each arrow key press when inline query hints refresh.
-- **Query hint alignment** works with tabs and on lines with room for labels when Word Wrap is on. A long line no longer prevents shorter lines from aligning.
-- **Query hints** stay visible as the caret moves. Selection highlights cover the SQL and leave labels and their spacing clear.
-- **SQL Server query hints** stay visible after `SET STATISTICS TIME, IO ON` and other common session settings. Switching TIME and IO on before a query and off afterward preserves links to matching result grids.
-- **Execute Current Statement** targets the statement on the indented line under the caret. For SQL Server reads, the preview and execution include the local table variable declaration and supported `INSERT … VALUES` statements that supply its rows.
-- **BigQuery query hints** stay visible after `SET` statements. Column hints and wildcard previews follow explicit project and dataset settings when the editor can verify the table.
-- **Query hints** recognize named SQL Server `VALUES` rows in joins and wildcard previews. SQL Server and BigQuery keep showing known columns when a joined subquery has fields the editor cannot infer.
+- **Line up labels on tabbed and wrapped SQL:** Put one output on each line\. Labels now align with tab or space indentation, including when Word Wrap is on and the labels fit\. A long expression can keep its label close while shorter lines line up\.
+- **Keep the selection on the SQL:** On Windows, hold Ctrl\+Shift\+Alt and use the arrow keys to extend a rectangular selection\. On macOS, use Command\+Shift\+Option\. Hints no longer interrupt the selection\. The highlight leaves labels and their spacing clear\.
+- **Move the caret without flashing labels:** Clicking or moving through a query keeps unchanged labels in place while the editor updates the actions available at the caret\.
+- **Run a statement that reads a local table variable:** Execute Current Statement \(Ctrl\+Shift\+Enter on Windows\) targets the statement on the indented line under the caret\. In SQL Server, the preview and execution can include the table declaration and the INSERT … VALUES statements that supply its rows\. For more complex writes, select the SQL to run or execute the full batch\.
+- **Keep hints after session settings:** SQL Server continues showing hints after SET STATISTICS TIME, IO ON and other common options\. Turning TIME and IO on before a query and off afterward in the same batch also preserves links to matching result grids\. BigQuery now follows explicit project and dataset settings for column hints and wildcard previews when it can verify the table\.
+- **See known columns through more joins:** SQL Server recognizes named columns from inline VALUES rows in joins and wildcard previews\. SQL Server and BigQuery can still show known columns when a joined source contains fields of unknown type\.
 
 ## [0.13.0] - 2026-12-17
 
@@ -867,7 +868,8 @@ Explore execution plans, compare results, and arrange your SQL workspace around 
 
 Release notes for [0.6.0 and earlier](https://github.com/CDoughty08/varia-sql-manager/releases/tag/v0.6.0) are available on GitHub.
 
-[Unreleased]: https://github.com/CDoughty08/varia-sql-manager/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/CDoughty08/varia-sql-manager/compare/v0.13.1...HEAD
+[0.13.1]: https://github.com/CDoughty08/varia-sql-manager/releases/tag/v0.13.1
 [0.13.0]: https://github.com/CDoughty08/varia-sql-manager/releases/tag/v0.13.0
 [0.12.0]: https://github.com/CDoughty08/varia-sql-manager/releases/tag/v0.12.0
 [0.11.2]: https://github.com/CDoughty08/varia-sql-manager/releases/tag/v0.11.2
