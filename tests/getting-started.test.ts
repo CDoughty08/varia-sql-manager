@@ -73,10 +73,16 @@ describe('Getting Started registration and dependencies', () => {
       const Page = (await guideLoaders['./guides/run-query.tsx']()).default
       const html = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(Page, { documentId: fixture.help.getSnapshot().documentId! }) }))
       const text = html.replace(/<[^>]+>/g, '')
-      // Only a whole-document format retires the warning, and each Cross-Engine Split pane keeps its own.
-      expect(html).toMatch(/A later <[^>]*data-help-command="edit\.formatDocument"[^>]*>.*? of that script that skips nothing closes its warning/)
-      expect(text).toContain('formatting only a selection or the statement at the caret leaves it open')
-      expect(text).toContain('A Cross-Engine Split query keeps a separate warning for its SQL Server and BigQuery panes, and leaving split view closes the BigQuery pane’s warning')
+      // A whole-document run (Format Document or a format on save) updates or closes the script's warning; a range run that
+      // skips a statement adds its own beside it, which a clean range run over those statements closes.
+      expect(html).toMatch(/A script keeps one warning for its whole text: a later <[^>]*data-help-command="edit\.formatDocument"[^>]*>.*? of that script, or a format on save, updates it, and one that skips nothing closes it/)
+      expect(text).toContain('Formatting only a selection or the statement at the caret leaves that warning open; if it skips a statement, it shows a warning of its own beside it, which a later clean format of a selection covering those statements closes')
+      expect(text).toContain('A Cross-Engine Split query keeps separate warnings for its SQL Server and BigQuery panes, and leaving split view closes the BigQuery pane’s warnings')
+      // A refused or failed run learned nothing about skipped statements, so it leaves the warning (SqlFormattingService.notifyFailure).
+      expect(text).toContain('A format refused on a read-only query, or one that fails, leaves the warning open. A script shows only its latest failure’s error, and the next format of the whole script that completes closes it, unless another query’s latest failure is the same error: the same error from several queries shows once, counted, and stays until none of them still has it.')
+      // A failure several editors share stays while any of them still has it as its latest (SqlFormattingService.releaseFailure).
+      expect(text).not.toMatch(/failure’s error replaces the script’s previous one|the whole script that completes closes it\./)
+      expect(text).not.toContain('One warning per script')
       expect(text).not.toContain('closes when a later format skips nothing')
       // T-SQL re-cases and re-indents the statements it falls back on, so only GoogleSQL's are kept exactly as written.
       expect(text).toContain('a skipped GoogleSQL statement keeps its text as written, also when you format a selection inside it; a skipped T-SQL statement may still be re-cased and re-indented')

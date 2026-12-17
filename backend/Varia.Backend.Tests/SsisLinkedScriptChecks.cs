@@ -577,7 +577,7 @@ static class SsisLinkedScriptChecks
 
     private static async Task RunRoslynContractDiagnosticChecksAsync(Action<bool, string> check)
     {
-        using var engine = new ScriptLangWorkspaceEngine();
+        using var engine = new ScriptLangWorkspaceEngine(defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
         var attrsFile = WrapperGenerator.GenerateContractAttributes();
         var badSource = """
             using Varia.Ssis.Contracts;

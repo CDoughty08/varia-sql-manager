@@ -3,9 +3,10 @@ import { Window as HappyWindow } from 'happy-dom'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
-import { NotificationService } from '../src/renderer/src/core/notifications'
+import { NotificationService, notificationLimits } from '../src/renderer/src/core/notifications'
 import { WindowRegistry } from '../src/renderer/src/core/windows'
 import Toasts, { focusToastOwner, toastDocument, watchToastWindow } from '../src/renderer/src/kit/Toasts'
+import { manualTimers } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const children: Window[] = []
@@ -88,6 +89,88 @@ it.each(['main', 'SSIS popout'])('dismissal in %s with no prior focus never rais
     expect(editor.focus).not.toHaveBeenCalled()
     expect(owner.activeElement).toBe(local)
   } finally { act(() => root.unmount()); notifications.dispose() }
+})
+
+it.each(['main', 'SSIS popout'])('Clear all in %s empties the stack and returns focus to where it came from', host => {
+  const owner = host === 'main' ? document : popout().document
+  const origin = owner.createElement('button')
+  owner.body.append(origin)
+  const holder = owner.createElement('div')
+  owner.body.append(holder)
+  const root = createRoot(holder)
+  const notifications = new NotificationService()
+  const dismissed = vi.fn()
+  notifications.notify({ severity: 'warning', message: 'Formatting skipped 2 regions.', onDismiss: dismissed })
+  notifications.notify({ severity: 'error', message: 'Save failed.' })
+  const render = () => act(() => root.render(createElement(Toasts, { notifications, snapshot: notifications.getSnapshot(), focusFallback: vi.fn() })))
+  const stop = notifications.subscribe(render)
+  try {
+    render()
+    expect(holder.querySelector('.toast-stack-count')?.textContent).toBe('2 notifications')
+    // Focus arrives in the stack from the button, as Focus Notifications moves it there.
+    act(() => { origin.focus(); holder.querySelector<HTMLElement>('.toast:last-of-type')!.focus() })
+    const clear = holder.querySelector<HTMLButtonElement>('.toast-clear-all')!
+    act(() => { clear.focus(); clear.click() })
+    expect(notifications.getSnapshot()).toMatchObject({ visible: [], queued: 0 })
+    expect(dismissed).toHaveBeenCalledOnce()
+    expect(holder.querySelector('.toast-stack')).toBeNull()
+    expect(owner.activeElement).toBe(origin)
+  } finally { stop(); act(() => root.unmount()); notifications.dispose() }
+})
+
+it.each(['main', 'SSIS popout'])('keeps focus in the stack in %s when the header goes while Clear all has it', host => {
+  const owner = host === 'main' ? document : popout().document
+  const holder = owner.createElement('div')
+  owner.body.append(holder)
+  const root = createRoot(holder)
+  const timers = manualTimers()
+  const notifications = new NotificationService({ timers: timers.timers })
+  notifications.notify({ severity: 'error', message: 'Save failed.' })
+  notifications.notify({ severity: 'info', message: 'Formatted the script.' })
+  const focusFallback = vi.fn()
+  const render = () => act(() => root.render(createElement(Toasts, { notifications, snapshot: notifications.getSnapshot(), focusFallback })))
+  const stop = notifications.subscribe(render)
+  try {
+    render()
+    // Focus Notifications lands on the newest toast; Shift+Tab walks back to Clear all, which releases the info toast's hold.
+    act(() => holder.querySelector<HTMLElement>('.toast:last-of-type')!.focus())
+    act(() => holder.querySelector<HTMLButtonElement>('.toast-clear-all')!.focus())
+    act(() => timers.advance(notificationLimits.autoHideMs))
+    expect(holder.querySelector('.toast-stack-header')).toBeNull()
+    const left = holder.querySelectorAll<HTMLElement>('.toast')
+    expect([...left].map(toast => toast.textContent)).toEqual([expect.stringContaining('Save failed.')])
+    expect(owner.activeElement).toBe(left[0])
+    expect(focusFallback).not.toHaveBeenCalled()
+    // The last toast going sends focus back out of the stack, as before.
+    act(() => left[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    expect(holder.querySelector('.toast-stack')).toBeNull()
+    expect(focusFallback).toHaveBeenCalledOnce()
+  } finally { stop(); act(() => root.unmount()); notifications.dispose() }
+})
+
+it('moves focus from a dismissed toast to a neighbouring toast, past the stack header and the waiting count', () => {
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  const notifications = new NotificationService()
+  for (const message of ['First failed.', 'Second failed.', 'Third failed.', 'Fourth failed.']) notifications.notify({ severity: 'error', message })
+  const focusFallback = vi.fn()
+  const render = () => act(() => root.render(createElement(Toasts, { notifications, snapshot: notifications.getSnapshot(), focusFallback })))
+  const stop = notifications.subscribe(render)
+  const toastOf = (message: string) => [...holder.querySelectorAll<HTMLElement>('.toast')].find(toast => toast.textContent?.includes(message))!
+  const dismiss = (toast: HTMLElement) => act(() => { toast.focus(); toast.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+  try {
+    render()
+    // The newest shown toast sits above the waiting count, and the oldest below the header.
+    const stack = holder.querySelector('.toast-stack')!
+    expect(stack.firstElementChild?.className).toBe('toast-stack-header')
+    expect(stack.lastElementChild?.className).toBe('toast-more')
+    dismiss(toastOf('Third failed.'))
+    expect(document.activeElement).toBe(toastOf('Second failed.'))
+    dismiss(toastOf('First failed.'))
+    expect(document.activeElement).toBe(toastOf('Second failed.'))
+    expect(focusFallback).not.toHaveBeenCalled()
+  } finally { stop(); act(() => root.unmount()); notifications.dispose() }
 })
 
 it('returns to the local SQL editor only while its workspace is visible', () => {

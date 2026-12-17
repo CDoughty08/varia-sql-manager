@@ -802,7 +802,7 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
     await expect(answer).resolves.toEqual({ run: false })
   })
 
-  it('sends focus a dismissed toast gives back to its waiting query, or to the active query that waits, to the prompt', async () => {
+  it.each(['dismiss', 'clear all'])('returns focus to the waiting query prompt on %s', async action => {
     const { costPrompts, workbench } = makeWorkbench()
     const view = mountQuery(workbench, 't1')
     let answer!: Promise<CostPromptAnswer>
@@ -815,6 +815,7 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
     const draw = () => act(() => { toastRoot.render(createElement(Toasts, { notifications, snapshot: notifications.getSnapshot(), focusFallback: fallback })) })
     cleanups.push(() => { act(() => toastRoot.unmount()); toastHost.remove() })
     notifications.notify({ key: 'other', severity: 'error', message: 'Another query failed.', autoHide: false })
+    if (action === 'clear all') notifications.notify({ severity: 'error', message: 'A second failure.', autoHide: false })
     draw()
     view.editor().focus()
     const toast = toastHost.querySelector<HTMLElement>('.toast')!
@@ -822,7 +823,10 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
     await act(async () => { answer = costPrompts.ask(request('t1', 'toast-return')) })
     expect(document.activeElement).toBe(toast)
     // Closing the toast gives focus back to where the user came from, the editor that now waits: the prompt takes it.
-    await act(async () => { toast.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    await act(async () => {
+      if (action === 'clear all') toastHost.querySelector<HTMLButtonElement>('.toast-clear-all')!.click()
+      else toast.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
     expect(document.activeElement).toBe(button(view.form()!, 'Cancel'))
     expect(fallback).not.toHaveBeenCalled()
     // With nothing to go back to, the active query's editor: its prompt.
