@@ -101,10 +101,46 @@ benchmarks only when a change can move them. CI runs everything on every PR.
 - `npm run test:smoke:wsl` takes the Windows lock for its WSL work (shared for the build, exclusive for the suites) and
   tells the Linux side it holds it, since WSL's `/tmp` lock does not span the Windows sessions.
 
+## Optional SSH worker
+
+Prefer the worker for builds, type checks, Vitest and offline .NET tests. Queue heavy work there when it is
+busy. Continue other work while it runs and avoid duplicate local runs. Use the worker’s Linux environment
+for `npm run check` over SSH. Windows SSH can run in Session 0, which lacks the interactive desktop needed
+by the SSIS WinForms checks. Run Windows-specific desktop checks in an interactive session.
+Run [Linux smoke suites](#linux-smoke-through-wsl) on the worker when WSL 2 and its toolchain are ready.
+If only WSL is unavailable, run those suites locally and keep other heavy checks on the worker.
+Small checks can stay local when synchronizing would take longer. Keep live tests on their usual hosts.
+Required WSL checks and CI still apply.
+
+1. In PowerShell, use `$worker = $env:VARIA_TEST_SSH_HOST`. If empty on Windows, use
+   `$worker = [Environment]::GetEnvironmentVariable('VARIA_TEST_SSH_HOST','User')`. Keep the alias out of logs and Git.
+   Use `ssh -T -a -x -o BatchMode=yes -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes` with that alias.
+   Never forward credentials or copy local configuration. If the worker is unset, unavailable or unverified,
+   run locally with modest parallelism and avoid overlapping CPU-intensive jobs.
+2. Review the staged snapshot, confirm `git diff --quiet` succeeds and record the ID from `git write-tree`.
+   Check that `git ls-files --others --exclude-standard` returns no paths before and after testing in each
+   worktree. Include new source files in the reviewed snapshot and keep temporary output under `artifacts/`.
+   Start a fresh dedicated remote worktree at a shared base. If its tree differs, send only
+   `git diff --binary --no-ext-diff --no-textconv <base> <tree>` byte-for-byte to `git apply --index` there.
+   Exclude secrets, untracked files and build outputs.
+3. Verify `git write-tree` matches the recorded ID and `git diff --quiet` succeeds in both worktrees.
+   Keep temporary files and outputs in the remote worktree. Before redirecting temp, set `VARIA_LOCK_DIR`
+   to that machine’s usual lock directory. Use `npm ci` and locked .NET restores (`RestoreLockedMode=true`).
+4. Run the requested command without live service settings or CI overrides. For WSL, add `RestoreLockedMode`
+   to the worker process’s `WSLENV` and use a dedicated `VARIA_WSL_CLONE`. Run the smoke suite with a fresh
+   build. Omit `--committed` for staged changes. Verify the Linux clone’s `HEAD^{tree}` against the recorded ID.
+   The WSL smoke runner handles both locks. For a direct Linux check on a Windows worker, run
+   `node scripts/machine-lock.mjs shared wsl.exe ...` from the worker’s Windows worktree so the check
+   shares its lock with other Windows sessions. Run `npm run check` in the matching Linux clone with its
+   Linux toolchain. Use a separate clone for each active worktree.
+5. Never stop or retry a queued run. If disconnected, check its status before starting another.
+   Accept a pass only after a successful exit and repeating the Git checks in each worktree.
+
 ## Linux smoke through WSL
 
 `scripts/smoke-wsl.mjs` (Linux half: `scripts/smoke-wsl.sh`) runs smoke suites under `xvfb-run` in WSL2, so a Linux-only
-failure turns up before a push instead of in CI's `smoke-linux` jobs.
+failure turns up before a push instead of in CI's `smoke-linux` jobs. Each suite uses Xvfb’s display even
+when WSLg advertises a Wayland display in an SSH session.
 
 ```bash
 npm run test:smoke:wsl -- --setup
