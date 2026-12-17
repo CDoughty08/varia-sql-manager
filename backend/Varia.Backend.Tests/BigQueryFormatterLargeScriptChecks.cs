@@ -2324,7 +2324,8 @@ internal static class BigQueryFormatterLargeScriptChecks
             ("SELECT * FROM t WHERE d >= CURRENT_DATE() - INTERVAL 1 ${unit}\n${when(incremental(), `AND d > 1`)}", "SELECT\n    *\nFROM t\nWHERE d >= CURRENT_DATE() - INTERVAL 1 ${unit}\n${when(incremental(), `AND d > 1`)}"),
             ("SELECT\n  id,\n  name AS n ${when(withEmail, `, email`)}\nFROM t", "SELECT\n    id,\n    name AS n ${when(withEmail, `, email`)}\nFROM t"),
             ("SELECT * FROM t WHERE TRUE ${when(incremental(), `AND d > 1`)}{{ a }}{{ b }}", "SELECT\n    *\nFROM t\nWHERE TRUE ${when(incremental(), `AND d > 1`)}{{ a }}{{ b }}"),
-            ("SELECT ${cols} FROM t", "SELECT\n    ${cols}\nFROM t")
+            ("SELECT ${cols} FROM t", "SELECT\n    ${cols}\nFROM t"),
+            ("SELECT DATE_ADD(d, INTERVAL t.end ${unit}) FROM t", "SELECT\n    DATE_ADD(d, INTERVAL t.end ${unit})\nFROM t")
         })
         {
             var r = Fmt(sql, null);

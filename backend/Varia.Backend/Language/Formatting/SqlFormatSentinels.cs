@@ -571,6 +571,8 @@ internal static class SqlFormatSentinels
                 var wordEnd = i + 1;
                 while (i >= 0 && (IsWordChar(sb[i]) || sb[i] == '@')) i--;
                 var word = sb.ToString(i + 1, wordEnd - i - 1);
+                // A keyword after a `.` is a name (`t.end`, `t.day`).
+                if (i >= 0 && sb[i] == '.') word = "_";
                 if (caseDepth > 0)
                 {
                     if (string.Equals(word, "END", StringComparison.OrdinalIgnoreCase)) caseDepth++;
