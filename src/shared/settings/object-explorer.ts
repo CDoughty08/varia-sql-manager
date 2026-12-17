@@ -106,5 +106,10 @@ export const objectExplorerSettings = [
     enabledBy: 'objectExplorer.search.bigQueryAccessibleProjects', keywords: ['search', 'index', 'bigquery', 'projects', 'limit', 'maximum', 'cap'],
     description: 'The maximum number of accessible BigQuery projects discovered via projects.list during a Search Objects index build. Starred projects and the billing project are always indexed even when this cap is reached. Applies to the next build.'
   },
+  {
+    key: 'objectExplorer.search.bigQuerySkipShortLived', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Leave out short-lived BigQuery tables', type: 'boolean', default: true,
+    keywords: ['search', 'index', 'bigquery', 'temporary', 'expiration', 'expire', 'short-lived', 'dbt', 'tables'],
+    description: 'Leaves tables created to expire within 24 hours (such as drivers\' result tables and dbt temporary tables) out of Search Objects and GoogleSQL completion, so they neither crowd the results nor make the index read their datasets again as they come and go. Object Explorer still lists them. Applies to the next build.'
+  },
   ...scriptingSettingEntries()
 ] as const satisfies readonly SettingDef[]

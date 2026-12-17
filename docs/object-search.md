@@ -977,8 +977,8 @@ dropped the same way, from BigQuery's free metadata calls only: no job runs and 
      (`tables.list`, `routines.list`, `models.list`, 32 datasets at a time), then reads details (`tables.get` for
      columns, nested STRUCT fields by path such as `address.city`, descriptions, partitioning, clustering, rows, size and
      view text, and `routines.get` for routine bodies and signatures, 64 at a time; or the opt-in billed bulk path).
-  2. **Starred and discovered projects (names).** When Options › Object Explorer › Commands › Index all accessible
-     BigQuery projects (`objectExplorer.search.bigQueryAccessibleProjects`, on by default) is on, a full build calls
+  2. **Starred and discovered projects (names).** When Options › SQL Server Object Explorer › Commands › Index all
+     accessible BigQuery projects (`objectExplorer.search.bigQueryAccessibleProjects`, on by default) is on, a full build calls
      `projects.list` (up to `objectExplorer.search.bigQueryMaxProjects`, default 500, configurable 1–5,000, sorted
      deterministically) and combines the user's starred projects with all
      discovered accessible projects. It lists their datasets (16 projects at a time) and objects (32 datasets at a
@@ -1002,9 +1002,22 @@ dropped the same way, from BigQuery's free metadata calls only: no job runs and 
   details — including public or dataset-ACL projects such as `bigquery-public-data` that `projects.list` does not return.
   Turning off `objectExplorer.search.bigQueryAccessibleProjects` limits indexing to the billing project and starred
   projects.
+- **Short-lived tables.** A table `tables.list` says was made to expire less than 24 hours after it was created (a driver's
+  result table, a dbt temporary table; any kind, views and snapshots too) is left out of Search Objects and GoogleSQL
+  completion while Options › SQL Server Object Explorer › Commands › Leave out short-lived BigQuery tables
+  (`objectExplorer.search.bigQuerySkipShortLived`) is on, as it is by default. The rule reads only the listing's creation and
+  expiration times, never the clock and never partition expiration, so such tables coming and going leave their dataset's
+  listing unchanged and it is not read again. Object Explorer still lists them, Refresh does not bring them back while the
+  setting is on, and their details read by Properties or a completion's fetch are not added to an indexed dataset either.
+  Such a read of a table held in memory with its dataset's names (re-created or altered to be short-lived) marks the dataset
+  to be listed again; when that dataset is held cold, only on disk, as a stub, cut or dropped, nothing is marked and the
+  table stays until the dataset's next listing, like other DDL outside Varia ([Freshness](#freshness)). The index
+  line counts them ("N short-lived tables left out", per dataset as each was last listed), and an empty search says such
+  tables are left out. The setting is one value for the whole backend, sent with each build: a change applies to each
+  dataset at its next listing.
 - **Sharded tables.** Tables whose names end in a valid date (`events_20260101`, `events_20260102`, …), two or more with
-  the same prefix, are one entry, the newest shard, whose row names the shard count and date range. Its schema is read
-  once.
+  the same prefix, are one entry, the newest shard, whose row names the shard count and date range (short-lived shards left
+  out first). Its schema is read once.
 - **Refresh.** A rebuild lists everything again, prunes projects no longer accessible (when discovery succeeded and was
   not cut), and reuses what an earlier read knew about an object whose creation time (and, for routines and models, last
   change) is unchanged, since `tables.list` reports no change time. Refresh on a project or dataset in Object Explorer
@@ -1112,14 +1125,14 @@ the saved index are unchecked,
 relayed only to the requesting window, at most 4 a second) and `explorer.search` (15 s) run on the explorer lane and are
 cancelled with `explorerCancel` by `requestId`; docs/ipc.md has the details. Failures are values: an invalid pattern
 answers `problem`, and skipped databases are listed in the status. Both methods serve BigQuery connections too: `explorer.index`
-takes BigQuery's `starredProjects`, `allProjects`, `maxProjects`, `scope` (a project, or a project's dataset) and `bulk` (SQL Server refuses them), `stale`
+takes BigQuery's `starredProjects`, `allProjects`, `maxProjects`, `scope` (a project, or a project's dataset), `bulk` and `skipShortLived` (SQL Server refuses them), `stale`
 (a check) on either engine, and on SQL Server with `stale` either `database` (a database to check whatever its age, at most
 128 UTF-16 units) or `checkAll` (every database and the server; BigQuery refuses both), and
 `explorer.search` its `project` and `dataset` (SQL Server's `database` is refused for BigQuery, and theirs for SQL Server).
 On either engine `explorer.index` takes `memoryLimitMiB` (512 to 16,384, checked in zod and in C#), and main sends
 `explorer.index.setMemoryLimit` (main-only, control lane) at backend start and on every change of
 `objectExplorer.search.memoryLimitMiB`, updating the shared limit immediately; a status carries `leftOut` and `leftOutIn` when definitions were left out
-for memory, `onDiskUnits` for stub-only units searched on disk, `leftOutUnits` and `leftOutCauses` (`diskSpace`, `diskLimit`, `damage`, `namesBound`) when disk-refused or damaged units have parts left out or could not be saved, `storeState` (`heldElsewhere`, `damaged`, `unavailable`) for shared store problems, and a BigQuery status `savedAt` (UTC, to the second) while some of what it holds was loaded from the saved index and
+for memory, `onDiskUnits` for stub-only units searched on disk, `leftOutUnits` and `leftOutCauses` (`diskSpace`, `diskLimit`, `damage`, `namesBound`) when disk-refused or damaged units have parts left out or could not be saved, `storeState` (`heldElsewhere`, `damaged`, `unavailable`) for shared store problems, a BigQuery status `shortLivedLeftOut` for the short-lived tables its datasets' listings left out, and `savedAt` (UTC, to the second) while some of what it holds was loaded from the saved index and
 not yet checked. Every status carries its freshness: `readAt` (UTC, the oldest unit's read), `saved` (it came from the
 saved index), `checkedAt`, `checking`, `stale` (units marked or due) and `unverified` (SQL Server reads without a fingerprint, and `too_large` / `names_too_large` flagged units on either engine). The saved index has two methods of its own that only main sends, `explorer.indexStore.configure` and
 `explorer.indexStore.clear` ([ipc.md](ipc.md#methods)); its figures reach the window on `explorer.index.memory`.

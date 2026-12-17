@@ -1092,6 +1092,7 @@ if (liveGroup is null)
         ("SqliteMemory", async () => { await IndexStoreChecks.NativeBoundsAsync(Check); await IndexDbChecks.DamagedMeta(Check, huge: true); }),
         ("BigQueryReload", () => BigQueryReloadChecks.RunAsync(Check)),
         ("Freshness", () => FreshnessChecks.RunAsync(Check)),
+        ("BigQueryShortLived", () => BigQueryShortLivedChecks.RunAsync(Check)),
         ("SqlReload", () => SqlReloadChecks.RunAsync(Check)),
         ("Scripting", () => ScriptingChecks.RunAsync(Check)),
         ("Action", () => ActionChecks.RunAsync(Check)),

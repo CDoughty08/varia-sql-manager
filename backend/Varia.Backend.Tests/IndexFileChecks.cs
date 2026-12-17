@@ -297,7 +297,7 @@ internal static partial class IndexFileChecks
         };
         var entries = new List<BigQueryEntry>();
         var skipped = false;
-        foreach (var entry in BigQueryEntries.FromListing(listing))
+        foreach (var entry in BigQueryEntries.FromListing(listing, skipShortLived: true, out _))
         {
             BigQueryDetail? detail = entry.Kind switch
             {

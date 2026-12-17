@@ -1269,9 +1269,10 @@ internal sealed partial class ObjectSearchService
                 };
                 changed = true;
             }
-            else if (slotListing < item.Detail.DetailFetch)
+            else if (slotListing < item.Detail.DetailFetch && !LeftOutShortLived(item.Detail))
             {
-                // Object not yet in committed listing, fetched after the listing: add it.
+                // Object not yet in committed listing, fetched after the listing: add it, unless it is a short-lived table the
+                // listing would leave out.
                 entries.Add(new BigQueryEntry(item.Kind, item.Folder, item.Subtype, item.Name, item.Created, item.Modified, Detail: item.Detail));
                 byKey[objKey] = entries.Count - 1;
                 changed = true;

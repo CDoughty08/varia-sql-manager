@@ -603,9 +603,11 @@ internal sealed record DependenciesResult(List<PeekDependency> Items, long Elaps
 /// (ObjectIndexLimits.MinMemoryMiB..MaxMemoryMiB); it applies from this build on, and absent leaves the limit as it is.</summary>
 /// <summary>Refresh (BigQuery, with Scope and without MissingOnly): the scoped read is one the user asked for (Ctrl+Shift+R, Object
 /// Explorer's Refresh), which may write again a dataset the saved index flagged too large; an automatic scoped read never does.</summary>
+/// <summary>SkipShortLived (BigQuery only, SQL Server refuses it): Options' objectExplorer.search.bigQuerySkipShortLived, leaving out tables
+/// made to expire within 24 hours of their creation; it is one backend-wide value that applies from this build on, and absent leaves it as it is.</summary>
 internal sealed record ObjectIndexArgs(string ConnectionId, string RequestId, bool? Definitions = null, List<string>? StarredProjects = null, bool? AllProjects = null,
     BigQueryIndexScope? Scope = null, bool? Stale = null, BigQueryBulkArgs? Bulk = null, int? MaxProjects = null, bool? MissingOnly = null, int? MemoryLimitMiB = null,
-    string? Database = null, bool? CheckAll = null, bool? Refresh = null);
+    string? Database = null, bool? CheckAll = null, bool? Refresh = null, bool? SkipShortLived = null);
 /// <summary>A BigQuery refresh's scope: a project, or one of its datasets.</summary>
 internal sealed record BigQueryIndexScope(string Project, string? Dataset = null);
 /// <summary>The bulk path's locations, as bigquery.indexEstimate answered them; the cap every job carries (a connection's own wins); and
@@ -641,11 +643,13 @@ internal sealed record ObjectIndexSkip(string Database, string Code, string Mess
 /// KeyReset is IndexStoreStatus's, for the index line. OnDiskUnits counts stub-only units searched on disk (past the names cap);
 /// LeftOutUnits counts units with non-memory left-out parts (distinct from memory-cut LeftOut definitions) with LeftOutCauses
 /// naming the distinct causes ("diskSpace", "diskLimit", "damage", "namesBound"); StoreState carries a store-level
-/// problem ("heldElsewhere", "damaged", "unavailable"). Each absent when zero/none.</summary>
+/// problem ("heldElsewhere", "damaged", "unavailable"). ShortLivedLeftOut (BigQuery) counts the short-lived tables the held datasets'
+/// last listings left out, by Options' choice rather than for want of room. Each absent when zero/none.</summary>
 internal sealed record ObjectIndexStatus(string State, int Databases, int Indexed, int Objects, int Modules, int Cut, List<ObjectIndexSkip> Skipped, bool Definitions, string? BuiltAt = null,
     string? Provider = null, string? Phase = null, List<string>? NamesOnly = null, BigQueryBulkStatus? Bulk = null, int? Projects = null, long? StaleMark = null, bool? Stopped = null,
     int? LeftOut = null, int? LeftOutIn = null, string? SavedAt = null, string? ReadAt = null, bool? Saved = null, string? CheckedAt = null, bool? Checking = null,
-    int? Stale = null, int? Unverified = null, bool? KeyReset = null, int? OnDiskUnits = null, int? LeftOutUnits = null, List<string>? LeftOutCauses = null, string? StoreState = null);
+    int? Stale = null, int? Unverified = null, bool? KeyReset = null, int? OnDiskUnits = null, int? LeftOutUnits = null, List<string>? LeftOutCauses = null, string? StoreState = null,
+    int? ShortLivedLeftOut = null);
 internal sealed record ObjectIndexResult(ObjectIndexStatus Status, long ElapsedMs);
 /// <summary>explorer.indexStatus: what a connection's index holds now, without building or searching.</summary>
 internal sealed record ObjectIndexStatusArgs(string ConnectionId);

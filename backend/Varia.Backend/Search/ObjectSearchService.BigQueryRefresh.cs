@@ -71,7 +71,7 @@ internal sealed partial class ObjectSearchService
         var stamped = detail with { DetailFetch = fetch, Unconfirmed = false, PutBack = false };
         var entry = new BigQueryEntry(kindInfo.Value.Kind, kindInfo.Value.Folder, stamped.Subtype ?? kindInfo.Value.Subtype, name,
             table.CreationTime ?? 0, stamped.Modified, Detail: stamped);
-        ObjectRead(connectionId, project, dataset, entry);
+        ObjectRead(connectionId, project, dataset, entry, LeftOutShortLived(detail));
         return detail;
     }
 
@@ -87,7 +87,7 @@ internal sealed partial class ObjectSearchService
         return detail;
     }
 
-    private void ObjectRead(string connectionId, string project, string dataset, BigQueryEntry entry)
+    private void ObjectRead(string connectionId, string project, string dataset, BigQueryEntry entry, bool shortLived = false)
     {
         if (entry.Detail is not { } detail || !states.TryGetValue(connectionId, out var state)) return;
         var key = project + "\u0001" + dataset;
@@ -103,6 +103,7 @@ internal sealed partial class ObjectSearchService
             scope = state.Index.Sink?.Scope;
         }
         // If held copy has hot Names, is non-cut, has droppedAt == 0, and digest matches -> drop immediately without scheduling Apply!
+        var found = false;
         if (held is not null && !held.StubOnly && !held.ChildrenLeftOut
             && Store.GetEffectiveDroppedAt(scope, IndexUnitKind.Dataset, held) == 0)
         {
@@ -110,7 +111,8 @@ internal sealed partial class ObjectSearchService
             if ((lease.Hot & IndexLedgerTier.Names) != 0 && lease.Facts is { } facts)
             {
                 var foundAt = FindTopLevelEntry(lease.Table, entry.Name, entry.Kind == "bqRoutine");
-                if (foundAt >= 0 && facts.Of(foundAt) is { } fact)
+                found = foundAt >= 0;
+                if (!shortLived && foundAt >= 0 && facts.Of(foundAt) is { } fact)
                 {
                     var digest = BigQueryEntries.DetailsDigest(detail, definitions, Limits.DefinitionChars);
                     if (BigQueryEntries.DigestUnchanged(held, fact, digest, definitions)
@@ -118,6 +120,13 @@ internal sealed partial class ObjectSearchService
                         return;
                 }
             }
+        }
+        // A short-lived table's details answer Properties but are never queued: its dataset's listing leaves it out. One the
+        // dataset holds by that name is listed again, as a hydrate's is (MergeHydratedEntry).
+        if (shortLived)
+        {
+            if (found) MarkRelist(state, project, dataset);
+            return;
         }
         EnqueuePendingDetail(state, project, dataset, entry, isHydrate: false, hydrateConnectionId: null);
     }
