@@ -1006,10 +1006,10 @@ dropped the same way, from BigQuery's free metadata calls only: no job runs and 
   the table as its DDL target, outside a session's `_` dataset) still complete in that connection's editors: bare when their
   dataset is the default dataset, and after `dataset.` or `project.dataset.`. They complete by name only (no columns,
   preview, hover detail, definition or Search Objects hit), from the listings the index makes anyway, until they expire, a
-  `DROP` in a query tab, a listing that no longer names them, a day and five minutes after the DDL, a change of the
-  setting, or the connection closing; they do not survive a restart. Copy Table, `LOAD DATA` (alone or in a script; its
-  job names no DDL target) and DDL run anywhere else are not included, and another connection, even of the same account,
-  does not see them. A connection keeps at most 256.
+  `DROP` in a query tab, a listing that no longer names them, a day and five minutes after the DDL, or the connection
+  closing; they do not survive a restart. Copy Table, `LOAD DATA` (alone or in a script; its job names no DDL target) and
+  DDL run anywhere else are not included, and another connection, even of the same account, does not see them. A
+  connection keeps at most 256.
 - **Sharded tables.** Tables whose names end in a valid date (`events_20260101`, `events_20260102`, …), two or more with
   the same prefix, are one entry, the newest shard, whose row names the shard count and date range (short-lived shards left
   out first). Its schema is read once.
