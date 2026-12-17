@@ -11,7 +11,8 @@ internal sealed partial class TsqlQueryHints
     private sealed record Input(string[] Path, QueryHintSpan Span, string? Alias, Definition? Local, NamedTableReference? Table,
         bool NeedsQualifier = false)
     {
-        internal string Qualifier => Alias ?? Path[^1];
+        internal string? Qualifier => Alias ?? Path.LastOrDefault();
+        internal bool Opaque => Local is null && Table is null;
         internal int? Source;
         internal bool Extend;
     }
@@ -188,20 +189,75 @@ internal sealed partial class TsqlQueryHints
         return true;
     }
 
+    private static QueryExpression UnwrapQuery(QueryExpression expression)
+    {
+        while (expression is QueryParenthesisExpression { ForClause: null, OrderByClause: null } wrapper)
+            expression = wrapper.QueryExpression;
+        return expression;
+    }
+
     private Definition? QueryDefinition(QueryExpression expression, IList<Identifier>? columns, int scope, int depth, bool lateral = false)
     {
-        if (expression is not QuerySpecification query || !SimpleProjection(query))
+        if (UnwrapQuery(expression) is not QuerySpecification query || !SimpleProjection(query))
         {
             facts.Incomplete("unsupported");
             return null;
         }
         var first = Project(query, scope, depth, out _, lateral: lateral);
         var definition = Define(scope, first, query.SelectElements.Count, columns);
-        if (definition is null && inspect && first >= 0 && query.SelectElements.Any(item => item is SelectStarExpression))
+        if (definition is null && first >= 0 && HasStar(query))
             // A wildcard obscures ordinals, but known local names can still rule out
             // an unrelated schema function. Never expose these names as bound fields.
             return new(scope, slots[scope].Item.Declaration!, [], catalog is not null ? InspectionNames(columns, query) : null);
         return definition;
+    }
+
+    private bool InlineShape(InlineDerivedTable table)
+    {
+        if (table.Columns.Count is 0 or > QueryHintBuilder.MaxItems || table.RowValues.Count == 0) return false;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var column in table.Columns)
+            if (!Safe(column.Value) || !names.Add(Key(column.Value))) return false;
+        foreach (var row in table.RowValues)
+        {
+            token.ThrowIfCancellationRequested();
+            if (row.ColumnValues.Count != table.Columns.Count) return false;
+        }
+        return true;
+    }
+
+    // VALUES supplies a single derived schema. Each public column depends on its position in
+    // every row, so a first-row type or a partial trace would be misleading.
+    private Definition? InlineDefinition(InlineDerivedTable table, int parent, List<Input> left)
+    {
+        if (!InlineShape(table)) return null;
+        var scope = DeclareScope(table, "derived", table.Alias, parent);
+        var first = slots.Count;
+        var infer = EvaluateTypes || request.Schema || sets || inserts && InTempDefinition(slots[scope].Item);
+        for (var i = 0; i < table.Columns.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (OverBudget) return null;
+            var column = table.Columns[i];
+            var reads = infer ? new Func<Value>[table.RowValues.Count] : null;
+            var independent = trace || lineage;
+            for (var row = 0; row < table.RowValues.Count; row++)
+            {
+                var cell = table.RowValues[row].ColumnValues[i];
+                if (reads is not null) reads[row] = Compile(cell, left, scope);
+                if (independent && !SourceFree(Unwrap(cell))) independent = false;
+                if (OverBudget) return null;
+            }
+            if ((trace || lineage) && !independent)
+            {
+                incompleteOutputs.Add(slots.Count);
+                facts.Incomplete("unresolved");
+            }
+            slots.Add((new(slots.Count, "output", Span(column), Scope: scope, Ordinal: i + 1,
+                Name: new(column.Value, "syntax"), SourceFree: independent ? true : null),
+                reads is null ? null : () => InlineColumn(reads)));
+        }
+        return Define(scope, first, table.Columns.Count, null);
     }
 
     private void Into(SelectStatement select)
@@ -223,27 +279,28 @@ internal sealed partial class TsqlQueryHints
         var inputs = new List<Input>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var predicates = new List<BooleanExpression>();
-        var pending = new Stack<(TableReference, bool, bool)>(query.FromClause.TableReferences.Reverse().Select(t => (t, false, lateral)));
+        var pending = new Stack<(TableReference, bool, bool, int)>(query.FromClause.TableReferences.Reverse().Select(t => (t, false, lateral, -1)));
         while (pending.TryPop(out var next))
         {
-            var (reference, extend, applying) = next;
+            var (reference, extend, applying, leftStart) = next;
             token.ThrowIfCancellationRequested();
             if (OverBudget || inputs.Count + pending.Count >= MaxJoinedSources) return null;
             Input? item;
             switch (reference)
             {
                 case QualifiedJoin join:
-                    pending.Push((join.SecondTableReference, extend || join.QualifiedJoinType is QualifiedJoinType.LeftOuter or QualifiedJoinType.FullOuter, applying));
-                    pending.Push((join.FirstTableReference, extend || join.QualifiedJoinType is QualifiedJoinType.RightOuter or QualifiedJoinType.FullOuter, applying));
+                    pending.Push((join.SecondTableReference, extend || join.QualifiedJoinType is QualifiedJoinType.LeftOuter or QualifiedJoinType.FullOuter, applying, -1));
+                    pending.Push((join.FirstTableReference, extend || join.QualifiedJoinType is QualifiedJoinType.RightOuter or QualifiedJoinType.FullOuter, applying, -1));
                     if (conversions) predicates.Add(join.SearchCondition);
                     continue;
                 case UnqualifiedJoin join:
+                    var apply = join.UnqualifiedJoinType is UnqualifiedJoinType.CrossApply or UnqualifiedJoinType.OuterApply;
                     pending.Push((join.SecondTableReference, extend || join.UnqualifiedJoinType == UnqualifiedJoinType.OuterApply,
-                        applying || join.UnqualifiedJoinType is UnqualifiedJoinType.CrossApply or UnqualifiedJoinType.OuterApply));
-                    pending.Push((join.FirstTableReference, extend, applying));
+                        applying || apply, apply ? inputs.Count : -1));
+                    pending.Push((join.FirstTableReference, extend, applying, -1));
                     continue;
                 case JoinParenthesisTableReference wrapper:
-                    pending.Push((wrapper.Join, extend, applying));
+                    pending.Push((wrapper.Join, extend, applying, -1));
                     continue;
                 case NamedTableReference table:
                     var path = table.SchemaObject.Identifiers.Select(part => part?.Value ?? "").ToArray();
@@ -274,10 +331,29 @@ internal sealed partial class TsqlQueryHints
                     var child = DeclareScope(derived, "derived", alias, scope);
                     var local = QueryDefinition(derived.QueryExpression, derived.Columns, child, depth + 1, applying);
                     item = LocalInput(local, alias.Value, alias, alias);
+                    if (item is null && UnwrapQuery(derived.QueryExpression) is BinaryQueryExpression)
+                        item = new([alias.Value], Span(alias), alias.Value, null, null);
+                    break;
+                case InlineDerivedTable { Alias: { } alias } inline when Safe(alias.Value):
+                    // Only a direct APPLY can see its left subtree, never a preceding comma source.
+                    var definition = InlineDefinition(inline, scope, leftStart < 0 ? [] : inputs[leftStart..]);
+                    item = LocalInput(definition, alias.Value, alias, alias);
+                    break;
+                // Opaque functions still occupy an input position. Without it a bare column
+                // could appear to belong unambiguously to the other side of the join.
+                case SchemaObjectFunctionTableReference function:
+                    item = new([function.SchemaObject.BaseIdentifier.Value], Span(function), function.Alias?.Value, null, null);
+                    break;
+                case GlobalFunctionTableReference function:
+                    item = new([function.Name.Value], Span(function), function.Alias?.Value, null, null);
+                    break;
+                case OpenJsonTableReference json:
+                    item = new([], Span(json), json.Alias?.Value, null, null);
                     break;
                 default: return null;
             }
-            if (item is null || !Safe(item.Qualifier) || !names.Add(Key(item.Qualifier))) return null;
+            if (item is null || item.Qualifier is { } qualifier && (!Safe(qualifier) || !names.Add(Key(qualifier)))) return null;
+            if (item.Opaque) facts.Incomplete("unsupported");
             item.Extend = extend;
             inputs.Add(item);
         }
@@ -349,7 +425,7 @@ internal sealed partial class TsqlQueryHints
     private bool BindField(ColumnReferenceExpression column, int operand, List<Input> inputs)
     {
         var parts = column.MultiPartIdentifier?.Identifiers;
-        if (parts is not { Count: 1 or 2 } || !Safe(parts[^1].Value) || Resolve(inputs, parts) is not { } input)
+        if (parts is not { Count: 1 or 2 } || !Safe(parts[^1].Value) || Resolve(inputs, parts) is not { Opaque: false } input)
         {
             facts.Incomplete("unresolved");
             return false;

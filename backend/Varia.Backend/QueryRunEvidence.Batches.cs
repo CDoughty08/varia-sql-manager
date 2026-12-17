@@ -34,6 +34,7 @@ internal static partial class QueryRunEvidence
     private static RunStatement? ParseBatches(string sql, List<SqlBatch> batches, CancellationToken token)
     {
         var projections = new List<RunProjection>();
+        var resettingStatistics = false;
         int? start = null;
         var end = 0;
         for (var b = 0; b < batches.Count; b++)
@@ -58,8 +59,17 @@ internal static partial class QueryRunEvidence
                 end = from + statement.FragmentLength;
                 if (single && statement is InsertStatement or UpdateStatement or DeleteStatement or MergeStatement)
                     return new("dml", from, end);
-                // Only scalar declarations and NOCOUNT before any result. SET STATISTICS, dynamic SQL,
-                // writes (including triggers), NOEXEC, branching, EXEC, SELECT INTO and assignments all veto.
+                // TIME and IO write messages. XML and PROFILE can add result sets, including
+                // when combined with a message-only option, so never match those by position.
+                if (statement is SetStatisticsStatement { Options: SetStatisticsOptions.IO or SetStatisticsOptions.Time
+                    or (SetStatisticsOptions.IO | SetStatisticsOptions.Time) } statistics)
+                {
+                    if (projections.Count == 0) continue;
+                    if (statistics.IsOn || projections[^1].Batch != b + 1) return null;
+                    resettingStatistics = true;
+                    continue;
+                }
+                if (resettingStatistics) return null;
                 if (projections.Count == 0 && (statement is PredicateSetStatement { Options: SetOptions.NoCount }
                     || statement is DeclareVariableStatement declaration && declaration.Declarations.All(d =>
                         d.DataType is SqlDataTypeReference && d.Value is null or Literal))) continue;
@@ -80,8 +90,9 @@ internal static partial class QueryRunEvidence
                 projections.Add(new(from, end, b + 1, names, projections.Count));
             }
         }
+        // The result range ends at the final SELECT even if the batch switches statistics back off.
         return start is not null && projections.Count != 0
-            ? new("batch", start.Value, end, Batches: batches.Count, Projections: [.. projections]) : null;
+            ? new("batch", start.Value, projections[^1].End, Batches: batches.Count, Projections: [.. projections]) : null;
     }
 
     internal static RunStatement? GoogleScript(string sql, string project, string location, string parentId,

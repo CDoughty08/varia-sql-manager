@@ -490,7 +490,15 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* A bookmark in the indicator (glyph) margin: Edit › Bookmarks. */
 .monaco-editor .varia-bookmark { color: var(--varia-editorBookmark-foreground); }
 /* Keep labels in the text flow and hint controls in the editor overlay, beneath sticky scroll and Find. */
-.monaco-editor .query-hint-inline, .monaco-editor .query-hint-gap { display: none; }
+.monaco-editor .query-hint-inline, .monaco-editor .query-hint-gap {
+  display: none; position: relative; isolation: isolate; vertical-align: top; height: 1lh;
+  margin-inline-start: var(--hint-margin, 0px);
+}
+/* Only selected anchors create this full-height layer, behind the text and any rounded tint. */
+.monaco-editor .query-hint-inline::before, .monaco-editor .query-hint-gap::before {
+  position: absolute; z-index: -2; inset: 0; margin-inline-start: calc(0px - var(--hint-margin, 0px));
+  background: var(--varia-editor-background); pointer-events: none;
+}
 .connection-modal.query-run-review { width: min(44rem, 94vw); max-height: 90vh; }
 .query-run-review strong { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; }
 .query-run-review pre { overflow: auto; white-space: pre; unicode-bidi: isolate; max-height: 25vh; padding: var(--varia-space-2); color: var(--varia-foreground); background: var(--varia-editor-background); font-family: var(--varia-font-mono); }
@@ -502,6 +510,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   --hint-right-radius: var(--varia-radius-sm);
   --hint-radii: var(--hint-left-radius) var(--hint-right-radius) var(--hint-right-radius) var(--hint-left-radius);
   --hint-inset: min(0.25em, var(--varia-space-1));
+}
+.monaco-editor .query-hint-inline.query-hint-soft::after {
+  content: ""; position: absolute; z-index: -1; inset: 0; margin-block: auto; height: min(1.25em, 1lh);
+  background: var(--hint-fill); pointer-events: none;
   clip-path: inset(0 var(--hint-right-inset, var(--hint-inset)) 0 var(--hint-left-inset, var(--hint-inset)) round var(--hint-radii));
 }
 .monaco-editor .query-hint-actions { inset: 0; pointer-events: none; user-select: none; }

@@ -16,6 +16,7 @@ static class StatementScopeChecks
         await TsqlGoBoundariesAndSnappingAsync(check);
         await TsqlCteAtomicAsync(check);
         await TsqlPreambleClosureAndTransitiveVarsAsync(check);
+        await TableVariableScopeAsync(check);
         await TsqlTempTablesAndNonReplayableDmlAsync(check);
         await TsqlControlFlowAndRoutineGuardsAsync(check);
         await BigQueryStatementsAndDeclareVsParamAsync(check);
@@ -78,6 +79,18 @@ static class StatementScopeChecks
         check(insideCte.PrimaryRange is { StartLine: 2, EndLine: 6 }, "tsql cte: WITH ... SELECT kept atomic (lines 2..6)");
         check(insideCte.EffectiveSql.StartsWith("WITH cte AS (", StringComparison.Ordinal) && insideCte.EffectiveSql.EndsWith("FROM cte;", StringComparison.Ordinal),
             "tsql cte: leading semicolon trimmed and full CTE statement preserved");
+
+        const string read = "WITH c AS (SELECT 1 AS n) SELECT n FROM c;";
+        const string indented = "DELETE FROM dbo.T WHERE Id = 1;\r\n    ;" + read;
+        foreach (var column in new[] { 1, 3, 5 })
+        {
+            var result = await StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(indented, 2, column), CancellationToken.None);
+            check(result.PrimaryRange is { Kind: "SELECT", StartLine: 2, StartColumn: 6 } && result.EffectiveSql == read,
+                "tsql cte: indentation and the ;WITH separator never select the preceding DELETE");
+        }
+        var comment = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs("SELECT 1;\n    /* gap */ ;" + read, 2, 3), CancellationToken.None);
+        check(comment.EffectiveSql == "SELECT 1;", "tsql cte: preceding comments still separate statements");
     }
 
     private static async Task TsqlPreambleClosureAndTransitiveVarsAsync(Action<bool, string> check)
@@ -114,6 +127,110 @@ static class StatementScopeChecks
             "tsql preamble: includeBatchSetPreamble=false omits USE and session SET");
         check(noBatchSet.EffectiveSql.Contains("DECLARE @base", StringComparison.Ordinal) && noBatchSet.EffectiveSql.Contains("SET @mid = @mid * 2", StringComparison.Ordinal),
             "tsql preamble: includeBatchSetPreamble=false still keeps referenced @var closure");
+    }
+
+    private static async Task TableVariableScopeAsync(Action<bool, string> check)
+    {
+        static Task<ResolveStatementResult> At(string text, int line, int column = 1) =>
+            StatementScopeResolver.ResolveAsync(new ResolveStatementArgs(text, line, column, Dialect: Providers.SqlServer), CancellationToken.None);
+        const string table = "DECLARE @tbl TABLE (id int PRIMARY KEY, label nvarchar(30));";
+        const string insert = "INSERT INTO @tbl (id, label) VALUES (1, N'a'), (2, N'b');";
+        const string read = "SELECT * FROM @tbl;";
+        var indented = await At(table + "\r\n    " + read, 2);
+        check(indented is { Found: true, PrimaryRange: { Kind: "SELECT", StartLine: 2, StartColumn: 5 },
+                PreambleRanges: [{ Kind: "DECLARE", StartLine: 1 }] } &&
+            indented.EffectiveSql == table + "\n" + read, "indentation belongs to the read, not the previous declaration");
+        var adjacent = await At(table + read, 1, table.Length + 1);
+        check(adjacent.PrimaryRange is { Kind: "SELECT" } && adjacent.PreambleRanges.Count == 1,
+            "the first character after a semicolon belongs to the next statement");
+        var first = await At(table + "\n  " + insert + "\n" + read, 2, 2);
+        check(first.PrimaryRange is { Kind: "INSERT" } && first.EffectiveSql == table + "\n" + insert,
+            "the first insert at the caret takes its declaration and no later statement");
+
+        var script = string.Join("\r\n", "DECLARE @n int = 3;", table, insert, "SELECT 99;",
+            "  INSERT @tbl VALUES (@n, N'c');", "  " + read, "SELECT 42;");
+        var result = await At(script, 6, 6);
+        check(result is { Found: true, PrimaryRange: { Kind: "SELECT", StartLine: 6, StartColumn: 3 },
+            PreambleRanges: [{ Kind: "DECLARE" }, { Kind: "DECLARE" }, { Kind: "INSERT" }, { Kind: "INSERT", StartLine: 5 }],
+            IsSingleQuery: false } && result.Summary.Contains("+2 INSERT", StringComparison.Ordinal) &&
+            result.EffectiveSql == string.Join("\n", "DECLARE @n int = 3;", table, insert, "INSERT @tbl VALUES (@n, N'c');", read) &&
+            result.LineMap[^1] is { SourceStartLine: 6, SourceStartColumn: 3 },
+            "a table read includes each local fill and scalar dependency with its own highlight, original columns and no unrelated queries");
+        var sameLine = await At(table + insert + read, 1, table.Length + insert.Length + 1);
+        check(sameLine.PreambleRanges is [{ Kind: "DECLARE" }, { Kind: "INSERT" }] &&
+            sameLine.LineMap[2].SourceStartColumn == table.Length + insert.Length + 1,
+            "same-line table setup stops at the exact beginning of SELECT");
+        const string scalar = "DECLARE @db sysname = DB_NAME();";
+        const string fill = "INSERT @tbl VALUES (1, @db), (2, DB_NAME());";
+        var setup = string.Join("\n", "USE tempdb;", scalar, "USE master;", table, fill, "USE msdb;", read);
+        var databases = await At("USE model;\nSELECT 1;\n" + setup, 9);
+        check(databases.EffectiveSql == setup && databases.PreambleRanges is
+            [{ Kind: "USE", StartLine: 3 }, { Kind: "DECLARE" }, { Kind: "USE" }, { Kind: "DECLARE" }, { Kind: "INSERT" }, { Kind: "USE" }],
+            "the scalar, table fill and final read keep their own databases without an unused USE");
+        var noUse = await StatementScopeResolver.ResolveAsync(
+            new ResolveStatementArgs(setup, 7, 1, IncludeBatchSetPreamble: false), CancellationToken.None);
+        check(noUse.EffectiveSql == string.Join("\n", scalar, table, fill, read),
+            "disabling the session preamble keeps the table and scalar dependencies without USE");
+
+        const string dates = "DECLARE @dates TABLE (d date);\nSET DATEFORMAT mdy;\n";
+        const string dateRead = "INSERT @dates VALUES ('01/02/2025');\nSELECT d FROM @dates;";
+        var conditional = await At(dates + "IF 1 = 1\n    SET DATEFORMAT dmy;\n" + dateRead, 6);
+        check(!conditional.Found && conditional.EffectiveSql.Length == 0 &&
+            conditional.Notes.Any(n => n.Contains("line 4", StringComparison.Ordinal)),
+            "omitting a conditional DATEFORMAT could swap the month and day of a replayed INSERT");
+        var direct = dates + "SET DATEFORMAT dmy;\n" + dateRead;
+        check((await At(direct, 5)).EffectiveSql == direct, "top-level date formats replay in order before a local fill");
+        foreach (var change in new[] { "BEGIN SET ROWCOUNT 1; END;", "IF 1 = 1 USE master;", "EXECUTE AS USER = 'dbo';" })
+            check(await At(string.Join("\n", table, change, insert, read), 4) is { Found: false, EffectiveSql.Length: 0 },
+                "an omitted session change prevents replay of a required local fill: " + change);
+        var unrelatedSet = await At(string.Join("\n", table, "DECLARE @x int;", "IF 1=1 SET @x = 1;",
+            "UPDATE dbo.T SET x = 1;", insert, read), 6);
+        check(unrelatedSet.EffectiveSql == string.Join("\n", table, insert, read),
+            "an unrelated variable assignment and UPDATE SET do not change the session");
+        check(await At(string.Join("\n", table, "IF 1=1 SET DATEFIRST 1;", insert, "SELECT 7;"), 4)
+            is { Found: true, EffectiveSql: "SELECT 7;" }, "an unused table fill does not block an independent read");
+        check(await At("DECLARE @t TABLE (r float);\nSELECT RAND(1);\nINSERT @t VALUES (RAND());\nSELECT r FROM @t;", 4)
+            is { Found: false, EffectiveSql.Length: 0 }, "RAND in a local fill can depend on an omitted seed");
+
+        const string other = "DECLARE @u TABLE (id int);";
+        const string joined = "UPDATE x SET id = 9 FROM dbo.A a JOIN dbo.B b ON EXISTS (SELECT 1 FROM ";
+        var shadow = await At(string.Join("\n", table, insert, other, joined + "@u x) CROSS JOIN @tbl x;", read), 5);
+        check(!shadow.Found && shadow.Notes.Any(n => n.Contains("@tbl", StringComparison.Ordinal) && n.Contains("line 4", StringComparison.Ordinal)),
+            "a nested alias cannot hide an outer update of the required table");
+        var innerRead = await At(string.Join("\n", table, insert, other, joined + "@tbl x) CROSS JOIN @u x;", read), 5);
+        check(innerRead.EffectiveSql == string.Join("\n", table, insert, read),
+            "a nested read sharing the update alias does not write the required table");
+
+        const string receive = "RECEIVE TOP (1) message_type_name FROM dbo.q INTO @messages";
+        foreach (var statement in new[] { receive + ";", "WAITFOR (" + receive + "), TIMEOUT 1000;" })
+        {
+            var messages = await At(string.Join("\n", "DECLARE @messages TABLE (kind nvarchar(256));",
+                "INSERT @messages VALUES (N'initial');", statement, "SELECT * FROM @messages;"), 4);
+            check(!messages.Found && messages.Notes.Any(n => n.Contains("@messages", StringComparison.Ordinal) && n.Contains("line 3", StringComparison.Ordinal)),
+                "RECEIVE INTO prevents rebuilding only part of the local table, including inside WAITFOR");
+        }
+        foreach (var change in new[]
+        {
+            "IF 1=1 INSERT @tbl VALUES (4, 'd');", "INSERT @tbl EXEC dbo.LoadRows;",
+            "INSERT @tbl SELECT id, label FROM dbo.Source;", "INSERT @tbl OUTPUT inserted.id VALUES (4, 'x');",
+            "INSERT @tbl VALUES (NEXT VALUE FOR dbo.seq, 'x');", "UPDATE @tbl SET label = 'z';",
+            "WITH x AS (SELECT label FROM @tbl) UPDATE x SET label = 'z';",
+            "UPDATE x SET label = 'z' FROM (SELECT label FROM @tbl) x;",
+            "DELETE FROM @tbl;", "INSERT @tbl VALUES ((SELECT MAX(id) FROM dbo.Source), 'x');"
+        })
+            check(await At(string.Join("\n", table, insert, change, read), 4) is { Found: false, EffectiveSql.Length: 0 },
+                "a safe insert cannot hide another mutation of the same table: " + change);
+        check(await At(string.Join("\n", table, insert, "SELECT * INTO dbo.Copy FROM @tbl;"), 3) is { Found: false }
+            && await At(string.Join("\n", table, insert, "SELECT NEXT VALUE FOR dbo.seq FROM @tbl;"), 3) is { Found: false }
+            && await At(string.Join("\n", table, insert, "SELECT * FROM @tbl;", "GO", read), 5) is { PreambleRanges.Count: 0 },
+            "automatic table setup is local to a read in the same batch");
+        check(await At(string.Join("\n", table, "IF 1=1 GOTO done;", insert, "done:", read), 5) is { Found: false } &&
+            await At(string.Join("\n", table, "SET @n = (SELECT 1);", "INSERT @tbl VALUES (@n, 'x');", read), 4) is { Found: false } &&
+            await At(string.Join("\n", table, "UPDATE @tbl SET id = 8;", insert, read), 4) is { Found: false },
+            "a jump, dynamic scalar dependency or earlier unsafe mutation precludes rebuilding local rows");
+        var unused = await At(string.Join("\n", table, insert, "SELECT 'GOTO' AS token;"), 3);
+        check(unused.Found && unused.PreambleRanges.Count == 0 && unused.EffectiveSql == "SELECT 'GOTO' AS token;",
+            "an unrelated read never acquires a table declaration or insert");
     }
 
     private static async Task TsqlTempTablesAndNonReplayableDmlAsync(Action<bool, string> check)

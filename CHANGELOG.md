@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### New and improved
+
+- **Query Hints → General** now includes **Alignment** and **Maximum alignment gap**. Both controls share their values with the Appearance page.
+
+### Fixes
+
+#### Query editor
+
+- **Column selection** keeps growing or shrinking with each arrow key press when inline query hints refresh.
+- **Query hint alignment** works with tabs and on lines with room for labels when Word Wrap is on. A long line no longer prevents shorter lines from aligning.
+- **Query hints** stay visible as the caret moves. Selection highlights cover the SQL and leave labels and their spacing clear.
+- **SQL Server query hints** stay visible after `SET STATISTICS TIME, IO ON` and other common session settings. Switching TIME and IO on before a query and off afterward preserves links to matching result grids.
+- **Execute Current Statement** targets the statement on the indented line under the caret. For SQL Server reads, the preview and execution include the local table variable declaration and supported `INSERT … VALUES` statements that supply its rows.
+- **BigQuery query hints** stay visible after `SET` statements. Column hints and wildcard previews follow explicit project and dataset settings when the editor can verify the table.
+- **Query hints** recognize named SQL Server `VALUES` rows in joins and wildcard previews. SQL Server and BigQuery keep showing known columns when a joined subquery has fields the editor cannot infer.
+
 ## [0.13.0] - 2026-12-17
 
 Check a query’s output columns before you run it\. SQL Server and BigQuery editors now show column types, trace values back to their sources and flag conversions that could lose data\. Review one statement or preview a common table expression from the editor\. Cost and safety prompts follow the query into its own window\.

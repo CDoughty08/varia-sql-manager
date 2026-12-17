@@ -210,7 +210,7 @@ describe('QOL-06 Execute Current Statement at Caret', () => {
   })
 
   it('highlights statement + preamble on Ctrl+Shift hold and cleans up on keyup, blur, mouse click, scroll, and visibilitychange', async () => {
-    const model = makeModel('DECLARE @x INT = 1;\n\nSELECT @x\nFROM dbo.Orders;')
+    const model = makeModel('DECLARE @x INT = 1;\n\nSELECT @x\nFROM dbo.Orders; SELECT 99;')
     const { editor, emit, appliedDecorations } = makeFakeEditor(model, { lineNumber: 3, column: 5 })
     const tab = { id: 'tab-1', kind: 'sql' as const, name: 'Q1.sql', database: 'master', provider: 'sqlserver' as const }
     const resolved: ResolveStatementResult = {
@@ -218,7 +218,7 @@ describe('QOL-06 Execute Current Statement at Caret', () => {
       found: true,
       primaryRange: { startLine: 3, startColumn: 1, endLine: 4, endColumn: 17, kind: 'SELECT' },
       preambleRanges: [{ startLine: 1, startColumn: 1, endLine: 1, endColumn: 20, kind: 'DECLARE' }],
-      batchRange: { startLine: 1, startColumn: 1, endLine: 4, endColumn: 17, kind: 'BATCH' },
+      batchRange: { startLine: 1, startColumn: 1, endLine: 4, endColumn: model.getLineMaxColumn(4), kind: 'BATCH' },
       effectiveSql: 'DECLARE @x INT = 1;\nSELECT @x\nFROM dbo.Orders;',
       lineMap: [
         { effectiveStartLine: 1, sourceStartLine: 1, lineCount: 1 },
@@ -256,8 +256,8 @@ describe('QOL-06 Execute Current Statement at Caret', () => {
     expect(preview.getSnapshot().get(tab.id)?.tooltip).toContain('Uses #orders from line 1.')
     expect(appliedDecorations.length).toBe(1)
     expect(appliedDecorations[0]!.items).toEqual([
-      expect.objectContaining({ options: expect.objectContaining({ className: statementPreviewPreambleClass }) }),
-      expect.objectContaining({ options: expect.objectContaining({ className: statementPreviewPrimaryClass }) })
+      expect.objectContaining({ options: expect.objectContaining({ className: statementPreviewPreambleClass, isWholeLine: true }) }),
+      expect.objectContaining({ options: expect.objectContaining({ className: statementPreviewPrimaryClass, isWholeLine: false }) })
     ])
     expect(onPreviewChange).toHaveBeenLastCalledWith(tab.id, resolved)
 
@@ -313,7 +313,7 @@ describe('QOL-06 Execute Current Statement at Caret', () => {
     flashPreview.flashExecuted(tab.id, resolved)
     const flashRecord = appliedDecorations.at(-1)!
     expect(flashRecord.items).toEqual(expect.arrayContaining([
-      expect.objectContaining({ options: expect.objectContaining({ className: statementExecFlashClass }) })
+      expect.objectContaining({ options: expect.objectContaining({ className: statementExecFlashClass, isWholeLine: false }) })
     ]))
     expect(flashRecord.cleared).toBe(false)
     flashCb?.()

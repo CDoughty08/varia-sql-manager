@@ -1099,6 +1099,26 @@ describe('exact run evidence', () => {
     expect(f.evidence()?.parts?.map(part => part.schema)).toEqual([undefined, undefined])
   })
 
+  it('keeps result links only through a trailing SQL Server statistics reset', async () => {
+    const prefix = 'set statistics time,io on;\r\n'
+    const end = prefix.length + pair.length
+    for (const [suffix, valid] of [
+      ['SET STATISTICS IO, TIME OFF;', true], ['SET STATISTICS TIME OFF; SET /* reset */ STATISTICS IO OFF', true],
+      ['SET STATISTICS XML OFF;', false], ['SET STATISTICS IO, PROFILE OFF;', false], ['SET STATISTICS IO ON;', false],
+      ['SET STATISTICS TIME OFF; SELECT 3', false], ['SET STATISTICS TIME OFF; SET NOEXEC ON;', false],
+      ['SET STATISTICS IO', false], ["SET STATISTICS 'IO' OFF", false], ['GO\r\nSET STATISTICS TIME OFF', false]
+    ] as const) {
+      const f = fixture(prefix + pair + '\r\n' + suffix)
+      f.add(other)
+      const shifted = parts.map(p => ({ ...p, start: prefix.length + p.start, end: prefix.length + p.end }))
+      f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+        resultSets: [set, other], runProof: { ...batch(request), end, parts: shifted }
+      }) }))
+      await f.queries.execute(f.id)
+      expect(f.evidence()?.parts?.map(part => part.span), suffix).toEqual(valid ? shifted.map(({ start, end }) => ({ start, end })) : undefined)
+    }
+  })
+
   it.each(["DECLARE @x nvarchar(2) = N'😀';", 'DECLARE @x int = 1'])('maps an exact preamble including a same-line primary after %s', async declare => {
     const primary = 'SELECT @x AS a'
     const effective = declare + '\n' + primary

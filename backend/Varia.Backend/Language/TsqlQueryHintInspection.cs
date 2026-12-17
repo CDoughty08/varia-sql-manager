@@ -133,6 +133,7 @@ internal sealed partial class TsqlQueryHints
                 NamedTableReference named => named.SchemaObject.BaseIdentifier?.Value,
                 VariableTableReference variable => variable.Variable.Name,
                 SchemaObjectFunctionTableReference function => function.SchemaObject.BaseIdentifier?.Value,
+                GlobalFunctionTableReference function => function.Name?.Value,
                 _ => null
             };
             var qualifier = name is not null && Safe(name) ? Key(name) : null;

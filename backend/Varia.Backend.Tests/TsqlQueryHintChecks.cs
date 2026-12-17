@@ -31,10 +31,12 @@ internal static partial class TsqlQueryHintChecks
         using var service = new SqlService(CheckStores.Unprobed());
         await Goldens(service, check);
         await Local(service, check);
+        await SessionOptions(service, check);
         await Ordinals(service, check);
         await Stars(service, check);
         await Mappings(service, check);
         await Scopes(service, check);
+        await InlineJoins(service, check);
         await Inspection(service, check);
         await Indexed(service, check);
         await Inference(service, check);
@@ -145,6 +147,34 @@ internal static partial class TsqlQueryHintChecks
         check(Outputs(partial) is [{ Ordinal: 1, Type.Value.Base: "int" }, { Ordinal: 2, Type: null }, { Kind: "star" },
             { Ordinal: null, Type.Value.Base: "int" }] && partial.Reasons.Contains("unresolved") && partial.Reasons.Contains("unknownWidth"),
             "partial semantic coverage preserves known slots without counting a star as a column");
+    }
+
+    private static async Task SessionOptions(SqlService service, Action<bool, string> check)
+    {
+        foreach (var prefix in new[]
+        {
+            "set statistics time,io on;", "SET STATISTICS IO, TIME OFF", "SET STATISTICS IO ON;\r\nGO\r\nSET STATISTICS TIME ON;",
+            "SET NOCOUNT, XACT_ABORT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;",
+            "SET LOCK_TIMEOUT 2000; SET DEADLOCK_PRIORITY LOW;", "SET TEXTSIZE -1; SET ROWCOUNT 0;", SqlService.SessionPrologue
+        })
+        {
+            var text = prefix + "\r\nDECLARE @n smallint; SELECT @n AS n, 2 AS b ORDER BY 1;";
+            var result = await Bind(service, text, families: ["outputType", "ordinal"]);
+            check(!result.IsIncomplete && Outputs(result) is [{ Type.Value.Base: "smallint" } n, { Type.Value.Base: "int" }] &&
+                text[n.Span.Start..n.Span.End] == "@n" && result.Items.Single(i => i.Kind == "ordinal").Output == n.Id,
+                "session options preserve local types, source offsets and ordinal links: " + prefix);
+        }
+        const string script = "DECLARE @n int; SET STATISTICS IO ON; SELECT @n; SET STATISTICS IO OFF; SELECT @n;";
+        var last = script.LastIndexOf("SELECT", StringComparison.Ordinal);
+        check(Outputs(await Bind(service, script, focus: new(last, last + 6))) is [{ Type.Value.Base: "int" } output] &&
+            output.Span.Start == last + 7, "focused analysis retains declarations across statistics changes");
+        var actions = await Bind(service, "SET STATISTICS TIME, IO ON; SELECT 1;", families: ["outputType", "run", "describeSchema"]);
+        check(Outputs(actions) is [{ Type.Value.Base: "int" }] && actions.Executions is null &&
+            actions.Items.All(i => i.DescribeCandidate != true), "statistics do not enable standalone Run or Describe actions");
+        foreach (var prefix in new[] { "SET NOCOUNT, NOEXEC ON", "SET PARSEONLY ON", "SET SHOWPLAN_XML ON",
+            "SET FMTONLY ON", "SET ANSI_DEFAULTS OFF", "SET STATISTICS IO ON; SET LANGUAGE British" })
+            check(await Bind(service, prefix + "; SELECT 1") is { Items.Count: 0, Reasons: ["unsupported"] },
+                "an unsafe session option still stops hint analysis: " + prefix);
     }
 
     private static async Task Ordinals(SqlService service, Action<bool, string> check)
@@ -1003,6 +1033,81 @@ internal static partial class TsqlQueryHintChecks
         check((await Bind(service, deep, families: ["lineage"])).IsIncomplete, "hostile nesting is bounded");
     }
 
+    private static async Task InlineJoins(SqlService service, Action<bool, string> check)
+    {
+        const string rows = "(VALUES (1, N'A'), (2, N'Long'), (3, NULL)) AS v(id, label)";
+        const string query = "SELECT d.n, v.id, v.label, 42 AS answer FROM (SELECT 1 AS n) d CROSS JOIN " + rows + " ORDER BY 2";
+        foreach (var extra in new string[][] { [], ["lineage"], ["trace", "starCount", "objectKind"] })
+        {
+            var result = await Bind(service, query, families: ["outputType", "nullability", "ordinal", .. extra]);
+            var output = result.Items.Where(i => i.Scope == 0 && i.Kind == "output").ToArray();
+            check(output is [{ Type.Value.Base: "int" }, { Type.Value.Base: "int", Nullable.Value: false } id,
+                { Type.Value: { Base: "nvarchar", Capacity.Size: 4 }, Nullable.Value: true }, { Type.Value.Base: "int" }] &&
+                result.Items.Single(i => i.Kind == "ordinal").Output == id.Id &&
+                query[id.Span.Start..id.Span.End] == "v.id" && (id.Origin is not null) == (extra.Length > 0),
+                "CROSS JOIN VALUES retains both inputs, the common type of all rows, and outer sort positions");
+        }
+        foreach (var join in new[] { "LEFT JOIN ", "FULL JOIN ", "OUTER APPLY " })
+        {
+            var sql = "SELECT v.id FROM (SELECT 1 AS n) d " + join + rows + (join == "OUTER APPLY " ? "" : " ON d.n = v.id");
+            check(Outputs(await Bind(service, sql))[^1] is { Type.Value.Base: "int", Nullable.Value: true, NullExtended: true },
+                join + "null-extends the optional inline rows");
+        }
+        foreach (var sql in new[]
+        {
+            "SELECT id FROM " + rows, "SELECT v.id FROM dbo.T t, " + rows,
+            "SELECT a.id FROM (SELECT v.id FROM " + rows + ") a",
+            "SELECT v.id FROM ((SELECT 1 AS n) d INNER JOIN " + rows + " ON d.n = v.id)",
+            "SELECT d.id FROM ((SELECT 1 AS id)) d",
+            "SELECT v.id FROM (SELECT 1 AS k) a CROSS APPLY (VALUES (a.k)) v(id)"
+        })
+            check(Outputs(await Bind(service, sql))[^1] is { Name.Value: "id", Type.Value.Base: "int" },
+                "a named inline source retains the field in " + sql);
+        var star = await Bind(service, "SELECT v.*, 1 FROM " + rows, families: ["starAction", "outputType"]);
+        check(star.Items.Where(i => i.Scope == 0).ToArray() is [{ Kind: "star", Source: not null },
+            { Type.Value.Base: "int", Ordinal: null }, { Local: true }], "an inline wildcard keeps the following ordinal unknown");
+        check((await Bind(service, "SELECT v.* FROM " + rows, families: ["starCount"])).Items is
+            [_, { Source: 2 }, { Local: true } local] && local.Span.End - local.Span.Start == rows.Length,
+            "a standalone inline wildcard has the exact source span without analyzing cell expressions");
+        foreach (var bad in new[] { "(VALUES (1), (2, 3)) v(id)", "(VALUES (1)) v(id, x)", "(VALUES (1, 2)) v(id, ID)" })
+        {
+            var result = await Bind(service, "SELECT v.*, v.id FROM " + bad, families: ["starCount", "outputType", "trace"]);
+            check(result.IsIncomplete && result.Items.All(i => i.Type is null && i.Origin is null && i.Source is null && i.Sources is null),
+                "a malformed constructor cannot prove a column or wildcard for " + bad);
+        }
+        foreach (var opaque in new[] { "dbo.Split('a') AS f", "OPENJSON('[1]') f", "(SELECT * FROM dbo.Unknown) f",
+            "(SELECT 1 AS n UNION ALL SELECT 2) f" })
+        {
+            var result = await Bind(service, "SELECT v.id, 7, f.mystery FROM " + rows + " CROSS JOIN " + opaque,
+                families: ["outputType", "lineage"]);
+            check(result.Items.Where(i => i.Kind == "output" && i.Scope == 0).ToArray() is
+                [{ Type.Value.Base: "int" }, { Type.Value.Base: "int" }, { Type: null, Origin: null }],
+                "an opaque joined source cannot erase independent facts or supply unknown fields for " + opaque);
+        }
+        foreach (var source in new[] { "STRING_SPLIT('a,b', ',')", "OPENJSON(N'[1]')", "dbo.Split('a')" })
+        {
+            var result = await Bind(service, "SELECT v.id, 7, id FROM " + rows + " CROSS APPLY " + source,
+                families: ["outputType", "lineage"]);
+            check(result.Items.Where(i => i.Kind == "output" && i.Scope == 0).ToArray() is
+                [{ Type.Value.Base: "int" }, { Type.Value.Base: "int" }, { Type: null, Origin: null }],
+                "an unaliased function must still participate in ambiguity checks for " + source);
+        }
+        var apply = await Bind(service, "SELECT v.id FROM (SELECT 1 AS k) a CROSS APPLY (VALUES (a.k), (2)) v(id)",
+            families: ["trace", "outputType"]);
+        check(apply.IsIncomplete && Outputs(apply)[^1] is { Type.Value.Base: "int", Origin: null } && apply.Edges.Count == 0,
+            "a correlated VALUES expression cannot claim a complete literal trace");
+        var split = await Bind(service, "SELECT v.id FROM (SELECT 1 AS k) a, (SELECT 2 AS k) b CROSS APPLY (VALUES (a.k)) v(id)");
+        check(Outputs(split)[^1].Type is null, "APPLY cannot see a separate comma input as its left side");
+        foreach (var prefix in new[] { "SELECT 1 UNION ALL ", "INSERT dst(x) " })
+        {
+            var result = await Bind(service, prefix + "SELECT v.id FROM dbo.T t CROSS JOIN " + rows,
+                families: ["outputType", "insertTarget", "setMapping"]);
+            check(Outputs(result)[^1] is { Name.Value: "id", Type.Value.Base: "int" } && result.IsIncomplete &&
+                result.Edges.Count == 0 && result.Items.All(i => i.SetType is null),
+                "a joined arm keeps its own outputs without enabling unproven mappings in " + prefix);
+        }
+    }
+
     private static async Task Inspection(SqlService service, Action<bool, string> check)
     {
         const string cte = "WITH c (n, v) AS (SELECT CAST(1 AS tinyint), 'x')\r\nSELECT a.n FROM c a JOIN c b ON a.n=b.n";
@@ -1277,6 +1382,9 @@ internal static partial class TsqlQueryHintChecks
             check(Outputs(await Bind(service, sql, id, ["outputType"])) is
                 [{ Type: { Evidence: "index", Value.Base: "int" } }, { Type: { Evidence: "inferred", Value.Base: "int" } }],
                 "local projections keep the indexed type with tracing and mappings turned off");
+        var inline = await Bind(service, "SELECT t.Id, v.n FROM Thing t CROSS JOIN (VALUES (1), (2)) v(n)", id);
+        check(Outputs(inline).TakeLast(2).ToArray() is [{ Type: { Value.Base: "int", Evidence: "index" } },
+            { Type: { Value.Base: "int", Evidence: "inferred" } }], "indexed and inline columns remain independently typed");
         var selfJoin = await Bind(service, "SELECT t.Id FROM Thing t LEFT JOIN Thing u ON t.Id=u.Id", id);
         check(Outputs(selfJoin) is [{ Type: { Evidence: "index", Value.Base: "int" }, Nullable.Value: false, Origin: null, NullExtended: null }],
             "the left alias in a self-join keeps its own indexed facts without inheriting null extension from the right");
@@ -1304,6 +1412,9 @@ internal static partial class TsqlQueryHintChecks
 
         check(Outputs(await Bind(service, "SET QUOTED_IDENTIFIER ON; SELECT \"Id\" FROM Thing", id)) is [{ Type.Value.Base: "int" }],
             "explicit quoted identifier mode allows a quoted indexed column");
+        const string options = "SET ANSI_NULLS, QUOTED_IDENTIFIER ON;\r\nGO\r\nset statistics time,io on;\r\n";
+        check(Outputs(await Bind(service, options + "SELECT \"Id\" FROM Thing", id)) is [{ Type: { Evidence: "index", Value.Base: "int" } }],
+            "combined identifier settings across GO and statistics preserve indexed output types");
         var contained = service.Register("Server=unused", profile with { Contained = true }, "One");
         service.Search.Held(contained).Put(Catalog("Two", "app", "Thing"));
         check(Outputs(await Bind(service, "SELECT Id FROM Two.app.Thing; USE Two; SELECT Id FROM app.Thing", contained)) is

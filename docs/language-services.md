@@ -16,6 +16,10 @@ Pause after typing a SELECT to see muted labels beside the expressions. The labe
 Copying, saving or running the SQL leaves them out. The analysis runs locally. It never executes a statement,
 requests a BigQuery estimate or loads a table on your behalf.
 
+To select a rectangle with hints visible, hold **Ctrl+Shift+Alt** on Windows or **Command+Shift+Option**
+on macOS. Press **Up** or **Down** to change the height and **Left** or **Right** to change the width.
+New labels that would shift the selected columns wait until you finish the selection.
+
 **Smart** visibility shows selected hints automatically. The examples below use the default wording.
 Under **Options › Text Editor › Query Hints › Inline** or **Statements**, set **Label detail** for each
 hint to **Brief** or **Detailed**. With the default compact statement density, choosing **Brief** for
@@ -66,7 +70,20 @@ The output type hint shows `INT64`. It can also show a bound array type or a pos
 type. The label never includes the value. A missing or invalid binding can leave it blank.
 [BigQuery parameter settings](bigquery.md#cost) also apply to estimates and execution.
 
+In BigQuery scripts, local hints continue after top-level `SET` statements. For example,
+`SET @@dataset_project_id = 'report-project'; SET @@dataset_id = 'Sales'; SELECT * FROM Orders;`
+can show columns from `report-project.Sales.Orders` when the schema is available locally.
+Setting the project omits the tab’s default dataset for the whole job. Set the dataset explicitly
+or write `Sales.Orders`. If a default comes from an expression or a session temporary table could
+hide the table, use a fully qualified path. **Run this statement** stays hidden when isolating
+the query would drop its settings.
+
 ### SQL Server expression types
+
+You can leave `SET STATISTICS TIME, IO ON` above a query while inspecting its output types and
+common table expressions. Local hints also work after `SET XACT_ABORT`, `SET TRANSACTION ISOLATION LEVEL`
+and common lock timeout and deadlock priority settings. **Run statement** still requires a statement
+that can run on its own.
 
 Try `DECLARE @price decimal(12,2), @rate decimal(10,4)` followed by `SELECT @price * @rate AS total`.
 The inferred result is `decimal(23,6)`. A `SUM(@price)` in that query's place yields `decimal(38,2)`.
@@ -79,6 +96,12 @@ type of `price * rate`. The editor also handles supported casts, concatenation, 
 `COALESCE`. A schema-qualified scalar function needs an indexed return type. String widths use
 bytes for `varchar` and UTF-16 code units for `nvarchar`. The editor may omit a type when lengths use
 different units, collations conflict, or a parameterization choice could affect precision.
+
+Give inline `VALUES` rows an alias and a distinct name for each column. For example, try
+`SELECT d.id, v.label FROM (SELECT 1 AS id) d CROSS JOIN (VALUES (N'A'), (N'Long')) v(label)`.
+The editor checks every row to infer `nvarchar(4)` for `v.label`. Use `v.*` to preview the column
+list. If a table function or joined subquery has an unknown shape, qualify the other columns
+to keep their hints unambiguous.
 
 In a `LEFT JOIN` or `OUTER APPLY`, a column on the right can be null even when declared `NOT NULL`.
 A `RIGHT JOIN` can extend the left side with nulls and a `FULL JOIN` can extend both. The editor marks
@@ -103,6 +126,9 @@ The field `item.x` has type `INT64`. Division by 2 produces `FLOAT64`, while thi
 `INT64`. Use **Nested type depth** to choose how much of the array type to read. For `entries`, depth
 0 shows `ARRAY`, 1 shows `ARRAY<STRUCT>` and 2 shows `ARRAY<STRUCT<INT64>>`. The label lists field types in
 order, omits field names and can collapse a large or incomplete structure to its outer kind.
+
+When a joined subquery uses `HAVING` or `QUALIFY`, the editor can still show types and sort positions
+for independent outputs, even when it cannot determine the subquery’s column types.
 
 The editor can follow indexed nested fields, repeated columns, `UNNEST` elements and offsets. A missing
 or ambiguous field path can leave a label blank. A `LEFT JOIN UNNEST` can add nulls even to required
@@ -338,7 +364,10 @@ and comparable counts across the run. **Include verified child jobs** controls t
 beside individual SELECTs. The script's own job link stays independent.
 
 Varia checks up to 16 SELECTs with explicit output lists, including SQL Server batches separated by
-unrepeated `GO`. Simple leading scalar declarations and SQL Server `SET NOCOUNT` are supported.
+unrepeated `GO`. A batch can start with simple scalar declarations, `SET NOCOUNT` or SQL Server
+`SET STATISTICS TIME` and `IO`, separately or together. You can switch TIME and IO off after the
+last SELECT in the same batch. `STATISTICS XML` and `PROFILE` can return extra grids, so Varia
+skips result links for those batches.
 Writes mixed with reads, branches, dynamic SQL, repeated batches and procedures prevent this mapping.
 Missing results, uncertain shapes or an incomplete BigQuery child listing can leave only a run summary.
 With actual or live plan collection on, a SQL Server batch can show a saved plan or history link without
@@ -427,13 +456,19 @@ Aim for at least 4.5:1 and check the editor if you use a custom theme.
 
 **Reset appearance** clears just that hint's overrides and keeps its visibility.
 
-Under **Layout and visibility**, **Alignment** defaults to **Statement**. This lines up trailing output
+Set **Alignment** and **Maximum alignment gap** for all hints on **Query Hints → General** or under
+**Appearance → Layout and visibility**. Both pages share the same settings.
+**Alignment** defaults to **Statement**. This lines up trailing output
 labels with position hints in `ORDER BY` and, in GoogleSQL, `GROUP BY` within each statement. Choose
 **Projection group** to align only consecutive outputs within each projection, **Editor** to align across
 queries in the editor, or **Off** to keep hints beside their expressions. Additional columns of labels
 line up where space allows. When alignment is on, **Maximum alignment gap** limits the space between SQL and labels.
-Turn off **Word Wrap** to use alignment. Lines with tabs or hints beside several expressions keep each
-label next to its expression. Multiple labels on the same output can still align.
+Put one output on each line. Indentation can use tabs or spaces. With **Word Wrap** on, labels align
+when the extra space fits on the line. A long expression can keep its own label close while shorter
+lines still line up. Multiple labels on the same output can also align.
+
+Moving the caret updates available actions without clearing unchanged labels. A text selection highlights
+the SQL and leaves the labels and their alignment gaps clear. Copying still copies only the SQL.
 **Maximum hint width** defaults to 400 pixels. **Statement density** set to **Full** adds context
 to statement labels even when you choose **Brief** for individual result links.
 See [the settings reference](settings.md) for individual controls.
@@ -919,7 +954,10 @@ before promoting any SQL Server-specific assumption into the common contract.
 
 - **While Varia identifies the statement.** Varia checks the active tab, the entire buffer version, the caret and selection, the connection and database, and both statement settings (`withSelection` and `includeBatchSetPreamble`) before executing. If the context changes, Varia ignores the reply and shows a cancellation notice. Review the query and target before trying again. A newer run supersedes the pending one silently. Switching to another app, minimizing Varia or pressing and releasing the preview keys leaves an explicit execution request intact if the same query stays active. Activating another query in a separate Varia window counts as switching tabs.
 - **Hold-to-preview (`Ctrl+Shift` / `⌘⇧`).** Holding `Ctrl+Shift` (`⌘⇧`) alone for ~300 ms inside a writable SQL editor previews the resolved statement (`editor.statementPreviewBg`) and any prepended pure preambles (`editor.statementPreviewPreambleBg`) via Monaco decorations, morphs the QueryBar's fixed-width Execution Scope Pill (`Statement · Lines X–Y (+N DECLARE)`), and on BigQuery tabs triggers a free dry-run estimate for the resolved slice. Pressing any non-modifier key, releasing the modifiers, blurring, changing visibility, clicking, or scrolling cancels the hold immediately (cancelling any in-flight resolve via `varia:language-cancel`) so previews never stick or fire during editing chords.
-- **SQL Server (T-SQL).** `SqlScript.Parse` partitions batches by `GO` so resolution never crosses a `GO` boundary (placing the caret on `GO` reports no statement). `TSql180Parser` keeps `WITH ... <consuming statement>` atomic, preserves directly preceding `#Name` result-name marker comments, snaps to the preceding statement on blank lines or comments, and preserves enclosing `IF`/`WHILE`/`TRY...CATCH` control-flow guards and `CREATE`/`ALTER PROCEDURE`/`FUNCTION`/`TRIGGER`/`VIEW` bodies rather than silently stripping them. Pure in-scope preamble closure includes preceding top-level, unconditional, side-effect-free `DECLARE @var`, pure literal/expression `SET @var = ...` (with transitive `@var` dependencies), batch-local `USE [db]`, and safe `SET <session option>` statements (controlled by `queryExecution.statementAtCaret.includeBatchSetPreamble`). Whenever any needed variable or table variable has an impure `DECLARE`, unreplayable assignment (`SET @v = (SELECT ...)`, `IF ... SET`, `SELECT @v = ... FROM`), or DML population (`INSERT`/`UPDATE`/`DELETE`/`MERGE` into `@t`) before the caret, or exceeds parse/nesting/preamble limits, resolution fails closed (`found: false`) rather than executing with stale values or running unrelated statements. Session-scoped `#temp` table creation is never replayed and emits a calm note (`Uses #temp from line N`).
+- **SQL Server (T-SQL).** `SqlScript.Parse` partitions batches by `GO` so resolution never crosses a `GO` boundary (placing the caret on `GO` reports no statement). `TSql180Parser` keeps `WITH ... <consuming statement>` atomic, preserves directly preceding `#Name` result-name marker comments, snaps to the preceding statement on blank lines or comments, and preserves enclosing `IF`/`WHILE`/`TRY...CATCH` control-flow guards and `CREATE`/`ALTER PROCEDURE`/`FUNCTION`/`TRIGGER`/`VIEW` bodies rather than silently stripping them. Place the caret in the indentation before a statement to target that statement.
+  - Varia includes required scalar and table variable declarations, simple scalar assignments and, when enabled, batch-local `USE` and session `SET` statements.
+  - When a SELECT reads a table variable declared in the same batch, the preview can also include direct `INSERT … VALUES` statements that supply its rows. Check the highlighted lines and the INSERT count before running. The Read-Only lock still applies to the entire selection.
+  - If earlier steps need a query, procedure, conditional write or another unsupported change, select the complete setup and query explicitly. Varia stops when it cannot rebuild the required values safely. It never recreates a session-scoped `#temp` table.
 - **BigQuery (GoogleSQL).** `GoogleSqlScanner.ResolveStatement` splits top-level statements by `;` (respecting strings, comments, `#Name` markers, pipe queries, and `BEGIN...END` scripting blocks), hoists referenced bare `DECLARE` variables to the top of `effectiveSql` separately from external `@named_param` query parameters, includes transitive `CREATE TEMP FUNCTION` definitions via a linear worklist, fails closed on impure `DECLARE`s, dynamic/conditional `SET`s, or > 256 preamble segments, and omits `CREATE TEMP TABLE` with a calm note so single-query dry-run estimation remains intact.
 - **Selection handling & line/column mapping.** `queryExecution.statementAtCaret.withSelection` defaults to `'runSelection'` (or `'expandToStatement'`). `effectiveSql` is accompanied by a bounded `lineMap` (at most 256 `{ effectiveStartLine, sourceStartLine, lineCount, sourceStartColumn? }` segments) threaded through `query.execute`, `bigquery.dryRun`, result-name plans, Safety Guardrails, and Read-Only validation so errors, names, and warnings report their original editor lines and columns.
 

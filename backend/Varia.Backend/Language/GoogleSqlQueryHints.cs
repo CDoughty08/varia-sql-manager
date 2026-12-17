@@ -20,6 +20,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
     private readonly bool stars = request.Families.Any(QueryHintRequest.IsStar);
     private readonly Dictionary<string, Value> locals = new(StringComparer.Ordinal);
     private readonly HashSet<string> sourceFreeLocals = new(StringComparer.Ordinal);
+    private bool localInitializersInvalidated;
     private int next;
 
     internal static void Bind(QueryHintRequest request, BigQueryLookup? lookup, QueryHintBuilder facts,
@@ -64,15 +65,18 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         if (preview) QueryCtePreviews.Plan(request, script.Statements, facts, token);
         if (!local) return;
 
-        // SET can change the job's default dataset for the entire script, including preceding statements.
         // Only explicit, unconditional temporary DDL belongs in the lexical environment.
-        if (script.Statements.Any(s => s is not (GoogleSqlEmptyStatement or GoogleSqlDeclareStatement or
+        if (script.Statements.Any(s => s is not (GoogleSqlEmptyStatement or GoogleSqlDeclareStatement or GoogleSqlSetStatement or
             GoogleSqlQueryStatement or GoogleSqlInsertStatement or GoogleSqlCreateStatement or GoogleSqlUtilityStatement or
             GoogleSqlCallStatement)))
         {
             facts.Incomplete("unsupported");
             return;
         }
+        // Execution omits the tab dataset for the entire job if any SET assigns the project,
+        // even when a focused query precedes that assignment. Explicit defaults start at SET.
+        if (script.Statements.Any(s => s is GoogleSqlSetStatement) && GoogleSqlScanner.SessionDefaults(request.Text).SetsProject)
+            catalog.SetDataset(null);
         var declarations = true;
         HashSet<QueryHintSpan>? references = request.References && request.Focus is null ? [] : null;
         foreach (var statement in script.Statements)
@@ -88,6 +92,15 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
                 case GoogleSqlEmptyStatement: break;
                 case GoogleSqlDeclareStatement declaration when declarations:
                     if (!Declare(declaration)) return;
+                    break;
+                case GoogleSqlSetStatement set:
+                    declarations = false;
+                    if (set.Target is GoogleSqlStructConstructorExpression tuple)
+                    {
+                        // A tuple can unpack a subquery. Invalidate each affected fact independently.
+                        foreach (var field in tuple.Fields) Assign(field.Expression, null);
+                    }
+                    else Assign(set.Target, set.Value);
                     break;
                 case GoogleSqlCreateStatement create:
                     declarations = false;
@@ -139,6 +152,47 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
             }
         }
         completedReferences = references;
+    }
+
+    private void Assign(GoogleSqlExpressionNode target, GoogleSqlExpressionNode? value)
+    {
+        token.ThrowIfCancellationRequested();
+        if (target is not GoogleSqlIdentifierExpression { Identifier: var variable }) return;
+        if (variable.Kind != GoogleSqlTokenKind.SystemVariable)
+        {
+            // The new value preserves the declared shape, but can change nested nullability and lineage.
+            if (Identifier(variable) is not { } name)
+            {
+                // An escaped target can name any local. DECLARE cannot follow SET, so invalidate
+                // initializers once. A later assignment can prove source-free lineage again.
+                sourceFreeLocals.Clear();
+                if (!localInitializersInvalidated)
+                {
+                    foreach (var local in locals.Keys.ToArray())
+                        locals[local] = locals[local] with { TypeOnly = true, Nullable = null };
+                    localInitializersInvalidated = true;
+                }
+                facts.Incomplete("unsupported");
+                return;
+            }
+            var key = Key(name);
+            if (!locals.TryGetValue(key, out var prior)) return;
+            locals[key] = prior with { TypeOnly = true, Nullable = null };
+            if (!Follow) return;
+            if (value is not null && SourceFree(value)) sourceFreeLocals.Add(key);
+            else sourceFreeLocals.Remove(key);
+            return;
+        }
+
+        // Resolve validates the exact spelling with BqNames. Never evaluate expressions or
+        // use the previous default for a parameter, escaped string or concatenated literal.
+        var literal = value as GoogleSqlLiteralExpression;
+        var text = literal is { AdditionalTokens: null or { Count: 0 },
+            Token: { Kind: GoogleSqlTokenKind.StringLiteral, IsBytesString: false, IsRawString: false, IsTripleQuoted: false } t }
+            ? t.Text[1..^1] : null;
+        if (variable.Text.Equals("@@dataset_project_id", StringComparison.OrdinalIgnoreCase))
+            catalog.SetProject(text, literal?.Token.IsKeyword("NULL") == true);
+        else if (variable.Text.Equals("@@dataset_id", StringComparison.OrdinalIgnoreCase)) catalog.SetDataset(text);
     }
 
     private bool Declare(GoogleSqlDeclareStatement declaration)

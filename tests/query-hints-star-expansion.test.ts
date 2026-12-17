@@ -206,18 +206,18 @@ describe('query hint wildcard contract', () => {
     }
   })
 
-  function bigTable(star = '*', table = 'db.T') {
-    const text = 'SELECT ' + star + ' FROM ' + table
+  function bigTable(star = '*', table = 'db.T', prefix = '') {
+    const text = prefix + 'SELECT ' + star + ' FROM ' + table
     const path = ['sample-project', 'db', 'T']
     const columns = ['id', 'cost', 'Order']
     const types = ['INT64', 'NUMERIC', null]
     const site: QueryHintsResult = {
       version: 1, provider: 'bigquery', attachSequence: 0, isIncomplete: true, reasons: ['unknownWidth'], edges: [],
       items: [
-        { kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true },
+        { kind: 'scope', id: 0, span: { start: prefix.length, end: text.length }, returnsRows: true },
         { kind: 'source', id: 1, scope: 0, span: { start: text.length - table.length, end: text.length },
           name: { value: 'T', evidence: 'syntax' }, path },
-        { kind: 'star', id: 2, scope: 0, span: { start: 7, end: 7 + star.length }, source: 1 }
+        { kind: 'star', id: 2, scope: 0, span: { start: prefix.length + 7, end: prefix.length + 7 + star.length }, source: 1 }
       ], projections: [{ path, columns, types }]
     }
     const context = { providerId: 'bigquery' as const, connectionId }
@@ -313,6 +313,51 @@ describe('query hint wildcard contract', () => {
     }
   })
 
+  it('expands only when literal BigQuery defaults and the indexed projection agree at that statement', async () => {
+    const project = 'sEt @@DATASET_PROJECT_ID = "sample-project"; '
+    const both = project + "SET @@dataset_id = 'db'; "
+    for (const [prefix, table, available] of [
+      [project, 'db.T', true], [project, 'T', false], [both, 'T', true],
+      [both + "SET @@dataset_id = 'DB'; ", 'T', false],
+      [both + 'SET @@dataset_project_id = @p; ', 'db.T', false],
+      [both + 'SET @@dataset_id = @d; ', 'T', false],
+      ['SET @@dataset_project_id = @p; SET @@dataset_id = @d; ' + both, 'T', true],
+      [both + 'SET @@dataset_project_id = NULL; ', 'db.T', false],
+      [both + 'SET @@dataset_id = NULL; ', 'T', false],
+      [both + "SET @@dataset_id = CONCAT('d', 'b'); ", 'T', false],
+      [both + 'CREATE TEMP TABLE T AS SELECT 1 AS n; ', 'T', false],
+      [both + 'CALL ds.proc(); ', 'db.T', false],
+      ["SET @@dataset_project_id = 'other-project'; ", 'db.T', false]
+    ] as const) {
+      const { text, site, columns } = bigTable('*', table, prefix)
+      const fx = setup(columns, text, true)
+      fx.tab.database = 'other'
+      const hints = await fx.hints(site)
+      expect(hints, text).toHaveLength(available ? 1 : 0)
+      if (available) {
+        expect(hints[0].columns.map(c => c.name)).toEqual(columns)
+        await hints[0].invoke!()
+        expect(fx.state.text).toBe(prefix + 'SELECT id, cost, `Order` FROM ' + table)
+      }
+      expect(fx.lookup).not.toHaveBeenCalled()
+      fx.fixes.dispose()
+    }
+  })
+
+  it('keeps script defaults out of ordinary Quick Fixes and respects possible session shadows', async () => {
+    const prefix = "SET @@dataset_project_id = 'sample-project'; SET @@dataset_id = 'db'; "
+    const { text, site, columns } = bigTable('*', 'T', prefix)
+    const fx = setup(columns, text, true)
+    await fx.actions()
+    expect(await fx.hints(site)).toHaveLength(1)
+    await fx.actions()
+    expect(fx.lookup).not.toHaveBeenCalled()
+    expect(findStarsInQuery(text, 'bigquery', 'project')[0].sources[0].kind).toBe('other')
+    expect(findStarsInQuery(prefix + 'SELECT * FROM db.T', 'bigquery', 'project')[0].sources[0])
+      .toMatchObject({ kind: 'object', parts: ['sample-project', 'db', 'T'] })
+    fx.fixes.dispose()
+  })
+
   it('honors a fully qualified BigQuery table path and cancels the edit after the index changes', async () => {
     const { text, site, columns } = bigTable('*', '`sample-project.db.T`')
     const fx = setup(columns, text, true)
@@ -357,6 +402,37 @@ describe('query hint wildcard contract', () => {
 })
 
 describe('passive stars and Quick Fix parity', () => {
+  it.each(['*', 'v.*'])('expands %s across a SQL Server CROSS JOIN with a named VALUES source', async star => {
+    const left = '(SELECT 1 AS id) a', right = '(VALUES (2, 3), (4, 5)) AS v(x, [Order])'
+    const text = 'SELECT ' + star + ' FROM ' + left + ' CROSS JOIN ' + right
+    const expected = star === '*' ? ['a.id', 'v.x', 'v.[Order]'] : ['v.x', 'v.[Order]']
+    const site = (end: number): QueryHintsResult => ({
+      provider: 'sqlserver', version: 1, reasons: ['unknownWidth'], isIncomplete: true, edges: [],
+      items: [
+        { kind: 'scope', id: 0, span: { start: 0, end: text.length }, returnsRows: true },
+        { kind: 'star', id: 1, scope: 0, span: { start: 7, end: 7 + star.length },
+          ...star === '*' ? { sources: [2, 3] } : { source: 3 } },
+        { kind: 'source', id: 2, scope: 0, local: true, name: { value: 'a', evidence: 'syntax' },
+          span: { start: text.indexOf(left), end: text.indexOf(left) + left.length } },
+        { kind: 'source', id: 3, scope: 0, local: true, name: { value: 'v', evidence: 'syntax' },
+          span: { start: text.indexOf(right), end } }
+      ]
+    })
+    const hint = setup([], text)
+    expect(await hint.hints(site(text.length - 1))).toEqual([])
+    const [entry] = await hint.hints(site(text.length))
+    expect(entry.columns.map(c => c.sql)).toEqual(expected)
+    await entry.invoke!()
+    expect(hint.state.text).toBe(text.replace(star, expected.join(', ')))
+    expect(hint.lookup).not.toHaveBeenCalled()
+    hint.fixes.dispose()
+    const quick = setup([], text)
+    await (await quick.quick())()
+    expect(quick.state.text).toBe(hint.state.text)
+    expect(quick.lookup).not.toHaveBeenCalled()
+    quick.fixes.dispose()
+  })
+
   it.each([
     ['(SELECT 1 AS d, 2 AS extra) AS d', 'd', 'd', 'd.d'],
     ['(SELECT 1 AS `Order`, 2 AS extra) AS `order`', 'order', 'Order', '`order`.`Order`'],

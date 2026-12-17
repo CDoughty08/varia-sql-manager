@@ -6,24 +6,24 @@ namespace Varia.Backend.Language;
 
 /// <summary>Only a path whose effective defaults and temporary shadowing are known may reach a persistent
 /// index entry. A fully qualified path needs neither. Recheck the session before returning dependent facts.</summary>
-internal sealed record GoogleSqlHintContext(string? Project, string? Dataset, string? SessionEpoch)
+internal sealed record GoogleSqlHintContext(string? Project, string? Dataset, string? SessionEpoch, bool MayHaveTempTables)
 {
     internal static GoogleSqlHintContext Capture(LanguageContext context, string? project, BigQueryTabSession? session)
     {
-        if (session is null) return new(project, context.Dataset, null);
+        if (session is null) return new(project, context.Dataset, null, false);
         var epoch = session.StableHintEpoch();
         var id = session.Id;
         if (session.Connection.Id != context.ConnectionId || epoch is null ||
             session.DefaultProjectSet && session.DefaultProject != project || epoch != session.StableHintEpoch())
-            return new(null, null, epoch);
+            return new(null, null, epoch, true);
         // The temp list can omit tables from jobs before adoption, incomplete child listings or a capped list.
         // Until the session can prove its history complete, only a tab without a session can use one-part names.
-        return new(project, id is null ? context.Dataset : null, epoch);
+        return new(project, context.Dataset, epoch, id is not null);
     }
 
     internal (string Project, string Dataset, string Table)? Resolve(string[] path)
     {
-        if (path.Length is < 1 or > 3) return null;
+        if (path.Length is < 1 or > 3 || path.Length == 1 && MayHaveTempTables) return null;
         var table = path[^1];
         var dataset = path.Length > 1 ? path[^2] : Dataset;
         var project = path.Length > 2 ? path[^3] : Project;
@@ -45,7 +45,13 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
     private readonly Dictionary<(string Project, string Dataset, string Table, bool Routine), (Relation? Relation, Value Fallback)> owners = [];
     private readonly Dictionary<BigQuerySchema, int> counts = new(ReferenceEqualityComparer.Instance);
     private readonly bool countsRequested = request.Families.Contains("objectColumns");
-    private GoogleSqlHintContext? context;
+    // Keep the original session snapshot for the stale check. Only the script copy follows SET.
+    private GoogleSqlHintContext? context, script;
+    private GoogleSqlHintContext Snapshot => context ??= readContext();
+    private GoogleSqlHintContext Defaults => script ?? Snapshot;
+    internal void SetDataset(string? dataset) => script = Defaults with { Dataset = dataset };
+    internal void SetProject(string? project, bool reset) =>
+        script = Defaults with { Project = reset ? Snapshot.Project : project };
     private int visits = 250_000;
     private const int MaxSources = 64;
     private static readonly Value Missing = new(null, null, Reason: "incompleteMetadata");
@@ -197,8 +203,7 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
         if (alias is not null && label is null || Path(name) is not { } parts ||
             routine is not null && (parts.Length < 2 || !BqNames.IsRoutine(parts[^1]) ||
                 routine == "expression" && BuiltInPath(parts))) return null;
-        context ??= readContext();
-        if (context.Resolve(parts) is not { } path) { facts.Incomplete("unresolved"); return null; }
+        if (Defaults.Resolve(parts) is not { } path) { facts.Incomplete("unresolved"); return null; }
         var (relation, fallback) = FindOwner(path, routine ?? "relation");
         if (relation is null)
         {
@@ -223,8 +228,7 @@ internal sealed partial class GoogleSqlHintCatalog(BigQueryLookup? lookup, Func<
     {
         if (lookup is null) return new(null, Unresolved);
         if (Path(table) is not { } parts) return new(null, Unsupported);
-        context ??= readContext();
-        if (context.Resolve(parts) is not { } path) return new(null, Unresolved);
+        if (Defaults.Resolve(parts) is not { } path) return new(null, Unresolved);
         var (relation, fallback) = FindOwner(path, "table");
         return new(relation, fallback);
     }

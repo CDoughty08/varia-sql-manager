@@ -70,12 +70,15 @@ internal sealed partial class TsqlQueryHints
             if (depth >= QueryHintBuilder.MaxStarSources || sources.Count >= QueryHintBuilder.MaxStarSources) return false;
             switch (reference)
             {
-                case JoinTableReference join when join is QualifiedJoin or UnqualifiedJoin { UnqualifiedJoinType: UnqualifiedJoinType.CrossJoin }:
+                case JoinTableReference join when join is QualifiedJoin or UnqualifiedJoin { UnqualifiedJoinType: UnqualifiedJoinType.CrossJoin }
+                    or UnqualifiedJoin { SecondTableReference: InlineDerivedTable }:
                     return Collect(join.FirstTableReference, depth + 1) && Collect(join.SecondTableReference, depth + 1);
                 case JoinParenthesisTableReference parens:
                     return Collect(parens.Join, depth + 1);
                 case QueryDerivedTable { Alias: { } alias } derived when LocalShape(derived.QueryExpression, derived.Columns):
                     return Add(Span(derived), alias.Value, null);
+                case InlineDerivedTable { Alias: { } alias } inline when InlineShape(inline):
+                    return Add(Span(inline), alias.Value, null);
                 case NamedTableReference named:
                     var path = named.SchemaObject;
                     var name = path.BaseIdentifier.Value;
