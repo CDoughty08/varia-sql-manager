@@ -56,7 +56,8 @@ export interface PromptNoticeOptions {
  * A query's own prompt (its cost, safety or Run Mode prompt) is drawn over its own editor (docs/popout-windows.md, Query
  * output travels with its tab). One that opens out of sight (its tab not in view, its window not the one the user is in or
  * minimized, or the main window showing SSIS Studio) is told as a warning toast in the window the user is in, whose Show
- * goes to it; the toast goes when the prompt is answered or cancelled, or focus finds it. Returns the unsubscribe, which
+ * goes to it; the toast goes when the prompt is answered or cancelled, and when the user reaches it (`useQueryPromptFocus` takes it
+ * down by key once the prompt has focus on screen, in the window the user is in). Returns the unsubscribe, which
  * takes the toasts down too.
  */
 export function watchPromptNotices({ prompts, notifications, key, waitingFor, name, show }: PromptNoticeOptions): () => void {

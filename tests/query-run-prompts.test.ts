@@ -516,7 +516,9 @@ describe('A safety or Run Mode prompt that opens out of sight', () => {
     const { safetyPrompts, workbench } = makeWorkbench()
     const notifications = { notify: vi.fn(() => 1), dismissByKey: vi.fn() }
     // LiveService's page: hidden while main is minimized, though its document stays visible and reports focus.
-    const live = { page: { hidden: () => true, subscribe: () => () => {} } }
+    let hidden = true
+    const listeners = new Set<() => void>()
+    const live = { page: { hidden: () => hidden, subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } } } }
     vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     const view = mountQuery({ ...workbench, notifications, live } as unknown as Workbench, 't1')
     view.editor().focus()
@@ -526,9 +528,15 @@ describe('A safety or Run Mode prompt that opens out of sight', () => {
     // Focus waits on Cancel for the user's return, which does not take the notice down.
     expect(document.activeElement).toBe(button(view.safety()!, 'Cancel'))
     expect(notifications.dismissByKey).not.toHaveBeenCalled()
+    // Main restored: its page shows again (after its window's focus, which found it still hidden), and the user has found it.
+    window.dispatchEvent(new FocusEvent('focus'))
+    expect(notifications.dismissByKey).not.toHaveBeenCalled()
+    hidden = false
+    act(() => { listeners.forEach(listener => listener()) })
+    expect(notifications.dismissByKey).toHaveBeenCalledWith(safetyPromptNoticeKey('t1'), { silent: true })
   })
 
-  it('tells a Run Mode prompt in a minimized query window, and takes the notice down once focus finds the prompt', async () => {
+  it('tells a Run Mode prompt in a minimized query window, and takes the notice down once focus finds it on screen', async () => {
     const { multiExecutePrompts, workbench } = makeWorkbench()
     const notifications = { notify: vi.fn(() => 1), dismissByKey: vi.fn() }
     const popout = document.implementation.createHTMLDocument('Popout')
@@ -538,7 +546,12 @@ describe('A safety or Run Mode prompt that opens out of sight', () => {
     const { toasts } = watch(multiExecutePrompts, runModePromptNoticeKey, 'its Run Mode choice')
     await act(async () => { void multiExecutePrompts.ask(runModeRequest('pop')) })
     expect(toasts.get(runModePromptNoticeKey('pop'))?.message).toBe('Query pop is waiting for its Run Mode choice.')
-    act(() => { view.runMode()!.querySelector<HTMLInputElement>('input[type="radio"]:checked')!.focus() })
+    const chosen = () => view.runMode()!.querySelector<HTMLInputElement>('input[type="radio"]:checked')!
+    // Focus there while the window is still minimized is not the user finding it; once the window shows, it is.
+    act(() => { chosen().focus() })
+    expect(notifications.dismissByKey).not.toHaveBeenCalled()
+    Object.defineProperty(popout, 'visibilityState', { configurable: true, get: () => 'visible' })
+    act(() => { chosen().blur(); chosen().focus() })
     expect(notifications.dismissByKey).toHaveBeenCalledWith(runModePromptNoticeKey('pop'), { silent: true })
   })
 

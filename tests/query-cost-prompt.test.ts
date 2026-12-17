@@ -1054,6 +1054,19 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
     let answer!: Promise<CostPromptAnswer>
     await act(async () => { answer = costPrompts.ask(request('t1', 'noticed-project')) })
     expect(notifications.dismissByKey).not.toHaveBeenCalled()
+    // Focus it takes quietly in a window the user is not in leaves the notice: it is how they hear of the prompt.
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    focusQueryPrompt(view.host(), { raise: false })
+    expect(document.activeElement).toBe(button(view.form()!, 'Cancel'))
+    expect(notifications.dismissByKey).not.toHaveBeenCalled()
+    // The user comes to that window: found.
+    hasFocus.mockReturnValue(true)
+    window.dispatchEvent(new FocusEvent('focus'))
+    expect(notifications.dismissByKey).toHaveBeenCalledWith(costPromptNoticeKey('t1'), { silent: true })
+    hasFocus.mockRestore()
+    // Focus put there in the window the user is in: found at once.
+    notifications.dismissByKey.mockClear()
+    document.body.focus()
     focusQueryPrompt(view.host())
     expect(notifications.dismissByKey).toHaveBeenCalledWith(costPromptNoticeKey('t1'), { silent: true })
     await act(async () => { button(view.form()!, 'Cancel').click() })

@@ -180,14 +180,18 @@ export function useQueryPromptFocus({ tabId, host, place, shownId, announce, mem
   useEffect(() => {
     const element = host.current
     if (shownId === undefined || !element) return
-    const doc = element.ownerDocument
+    const doc = element.ownerDocument, view = doc.defaultView
+    // The user found it: a notice that it was waiting out of sight has done its work. Not for focus it took quietly in a
+    // window the user is not in (the notice is how they hear of it); once they come to that window, it has: its focus, or
+    // for the main window its page showing again (which may follow the focus).
+    const found = () => {
+      if (promptOnScreen(element) && userInWindow(doc) && promptLayerOf(element)?.contains(doc.activeElement)) notifications?.dismissByKey?.(noticeKey, { silent: true })
+    }
     const into = (event: FocusEvent) => {
       if (!promptLayerOf(element)?.contains(event.target as Node)) return
       focusIn.current = true
       memory?.noteFocus?.(shownId, true)
-      // The user found it: a notice that it was waiting out of sight has done its work. Not focus it took quietly in a
-      // window the user is not in (a minimized one): the notice is how they learn of it.
-      if (userInWindow(doc)) notifications?.dismissByKey?.(noticeKey, { silent: true })
+      found()
     }
     let live = true
     const forget = () => {
@@ -206,8 +210,12 @@ export function useQueryPromptFocus({ tabId, host, place, shownId, announce, mem
     }
     element.addEventListener('focusin', into)
     element.addEventListener('focusout', out)
+    view?.addEventListener('focus', found)
+    const stopPage = doc === mainDocument() ? page.current?.subscribe(found) : undefined
     return () => {
       live = false
+      view?.removeEventListener('focus', found)
+      stopPage?.()
       element.removeEventListener('focusin', into)
       element.removeEventListener('focusout', out)
       // Drawn no more while it asks, with focus in it (its tab hidden, or the query moving to another window): the memory

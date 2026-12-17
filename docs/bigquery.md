@@ -754,8 +754,9 @@ Messages).
   announced. One that opens out of sight (its tab not in view, its window not the one the user is
   in or is minimized, or the main window showing SSIS Studio) is told by a warning toast in the window the user is in,
   "*Query* is waiting for cost confirmation", whose **Show** goes to the query, restoring a minimized main window and,
-  from SSIS Studio, putting focus on this prompt as SQL Workbench returns; the toast goes when the prompt is focused or
-  answered. The query's safety confirmation and Run Mode prompt ([Multi-server queries](multi-server-query.md)) show,
+  from SSIS Studio, putting focus on this prompt as SQL Workbench returns; the toast goes when the prompt is answered, or
+  has focus in the window the user is in with its query in view (focus it took quietly in another window counts once the
+  user comes to that window). The query's safety confirmation and Run Mode prompt ([Multi-server queries](multi-server-query.md)) show,
   take focus and are told the same way; the Run Mode prompt takes focus on its chosen mode. The prompt takes focus when something focuses the query (Ctrl+Tab, Go to Query, Show, the Query Bar's Output hidden, a
   dialog or toast over it closing), also when its tab or window is only coming into view. While a query has a prompt, its tab shows a warning mark, "Waiting for cost confirmation", in place of the
   running spinner. Moving the query to another window while it asks keeps the prompt (except a column value list's, which answers
