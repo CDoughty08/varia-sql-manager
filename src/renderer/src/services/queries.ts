@@ -17,7 +17,7 @@ import type { Disposable } from '../core/types'
 import { applyMultiOutcomes, applyTargetStateEvent, initialMultiTargetStates, type MultiResultsSink, type MultiTargetIdentity, type MultiTargetLiveState } from '../results/multi-results-contract'
 import type { OutputViewName } from '../results/ResultsService'
 import type { CellCapLimits } from '../results/status'
-import { isQueryDocument, runsFresh, type SessionNotice } from '../documents'
+import { isQueryDocument, runsFresh, type BigQueryMode, type SessionNotice } from '../documents'
 import { DocumentService } from './documents'
 import { ClientStatisticsService } from '../statistics/ClientStatisticsService'
 import type { PlanExecutionContext, RetainedPlansService } from '../plans/RetainedPlansService'
@@ -146,6 +146,12 @@ export function liveQueryTransaction(query: QueryState | undefined, connection: 
 export function liveBigQuerySession(query: QueryState | undefined, connection: { readonly id: string; readonly lost?: true } | undefined): BigQuerySessionInfo | undefined {
   const session = query?.bigQuerySession
   if (connection && !connection.lost && session?.connectionId === connection.id) return session.info
+}
+/** The temp tables a query tab's BigQuery session holds, as its Session chip lists them: none in a tab that runs fresh. */
+export function bigQueryTabTempTables(id: string, documents: Pick<DocumentService, 'get'>, queries: QuerySnapshot, connections: { get(id: string): { readonly id: string; readonly lost?: true } | undefined }, mode: BigQueryMode): readonly string[] {
+  const tab = documents.get(id)
+  if (!tab || !isQueryDocument(tab) || runsFresh(tab, mode)) return []
+  return liveBigQuerySession(queries[id], tab.connectionId ? connections.get(tab.connectionId) : undefined)?.tempTables ?? []
 }
 /** How each tab's session ends after the user answered: its open transaction committed or rolled back first, or its
  *  BigQuery job left running or cancelled. Tabs it does not name have nothing to end. */

@@ -21,6 +21,7 @@
 - **BigQuery estimate hints.** See scan size, estimated price or estimate details beside a matching statement. Each has its own controls. Hints can use a verified output schema from the same dry run.
 - **Preview CTE data.** Inspect the SQL for a common table expression in SQL Server or BigQuery without copying its consumer. Run a verified read separately with a row limit you choose. Queries with unresolved columns stay inspection-only.
 - **BigQuery parameters.** See a bound parameter’s type beside a SELECT. Changing its type or value clears the document and statement estimates along with inline run links.
+- **Session temp tables in completion:** Completion in a BigQuery tab suggests the temp tables its session created, bare or after `_SESSION.`\.
 
 #### SQL Server & Object Explorer
 

@@ -97,6 +97,8 @@ export interface IndexCompletionOptions {
   readonly starProject?: (connectionId: string, project: string) => Promise<boolean>
   /** Reports a non-blocking error banner when an explicit one-click JIT hydration fails. */
   readonly reportError?: (message: string) => void
+  /** The temp tables the tab's BigQuery session holds (its Session chip's names), which the index never lists. */
+  readonly sessionTempTables?: (documentId: string) => readonly string[]
 }
 /** Lookups in flight at once across every editor: non-waiting completions cap at `inFlight` (4); waiting lookups
  *  (hover, Go To Definition, preview drawers) use their own `waitingInFlight` cap (2) so they never starve typing. */
@@ -318,6 +320,21 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
           if (meta) this.resolveMeta.set(monacoItem, meta)
           return monacoItem
         })
+
+        // The tab's session temp tables where a table name goes, bare or after `_SESSION.`: names only, no columns or preview.
+        const tempQualifier = read.site.kind === 'object' ? read.site.qualifier : undefined
+        if (tempQualifier && (!tempQualifier.length || (tempQualifier.length === 1 && tempQualifier[0].toUpperCase() === '_SESSION'))) {
+          const typedLower = typedUnquoted.toLowerCase()
+          // A default-dataset table or view of the same name inserts the same text, so it stays once; a CTE (named
+          // case-insensitively) shadows the temp table. Datasets and routines of that name are other objects.
+          const tables = new Set(list.items.filter(item => item.kind === 'table' || item.kind === 'view').map(item => item.label))
+          const ctes = new Set(list.items.filter(item => item.kind === 'cte').map(item => item.label.toLowerCase()))
+          for (const name of this.options.sessionTempTables?.(target.documentId) ?? []) {
+            if (tables.has(name) || ctes.has(name.toLowerCase()) || !name.toLowerCase().startsWith(typedLower)) continue
+            const insertText = read.word.quoted ? name.replace(/[\\`]/g, '\\$&') : quoteGoogleSqlName(name)
+            suggestions.push(suggestion(monaco, model, { label: name, kind: 'table', insertText, detail: 'Session temp table', sortText: `300:${name.toLowerCase()}`, filterText: name }, { insert, replace }, read.word, canExitBacktick))
+          }
+        }
 
         // Append deduplicated cross-project fuzzy table jump hits ranked Billing → ★ Starred → Recent → Discovered.
         if (jumpAnswer?.items.length && target.project) {
