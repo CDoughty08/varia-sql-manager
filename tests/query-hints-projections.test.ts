@@ -28,6 +28,41 @@ function labels(prefs: HintOverrides = {}, context: Partial<Omit<ProjectionConte
 const always = { 'textEditor.queryHints.defaultMode': 'always' } as const
 
 describe('inline query projection labels', () => {
+  it('aligns only trailing output sites and assigns ordinal references to their own statement', () => {
+    const first = 'INSERT T(dst, qty) SELECT 1 AS shown, 2;'
+    const second = 'SELECT SUBSTRING(code, 3, 4) FROM U ORDER BY 1'
+    const text = first + '\n' + second
+    const slot = (part: string) => ({ start: text.indexOf(part), end: text.indexOf(part) + part.length })
+    const name = (value: string) => ({ value, evidence: 'syntax' })
+    const conversion = { context: 'write', from: { base: 'int' }, to: { base: 'bigint' }, explicit: false, column: false }
+    const facts = queryHintGraphSchema(text).parse({
+      provider: 'sqlserver', isIncomplete: false, reasons: [], items: [
+        { id: 0, kind: 'scope', span: slot(first), destination: ['T'] },
+        { id: 1, kind: 'target', scope: 0, ordinal: 1, name: name('dst'), span: slot('dst') },
+        { id: 2, kind: 'target', scope: 0, ordinal: 2, name: name('qty'), span: slot('qty') },
+        { id: 3, kind: 'scope', parent: 0, span: slot('SELECT 1 AS shown, 2') },
+        { id: 4, kind: 'output', scope: 3, ordinal: 1, span: slot('1'), name: name('shown'), aliasEnd: slot('shown').end },
+        { id: 5, kind: 'output', scope: 3, ordinal: 2, span: slot('2') },
+        { id: 6, kind: 'conversion', scope: 3, span: slot('1'), conversion },
+        { id: 7, kind: 'conversion', scope: 3, span: slot('2'), conversion },
+        { id: 8, kind: 'scope', span: slot(second), returnsRows: true },
+        { id: 9, kind: 'output', scope: 8, ordinal: 1, span: slot('SUBSTRING(code, 3, 4)') },
+        { id: 10, kind: 'argument', scope: 8, span: slot('3'),
+          argument: { routine: 'builtIn', parameter: 'start', literal: true, sameName: false } },
+        { id: 11, kind: 'ordinal', scope: 8, output: 9, clause: 'orderBy', span: { start: text.length - 1, end: text.length } }
+      ], edges: [{ kind: 'assigns', from: 4, to: 1, evidence: 'syntax' }, { kind: 'assigns', from: 5, to: 2, evidence: 'syntax' }]
+    })
+    for (const caret of [0, text.length]) {
+      const result = projectionLabels(facts, { text, caret, selections: [], view: { provider: 'sqlserver' },
+        settings: { ...activeHintSettings.defaults, ...always, 'textEditor.queryHints.implicitConversion.mode': 'always' } })
+      expect(result.map(({ id, anchor, projection, statementScope }) => [id, anchor, projection, statementScope])).toEqual([
+        ['insertTarget', slot('shown').end, 3, 0], ['insertTarget', slot('2').end, 3, 0],
+        ['implicitConversion', slot('1').end, undefined, undefined], ['implicitConversion', slot('2').end, 3, 0],
+        ['argument', slot('3').end, undefined, undefined], ['ordinal', text.length, undefined, 8]
+      ])
+    }
+  })
+
   it('keeps GoogleSQL type levels balanced at every depth and applies casing after collapsing a level', () => {
     const nested = (depth: number, base = 'ARRAY<STRUCT<INT64, STRUCT<STRING>>>') => projectionLabels({
       ...graph, provider: 'bigquery', items: [
@@ -131,9 +166,45 @@ describe('inline query projection labels', () => {
   })
   it('retains the source expression but displays the type after the alias and before the next clause', () => {
     expect(labels().map(item => item.label)).toEqual(['varchar(64)', 'nullable', 'name'])
-    expect(labels()[0]).toMatchObject({ anchor: aliasEnd, projection: 0, span: { start, end: aliasEnd } })
+    expect(labels()[0]).toMatchObject({ anchor: aliasEnd, projection: 0, statementScope: 0, span: { start, end: aliasEnd } })
     expect(labels({}, { caret: 7 })[0]).toMatchObject({ label: 'tinyint', evidence: 'Indexed column', anchor: 8 })
     expect(labels(always).map(item => item.label)).toEqual(['tinyint', 'varchar(64)', 'nullable', 'name'])
+  })
+
+  it('keeps local projection alignment separate from statement ownership across nested and ordinal sites', () => {
+    const inner = 'SELECT a FROM t GROUP BY 1'
+    const cte = `c AS (SELECT a FROM (${inner}) d)`
+    const first = `WITH ${cte} SELECT a FROM c;`
+    const second = 'SELECT b FROM u ORDER BY 1'
+    const text = first + '\n' + second
+    const span = (part: string) => ({ start: text.indexOf(part), end: text.indexOf(part) + part.length })
+    const column = (part: string) => ({ start: span(part).start + 7, end: span(part).start + 8 })
+    const lastDigit = (part: string) => ({ start: span(part).end - 1, end: span(part).end })
+    const type = { value: { base: 'STRING' }, evidence: 'index' }
+    const input = queryHintGraphSchema(text).parse({ ...graph, provider: 'bigquery', items: [
+      { kind: 'scope', id: 0, span: span(first), returnsRows: true },
+      { kind: 'scope', id: 1, span: span(cte), parent: 0 },
+      { kind: 'scope', id: 2, span: span(inner), parent: 1 },
+      { kind: 'output', id: 3, scope: 2, ordinal: 1, form: 'column', span: column(inner), type,
+        nullable: { value: true, evidence: 'index' } },
+      { kind: 'ordinal', id: 4, scope: 2, output: 3, clause: 'groupBy', span: lastDigit(inner) },
+      { kind: 'scope', id: 5, span: span(second), returnsRows: true },
+      { kind: 'output', id: 6, scope: 5, ordinal: 1, form: 'column', span: column(second), type },
+      { kind: 'ordinal', id: 7, scope: 5, output: 6, clause: 'orderBy', span: lastDigit(second) }
+    ] })
+    const render = (caret: number, data = input) => projectionLabels(data, {
+      settings: { ...activeHintSettings.defaults, ...always }, text, caret, selections: [], view: { provider: 'bigquery' }
+    })
+    for (const caret of [column(inner).start, text.length]) {
+      const labels = render(caret)
+      expect(labels.map(item => [item.id, item.statementScope, item.projection])).toEqual([
+        ['outputType', 0, 2], ['nullability', 0, 2], ['ordinal', 0, undefined],
+        ['outputType', 5, 5], ['ordinal', 5, undefined]
+      ])
+      for (const label of labels.filter(item => item.id === 'ordinal')) expect(label).not.toHaveProperty('projection')
+    }
+    const missing = { ...input, items: input.items.filter(item => item.id !== 1) }
+    expect(render(0, missing).map(label => label.statementScope)).toEqual([5, 5])
   })
 
   it('keeps a T-SQL prefix alias visible in Smart while anchoring after the expression', () => {

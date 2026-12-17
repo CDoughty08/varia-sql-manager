@@ -120,7 +120,7 @@ function sliceLabels(run: QueryRunEvidence | RunPart, context: RunPresentation, 
   const add = (id: RunHint, label: string, evidence: string, snapshot?: string) => {
     const action = id === 'viewResults' || id === 'viewJob' ? context.action(id, index)
       : id === 'viewHistory' || id === 'viewPlan' ? context.action(id, snapshot) : undefined
-    labels.push({ statement: true, line: anchor.lineNumber, column: anchor.column, label: prefix + label, evidence: prefix + evidence, action,
+    labels.push({ kind: id, statement: true, line: anchor.lineNumber, column: anchor.column, label: prefix + label, evidence: prefix + evidence, action,
       icon: action !== undefined && settings['textEditor.queryHints.appearance.icons'] ? id === 'viewResults' ? 'output'
         : id === 'viewPlan' ? 'graph' : 'history' : undefined,
       priority: settings[`textEditor.queryHints.${id}.priority`] })

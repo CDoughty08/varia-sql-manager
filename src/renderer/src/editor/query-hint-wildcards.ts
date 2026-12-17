@@ -43,10 +43,11 @@ export class WildcardHints {
   private visible?: string
   private generation = 0
   private picker?: number
-  private readonly statements = new Map<number, Span>()
+  private readonly statements = new Map<number, { id: number, span: Span }>()
   constructor(private readonly context: Context) {
     for (const item of context.facts.items) if (item.kind === 'scope') {
-      this.statements.set(item.id, item.parent === undefined ? item.span : this.statements.get(item.parent) ?? item.span)
+      const root = item.parent === undefined ? item : this.statements.get(item.parent)
+      if (root) this.statements.set(item.id, root)
     }
   }
 
@@ -134,13 +135,14 @@ export class WildcardHints {
     const { model, current } = this.context
     const hasSelection = selections.some(s => s.start < s.end)
     const scopes = Array.from(this.statements.values())
-    const active = scopes.find(span => span.start <= caret && caret < span.end) ?? scopes.find(span => caret === span.end)
+    const active = scopes.find(({ span }) => span.start <= caret && caret < span.end) ?? scopes.find(({ span }) => caret === span.end)
     for (const site of this.sites) {
       const { star, columns, qualified } = site
       if (!columns.length) continue
       const { start, end } = star.span
       const scope = this.statements.get(star.scope)
-      const statement = !!scope && scope === active
+      if (!scope) continue
+      const statement = scope === active
       const selected = hasSelection && selections.some(s => s.start < s.end && s.start < end && s.end > start)
       const visible = (id: Family) => settings[`textEditor.queryHints.${id}.${qualified ? 'qualified' : 'bare'}`] &&
         showsHint(settings, id, view, { smart: true, current: statement, selected, hasSelection })
@@ -149,7 +151,9 @@ export class WildcardHints {
       const count = ordinalName(columns.length)
       const add = (id: Family, label: string, evidence: string, run?: QueryHintAction) => {
         const action = run ? actions.push(() => { if (current() && this.sites.includes(site)) return run() }) - 1 : undefined
-        result.push({ line: at.lineNumber, column: at.column, label, evidence, action, statement: !!run,
+        result.push({ kind: id, line: at.lineNumber, column: at.column, label, evidence, action, statement: !!run,
+          icon: action !== undefined && settings['textEditor.queryHints.appearance.icons'] ? id === 'starPreview' ? 'eye' : 'replace' : undefined,
+          ...(id === 'starCount' && { projection: star.scope, statementScope: scope.id }),
           priority: settings[`textEditor.queryHints.${id}.priority`] })
       }
       if (visible('starCount')) {

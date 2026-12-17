@@ -127,7 +127,7 @@ export function estimateLabels(evidence: BigQueryEstimateEvidence, context: Esti
   const explanation = evidence.faked ? 'The emulator did not provide a real estimate.' : bytes === undefined
     ? 'No scan estimate was reported.' : evidence.incomplete ? reason[evidence.incomplete] : 'The amount processed can change before execution.'
   const add = (id: CostHint, label: string, note: string, action?: number) => {
-    labels.push({ statement: true, line: anchor.lineNumber, column: anchor.column, label, evidence: note, action,
+    labels.push({ kind: id, statement: true, line: anchor.lineNumber, column: anchor.column, label, evidence: note, action,
       icon: action !== undefined && settings['textEditor.queryHints.appearance.icons'] ? 'info' : undefined,
       priority: settings[`textEditor.queryHints.${id}.priority`] })
   }

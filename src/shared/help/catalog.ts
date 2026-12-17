@@ -44,7 +44,8 @@ export const guideCatalog = {
   'query-hints': {
     title: 'Read query hints and revisit results',
     summary: 'Inspect SQL Server and BigQuery types, trace columns, preview CTEs, explore objects and revisit results, history and plans.',
-    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION', 'wildcard', 'Expand *', 'foreign key', 'composite key', 'EXEC', 'CALL', 'arguments', 'decimal', 'outer join', 'window functions', 'ARRAY', 'STRUCT', 'UNNEST', 'implicit conversion', 'narrowing', 'overflow', 'CTE', 'CTE preview', 'temporary table', 'Peek', 'last run', 'duration', 'view results', 'view job', 'result metadata', 'describe output schema', 'dry run', 'scan cost', 'scan size', 'batch', 'script', 'child jobs', 'view in history', 'actual plan', 'estimated plan', 'check plan', 'execution plan'],
+    keywords: ['query hints', 'codelens', 'inlay', 'inline', 'ordinal', 'ORDER BY', 'GROUP BY', 'visibility', 'GoogleSQL', 'trace', 'INSERT', 'VALUES', 'UNION', 'wildcard', 'Expand *', 'foreign key', 'composite key', 'EXEC', 'CALL', 'arguments', 'decimal', 'outer join', 'window functions', 'ARRAY', 'STRUCT', 'UNNEST', 'implicit conversion', 'narrowing', 'overflow', 'CTE', 'CTE preview', 'temporary table', 'Peek', 'last run', 'duration', 'view results', 'view job', 'result metadata', 'describe output schema', 'dry run', 'scan cost', 'scan size', 'batch', 'script', 'child jobs', 'view in history', 'actual plan', 'estimated plan', 'check plan', 'execution plan',
+      'appearance', 'color', 'opacity', 'font size', 'brackets', 'soft fill', 'alignment'],
     sections: [
       { id: 'read', title: 'Read labels beside a SELECT' },
       { id: 'choose', title: 'Choose which hints appear' },
@@ -73,7 +74,8 @@ export const guideCatalog = {
       { id: 'editor.clearQueryTrace', context: 'queryEditor' }
     ],
     settings: ['textEditor.queryHints.enabled', 'textEditor.queryHints.outputType.mode', 'textEditor.queryHints.nullability.mode',
-      'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align', 'textEditor.queryHints.insertTarget.mode',
+      'textEditor.queryHints.appearance.hideEditing', 'textEditor.queryHints.typingPause',
+      'textEditor.queryHints.ordinal.mode', 'textEditor.queryHints.appearance.align', 'textEditor.queryHints.appearance.style', 'textEditor.queryHints.insertTarget.mode',
       'textEditor.queryHints.setMapping.mode', 'textEditor.queryHints.trace.mode', 'textEditor.queryHints.trace.trigger',
       'textEditor.queryHints.lineage.mode', 'textEditor.queryHints.setMapping.byName',
       'textEditor.queryHints.starCount.mode', 'textEditor.queryHints.starPreview.mode', 'textEditor.queryHints.starAction.mode',
@@ -114,7 +116,8 @@ export const guideCatalog = {
       'src/renderer/src/editor/query-hint-runs.ts', 'src/renderer/src/services/query-run-evidence.ts', 'backend/Varia.Backend/QueryRunEvidence.cs', 'backend/Varia.Backend/QueryRunEvidence.Batches.cs',
       'src/renderer/src/editor/query-hint-cte.ts', 'src/shared/query-hints/cte-preview.ts',
       'src/renderer/src/bigquery/BigQueryPlanService.ts', 'backend/Varia.Backend/BigQuery/BigQueryJobPlan.cs',
-      'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx']
+      'src/renderer/src/editor/query-hint-renderer.ts', 'src/shared/settings/query-hints.ts', 'src/renderer/src/settings/QueryHintOptions.tsx',
+      'src/renderer/src/settings/QueryHintAppearance.tsx', 'src/shared/settings/query-hint-appearance.ts', 'src/shared/theme/query-hints.ts']
   },
   'query-output': {
     title: 'Keep each query with its output', summary: 'Show two queries side by side, resize their output and find missing results, messages or plans.',

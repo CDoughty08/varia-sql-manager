@@ -634,6 +634,15 @@ export const editorSurface = scope => scope.locator('.monaco-editor[role="code"]
 export const editorTextbox = scope => editorSurface(scope).locator('[role="textbox"]')
 export const editorViewLines = scope => editorSurface(scope).locator('.view-lines')
 export const queryHintLabels = scope => editorViewLines(scope).locator('.query-hint-inline')
+export const queryHintSeams = scope => queryHintLabels(scope).evaluateAll(parts => parts.slice(1).map((span, index) => {
+  const before = parts[index]
+  return {
+    gap: span.getBoundingClientRect().left - before.getBoundingClientRect().right,
+    radius: [getComputedStyle(before).getPropertyValue('--hint-right-radius').trim(),
+      getComputedStyle(span).getPropertyValue('--hint-left-radius').trim()],
+    margin: getComputedStyle(span).marginInlineStart
+  }
+}))
 const traceStyles = { background: '.query-hint-trace-background', outline: '.query-hint-trace-outline', underline: '.query-hint-trace-underline' }
 export const queryTraceHighlights = (scope, style) => editorSurface(scope).locator(traceStyles[style])
 export const queryHintActions = scope => editorSurface(scope).locator('.query-hint-action')
@@ -677,6 +686,10 @@ export function queryHintOptions(window) {
     dialog, heading: optionsHeading(dialog),
     page: id => dialog.locator(`[data-page="textEditor.queryHints.${id}"]`),
     control: id => dialog.locator(`[data-setting="textEditor.queryHints.${id}"]`),
+    hintKind: dialog.getByRole('combobox', { name: 'Hint to customize', exact: true }),
+    appearance: dialog.getByRole('group', { name: 'Customize a hint', exact: true }),
+    hintPreview: type => dialog.locator(`[data-hint-preview="${type}"]`),
+    themePreview: name => dialog.getByRole('group', { name: name + ' preview', exact: true }),
     button: name => dialog.getByRole('button', { name, exact: true }),
     preset: dialog.getByRole('combobox', { name: 'Visibility preset', exact: true }),
     preview: dialog.getByRole('table', { name: 'Preset preview', exact: true }),

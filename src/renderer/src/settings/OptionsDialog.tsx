@@ -20,6 +20,7 @@ import {
 } from './options-form'
 import { applicableOptions, editHints, editOptions, followOptions, optionsWrite, resolveOptionsConflict, startOptionsEdit } from './options-edit'
 import { effectiveModeSummary, HintActions, HintPresets, OptionsConflict } from './QueryHintOptions'
+import { appearanceHint, appearanceResults, defaultHintText, hintAppearancePage, MatchingHints, otherHintLayout, QueryHintAppearance, type AppearanceMatches, type LabelId } from './QueryHintAppearance'
 import type { QueryHintDraft } from './query-hint-draft'
 import PropertyGrid, { controlId } from './PropertyGrid'
 import { propertyGridAttribute } from './grid-rows'
@@ -364,6 +365,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const [browseScope, setBrowseScope] = useState<'all' | 'page'>('page')
   const [monacoSection, setMonacoSection] = useState<string>('all')
   const [showMonacoPreview, setShowMonacoPreview] = useState(true)
+  const [appearanceId, setAppearanceId] = useState<LabelId>(() => appearanceHint(setting) ?? 'outputType')
   const [focused, setFocused] = useState<string>()
   const [hoverStore] = useState(createHoverStore)
   const [focusSeq, setFocusSeq] = useState(0)
@@ -466,6 +468,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       readonly pageId: string
       readonly path: string
       readonly settings: readonly SettingRow[]
+      readonly appearance?: AppearanceMatches
       readonly hidden?: readonly SettingDef[]
       readonly showTheme: boolean
       readonly showShortcuts: boolean
@@ -476,7 +479,9 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
         const showTheme = entry.matchTheme && (!modifiedOnly || unsavedTheme)
         const showShortcuts = entry.matchShortcuts && (!modifiedOnly || stagedShortcuts > 0)
         if (!list.length && !showTheme && !showShortcuts) continue
-        items.push({ pageId: entry.page.id, path: entry.path, settings: list.map(def => settingRow(def, draft)), showTheme, showShortcuts })
+        const settings = list.map(def => settingRow(def, draft))
+        const results = !modifiedOnly && entry.page.id === hintAppearancePage ? appearanceResults(settings, appearanceId) : { settings }
+        items.push({ pageId: entry.page.id, path: entry.path, ...results, showTheme, showShortcuts })
       }
       return items
     }
@@ -490,7 +495,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       items.push({ pageId: node.id, hidden, path: pagePath(node.id).map(item => item.title).join(' › '), settings: list.map(def => settingRow(def, draft)), showTheme, showShortcuts })
     }
     return items
-  }, [showingUnified, searchResult, modifiedOnly, unsavedSet, unsavedTheme, stagedShortcuts, draft, focused, platform, applicable, hiddenEdits])
+  }, [showingUnified, searchResult, modifiedOnly, unsavedSet, unsavedTheme, stagedShortcuts, draft, focused, platform, applicable, hiddenEdits, appearanceId])
 
   const pendingSettings = useMemo(() => pendingSettingsCount(stored, draft), [stored, draft])
   const themePatch = themeState ? themePatchFrom(storedTheme, themeDraft) : undefined
@@ -517,11 +522,16 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   useEffect(() => () => { clearPreview() }, [])
 
   const firstRequest = useRef(request)
+  const focusRow = useCallback((key: SettingKey) => {
+    const id = appearanceHint(key)
+    if (id) setAppearanceId(id)
+    setFocused(key)
+  }, [])
   useEffect(() => {
     if (request === firstRequest.current || !request.open) return
     firstRequest.current = request
     if (request.page && pageById(request.page)) showPage(request.page)
-    if (request.setting) { setMonacoSection('all'); focusSetting.current = request.setting; setFocusSeq(seq => seq + 1); setFocused(request.setting) }
+    if (request.setting) { setMonacoSection('all'); focusSetting.current = request.setting; setFocusSeq(seq => seq + 1); focusRow(request.setting) }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request])
 
@@ -544,6 +554,11 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   }
   const showPage = (id: string, node = firstPage(id)) => {
     const target = firstPage(id)
+    if (target === hintAppearancePage && showingUnified) {
+      const matches = unifiedEntries.find(entry => entry.pageId === target)?.settings.map(row => appearanceHint(row.key))
+      const first = matches?.find(kind => kind !== undefined)
+      if (first && !matches?.includes(appearanceId)) setAppearanceId(first)
+    }
     setPage(target)
     setTreeFocus(node)
     setBrowseScope('page')
@@ -588,7 +603,6 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   }
   const storedRef = useRef(stored)
   storedRef.current = stored
-  const focusRow = useCallback((key: SettingKey) => setFocused(key), [])
   const hoverRow = useCallback((key: SettingKey) => hoverStore.set(key), [hoverStore])
   const leaveRow = useCallback((key: SettingKey) => hoverStore.clear(key), [hoverStore])
   const focusGridRow = useCallback((key: string) => setFocused(key), [])
@@ -618,6 +632,12 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     setErrors(new Map()); setError(''); setAppliedNotice(false); setConfirmClose(false)
   }
 
+  const selectAppearance = (id: LabelId) => {
+    setAppearanceId(id)
+    setFocused(undefined)
+    hoverStore.set(undefined)
+  }
+
   const commit = async (keepOpen: boolean) => {
     if (saving) return
     const latest = followOptions(edit, settings.getSnapshot().values, settings.getStoredSnapshot())
@@ -629,7 +649,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       showPage(first.page)
       focusSetting.current = first.key
       setFocusSeq(seq => seq + 1)
-      setFocused(first.key)
+      focusRow(first.key)
       setError('')
       setConfirmClose(false)
       return
@@ -836,6 +856,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
             : <div className="options-form options-search-results">
               {unifiedEntries.map(entry => <div key={entry.pageId} className="options-search-group">
                 <button type="button" className="options-search-crumb" onClick={() => showPage(entry.pageId)}>{entry.path} ›</button>
+                {entry.appearance && <MatchingHints {...entry.appearance} onSelect={selectAppearance} />}
                 {entry.showTheme && themeState && <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, themeState.active.type)} highlight={highlight} onChange={previewThemePreference} onCommand={runThemeCommand} />}
                 {entry.settings.length > 0 && <div className="options-grid">
                   {entry.settings.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} showDescriptionSnippet={!!searchResult} effective={effectiveModeSummary(hints, row.key)}
@@ -894,7 +915,14 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                   {showMonacoPreview && <MonacoAdvancedPreview draft={draft} theme={themeState?.active} />}
                 </div>}
                 {form.page.id === 'textEditor.sqlFormatting' && <SqlFormattingStudio draft={draft} theme={themeState?.active} />}
-                {groups(visibleGroups)}
+                {form.page.id === hintAppearancePage ? <>
+                  {groups([{ label: 'Label defaults', rows: visibleRows.filter(defaultHintText) }])}
+                  <QueryHintAppearance id={appearanceId} hints={hints} draft={draft} errors={errors} onChange={change}
+                    onFocus={focusRow} onHover={hoverRow} onLeave={leaveRow}
+                    onSelect={selectAppearance}
+                    onReset={() => changeHints(next => next.reset({ id: appearanceId, page: hintAppearancePage }))} />
+                  {groups([{ label: 'Layout and visibility', rows: visibleRows.filter(otherHintLayout) }])}
+                </> : groups(visibleGroups)}
                 {form.page.id === 'textEditor.queryHints.general' && <HintPresets hints={hints} onEdit={changeHints} />}
                 {form.page.id === 'environment.network' && <ProxySignInSection server={String(draft['environment.network.proxyServer'])} usesServer={usesProxyServer(draft)} />}
                 {form.page.id === 'environment.queryHistory' && <QueryHistoryOptionsSection />}

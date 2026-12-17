@@ -33,8 +33,9 @@ FROM staging.Contacts AS s;
 
 With tracing also enabled, moving the caret to `s.LastName` should highlight `FirstName` and the corresponding
 item in each UNION branch, if present.
-Turning off destination labels should leave tracing and narrowing available. Bracketed annotations above are display
-text only. Executing, saving, copying, searching, formatting and undoing must operate on the original SQL.
+Turning off destination labels should leave tracing and narrowing available. This example uses the Brackets
+style. The editor draws every label separately from the SQL. Executing, saving, copying, searching, formatting
+and undoing must operate on the original text.
 
 ## Existing features to preserve
 
@@ -105,11 +106,15 @@ commands and the accessible context menu. Preserve selections and editor focus.
   write must retain the draft and report the affected keys. Test simultaneous same-key edits, resets, and independent
   changes in two windows, including a write after renderer reconciliation.
   Presets cannot change privacy, safety, spending, connections, history or the settings of another feature.
-- Provide density settings for inline and statement hints separately. Allow compact or full names, bracketed or plain
-  text, inline or aligned columns, maximum alignment gap, maximum labels per line, maximum width, bounded font size
-  and opacity, hover detail, and hiding hints on the caret line or while editing. Support a configurable typing pause
-  and hold gesture. Respect theme contrast, the 11 px floor and existing keyboard conflicts. Keep a command alternative
-  to holding keys. Ctrl+Shift or ⌘+Shift already previews execution scope.
+- Give all 38 kinds of text labels shared defaults for style, font size and opacity. Start with **Soft fill**,
+  12 px and 85%. Also offer **Middle dot**, **Angle marks**, **Plain text** and **Brackets**. Allow each kind to
+  inherit or override each choice independently and to set separate dark and light colours. Keep `trace` as a
+  separate highlight on SQL ranges. Changing appearance must preserve visibility and action permissions.
+- Provide density settings for inline and statement hints separately. Allow compact or full names, inline or aligned
+  columns, maximum alignment gap, maximum labels per line, maximum width, hover detail and hiding hints on the
+  caret line or while editing. Support a configurable typing pause and hold gesture. Respect theme contrast,
+  the 11 px floor and existing keyboard conflicts. Keep a command alternative to holding keys. Ctrl+Shift or
+  ⌘+Shift already previews execution scope.
 - Each hint can additionally restrict scope to the active statement or visible selection, choose brief or detailed
   labels and set a display priority. Where relevant, expose the more specific options below. When the line fills,
   retain the highest-priority items and expose the rest through a single accessible overflow action. Turning a hint
@@ -129,7 +134,9 @@ boolean rules. Test identical applicability in regular, Search and Modified view
 | `textEditor.queryHints.outputType.bigquery.mode` | `onDemand` | Show BigQuery types on request |
 | `textEditor.queryHints.nullability.mode` | `off` | Keep types and hide nullable markers |
 | `textEditor.queryHints.insertTarget.mode` | `statement` | Only map the current INSERT |
-| `textEditor.queryHints.appearance.align` | `true` | Align compatible consecutive projections |
+| `textEditor.queryHints.appearance.align` | `statement` | Align output and ordinal hints within each statement |
+| `textEditor.queryHints.appearance.style` | `softFill` | Tint the background of labels that inherit the shared style |
+| `textEditor.queryHints.outputType.appearance.style` | `brackets` | Show `[tinyint]` without changing the style of other hints |
 | `textEditor.queryHints.run.mode` | `off` | Omit the Run action and keep output links |
 
 Keep keys within five segments and 96 characters. Preserve typed literal key unions and stable ID names even if
@@ -406,8 +413,10 @@ model reuse with identical URI/version or line count, and rebind. Account for Mo
 Verify caret and scroll stability. Use one renderer per fact.
 
 Place a muted hint after an alias and trailing comma, before a line comment. With leading commas attach to the expression
-on its own line. Align only consecutive single-item lines within a projection, using measured editor columns. Fall back
-to compact placement for tabs, multiple items per line, wrap, narrow windows and excessive padding. Never insert
+on its own line. By default, align trailing projection and ORDER BY or GROUP BY ordinal hints within each statement.
+Let users align across queries in the same editor, align only consecutive outputs in each projection, or turn alignment off.
+Measure editor columns and line up additional labels where space permits. Fall back to compact placement
+for tabs, multiple items per line, wrap, narrow windows and excessive padding. Never insert
 alignment spaces into the model. Keep actions out of selection, text hit-testing, drag operations, model ranges and
 SQL. Check zoom, folds, sticky scroll, IME composition, multi-cursor edits and very wide glyphs. Maintain the
 11 px hint floor even with 8 px editor text. Tag hint hits and exclude them from `bindDefinitionPointer` hover
@@ -585,7 +594,7 @@ titles and anchor lines while a picker is open. Recheck editor, model and anchor
 
 [H01–08 · First release](#foundation-and-first-release) · [H09–11 · Scope and stars](#scopes-and-wildcard-expansion) ·
 [H12–18 · Inference](#metadata-and-inference) · [H19–25 · Execution](#execution-and-provider-evidence) ·
-[H26–28 · Integrations](#external-integrations)
+[H26–28 · Integrations](#external-integrations) · [H29 · Appearance](#label-appearance)
 
 Each H number is one mergeable PR. Tables list **direct prerequisites**. Each arrow requires the source to land
 before the destination. Repeated nodes represent the same PR. H01 starts both paths. H07 is the first usable
@@ -714,6 +723,21 @@ flowchart LR
 | H26 | H10 | Adapt the BigQuery wide-table advisory to shared expansion, preserving existing settings. Prove no duplicate action, extra lookup or bypassed confirmation. |
 | H27 | H22 | Add the value-free parameter adapter to H22 and its H20/H21 dependencies. Connect cost, analysis, execution and link identities. Prove value-only edits invalidate evidence and no values enter hint state. |
 | H28 | H21 | Add BigQuery `viewPlan` via the existing viewer. Verify matching job ownership, scope and location, click-only metadata and absent child plans. |
+
+### Label appearance
+
+```mermaid
+flowchart LR
+  H11["H11 · Star lineage"] --> H29["H29 · Label appearance"]
+  H25["H25 · Multiple results"] --> H29
+  H26["H26 · BQ advisory"] --> H29
+  H27["H27 · Parameters"] --> H29
+  H28["H28 · BQ plan link"] --> H29
+```
+
+| PR | Requires | Change and merge check |
+| --- | --- | --- |
+| H29 | H11, H25, H26, H27, H28 | Replace the brackets toggle with five styles for all 38 label kinds. Verify per-kind inheritance, reset and contrast previews in both themes. Check mixed styles, clipping, keyboard access and unchanged SQL across editor windows. |
 
 **Merge rules.** Run both standalone and combined tests as the second
 half of each combination lands. In particular, H11 with H17 must prove typed star risks, H10 with H12 must

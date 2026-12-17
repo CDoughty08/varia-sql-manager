@@ -6,7 +6,7 @@ import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
 import { describeLimits } from '../../../shared/query-hints/describe'
 import { requestsHint, resolveHintMode, showsHint, type HintView } from '../../../shared/query-hints/visibility'
 import type { SettingsValues } from '../../../shared/settings/catalog'
-import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, supportsActiveHint, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
+import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, minimumHintTypingPause, supportsActiveHint, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
 import { Emitter } from '../core/events'
 import type { KeyDownEvent } from '../core/keybindings'
 import type { Disposable } from '../core/types'
@@ -16,7 +16,7 @@ import type { QueryRunEvidence, QueryRunEvidenceService } from '../services/quer
 import type { DescribeOutputService, DescribeOwner } from '../languages/DescribeOutputService'
 import { monacoEscapeContextKeys, peekCardContextKey } from '../languages/EditorPeekService'
 import { hasHintText, QueryHintsService, type QueryHintDemand } from '../languages/QueryHintsService'
-import { limitHintLabels, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
+import { hintLayoutBytes, limitHintLabels, type QueryHintAppearance, type QueryHintLabel } from './query-hint-layout'
 import { queryHintActions, type QueryHintAction } from './query-hint-actions'
 import { batchResults, isRunHint, runLabels, runOptions, runLinks, runOverlay } from './query-hint-runs'
 import { StatementReview } from './QueryRunReview'
@@ -95,6 +95,7 @@ interface Slot {
   batchPicker?: { run: QueryRunEvidence, current(): boolean }
   inspection?: { session: number, local: boolean }
   labels?: readonly QueryHintLabel[]
+  layoutLimited?: boolean
   cteAtCaret?: { current(): boolean, run: QueryHintAction }
   stars?: WildcardHints
   wideApproval?: object
@@ -114,7 +115,8 @@ const appearance = (values: SettingsValues): QueryHintAppearance => ({
   fontSize: values['textEditor.queryHints.appearance.fontSize'],
   maxWidth: values['textEditor.queryHints.appearance.maxWidth'],
   hideCaret: values['textEditor.queryHints.appearance.hideCaret'],
-  brackets: values['textEditor.queryHints.appearance.brackets'],
+  style: values['textEditor.queryHints.appearance.style'],
+  overrides: values,
   opacity: values['textEditor.queryHints.appearance.opacity'],
   hover: values['textEditor.queryHints.appearance.hover']
 })
@@ -127,9 +129,9 @@ const sameBatchResults = (opened: QueryRunEvidence, live?: QueryRunEvidence) =>
 const sameLabels = (items: readonly QueryHintLabel[], previous?: readonly QueryHintLabel[]) =>
   previous?.length === items.length && items.every((label, i) => {
     const old = previous[i]
-    return old.line === label.line && old.column === label.column && old.label === label.label &&
+    return old.kind === label.kind && old.line === label.line && old.column === label.column && old.label === label.label &&
       old.evidence === label.evidence && old.priority === label.priority && old.projection === label.projection &&
-      old.statement === label.statement && old.action === label.action && old.icon === label.icon
+      old.statementScope === label.statementScope && old.statement === label.statement && old.action === label.action && old.icon === label.icon
   })
 const heldKeys = (event: KeyDownEvent, gesture: SettingsValues['textEditor.queryHints.hold']) =>
   !event.metaKey && event.altKey && !event.getModifierState?.('AltGraph') &&
@@ -244,7 +246,10 @@ export class QueryHintController implements Disposable {
       }),
       settings.subscribe(() => {
         const next = settings.getSnapshot()
-        const repaint = activeHintSettings.definitions.some(({ key }) => previous.values[key] !== next.values[key])
+        // A timing change only retimes queued work in sync. Current labels and their actions stay valid.
+        const changed = activeHintSettings.definitions.filter(({ key }) => previous.values[key] !== next.values[key] &&
+          key !== 'textEditor.queryHints.typingPause' && key !== 'textEditor.queryHints.appearance.hideEditing')
+        const reconfigure = changed.some(({ page }) => page !== 'textEditor.queryHints.appearance')
         const estimates = previous.values['queryExecution.bigQuery.costThreshold'] !== next.values['queryExecution.bigQuery.costThreshold'] ||
           previous.values['queryExecution.bigQuery.showCost'] !== next.values['queryExecution.bigQuery.showCost'] ||
           previous.values['textEditor.googleSql.dryRunDiagnostics'] !== next.values['textEditor.googleSql.dryRunDiagnostics']
@@ -252,8 +257,12 @@ export class QueryHintController implements Disposable {
           for (const slot of this.slots.values()) this.release(slot)
         }
         previous = next
-        if (estimates && !repaint) this.refreshEstimates()
-        this.sync(repaint)
+        // Retire old buttons immediately, without losing a pinned trace or its
+        // wildcard evidence when only the label presentation changed.
+        if (changed.length && !reconfigure) {
+          for (const slot of this.slots.values()) if (slot.binding) this.refreshLabels(slot)
+        } else if (estimates && !reconfigure) this.refreshEstimates()
+        this.sync(reconfigure)
       }),
       this.service.subscribe(() => {
         for (const slot of this.slots.values()) this.present(slot)
@@ -433,7 +442,7 @@ export class QueryHintController implements Disposable {
    * Keep the graph identity so a subsequent eviction still retires the trace before paint. */
   private refreshEvidence(slot: Slot, run: QueryRunEvidence | undefined) {
     const facts = slot.facts
-    this.clearLabels(slot, true)
+    this.clearLabels(slot, 'localInspection')
     slot.facts = facts
     slot.run = run
     this.queue(slot)
@@ -474,7 +483,8 @@ export class QueryHintController implements Disposable {
     // visibility remains independent of requesting this prerequisite for an estimate.
     if (binding.provider === 'bigquery' && !families.includes('ordinal') && this.estimateOptions(binding.id).enabled) families.push('ordinal')
     if (!families.length) return
-    return { families, settingsRevision: revision, typingPause: values['textEditor.queryHints.typingPause'], analysisKey: binding.key }
+    const typingPause = values['textEditor.queryHints.appearance.hideEditing'] ? values['textEditor.queryHints.typingPause'] : minimumHintTypingPause
+    return { families, settingsRevision: revision, typingPause, analysisKey: binding.key }
   }
 
   private read(id: string): Demand {
@@ -621,15 +631,37 @@ export class QueryHintController implements Disposable {
     this.clearLabels(slot)
   }
 
-  private clearLabels(slot: Slot, keepLocal = false) {
-    if (!keepLocal || !slot.inspection?.local) this.closeInspection(slot)
-    if (slot.frame !== undefined) slot.page.defaultView?.cancelAnimationFrame(slot.frame)
-    slot.frame = undefined
+  private clearLabels(slot: Slot, keep?: 'localInspection' | 'pendingFrame') {
+    if (keep !== 'localInspection' || !slot.inspection?.local) this.closeInspection(slot)
+    if (keep !== 'pendingFrame' && slot.frame !== undefined) {
+      slot.page.defaultView?.cancelAnimationFrame(slot.frame)
+      slot.frame = undefined
+    }
     clearTimeout(slot.clock)
     slot.clock = undefined
     slot.view?.dispose()
     slot.view = slot.facts = slot.labels = slot.run = undefined
+    slot.layoutLimited = false
     slot.cteAtCaret = undefined
+  }
+
+  // Expire old actions immediately, keeping the graph identity so that a subsequent
+  // eviction still retires any trace and wildcard mappings before paint.
+  private refreshLabels(slot: Slot, evicted = false) {
+    const { facts, run } = slot
+    // A pending frame also reconciles the trace after a caret move or wildcard eviction.
+    this.clearLabels(slot, evicted ? 'pendingFrame' : undefined)
+    slot.facts = facts
+    slot.run = run
+    slot.cursor = undefined
+    if (evicted) {
+      // Keep independently charged facts and mappings, but never retry in the eviction loop.
+      slot.wideApproval = undefined
+      slot.layoutLimited = true
+      slot.stars?.closePicker()
+      return
+    }
+    this.queue(slot)
   }
 
   private present(slot: Slot) {
@@ -698,7 +730,10 @@ export class QueryHintController implements Disposable {
     if (slot.stars?.resolving) slot.trace.retire()
     else if (graph && slot.demand?.families.includes('trace')) slot.trace.update(graph, values, view, facts)
     const unchanged = slot.facts === facts && slot.run === run && slot.cursor === cursor
-    if (unchanged && slot.labels) return
+    if (unchanged && slot.labels) {
+      describe.hintBudget.touch(slot.labels)
+      return
+    }
     slot.cursor = cursor
     const actions: QueryHintAction[] = []
     const text = model.getValue()
@@ -722,9 +757,9 @@ export class QueryHintController implements Disposable {
     }
     const overlay = params && facts ? parameterOverlay(facts, slot.parameters?.proof, verified) : verified
     const context = { text, caret, selections, settings: values, view, overlay }
-    const items: QueryHintLabel[] = graph ? projectionLabels(graph, context).map(({ anchor, label, evidence, projection, priority }) => {
+    const items: QueryHintLabel[] = graph ? projectionLabels(graph, context).map(({ id: kind, anchor, label, evidence, projection, statementScope, priority }) => {
       const { lineNumber, column } = model.getPositionAt(anchor)
-      return { line: lineNumber, column, label, evidence, projection, priority }
+      return { kind, line: lineNumber, column, label, evidence, statementScope, ...projection !== undefined && { projection }, priority }
     }) : []
     const current = () => slot.labels === items && slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
       model.getVersionId() === version && slot.run === run && (!slot.demand || this.service.get(model) === facts)
@@ -760,7 +795,7 @@ export class QueryHintController implements Disposable {
       slot.wideApproval = wide.length ? approval : undefined
       items.push(...wide)
     }
-    if (facts) for (const { anchor, label, evidence, priority, action, icon } of inspectionLabels(facts, context)) {
+    if (facts) for (const { id: kind, anchor, label, evidence, priority, action, icon } of inspectionLabels(facts, context)) {
       const { lineNumber, column } = model.getPositionAt(anchor)
       const index = action && actions.push(() => activateInspection(action, {
         // Once opened, a local schema or references picker depends only on this same graph and
@@ -768,7 +803,7 @@ export class QueryHintController implements Disposable {
         editor, model, provider: binding.provider, current: action.kind === 'peek' ? authorized : localInspectionCurrent,
         picker: session => { slot.inspection = session === undefined ? undefined : { session, local: true } }
       }, this.deps)) - 1
-      items.push({ line: lineNumber, column, statement: true, label, evidence, priority, action: index, icon })
+      items.push({ kind, line: lineNumber, column, statement: true, label, evidence, priority, action: index, icon })
     }
     const holdInspection = estimate && root && cost && estimate.kind === 'statement'
       ? () => cost.holdStatementEstimate(binding.id, model, estimate) : undefined
@@ -801,6 +836,7 @@ export class QueryHintController implements Disposable {
           const full = values['textEditor.queryHints.appearance.statementDensity'] === 'full'
           const details = values['textEditor.queryHints.describeSchema.detail'] === 'detailed'
           items.push({
+            kind: 'describeSchema',
             line: lineNumber, column, statement: true, priority: values['textEditor.queryHints.describeSchema.priority'],
             icon: values['textEditor.queryHints.appearance.icons'] ? 'symbol-structure' : undefined,
             label: (full ? 'Describe output schema' : 'Describe schema') + (details ? ' · SQL Server' : '') + '…',
@@ -864,8 +900,9 @@ export class QueryHintController implements Disposable {
         ?? facts.executions.find(({ span }) => caret === span.end && (caret === text.length || /[\s;]/.test(text[caret])))
       for (const anchor of facts.executions) {
         const { start } = anchor.span
+        const isActive = active === anchor
         if (values['textEditor.queryHints.run.readsOnly'] && !anchor.verifiedRead ||
-          !showsHint(values, 'run', view, { smart: true, current: active === anchor,
+          !showsHint(values, 'run', view, { smart: isActive, current: isActive,
             hasSelection: false, selected: false })) continue
         const { lineNumber: line, column } = model.getPositionAt(start)
         // Prove just the selected statement when an unrelated statement has unset bindings or
@@ -875,7 +912,7 @@ export class QueryHintController implements Disposable {
         const kind = anchor.kind.toUpperCase()
         const label = mode === 'short' ? 'Run' : mode === 'statement' ? 'Run this statement' : 'Run ' + kind
         const detailed = values['textEditor.queryHints.run.detail'] === 'detailed'
-        items.push({ line, column, statement: true, label: detailed ? label + ' · column ' + column : label,
+        items.push({ kind: 'run', line, column, statement: true, label: detailed ? label + ' · column ' + column : label,
           evidence: 'Review ' + kind + ' at line ' + line + ', column ' + column + ' before execution',
           icon: values['textEditor.queryHints.appearance.icons'] ? 'play' : undefined,
           priority: values['textEditor.queryHints.run.priority'],
@@ -904,6 +941,7 @@ export class QueryHintController implements Disposable {
         const rows = values['textEditor.queryHints.ctePreview.rows']
         const detail = values['textEditor.queryHints.ctePreview.detail'] === 'detailed'
         const label: QueryHintLabel = {
+          kind: 'ctePreview',
           line, column, statement: true, label: 'Preview CTE ' + anchor.name + (detail ? ' · up to ' + rows + (rows === 1 ? ' row' : ' rows') : ''),
           evidence: 'Review the generated SQL for ' + anchor.name + ' without running it',
           priority: values['textEditor.queryHints.ctePreview.priority'],
@@ -924,19 +962,31 @@ export class QueryHintController implements Disposable {
     }
     limitHintLabels(items, actions, limit)
     const same = !actions.length && slot.facts === facts && slot.run === run && sameLabels(items, slot.labels)
-    if (!same) this.clearLabels(slot, unchanged)
+    if (!same) {
+      this.clearLabels(slot, unchanged ? 'localInspection' : undefined)
+      slot.facts = facts
+      slot.run = run
+      // The array is unique to this paint, even for split editors on the same model.
+      if (items.length && !describe.hintBudget.reserveLayout(items, hintLayoutBytes(items), () => this.refreshLabels(slot, true))) {
+        slot.wideApproval = undefined
+        slot.layoutLimited = true
+        return
+      }
+    }
     // Repaint only at the next relative-time boundary. Do not close a picker while it owns focus.
     if (refresh !== undefined && !slot.clock && items.length) slot.clock = setTimeout(() => {
       slot.clock = undefined
       slot.cursor = undefined
       if (!quickInput.visible) this.queue(slot)
     }, refresh)
-    if (same) return
+    if (same) {
+      if (slot.labels) describe.hintBudget.touch(slot.labels)
+      return
+    }
     slot.labels = items
-    slot.facts = facts
-    slot.run = run
+    if (!items.length) return
     if (atCaret && actions.includes(atCaret)) slot.cteAtCaret = { current: authorized, run: atCaret }
-    slot.view = renderQueryHints(monaco, editor, quickInput, {
+    const render = () => renderQueryHints(monaco, editor, quickInput, {
       current, holdInspection,
       activate: index => {
         if (actions[index]) void queryHintActions.execute(this.deps.commands(), id, authorized, actions[index])
@@ -945,6 +995,7 @@ export class QueryHintController implements Disposable {
         const stop = this.service.subscribe(listener)
         return () => {
           stop()
+          describe.hintBudget.release(items)
           clearTimeout(slot.clock)
           slot.view = slot.facts = slot.labels = slot.run = slot.clock = undefined
           slot.cteAtCaret = undefined
@@ -952,6 +1003,18 @@ export class QueryHintController implements Disposable {
       },
       cancelHover: () => editorPeek.cancelHover()
     }, items, appearance(values))
+    try {
+      const view = render()
+      if (slot.labels === items) slot.view = view
+      else view?.dispose()
+    } finally {
+      // A detached, composing or invalid editor may have refused the view before subscribing.
+      if (!slot.view || slot.labels !== items) describe.hintBudget.release(items)
+      if (!slot.view && slot.labels === items) {
+        clearTimeout(slot.clock)
+        slot.clock = slot.labels = slot.cteAtCaret = undefined
+      }
+    }
   }
 
   private target(id: string) {
@@ -1034,13 +1097,13 @@ export class QueryHintController implements Disposable {
       slot.page.defaultView?.cancelAnimationFrame(slot.frame)
       slot.frame = undefined
       this.paint(slot)
-    }
+    } else if (slot.layoutLimited) this.paint(slot)
     const view = slot.view
     const { binding, facts } = slot
     const reason = binding && facts && facts === this.service.get(binding.model) && facts.version === binding.model.getVersionId()
       ? facts.reasons[0] : undefined
     if (!view?.inspect()) {
-      onMissing?.(reason && inspectionReason[reason])
+      onMissing?.(slot.layoutLimited ? 'The query hint cache is full. Close another editor and try again.' : reason && inspectionReason[reason])
       return false
     }
     const { quickInput } = this.deps

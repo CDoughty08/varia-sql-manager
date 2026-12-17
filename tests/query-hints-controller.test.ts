@@ -489,11 +489,11 @@ const traceGraph = queryHintGraphSchema(insert).parse({
   edges: [{ from: 2, to: 1, kind: 'assigns', evidence: 'syntax' }]
 })
 
-function traceFixture(prefs: Partial<SettingsValues> = {}) {
+function traceFixture(prefs: Partial<SettingsValues> = {}, limit?: number) {
   const setup = fixture({
     'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.trace.mode': 'always',
     'textEditor.queryHints.ctePreview.mode': 'off', ...prefs
-  }, 1, { text: insert, graph: traceGraph })
+  }, 1, { text: insert, graph: traceGraph, limit })
   setup.editor.setPosition({ lineNumber: 1, column: 15 })
   setup.slot.setVisible(true)
   const highlights = (owner = setup.editor) =>
@@ -875,6 +875,38 @@ describe('column trace in Monaco', () => {
     expect(highlights()).toHaveLength(0)
   })
 
+  it('keeps a pinned trace and its original selection across reveals and appearance changes', async () => {
+    const { editor, controller, highlights, queryHints, settings } = traceFixture({
+      'textEditor.queryHints.ctePreview.mode': 'off',
+      'textEditor.queryHints.trace.pin': true, 'textEditor.queryHints.trace.trigger': 'command'
+    })
+    const origin = new monaco.Selection(1, 16, 1, 15)
+    editor.setSelection(origin)
+    expect(controller.trace(tab)).toBe(true)
+    await tick()
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    settings.set({ 'textEditor.queryHints.outputType.appearance.darkColor': '#C5A4FF' })
+    await tick()
+    expect(highlights()).toHaveLength(2)
+    expect(controller.canStepTrace(tab)).toBe(true)
+    settings.set({ 'textEditor.queryHints.appearance.align': 'editor' })
+    await tick()
+    expect(highlights()).toHaveLength(2)
+    expect(editor.getPosition()?.column).toBe(25)
+    for (let n = 0; n < 2; n++) {
+      expect(controller.toggleReveal(tab)).toBe(true)
+      await tick()
+      expect(highlights()).toHaveLength(2)
+      expect(controller.canStepTrace(tab)).toBe(true)
+      expect(editor.getPosition()?.column).toBe(25)
+    }
+    expect(controller.returnTrace(tab)).toBe(true)
+    expect(editor.getSelection()).toEqual(origin)
+    expect(queryHints).toHaveBeenCalledOnce()
+    settings.set({ 'textEditor.queryHints.trace.mode': 'off', 'textEditor.googleSql.dryRunDiagnostics': true })
+    expect(highlights()).toHaveLength(0)
+  })
+
   it('keeps a SQL Server command trace and its return selection across BigQuery estimate preferences', async () => {
     const { editor, controller, settings, highlights, queryHints } = traceFixture({
       'textEditor.queryHints.trace.trigger': 'command', 'textEditor.queryHints.trace.mode': 'onDemand'
@@ -1115,7 +1147,7 @@ describe('column trace in Monaco', () => {
     settings.set({ 'textEditor.queryHints.outputType.bigquery.mode': 'always' })
     expect(controller.canStepTrace(tab)).toBe(true)
     await tick()
-    settings.set({ 'textEditor.queryHints.appearance.brackets': false, 'textEditor.queryHints.trace.bigquery.mode': 'off' })
+    settings.set({ 'textEditor.queryHints.appearance.style': 'plain', 'textEditor.queryHints.trace.bigquery.mode': 'off' })
     expect(highlights()).toHaveLength(2)
     await tick()
     expect(controller.setMode(tab, 'trace', 'always')).toBe(true)
@@ -1229,7 +1261,7 @@ describe('column trace in Monaco', () => {
     expect(controller.hasTrace(tab)).toBe(false)
   })
 
-  it('re-proves a pinned origin and hop across wildcard visibility and appearance changes', async () => {
+  it('reuses a visible wildcard after restyling and verifies it again when it returns to view', async () => {
     const sql = insert + ';\nSELECT * FROM (SELECT 1 AS x) d'
     const start = sql.indexOf('(SELECT')
     const star = sql.indexOf('*')
@@ -1256,9 +1288,9 @@ describe('column trace in Monaco', () => {
     ranges.mockReturnValue([new monaco.Range(1, 1, 2, 30)])
     await tick()
     expect(resolveStars).toHaveBeenCalledOnce()
-    settings.set({ 'textEditor.queryHints.appearance.brackets': false })
+    settings.set({ 'textEditor.queryHints.appearance.style': 'plain' })
     await tick()
-    expect(resolveStars).toHaveBeenCalledTimes(2)
+    expect(resolveStars).toHaveBeenCalledOnce()
     expect(controller.stepTrace(tab, -1)).toBe(true)
     expect(editor.getSelection()).toEqual(origin)
     ranges.mockReturnValue([new monaco.Range(1, 1, 1, 26)])
@@ -1271,7 +1303,7 @@ describe('column trace in Monaco', () => {
     expect(controller.stepTrace(tab, 1)).toBe(true)
     await tick()
     expect(controller.hasTrace(tab)).toBe(false)
-    expect(resolveStars).toHaveBeenCalledTimes(3)
+    expect(resolveStars).toHaveBeenCalledTimes(2)
     model.setValue(sql + ' ')
     finish([])
     await tick()
@@ -1587,6 +1619,7 @@ describe('editor query hints', () => {
     await tick()
     expect(controller.inspect(tab)).toBe(true)
     expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual([expect.stringContaining('Expand *')])
+    expect(quickInput.getSnapshot().rows[0].item).toMatchObject({ item: { kind: 'starAction' } })
     states = new Map(states).set('other', { hints: [hint] })
     hygiene.notify()
     await tick()
@@ -1613,6 +1646,41 @@ describe('editor query hints', () => {
     hygiene.notify()
     await tick()
     expect(controller.inspect(tab)).toBe(false)
+  })
+
+  it.each(['sqlserver', 'bigquery'] as const)('keeps Smart Run on the current %s statement until reveal', async provider => {
+    const first = 'SELECT 1;'
+    const sql = first + '\nSELECT 2;'
+    const local = { ...graph, items: [], executions: [
+      { kind: 'select' as const, verifiedRead: true, span: { start: 0, end: first.length } },
+      { kind: 'select' as const, verifiedRead: true, span: { start: first.length + 1, end: sql.length } }
+    ] }
+    const { slot, controller, doc, editor, quickInput, settings, queryHints, queries } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.run.mode': 'smart',
+      'textEditor.queryHints.describeSchema.mode': 'off', 'textEditor.queryHints.ctePreview.mode': 'off'
+    }, 1, { text: sql, graph: local, connected: true })
+    doc.provider = provider
+    const expectLines = async (...lines: number[]) => {
+      await tick()
+      expect(controller.inspect(tab)).toBe(true)
+      expect(quickInput.getSnapshot().rows.map(row => row.item.description)).toEqual(
+        lines.map(line => expect.stringContaining('Line ' + line + ', column 1')))
+      quickInput.hide('cancel')
+    }
+    slot.setVisible(true)
+    await expectLines(1)
+    editor.setPosition({ lineNumber: 2, column: 3 })
+    await expectLines(2)
+    controller.toggleReveal(tab)
+    await expectLines(1, 2)
+    controller.toggleReveal(tab)
+    await expectLines(2)
+    expect(queryHints).toHaveBeenCalledOnce()
+    settings.set({ 'textEditor.queryHints.run.mode': 'always' })
+    await expectLines(1, 2)
+    settings.set({ 'textEditor.queryHints.run.scope': 'statement' })
+    await expectLines(2)
+    expect(queries.execute).not.toHaveBeenCalled()
   })
 
   it('does not offer the previous statement at the start of an adjacent unsupported statement', async () => {
@@ -2487,6 +2555,93 @@ describe('editor query hints', () => {
     expect(runs.openGrid).toHaveBeenCalledOnce()
   })
 
+  it('reuses split layout reservations on font changes and releases them on hide, edit and disposal', async () => {
+    const { slot, controller, editor, other, model, queryHints, bigQueryCost } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always'
+    })
+    const reserve = vi.spyOn(bigQueryCost.hintBudget, 'reserveLayout')
+    const release = vi.spyOn(bigQueryCost.hintBudget, 'release')
+    const sibling = controller.bindEditor(other)
+    slot.setVisible(true)
+    sibling.setVisible(true)
+    await tick()
+    expect(queryHints).toHaveBeenCalledOnce()
+    expect(reserve).toHaveBeenCalledTimes(2)
+    const [[first, size], [second, otherSize]] = reserve.mock.calls
+    expect(size).toBeGreaterThan(0)
+    expect(otherSize).toBe(size)
+    expect(first).not.toBe(second)
+    editor.updateOptions({ fontSize: 18 })
+    await tick()
+    expect(reserve).toHaveBeenCalledTimes(2)
+    slot.setVisible(false)
+    expect(queryHintViews.has(editor)).toBe(false)
+    expect(queryHintViews.has(other)).toBe(true)
+    expect(release.mock.calls.filter(([key]) => key === first || key === second)).toHaveLength(1)
+    model.setValue(text + ' ')
+    expect(release.mock.calls.some(([key]) => key === first)).toBe(true)
+    expect(release.mock.calls.some(([key]) => key === second)).toBe(true)
+    await tick(300)
+    const [latest] = reserve.mock.calls.at(-1)!
+    expect(latest).not.toBe(first)
+    expect(latest).not.toBe(second)
+    sibling.dispose()
+    expect(release.mock.calls.some(([key]) => key === latest)).toBe(true)
+  })
+
+  it.each([false, true])('keeps pending caret work when only the layout is evicted (pinned %s)', async pin => {
+    const limit = 4096
+    const { editor, controller, highlights, queryHints, bigQueryCost } = traceFixture({
+      'textEditor.queryHints.insertTarget.mode': 'always', 'textEditor.queryHints.trace.pin': pin
+    }, limit)
+    const budget = bigQueryCost.hintBudget
+    const retained = vi.spyOn(budget, 'retain')
+    await tick()
+    expect(highlights()).toHaveLength(2)
+    expect(queryHintViews.has(editor)).toBe(true)
+    editor.setPosition({ lineNumber: 1, column: 1 })
+    // Displace only the labels between selection change and the scheduled trace update.
+    const [owner, result] = retained.mock.calls[0]
+    const graphBytes = new TextEncoder().encode(JSON.stringify(result)).length
+    budget.touch(owner)
+    const pad = 'x'.repeat(limit - graphBytes - JSON.stringify({ pad: '' }).length)
+    expect(budget.retain({}, { pad }, vi.fn())).toBe(true)
+    expect(queryHintViews.has(editor)).toBe(false)
+    await tick()
+    expect(highlights()).toHaveLength(pin ? 2 : 0)
+    expect(controller.hasTrace(tab)).toBe(pin)
+    expect(queryHints).toHaveBeenCalledOnce()
+  })
+
+  it('evicts an inspector before its graph and retries a refused layout without a new analysis', async () => {
+    const limit = 4096
+    const { slot, controller, editor, queryHints, execute, quickInput, bigQueryCost } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.cteReferences.mode': 'always'
+    }, 1, { text: cte, graph: cteGraph, limit })
+    const budget = bigQueryCost.hintBudget, pressure = {}, displaced = vi.fn()
+    const retained = vi.spyOn(budget, 'retain')
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    const session = quickInput.getSnapshot().session
+    const [owner, result] = retained.mock.calls[0]
+    const graphBytes = new TextEncoder().encode(JSON.stringify(result)).length
+    budget.touch(owner)
+    const pad = 'x'.repeat(limit - graphBytes - JSON.stringify({ pad: '' }).length)
+    expect(budget.retain(pressure, { pad }, displaced)).toBe(true)
+    expect(queryHintViews.has(editor)).toBe(false)
+    expect(quickInput.visible).toBe(false)
+    quickInput.accept(0, session)
+    expect(execute).not.toHaveBeenCalled()
+    const missing = vi.fn()
+    expect(controller.inspect(tab, missing)).toBe(false)
+    expect(missing).toHaveBeenCalledWith(expect.stringContaining('cache is full'))
+    expect(displaced).not.toHaveBeenCalled()
+    budget.release(pressure)
+    expect(controller.inspect(tab)).toBe(true)
+    expect(queryHints).toHaveBeenCalledOnce()
+  })
+
   it('preserves a resolved wildcard on estimate refresh and evicts its mapping with the local graph', async () => {
     const sql = 'SELECT * FROM (SELECT 1 AS n) d'
     const sample = queryHintGraphSchema(sql).parse({ provider: 'bigquery', isIncomplete: true, reasons: ['unknownWidth'], edges: [], items: [
@@ -2500,7 +2655,7 @@ describe('editor query hints', () => {
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.starPreview.mode': 'always',
       'textEditor.queryHints.lineage.mode': 'always', 'textEditor.queryHints.estimateDetails.mode': 'always',
       'textEditor.googleSql.dryRunDiagnostics': true
-    }, 1, { text: sql, graph: sample, connected: true, limit: 2048 })
+    }, 1, { text: sql, graph: sample, connected: true, limit: 4096 })
     doc.provider = 'bigquery'
     vi.spyOn(editor, 'getVisibleRanges').mockReturnValue([model.getFullModelRange()])
     resolveStars.mockResolvedValue([{ star, qualified: false, columns: [{ name: 'n', sql: 'd.n' }] }])
@@ -2518,7 +2673,7 @@ describe('editor query hints', () => {
     expect(controller.inspect(tab)).toBe(true)
     quickInput.accept(quickInput.getSnapshot().rows.findIndex(row => row.item.label === 'Preview columns'))
     expect(quickInput.getSnapshot().title).toBe('Preview columns')
-    expect(bigQueryCost.hintBudget.retain({}, { other: 'x'.repeat(2000) }, vi.fn())).toBe(true)
+    expect(bigQueryCost.hintBudget.retain({}, { other: 'x'.repeat(4048) }, vi.fn())).toBe(true)
     await tick()
     expect(quickInput.visible).toBe(false)
     expect(controller.inspect(tab)).toBe(false)
@@ -2642,7 +2797,7 @@ describe('editor query hints', () => {
   it('shares one cache budget across local graphs, approved descriptions and estimates', async () => {
     const { slot, controller, quickInput, send, queryHints, bigQueryCost, editor } = fixture({
       'textEditor.queryHints.defaultMode': 'always', 'textEditor.queryHints.describeSchema.inline': true
-    }, 1, { text, graph, connected: true, limit: 1024 })
+    }, 1, { text, graph, connected: true, limit: 4096 })
     const retain = vi.spyOn(bigQueryCost.hintBudget, 'retain')
     slot.setVisible(true)
     await tick()
@@ -2655,7 +2810,7 @@ describe('editor query hints', () => {
     expect(quickInput.getSnapshot().title).toBe('SQL Server output schema')
     expect(queryHintViews.has(editor)).toBe(true)
     // Another tab's estimate displaces both the graph and the schema inspector.
-    expect(bigQueryCost.hintBudget.retain({}, { fields: 'x'.repeat(980) }, vi.fn())).toBe(true)
+    expect(bigQueryCost.hintBudget.retain({}, { fields: 'x'.repeat(4052) }, vi.fn())).toBe(true)
     await tick()
     expect(quickInput.visible).toBe(false)
     expect(queryHintViews.has(editor)).toBe(false)
@@ -2844,6 +2999,62 @@ describe('editor query hints', () => {
     expect(queryHints).toHaveBeenCalledTimes(2)
   })
 
+  it('clears stale labels immediately and waits from the last edit using the saved pause or the minimum', async () => {
+    const wait = 'textEditor.queryHints.appearance.hideEditing'
+    const { slot, model, editor, settings, queryHints } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
+      'textEditor.queryHints.typingPause': 750
+    })
+    slot.setVisible(true)
+    await tick()
+    expect(queryHints).toHaveBeenCalledOnce()
+    const editTwice = async (pause: number) => {
+      const before = queryHints.mock.calls.length
+      expect(queryHintViews.has(editor)).toBe(true)
+      model.setValue(text + ' ')
+      expect(queryHintViews.has(editor)).toBe(false)
+      await tick(50)
+      model.setValue(text)
+      await tick(pause - 1)
+      expect(queryHints).toHaveBeenCalledTimes(before)
+      expect(queryHintViews.has(editor)).toBe(false)
+      await tick(1)
+      expect(queryHints).toHaveBeenCalledTimes(before + 1)
+      await tick(20)
+      expect(queryHintViews.has(editor)).toBe(true)
+    }
+    await editTwice(750)
+    settings.set({ [wait]: false })
+    await editTwice(100)
+    settings.set({ [wait]: true })
+    await editTwice(750)
+    settings.set({ 'textEditor.queryHints.enabled': false, [wait]: false })
+    model.setValue(text + ' ')
+    await tick(1000)
+    expect(queryHintViews.has(editor)).toBe(false)
+    expect(queryHints).toHaveBeenCalledTimes(4)
+  })
+
+  it('retimes pending analysis without refreshing valid hints when the typing preference changes', async () => {
+    const wait = 'textEditor.queryHints.appearance.hideEditing'
+    const { slot, model, editor, settings, queryHints } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
+      'textEditor.queryHints.typingPause': 1000
+    })
+    slot.setVisible(true)
+    await tick()
+    model.setValue(text + ' ')
+    await tick(200)
+    settings.set({ [wait]: false })
+    await tick(100)
+    expect(queryHints).toHaveBeenCalledTimes(2)
+    await tick(20)
+    settings.set({ [wait]: true })
+    expect(queryHintViews.has(editor)).toBe(true)
+    await tick(1100)
+    expect(queryHints).toHaveBeenCalledTimes(2)
+  })
+
   it('reveals idle On demand SQL promptly but waits out edits made without a watch', async () => {
     const { slot, controller, queryHints, model } = fixture({ ...onDemand, 'textEditor.queryHints.typingPause': 5000 })
     slot.setVisible(true)
@@ -2954,7 +3165,8 @@ describe('editor query hints', () => {
     expect(controller.inspect(tab)).toBe(true)
     expect(quickInput.getSnapshot().rows[0].item.label).toBe('tinyint')
     quickInput.hide('cancel')
-    settings.set({ 'textEditor.queryHints.outputType.casing': 'upper', 'textEditor.queryHints.outputType.scope': 'selection' })
+    settings.set({ 'textEditor.queryHints.outputType.casing': 'upper', 'textEditor.queryHints.outputType.scope': 'selection',
+      'textEditor.queryHints.appearance.style': 'plain' })
     await tick()
     expect(controller.inspect(tab)).toBe(false)
     editor.setSelection({ startLineNumber: 1, startColumn: 8, endLineNumber: 1, endColumn: 9 })
@@ -3018,7 +3230,7 @@ describe('editor query hints', () => {
     expect(controller.isMuted(tab)).toBe(false)
     expect(controller.configure(tab)).toBe(true)
     expect(quickInput.getSnapshot().rows.map(row => row.item.id)).toContain('estimateDetails')
-    expect(quickInput.getSnapshot().rows[0].item.description).toBe('[INT64]')
+    expect(quickInput.getSnapshot().rows[0].item.description).toBe('INT64')
     expect(quickInput.getSnapshot().rows.map(row => row.item.id)).not.toContain('describeSchema')
     expect(controller.configure(tab, 'describeSchema')).toBe(false)
     expect(controller.setMode(tab, 'describeSchema', 'always')).toBe(false)

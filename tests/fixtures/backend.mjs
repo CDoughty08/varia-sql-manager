@@ -87,7 +87,7 @@ import { decodeControl, encodeControl } from '../../src/shared/ipc/wire/msgpack.
 import { decodePage, encodePage } from '../../src/shared/ipc/wire/pages.ts'
 import { copyText, exportText, isHidden, validTurn } from '../../src/shared/results/text-writer.ts'
 import { parseDirective, shapes } from './backend/shapes.mjs'
-import { batchJobDetails, cteOutput, describeOutputReply, hintBatch, hintJob, hintJobDetails, hintJobPlan, hintRead, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
+import { batchJobDetails, cteOutput, describeOutputReply, groupedSample, hintActualPlan, hintBatch, hintEstimatedPlan, hintJob, hintJobDetails, hintJobPlan, hintRead, hintSamples, queryHintReply, runHintFixture } from './backend/query-hints.mjs'
 import { backendMethods } from '../../src/shared/ipc/methods.ts'
 import { nameKey } from '../../src/shared/ordinal-casing.ts'
 import { gunzipSync } from 'node:zlib'
@@ -3002,6 +3002,10 @@ async function workbench(id, method, params, credit) {
       const inSession = !!params.sessionId && hintSessions.get(params.sessionId)?.connectionId === params.connectionId
       const sql = params.sql?.replaceAll('\r\n', '\n')
       if (sql === hintBatch.bigquery) return respond(id, { bytesProcessed: 1024, bytesPresent: true, statementType: 'SCRIPT', inSession })
+      if (sql === hintSamples.clipped) return respond(id, { bytesProcessed: 1024, bytesPresent: true, statementType: 'SELECT', inSession })
+      if (sql === groupedSample && (params.hintEvidence === 'schema' || params.hintEvidence === 'estimate'))
+        return respond(id, { bytesProcessed: 8 * 2 ** 30, bytesPresent: true, statementType: 'SELECT', inSession,
+          incomplete: 'lowerBound', contextEpoch: 'a'.repeat(params.sessionId ? 64 : 32) })
       if (params.hintEvidence === 'execute' && (sql === cteOutput('bigquery') || sql === cteOutput('bigquery', 'basis')))
         return respond(id, { bytesProcessed: 1024, bytesPresent: true, statementType: 'SELECT', inSession,
           contextEpoch: 'c'.repeat(params.sessionId ? 64 : 32) })
@@ -3397,8 +3401,9 @@ async function workbench(id, method, params, credit) {
         range: { start: { line: params.position.line, character: start }, end: { line: params.position.line, character: word.index + word[0].length } } })
     }
     case 'plans.estimate': {
-      const xml = await controlled('estimate-notice', true) ? fixturePlanXml + '<!-- estimate-notice -->' : fixturePlanXml
       const observed = params.observeScope && params.sql?.replaceAll('\r\n', '\n') === hintSamples.sqlserver
+      const xml = await controlled('estimate-notice', true) ? fixturePlanXml + '<!-- estimate-notice -->'
+        : observed && params.database === 'AppData' ? hintEstimatedPlan.xml : fixturePlanXml
       return respond(id, { plans: [{ xml, batchNumber: 1, iteration: 1 }], database: params.database,
         ...observed ? { scope: { requestId: params.requestId, start: 0, end: params.sql.length, wholeRun: false } } : {} })
     }
@@ -3433,6 +3438,8 @@ async function workbench(id, method, params, credit) {
     }
     case 'plans.parse': {
       const xml = gunzipSync(Buffer.from(params.xml, 'base64'), { maxOutputLength: 32 * 1024 * 1024 }).toString('utf8')
+      if (xml === hintActualPlan.xml) return respond(id, hintActualPlan.model)
+      if (xml === hintEstimatedPlan.xml) return respond(id, hintEstimatedPlan.model)
       if (xml.includes('<unavailable-plan')) return fail(id, 'INVALID_PARAMS', 'The plan XML could not be graphed.')
       if (xml.includes('<!-- estimate-notice -->')) return respond(id, { ...fixturePlan, notices: [
         "Some plan text, properties or diagnostic details were shortened to stay within the viewer's budgets. The XML source is unchanged."
@@ -3970,8 +3977,9 @@ GO
           write(FrameKind.EVENT, id, 0, { type: 'session.opened', ...probe(params.sessionId) })
         }
         if (params.includeActualPlan && !connection.bigQuery) {
+          const sample = params.database === 'AppData' && params.sql.replaceAll('\r\n', '\n') === hintSamples.sqlserver
           const plan = { columns: [{ ...column('Microsoft SQL Server 2005 XML Showplan', 'xml'), role: 'plan' }],
-            rows: [[fixturePlanXml]], kind: 'executionPlan' }
+            rows: [[sample ? hintActualPlan.xml : fixturePlanXml]], kind: 'executionPlan' }
           hint.patch.planSets = [describe(storeResult(plan, 0))]
         }
         const result = summary(id, params.database ?? params.dataset ?? '', hint.sets, { ...hint.patch, ...connection.bigQuery ? {} : probe(params.sessionId) })

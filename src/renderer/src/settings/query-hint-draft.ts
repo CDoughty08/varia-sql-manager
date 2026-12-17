@@ -21,7 +21,8 @@ function applies(row: HintRow, filter: Filter) {
 /** Same applicability in Options, Search and Modified. Leave disabled hints configurable while the master is off. */
 function applicable(row: HintRow, values: HintOverrides) {
   switch (row.def.key) {
-    case 'textEditor.queryHints.appearance.maxGap': return values['textEditor.queryHints.appearance.align']
+    case 'textEditor.queryHints.typingPause': return values['textEditor.queryHints.appearance.hideEditing'] !== false
+    case 'textEditor.queryHints.appearance.maxGap': return (values['textEditor.queryHints.appearance.align'] ?? 'off') !== 'off'
     case 'textEditor.queryHints.describeSchema.inline': return values['textEditor.queryHints.describedSchema']
     case 'textEditor.queryHints.ordinal.maxLength': return values['textEditor.queryHints.ordinal.expression'] === 'expression'
     default: return true
@@ -48,7 +49,7 @@ export class QueryHintDraft {
     return { ...this.saved, ...Object.fromEntries([...this.edits].map(([key, entry]) => [key, entry.value])) }
   }
 
-  /** Number fields may be empty or out of range while typing. Never use partial text in a preview or a patch. */
+  /** Numbers and hex colors can be incomplete while typing. Only validated values reach previews and patches. */
   get fields() {
     return { ...this.values, ...Object.fromEntries([...this.unfinished].map(([key, entry]) => [key, entry.value])) }
   }
@@ -106,7 +107,7 @@ export class QueryHintDraft {
 
   editField(key: HintKey, value: string | number | boolean) {
     const row = this.rows.get(key)
-    if (row?.def.type === 'integer' && typeof value !== 'boolean' && !valueSchema(row.def).safeParse(value).success) {
+    if ((row?.def.type === 'integer' || row?.def.type === 'text') && typeof value !== 'boolean' && !valueSchema(row.def).safeParse(value).success) {
       this.unfinished.set(key, { value, before: this.unfinished.get(key)?.before ?? this.edits.get(key)?.before ?? this.saved[key]! })
       this.forgetPresetKey(key)
       return
@@ -161,7 +162,7 @@ export class QueryHintDraft {
 
   /** Return one settings write. Keep the draft until main accepts it. */
   pending(): { patch: HintPatch, expected: HintOverrides } | undefined {
-    if (this.unfinished.size) throw new Error('Complete the query hint number fields before saving.')
+    if (this.unfinished.size) throw new Error('Complete the query hint fields before saving.')
     if (!this.edits.size) return undefined
     const patch: Partial<Record<HintKey, Value | null>> = {}
     const expected: Partial<Record<HintKey, Value>> = {}

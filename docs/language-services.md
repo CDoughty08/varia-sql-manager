@@ -16,16 +16,23 @@ Pause after typing a SELECT to see muted labels beside the expressions. The labe
 Copying, saving or running the SQL leaves them out. The analysis runs locally. It never executes a statement,
 requests a BigQuery estimate or loads a table on your behalf.
 
-For example, suppose SQL Server has indexed the columns `a tinyint` and `b varchar(64)` in `dbo.Sample`.
-In **Options › Text Editor › Query Hints › Inline**, set Output type visibility to **Always**. With brackets
-on and other hints off the editor can show
+Suppose the SQL Server schema index shows that `dbo.Sample` has a `tinyint` column named `a` and a
+nullable `varchar(64)` column named `b`. Under **Options › Text Editor › Query Hints › Inline**,
+set visibility to **Always** for **Output type**, **Nullability** and **Ordinal column references**.
+Try this query in the editor.
 
-```text
+```sql
 SELECT
-    a,  [tinyint]
-    b   [varchar(64)]
+    a,
+    b
 FROM dbo.Sample
+ORDER BY 2
 ```
+
+The editor places `tinyint` after the comma and `varchar(64)` beside `b`. The sort position points
+to `b`. By default, all three labels share a column and `nullable` sits in the next column. Each
+label has a soft background in its theme color. [Appearance](#style-the-labels) controls the style
+and alignment.
 
 Use a single-target SQL Server or GoogleSQL query. A supported literal or cast can have a type even when
 disconnected. A column needs current, unambiguous metadata. A missing hint means the editor could not prove
@@ -40,7 +47,7 @@ to move to the expression, or select an action to invoke it.
 | Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
 
 In GoogleSQL, try `SELECT @input AS example`. Open **Parameters**, choose `INT64` and enter `42`.
-The output type hint shows `[INT64]`. It can also show a bound array type or a positional parameter's
+The output type hint shows `INT64`. It can also show a bound array type or a positional parameter's
 type. The label never includes the value. A missing or invalid binding can leave it blank.
 [BigQuery parameter settings](bigquery.md#cost) also apply to estimates and execution.
 
@@ -62,7 +69,7 @@ In a `LEFT JOIN` or `OUTER APPLY`, a column on the right can be null even when d
 A `RIGHT JOIN` can extend the left side with nulls and a `FULL JOIN` can extend both. The editor marks
 a change only when it knows the source was non-nullable. Choose **Changed only** to focus on those columns.
 Turn on **Include source nullability** to see
-`[nullable · source not null]` in the default style. Qualify columns in joins to make their source clear.
+`nullable · source not null` in the default style. Qualify columns in joins to make their source clear.
 
 ### GoogleSQL expression types
 
@@ -113,10 +120,10 @@ Turn on **Use local type inference** and choose **Implicit conversion** and **Na
 independently under **Query Hints › Inline**. Both work with output types and destination names hidden.
 
 - **Implicit conversion** marks the operand that changes type. In SQL Server, compare a `smallint`
-  column with an `int` column to see `[smallint → int]` beside the first column. Filter widening and
+  column with an `int` column to see `smallint → int` beside the first column. Filter widening and
   potentially lossy changes separately. A conversion alone cannot tell you whether a query uses an index.
 - **Narrowing risk** compares ranges and capacities. For example, assigning `varchar(128)` to
-  `varchar(64)` can show `[Risk · varchar(128) → varchar(64) · bytes]`. The actual value might fit.
+  `varchar(64)` can show `Risk · varchar(128) → varchar(64) · bytes`. The actual value might fit.
   Choose width, encoding, precision and scale changes separately. Include explicit casts to review
   expressions such as `CAST('west' AS varchar(2))`. Turn off **Include possible loss** to keep only
   literals known to exceed a width. Different SQL Server collations on `char` or `varchar` can mean
@@ -262,6 +269,8 @@ intended tab. The action also stops if a safety check fails or the SQL contains 
 controls that could rearrange the preview.
 
 In **Options › Text Editor › Query Hints › Statements**, **Run statement** starts on demand.
+Choose **Smart** to see Run on the statement at the caret or **Always** to see it on every eligible statement.
+With **Limit to** set to **Current statement**, even **Show Query Hints Now** keeps Run on the statement at the caret.
 Change the label to **Run** or include the statement kind. Compact and expanded previews both
 show all the SQL. **Only verified reads** limits the action to simple expressions without table or
 function dependencies. Turning it off also allows supported top-level reads and writes. Always
@@ -360,12 +369,41 @@ Off stays off during reveal. On demand waits for reveal or a configured modifier
 follows the caret. Always includes every eligible site within the configured limits. Selection and statement
 filters apply even during reveal. Turning off the master switch stops hint analysis and clears visible labels.
 
+Each edit clears the old hints immediately. With **Appearance › Wait for typing pause** on, set
+**General › Typing pause** to choose how long to wait after the last edit before checking for new hints.
+Turn it off to use the 100 ms minimum. Turning it back on restores your saved delay.
+
 Choose **Per-hint settings** to apply a preset across both providers, or target the overrides
 for one provider. Preview the changes and include existing customizations only when you want to change them.
 Undo a preset in the draft, or cancel to discard pending changes. If another option hides an edited field,
-**Modified** still lists its pending value and lets you revert it. **Appearance** controls alignment,
-spacing, font size, opacity and label limits. See [the settings reference](settings.md) for individual controls.
+**Modified** still lists its pending value and lets you revert it.
 The existing **Expand `*`** Quick Fix remains available independently.
+
+### Style the labels
+
+Open **Options › Text Editor › Query Hints › Appearance**. Under **Label defaults**, choose a style,
+font size and text opacity for inline hints and statement actions. **Soft fill** adds a faint tint
+behind the text by default. Other styles show **Middle dot** (`· tinyint`), **Angle marks** (`⟨tinyint⟩`),
+**Plain text** (`tinyint`) or **Brackets** (`[tinyint]`).
+
+**Show action icons** includes **Preview columns** and **Expand \***. Turning the icons off keeps
+the same actions available. If the inspector reports a full hint cache, close an editor you no longer
+need and choose **Inspect Query Hints** again.
+
+Under **Customize a hint**, select one kind to override any of those choices. **Inherit** follows the
+shared setting. Pick separate dark and light colors or enter a six-digit hex value such as `#265584`.
+Clear either field to follow that theme again. The previews show the requested font size and contrast
+against the built-in themes. The editor reduces oversized labels to fit the SQL line height.
+Aim for at least 4.5:1 and check the editor if you use a custom theme.
+
+**Reset appearance** clears just that hint's overrides and keeps its visibility.
+
+Under **Layout and visibility**, **Alignment** defaults to **Statement**. This lines up trailing output
+labels with position hints in `ORDER BY` and, in GoogleSQL, `GROUP BY` within each statement. Choose
+**Projection group** to align only consecutive outputs within each projection, **Editor** to align across
+queries in the editor, or **Off** to keep hints beside their expressions. Additional columns of labels
+line up where space allows. When alignment is on, **Maximum alignment gap** limits the space between SQL and labels.
+See [the settings reference](settings.md) for individual controls.
 
 ### Check arguments and joins
 

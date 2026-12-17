@@ -4,8 +4,11 @@ import { providerIds } from '../src/shared/providers'
 import { queryHintCatalog, queryHintIds, queryHintSample } from '../src/shared/query-hints/catalog'
 import { requestsHint, resolveHintMode, showsHint, type HintSite } from '../src/shared/query-hints/visibility'
 import { settingDefs, settingKeyPattern, settingsLimits, type SettingDef } from '../src/shared/settings/catalog'
-import { hintModeKey, makeHintSettings, supportsHint, type HintMode, type HintValues } from '../src/shared/settings/query-hints'
-import { parseStoredSettings, storedSettings, valueSchema } from '../src/shared/settings/schema'
+import {
+  activeHintIds, activeHintSettings, hintAppearanceKey, hintModeKey, hintStyles, isHintColor, makeHintSettings, supportsHint,
+  type HintMode, type HintStyle, type HintValues
+} from '../src/shared/settings/query-hints'
+import { guardedSettingsPatchSchema, parseStoredSettings, settingsPatchSchema, storedSettings, valueSchema } from '../src/shared/settings/schema'
 
 const fixtures = makeHintSettings(queryHintIds)
 const defaults = fixtures.defaults
@@ -72,15 +75,22 @@ describe('independent query hint settings', () => {
   })
 
   it('omits inline controls from statement-only catalogs, including their literal keys', () => {
+    for (const id of ['starPreview', 'starAction'] as const) {
+      const wildcard = makeHintSettings([id])
+      expect(wildcard.defaults['textEditor.queryHints.appearance.icons']).toBe(true)
+      expect(wildcard.defaults['textEditor.queryHints.appearance.actionCap']).toBe(4)
+    }
     const statements = makeHintSettings(['viewPlan'])
-    type InlineSetting = `textEditor.queryHints.appearance.${'inlineDensity' | 'brackets' | 'align' | 'maxGap' | 'labels'}`
+    type InlineSetting = `textEditor.queryHints.appearance.${'inlineDensity' | 'align' | 'maxGap' | 'labels'}`
     expectTypeOf<Extract<typeof statements.definitions[number]['key'], InlineSetting>>().toEqualTypeOf<never>()
-    for (const name of ['inlineDensity', 'brackets', 'align', 'maxGap', 'labels']) {
+    for (const name of ['inlineDensity', 'align', 'maxGap', 'labels']) {
       const key = `textEditor.queryHints.appearance.${name}`
       expect(statements.rows.some(row => row.def.key === key)).toBe(false)
       expect(Object.hasOwn(statements.defaults, key)).toBe(false)
     }
     expect(statements.defaults['textEditor.queryHints.appearance.actionCap']).toBe(4)
+    expect(statements.defaults['textEditor.queryHints.appearance.style']).toBe('softFill')
+    expect(statements.defaults[hintAppearanceKey('viewPlan', 'style')]).toBe('inherit')
   })
 
   it('gives each valid row one bounded key and one searchable label on its page', () => {
@@ -142,6 +152,103 @@ describe('independent query hint settings', () => {
     expect(showsHint(restricted, 'outputType', reveal, selection)).toBe(true)
     expect(showsHint({ ...restricted, 'textEditor.queryHints.outputType.scope': 'statement' }, 'outputType', reveal, distant)).toBe(false)
     expect(showsHint({ ...defaults, [output]: 'statement' }, 'outputType', view, { ...distant, current: true })).toBe(true)
+  })
+})
+
+describe('query hint appearance', () => {
+  const page = 'textEditor.queryHints.appearance'
+  const style = hintAppearanceKey('outputType', 'style')
+  const size = hintAppearanceKey('outputType', 'fontSize')
+  const opacity = hintAppearanceKey('viewResults', 'opacity')
+  const dark = hintAppearanceKey('outputType', 'darkColor')
+  const light = hintAppearanceKey('outputType', 'lightColor')
+
+  it('offers five independent controls for every current and planned label, excluding range highlighting', () => {
+    expectTypeOf(style).toEqualTypeOf<'textEditor.queryHints.outputType.appearance.style'>()
+    expectTypeOf<HintValues[typeof style]>().toEqualTypeOf<'inherit' | HintStyle>()
+    expectTypeOf<HintValues[typeof dark]>().toEqualTypeOf<string>()
+    expectTypeOf<Extract<keyof HintValues, `textEditor.queryHints.trace.appearance.${string}`>>().toEqualTypeOf<never>()
+    expectTypeOf<Extract<keyof HintValues, 'textEditor.queryHints.appearance.brackets'>>().toEqualTypeOf<never>()
+    for (const [catalog, ids] of [[fixtures, queryHintIds], [activeHintSettings, activeHintIds]] as const) {
+      const rows = catalog.rows.filter(row => row.def.page === page && row.id)
+      const expected = new Set(ids)
+      expected.delete('trace')
+      expect(new Set(rows.map(row => row.id))).toEqual(expected)
+      for (const id of expected) {
+        expect(rows.filter(row => row.id === id).map(({ def }) => [def.key, def.default])).toEqual([
+          [`textEditor.queryHints.${id}.appearance.style`, 'inherit'],
+          [`textEditor.queryHints.${id}.appearance.fontSize`, 'inherit'],
+          [`textEditor.queryHints.${id}.appearance.opacity`, 'inherit'],
+          [`textEditor.queryHints.${id}.appearance.darkColor`, ''],
+          [`textEditor.queryHints.${id}.appearance.lightColor`, '']
+        ])
+      }
+    }
+    expect(defaults['textEditor.queryHints.nullability.style']).toBe('words')
+    expect(defaults[hintAppearanceKey('nullability', 'style')]).toBe('inherit')
+    expect(fixtures.rows.find(row => row.def.key === 'textEditor.queryHints.trace.style')?.def.description).toContain('SQL ranges')
+  })
+
+  it('orders Inherit before all styles and every valid size and opacity, with numeric shared defaults', () => {
+    expect(defaults['textEditor.queryHints.appearance.fontSize']).toBe(12)
+    expect(defaults['textEditor.queryHints.appearance.opacity']).toBe(85)
+    expect(hintStyles).toEqual({ softFill: 'Soft fill', middleDot: 'Middle dot', angleMarks: 'Angle marks', plain: 'Plain text', brackets: 'Brackets' })
+    const choices = (key: string) => {
+      const def = settingDefs.find(row => row.key === key)
+      if (def?.type !== 'enum') throw new Error('Expected choices for ' + key)
+      return def.values.map(row => row.value)
+    }
+    expect(choices(page + '.style')).toEqual(Object.keys(hintStyles))
+    expect(choices(style)).toEqual(['inherit', ...Object.keys(hintStyles)])
+    expect(choices(size)).toEqual(['inherit', ...Array.from({ length: 22 }, (_, i) => String(i + 11))])
+    expect(choices(opacity)).toEqual(['inherit', ...Array.from({ length: 31 }, (_, i) => String(i + 70))])
+    for (const patch of [{ [style]: 'other' }, { [size]: 12 }, { [size]: '33' }, { [opacity]: '69' }, { [page + '.style']: 'inherit' }, { [page + '.brackets']: true }]) {
+      expect(settingsPatchSchema.safeParse(patch).success).toBe(false)
+    }
+    const stored = { [page + '.style']: 'brackets', [style]: 'middleDot', [size]: '11', [opacity]: '100' }
+    expect(parseStoredSettings(storedSettings(stored))?.overrides).toEqual(stored)
+  })
+
+  it('rejects CSS, malformed colors and non-string values on writes and when reading settings', () => {
+    const draft = new QueryHintDraft(activeHintSettings, {})
+    for (const color of ['#000000', '#aBC123', '#FFFFFF']) {
+      expect(isHintColor(color)).toBe(true)
+      expect(settingsPatchSchema.safeParse({ [dark]: color, [light]: color }).success).toBe(true)
+    }
+    expect(isHintColor('')).toBe(false)
+    expect(settingsPatchSchema.safeParse({ [dark]: '', [light]: null }).success).toBe(true)
+    for (const color of ['red', '#abc', '#abcdef12', '#12gg00', ' #abcde', '#123456\n', 'var(--theme)', '#345678;display:none']) {
+      expect(isHintColor(color)).toBe(false)
+      expect(() => draft.set(dark, color)).toThrow()
+      expect(settingsPatchSchema.safeParse({ [light]: color }).success).toBe(false)
+    }
+    expect(settingsPatchSchema.safeParse({ [light]: 123456 }).success).toBe(false)
+    const read = parseStoredSettings(storedSettings({ [dark]: '#FA11ac', [light]: 'url(x)' }))
+    expect(read?.invalidKeys).toEqual([light])
+    expect(read?.overrides).toEqual({ [dark]: '#FA11ac' })
+    expect(draft.pending()).toBeUndefined()
+  })
+
+  it('isolates draft changes and guarded resets by hint, provider, key and page', () => {
+    const saved = { [dark]: '#334455', [light]: '#556677', [opacity]: '80', [output]: 'off' } as const
+    const draft = new QueryHintDraft(activeHintSettings, saved)
+    draft.set(size, '32')
+    draft.set(style, 'angleMarks')
+    draft.set(dark, '')
+    draft.reset({ provider: 'bigquery' })
+    expect(draft.pending()?.patch).toEqual({ [size]: '32', [style]: 'angleMarks', [dark]: null })
+    expect(guardedSettingsPatchSchema.safeParse(draft.pending()).success).toBe(true)
+    draft.reset({ key: size })
+    expect(draft.values[size]).toBe('inherit')
+    draft.reset({ id: 'outputType', page })
+    expect(draft.pending()?.patch).toEqual({ [dark]: null, [light]: null })
+    draft.reset({ id: 'outputType' })
+    expect(draft.pending()?.patch).toEqual({ [output]: null, [dark]: null, [light]: null })
+    expect(draft.values[opacity]).toBe('80')
+    draft.cancel()
+    draft.reset({ page })
+    expect(draft.pending()?.patch).toEqual({ [dark]: null, [light]: null, [opacity]: null })
+    expect(draft.values[output]).toBe('off')
   })
 })
 
@@ -261,10 +368,14 @@ describe('query hint draft', () => {
       for (const key of [inline, length] as const) expect(draft.visible({ key, ...filter })).toHaveLength(1)
     }
     const gap = 'textEditor.queryHints.appearance.maxGap'
+    const align = 'textEditor.queryHints.appearance.align'
+    draft.set(align, 'off')
     draft.set(gap, 12)
     for (const filter of [{}, { search: 'alignment' }, { modified: true }]) expect(draft.visible({ key: gap, ...filter })).toHaveLength(0)
-    draft.set('textEditor.queryHints.appearance.align', true)
-    for (const filter of [{}, { search: 'alignment' }, { modified: true }]) expect(draft.visible({ key: gap, ...filter })).toHaveLength(1)
+    for (const mode of ['projection', 'statement', 'editor'] as const) {
+      draft.set(align, mode)
+      for (const filter of [{}, { search: 'alignment' }, { modified: true }]) expect(draft.visible({ key: gap, ...filter })).toHaveLength(1)
+    }
     expect(() => draft.set(gap, 10000)).toThrow()
     expect(() => new QueryHintDraft(makeHintSettings(['outputType']), {}).set('textEditor.queryHints.run.mode', 'always')).toThrow()
   })
@@ -274,7 +385,7 @@ function longestOverride(def: SettingDef) {
   if (def.type === 'boolean') return !def.default
   if (def.type === 'integer') return def.max === def.default ? def.max - 1 : def.max
   if (def.type === 'enum') return def.values.map(row => row.value).filter(v => v !== def.default).sort((a, b) => b.length - a.length)[0]
-  return def.default
+  return '#FFFFFF'
 }
 
 it('fits the longest hint overrides alongside unrelated preferences and preserves a bounded downgrade', () => {

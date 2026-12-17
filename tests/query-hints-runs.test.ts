@@ -6,6 +6,7 @@ import { queryHintActions } from '../src/renderer/src/editor/query-hint-actions'
 import { projectionLabels } from '../src/renderer/src/editor/query-hint-projections'
 import { withObservedSchema } from '../src/renderer/src/editor/query-hint-output-schema'
 import { runLabels, runOptions, runOverlay, runLinks } from '../src/renderer/src/editor/query-hint-runs'
+import { HintCacheBudget } from '../src/renderer/src/languages/HintCacheBudget'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
 import type { QueryRunEvidence } from '../src/renderer/src/services/query-run-evidence'
 import { queryHintGraphSchema } from '../src/shared/query-hints/facts'
@@ -104,12 +105,16 @@ describe('exact execution labels', () => {
     const prefs = { ...off, 'environment.queryHistory.enabled': true, 'textEditor.queryHints.viewHistory.mode': 'always',
       'textEditor.queryHints.viewPlan.mode': 'always', 'textEditor.queryHints.viewResults.mode': 'always' } as const
     const captured = { ...batch, historyId: 'entry', parts: undefined, plans: [{ ...plan, wholeRun: true }] }
-    expect(show(captured, prefs, { positionAt, action }).names).toEqual(['Batch · View actual plan 1'])
+    expect(show(captured, prefs, { positionAt, action })).toMatchObject({
+      names: ['Batch · View actual plan 1'], labels: [{ kind: 'viewPlan' }]
+    })
     expect(action.mock.calls).toEqual([['viewPlan', plan.id]])
     action.mockClear()
     const saved = { ...batch, historyId: 'entry' }
-    expect(show(saved, { ...prefs, 'textEditor.queryHints.viewHistory.includeBatch': true }, { positionAt, action }).names)
-      .toEqual(['Batch · View in history', 'Result 1 · View results', 'Result 2 · View results · truncated'])
+    expect(show(saved, { ...prefs, 'textEditor.queryHints.viewHistory.includeBatch': true }, { positionAt, action })).toMatchObject({
+      names: ['Batch · View in history', 'Result 1 · View results', 'Result 2 · View results · truncated'],
+      labels: [{ kind: 'viewHistory' }, { kind: 'viewResults' }, { kind: 'viewResults' }]
+    })
     expect(action.mock.calls).toEqual([['viewHistory', undefined], ['viewResults', 0], ['viewResults', 1]])
   })
 
@@ -339,7 +344,7 @@ describe('observed projection overlays', () => {
 it('separates the plan action, its job ID, visibility and provider from job history', () => {
   const big: QueryRunEvidence = { ...run, provider: 'bigquery', job, planStatement: 'SELECT' }
   const prefs = { ...off, 'textEditor.queryHints.viewPlan.mode': 'always', 'textEditor.queryHints.viewJob.showJobId': true } as const
-  expect(show(big, prefs)).toMatchObject({ names: ['Check plan'], actions: ['viewPlan'] })
+  expect(show(big, prefs)).toMatchObject({ names: ['Check plan'], actions: ['viewPlan'], labels: [{ kind: 'viewPlan' }] })
   expect(show(big, { ...prefs, 'textEditor.queryHints.viewPlan.kind': 'estimated' }).actions).toEqual(['viewPlan'])
   expect(show(big, { ...prefs, 'textEditor.queryHints.viewPlan.showJobId': true, 'textEditor.queryHints.viewPlan.detail': 'detailed' }).names)
     .toEqual(['Check BigQuery plan · job-123'])
@@ -387,7 +392,7 @@ describe('run-only editor lifetime', () => {
     let observer: (() => void) | undefined
     const execute = vi.fn(async (_command, args) => { observer?.(); await queryHintActions.accept(args) })
     const controller = new QueryHintController({
-      describeOutput: { ...listen, invalidate: vi.fn(), available: () => false, evidence: () => undefined, dispose: vi.fn() },
+      describeOutput: { ...listen, hintBudget: new HintCacheBudget(), invalidate: vi.fn(), available: () => false, evidence: () => undefined, dispose: vi.fn() },
       monaco, events, quickInput, runs, commands: () => ({ execute }), connections: listen, objectSearch: listen,
       notifications: { notify }, editorPeek: { cancelHover: vi.fn() },
       sqlLanguage: { ...listen, queryHints, onForegroundChange: () => () => {}, isForegroundBusy: () => false,
