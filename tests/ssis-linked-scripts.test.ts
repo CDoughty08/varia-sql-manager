@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -258,7 +258,8 @@ describe('PR 6A composite script build memoization & source tree hashing', () =>
 
 describe('PR 6A SsisDeployCoordinator.buildIspac multi-package memoized build orchestration', () => {
   it('stages inside .varia/build-staging/<buildId>/, memoizes across builds, invalidates on shared-lib or binding edits, and cleans up in finally', async () => {
-    const root = makeTempDir('varia-pr6a-build-')
+    // A staging UUID or workspace path can contain the same letters as the second task's name.
+    const root = makeTempDir('varia-pr6a-build-bbbb-')
     const projDir = join(root, 'RetailDW')
     const sharedDir = join(root, 'shared-scripts', 'AuditLogger')
     const sharedLibDir = join(root, 'shared-libs', 'CommonUtils')
@@ -291,9 +292,7 @@ describe('PR 6A SsisDeployCoordinator.buildIspac multi-package memoized build or
         expect(req.stagingDir.replace(/\\/g, '/')).toContain('/.varia/build-staging/')
         const binDir = join(req.stagingDir, 'bin', 'Release', 'net472')
         mkdirSync(binDir, { recursive: true })
-        const vstaName = req.projectFilePath.includes('bbbb')
-          ? 'ST_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
-          : 'ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+        const vstaName = basename(req.projectFilePath, '.csproj')
         capturedBuildCalls.push({ stagingDir: req.stagingDir, vstaName })
         const dllPath = join(binDir, `${vstaName}.dll`)
         writeFileSync(dllPath, Buffer.from(`MZ-${vstaName}`))

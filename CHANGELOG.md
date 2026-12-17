@@ -45,6 +45,7 @@
 
 #### Queries and results
 
+- **SQL Server 2017 execution plans.** Turning on Include Actual Execution Plan while STATISTICS XML is on no longer shows an extra copy of a matching plan. Repeated executions still have separate plans.
 - **BigQuery cost prompt stays with its query:** The cost prompt now opens over the query it is for, in that query's own window, so it no longer opens behind a separate query window. Each query asks on its own: a query run in another editor or window shows its own prompt at once instead of waiting unseen behind the first. A tab waiting for an answer shows a warning mark, and a prompt that opens out of sight shows a notice with **Show** in the window you are in.
 - **Safety and Run Mode prompts stay with their query:** Confirm Production Execution, Confirm Guarded Execution and a Multi-Server query's Run Mode prompt now open over the query they are for, in that query's own window, so they no longer open behind a separate query window. A query run in another editor or window asks at once instead of waiting unseen behind the first, and its tab shows a warning mark while it waits. As with the cost prompt, one that opens out of sight (behind another tab, behind SSIS Studio, or in a minimized window) shows a notice whose **Show** brings the query and its window forward on the prompt. Production confirmations still open on Cancel, the Run Mode prompt still opens on its chosen mode, and a typed database name or Run Mode choice is kept when the query moves to another window.
 

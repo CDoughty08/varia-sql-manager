@@ -677,7 +677,7 @@ export function queryRunReview(page, kind) {
     approve: dialog.getByRole('button', { name: 'Run statement', exact: true }) }
 }
 export function queryRunCost(page) {
-  const dialog = page.getByRole('alertdialog', { name: 'Run this query?', exact: true })
+  const dialog = queryCostPrompt(page)
   return { dialog, approve: dialog.getByRole('button', { name: 'Run', exact: true }) }
 }
 export const queryHintJobDetails = page => page.getByRole('region', { name: 'Job details', exact: true })

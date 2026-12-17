@@ -696,7 +696,12 @@ internal static class LiveResultChecks
             var blocked = !running.IsCompleted;
             await runIn("ROLLBACK;", null, locker, 0);
             var result = await running;
-            lock (events) return (blocked, available, result, [.. events.Select(item => item.GetProperty("type").GetString())], watch.ElapsedMilliseconds);
+            static string? Kind(JsonElement item)
+            {
+                var type = item.GetProperty("type").GetString();
+                return type == "progress" && item.GetProperty("results").GetArrayLength() == 0 ? "batch progress" : type;
+            }
+            lock (events) return (blocked, available, result, [.. events.Select(Kind)], watch.ElapsedMilliseconds);
         }
         // A failure names what the reader saw, since a lock wait that never came and one that hid every row look alike.
         static string Waited(bool blocked, long available, QueryResult result, List<string?> kinds, long waited) =>
@@ -706,10 +711,11 @@ internal static class LiveResultChecks
             var (blocked, available, result, kinds, waited) = await WhileLocked("SELECT id FROM " + table + " ORDER BY id;", 0, PageBuilder.FirstPageRows + 1);
             check(blocked && available > PageBuilder.FirstPageRows && result.Status == "completed" && RowsOf(store, result.ResultSets[0]).Count == 3000,
                 "rows read before a lock wait are sealed and readable while the statement waits (" + Waited(blocked, available, result, kinds, waited) + ")");
-            // The batch's own progress may go out on the sink's first tick, before the set opens; it names no set then.
-            check(kinds.First() == "session.opened" && kinds.First(kind => kind is not ("progress" or "session.opened")) == "resultSet.opened"
-                && kinds.Last() == "resultSet.closed" && kinds.Count(kind => kind == "resultSet.closed") == 1,
-                "query events report the result set as it opens and closes: " + string.Join(", ", kinds.Distinct()));
+            // A timer tick can report batch progress before the set opens or after it closes. Neither may name a set.
+            var lifecycle = kinds.Where(kind => kind != "batch progress").ToArray();
+            check(kinds.FirstOrDefault() == "session.opened" && lifecycle is ["session.opened", "resultSet.opened", .., "resultSet.closed"]
+                && lifecycle.Skip(2).SkipLast(1).All(kind => kind is "progress" or "messages"),
+                "query events report the result set as it opens and closes: " + string.Join(", ", kinds));
             (blocked, available, result, kinds, waited) = await WhileLocked("SELECT id, CAST(N'x' AS nvarchar(max)) AS note FROM " + table + " ORDER BY id;", 100, 100);
             check(blocked && available == 100 && result.Status == "completed" && result.ResultSets[0] is { RowsRead: 3000, RowsStored: 100 },
                 "rows stored before skipped rows with long values are readable while the statement waits (" + Waited(blocked, available, result, kinds, waited) + ")");

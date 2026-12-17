@@ -16,12 +16,12 @@ internal static class PlanExecutionDeduplication
     {
         // A dropped event or an unknown batch makes matching repeated executions ambiguous.
         if (snapshot.Incomplete || snapshot.Plans.Count == 0 || !sets.Any(set => set.Kind == "executionPlan")) return null;
-        var available = new Dictionary<(int Batch, int Iteration, string Key), Queue<int>>();
+        var available = new Dictionary<(int Batch, int Iteration, string Key, string? Type), Queue<int>>();
         for (var index = 0; index < snapshot.Plans.Count; index++)
         {
             var plan = snapshot.Plans[index];
-            if (plan.Batch == 0 || Fingerprint(plan.Xml) is not { } key) continue;
-            var position = (plan.Batch, plan.Iteration, key);
+            if (plan.Batch == 0 || Fingerprint(plan.Xml) is not { } fingerprint) continue;
+            var position = (plan.Batch, plan.Iteration, fingerprint.Key, fingerprint.Type);
             if (!available.TryGetValue(position, out var matches)) available.Add(position, matches = new());
             matches.Enqueue(index);
         }
@@ -42,16 +42,22 @@ internal static class PlanExecutionDeduplication
             var xml = view.Span(0, 0);
             if (xml.Length > byteLimit) break;
             byteLimit -= xml.Length;
-            if (Fingerprint(Encoding.UTF8.GetString(xml)) is not { } key
-                || !available.TryGetValue((descriptor.BatchNumber, descriptor.Iteration, key), out var matches)) continue;
+            if (Fingerprint(Encoding.UTF8.GetString(xml)) is not { } fingerprint) continue;
+            var position = (descriptor.BatchNumber, descriptor.Iteration, fingerprint.Key, fingerprint.Type);
+            if (!available.TryGetValue(position, out var matches))
+            {
+                // SQL Server 2017 omits StatementType in the observer XML. Never match two conflicting types.
+                position.Type = null;
+                if (!available.TryGetValue(position, out matches)) continue;
+            }
             paired.Add(matches.Dequeue(), descriptor.ResultId);
-            if (matches.Count == 0) available.Remove((descriptor.BatchNumber, descriptor.Iteration, key));
+            if (matches.Count == 0) available.Remove(position);
             if (available.Count == 0) break;
         }
         return paired.Count > 0 ? paired : null;
     }
 
-    private static string? Fingerprint(string xml)
+    private static (string Key, string? Type)? Fingerprint(string xml)
     {
         XElement? root;
         try
@@ -75,12 +81,13 @@ internal static class PlanExecutionDeduplication
         void Add(string? value) => signature.Append(value).Append('\0');
         Add(queryHash);
         Add(planHash);
-        Add((string?)statement.Attribute("StatementType"));
+        Add(statement.Name.ToString());
         // The compiled hashes can agree when only a literal changes.
         foreach (var scalar in plan.Descendants(Ns + "ScalarOperator"))
         {
             Add("scalar");
             Add((string?)scalar.Attribute("ScalarString"));
+            Add((string?)scalar.Element(Ns + "Const")?.Attribute("ConstValue"));
         }
         foreach (var parameter in plan.Elements(Ns + "ParameterList").Elements(Ns + "ColumnReference")
             .OrderBy(element => (string?)element.Attribute("Column"), StringComparer.Ordinal))
@@ -107,6 +114,7 @@ internal static class PlanExecutionDeduplication
                 }
             }
         }
-        return hasCounters ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(signature.ToString()))) : null;
+        if (!hasCounters) return null;
+        return (Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(signature.ToString()))), (string?)statement.Attribute("StatementType"));
     }
 }

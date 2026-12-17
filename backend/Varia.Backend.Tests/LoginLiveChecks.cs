@@ -215,17 +215,16 @@ internal static class LoginLiveChecks
             };
             try
             {
-                var held = await actions.ExecuteAsync(Create(LoginChecks.Sql(heldName, false, false, false), password, ["dbcreator", "bulkadmin"], new("deny", false)), CancellationToken.None);
+                // Use two roles available on every target. Older SQL Server Linux images reject bulkadmin.
+                var held = await actions.ExecuteAsync(Create(LoginChecks.Sql(heldName, false, false, false), password, ["dbcreator", "processadmin"], new("deny", false)), CancellationToken.None);
                 check(made.All(status => status == "completed") && held.Error is null && signIns.Count == 4 && signIns.All(item => item.EndsWith(": signed in", StringComparison.Ordinal)),
                     "while New Login holds before Deny, Disable and each server role, a SQL Server login signing in for the first time gets in (critic A24): "
                     + string.Join(", ", signIns) + " | " + Steps(held));
             }
             finally { actions.Options.BeforeStep = null; }
 
-            // Why New Login keeps to SSMS's order (owner decision 6's fallback): held in an open transaction, a CREATE LOGIN keeps a
-            // first sign-in out, and a server role membership change keeps out a login that signed in before too. Each is held here
-            // for at most the sign-in's 3 seconds, then rolled back. Measured on SQL Server 2025, where it fails if that changes;
-            // other versions report what they do.
+            // A single transaction for all steps can block unrelated sign-ins. Probe the server separately
+            // from the four required first sign-ins above. A cached login can still get in on 2025 Linux.
             var cold = await FreshLogin("cold");
             async Task<string> HeldAsync(string tag, string statements, SqlConnectionStringBuilder signer)
             {
@@ -251,15 +250,16 @@ internal static class LoginLiveChecks
             var left = (await Sql("SELECT COUNT(*) FROM sys.server_principals WHERE name IN (N'" + scratch.LoginNamed("mechc") + "', N'" + scratch.LoginNamed("mechr") + "');")).Scalar;
             var major = (await Sql("SELECT CONVERT(int, SERVERPROPERTY('ProductMajorVersion'));")).Scalar;
             var outcome = "a first sign-in while CREATE LOGIN is held: " + heldCreate + "; a returning sign-in while a role membership change is held: " + heldRole;
+            check(left == "0" && await SignInAsync(cold) == "signed in" && await SignInAsync(warm) == "signed in",
+                "both sign-ins succeed after the held transactions roll back: " + outcome);
             if (major is not null && int.Parse(major, CultureInfo.InvariantCulture) >= 17)
-                check(heldCreate.StartsWith("error ", StringComparison.Ordinal) && heldRole.StartsWith("error ", StringComparison.Ordinal) && left == "0",
-                    "held in an open transaction, CREATE LOGIN keeps a first sign-in out and a server role membership change keeps every SQL Server login out, "
-                    + "which is why New Login runs SSMS's statements one by one (critic A24): " + outcome);
-            else
             {
-                check(left == "0", "the held transactions of the sign-in probe roll back: " + left);
-                Console.WriteLine("New Login sign-in probe (critic A24, SQL Server " + major + "): " + outcome + ".");
+                var platform = (await Sql("SELECT host_platform FROM sys.dm_os_host_info;")).Scalar;
+                check(heldCreate.StartsWith("error ", StringComparison.Ordinal)
+                    && (heldRole.StartsWith("error ", StringComparison.Ordinal) || (platform == "Linux" && heldRole == "signed in")),
+                    "holding CREATE LOGIN blocks a first sign-in and a role change can also block a returning login: " + outcome);
             }
+            Console.WriteLine("New Login sign-in probe (critic A24, SQL Server " + major + "): " + outcome + ".");
         }
 
         await ScriptRunsNothingAsync(check, actions, info, scratch, Sql);

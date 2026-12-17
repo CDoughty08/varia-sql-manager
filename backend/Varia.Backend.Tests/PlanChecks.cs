@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using Varia.Backend.Plans;
+using Varia.Backend.Results;
 
 namespace Varia.Backend.Tests;
 
@@ -16,6 +17,7 @@ internal static class PlanChecks
         var plan = Parse(fixture);
         DiagnosticChecks(check);
         CompletenessChecks(check);
+        PairingChecks(check);
         check(plan.Statements.Count == 2 && plan.Version == "1.6" && plan.Build == "16.0.1000.6", "showplan batch statements and version");
         var root = plan.Statements[0].Nodes[0];
         var scan = plan.Statements[0].Nodes[1];
@@ -83,6 +85,44 @@ internal static class PlanChecks
         cancelled.Cancel();
         try { Parse(fixture, cancelled.Token); check(false, "plan parse cancellation"); }
         catch (OperationCanceledException) { check(true, "plan parse cancellation"); }
+    }
+
+    private static void PairingChecks(Action<bool, string> check)
+    {
+        static string Xml(int literal = 3, int rows = 2, string type = "StatementType=\"SELECT\"") => Open + $"""
+            <StmtSimple {type} QueryHash="0x1111" QueryPlanHash="0x2222"><QueryPlan>
+              <RelOp NodeId="0" PhysicalOp="Index Seek">
+                <RunTimeInformation><RunTimeCountersPerThread Thread="0" ActualRows="{rows}" ActualExecutions="1" ActualEndOfScans="1"/></RunTimeInformation>
+                <ScalarOperator><Const ConstValue="({literal})"/></ScalarOperator>
+              </RelOp>
+            </QueryPlan></StmtSimple>
+            """ + Close;
+        var store = new ResultStore(8 << 20, 4 << 20);
+        var budget = store.BeginQuery("pairing");
+        ResultSetBuffer Native(int index)
+        {
+            var set = store.Open(budget, index, 1, 1, "executionPlan", [new(ColumnPlan.ShowplanColumn, "xml", "text", "plan")], [WireKind.Text])!;
+            set.CountRow();
+            set.BeginRow()!.AppendText(Xml());
+            set.TryCommitRow();
+            set.Complete();
+            return set;
+        }
+        var first = Native(0);
+        var second = Native(1);
+        Dictionary<int, uint>? Pair(string xml, int batch = 1, int iteration = 1, bool incomplete = false) =>
+            PlanExecutionDeduplication.Pair(new([new(xml, batch, iteration), new(xml, batch, iteration)], incomplete), [first, second], 1 << 20);
+
+        check(Pair(Xml()) is { Count: 2 } pairs && pairs[0] == first.ResultId && pairs[1] == second.ResultId,
+            "two identical executions pair once each with the native plans in order");
+        check(Pair(Xml(type: "")) is { Count: 2 } legacy && legacy[0] == first.ResultId && legacy[1] == second.ResultId,
+            "SQL Server 2017 observer plans without StatementType pair once each in execution order");
+        check(Pair(Xml(type: "StatementType=\"UPDATE\"")) is null, "conflicting statement types cannot pair");
+        check(Pair(Xml(literal: 4, type: "")) is null, "equal compiled hashes cannot pair different scalar literals");
+        check(Pair(Xml(rows: 3, type: "")) is null, "different actual row counts keep the observer plans");
+        check(Pair(Xml(), batch: 0) is null && Pair(Xml(), batch: 2) is null && Pair(Xml(), iteration: 2) is null && Pair(Xml(), incomplete: true) is null,
+            "unknown batches, other batches or repetitions and incomplete captures cannot pair");
+        store.ReleaseAll();
     }
 
     /// <summary>A shortened field must say so on its owner: the comparison treats it as a prefix, never as equality.</summary>
