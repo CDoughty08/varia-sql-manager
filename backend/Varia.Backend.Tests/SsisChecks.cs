@@ -79,7 +79,7 @@ internal static class SsisChecks
                 for (var band = 13; band <= ExplorerCatalog.MaxBand; band++)
                     tree.AddRange(SsisSql.Lint(ExplorerQueries.All[id].Render(new SqlRender(band, false, shape ?? default)), list: true).Select(problem => id + " " + band + " " + shape + ": " + problem));
         check(tree.Count == 0 && ExplorerQueries.All.Values.Count(query => query.Scope == QueryScope.Ssis) == 4 && ExplorerQueries.All["ssisCatalogs"].Scope == QueryScope.Server
-            && ExplorerQueries.All["ssisPackages"].Keyset == Keyset.Id, "the SSIS tree's listings run on the SSIS pool and pass the SSIS lint too: " + string.Join("; ", tree.Take(3)));
+            && ExplorerQueries.All["ssisPackages"].Keyset == Keyset.NameId, "the SSIS tree's listings run on the SSIS pool and pass the SSIS lint too: " + string.Join("; ", tree.Take(3)));
         // The lint catches each rule.
         string[] Problems(string text, bool list = false) => [.. SsisSql.Lint(text, list)];
         var caught = new (string Text, bool List, string Expected)[]
@@ -290,9 +290,9 @@ internal static class SsisChecks
         var text = ExplorerQueries.All["ssisPackages"].Render(new SqlRender(17));
         check(text.StartsWith("DECLARE @owner_id bigint;\nSELECT @owner_id = p.project_id FROM [catalog].[projects] AS p JOIN [catalog].[folders] AS f ON f.folder_id = p.folder_id WHERE f.name = @ssis_folder AND p.name = @object_name;\n"
                 + "SELECT CONVERT(bit, CASE WHEN @owner_id IS NULL THEN 0 ELSE 1 END);\nIF @owner_id IS NULL RETURN;\n", StringComparison.Ordinal)
-            && text.EndsWith("WHERE pk.project_id = @owner_id AND (@kb IS NULL OR pk.package_id > @kb) ORDER BY pk.package_id;", StringComparison.Ordinal)
+            && text.EndsWith("WHERE pk.project_id = @owner_id AND (@kb IS NULL OR pk.name > @k1 OR (pk.name = @k1 AND pk.package_id > @kb)) ORDER BY pk.name, pk.package_id;", StringComparison.Ordinal)
             && ExplorerQueries.All["ssisCatalogs"].Render(new SqlRender(13)).Contains("WHERE d.name = @ssis_catalog AND (@k1 IS NULL OR d.name > @k1)", StringComparison.Ordinal),
-            "a project's packages resolve the project by folder and name first and page by package_id; the catalog row is SSISDB's by parameter");
+            "a project's packages resolve the project by folder and name first and list by name, paging by (name, package_id); the catalog row is SSISDB's by parameter");
 
         // SSIS listings open the SSIS read pool, never the Object Explorer pool; the catalog node must name the catalog.
         var host = new ExplorerHostFake();

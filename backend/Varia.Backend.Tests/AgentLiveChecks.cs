@@ -392,8 +392,9 @@ internal static class AgentLiveChecks
             var subsystems = proxies.Nodes.Where(item => item.Ref.Object?.Kind == "agentProxySubsystem").ToList();
             check(proxies.Error is null && subsystems.Count > 0 && subsystems.All(item => item.Ref.Object!.Name != "TSQL" && item.HasChildren)
                 && subsystems.Any(item => item.Label == "Operating system (CmdExec)" && item.Ref.Object!.Name == "CmdExec")
+                && subsystems.Select(item => item.Label).SequenceEqual(subsystems.Select(item => item.Label).Order(StringComparer.OrdinalIgnoreCase))
                 && proxies.Nodes[^1] is { Label: "Unassigned Proxies", Ref: { Type: "folder", Folder: "agentUnassignedProxies" } },
-                "Proxies lists one row per subsystem but TSQL, labelled as SSMS's step types, then Unassigned Proxies: " + string.Join(", ", proxies.Nodes.Select(item => item.Label)) + " " + proxies.Error?.Message);
+                "Proxies lists one row per subsystem but TSQL, labelled as SSMS's step types and in label order, then Unassigned Proxies: " + string.Join(", ", proxies.Nodes.Select(item => item.Label)) + " " + proxies.Error?.Message);
             var cmd = await Children(service, info, json, new NodeRefDto("object", new ObjectRefDto("agentProxySubsystem", Name: "CmdExec")));
             var unassigned = await Children(service, info, json, new NodeRefDto("folder", Owner: agent, Folder: "agentUnassignedProxies"));
             check(cmd.Error is null && unassigned.Error is null, "a subsystem row and Unassigned Proxies list their proxies: " + cmd.Error?.Message + unassigned.Error?.Message);

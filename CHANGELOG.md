@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixes
+
+#### Object Explorer
+
+- **Lists in name order:** An SSIS project’s Packages list by name instead of deployment order\. SQL Server Agent’s Proxies folder lists its subsystems by their names, as SSMS does\. A BigQuery connection’s starred and session projects list by name instead of the order they were added\.
+
 ## [0.12.0] - 2026-12-15
 
 Keep results beside the query that produced them, run one statement at a time and preview formatting for T\-SQL and GoogleSQL\. Compare results across tabs, investigate slow queries in Query Store and follow Agent jobs and SSIS executions across servers\. On upgrade, Varia copies your work into a separate profile for 0\.12\.

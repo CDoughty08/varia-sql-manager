@@ -124,9 +124,10 @@ internal static class SsisCatalogLiveChecks
             cursor = page.Cursor;
             pages++;
         } while (cursor is not null && pages < 10);
-        check(pages == 3 && packages.Select(node => node.Label).SequenceEqual(["Daily.dtsx", "Child.dtsx", LongPackage]) && packages[0].Subtype == "entryPoint" && packages[1] is { Subtype: "child", Icon: "symbol-file" }
+        // Deployed Daily, Child, then the long name: listed by name, not in deployment (package_id) order.
+        check(pages == 3 && packages.Select(node => node.Label).SequenceEqual(["Child.dtsx", "Daily.dtsx", LongPackage]) && packages[1].Subtype == "entryPoint" && packages[0] is { Subtype: "child", Icon: "symbol-file" }
             && packages.All(node => node.Ref.Object is { Kind: "ssisPackage", SsisFolder: Hostile, SsisProject: Project } && !node.HasChildren) && packages[2].Ref.Object!.Name!.Length == 260,
-            "a project's packages page by package_id, one per page here, including a 260-character name; a package that is not an entry point is a child (" + pages + " pages: "
+            "a project's packages list by name and page by (name, package_id), one per page here, including a 260-character name; a package that is not an entry point is a child (" + pages + " pages: "
             + string.Join(", ", packages.Select(node => node.Label.Length + " " + node.Subtype + " " + node.Icon)) + ")");
         var environments = await Children(Folder(folder, "ssisEnvironments"));
         check(environments.Nodes is [{ Label: "Env]", Sublabel: "(2 variables)", Icon: "symbol-variable", HasChildren: false, Ref.Object: { Kind: "ssisEnvironment", SsisFolder: Hostile } }],

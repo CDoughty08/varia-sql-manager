@@ -294,17 +294,43 @@ describe('BigQuery Starred & Session Projects in Object Explorer', () => {
     expect(root.children!.find(child => child.label === 'bigquery-public-data')).toMatchObject({ id: publicId, expanded: true, bigQueryProjectRole: 'starred', detail: undefined })
 
     // syncBigQueryReferencedProjects adds unstarred referenced projects and deduplicates billing & starred.
+    // Each group lists by name, not in the order projects were starred or added.
     explorer.syncBigQueryReferencedProjects(connectionId, ['varia-alpha', 'bigquery-public-data', 'session-ref-1'])
     expect(root.children?.map(child => [child.label, child.bigQueryProjectRole])).toEqual([
       ['varia-alpha', 'billing'],
-      ['varia-beta', 'starred'],
       ['bigquery-public-data', 'starred'],
+      ['varia-beta', 'starred'],
       ['session-ref-1', 'session']
     ])
+    expect(root.children!.find(child => child.label === 'bigquery-public-data')).toMatchObject({ id: publicId, expanded: true })
 
     // removeBigQuerySessionProject removes session-only projects immediately.
     explorer.removeBigQuerySessionProject(connectionId, 'session-ref-1')
-    expect(root.children?.map(child => child.label)).toEqual(['varia-alpha', 'varia-beta', 'bigquery-public-data'])
+    expect(root.children?.map(child => child.label)).toEqual(['varia-alpha', 'bigquery-public-data', 'varia-beta'])
+    explorer.dispose()
+    bigQueryStarred.dispose()
+  })
+
+  it('lists starred and session-only projects by name, whatever order they were starred or added in', async () => {
+    const { explorer, bigQueryStarred } = setupExplorer(['zeta-analytics'])
+    await bigQueryStarred.load()
+    await Promise.resolve()
+    await Promise.resolve()
+    const root = explorer.node(explorer.rootIds[0]!)!
+    await bigQueryStarred.setStarred(connectionId, ada, 'alpha-sales', true)
+    await bigQueryStarred.setStarred(connectionId, ada, 'example.com:mid-legacy', true)
+    explorer.ensureBigQueryProject(connectionId, 'zz-ref')
+    explorer.ensureBigQueryProject(connectionId, 'aa-ref')
+    explorer.syncBigQueryReferencedProjects(connectionId, ['zz-ref', 'aa-ref', 'bb-ref'])
+    expect(root.children?.map(child => [child.label, child.bigQueryProjectRole])).toEqual([
+      ['varia-alpha', 'billing'],
+      ['alpha-sales', 'starred'],
+      ['example.com:mid-legacy', 'starred'],
+      ['zeta-analytics', 'starred'],
+      ['aa-ref', 'session'],
+      ['bb-ref', 'session'],
+      ['zz-ref', 'session']
+    ])
     explorer.dispose()
     bigQueryStarred.dispose()
   })
