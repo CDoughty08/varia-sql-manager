@@ -154,6 +154,8 @@ internal static class SqlFormatSentinels
         var prevWordEnd = -1;
         // Where the last template block ended in the source: one glued to it (`${a}${b}`) is a block too.
         var lastBlockEnd = -1;
+        // Where the last `${...}` block ended: a `{{ ... }}` glued to it was decided with it.
+        var lastDfeBlockEnd = -1;
 
         string AddEntry(string kind, string original, int startLine, int endLine, int origStart, int origEnd, bool isCommentWrapped, bool isBlockWrapped, bool isProtected)
         {
@@ -244,7 +246,7 @@ internal static class SqlFormatSentinels
                         && atLineStart
                         && !seenSqlCode
                         && IsFollowedOnlyByRestOfLineTrivia(sql, end, dialect);
-                    var isBlock = kindChar is '#' or '%' || isStandalonePreamble;
+                    var isBlock = kindChar is '#' or '%' || isStandalonePreamble || (kindChar == '{' && lastDfeBlockEnd == i);
                     var tokenStart = sb.Length;
                     sb.Append(AddEntry(kind, original, line, line + spanLines, i, end, isCommentWrapped: false, isBlockWrapped: isBlock, isProtected: true));
                     if (isBlock) lastBlockEnd = end;
@@ -301,12 +303,13 @@ internal static class SqlFormatSentinels
                             // A keyword after a `.` is a name (`s.struct`).
                             lastWordStart > 0 && sb[lastWordStart - 1] == '.' ? "_"
                                 : lastWordStart >= 0 ? sb.ToString(lastWordStart, lastWordEnd - lastWordStart) : null,
-                            prevWordStart >= 0 ? sb.ToString(prevWordStart, prevWordEnd - prevWordStart) : null)
+                            prevWordStart >= 0 ? sb.ToString(prevWordStart, prevWordEnd - prevWordStart) : null,
+                            prevWordStart >= 0 ? WordBefore(sb, prevWordStart) : null)
                         && !FollowsIntervalCount(sb)
                         && EndsClause(sql, end, dialect, cancellationToken);
                     var tokenStart = sb.Length;
                     sb.Append(AddEntry("DFE", original, line, line + spanLines, i, end, isCommentWrapped: false, isBlockWrapped: isBlock, isProtected: true));
-                    if (isBlock) lastBlockEnd = end;
+                    if (isBlock) lastBlockEnd = lastDfeBlockEnd = end;
                     line += spanLines;
                     i = end;
                     atLineStart = false;
@@ -492,72 +495,106 @@ internal static class SqlFormatSentinels
     // Words that start the next clause or condition, so a template before them ends the one before.
     private static readonly HashSet<string> ClauseEndKeywords = new(StringComparer.OrdinalIgnoreCase)
     {
-        "AND", "CROSS", "ELSE", "END", "EXCEPT", "FULL", "GROUP", "HAVING", "INNER", "INTERSECT", "JOIN", "LEFT", "LIMIT",
-        "OFFSET", "ON", "OR", "ORDER", "QUALIFY", "RIGHT", "THEN", "UNION", "USING", "WHEN", "WHERE", "WINDOW"
+        "AND", "AS", "ASC", "CROSS", "DEFAULT", "DESC", "DO", "ELSE", "ELSEIF", "END", "EXCEPT", "FULL", "GROUP", "HAVING", "INNER",
+        "INTERSECT", "JOIN", "LEFT", "LIMIT", "OFFSET", "ON", "OR", "ORDER", "QUALIFY", "RIGHT", "THEN", "UNION", "USING", "WHEN",
+        "WHERE", "WINDOW"
     };
 
     /// <summary>
     /// Whether code ending in <paramref name="last"/> (the word it ends, and the word before that, when it ends one) is a
     /// complete expression. A number after INTERVAL still needs its date part.
     /// </summary>
-    // VALUE and ZONE are names too, keywords only after AS (`SELECT AS VALUE`) and TIME (`AT TIME ZONE`).
-    private static bool CompletesExpression(char last, string? word, string? previousWord) =>
+    // VALUE and ZONE are names too, keywords only in `SELECT AS VALUE` and `AT TIME ZONE`.
+    private static bool CompletesExpression(char last, string? word, string? previousWord, string? thirdWord) =>
         last is ')' or ']' or '\'' or '"' or '`'
         || (IsWordChar(last) && word is not null && !OperandKeywords.Contains(word)
-            && !(string.Equals(word, "VALUE", StringComparison.OrdinalIgnoreCase) && string.Equals(previousWord, "AS", StringComparison.OrdinalIgnoreCase))
+            && !(string.Equals(word, "VALUE", StringComparison.OrdinalIgnoreCase) && string.Equals(previousWord, "AS", StringComparison.OrdinalIgnoreCase)
+                && thirdWord is not null && (string.Equals(thirdWord, "SELECT", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(thirdWord, "DISTINCT", StringComparison.OrdinalIgnoreCase) || string.Equals(thirdWord, "ALL", StringComparison.OrdinalIgnoreCase)))
             && !(string.Equals(word, "ZONE", StringComparison.OrdinalIgnoreCase) && string.Equals(previousWord, "TIME", StringComparison.OrdinalIgnoreCase)));
 
     /// <summary>
-    /// Whether the masked text so far ends in <c>INTERVAL</c> and its count (<c>INTERVAL 1</c>, <c>INTERVAL -n</c>,
+    /// Whether the masked text so far ends in <c>INTERVAL</c> and its count, an expression of any form (<c>INTERVAL 1</c>, <c>INTERVAL -n</c>,
     /// <c>INTERVAL t.days</c>, <c>INTERVAL (a + b)</c>, <c>INTERVAL f(x)</c>), so a template next is the date part.
     /// </summary>
     private static bool FollowsIntervalCount(StringBuilder sb)
     {
+        // Counts are short: a scan that long is past any INTERVAL this template could follow.
+        var floor = Math.Max(0, sb.Length - 4096);
+        var depth = 0;
+        var sawCount = false;
         var i = sb.Length - 1;
-        while (i >= 0 && char.IsWhiteSpace(sb[i])) i--;
-        if (i < 0) return false;
-        var operandEnd = i;
-        if (sb[i] is '\'' or '"')
+        while (i >= floor)
         {
-            var quote = sb[i--];
-            while (i >= 0 && sb[i] != quote) i--;
-            i--;
-        }
-        else
-        {
-            while (i >= 0)
+            var c = sb[i];
+            if (c is '\n' or '\r') { i = SkipLineCommentBefore(sb, i); continue; }
+            if (char.IsWhiteSpace(c)) { i--; continue; }
+            if (c == '/' && i > 0 && sb[i - 1] == '*')
             {
-                if (sb[i] == ')')
-                {
-                    var depth = 0;
-                    for (; i >= 0; i--)
-                    {
-                        if (sb[i] == ')') depth++;
-                        else if (sb[i] == '(' && --depth == 0) break;
-                    }
-                    i--;
-                }
-                else if (IsWordChar(sb[i]) || sb[i] is '.' or '@' or '`') i--;
-                else break;
-            }
-        }
-        if (i == operandEnd) return false;
-        while (i >= 0 && sb[i] is '-' or '+') i--;
-        while (i >= 0)
-        {
-            if (char.IsWhiteSpace(sb[i])) i--;
-            else if (i > 0 && sb[i] == '/' && sb[i - 1] == '*')
-            {
-                // A block comment between INTERVAL and its count.
                 i -= 2;
                 while (i > 0 && !(sb[i] == '*' && sb[i - 1] == '/')) i--;
                 i -= 2;
+                continue;
             }
-            else break;
+            if (c is '\'' or '"' or '`')
+            {
+                i--;
+                while (i >= 0 && sb[i] != c) i--;
+                i--;
+                sawCount = true;
+                continue;
+            }
+            if (c is ')' or ']') { depth++; i--; sawCount = true; continue; }
+            if (c is '(' or '[') { if (depth == 0) return false; depth--; i--; continue; }
+            if (depth > 0) { i--; continue; }
+            if (c is ',' or ';' or '{' or '}') return false;
+            if (IsWordChar(c) || c == '@')
+            {
+                var wordEnd = i + 1;
+                while (i >= 0 && (IsWordChar(sb[i]) || sb[i] == '@')) i--;
+                var word = sb.ToString(i + 1, wordEnd - i - 1);
+                if (string.Equals(word, "INTERVAL", StringComparison.OrdinalIgnoreCase)) return sawCount;
+                if (IntervalCountStopWords.Contains(word)) return false;
+                sawCount = true;
+                continue;
+            }
+            i--;
         }
-        var wordEnd = i + 1;
+        return false;
+    }
+
+    // Words that are no part of an INTERVAL count: a date part ends the interval, and the rest end the expression.
+    private static readonly HashSet<string> IntervalCountStopWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "MICROSECOND", "MILLISECOND", "SECOND", "MINUTE", "HOUR", "DAY", "DAYOFWEEK", "DAYOFYEAR", "WEEK", "ISOWEEK", "MONTH",
+        "QUARTER", "YEAR", "ISOYEAR", "TO", "AND", "OR", "NOT", "SELECT", "FROM", "WHERE", "ON", "HAVING", "QUALIFY", "WHEN",
+        "THEN", "ELSE", "CASE", "END", "BY", "AS", "SET", "IN", "IS", "LIKE", "BETWEEN", "RETURN", "IF", "ELSEIF", "DO", "DEFAULT"
+    };
+
+    // From the line break at i, the index before the line comment that ends the line above it, or i - 1 when none does.
+    private static int SkipLineCommentBefore(StringBuilder sb, int i)
+    {
+        var lineStart = i;
+        while (lineStart > 0 && sb[lineStart - 1] is not ('\n' or '\r')) lineStart--;
+        var quote = '\0';
+        for (var k = lineStart; k < i; k++)
+        {
+            var c = sb[k];
+            if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+            if (c is '\'' or '"' or '`') quote = c;
+            else if (c == '#' || (c == '-' && k + 1 < i && sb[k + 1] == '-')) return k - 1;
+        }
+        return i - 1;
+    }
+
+    // The word before the one that starts at <paramref name="start"/>, past spaces.
+    private static string? WordBefore(StringBuilder sb, int start)
+    {
+        var i = start - 1;
+        while (i >= 0 && char.IsWhiteSpace(sb[i])) i--;
+        var end = i + 1;
         while (i >= 0 && IsWordChar(sb[i])) i--;
-        return wordEnd - (i + 1) == 8 && string.Equals(sb.ToString(i + 1, 8), "INTERVAL", StringComparison.OrdinalIgnoreCase);
+        return end > i + 1 ? sb.ToString(i + 1, end - i - 1) : null;
     }
 
     /// <summary>
@@ -593,7 +630,7 @@ internal static class SqlFormatSentinels
                 i = close + 2;
                 continue;
             }
-            if (ch is ';' or ')') return true;
+            if (ch is ';' or ')' or ']') return true;
             if ((ch == '$' || ch == '{') && i + 1 < sql.Length && sql[i + 1] is '{' or '%' or '#') return true;
             if (ch == '|' && i + 1 < sql.Length && sql[i + 1] == '>') return true;
             if (!IsWordChar(ch)) return false;

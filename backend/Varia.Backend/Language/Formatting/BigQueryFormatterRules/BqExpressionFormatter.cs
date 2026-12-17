@@ -1740,7 +1740,8 @@ internal static class BqExpressionFormatter
             // starts that line with its operand, indented like the operands after it.
             var commentStartsOpLine = s.LeadingOp is not null && segments[i - 1].LastToken is { } lastTok
                 && BqLayoutHelpers.HasNewlineBetween(lastTok, s.LeadingOp)
-                && (BqLayoutHelpers.HasTrailingComment(lastTok) || BqLayoutHelpers.HasAnyComment(s.LeadingOp));
+                && (lastTok.TrailingTrivia.Any(t => t.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment)
+                    || BqLayoutHelpers.HasAnyComment(s.LeadingOp));
             var useAfter = hasSentinelInGap
                 ? (segments[i - 1].LastToken is { } prevTok && !BqLayoutHelpers.HasNewlineBetween(prevTok, s.LeadingOp!))
                 : (boolPos == "after" && !commentStartsOpLine)

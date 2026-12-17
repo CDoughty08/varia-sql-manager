@@ -2273,5 +2273,42 @@ internal static class BigQueryFormatterLargeScriptChecks
             check(!r.Aborted && r.Report.Verified && r.FormattedSql == expected,
                 $"A selection at {range.StartLine}:{range.StartColumn}-{range.EndLine}:{range.EndColumn} keeps the indent and blank lines around it: {JsonSerializer.Serialize(sql)} (abort={r.AbortReason}, got {JsonSerializer.Serialize(r.FormattedSql)})");
         }
+
+        // Round-three cases: an INTERVAL count of any form keeps its date-part template, a template before AS, DESC, `]`,
+        // DEFAULT or ELSEIF adds SQL of its own, an alias named `value` completes an expression, a `{{ }}` glued to a
+        // `${}` block is part of it, and a block comment that does not end its line keeps a trailing AND under boolPos 'after'.
+        foreach (var (sql, options, expected) in new (string, object?, string)[]
+        {
+            ("SELECT DATE_ADD(d, INTERVAL 1 + 2 ${unit}) FROM t", null, "SELECT\n    DATE_ADD(d, INTERVAL 1 + 2 ${unit})\nFROM t"),
+            ("SELECT DATE_ADD(d, INTERVAL a[OFFSET(0)] ${unit}) FROM t", null, "SELECT\n    DATE_ADD(d, INTERVAL a[OFFSET(0)] ${unit})\nFROM t"),
+            ("SELECT DATE_ADD(d, INTERVAL 1 /* c */ ${unit}) FROM t", null, "SELECT\n    DATE_ADD(d, INTERVAL 1 /* c */ ${unit})\nFROM t"),
+            ("SELECT DATE_ADD(d, INTERVAL 1 -- c\n ${unit}) FROM t", null, "SELECT\n    DATE_ADD(\n        d,\n        INTERVAL 1  -- c\n        ${unit}\n    )\nFROM t"),
+            ("SELECT a FROM t WHERE d > CURRENT_DATE() - INTERVAL 1 DAY ${when(x, \"AND b\")}", null, "SELECT\n    a\nFROM t\nWHERE d > CURRENT_DATE() - INTERVAL 1 DAY ${when(x, \"AND b\")}"),
+            ("SELECT a ${x} AS b FROM t", null, "SELECT\n    a ${x} AS b\nFROM t"),
+            ("DECLARE x ${type} DEFAULT 1;", null, "DECLARE x ${type} DEFAULT 1;"),
+            ("SELECT 1 AS value ${x};", null, "SELECT 1 AS value ${x};"),
+            ("SELECT a FROM t WHERE TRUE ${a}{{ b }} AND c", null, "SELECT\n    a\nFROM t\nWHERE TRUE ${a}{{ b }} AND\n    c"),
+            ("SELECT * FROM t WHERE a = 1 AND\n  b = 2 /* x */\n  AND c = 3;", new { boolPos = "after" }, "SELECT\n    *\nFROM t\nWHERE a = 1 AND\n    b = 2 /* x */ AND\n    c = 3;")
+        })
+        {
+            var r = Fmt(sql, options);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"Under {JsonSerializer.Serialize(options)} a template or condition keeps its place: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // A selection that starts within the spaces of a blank line keeps the line break that ends them, and one of only
+        // blank lines after code keeps the next line's indent and counts the blank lines below it.
+        foreach (var (sql, range, options, expected) in new (string, FormatSqlRange, object?, string)[]
+        {
+            ("SELECT 1;\n\n  \nselect a from t;", new FormatSqlRange(3, 3, 4, 17), null, "SELECT 1;\n\n  \nSELECT\n    a\nFROM t;"),
+            ("BEGIN\n  SELECT 1;\n\n      \n  select a from t;\nEND;", new FormatSqlRange(4, 7, 5, 3), null, "BEGIN\n  SELECT 1;\n\n      \n  select a from t;\nEND;"),
+            ("BEGIN\n    SELECT 1;\n\n\n    select a from t;\nEND;", new FormatSqlRange(2, 14, 5, 3), new { maxBlankLines = 1 }, "BEGIN\n    SELECT 1;\n\n    select a from t;\nEND;"),
+            ("SELECT 1;\n  \n\n    ", new FormatSqlRange(2, 2, 4, 5), null, "SELECT 1;\n \n")
+        })
+        {
+            var r = Fmt(sql, options, range: range);
+            check(!r.Aborted && r.Report.Verified && r.FormattedSql == expected,
+                $"A selection at {range.StartLine}:{range.StartColumn}-{range.EndLine}:{range.EndColumn} keeps the line breaks around it: {JsonSerializer.Serialize(sql)} (abort={r.AbortReason}, got {JsonSerializer.Serialize(r.FormattedSql)})");
+        }
     }
 }

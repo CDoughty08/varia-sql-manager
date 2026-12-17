@@ -869,19 +869,26 @@ internal sealed class SqlFormatService
                 // A range that starts within the spaces of a line holding nothing else counts that line among its blank lines.
                 var capsLeadingBlankLines = isRange && boundary.SliceStartsAtLineStart && boundary.BlankLinesBefore >= 0
                     && (!preserveLeadingSliceNewlines || StartsWithBlankLine(slice));
+                // The spaces before a range that starts within a blank line stay outside it: the line break that ends them does too.
                 var leadingNl = !classes.Layout ? ""
                     : capsLeadingBlankLines
                         ? LimitLineBreaks(
                             ExtractBoundaryNewlines(slice, leading: true, forcedLineEnding, acrossBlankLines: true),
-                            options.MaxBlankLines - boundary.BlankLinesBefore - (blankOnlySlice ? boundary.BlankLinesAfter : 0))
+                            Math.Max(boundary.StartsWithinBlankLine ? 1 : 0,
+                                options.MaxBlankLines - boundary.BlankLinesBefore - (blankOnlySlice ? boundary.BlankLinesAfter : 0)))
                     : preserveLeadingSliceNewlines ? ExtractBoundaryNewlines(slice, leading: true, forcedLineEnding)
                     : "";
                 var trailingNl = classes.Layout && preserveTrailingSliceNewlines ? ExtractBoundaryNewlines(slice, leading: false, forcedLineEnding) : "";
-                // A range of only blank lines that starts a line becomes just the line breaks it keeps, then the part of the
-                // next line's indent it holds.
-                if (blankOnlySlice && capsLeadingBlankLines)
+                // A range of only blank lines becomes just the line breaks it keeps, then the part of the next line's indent it
+                // holds (none at the end of the document). One that starts after code on its line keeps at least the break that
+                // ends that line, and counts the blank lines below it.
+                var blankOnlyBreaks = blankOnlySlice && !boundary.SliceStartsAtLineStart ? CountLineBreaks(slice) : 0;
+                if (blankOnlySlice && (capsLeadingBlankLines || blankOnlyBreaks > 0))
                 {
-                    var blankOnlyIndent = slice[(slice.LastIndexOfAny(['\r', '\n']) + 1)..];
+                    if (!capsLeadingBlankLines)
+                        leadingNl = string.Concat(Enumerable.Repeat(defaultLineEnding,
+                            Math.Min(blankOnlyBreaks, Math.Max(1, options.MaxBlankLines + 1 - boundary.BlankLinesAfter))));
+                    var blankOnlyIndent = boundary.EndsAtDocumentEnd ? "" : slice[(slice.LastIndexOfAny(['\r', '\n']) + 1)..];
                     formattedMasked = leadingNl + blankOnlyIndent;
                     linesBeforeOutput = CountLineBreaks(leadingNl);
                     leadingNl = "";
@@ -2770,7 +2777,9 @@ internal sealed class SqlFormatService
         QuotedIdentifierState InitialQuotedIdentifiers = QuotedIdentifierState.On,
         string? InitialUseDatabase = null,
         int BlankLinesBefore = -1,
-        int BlankLinesAfter = 0)
+        int BlankLinesAfter = 0,
+        bool StartsWithinBlankLine = false,
+        bool EndsAtDocumentEnd = false)
     {
         public static RangeBoundaryContext FullDocument => new(
             LineOffset: 0,
@@ -3237,6 +3246,8 @@ internal sealed class SqlFormatService
             LineOffset: sliceStartLine - 1,
             BlankLinesBefore: blankLinesBefore,
             BlankLinesAfter: blankLinesAfter,
+            StartsWithinBlankLine: startOffset > lineStart && (indentEnd == sql.Length || sql[indentEnd] is '\r' or '\n'),
+            EndsAtDocumentEnd: endOffset == sql.Length,
             SliceEndLine: sliceEndLine,
             StartsAfterCode: startsAfterCode,
             SliceStartsAtLineStart: sliceStartsAtLineStart,
