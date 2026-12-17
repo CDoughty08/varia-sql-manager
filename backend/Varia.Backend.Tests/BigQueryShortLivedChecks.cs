@@ -208,8 +208,8 @@ internal static class BigQueryShortLivedChecks
         await search.FlushPendingApplyAsync();
         await search.Store.Idle();
         check(queued == 0 && hydrated.Outcomes is [{ Status: "hydrated" }] && source.TableCalls == 2 && Hits(search, id, "tmp_p") == 0 && Hits(search, id, "tmp_h") == 0
-            && search.Store.Counts.Saved == saved,
-            $"bigquery.properties and hydrate of a short-lived table answer their caller but queue nothing, so nothing is added or saved ({queued}, {hydrated.Outcomes[0].Status})");
+            && search.Store.Counts.Saved == saved && search.RelistOf(id).Count == 0,
+            $"bigquery.properties and hydrate of a short-lived table answer their caller but queue nothing, so nothing is added or saved, and a table the dataset does not hold never marks it ({queued}, {hydrated.Outcomes[0].Status}, {search.RelistOf(id).Count})");
 
         // Defence in depth: a short-lived table's details queued while the setting was off are not added once it is on.
         search.SkipShortLived = false;
