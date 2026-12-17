@@ -126,12 +126,13 @@ internal static class ExecutionLiveChecks
             await Run(PairedQuery + "SELECT n FROM #capture_pair WHERE n < 4;");
             await Run("SET STATISTICS XML ON;");
             var manualCapture = await Run(PairedQuery + PairedQuery, includeActualPlan: true);
-            var manualStillOn = await Run(PairedQuery);
             var paired = manualCapture.PlanSets is null
                 && manualCapture.ResultSets is [{ Kind: "rows" }, { Kind: "executionPlan" }, { Kind: "rows" }, { Kind: "executionPlan" }];
+            var differences = paired ? "" : " " + PairingDifferences(store, manualCapture);
+            var manualStillOn = await Run(PairedQuery);
             var stillOn = manualStillOn.PlanSets is null && manualStillOn.ResultSets is [{ Kind: "rows" }, { Kind: "executionPlan" }];
             check(paired && stillOn, "two identical native executions remain distinct with one representation each"
-                + (paired ? "" : " " + PairingDifferences(store, manualCapture)) + (stillOn ? "" : " manual-mode-mismatch"));
+                + differences + (stillOn ? "" : " manual-mode-mismatch"));
             await Run("SET STATISTICS XML OFF;");
             var mixedCapture = await Run("SET STATISTICS XML ON; " + PairedQuery
                 + " SET STATISTICS XML OFF; SELECT n FROM #capture_pair WHERE n < 4;", includeActualPlan: true);
