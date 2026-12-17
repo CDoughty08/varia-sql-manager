@@ -2310,5 +2310,26 @@ internal static class BigQueryFormatterLargeScriptChecks
             check(!r.Aborted && r.Report.Verified && r.FormattedSql == expected,
                 $"A selection at {range.StartLine}:{range.StartColumn}-{range.EndLine}:{range.EndColumn} keeps the line breaks around it: {JsonSerializer.Serialize(sql)} (abort={r.AbortReason}, got {JsonSerializer.Serialize(r.FormattedSql)})");
         }
+
+        // Round-four cases: an INTERVAL count that is a call or a CASE keeps its date-part template (no `AS AS`), quotes
+        // and comments in earlier code do not read as an INTERVAL, two values in a row end a count, a template after an
+        // alias before FROM adds SQL of its own, and a run of `{{ }}` after a `${}` block stays with it.
+        foreach (var (sql, expected) in new (string, string)[]
+        {
+            ("SELECT CURRENT_DATE() - INTERVAL IF(a, 1, 7) ${unit} AS x FROM t", "SELECT\n    CURRENT_DATE() - INTERVAL IF(a, 1, 7) ${unit} AS x\nFROM t"),
+            ("SELECT CURRENT_DATE() - INTERVAL CASE WHEN a THEN 1 ELSE 7 END ${unit} AS x FROM t", "SELECT\n    CURRENT_DATE() - INTERVAL CASE WHEN a THEN 1 ELSE 7 END ${unit} AS x\nFROM t"),
+            ("SELECT DATE_ADD(d, INTERVAL IF(a, 1, 7) ${unit}) AS y FROM t", "SELECT\n    DATE_ADD(d, INTERVAL IF(a, 1, 7) ${unit}) AS y\nFROM t"),
+            ("SELECT * FROM t\nWHERE kind = 'interval' OR note = 'it\\'s late'\n${when(incremental(), `AND d > 1`)}", "SELECT\n    *\nFROM t\nWHERE kind = 'interval'\n    OR note = 'it\\'s late'\n${when(incremental(), `AND d > 1`)}"),
+            ("SELECT * FROM t\nWHERE a = 1 /* don't */ -- keep INTERVAL 30 days\n${when(incremental(), `AND d > 1`)}", "SELECT\n    *\nFROM t\nWHERE a = 1 /* don't */  -- keep INTERVAL 30 days\n${when(incremental(), `AND d > 1`)}"),
+            ("SELECT * FROM t WHERE d >= CURRENT_DATE() - INTERVAL 1 ${unit}\n${when(incremental(), `AND d > 1`)}", "SELECT\n    *\nFROM t\nWHERE d >= CURRENT_DATE() - INTERVAL 1 ${unit}\n${when(incremental(), `AND d > 1`)}"),
+            ("SELECT\n  id,\n  name AS n ${when(withEmail, `, email`)}\nFROM t", "SELECT\n    id,\n    name AS n ${when(withEmail, `, email`)}\nFROM t"),
+            ("SELECT * FROM t WHERE TRUE ${when(incremental(), `AND d > 1`)}{{ a }}{{ b }}", "SELECT\n    *\nFROM t\nWHERE TRUE ${when(incremental(), `AND d > 1`)}{{ a }}{{ b }}"),
+            ("SELECT ${cols} FROM t", "SELECT\n    ${cols}\nFROM t")
+        })
+        {
+            var r = Fmt(sql, null);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"A Dataform template keeps its place: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
     }
 }

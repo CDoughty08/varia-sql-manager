@@ -247,6 +247,7 @@ internal static class SqlFormatSentinels
                         && !seenSqlCode
                         && IsFollowedOnlyByRestOfLineTrivia(sql, end, dialect);
                     var isBlock = kindChar is '#' or '%' || isStandalonePreamble || (kindChar == '{' && lastDfeBlockEnd == i);
+                    if (kindChar == '{' && isBlock && !isStandalonePreamble) lastDfeBlockEnd = end;
                     var tokenStart = sb.Length;
                     sb.Append(AddEntry(kind, original, line, line + spanLines, i, end, isCommentWrapped: false, isBlockWrapped: isBlock, isProtected: true));
                     if (isBlock) lastBlockEnd = end;
@@ -495,7 +496,7 @@ internal static class SqlFormatSentinels
     // Words that start the next clause or condition, so a template before them ends the one before.
     private static readonly HashSet<string> ClauseEndKeywords = new(StringComparer.OrdinalIgnoreCase)
     {
-        "AND", "AS", "ASC", "CROSS", "DEFAULT", "DESC", "DO", "ELSE", "ELSEIF", "END", "EXCEPT", "FULL", "GROUP", "HAVING", "INNER",
+        "AND", "AS", "ASC", "CROSS", "DEFAULT", "DESC", "DO", "ELSE", "ELSEIF", "END", "EXCEPT", "FROM", "FULL", "GROUP", "HAVING", "INNER",
         "INTERSECT", "JOIN", "LEFT", "LIMIT", "OFFSET", "ON", "OR", "ORDER", "QUALIFY", "RIGHT", "THEN", "UNION", "USING", "WHEN",
         "WHERE", "WINDOW"
     };
@@ -522,7 +523,11 @@ internal static class SqlFormatSentinels
         // Counts are short: a scan that long is past any INTERVAL this template could follow.
         var floor = Math.Max(0, sb.Length - 4096);
         var depth = 0;
+        var caseDepth = 0;
         var sawCount = false;
+        // What lies just right of the scan at depth 0: nothing (an operator), a value, or a bracketed group.
+        var right = 0;
+        const int valueRight = 1, groupRight = 2;
         var i = sb.Length - 1;
         while (i >= floor)
         {
@@ -538,14 +543,27 @@ internal static class SqlFormatSentinels
             }
             if (c is '\'' or '"' or '`')
             {
-                i--;
-                while (i >= 0 && sb[i] != c) i--;
-                i--;
+                i = SkipQuotedBackward(sb, i);
+                if (depth > 0 || caseDepth > 0) continue;
+                if (right != 0) return false;
+                right = valueRight;
                 sawCount = true;
                 continue;
             }
-            if (c is ')' or ']') { depth++; i--; sawCount = true; continue; }
-            if (c is '(' or '[') { if (depth == 0) return false; depth--; i--; continue; }
+            if (c is ')' or ']')
+            {
+                if (depth == 0 && caseDepth == 0 && right == valueRight) return false;
+                depth++;
+                i--;
+                continue;
+            }
+            if (c is '(' or '[')
+            {
+                if (depth == 0) return false;
+                if (--depth == 0 && caseDepth == 0) { right = groupRight; sawCount = true; }
+                i--;
+                continue;
+            }
             if (depth > 0) { i--; continue; }
             if (c is ',' or ';' or '{' or '}') return false;
             if (IsWordChar(c) || c == '@')
@@ -553,14 +571,48 @@ internal static class SqlFormatSentinels
                 var wordEnd = i + 1;
                 while (i >= 0 && (IsWordChar(sb[i]) || sb[i] == '@')) i--;
                 var word = sb.ToString(i + 1, wordEnd - i - 1);
+                if (caseDepth > 0)
+                {
+                    if (string.Equals(word, "END", StringComparison.OrdinalIgnoreCase)) caseDepth++;
+                    else if (string.Equals(word, "CASE", StringComparison.OrdinalIgnoreCase) && --caseDepth == 0) { right = valueRight; sawCount = true; }
+                    continue;
+                }
                 if (string.Equals(word, "INTERVAL", StringComparison.OrdinalIgnoreCase)) return sawCount;
+                // The name of a call (`IF(a, 1, 7)`) or of an array (`a[OFFSET(0)]`).
+                if (right == groupRight) { right = valueRight; continue; }
+                if (right != 0) return false; // two values in a row: the later one is a date part or an alias
+                if (string.Equals(word, "END", StringComparison.OrdinalIgnoreCase)) { caseDepth = 1; continue; }
                 if (IntervalCountStopWords.Contains(word)) return false;
+                right = valueRight;
                 sawCount = true;
                 continue;
             }
+            right = 0;
             i--;
         }
         return false;
+    }
+
+    // From the closing quote at i, the index before the string's opening quote, past escaped quotes and triple quotes.
+    private static int SkipQuotedBackward(StringBuilder sb, int i)
+    {
+        var q = sb[i];
+        if (q != '`' && i >= 2 && sb[i - 1] == q && sb[i - 2] == q)
+        {
+            var k = i - 3;
+            while (k >= 2 && !(sb[k] == q && sb[k - 1] == q && sb[k - 2] == q && !IsEscaped(sb, k - 2))) k--;
+            return k - 3;
+        }
+        var j = i - 1;
+        while (j >= 0 && !(sb[j] == q && !IsEscaped(sb, j))) j--;
+        return j - 1;
+    }
+
+    private static bool IsEscaped(StringBuilder sb, int k)
+    {
+        var n = 0;
+        while (k - 1 - n >= 0 && sb[k - 1 - n] == '\\') n++;
+        return (n & 1) == 1;
     }
 
     // Words that are no part of an INTERVAL count: a date part ends the interval, and the rest end the expression.
@@ -576,12 +628,23 @@ internal static class SqlFormatSentinels
     {
         var lineStart = i;
         while (lineStart > 0 && sb[lineStart - 1] is not ('\n' or '\r')) lineStart--;
-        var quote = '\0';
         for (var k = lineStart; k < i; k++)
         {
             var c = sb[k];
-            if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
-            if (c is '\'' or '"' or '`') quote = c;
+            if (c is '\'' or '"' or '`')
+            {
+                var triple = c != '`' && k + 2 < i && sb[k + 1] == c && sb[k + 2] == c;
+                k += triple ? 3 : 1;
+                while (k < i && !(sb[k] == c && (!triple || (k + 2 < i && sb[k + 1] == c && sb[k + 2] == c))))
+                    k += sb[k] == '\\' ? 2 : 1;
+                if (triple) k += 2;
+            }
+            else if (c == '/' && k + 1 < i && sb[k + 1] == '*')
+            {
+                k += 2;
+                while (k + 1 < i && !(sb[k] == '*' && sb[k + 1] == '/')) k++;
+                k++;
+            }
             else if (c == '#' || (c == '-' && k + 1 < i && sb[k + 1] == '-')) return k - 1;
         }
         return i - 1;
