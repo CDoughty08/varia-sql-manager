@@ -413,6 +413,33 @@ describe('matching BigQuery query hint evidence', () => {
     expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['scheduled', 'shown'])('keeps a newer %s binding diagnostic when Execute prices a parameter-free selection', async phase => {
+    const f = fixture({}, enabled, 'parameters'), owner = f.parameters!, id = f.tab.id
+    const selection = 'SELECT 1;', sql = selection + ' SELECT @p;'
+    f.model.edit(sql)
+    owner.updateBinding(id, 'named:p', { value: 'original' })
+    const sent = owner.buildForSql(id, selection, { startLine: 1, startColumn: 1 }, 'observe')
+    if (!sent.ok) throw new Error('Expected a parameter-free selection')
+    // The user clears the second statement's binding while Execute is still in the safety gate.
+    owner.clearTab(id)
+    if (phase === 'shown') f.tick()
+    const prior = f.service.getSnapshot().get(id)
+    f.setAnswer({ run: false })
+    f.replies.push(estimate(15 * GiB))
+    expect(await f.service.beforeExecute(id, selection, undefined, undefined, undefined, undefined, sent)).toBe(false)
+    expect(f.asked).toHaveLength(1)
+    expect(f.service.getSnapshot().get(id)).toBe(prior)
+    f.tick()
+    await f.settle()
+    expect(f.service.getSnapshot().get(id)).toMatchObject({ phase: 'parameters', unset: true })
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(1)
+    const request = f.api.bigQueryDryRun.mock.calls[0][0]
+    expect(request).toMatchObject({ sql: selection })
+    expect(request).not.toHaveProperty('parameters')
+    expect(request).not.toHaveProperty('bindingRevision')
+    expect(request).not.toHaveProperty('hintEvidence')
+  })
+
   it.each([
     { phase: 'scheduled', count: 1 }, { phase: 'estimate', count: 1 }, { phase: 'error', count: 1 },
     { phase: 'scheduled', count: 257 }, { phase: 'estimate', count: 257 }

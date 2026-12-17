@@ -698,8 +698,12 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
    */
   buildForSql(tabId: string, sql: string, slice?: BigQueryParameterSliceContext, exact: boolean | 'describe' | 'observe' = false): BuiltParametersResult {
     const extracted = this.extract(sql)
-    if (extracted.mode === 'none' && (!exact || exact === 'observe')) return { ok: true, signature: '' }
     const owner = exact ? this.entries.get(tabId) : undefined
+    // Even a parameter-free selection can outlive a binding edit elsewhere in this tab.
+    // Preserve the revision for detached pricing without mapping or retaining any slots.
+    if (extracted.mode === 'none' && (!exact || exact === 'observe')) {
+      return { ok: true, signature: '', ...owner && { bindingRevision: owner.revision } }
+    }
     const source = owner?.model && !owner.model.isDisposed() && (owner.model.getValueLength?.() ?? 0) <= languageLimits.documentCharacters
       ? owner.model.getValue() : undefined
     const full = source === undefined || source.length > languageLimits.documentCharacters ? undefined : source === sql ? extracted
