@@ -21,6 +21,7 @@
 - **BigQuery estimate hints.** See scan size, estimated price or estimate details beside a matching statement. Each has its own controls. Hints can use a verified output schema from the same dry run.
 - **Preview CTE data.** Inspect the SQL for a common table expression in SQL Server or BigQuery without copying its consumer. Run a verified read separately with a row limit you choose. Queries with unresolved columns stay inspection-only.
 - **BigQuery parameters.** See a bound parameter’s type beside a SELECT. Changing its type or value clears the document and statement estimates along with inline run links.
+- **Session temp tables in completion:** Completion in a BigQuery tab suggests the temp tables its session created, bare or after `_SESSION.`\.
 
 #### SQL Server & Object Explorer
 
@@ -29,18 +30,30 @@
 #### Google BigQuery
 
 - **Short\-lived tables stay out of Search Objects:** Tables made to expire within 24 hours of their creation, such as drivers' result tables and dbt temporary tables, are left out of Search Objects and GoogleSQL completion, so they no longer crowd results or make the index read their datasets again\. Object Explorer still lists them, and the index line says how many were left out\. Turn it off with `objectExplorer.search.bigQuerySkipShortLived` in Tools › Options › SQL Server Object Explorer › Commands\.
+- **Short\-lived tables you make still complete:** A short\-lived table made by DDL in a query tab completes by name in that connection's editors until it expires, is dropped in a query tab, its dataset no longer lists it or the connection closes, without columns or a Search Objects hit\.
 
 ### Fixes
+
+#### Workbench
+
+- **Stacked notifications:** When more than one notification is open, a header above them shows how many there are and offers Clear all\. A notice that comes again exactly as before \(the same severity, text and details, and the same urgency and time on screen\) counts up on one notification instead of stacking copies, and a counted error keeps its Copy details button\. A notice with action buttons, such as Move beside, never counts up, because each one acts on something different\.
 
 #### Object Explorer
 
 - **Connection folders:** In Connect and Object Explorer, you can drop a connection below the last one in a folder, even when that folder ends the list, and move a folder to the end\. In Connect, dropping in the empty space under the lists takes a connection out of its folder\. In Object Explorer, a folder's header is outlined when a server dropped on it goes last in the folder, drop lines start at the folder's indent for a place inside it, and a row of space stays below a folder that ends the tree for dropping a server out of it\.
 - **Lists in name order:** An SSIS project’s Packages list by name instead of deployment order\. SQL Server Agent’s Proxies folder lists its subsystems by their names, as SSMS does\. A BigQuery connection’s starred and session projects list by name instead of the order they were added\.
 
+#### Queries and results
+
+- **SQL Server 2017 execution plans.** Turning on Include Actual Execution Plan while STATISTICS XML is on no longer shows an extra copy of a matching plan. Repeated executions still have separate plans.
+- **BigQuery cost prompt stays with its query:** The cost prompt now opens over the query it is for, in that query's own window, so it no longer opens behind a separate query window. Each query asks on its own: a query run in another editor or window shows its own prompt at once instead of waiting unseen behind the first. A tab waiting for an answer shows a warning mark, and a prompt that opens out of sight shows a notice with **Show** in the window you are in.
+- **Safety and Run Mode prompts stay with their query:** Confirm Production Execution, Confirm Guarded Execution and a Multi-Server query's Run Mode prompt now open over the query they are for, in that query's own window, so they no longer open behind a separate query window. A query run in another editor or window asks at once instead of waiting unseen behind the first, and its tab shows a warning mark while it waits. As with the cost prompt, one that opens out of sight (behind another tab, behind SSIS Studio, or in a minimized window) shows a notice whose **Show** brings the query and its window forward on the prompt. Production confirmations still open on Cancel, the Run Mode prompt still opens on its chosen mode, and a typed database name or Run Mode choice is kept when the query moves to another window.
+
 #### Query editor
 
 - **GoogleSQL formatting of long scripts:** Format Document no longer skips valid statements with a warning, or aborts the whole script, because of comments between words, around commas or at the end of a script, blank lines, or constructs such as PIVOT, MATCH\_RECOGNIZE, BigQuery ML clauses and FOR SYSTEM\_TIME AS OF after an alias\. A statement it still cannot read \(such as SELECT WITH DIFFERENTIAL\_PRIVACY\) stays as written while the rest of the script formats, and the warning names the line where that statement ends up, in both dialects, offers Go to statement, and closes after a Format Document that skips nothing\. Format Selection no longer warns about, or aborts on, a selection that starts or ends partway through a valid statement\. With BigQuery trailing comma set to Remove trailing comma, a final comma that carries its own comment is removed without a warning, its comment kept beside the last item\.
 - **GoogleSQL formatting options:** With Respect first break, SELECT lists and VALUES rows no longer fall back\. Under River, a comment above AND or OR lines up with it instead of starting at column 0\. With leading commas, a comment after an item’s comma stays beside that item, and the next item keeps its comma\. With Boolean operator position set to Trailing, the operand after AND or OR is indented\. Under Casing Only, Format Selection no longer aborts when it ends on the next line’s indentation\. In both dialects, a selection that starts on or within a blank line no longer deletes it, keeps its code’s indent and counts the blank lines around it toward Max consecutive blank lines\. GRAPH\_TABLE, an empty STRUCT\<\>\(\), pipe set operations with a mode or column matching, and Dataform templates that add a condition after WHERE now format instead of staying as written; templates glued to a name, to each other or to an INTERVAL count stay as written\.
+- **Formatter warnings:** A warning about skipped statements belongs to its query editor\. The next completed format of the whole script, including a format on save or a Format Document cancelled at its Rewrite prompt, updates it, or removes it when nothing is skipped, so it no longer points at line numbers from an earlier run\. A format refused on a read\-only editor, or one that fails, leaves the warning as it is\. When a cancelled save prompt undoes a format on save, the previous warning comes back unless it was dismissed meanwhile\. Formatting a selection, a statement or a paste leaves the warning in place and warns separately about skipped statements in that range\. An editor shows only its latest formatter error, which goes after that editor's next completed run over the whole script\. The same error from several editors counts up on one notification, which stays until none of them still has it, and never counts up on another source's notice with the same text\.
 
 #### Activity Monitor
 

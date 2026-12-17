@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createQueryEditor, monacoDefinitionLink } from '../src/renderer/src/editor/create-editor'
+import { overflowWidgetsWithin } from '../src/renderer/src/editor/overflow-widgets'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -57,6 +58,8 @@ describe('createQueryEditor in popout documents', () => {
       expect(childObserved).toEqual([editorNode])
       expect(globalObserved).toEqual([])
       expect(overflow.className).toBe('monaco-editor vs-dark editor-overflow-widgets')
+      // Found from what covers the editor (its query's cost prompt sets them aside).
+      expect(overflowWidgetsWithin(childDoc.body)).toEqual([overflow])
 
       created.setVisible(false)
       expect(overflow.hidden).toBe(true)
@@ -65,6 +68,7 @@ describe('createQueryEditor in popout documents', () => {
     } finally {
       created.dispose()
       expect(childDisconnected).toBe(true)
+      expect(overflowWidgetsWithin(childDoc.body)).toEqual([])
     }
   })
 })

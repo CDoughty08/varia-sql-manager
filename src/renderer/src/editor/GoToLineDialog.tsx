@@ -7,6 +7,7 @@ import { windows } from '../core/windows'
 import DialogFooter from '../kit/DialogFooter'
 import { DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
+import { promptHolds } from './actions'
 import { maxLineDigits, parseLineNumber, type GoToLineRequest } from './go-to-line'
 
 /**
@@ -47,6 +48,8 @@ export default function GoToLineDialog({ request }: { readonly request: GoToLine
     editorDialogs.closeGoToLine()
     const editor = documents.boundEditor, model = editor?.getModel()
     if (!editor || !model || documents.getSnapshot().activeId !== request.tabId || expectedModel !== model) { close(); return }
+    // Its query began waiting at its own prompt while this was open: the caret stays, and the prompt takes the focus.
+    if (promptHolds(editor)) return
     // The query may have lost lines while the dialog was open.
     const lineNumber = Math.min(line, model.getLineCount())
     editor.setPosition({ lineNumber, column: 1 })

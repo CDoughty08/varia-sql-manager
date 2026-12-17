@@ -3,7 +3,8 @@ import { SqlLanguageService } from '../languages/SqlLanguageService'
 import { IndexCompletionService } from '../languages/IndexCompletionService'
 import { SqlDiagnosticsService } from '../languages/SqlDiagnosticsService'
 import { BigQueryCostService, costOptOut, type CostOptOut } from '../services/bigquery-cost'
-import { CostPromptService } from '../services/bigquery-cost-prompt'
+import { createCostPrompts, type CostPromptService } from '../services/bigquery-cost-prompt'
+import { runModePromptNoticeKey, safetyPromptNoticeKey, showWaitingQuery, watchCostPromptNotices, watchPromptNotices } from '../services/cost-prompt-notices'
 import { MultiExecutePromptService } from '../services/multi-execute'
 import { SafetyGuardService } from '../services/safety-guard'
 import { SafetyPromptService } from '../services/safety-prompts'
@@ -20,9 +21,9 @@ import { platformLineEnding } from '../../../shared/files/encoding'
 import { blockPrimaryPaste } from './primary-selection'
 import { guardNumberWheel } from './number-wheel'
 import { guardModals } from './modal-guard'
-import { documentProvider, isQueryDocument } from '../documents'
+import { documentProvider, isQueryDocument, queryDisplayName } from '../documents'
 import { DocumentService, settingsDocumentOptions, welcomeQueryText } from '../services/documents'
-import { QueryService } from '../services/queries'
+import { bigQueryTabTempTables, QueryService } from '../services/queries'
 import { QueryHistoryService } from '../services/query-history'
 import { queryHistoryContribution } from '../contributions/query-history'
 import { ConnectionService } from '../services/connections'
@@ -114,6 +115,7 @@ import { explorerContribution } from '../contributions/explorer'
 import { QueryOutputService } from '../services/query-output'
 import { outputContribution, revealFinishedOutput, revealRunGrid } from '../contributions/output'
 import { queryOwnsFocus } from '../contributions/output-focus'
+import { outputHeld } from '../contributions/output-target'
 import { messagesContribution } from '../contributions/messages'
 import { highlightsContribution } from '../contributions/highlights'
 import { pivotContribution } from '../contributions/pivot'
@@ -206,7 +208,7 @@ import { NotificationService } from './notifications'
 import { ContextKeyService } from './contextkeys'
 import { onUnexpectedError } from './errors'
 import { EventBus } from './events'
-import { domFocusAdapter, findInWindows, isNode } from './focus'
+import { domFocusAdapter, findInWindows, isNode, promptHoldsTab } from './focus'
 import { InputModeService } from './input-mode'
 import { KeybindingService } from './keybindings'
 import { ProfilePeekService } from '../results/ProfilePeekService'
@@ -591,7 +593,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const sqlDiagnostics = new SqlDiagnosticsService(monaco, sqlLanguage, documents, connections,
     { enabled: () => settings.get('textEditor.sql.errorChecking'), subscribe: listener => settings.subscribe(listener) }, backend)
   const refreshDocuments = settings.subscribe(() => { documents.refreshOptions(); ssisDocuments.scripts.applyModelSettingsAll() })
-  const bookmarks = new BookmarkService(documents, events), editorDialogs = new EditorDialogs(), tabRename = new TabRenameService(documents)
+  const bookmarks = new BookmarkService(documents, events, tabId => promptWaits.shownFor(tabId)), editorDialogs = new EditorDialogs(), tabRename = new TabRenameService(documents)
   const globalEditorWindowCount = () => windows.popoutCount('editor')
   const editorGroups = new EditorGroupService(documents, { globalEditorWindowCount })
   const ssisEditorGroups = new EditorGroupService(ssisDocuments, { globalEditorWindowCount })
@@ -673,8 +675,28 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ended: (id, entry) => { queries.sessionClosed(id, entry) },
     bigQuery: id => { const connectionId = documents.get(id)?.connectionId; return !!connectionId && connections.get(connectionId)?.providerId === 'bigquery' }
   }
-  const costPrompts = new CostPromptService()
-  const multiExecutePrompts = new MultiExecutePromptService()
+  // A query tab's prompts (cost, safety, Run Mode) show over its own editor, in whichever window holds it
+  // (docs/popout-windows.md); one whose tab is no longer a query moves to the main window, and one that opens out of sight
+  // is told in the window the user is in.
+  const { costPrompts, dispose: costPromptHomes } = createCostPrompts(documents)
+  const hostsTab = (tabId: string) => isQueryDocument(documents.get(tabId))
+  const multiExecutePrompts = new MultiExecutePromptService({ hostsTab })
+  const safetyPrompts = new SafetyPromptService({ hostsTab })
+  const runPromptHomes = documents.subscribe(() => { multiExecutePrompts.rehome(); safetyPrompts.rehome() })
+  // Whether a query waits at one of its own prompts: its editor and output wait, inert, behind it.
+  const promptWaits = { shownFor: (tabId: string) => !!(safetyPrompts.shownFor(tabId) || multiExecutePrompts.shownFor(tabId) || costPrompts.shownFor(tabId)) }
+  const noticeOptions = {
+    notifications,
+    name: (tabId: string) => queryDisplayName(documents.getSnapshot().documents, tabId),
+    show: (tabId: string) => {
+      showWaitingQuery({ documents, editorGroups, workspace, raiseMain: () => { if (live.page.hidden()) void api.raiseMainWindow?.().catch(() => {}) } }, tabId)
+    }
+  }
+  const promptNotices = [
+    watchCostPromptNotices({ ...noticeOptions, costPrompts }),
+    watchPromptNotices({ ...noticeOptions, prompts: safetyPrompts, key: safetyPromptNoticeKey, waitingFor: 'safety confirmation' }),
+    watchPromptNotices({ ...noticeOptions, prompts: multiExecutePrompts, key: runModePromptNoticeKey, waitingFor: 'its Run Mode choice' })
+  ]
   // The saved choice is read after the service exists, so it re-renders the chips once a choice is known.
   let costChoiceChanged = () => {}
   const optOut = costOptOut(api, () => costChoiceChanged())
@@ -689,6 +711,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     queries, hintOptions: id => costHints?.estimateOptions(id) ?? { enabled: false, schema: false },
     api, documents, connections, settings, events, monaco,
     ask: (request, signal, stillAsks, onAnswer) => costPrompts.ask(request, signal, stillAsks, onAnswer),
+    recheck: () => costPrompts.recheck(),
     optOut,
     connectionForResult: (tabId, resultId) => results.connectionForResult(tabId, resultId),
     parameters: bigQueryParameters
@@ -699,7 +722,6 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const bigQueryParamBlockSub = wireBigQueryParameterBlockHandler({ queries, parameters: bigQueryParameters, notifications, events })
   queries.setCostGate((tabId, sql, origin, signal, rerunOf, lineMap, prebuiltParams) => bigQueryCost.beforeExecute(tabId, sql, origin, signal, rerunOf, lineMap, prebuiltParams))
   queries.statementEstimate = bigQueryCost.approveStatement.bind(bigQueryCost)
-  const safetyPrompts = new SafetyPromptService()
   const safetyGuard = new SafetyGuardService({ api, monaco, documents, connections, queries, settings, safetyPrompts, events })
   queries.setSafetyGate((tabId, sql, origin, signal, lineMap, guard) => safetyGuard.beforeExecute(tabId, sql, origin, signal, lineMap, guard))
   const queryPlans = new QueryPlansService(live, documents, queries, panes, results)
@@ -1078,6 +1100,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     indexState: objectSearch,
     jitHydrateEnabled: () => settings.get('textEditor.googleSql.jitHydrate'),
     reportError: message => commands.reportError(message),
+    sessionTempTables: id => bigQueryTabTempTables(id, documents, queries.getSnapshot(), connections, settings.get('queryExecution.bigQuery.queryMode')),
     starProject: async (connectionId, project) => {
       const connection = connections.get(connectionId)
       const principal = connection?.authentication?.principal.provider === 'bigquery' ? connection.authentication.principal.principal : connection?.principalId
@@ -1111,7 +1134,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     monaco,
     indexState: objectSearch,
     confirmExpandStar: args => sqlQuickFixes.runExpandStarConfirm(args),
-    notify: (message, severity = 'warning') => notifications.notify({ severity, key: 'bigquery.costHygiene.expandStar', message })
+    notify: (message, severity = 'warning') => notifications.notify({ severity, key: 'bigquery.costHygiene.expandStar', message }),
+    // Its Query Bar stays usable while its query waits at its own prompt: Show in editor and Expand SELECT * go to the prompt.
+    holds: tabId => promptHoldsTab(promptWaits, tabId)
   })
   // explorer.index.changed: evictions un-record hydrate targets; attaches clear lookup caches & re-run cold SQL diagnostics; invalidations clear and rebuild.
   const bigQueryProperties = new BigQueryPropertiesService({
@@ -1210,6 +1235,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   }))
   const queryHistory = new QueryHistoryService({
     api, documents, connections, settings, notifications,
+    // A query waiting at its own prompt: Insert at Caret goes to the prompt (the run sends the text it had).
+    holds: tabId => promptHoldsTab(promptWaits, tabId),
     releaseReceipt: entryId => runs.releaseHistory(entryId),
     focus: id => focusLater(() => {
       const root = findInWindows(`[data-query-history="${CSS.escape(id)}"]`)
@@ -1273,6 +1300,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const commands = new CommandService({
     state: ws => context.getState(ws),
     modalOpen,
+    // Query Output commands for a query that waits behind its own prompt (safety, Run Mode or cost) go to the prompt, as its editor's do
+    // (`promptHolds`): its output waits, inert, and opens nothing over the prompt.
+    held: (id, args) => outputHeld({ documents, menuTargets }, id, args),
     workspace: () => windows.activeWorkspace()
   })
   const stopConnectionBindings = api.onConnectionBindingsChanged(update => { if (connections.bindingsChanged(update) && update.warning) commands.reportWarning(update.warning) })
@@ -1572,6 +1602,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       reattachSubscriptions.forEach(unsubscribe => unsubscribe())
       failedAbortsSubscription?.()
       txnWarningSettingsSub()
+      costPromptHomes()
+      runPromptHomes()
+      promptNotices.forEach(stop => stop())
       // Hiding the quick input first aborts its loads and ends any theme preview before the services they use go away.
       listeners.forEach(listener => listener.dispose()); menus.dispose(); quickInput.dispose(); menuState.dispose(); keybindings.dispose()
       contributions.forEach(contribution => contribution.dispose())

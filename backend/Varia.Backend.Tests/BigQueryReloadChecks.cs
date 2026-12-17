@@ -60,6 +60,8 @@ internal static class BigQueryReloadChecks
         public Func<string, string, string, CancellationToken, Task>? OnTable { get; set; }
         /// <summary>The error a dataset's listing throws, or null to list it (the checks fail a read whole with it).</summary>
         public Func<string, string, Exception?>? FailObjects { get; set; }
+        /// <summary>Whether a dataset's listing says it was cut short (null: never).</summary>
+        public Func<string, string, bool>? CutObjects { get; set; }
 
         public void Reset()
         {
@@ -84,7 +86,7 @@ internal static class BigQueryReloadChecks
             if (OnObjects is not null) await OnObjects(project, dataset, token);
             if (FailObjects?.Invoke(project, dataset) is { } failure) throw failure;
             if (!Projects.TryGetValue(project, out var sets) || !sets.TryGetValue(dataset, out var items)) throw new RequestException("NOT_FOUND", "Not found.");
-            var listed = items.Where(item => item.Kind is "TABLE" or "VIEW").Select(item => new TableList.TablesData
+            var listed = items.Where(item => item.Kind is not ("ROUTINE" or "MODEL")).Select(item => new TableList.TablesData
             {
                 TableReference = new() { ProjectId = project, DatasetId = dataset, TableId = item.Name }, Type = item.Kind, CreationTime = item.Created, ExpirationTime = item.Expires
             }).ToList();
@@ -96,7 +98,7 @@ internal static class BigQueryReloadChecks
             {
                 ModelReference = new() { ProjectId = project, DatasetId = dataset, ModelId = item.Name }, CreationTime = item.Created, LastModifiedTime = item.Modified
             }).ToList();
-            return new BigQueryListing(listed, routinesListed, models, false);
+            return new BigQueryListing(listed, routinesListed, models, CutObjects?.Invoke(project, dataset) == true);
         }
         public async Task<Table> TableAsync(string connectionId, string project, string dataset, string table, CancellationToken token)
         {

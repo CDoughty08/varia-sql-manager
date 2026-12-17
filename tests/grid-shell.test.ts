@@ -85,6 +85,23 @@ describe('GridShell', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
 
+  it("moves an open funnel's popover with its column when the layout moves under it (a sash, a group closing)", () => {
+    const observers: { callback: () => void; targets: Element[] }[] = []
+    vi.stubGlobal('ResizeObserver', class { targets: Element[] = []; constructor(callback: () => void) { observers.push({ callback, targets: this.targets }) } observe(target: Element) { this.targets.push(target) } unobserve() {} disconnect() {} })
+    try {
+      const { container } = render(createElement(GridShell, { rootProps: {}, mountKey: 'k', funnels: { source, filtered: new Set<number>(), filterable: new Set([1]), columnName: column => ['id', 'name'][column] }, mount: create => { create(spec); return () => {} } }))
+      act(() => views[0].options.onFilter!(1, new DOMRect(100, 20, 80, 20)))
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+      const before = [dialog.style.left, dialog.style.top]
+      // The grid's frame resizes as the layout moves: the popover is placed again from where its column is now.
+      views[0].filterAnchor = () => new DOMRect(400, 220, 80, 20)
+      const frame = container.querySelector('.rg-frame')!
+      act(() => { for (const observer of observers) if (observer.targets.includes(frame)) observer.callback() })
+      expect([dialog.style.left, dialog.style.top]).not.toEqual(before)
+      expect(dialog.style.top).toBe('220px')
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('follows the results white space setting unless the source sets its own (a grid whose menu has no White space item)', () => {
     const props = (whitespace?: 'none'): ShellProps => ({ rootProps: {}, mountKey: 'k', ...whitespace ? { whitespace } : {}, mount: create => { create(spec); return () => {} } })
     const { show } = render(createElement(GridShell, props()))

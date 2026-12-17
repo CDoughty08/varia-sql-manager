@@ -420,7 +420,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   `BEGIN ... END`, `WHILE`, `TRY ... CATCH`, labeled BigQuery blocks, tautological `WHERE` predicates, `OUTPUT INTO`, and
   `SELECT ... INTO`) with `#temp` / `@table` exemptions (`##globalTemp` stays guarded) and fail-closed `unparsed` results.
   `SafetyGuardService` and `multiExecute` evaluate per-target connection environments before dispatching `query.execute` or
-  `query.executeMulti` (via `SafetyGuardDialog`, focusing `Cancel` on `Production`). When a tab is locked Read-Only
+  `query.executeMulti`, asking through `SafetyPromptService`: a query tab's confirmation shows over its own editor
+  (`QuerySafetyPrompt`), focusing `Cancel` on `Production`, and keeps the typed-name confirmation when the query moves to
+  another window (`SafetyGuardDialog` is the main-window modal for a tab that cannot show it). When a tab is locked Read-Only
   (`ReadOnlyLockChip` or connection `readOnly` default), `query.execute` and `query.executeMulti` also enforce
   `readOnly?: boolean` inside the backend (`READ_ONLY_VIOLATION` via `StatementSafetyClassifier` on SQL Server and
   `GoogleSqlScanner.InspectReadOnlyScript` + free `dryRun` + child-job audit on BigQuery), while `QueryBar` surfaces
@@ -1432,8 +1434,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   - **Tier 1 (Transient outcomes, one-shot errors & warnings):** Route through `NotificationService` (`src/renderer/src/core/notifications.ts`)
     into the floating `<Toasts />` overlay (`src/renderer/src/kit/Toasts.tsx`), styled with crisp 1 px semantic borders
     and mild soft outer glow (never thick left-edge accent stripes or `backdrop-filter: blur()`). Toasts are
-    key-deduplicated, support `priority: 'high'` preemption and explicit `autoHide`, tuck into the persistent status-bar
-    `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` (never
+    key-deduplicated, count an unkeyed repeat (same `group`, severity, sentence, details, `priority` and `autoHide`; no actions, whose callbacks may
+    act on different things, though a report's Copy details is not one; and no `onDismiss` or `onMount`) up on one toast (a count badge) in place, show a stack header with the count and Clear all once more than one is
+    open (Clear All Notifications in the palette does the same), support `priority: 'high'` preemption and explicit
+    `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` (never
     mutating `document.documentElement.dataset`), render inline in the main window, and portal into an active popout
     window's `ownerDocument` while excluding `DialogWindow`s (`Connect`, `Options`, `About`).
   - **Tier 2 (Persistent active states):** Surface as a compact semantic chip inside an already-mounted fixed-height bar
@@ -1443,6 +1447,23 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
     presses, modals, menus, and `CloseWatcher`.
   - **Tier 3 (Empty or unusable surfaces):** Render centered `InlineError` inside the empty surface until it recovers.
+  - **A question one document must answer before its work goes on** (a query's safety confirmation, Run Mode prompt or
+    BigQuery cost prompt: `QueryPrompts` in `query-prompts.tsx`): draw it in that document, absolutely over its editor and
+    output (`SubDialog` `inline` or `MultiExecuteDialogModal` `inline`, `.document-prompt-layer` in `.query-split-host`),
+    named for its document (`labelPrefix`), and make what it covers `inert`. Queue it per tab (`TabPromptQueue`,
+    `CostPromptService`), so a run in one query never waits unseen behind another's prompt, and keep what the user entered
+    while it is drawn again (`TabPromptQueue` drafts). Its focus, words and overlays follow one hook
+    (`useQueryPromptFocus`). It goes with the document into any window and shifts nothing.
+    It is never `aria-modal`, which would hold every window's keys (`modalOpen`), make the whole window inert
+    (`guardModals`) and raise the main window (`watchModals` in `App.tsx`); it takes focus only when focus is with its
+    document (not its tab strip) or nowhere in its window (in a window the user is not in, only focus that was with its
+    document, without raising the window). Focus returns (`returnFocusTo`, after a closing modal's `inert` lifts; a dismissed toast's), output
+    focus (`focusOutput`), editor commands (`focusedEditor`, `promptHolds`), Query Output, pane and run commands (`outputHeld`, the
+    `CommandService`'s `held`), bookmarks (`BookmarkService`'s `waiting`) and the Query Bar's cost-hint actions
+    (`promptHoldsTab`) aimed at what it covers go to it; its words
+    go into its window's one live region (`promptStatusOf`); popovers
+    the document opened outside it and its editor's overflow widgets (`overflowWidgetsWithin`) are set aside
+    (`data-prompt-aside`) until it is answered, and an editor Peek card closes (set aside instead while its own Load definition asks, `PeekView.asking`); one that opens out of sight is told as a toast in the window the user is in (`watchPromptNotices`), whose Show restores a minimized main window (`raiseMainWindow`) and, from SSIS Studio, focuses the prompt as the SQL workspace returns (`WorkspaceService.switchTo`'s `focus`).
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
     `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.

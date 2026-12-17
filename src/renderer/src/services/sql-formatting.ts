@@ -363,6 +363,34 @@ export const AUTO_FORMAT_MAX_CHARS = languageLimits.documentCharacters
 export const MAX_SCOPED_LAST_REPORTS = 64
 
 /**
+ * The merge group of formatter failure toasts: a repeat counts up only among them, so a failure the formatter takes down by
+ * id is always its own, never another source's notice with the same sentence (a Set Default error while the backend is down).
+ */
+const FORMAT_FAILURE_GROUP = 'sql-formatting.failure'
+
+/** Which run raised an editor's notice that names skipped lines: one over the whole script, or one over a range. */
+type LineNoticeScope = 'document' | 'range'
+/** An editor's notice that names lines: what it says and where Go to statement lands, enough to raise it again. */
+interface LineNotice {
+  readonly severity: ToastInput['severity']
+  readonly message: string
+  /** The first skipped statement's line when the notice was raised (or put back); its mark then follows later edits. */
+  readonly firstLine: number
+  /** The last skipped statement's last line then, so a clean range run can tell it covered every statement named. */
+  readonly lastLine: number
+  readonly target?: editor.IStandaloneCodeEditor
+  readonly docId?: string
+}
+/** An editor's notice that names lines at one moment, with the lines its mark had followed the statements to by then. */
+interface CapturedLineNotice {
+  readonly notice: LineNotice
+  readonly firstLine: number
+  readonly lastLine: number
+}
+/** An editor's notices that name lines at one moment, so an undone format can put them back as they were. */
+type LineNoticeState = Readonly<Record<LineNoticeScope, CapturedLineNotice | undefined>>
+
+/**
  * Renderer service coordinating SQL formatting profiles, scoped defaults, hardened `.varia-format.json`
  * folder lookup, Format Document / Selection / Statement at Caret, and Engine Behavior hooks
  * (`formatOnSave`, `formatOnPaste`, `formatOnExecute`, `lintOnlyMode`, `confirmRewriteDiff`).
@@ -371,21 +399,33 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   private disposed = false
   private loading?: Promise<void>
   private formattingPaste = false
+  private readonly noticeKeys = new WeakMap<editor.ITextModel, string>()
+  /** Each editor's notices that name lines, while they are on screen, by the skipped statements they name. */
+  private readonly lineNotices = { document: new WeakMap<editor.ITextModel, LineNotice>(), range: new WeakMap<editor.ITextModel, LineNotice>() }
+  private noticeCount = 0
+  /** Where each notice that names lines sends Go to statement, by the notice's key. */
   private readonly skippedSpanMarks = new Map<string, SkippedSpanMark>()
-  /** Every skipped-span warning key issued, with its document, so closing the tab takes down each of its panes' warnings. */
-  private readonly skippedSpanKeys = new Map<string, string | undefined>()
-  private readonly modelSerials = new WeakMap<editor.ITextModel, number>()
   /**
-   * A warning's model going away retires the warning: a new model of the same script (a Cross-Engine Split tab's BigQuery
-   * pane leaving split view and coming back) gets a new key, so its clean format could not close it.
+   * Each model with notices that name lines on screen or a latest failure, by its notice key: its query, so closing the tab
+   * takes down each of its panes' notices and releases their failures, and the watch that does so when the model goes away
+   * (a Cross-Engine Split tab's BigQuery pane leaving split view and coming back gets a new model, and so a new key, whose
+   * clean format could not close them).
    */
-  private readonly skippedSpanModelWatches = new Map<string, { dispose(): void }>()
-  private nextModelSerial = 0
+  private readonly noticeModels = new Map<string, { readonly model: editor.ITextModel; docId: string | undefined; readonly watch?: { dispose(): void } }>()
+  /** Each editor's latest formatter failure toast, by id: unkeyed, so the same failure from several editors counts up on one. */
+  private readonly failures = new WeakMap<editor.ITextModel, number>()
+  /**
+   * The editors (by notice key) whose latest failure each failure toast is; it goes when none of them still has it. It is
+   * never pruned by age: a toast can outlive any number of newer failures while another editor still has it. Each editor is
+   * an owner of one entry at most and leaves it on its next failure, its next completed whole-script run, or when its model
+   * or query goes, and an entry goes with its last owner (a dismissed toast's too), so there is never more than one per editor.
+   */
+  private readonly failureOwners = new Map<number, Set<string>>()
 
   constructor(
     private readonly api: SqlFormattingApi,
     private readonly settings: Pick<SettingsService, 'getSnapshot'>,
-    private readonly notifications?: Pick<NotificationService, 'notify'> & Partial<Pick<NotificationService, 'dismissByKey'>>,
+    private readonly notifications?: Pick<NotificationService, 'notify'> & Partial<Pick<NotificationService, 'dismissByKey' | 'dismiss'>>,
     private readonly quickInput?: Pick<QuickInputService, 'pick'>,
     private readonly connectionOf?: (connectionId: string | undefined) => (ConnectionInfo & ConnectionAvailability) | undefined,
     private readonly readOnlyOptionId?: number,
@@ -523,6 +563,264 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     return true
   }
 
+  /**
+   * A notice about an editor's skipped statements names their lines, which move as the script is formatted or edited, so
+   * it is that editor model's own (keyed per model, so a Cross-Engine Split tab's SQL Server and BigQuery panes each keep
+   * theirs) and the next whole-document run the formatter completes replaces or removes it; a refusal or a failure leaves
+   * it. A range run (Format Selection, Format Statement at Caret) hears only about its own range, so its notice has a key
+   * of its own beside the whole-document one, which it never removes or rewrites; the next whole-document run takes both,
+   * and a clean range run over every statement the range notice names takes that one. Every other formatter notice
+   * (unavailable, a backend error, read-only) stays unkeyed, so the same one from several editors counts up on one toast;
+   * an editor's failures are still one at a time (`notifyFailure`).
+   */
+  private formatNoticeKey(model: editor.ITextModel, scope: LineNoticeScope, docId?: string): string {
+    let key = this.noticeKeys.get(model)
+    if (key === undefined) this.noticeKeys.set(model, key = `sql-formatting.skipped:${docId ?? 'editor'}:${++this.noticeCount}`)
+    return scope === 'document' ? key : `${key}:range`
+  }
+
+  /**
+   * Shows the editor's notice that names lines. A range run shows its own only when it was asked for, not on paste or
+   * execute. An automatic (silent) whole-document run raises no new notice: it only refreshes one still on screen, and
+   * its notice takes a range run's place. It leaves one that already reads the same (severity and sentence) as it is, so
+   * an identical outcome is not read out again; any other sentence, such as a save that formatted the script where the
+   * notice said the source was left unchanged, replaces it. A run on a model no longer in its editor (Save All of a tab
+   * whose group shows another) keeps the editor of the notice it replaces, so Go to statement can still show the query.
+   */
+  private showLineNotice(
+    target: editor.IStandaloneCodeEditor | undefined,
+    model: editor.ITextModel,
+    doc: QueryDocument | undefined,
+    spans: readonly SkippedSpan[],
+    input: Pick<ToastInput, 'severity' | 'message'>,
+    wholeDocument: boolean,
+    silent = false
+  ): void {
+    const firstLine = spans.reduce((min, s) => Math.min(min, s.startLine), Number.POSITIVE_INFINITY)
+    const lastLine = spans.reduce((max, s) => Math.max(max, s.endLine, s.startLine), firstLine)
+    const shown = this.lineNotices.document.get(model)
+    const editorOf = target ?? shown?.target ?? this.lineNotices.range.get(model)?.target
+    const docId = doc?.id ?? shown?.docId ?? this.lineNotices.range.get(model)?.docId
+    const notice: LineNotice = { severity: input.severity, message: input.message, firstLine, lastLine, ...editorOf ? { target: editorOf } : {}, ...docId ? { docId } : {} }
+    if (!wholeDocument) {
+      if (silent) return
+      this.raiseLineNotice(model, 'range', notice)
+      return
+    }
+    if (silent && shown === undefined && !this.lineNotices.range.has(model)) return
+    this.dismissLineNotice(model, 'range')
+    if (silent && shown?.severity === notice.severity && shown.message === notice.message) return
+    this.raiseLineNotice(model, 'document', notice)
+  }
+
+  /**
+   * Raises (or raises again) an editor's notice that names lines, replacing the one with its key: Go to statement for the
+   * first skipped statement, tracked by a decoration over the statements it names so it still lands on the statement
+   * after edits, and Open Formatter Studio.
+   */
+  private raiseLineNotice(model: editor.ITextModel, scope: LineNoticeScope, notice: LineNotice): void {
+    const key = this.formatNoticeKey(model, scope, notice.docId)
+    this.watchNoticeModel(model, notice.docId)
+    this.releaseSkippedSpanMark(key)
+    const { target, docId } = notice
+    const lineCount = model.getLineCount()
+    const firstLine = Math.min(Math.max(1, notice.firstLine), lineCount)
+    const lastLine = Math.min(Math.max(firstLine, notice.lastLine), lineCount)
+    const actions: ToastAction[] = []
+    const decorationIds = typeof model.deltaDecorations === 'function'
+      ? model.deltaDecorations([], [{
+          range: { startLineNumber: firstLine, startColumn: 1, endLineNumber: lastLine, endColumn: model.getLineMaxColumn?.(lastLine) ?? 1 },
+          options: { stickiness: 1 } // NeverGrowsWhenTypingAtEdges
+        }])
+      : []
+    const mark: SkippedSpanMark = { model, decorationIds }
+    this.skippedSpanMarks.set(key, mark)
+    // A run on a model not in an editor (Save All) shows the query through its document, as a swapped-out one does.
+    if (target || (docId && this.revealDocumentLine)) {
+      actions.push({
+        label: 'Go to statement',
+        run: () => {
+          if (model.isDisposed()) return
+          const tracked = mark.decorationIds[0] !== undefined ? model.getDecorationRange?.(mark.decorationIds[0]) : null
+          const lineNumber = Math.min(Math.max(1, tracked?.startLineNumber ?? firstLine), model.getLineCount())
+          // Query tabs of a group share one editor that swaps models: the formatted document may no longer be in it.
+          if (!target || target.getModel() !== model) {
+            if (docId) this.revealDocumentLine?.(docId, model, lineNumber)
+            return
+          }
+          target.setPosition({ lineNumber, column: 1 })
+          target.revealLineInCenter(lineNumber)
+          target.focus()
+        }
+      })
+    }
+    if (this.onOpenStudio) actions.push({ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() })
+    this.lineNotices[scope].set(model, notice)
+    this.notifications?.notify({
+      severity: notice.severity,
+      message: notice.message,
+      key,
+      ...actions.length > 0 ? { actions } : {},
+      onDismiss: () => {
+        if (this.lineNotices[scope].get(model) === notice) this.lineNotices[scope].delete(model)
+        // Running an action dismisses the toast first, so Go to statement still needs the mark: release it afterwards.
+        queueMicrotask(() => {
+          if (this.skippedSpanMarks.get(key) === mark) this.releaseSkippedSpanMark(key)
+          if (!this.hasNotices(model)) this.unwatchNoticeModel(model)
+        })
+      }
+    })
+  }
+
+  /** A model's notices that name lines, and its latest failure, go when the model does or its query closes (`clearDocumentReport`). */
+  private watchNoticeModel(model: editor.ITextModel, docId: string | undefined): void {
+    const key = this.formatNoticeKey(model, 'document', docId)
+    const entry = this.noticeModels.get(key)
+    if (entry) {
+      if (docId !== undefined) entry.docId = docId
+      return
+    }
+    const watch = typeof model.onWillDispose === 'function' ? model.onWillDispose(() => this.retireLineNotices(key)) : undefined
+    this.noticeModels.set(key, { model, docId, ...watch ? { watch } : {} })
+  }
+
+  /** Whether the model still has a notice that names lines or a latest failure, and so still needs its watch. */
+  private hasNotices(model: editor.ITextModel): boolean {
+    return this.lineNotices.document.has(model) || this.lineNotices.range.has(model) || this.failures.has(model)
+  }
+
+  private unwatchNoticeModel(model: editor.ITextModel): void {
+    const key = this.noticeKeys.get(model)
+    const entry = key === undefined ? undefined : this.noticeModels.get(key)
+    if (!entry || entry.model !== model) return
+    this.noticeModels.delete(key!)
+    entry.watch?.dispose()
+  }
+
+  /**
+   * Takes down both of a model's notices that name lines and their marks, and releases its latest failure (so a failure it
+   * shared with other editors goes once their next runs complete): the model is going away or its query closed.
+   */
+  private retireLineNotices(key: string): void {
+    const entry = this.noticeModels.get(key)
+    if (!entry) return
+    this.dismissLineNotice(entry.model, 'document')
+    this.dismissLineNotice(entry.model, 'range')
+    this.releaseFailure(entry.model)
+    this.unwatchNoticeModel(entry.model)
+  }
+
+  private releaseSkippedSpanMark(key: string): void {
+    const mark = this.skippedSpanMarks.get(key)
+    if (!mark) return
+    this.skippedSpanMarks.delete(key)
+    if (!mark.model.isDisposed() && typeof mark.model.deltaDecorations === 'function') mark.model.deltaDecorations([...mark.decorationIds], [])
+  }
+
+  /**
+   * The editor's notices that name lines, each with where its mark has followed the statements it names: edits since it
+   * was raised (lines typed above them) move them off the lines the notice first named.
+   */
+  private lineNoticeState(model: editor.ITextModel): LineNoticeState {
+    const capture = (scope: LineNoticeScope): CapturedLineNotice | undefined => {
+      const notice = this.lineNotices[scope].get(model)
+      if (!notice) return undefined
+      const mark = this.skippedSpanMarks.get(this.formatNoticeKey(model, scope))
+      const tracked = mark?.decorationIds[0] !== undefined ? model.getDecorationRange?.(mark.decorationIds[0]) : null
+      return { notice, firstLine: tracked?.startLineNumber ?? notice.firstLine, lastLine: tracked?.endLineNumber ?? notice.lastLine }
+    }
+    return { document: capture('document'), range: capture('range') }
+  }
+
+  /**
+   * Puts the editor's notices that name lines back as they were `before` a format whose report changed them (to `after`),
+   * when that format is undone (a save prompt cancelled after format on save): its line numbers describe a layout the
+   * editor no longer has. A notice dismissed or cleared since stays gone. The text is back as it was just before the
+   * format, so a restored notice's mark goes on the lines its old mark had followed the statements to by then.
+   */
+  private restoreLineNotices(model: editor.ITextModel, before: LineNoticeState, after: LineNoticeState): void {
+    for (const scope of ['document', 'range'] as const) {
+      const prior = before[scope]
+      const current = this.lineNotices[scope].get(model)
+      if (current !== after[scope]?.notice || current === prior?.notice) continue
+      if (prior === undefined) this.dismissLineNotice(model, scope)
+      else this.raiseLineNotice(model, scope, { ...prior.notice, firstLine: prior.firstLine, lastLine: prior.lastLine })
+    }
+  }
+
+  private dismissLineNotice(model: editor.ITextModel, scope: LineNoticeScope): void {
+    if (!this.lineNotices[scope].delete(model)) return
+    const key = this.formatNoticeKey(model, scope)
+    this.releaseSkippedSpanMark(key)
+    this.notifications?.dismissByKey?.(key, { silent: true })
+    if (!this.hasNotices(model)) this.unwatchNoticeModel(model)
+  }
+
+  /**
+   * Takes the editor's notices that name lines away when a whole-document run names none. A range run never takes the
+   * whole-document one, and takes its own range notice only when it covered every statement that notice names (`coversRangeNotice`).
+   */
+  private clearLineNotices(model: editor.ITextModel, wholeDocument: boolean, coversRangeNotice = false): void {
+    if (wholeDocument) this.dismissLineNotice(model, 'document')
+    if (wholeDocument || coversRangeNotice) this.dismissLineNotice(model, 'range')
+  }
+
+  /**
+   * Whether a range run over `range` covers every statement the editor's range notice names, where its mark has followed
+   * them since. Read before the run edits the text, while `range` and the mark are on the same lines.
+   */
+  private rangeNoticeWithin(model: editor.ITextModel, range: IRange): boolean {
+    const notice = this.lineNotices.range.get(model)
+    if (!notice) return false
+    const mark = this.skippedSpanMarks.get(this.formatNoticeKey(model, 'range'))
+    const tracked = mark?.decorationIds[0] !== undefined ? model.getDecorationRange?.(mark.decorationIds[0]) : null
+    const start = tracked?.startLineNumber ?? notice.firstLine
+    const end = tracked?.endLineNumber ?? notice.lastLine
+    return range.startLineNumber <= start && range.endLineNumber >= end
+  }
+
+  /**
+   * Any other formatter outcome, whose repeats count up on one toast. Only a run the formatter completed learned which
+   * statements are skipped, so only such a run's outcome replaces the editor's notices that name lines, and only when it
+   * was a whole-document run that was asked for (`replacesLineNotices`); a clean range run's outcome takes the range
+   * notice it covered. A refusal (read-only) or a failure learned nothing and leaves them as they are.
+   */
+  private notifyFormat(model: editor.ITextModel, input: ToastInput, replacesLineNotices: boolean, coversRangeNotice = false): void {
+    this.clearLineNotices(model, replacesLineNotices, coversRangeNotice)
+    this.notifications?.notify(input)
+  }
+
+  /**
+   * A formatter failure (unavailable, a backend error, an aborted run). It never leaves by itself, and the editor's next
+   * run makes it obsolete, so it takes the place of that editor's previous failure: a script whose abort reason names a
+   * different size each run keeps one. It stays unkeyed, so the same failure from several editors counts up on one toast,
+   * which goes once none of them still has it as its latest; its group keeps other sources' notices out of that toast.
+   * The run learned nothing about skipped statements and left the text as it was, so the editor's warnings stay.
+   */
+  private notifyFailure(model: editor.ITextModel, input: ToastInput, docId?: string): void {
+    const id = this.notifications?.notify({ ...input, group: FORMAT_FAILURE_GROUP })
+    if (typeof id !== 'number' || id <= 0) return
+    this.releaseFailure(model, id)
+    let owners = this.failureOwners.get(id)
+    if (!owners) this.failureOwners.set(id, owners = new Set())
+    owners.add(this.formatNoticeKey(model, 'document', docId))
+    this.failures.set(model, id)
+    this.watchNoticeModel(model, docId)
+  }
+
+  /** Takes down the editor's latest failure (unless it is `keep`), once no other editor still has it as its latest. */
+  private releaseFailure(model: editor.ITextModel, keep?: number): void {
+    const id = this.failures.get(model)
+    if (id === undefined || id === keep) return
+    this.failures.delete(model)
+    if (keep === undefined && !this.hasNotices(model)) this.unwatchNoticeModel(model)
+    const owners = this.failureOwners.get(id)
+    owners?.delete(this.formatNoticeKey(model, 'document'))
+    if (owners && owners.size > 0) return
+    this.failureOwners.delete(id)
+    this.notifications?.dismiss?.(id)
+  }
+
   private async runFormat(
     target: editor.IStandaloneCodeEditor | undefined,
     model: editor.ITextModel,
@@ -542,19 +840,25 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       readonly placeCaretAtEditEnd?: boolean
       readonly abortIfSelectionNonEmpty?: boolean
       readonly onPriorSelections?: (selections: readonly TextSelection[] | null) => void
+      /** Called once the run is about to edit the text, after its last wait: nothing else can change the editor before the edit. */
+      readonly onApplying?: () => void
     }
   ): Promise<FormatDocumentOutcome> {
+    // Only a whole-document run hears about every skipped statement, so only it may take an editor's line notices away.
+    const wholeDocument = opts.range === undefined
+    const replacesLineNotices = wholeDocument && !opts.isAutomatic
     if (!this.api.formatSql) {
       const message = 'SQL formatting is unavailable.'
-      this.notifications?.notify({ severity: 'error', message })
+      this.notifyFailure(model, { severity: 'error', message }, doc?.id)
       return { status: 'error', message }
     }
     if (this.disposed || model.isDisposed()) return { status: 'stale', message: 'Editor is no longer available.' }
     if (target && target.getModel() !== model) return { status: 'stale', message: 'Active editor changed.' }
     if (isReadOnlyEditor(target, this.readOnlyOptionId)) {
       const message = 'Cannot format a read-only editor.'
+      // A refusal learned nothing about skipped statements and leaves the text as the editor's warnings describe it.
       if (!opts.isAutomatic) {
-        this.notifications?.notify({ severity: 'info', message })
+        this.notifyFormat(model, { severity: 'info', message }, false)
       }
       return { status: 'cancelled', message }
     }
@@ -630,9 +934,11 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     if (isStale()) return { status: 'stale', message: 'Formatting skipped because the buffer changed.' }
 
     if (!res.ok) {
-      this.notifications?.notify({ severity: 'error', message: res.error })
+      this.notifyFailure(model, { severity: 'error', message: res.error }, doc?.id)
       return { status: 'error', message: res.error }
     }
+    // The text is still what the range names (the run would be stale otherwise), and edits come only after this.
+    const coversRangeNotice = opts.range !== undefined && this.rangeNoticeWithin(model, opts.range)
 
     const formatted = res.value
     const publishReport = (docVersion: number, report: FormatSqlResult['report'] = formatted.report) => {
@@ -668,9 +974,11 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     // Hard abort invariant: NEVER mutate editor buffer when verification aborts!
     if (formatted.aborted) {
       const message = `SQL formatting aborted (source preserved): ${formatted.abortReason ?? 'Verification failed.'}`
-      this.notifications?.notify({ severity: 'error', message })
+      this.notifyFailure(model, { severity: 'error', message }, doc?.id)
       return { status: 'aborted', message, report: formatted.report }
     }
+    // A whole-document run the formatter completed makes the editor's last failure obsolete, as it does its warnings.
+    if (wholeDocument) this.releaseFailure(model)
 
     // Normalize line endings against the model's current EOL and configured `lineEndings` policy.
     const currentEol = typeof model.getEOL === 'function' ? model.getEOL() : '\n'
@@ -689,8 +997,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     const textChanged = formattedNormalized !== sql
 
     const fallbackSpans = formatted.report.skippedSpans.filter(s => s.kind !== 'fmtOff' && s.kind !== 'fmtSkip')
-    // A whole-document format with nothing skipped retires the last warning; a selection may not cover its statement.
-    if (fallbackSpans.length === 0 && !opts.range) this.clearSkippedSpanWarning(this.skippedSpanKey(model, doc))
+    const skipped = fallbackSpans.length > 0 ? describeSkippedFallbackSpans(fallbackSpans) : ''
 
     // Lint-only mode: report findings without editing text. Backend returns source unchanged with `wouldChange`.
     if (effectiveBehavior.lintOnlyMode) {
@@ -702,37 +1009,45 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       const msg = wouldChange
         ? `Format lint (${resolved.name}): would change ${tokenTotal > 0 ? `${tokenTotal} token(s)` : (eolNeedsChange ? 'line endings' : 'whitespace/formatting')}.`
         : fallbackSpans.length > 0
-          ? `Format lint (${resolved.name}): ${describeSkippedFallbackSpans(fallbackSpans)}.`
+          ? `Format lint (${resolved.name}): ${skipped}.`
           : `Format lint (${resolved.name}): no formatting issues found.`
-      this.notifications?.notify({
-        severity: fallbackSpans.length > 0 && !wouldChange ? 'warning' : 'info',
-        message: msg,
-        ...fallbackSpans.length > 0 ? this.skippedSpanToastParts(target, model, doc, fallbackSpans) : {}
-      })
+      if (fallbackSpans.length > 0) {
+        this.showLineNotice(target, model, doc, fallbackSpans, { severity: wouldChange ? 'info' : 'warning', message: msg }, wholeDocument)
+      } else {
+        this.notifyFormat(model, { severity: 'info', message: msg }, replacesLineNotices, coversRangeNotice)
+      }
       return { status: 'lint', message: msg, report: formatted.report }
     }
 
     if (!textChanged && !eolNeedsChange) {
       const msg = fallbackSpans.length > 0
-        ? `${describeSkippedFallbackSpans(fallbackSpans)} — source left unchanged.`
+        ? `${skipped} — source left unchanged.`
         : `Already formatted (${resolved.name}).`
-      if (!opts.silentNoChange) {
-        if (fallbackSpans.length > 0) {
-          this.notifications?.notify({
-            severity: 'warning',
-            message: msg,
-            ...this.skippedSpanToastParts(target, model, doc, fallbackSpans)
-          })
-        } else {
-          this.notifications?.notify({ severity: 'info', message: msg })
-        }
+      if (fallbackSpans.length > 0) {
+        this.showLineNotice(target, model, doc, fallbackSpans, { severity: 'warning', message: msg }, wholeDocument, opts.silentNoChange)
+      } else if (!opts.silentNoChange) {
+        this.notifyFormat(model, { severity: 'info', message: msg }, replacesLineNotices, coversRangeNotice)
+      } else {
+        // A silent whole-document run (format on save) raises nothing, but an earlier warning about skipped lines no longer holds.
+        this.clearLineNotices(model, wholeDocument, coversRangeNotice)
       }
       return { status: 'unchanged', message: msg, report: formatted.report }
+    }
+
+    // A completed run that leaves the text as it found it (the Rewrite safeguard, a Rewrite prompt cancelled or unavailable):
+    // its report still says which statements are skipped, and where, so the editor's warning follows it (taken away when
+    // nothing is skipped) without raising a new one. Edits made while a prompt was open moved the lines again, so a
+    // warning that still has statements to name stays as it is.
+    const followUnchangedReport = (): void => {
+      if (model.isDisposed()) return
+      if (fallbackSpans.length === 0) this.clearLineNotices(model, wholeDocument, coversRangeNotice)
+      else if (!isStale()) this.showLineNotice(target, model, doc, fallbackSpans, { severity: 'warning', message: `${skipped} — source left unchanged.` }, wholeDocument, true)
     }
 
     // Defense-in-depth: never apply unconfirmed Rewrite-class edits on automatic triggers.
     if (opts.isAutomatic && effectiveBehavior.confirmRewriteDiff && formatted.report.changedTokensByClass.rewrite > 0) {
       const message = 'Skipped automatic SQL formatting: unconfirmed Rewrite changes require manual Format Document.'
+      followUnchangedReport()
       this.notifications?.notify({ severity: 'warning', message })
       return { status: 'cancelled', message, report: formatted.report }
     }
@@ -742,6 +1057,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       if (!opts.confirmRewrite && !this.quickInput) {
         // Fail closed when confirmation UI is unavailable.
         const message = 'SQL formatting cancelled: Rewrite confirmation UI is unavailable.'
+        followUnchangedReport()
         this.notifications?.notify({ severity: 'warning', message })
         return { status: 'cancelled', message, report: formatted.report }
       }
@@ -756,6 +1072,10 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
         { rewriteOnly: true, maxAttributedLines: 25_000 }
       )
       const { selectedHunks, otherFormattingChanges, hasAttributedRewrite } = selectRewriteConfirmationHunks(diffLines)
+      const cancelRewrite = (): FormatDocumentOutcome => {
+        followUnchangedReport()
+        return { status: 'cancelled', message: 'SQL formatting cancelled (source left unchanged).', report: formatted.report }
+      }
       if (opts.confirmRewrite) {
         const confirmed = await opts.confirmRewrite({
           profileName: resolved.name,
@@ -764,9 +1084,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
           otherFormattingChanges,
           hasAttributedRewrite
         })
-        if (!confirmed) {
-          return { status: 'cancelled', message: 'SQL formatting cancelled (source left unchanged).', report: formatted.report }
-        }
+        if (!confirmed) return cancelRewrite()
       } else {
         const previewItems: QuickPickItem[] = selectedHunks.slice(0, 6).map((entry, idx) => {
           const lineNo = entry.newLine ?? entry.oldLine ?? 0
@@ -823,9 +1141,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
             ...previewItems
           ]
         })
-        if (!choice || choice.id !== 'apply') {
-          return { status: 'cancelled', message: 'SQL formatting cancelled (source left unchanged).', report: formatted.report }
-        }
+        if (!choice || choice.id !== 'apply') return cancelRewrite()
       }
     }
 
@@ -834,6 +1150,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     if (isReadOnlyEditor(target, this.readOnlyOptionId)) {
       return { status: 'cancelled', message: 'Cannot format a read-only editor.' }
     }
+    opts.onApplying?.()
 
     const computePasteTarget = (beforeText: string, edits: readonly MinimalTextChange[]): number | boolean => {
       if (!opts.placeCaretAtEditEnd) return false
@@ -927,99 +1244,14 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     const appliedMsg = appliedFallbackSpans.length > 0
       ? `Formatted SQL (${describeSkippedFallbackSpans(appliedFallbackSpans)}).`
       : `Applied "${resolved.name}" to the active editor.`
-    if (!opts.silentNoChange && appliedFallbackSpans.length > 0) {
-      this.notifications?.notify({
-        severity: 'warning',
-        message: appliedMsg,
-        ...this.skippedSpanToastParts(target, model, doc, appliedFallbackSpans)
-      })
+    if (appliedFallbackSpans.length > 0) {
+      this.showLineNotice(target, model, doc, appliedFallbackSpans, { severity: 'warning', message: appliedMsg }, wholeDocument, opts.silentNoChange)
+    } else {
+      // A whole-document run that skipped nothing: an earlier warning names lines that have moved or statements now fixed.
+      // So does a range run's own warning when a clean range run went over every statement it named.
+      this.clearLineNotices(model, wholeDocument, coversRangeNotice)
     }
     return { status: 'applied', message: appliedMsg, report: appliedReport }
-  }
-
-  /**
-   * One warning per script: a Cross-Engine Split tab holds a SQL Server and a BigQuery model under one document, so the key
-   * names the model too, and a clean format of one pane leaves the other pane's warning and mark alone.
-   */
-  private skippedSpanKey(model: editor.ITextModel, doc: QueryDocument | undefined): string {
-    let serial = this.modelSerials.get(model)
-    if (serial === undefined) {
-      serial = ++this.nextModelSerial
-      this.modelSerials.set(model, serial)
-    }
-    return `sql-formatting.skipped:${doc?.id ?? 'editor'}:${serial}`
-  }
-
-  /** Takes down a script's skipped-span warning and the mark its Go to statement uses. */
-  private clearSkippedSpanWarning(key: string): void {
-    this.skippedSpanKeys.delete(key)
-    this.skippedSpanModelWatches.get(key)?.dispose()
-    this.skippedSpanModelWatches.delete(key)
-    this.releaseSkippedSpanMark(key)
-    this.notifications?.dismissByKey?.(key, { silent: true })
-  }
-
-  private releaseSkippedSpanMark(key: string): void {
-    const mark = this.skippedSpanMarks.get(key)
-    if (!mark) return
-    this.skippedSpanMarks.delete(key)
-    if (!mark.model.isDisposed() && typeof mark.model.deltaDecorations === 'function') mark.model.deltaDecorations([...mark.decorationIds], [])
-  }
-
-  /**
-   * The skipped-span warning's key and actions: one warning per script (a new format replaces the last one rather than
-   * stacking), Go to statement for the first span, tracked by a decoration so it still lands on the statement after
-   * edits, and Open Formatter Studio.
-   */
-  private skippedSpanToastParts(
-    target: editor.IStandaloneCodeEditor | undefined,
-    model: editor.ITextModel,
-    doc: QueryDocument | undefined,
-    spans: readonly SkippedSpan[]
-  ): Pick<ToastInput, 'key' | 'actions' | 'onDismiss'> {
-    const key = this.skippedSpanKey(model, doc)
-    this.skippedSpanKeys.set(key, doc?.id)
-    if (!this.skippedSpanModelWatches.has(key) && typeof model.onWillDispose === 'function') {
-      this.skippedSpanModelWatches.set(key, model.onWillDispose(() => this.clearSkippedSpanWarning(key)))
-    }
-    this.releaseSkippedSpanMark(key)
-    const firstLine = Math.min(Math.max(1, spans.reduce((min, s) => Math.min(min, s.startLine), Number.POSITIVE_INFINITY)), model.getLineCount())
-    const actions: ToastAction[] = []
-    let mark: SkippedSpanMark | undefined
-    if (target && Number.isFinite(firstLine)) {
-      const decorationIds = typeof model.deltaDecorations === 'function'
-        ? model.deltaDecorations([], [{
-            range: { startLineNumber: firstLine, startColumn: 1, endLineNumber: firstLine, endColumn: 1 },
-            options: { stickiness: 1 } // NeverGrowsWhenTypingAtEdges
-          }])
-        : []
-      const placed: SkippedSpanMark = { model, decorationIds }
-      mark = placed
-      this.skippedSpanMarks.set(key, placed)
-      actions.push({
-        label: 'Go to statement',
-        run: () => {
-          if (model.isDisposed()) return
-          const tracked = placed.decorationIds[0] !== undefined ? model.getDecorationRange?.(placed.decorationIds[0]) : null
-          const lineNumber = Math.min(Math.max(1, tracked?.startLineNumber ?? firstLine), model.getLineCount())
-          // Query tabs of a group share one editor that swaps models: the formatted document may no longer be in it.
-          if (target.getModel() !== model) {
-            if (doc?.id) this.revealDocumentLine?.(doc.id, model, lineNumber)
-            return
-          }
-          target.setPosition({ lineNumber, column: 1 })
-          target.revealLineInCenter(lineNumber)
-          target.focus()
-        }
-      })
-    }
-    if (this.onOpenStudio) actions.push({ label: 'Open Formatter Studio', run: () => this.onOpenStudio!() })
-    return {
-      key,
-      // Running an action dismisses the toast first, so Go to statement still needs the mark: release it afterwards.
-      onDismiss: () => queueMicrotask(() => { if (mark && this.skippedSpanMarks.get(key) === mark) this.releaseSkippedSpanMark(key) }),
-      ...actions.length > 0 ? { actions } : {}
-    }
   }
 
   async formatDocumentDetailed(
@@ -1093,7 +1325,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     const pos = target.getPosition()
     if (!model || !pos || model.isDisposed()) return false
     if (isReadOnlyEditor(target, this.readOnlyOptionId)) {
-      this.notifications?.notify({ severity: 'info', message: 'Cannot format a read-only editor.' })
+      this.notifyFormat(model, { severity: 'info', message: 'Cannot format a read-only editor.' }, false)
       return false
     }
     if (!this.api.resolveStatement) {
@@ -1119,7 +1351,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       const message = !resolvedStmt.ok
         ? resolvedStmt.error
         : (resolvedStmt.value.notes.join(' ').trim() || 'No statement found at caret.')
-      this.notifications?.notify({ severity: 'warning', message })
+      this.notifyFormat(model, { severity: 'warning', message }, false)
       return false
     }
     const r = resolvedStmt.value.primaryRange
@@ -1155,15 +1387,22 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
     const mountedTarget = target && target.getModel() === model ? target : undefined
     if (isReadOnlyEditor(mountedTarget, this.readOnlyOptionId)) return undefined
     let priorSelections: readonly TextSelection[] | null = null
+    // The warnings as they stand when the format applies, not when the save asked for it: one dismissed (or cleared with
+    // Clear all) while the formatter was running is gone, and undoing the format must not bring it back.
+    const prior: { notices?: LineNoticeState } = {}
     const outcome = await this.runFormat(mountedTarget, model, doc, {
       sourceLabel: 'varia.formatOnSave',
       silentNoChange: true,
       skipLintOnly: true,
       isAutomatic: true,
-      onPriorSelections: selections => { priorSelections = selections }
+      onPriorSelections: selections => { priorSelections = selections },
+      onApplying: () => { prior.notices = this.lineNoticeState(model) }
     }).catch(() => ({ status: 'unchanged' as const, message: '' }))
     if (outcome.status !== 'applied' || model.isDisposed()) return undefined
     const appliedVersion = model.getVersionId()
+    const appliedNotices = this.lineNoticeState(model)
+    // Every applied run calls onApplying; without it the rollback still undoes the text and leaves the warnings as they are.
+    const priorNotices = prior.notices ?? appliedNotices
     return () => {
       if (model.isDisposed() || model.getVersionId() !== appliedVersion) return
       const undoable = model as editor.ITextModel & { undo?: () => void }
@@ -1176,7 +1415,9 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
       } else if (mountedTarget && mountedTarget.getModel() === model && typeof mountedTarget.trigger === 'function') {
         mountedTarget.trigger('varia.formatOnSave.rollback', 'undo', null)
         if (priorSelections?.length) mountedTarget.setSelections(priorSelections)
-      }
+      } else return
+      // The text is back as it was before the save's format, so its warning is too.
+      this.restoreLineNotices(model, priorNotices, appliedNotices)
     }
   }
 
@@ -1250,7 +1491,7 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
 
   /** Removes any cached per-document formatting report when a query tab closes. */
   clearDocumentReport(docId: string): void {
-    for (const [key, keyDocId] of [...this.skippedSpanKeys]) if (keyDocId === docId) this.clearSkippedSpanWarning(key)
+    for (const [key, entry] of [...this.noticeModels]) if (entry.docId === docId) this.retireLineNotices(key)
     const prev = this.getSnapshot()
     const hasScoped = prev.lastReportsByDocId
       ? Object.prototype.hasOwnProperty.call(prev.lastReportsByDocId, docId)
@@ -1273,8 +1514,9 @@ export class SqlFormattingService extends SnapshotStore<SqlFormattingSnapshot> i
   dispose(): void {
     this.disposed = true
     for (const key of [...this.skippedSpanMarks.keys()]) this.releaseSkippedSpanMark(key)
-    for (const watch of this.skippedSpanModelWatches.values()) watch.dispose()
-    this.skippedSpanModelWatches.clear()
+    for (const entry of this.noticeModels.values()) entry.watch?.dispose()
+    this.noticeModels.clear()
+    this.failureOwners.clear()
   }
 }
 

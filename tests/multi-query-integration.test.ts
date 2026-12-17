@@ -194,7 +194,7 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
 
     const runPromise = commands.execute('query.execute', { tabId: tab.id }, 'toolbar')
     await Promise.resolve()
-    const pending = multiExecutePrompts.getSnapshot().pending
+    const pending = multiExecutePrompts.shownFor(tab.id)
     expect(pending).toBeDefined()
     expect(connectRequested).not.toHaveBeenCalled()
 
@@ -465,34 +465,34 @@ describe('Wave 2c: End-to-end contribution & wiring integration', () => {
     expect(commands.isEnabled('query.execute', { tabId: multiTab.id })).toBe(true)
     const run1 = commands.execute('query.execute', { tabId: multiTab.id }, 'toolbar')
     await Promise.resolve()
-    expect(multiExecutePrompts.getSnapshot().pending).toBeDefined()
+    expect(multiExecutePrompts.shownFor(multiTab.id)).toBeDefined()
     expect(commands.isEnabled('query.execute', { tabId: multiTab.id })).toBe(false)
 
     // Second F5 while in-flight is blocked (no second prompt queued).
     await commands.execute('query.execute', { tabId: multiTab.id }, 'toolbar')
-    const firstPendingId = multiExecutePrompts.getSnapshot().pending!.id
+    const firstPendingId = multiExecutePrompts.shownFor(multiTab.id)!.id
 
     // query.cancel aborts the in-flight AbortController and dismisses the pending prompt.
     await commands.run('query.cancel', { tabId: multiTab.id })
     await run1
-    expect(multiExecutePrompts.getSnapshot().pending).toBeUndefined()
+    expect(multiExecutePrompts.shownFor(multiTab.id)).toBeUndefined()
     expect(commands.isEnabled('query.execute', { tabId: multiTab.id })).toBe(true)
 
     // Closing the tab aborts an in-flight multi-execute prompt.
     const run2 = commands.execute('query.execute', { tabId: multiTab.id }, 'toolbar')
     await Promise.resolve()
-    expect(multiExecutePrompts.getSnapshot().pending?.id).not.toBe(firstPendingId)
+    expect(multiExecutePrompts.shownFor(multiTab.id)?.id).not.toBe(firstPendingId)
     wb.events.emit({ type: 'documents.closed', tabId: multiTab.id })
     await run2
-    expect(multiExecutePrompts.getSnapshot().pending).toBeUndefined()
+    expect(multiExecutePrompts.shownFor(multiTab.id)).toBeUndefined()
 
     // Disposing queryContribution aborts any remaining in-flight prompt.
     const run3 = commands.execute('query.execute', { tabId: multiTab.id }, 'toolbar')
     await Promise.resolve()
-    expect(multiExecutePrompts.getSnapshot().pending).toBeDefined()
+    expect(multiExecutePrompts.shownFor(multiTab.id)).toBeDefined()
     contrib.dispose()
     await run3
-    expect(multiExecutePrompts.getSnapshot().pending).toBeUndefined()
+    expect(multiExecutePrompts.shownFor(multiTab.id)).toBeUndefined()
 
     multiExecutePrompts.dispose()
     costPrompts.dispose()

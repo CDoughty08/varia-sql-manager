@@ -1188,9 +1188,10 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// <summary>The index a connection holds, or null (the checks read it).</summary>
     internal ConnectionIndex? IndexOf(string connectionId) => states.TryGetValue(connectionId, out var state) ? state.Index : null;
 
-    /// <summary>Stops a disconnected connection's build and drops its index.</summary>
+    /// <summary>Stops a disconnected connection's build and drops its index and its claims of short-lived tables.</summary>
     public void Forget(string connectionId)
     {
+        ForgetClaims(connectionId);
         coldSearches.CloseConnection(connectionId);
         running.Forget(connectionId);
         if (!states.TryRemove(connectionId, out var state)) return;

@@ -79,6 +79,9 @@ export interface QueryHistoryServiceOptions {
   readonly connections: QueryHistoryConnectionsAdapter
   readonly settings: QueryHistorySettingsAdapter
   readonly notifications?: Pick<NotificationService, 'notify'>
+  /** Whether a query waits at its own prompt (taking the focus to it): Insert at Caret leaves its text be, for
+   *  the run it asks about sends the text it had. */
+  readonly holds?: (tabId: string) => boolean
   readonly releaseReceipt?: (removed?: string | ReadonlySet<string>) => void
   readonly focus?: (id: string) => void
 }
@@ -713,6 +716,8 @@ export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implem
         notifications?.notify({ severity: 'info', message: 'Insert at Caret was cancelled because the destination changed while the history entry was loading.' })
         return false
       }
+      // Checked once the entry is read: the prompt may have opened meanwhile.
+      if (target?.id && this.options.holds?.(target.id)) return false
       return target?.id ? documents.insertAtCaret(target.id, sql) : this.openSql(entry, sql)
     }).finally(() => { if (ownsRequest()) this.inserts.delete(entryId) })
     this.inserts.set(entryId, { target, revision, promise })

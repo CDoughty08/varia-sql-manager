@@ -1373,7 +1373,7 @@ internal static class SsisPortabilityChecks
                 "ssisStudio.portability.analyze preserves solution search cache (ReadOnlySearchSafeMethods)");
 
             // Verify ScriptLangDispatcher dispatches scriptLang.migrateTierB cleanly.
-            using var langEngine = new ScriptLangWorkspaceEngine();
+            using var langEngine = new ScriptLangWorkspaceEngine(defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
             using var langDispatcher = new ScriptLangDispatcher(langEngine);
             var langParams = JsonSerializer.SerializeToElement(
                 new ScriptLangMigrateTierBRequest("scriptTask", [new ScriptLangFileInput("ScriptMain.cs", tierAScriptTask)]), json);

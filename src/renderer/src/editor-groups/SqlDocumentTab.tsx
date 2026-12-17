@@ -12,6 +12,7 @@ import { documentInfo, documentProvider, isQueryDocument, isTextDocument, type Q
 import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
 import { useMenuTarget } from '../menus/useMenuTarget'
+import { useQueryPromptWaiting } from '../query-prompts'
 import { multiTargetTriggerSummary, resolveMultiTargets } from '../MultiTargetPopover'
 import { queryConnectionPresentation } from '../query-connection'
 import type { LiveConnection } from '../services/connections'
@@ -39,13 +40,17 @@ export function tabTooltip(tab: QueryTab): string {
   return `${what}${tab.file?.readOnly ? ' (read-only)' : ''}${tab.dirty ? ' (unsaved changes)' : ''}${tab.lastServer ? `\nLast connected to ${tab.lastServer}` : ''}`
 }
 
-/** SQL Workbench's document tab: kind, name, environment, multi-server swatches, SID, read-only, running and unsaved marks, Pin, Close, and inline rename. */
+/** SQL Workbench's document tab: kind, name, environment, multi-server swatches, SID, read-only, running (or waiting at its own prompt) and unsaved marks, Pin, Close, and inline rename. */
 export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   const workbench = useWorkbench(), id = api.id
   const { windowId } = useContext(PaneWindowContext)
   const tab = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(document => document.id === id))
   const busy = useServiceSelector(workbench.documents, snapshot => snapshot.busy)
   const query = useServiceSelector(workbench.queries, snapshot => snapshot[id]), running = !!query?.running
+  // A run waiting at its own prompt (safety, Run Mode or cost), which shows over this query's editor: marked here too, for
+  // a tab not in view.
+  const waiting = useQueryPromptWaiting(id)
+  const runState = waiting ?? (running && 'Executing')
   const renaming = useServiceSelector(workbench.tabRename, snapshot => snapshot.id === id)
   const isMulti = !!tab?.multiMode
   const isCross = tab?.multiMode === 'cross'
@@ -101,12 +106,12 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   const session = spid === undefined ? 'No live SQL session' : `SQL session ID ${spid}`
   const multiNames = multiResolved.map(item => item.name).join(', ')
   const description = isMulti && multiSummary
-    ? [multiSummary.label, isCross && 'Cross-Engine read-only', tab?.pinned && 'Pinned', tab?.file?.readOnly && 'Read-only', running && 'Executing'].filter(Boolean).join('. ') || undefined
-    : [presentation.disconnected && presentation.server && presentation.label, environmentTag(environment)?.description, tab?.pinned && 'Pinned', tab?.file?.readOnly && 'Read-only', running && 'Executing', spid !== undefined && session].filter(Boolean).join('. ') || undefined
+    ? [multiSummary.label, isCross && 'Cross-Engine read-only', tab?.pinned && 'Pinned', tab?.file?.readOnly && 'Read-only', runState].filter(Boolean).join('. ') || undefined
+    : [presentation.disconnected && presentation.server && presentation.label, environmentTag(environment)?.description, tab?.pinned && 'Pinned', tab?.file?.readOnly && 'Read-only', runState, spid !== undefined && session].filter(Boolean).join('. ') || undefined
   const tooltip = tab
     ? isMulti && multiSummary
-      ? [tabTooltip(tab), multiSummary.label, multiNames, isCross && 'Cross-Engine SELECT (read-only)', running && 'Executing'].filter(Boolean).join('\n')
-      : [tabTooltip(tab), presentation.disconnected && presentation.server && presentation.label, environmentTag(environment)?.description, running && 'Executing'].filter(Boolean).join('\n')
+      ? [tabTooltip(tab), multiSummary.label, multiNames, isCross && 'Cross-Engine SELECT (read-only)', runState].filter(Boolean).join('\n')
+      : [tabTooltip(tab), presentation.disconnected && presentation.server && presentation.label, environmentTag(environment)?.description, runState].filter(Boolean).join('\n')
     : ''
   useEffect(() => {
     const update = () => {
@@ -179,7 +184,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
       <Icon name={tabIcon} className="tab-icon" label={tabIconLabel} />
       <div className="tab-content">
         <div className="tab-title">{renaming ? <TabRenameBox tabId={id} name={tab.name} service={workbench.tabRename} /> : <>
-          <span className="tab-name">{tab.name}</span>{tab.file?.readOnly && <Icon name="lock" className="tab-readonly" label="Read-only" />}{running && <Icon name="loading" spin className="tab-running" label="Executing" />}
+          <span className="tab-name">{tab.name}</span>{tab.file?.readOnly && <Icon name="lock" className="tab-readonly" label="Read-only" />}{waiting ? <Icon name="warning" className="tab-running tab-prompt-waiting" label={waiting} /> : running && <Icon name="loading" spin className="tab-running" label="Executing" />}
         </>}</div>
         {metadata && <div className="tab-metadata">
           {isMulti && multiSummary ? <>

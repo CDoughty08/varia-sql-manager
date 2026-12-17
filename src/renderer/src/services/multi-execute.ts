@@ -5,14 +5,13 @@ import { checkCrossEngineReadOnly, hasExecutableSql, type StatementClassificatio
 import { filterFlaggedStatements, requiresTypedConfirmationTarget, resolveSafetyPolicy, type ClassifiedStatement, type SafetyPolicySettings } from '../../../shared/safety/guardrails'
 import type { ProviderId } from '../../../shared/providers'
 import type { SettingKey, SettingValue } from '../../../shared/settings/catalog'
-import { SnapshotStore } from '../core/store'
-import type { Disposable } from '../core/types'
 import { isQueryDocument } from '../documents'
 import type { CostOptOut } from './bigquery-cost'
 import { disableIncompleteWarning, isIncompleteWarningEnabled, type CostPromptService, type MultiProjectCostEntry } from './bigquery-cost-prompt'
 import type { SafetyPromptService, SafetyTargetFlaggedGroup } from './safety-prompts'
 import type { ConnectionService, LiveConnection } from './connections'
 import type { DocumentService } from './documents'
+import { TabPromptQueue, type TabPrompt, type TabPromptQueueOptions } from './tab-prompts'
 import type { MultiExecuteRequest, ReadOnlyRefusalItem } from './queries'
 
 /** Free BigQuery dry-run estimator (omits `sessionId` because multi-server runs use ephemeral per-run sessions). */
@@ -74,97 +73,15 @@ export interface MultiExecuteChoice {
   readonly autoCombine: boolean
 }
 
-export interface PendingMultiExecutePrompt {
-  readonly id: number
-  readonly request: MultiExecuteDialogRequest
-}
-
-interface QueuedMultiExecutePrompt extends PendingMultiExecutePrompt {
-  readonly resolve: (choice: MultiExecuteChoice | undefined) => void
-  readonly stillValid?: () => boolean
-}
-
-const safeCheck = (check: () => boolean) => { try { return check() } catch { return true } }
+export type PendingMultiExecutePrompt = TabPrompt<MultiExecuteDialogRequest>
 
 /**
- * FIFO modal queue for the same-engine Run Mode Prompt (`MultiExecuteDialog`), matching `CostPromptService` and
- * `DisconnectPromptService` so prompts from multiple tabs or popouts never overwrite one another.
+ * The same-engine Run Mode Prompts waiting for an answer (`TabPromptQueue`), so prompts from multiple tabs or popouts
+ * never overwrite one another: a query tab's shows over its own editor (`QueryRunModePrompt`), one whose tab cannot show
+ * it over the main window (`MultiExecuteDialog`).
  */
-export class MultiExecutePromptService extends SnapshotStore<{ readonly pending?: PendingMultiExecutePrompt }> implements Disposable {
-  private readonly queue: QueuedMultiExecutePrompt[] = []
-  private next = 0
-  private disposed = false
-
-  constructor() { super({}) }
-
-  ask(request: MultiExecuteDialogRequest, signal?: AbortSignal, stillValid?: () => boolean): Promise<MultiExecuteChoice | undefined> {
-    if (this.disposed || signal?.aborted) return Promise.resolve(undefined)
-    return new Promise(resolve => {
-      const item: QueuedMultiExecutePrompt = { id: ++this.next, request, resolve, ...stillValid ? { stillValid } : {} }
-      signal?.addEventListener('abort', () => this.settle(item, undefined), { once: true })
-      this.queue.push(item)
-      this.show()
-    })
-  }
-
-  answer(id: number, choice: MultiExecuteChoice | undefined): boolean {
-    const head = this.queue[0]
-    if (!head || head.id !== id) return false
-    this.settle(head, choice)
-    return true
-  }
-
-  cancel(id: number): boolean {
-    return this.answer(id, undefined)
-  }
-
-  /** True while the published head prompt still satisfies its `stillValid` predicate (e.g. before mounting after waiting on `PromptTurnLock`). */
-  headStillValid(): boolean {
-    const head = this.queue[0]
-    return !!head && (!head.stillValid || safeCheck(head.stillValid))
-  }
-
-  /** Re-checks the head prompt's `stillValid` predicate, dropping stale queued prompts without flashing them on screen. */
-  revalidate(): void {
-    const head = this.queue[0]
-    if (!head || !head.stillValid || safeCheck(head.stillValid)) return
-    this.queue.shift()
-    head.resolve(undefined)
-    this.show()
-  }
-
-  private settle(item: QueuedMultiExecutePrompt, choice: MultiExecuteChoice | undefined): void {
-    const index = this.queue.indexOf(item)
-    if (index < 0) return
-    this.queue.splice(index, 1)
-    item.resolve(choice)
-    this.show()
-  }
-
-  private show(): void {
-    const shownId = this.getSnapshot().pending?.id
-    if (shownId !== undefined && this.queue[0]?.id === shownId) return
-    let head = this.queue[0]
-    while (head && head.id !== shownId && head.stillValid && !safeCheck(head.stillValid)) {
-      this.queue.shift()
-      head.resolve(undefined)
-      head = this.queue[0]
-    }
-    if (!head) {
-      if (shownId !== undefined) this.publish({})
-      return
-    }
-    if (head.id === shownId) return
-    this.publish({ pending: { id: head.id, request: head.request } })
-  }
-
-  dispose(): void {
-    this.disposed = true
-    const items = this.queue.splice(0)
-    this.publish({})
-    for (const item of items) item.resolve(undefined)
-    this.clearListeners()
-  }
+export class MultiExecutePromptService extends TabPromptQueue<MultiExecuteDialogRequest, MultiExecuteChoice | undefined> {
+  constructor(options: TabPromptQueueOptions = {}) { super(undefined, options) }
 }
 
 /** Whether a live BigQuery connection is running against the local emulator (anonymous principal). */
@@ -809,13 +726,15 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
             ...ownThreshold ? { ownThreshold: true as const } : {},
             prices: showPrices,
             ...cap !== undefined ? { cap } : {},
-            ...deps.optOut.dontAskInTab ? { tabScope: true as const } : {}
-          }, signal, () => isStillValid()
+            ...deps.optOut.dontAskInTab ? { tabScope: true as const } : {},
+            tabId
+          }, signal, onScreen => isStillValid()
             && currentPrompt()?.kind === kind
-            && thresholdBytes() === threshold
+            // On screen it draws the live threshold, cap and prices: only whether it still asks matters.
+            && (onScreen || thresholdBytes() === threshold
             && (deps.optOut.threshold(only.connection) !== undefined) === ownThreshold
             && liveBigQueryCap(only.connection, deps.settings) === cap
-            && (deps.settings.get('queryExecution.bigQuery.showCost') !== 'bytes') === showPrices,
+            && (deps.settings.get('queryExecution.bigQuery.showCost') !== 'bytes') === showPrices),
           given => {
             if (signal?.aborted || !given.run || !given.dontAskAgain || !isStillValid()) return
             if (kind === 'threshold') {
@@ -1026,17 +945,18 @@ async function executeCrossEngine(tabId: string, deps: MultiExecuteDeps, signal?
       prices: showPrices,
       totalBytes,
       totalProjectCount: bqTargets.length,
-      ...deps.optOut.dontAskInTab ? { tabScope: true as const } : {}
-    }, signal, () => {
+      ...deps.optOut.dontAskInTab ? { tabScope: true as const } : {},
+      tabId
+    }, signal, onScreen => {
       if (!isCrossStillValid()) return false
-      if ((deps.settings.get('queryExecution.bigQuery.showCost') !== 'bytes') !== showPrices) return false
+      // On screen it draws the live thresholds, caps and prices: only which projects it asks about, and why, matter.
+      if (!onScreen && (deps.settings.get('queryExecution.bigQuery.showCost') !== 'bytes') !== showPrices) return false
       const latest = buildFlagged()
       return latest.length === snapshotFlagged.length && latest.every((item, index) => {
         const snapshot = snapshotFlagged[index]!
         return item.entry.connectionId === snapshot.entry.connectionId
           && item.entry.prompt.kind === snapshot.entry.prompt.kind
-          && item.entry.thresholdBytes === snapshot.entry.thresholdBytes
-          && item.entry.cap === snapshot.entry.cap
+          && (onScreen || (item.entry.thresholdBytes === snapshot.entry.thresholdBytes && item.entry.cap === snapshot.entry.cap))
       })
     },
     given => {

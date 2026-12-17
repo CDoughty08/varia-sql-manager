@@ -1278,10 +1278,10 @@ OK runs SSMS's statements in SSMS's order, one by one: `CREATE LOGIN`, `DENY CON
 LOGIN`, `ALTER USER … WITH DEFAULT_SCHEMA=` when one is chosen, `CREATE SCHEMA … AUTHORIZATION` the user when the database
 lacks it, and `ALTER ROLE … ADD MEMBER` per role by name (at most 512 statements in all, or OK and Script refuse:
 "This login would need more than 512 statements. Map fewer databases or change fewer permissions, or apply the rest afterwards."). They do not share a transaction (critic A24, owner decision
-6): on SQL Server 2025 an open transaction holding `CREATE LOGIN` keeps out every SQL Server login whose security token is not
-cached (one that has not signed in since the server started) until it ends, and one holding a server role membership change
-keeps out every SQL Server login, so one statement waiting for a lock would lock users out. A live check signs in four such
-logins while New Login waits before each later statement, and shows both blocks with transactions it rolls back.
+6). On SQL Server 2025, an open transaction holding `CREATE LOGIN` can block a first sign-in until the transaction ends.
+A pending role membership change can block returning users too, although a cached login can still connect on Linux.
+A live check signs in four new logins while New Login waits before each later statement. Separate probes hold the
+transactions, report which sign-ins were blocked and verify that both logins can connect after rollback.
 A failure or Stop after `CREATE LOGIN` leaves what completed, and the message starts with the login's real state: "The login was
 created, but the steps after it did not all complete.", then "It can connect: permission to connect was not denied." when Deny
 did not apply, "It is enabled." when Disabled did not, "Not every server role was added." when a role is missing, and "Not every database was mapped as chosen." when a mapping step is, so the clip

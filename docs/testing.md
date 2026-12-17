@@ -411,9 +411,9 @@ from start to exit:
   - Offline checks come first, in concurrent lanes (`OfflineSuites.cs`: six by default, `VARIA_TEST_OFFLINE_LANES=<n>`;
     one when `VARIA_TEST_SLOW_MS` is set; a suite still running after 3 minutes is named and the run exits,
     `VARIA_TEST_OFFLINE_SUITE_MS=<ms>` changes that). A new offline suite goes in Program.cs's `offlineSuites`, with its
-    measured seconds in `OfflineSuites.Weights` if over 0.3 s, and in `OfflineSuites.Alone` if it changes or measures
-    process-wide state (console, environment variables, a static override, GC measurements, lock contention counts,
-    SQLite's memory statistics).
+    measured seconds in `OfflineSuites.Weights` if 0.3 s or more (docs/ci.md says where they come from), or in
+    `OfflineSuites.Alone`, with no weight, if it changes or measures
+    process-wide state (console, environment variables, a static override, GC measurements, lock contention counts and SQLite's memory statistics).
     Prefer a setting on the instance under check to a static override: the saved index's bounds and timers are properties
     of its store, file options or host, and `IndexStoreChecks` fails if its namespace grows a settable static. Program.cs
     lengthens every store host's close limit once at startup (a starved runner passes the product's second); a check of a

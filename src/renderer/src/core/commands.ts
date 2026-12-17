@@ -44,11 +44,15 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
   private handlersChanged = new Emitter<void>()
   private readonly state: (workspace?: WorkspaceId) => ContextKeys
   private readonly modalOpen: () => boolean
+  private readonly held: (id: CommandId, args?: CommandArgs) => boolean
   private readonly workspace?: () => WorkspaceId
-  constructor(options: { state?: (workspace?: WorkspaceId) => ContextKeys; modalOpen?: () => boolean; workspace?: () => WorkspaceId } = {}) {
+  /** `held`: whether something that waits holds the command's target (a query's own prompt holds its output), taking the
+   *  focus to it; a user's command for it then does nothing. */
+  constructor(options: { state?: (workspace?: WorkspaceId) => ContextKeys; modalOpen?: () => boolean; held?: (id: CommandId, args?: CommandArgs) => boolean; workspace?: () => WorkspaceId } = {}) {
     super({ error: '' })
     this.state = options.state ?? (() => unknownState)
     this.modalOpen = options.modalOpen ?? (() => false)
+    this.held = options.held ?? (() => false)
     this.workspace = options.workspace
   }
   /** Refreshes command enablement when the effective workspace or the visibility of a command's window changes. */
@@ -129,6 +133,7 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
       if (!isCommandId(id) || !this.handlers.has(id)) { this.warnOnce(id); return false }
       if (source !== 'api' && !commandDescriptor(id).allowInModal && this.modalOpen()) return false
       args = this.handlers.get(id)?.capture?.(args) ?? args
+      if (source !== 'api' && this.held(id, args)) return false
       // Native menu state can be 50 ms stale, so enablement is checked again here.
       if (!this.isEnabled(id, args)) {
         // A key does nothing visible for a greyed command; one that knows why says so, as a notice, since nothing failed (a menu

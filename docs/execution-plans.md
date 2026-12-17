@@ -119,6 +119,10 @@ points to the manual `SET STATISTICS XML ON` workaround, whose returned Showplan
 Setup, read and cleanup have independent deadlines. Cleanup removes the collector even after a failed start or read;
 on SQL Server 2025 and for database-scoped sessions, `MAX_DURATION` is a backstop.
 
+When you also use `SET STATISTICS XML ON`, the manual plan stays in Results. Varia uses it for the matching
+toolbar capture, including on SQL Server 2017 where the capture can omit the statement type. Each execution
+keeps its own plan. If the batch is unknown or the capture is incomplete, Varia keeps the sources separate.
+
 ### Collector recovery
 
 If the application or backend dies mid-capture, its collector can be left on the server. A later server-scoped capture

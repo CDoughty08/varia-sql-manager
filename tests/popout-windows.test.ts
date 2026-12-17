@@ -669,6 +669,13 @@ describe('editor popout windows', () => {
     expect(readFileSync('src/main/index.ts', 'utf8')).toContain("handle('varia:window-rects'")
   })
 
+  it('keeps the main-window raise behind the trusted sender check', () => {
+    const main = readFileSync('src/main/index.ts', 'utf8')
+    // handle() refuses any sender but the main window's own page (trusted()).
+    expect(main).toContain("handle('varia:main-raise'")
+    expect(main).not.toMatch(/ipcMain\.(handle|on)\('varia:main-raise'/)
+  })
+
   it('holds OS close on adopted panel and query editor popouts while holdClose is true, without blocking dialogs', () => {
     let holding = true
     const popouts = new PopoutWindows<PopoutWindow>({

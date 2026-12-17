@@ -99,6 +99,10 @@ async function mountDialog(
   return { form, radio, checkbox, button, onConfirm, onCancel, unmount }
 }
 
+/** Run Mode prompts whose tabs show none of their own, so they show as MultiExecuteDialog's main-window modal (a query
+ *  tab's own prompt is QueryRunModePrompt, covered in tests/query-run-prompts.test.ts). */
+const windowRunModePrompts = () => new MultiExecutePromptService({ hostsTab: () => false })
+
 describe('MultiExecuteDialog', () => {
   it('formats submit button labels with execution scope, engine noun, and PROD count', () => {
     expect(multiExecuteSubmitLabel('transaction', 'sqlserver', 3, 1)).toBe('Run Transaction on 3 Servers (1 PROD)')
@@ -478,7 +482,7 @@ describe('MultiExecuteDialog', () => {
   })
 
   it('queues prompts cleanly in MultiExecutePromptService and connects through MultiExecuteDialog', async () => {
-    const service = new MultiExecutePromptService()
+    const service = windowRunModePrompts()
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     await act(async () => {
@@ -603,7 +607,7 @@ describe('MultiExecuteDialog', () => {
     let triggerFocusCount = 0
     trigger.addEventListener('focus', () => { triggerFocusCount++ })
 
-    const service = new MultiExecutePromptService()
+    const service = windowRunModePrompts()
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     await act(async () => {
@@ -835,7 +839,7 @@ describe('MultiExecuteDialog', () => {
     expect(document.activeElement).toBe(trigger)
 
     const costPrompts = new CostPromptService()
-    const multiService = new MultiExecutePromptService()
+    const multiService = windowRunModePrompts()
     const workbench = { costPrompts, commands: { execute: vi.fn(async () => {}) } } as unknown as Workbench
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
@@ -1175,7 +1179,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
     expect(document.activeElement).toBe(trigger)
 
     const costPrompts = new CostPromptService()
-    const multiService = new MultiExecutePromptService()
+    const multiService = windowRunModePrompts()
     const workbench = { costPrompts, commands: { execute: vi.fn(async () => {}) } } as unknown as Workbench
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
@@ -1320,7 +1324,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
       )
     }
 
-    const multiService = new MultiExecutePromptService()
+    const multiService = windowRunModePrompts()
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     cleanups.push(() => { act(() => root.unmount()); host.remove(); multiService.dispose() })
@@ -1363,7 +1367,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
   })
 
   it('R9b D3 #2 & #5: MultiExecuteDialog blocks stray Enter on incomplete/error BigQuery estimates, moves aria-describedby off scroll container, and tooltips disabled controls', async () => {
-    const multiService = new MultiExecutePromptService()
+    const multiService = windowRunModePrompts()
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     cleanups.push(() => { act(() => root.unmount()); host.remove(); multiService.dispose() })
@@ -1471,7 +1475,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
       settingsSnap = { values }
       for (const l of listeners) l()
     }
-    const multiService = new MultiExecutePromptService()
+    const multiService = windowRunModePrompts()
     const costPrompts = new CostPromptService()
     const wb = { settings: settingsStub, costPrompts, commands: { execute: vi.fn(async () => {}) } } as unknown as Workbench
     const estimateBigQuery = vi.fn(async () => ({ ok: true as const, value: { bytesProcessed: 20 * GiB } }))
@@ -1625,7 +1629,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
       for (const l of listeners) l()
     }
     const costPrompts = new CostPromptService()
-    const multiService = new MultiExecutePromptService()
+    const multiService = windowRunModePrompts()
     const estimateBigQuery = vi.fn(async () => ({ ok: true as const, value: { bytesProcessed: 1 * GiB } }))
     const wb = { settings: settingsStub, costPrompts, commands: { execute: vi.fn(async () => {}) } } as unknown as Workbench
     const host = document.body.appendChild(document.createElement('div'))
@@ -1698,7 +1702,7 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
       get: <K extends keyof typeof values>(k: K) => values[k]
     }
     const costPrompts = new CostPromptService()
-    const multiService = new MultiExecutePromptService()
+    const multiService = windowRunModePrompts()
     const estimateBigQuery = vi.fn(async () => ({ ok: true as const, value: { bytesProcessed: 5 * GiB } }))
     const emptyConns = {}
     const wb = {

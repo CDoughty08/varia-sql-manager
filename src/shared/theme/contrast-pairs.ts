@@ -152,6 +152,8 @@ export const contrastPairs: readonly ContrastPair[] = [
   ...text(['documentTabs.activeForeground', 'tab.activeForeground', 'tab.unfocusedActiveForeground'], ['documentTabs.background', 'documentTabs.activeBackground'], ['documentTabs.background', 'documentTabs.elevatedBackground']),
   ...text(['documentTabs.inactiveForeground'], strip, ['documentTabs.background', 'documentTabs.elevatedBackground']),
   ...text(['documentTabs.iconForeground'], strip, ['documentTabs.background', 'documentTabs.activeBackground'], ['documentTabs.background', 'documentTabs.elevatedBackground']),
+  // A query tab's "Waiting for cost confirmation" mark (SqlDocumentTab).
+  ...graphic(['warningForeground'], strip, ['documentTabs.background', 'documentTabs.activeBackground'], ['documentTabs.background', 'documentTabs.elevatedBackground'], ['documentTabs.background', 'list.inactiveSelectionBackground']),
   ...graphic(['documentTabs.tsqlIconForeground', 'documentTabs.bigqueryIconForeground', 'documentTabs.crossEngineIconForeground'], strip, ['documentTabs.background', 'documentTabs.activeBackground'], ['documentTabs.background', 'documentTabs.elevatedBackground'], ['documentTabs.background', 'list.inactiveSelectionBackground']),
   ...text(['breadcrumb.foreground', 'breadcrumb.separatorForeground', 'editorLineNumber.foreground', 'editorLineNumber.activeForeground', 'emptyState.foreground'], editor),
   ...text(['editor.foreground'], editor, ['editor.background', 'editor.lineHighlightBackground'], ['editor.background', 'editor.selectionHighlightBackground'], ['editor.background', 'editor.wordHighlightBackground'], ['editor.background', 'editor.statementPreviewBg'], ['editor.background', 'editor.statementPreviewPreambleBg']),

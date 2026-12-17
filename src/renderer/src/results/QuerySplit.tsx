@@ -1,9 +1,12 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { queryDisplayName } from '../documents'
 import { observeResize, windowOf } from '../core/windows'
 import { focusOutput } from '../contributions/output-focus'
 import Icon from '../Icon'
 import OutputPane, { OutputAnnouncer } from './OutputPane'
+import { QueryPrompts, useQueryPromptWaiting } from '../query-prompts'
+import { promptStatusOf } from '../query-prompt-focus'
 import type { OutputPosition } from './output-split'
 
 /** The same constraints as .query-split. A short editor yields only after the output has shrunk to its toolbar. */
@@ -29,11 +32,7 @@ export function outputGeometry(element: HTMLElement) {
 
 export function useOutputName(tabId: string): string {
   const { documents } = useWorkbench()
-  return useServiceSelector(documents, ({ documents }) => {
-    const name = documents.find(tab => tab.id === tabId)?.name ?? 'Query'
-    const matches = documents.filter(tab => tab.name === name)
-    return matches.length < 2 ? name : name + ' (' + (matches.findIndex(tab => tab.id === tabId) + 1) + ')'
-  })
+  return useServiceSelector(documents, ({ documents }) => queryDisplayName(documents, tabId))
 }
 
 export function OutputIndicator({ tabId }: { tabId: string }) {
@@ -52,16 +51,22 @@ export function OutputIndicator({ tabId }: { tabId: string }) {
 interface SplitProps {
   tabId: string
   visible: boolean
+  /** Its editor group, whose editor it is drawn with. */
+  place?: string
   cross: boolean
   activate(): void
   children: ReactNode
 }
 
-export default function QuerySplit({ tabId, visible, cross, activate, children }: SplitProps) {
+export default function QuerySplit({ tabId, visible, cross, activate, place, children }: SplitProps) {
   const { output } = useWorkbench()
   const state = useServiceSelector(output, () => output.get(tabId))
+  // This query's own prompt (safety, Run Mode or BigQuery cost) covers its editor and output, which wait behind it.
+  const asking = !!useQueryPromptWaiting(tabId)
   const name = useOutputName(tabId)
   const host = useRef<HTMLDivElement>(null), sash = useRef<HTMLDivElement>(null)
+  // Its window's query prompt live region, there before any prompt speaks into it.
+  useLayoutEffect(() => { if (visible && host.current) promptStatusOf(host.current.ownerDocument) }, [visible])
   useLayoutEffect(() => {
     if (visible && host.current) return output.mount(tabId, host.current.ownerDocument, host.current.closest<HTMLElement>('[data-query-popout-window]')?.dataset.queryPopoutWindow)
   }, [output, tabId, visible])
@@ -125,7 +130,7 @@ export default function QuerySplit({ tabId, visible, cross, activate, children }
   }
   const fraction = (side: OutputPosition) => preview?.axis === side ? preview.fraction : split?.current(side)
   return <div className="query-split-host" ref={host} data-query-document={tabId}>
-    <div className="query-split" data-position={preferred} style={state.shown ? {
+    <div className="query-split" data-position={preferred} inert={visible && asking ? true : undefined} style={state.shown ? {
       '--below': fraction('below'), '--right': preferred === 'right' ? fraction('right') : undefined
     } as CSSProperties : undefined}>
       {children}
@@ -149,5 +154,6 @@ export default function QuerySplit({ tabId, visible, cross, activate, children }
       </div>}
     </div>
     {visible && state.visible && <OutputAnnouncer tabId={tabId} name={name} />}
+    {visible && <QueryPrompts tabId={tabId} name={name} host={host} place={place} />}
   </div>
 }

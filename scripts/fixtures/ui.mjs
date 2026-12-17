@@ -177,6 +177,8 @@ export const part = {
   // Toasts (src/renderer/src/kit/Toasts.tsx): the layer holds the stack and the two live regions that announce them.
   toastLayer: '.toast-layer',
   toastMessage: '.toast-message',
+  toastStackCount: '.toast-stack-count',
+  toastsWaiting: '.toast-more',
   menuMnemonic: '.menu-mnemonic',
   menuKeybinding: '.menu-keybinding',
   quickInput: '.quick-input',
@@ -675,7 +677,7 @@ export function queryRunReview(page, kind) {
     approve: dialog.getByRole('button', { name: 'Run statement', exact: true }) }
 }
 export function queryRunCost(page) {
-  const dialog = page.getByRole('alertdialog', { name: 'Run this query?', exact: true })
+  const dialog = queryCostPrompt(page)
   return { dialog, approve: dialog.getByRole('button', { name: 'Run', exact: true }) }
 }
 export const queryHintJobDetails = page => page.getByRole('region', { name: 'Job details', exact: true })
@@ -1357,6 +1359,16 @@ export const shortcutsTable = dialog => dialog.getByRole('grid', { name: 'Shortc
 export const shortcutsRow = (dialog, title) => shortcutsTable(dialog).getByRole('row').filter({ has: dialog.page().getByText(title, { exact: true }) }).first()
 export const shortcutsSearch = dialog => dialog.getByRole('searchbox', { name: 'Search shortcuts', exact: true })
 export const shortcutsInspector = (dialog, title) => dialog.getByRole('region', { name: `Shortcuts for ${title}`, exact: true })
+/** A query's own prompt (cost, safety or Run Mode), over its editor in whichever window holds it: named
+ *  "<query>: <title>", so prompts in several queries can be told apart. */
+export const queryPrompt = (target, title) =>
+  target.getByRole('dialog', { name: new RegExp(`^.+: ${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) })
+/** A query's BigQuery cost prompt (`queryPrompt`). */
+export const queryCostPrompt = (target, title = 'Run this query?') => queryPrompt(target, title)
+/** A query's safety confirmation (`queryPrompt`). */
+export const querySafetyPrompt = (target, title = 'Confirm Production Execution') => queryPrompt(target, title)
+/** The accessible name of a query's BigQuery cost prompt (`queryCostPrompt`). */
+export const queryCostPromptName = prompt => prompt.evaluate(form => (form.getAttribute('aria-labelledby') ?? '').split(/\s+/).map(id => form.ownerDocument.getElementById(id)?.textContent ?? '').join(' ').trim())
 /** A sheet over the page (Reset All, Import, a conflict): a dialog, or an alert dialog when it refuses. */
 export const shortcutsSheet = (dialog, title) => dialog.getByRole('dialog', { name: title, exact: true }).or(dialog.getByRole('alertdialog', { name: title, exact: true }))
 /** Saved connections in the Connect dialog's history, by the text they show. */
@@ -1370,6 +1382,11 @@ export const environmentPill = (scope, place) => scope.locator(`${part.environme
 export const toastStack = page => page.getByRole('region', { name: 'Notifications', exact: true })
 export const toasts = page => toastStack(page).getByRole('group')
 export const toastMessage = toast => toast.locator(part.toastMessage)
+/** The header above a stack of more than one toast: how many there are (shown and waiting), and Clear all. */
+export const toastStackCount = page => toastStack(page).locator(part.toastStackCount)
+/** The line under the shown toasts saying how many more wait their turn ("1 more notification"), when any do. */
+export const toastsWaiting = page => toastStack(page).locator(part.toastsWaiting)
+export const clearAllToasts = page => toastStack(page).getByRole('button', { name: 'Clear all notifications', exact: true })
 /** The live region that reads toasts politely (info and warning), or at once (errors) with `assertive`. */
 export const toastAnnouncer = (page, assertive = false) => page.locator(`${part.toastLayer} > [role="${assertive ? 'alert' : 'status'}"]`)
 
@@ -1492,7 +1509,8 @@ export const chartTableCaption = box => box.locator(part.chartTableCaption)
 export const explorerMultiBar = page => page.getByRole('region', { name: 'Multi-server selection', exact: true })
 export const multiTargetTrigger = scope => queryBar(scope).getByRole('group', { name: 'Targets', exact: true }).getByRole('button')
 export const multiTargetPopover = page => page.getByRole('dialog', { name: /^(?:Query|Cross-Engine) Targets$/ })
-export const multiExecuteDialog = page => page.getByRole('dialog', { name: /^Execute across / })
+/** The Run Mode prompt: over its query's editor, named "<query>: Execute across …", or a modal over the main window. */
+export const multiExecuteDialog = page => page.getByRole('dialog', { name: /^(?:.+: )?Execute across / })
 export const multiRunSummary = page => outputPane(page).getByRole('region', { name: 'Multi-server execution summary', exact: true })
 export const messagesFilterBar = page => outputPane(page).getByRole('region', { name: 'Filter messages by server', exact: true })
 export const crossEngineBar = page => page.getByRole('toolbar', { name: 'Cross-Engine editor layout', exact: true })

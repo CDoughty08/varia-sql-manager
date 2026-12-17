@@ -2,6 +2,9 @@ import { formatBytes, formatDollars } from '../../../shared/bigquery/cost'
 import { incompleteText, pricedBytes, type CostPrompt } from '../../../shared/bigquery/dry-run'
 import type { SettingKey, SettingValue } from '../../../shared/settings/catalog'
 import { SnapshotStore } from '../core/store'
+import { PromptPresenters } from './tab-prompts'
+import { isQueryDocument } from '../documents'
+import type { DocumentService } from './documents'
 import type { CostOptOutScope, CostPromptAnswer, CostPromptRequest } from './bigquery-cost'
 
 type IncompleteWarningSettings = { get<K extends SettingKey>(key: K): SettingValue<K> }
@@ -54,13 +57,19 @@ export interface MultiProjectCostPromptRequest {
   readonly totalProjectCount?: number
   /** The run is a query tab's: Don't ask again offers "in this tab" beside the projects' connections. */
   readonly tabScope?: true
+  /** The query tab the run is for: the prompt shows over that query's editor, in its window. */
+  readonly tabId?: string
 }
+
+/** Whether a prompt still asks; `onScreen`: it is on screen now (a recheck), when only whether it asks at all matters (the
+ *  threshold, cap and prices it shows are drawn live), not whether what it was built from changed. */
+export type StillAsks = (onScreen: boolean) => boolean
 
 interface Pending {
   readonly id: number
   readonly request: CostPromptRequest
   readonly resolve: (answer: CostPromptAnswer) => void
-  readonly stillAsks?: () => boolean
+  readonly stillAsks?: StillAsks
   readonly onAnswer?: (answer: CostPromptAnswer) => void
 }
 
@@ -68,15 +77,28 @@ interface PendingMulti {
   readonly id: number
   readonly request: MultiProjectCostPromptRequest
   readonly resolve: (answer: CostPromptAnswer) => void
-  readonly stillAsks?: () => boolean
+  readonly stillAsks?: StillAsks
   readonly onAnswer?: (answer: CostPromptAnswer) => void
 }
 
-type QueueItem = ({ readonly kind: 'single' } & Pending) | ({ readonly kind: 'multi' } & PendingMulti)
+/** A prompt shown or waiting: a query tab's (`tabId`, shown over that query's editor) or one that belongs to no tab. */
+export type QueuedCostPrompt = ({ readonly kind: 'single' } & Pending) | ({ readonly kind: 'multi' } & PendingMulti)
+type QueueItem = QueuedCostPrompt & { readonly tabId?: string }
+
+const noTabs: ReadonlyMap<string, QueuedCostPrompt> = new Map()
 
 export interface CostPromptSnapshot {
+  /** The prompt that belongs to no tab (Script As, a definition, the index's billed build), shown over the main window. */
   readonly pending?: Pending
   readonly pendingMulti?: PendingMulti
+  /** Each query tab's own prompt, shown over that query's editor in whichever window holds it (`QueryCostPrompt`). */
+  readonly tabs: ReadonlyMap<string, QueuedCostPrompt>
+}
+
+/** The Don't ask again choice drawn on an open prompt, kept here so it survives the prompt's editor moving to another window. */
+export interface CostPromptDraft {
+  readonly checked: boolean
+  readonly scope: CostOptOutScope
 }
 
 export type ModalPromptOwner = 'cost' | 'multi' | 'safety'
@@ -84,7 +106,8 @@ export type ModalPromptOwner = 'cost' | 'multi' | 'safety'
 /**
  * Non-preemptive turn coordinator shared by `BigQueryCostPrompt` and `MultiExecuteDialog` so whichever modal is
  * already open stays mounted uninterrupted until its current prompt queue drains (never unmounting an open dialog
- * mid-interaction when a background prompt of the other kind arrives).
+ * mid-interaction when a background prompt of the other kind arrives). A query tab's own cost prompt is drawn over its
+ * editor, not as a modal, and takes no turn.
  */
 export class PromptTurnLock extends SnapshotStore<ModalPromptOwner | undefined> {
   private readonly waiting = new Set<ModalPromptOwner>()
@@ -131,101 +154,211 @@ export function promptTurnLockFor(costPrompts: CostPromptService): PromptTurnLoc
   return lock
 }
 
+export interface CostPromptServiceOptions {
+  /** Whether a query tab can show its own prompt (it is an open query document); otherwise its prompt shows as one that
+   *  belongs to no tab, over the main window, so it is never left where nothing draws it. */
+  readonly hostsTab?: (tabId: string) => boolean
+}
+
 /**
- * The cost prompts waiting for an answer, which BigQueryCostPrompt shows one at a time (it is modal). Another tab's prompt
- * waits its turn rather than replacing the one on screen, so an answer always goes to the query it was shown for; a
- * waiting prompt's run can still be cancelled. Single-project and multi-project (Cross-Engine) prompts share one FIFO queue
- * so modals never stack.
+ * The cost prompts waiting for an answer (docs/bigquery.md, Cost). Each query tab has its own queue, shown one at a time
+ * over that query's editor in whichever window holds it, so tabs in different windows ask side by side and a run in one
+ * never hides or replaces another's prompt. Prompts that belong to no tab share one more queue, which BigQueryCostPrompt
+ * shows over the main window, one at a time (it is modal). Within a queue a later prompt waits its turn rather than
+ * replacing the one on screen, so an answer always goes to the query it was shown for; a waiting prompt's run can still be
+ * cancelled. Single-project and multi-project (Cross-Engine) prompts share a tab's queue so they never stack.
  */
 export class CostPromptService extends SnapshotStore<CostPromptSnapshot> {
-  private readonly queue: QueueItem[] = []
+  private readonly windowQueue: QueueItem[] = []
+  private readonly tabQueues = new Map<string, QueueItem[]>()
+  private readonly drafts = new Map<number, CostPromptDraft>()
+  private readonly focused = new Set<number>()
+  private readonly focusRequests = new Set<number>()
+  private readonly hostsTab: (tabId: string) => boolean
+  private readonly presenters = new PromptPresenters()
   private next = 0
   private disposed = false
   /** The scope last chosen for Don't ask again, which the next prompt's dropdown starts on (this session only). */
   lastScope: CostOptOutScope = 'tab'
-  constructor() { super({}) }
-  /** Shows a single-project prompt (after any shown before it); `signal` (Cancel, or the tab closing) closes it as Cancel would.
-   *  `stillAsks` is checked again when a waiting prompt's turn comes: an answer to the one before it (Don't ask again)
-   *  may have made it moot, and it then resolves `moot` without showing (the caller works out what to ask, if anything). `onAnswer` applies an answer (its Don't ask again) before
-   *  the next prompt's turn, so that check sees it. */
-  ask(request: CostPromptRequest, signal?: AbortSignal, stillAsks?: () => boolean, onAnswer?: (answer: CostPromptAnswer) => void): Promise<CostPromptAnswer> {
+  constructor(options: CostPromptServiceOptions = {}) {
+    super({ tabs: noTabs })
+    this.hostsTab = options.hostsTab ?? (() => true)
+  }
+  /** Shows a single-project prompt (after any shown before it in its tab, or with no tab, in the main window); `signal`
+   *  (Cancel, or the tab closing) closes it as Cancel would.
+   *  `stillAsks` is checked again when a waiting prompt's turn comes, and for a prompt on screen when another prompt's
+   *  answer opts out (Don't ask again) or a cost setting changes (`recheck`; with `onScreen` true): that may have made it
+   *  moot, and it then resolves `moot` without showing
+   *  (the caller works out what to ask, if anything). `onAnswer` applies an answer (its Don't ask again) before any other
+   *  prompt is checked, so that check sees it. */
+  ask(request: CostPromptRequest, signal?: AbortSignal, stillAsks?: StillAsks, onAnswer?: (answer: CostPromptAnswer) => void): Promise<CostPromptAnswer> {
     if (this.disposed || signal?.aborted) return Promise.resolve({ run: false })
-    return new Promise(resolve => {
-      const item: QueueItem = { kind: 'single', id: ++this.next, request, resolve, ...stillAsks ? { stillAsks } : {}, ...onAnswer ? { onAnswer } : {} }
-      signal?.addEventListener('abort', () => this.settle(item, { run: false }), { once: true })
-      this.queue.push(item)
-      this.show()
-    })
+    return this.enqueue(signal, (id, resolve) => ({ kind: 'single', id, request, resolve, ...this.owner(request.tabId), ...stillAsks ? { stillAsks } : {}, ...onAnswer ? { onAnswer } : {} }))
   }
   /** Shows a single multi-project prompt listing all flagged BigQuery projects together (never stacking N modals). */
-  askMulti(request: MultiProjectCostPromptRequest, signal?: AbortSignal, stillAsks?: () => boolean, onAnswer?: (answer: CostPromptAnswer) => void): Promise<CostPromptAnswer> {
+  askMulti(request: MultiProjectCostPromptRequest, signal?: AbortSignal, stillAsks?: StillAsks, onAnswer?: (answer: CostPromptAnswer) => void): Promise<CostPromptAnswer> {
     if (this.disposed || signal?.aborted || !request.projects.length) return Promise.resolve({ run: false })
-    return new Promise(resolve => {
-      const item: QueueItem = { kind: 'multi', id: ++this.next, request, resolve, ...stillAsks ? { stillAsks } : {}, ...onAnswer ? { onAnswer } : {} }
-      signal?.addEventListener('abort', () => this.settle(item, { run: false }), { once: true })
-      this.queue.push(item)
-      this.show()
-    })
+    return this.enqueue(signal, (id, resolve) => ({ kind: 'multi', id, request, resolve, ...this.owner(request.tabId), ...stillAsks ? { stillAsks } : {}, ...onAnswer ? { onAnswer } : {} }))
   }
-  /** Answers the prompt with this id, only while it is the one on screen: a second click or Enter never answers the
-   *  next tab's. */
+  /** The prompt shown for this query tab, if any. */
+  shownFor(tabId: string): QueuedCostPrompt | undefined { return this.getSnapshot().tabs.get(tabId) }
+  /** Every prompt on screen, oldest first: the tabs' and the one that belongs to no tab. */
+  shown(): readonly QueuedCostPrompt[] {
+    const { pending, pendingMulti, tabs } = this.getSnapshot()
+    const windowHead = this.windowQueue[0]
+    const all: QueuedCostPrompt[] = [...tabs.values()]
+    if (windowHead && (pending ?? pendingMulti)?.id === windowHead.id) all.push(windowHead)
+    return all.sort((a, b) => a.id - b.id)
+  }
+  /** Answers the prompt with this id, only while it is on screen: a second click or Enter never answers the next one. */
   answer(id: number, answer: CostPromptAnswer): void {
-    const snapshot = this.getSnapshot()
-    const active = snapshot.pending?.id === id ? this.queue[0] : snapshot.pendingMulti?.id === id ? this.queue[0] : undefined
-    if (active?.id !== id) return
+    const active = this.shown().find(item => item.id === id) as QueueItem | undefined
+    if (!active) return
     if (answer.run && answer.dontAskAgain && answer.scope) this.lastScope = answer.scope
-    this.settle(active, answer)
+    // An opt-out may make another tab's prompt on screen moot: it is checked again, as a waiting one is.
+    this.settle(active, answer, answer.run && !!answer.dontAskAgain)
   }
-  /** True while the published head prompt still satisfies its `stillAsks` predicate (e.g. before mounting after waiting on `PromptTurnLock`). */
+  /** The Don't ask again choice drawn on the open prompt with this id, if it was changed. */
+  draft(id: number): CostPromptDraft | undefined { return this.drafts.get(id) }
+  setDraft(id: number, draft: CostPromptDraft): void {
+    if (this.shown().some(item => item.id === id)) this.drafts.set(id, draft)
+  }
+  /** Notes whether focus is in the open prompt with this id, so its query, drawn again in another window, takes it back. */
+  noteFocus(id: number, inPrompt: boolean): void {
+    if (inPrompt && this.shown().some(item => item.id === id)) this.focused.add(id)
+    else this.focused.delete(id)
+  }
+  hadFocus(id: number): boolean { return this.focused.has(id) }
+  /** The query was focused while its prompt asks but before it is drawn (its tab just came into view): the prompt takes
+   *  focus as it is drawn (`takeFocusRequest`), though its window may not have the keyboard yet. */
+  requestFocus(tabId: string): void {
+    const shown = this.shownFor(tabId)
+    if (shown) this.focusRequests.add(shown.id)
+  }
+  takeFocusRequest(id: number): boolean { return this.focusRequests.delete(id) }
+  /** A query drawn in a window registers whether its prompt would be seen there now (`onScreen`): the query is in view, in
+   *  the window the user is in. Returns the unregister. */
+  present(tabId: string, onScreen: () => boolean): () => void { return this.presenters.present(tabId, onScreen) }
+  /** Whether this query's prompt would be seen where it is drawn: false for a tab not in view, a window the user is not
+   *  in, or the main window showing SSIS Studio (`watchPromptNotices` then tells the user where they are). */
+  onScreen(tabId: string): boolean { return this.presenters.onScreen(tabId) }
+  /** Checks every prompt on screen again, after something other than an answer may have made it moot: Don't ask again
+   *  turned off for a tab or a connection elsewhere, or a cost setting changed in Tools › Options. */
+  recheck(): void {
+    if (!this.disposed) this.show(true)
+  }
+  /** True while the published head of the main window's prompts (those that belong to no tab) still satisfies its
+   *  `stillAsks` predicate (e.g. before mounting after waiting on `PromptTurnLock`). */
   headStillValid(): boolean {
-    const head = this.queue[0]
-    return !!head && (!head.stillAsks || safe(head.stillAsks))
+    const head = this.windowQueue[0]
+    return !!head && (!head.stillAsks || safe(() => head.stillAsks!(false)))
   }
-  /** Re-checks the head prompt's `stillAsks` predicate (e.g. when `PromptTurnLock` grants the turn after another modal closed),
-   *  resolving moot prompts and advancing the queue without flashing them on screen. */
+  /** Re-checks the main window's head prompt's `stillAsks` predicate (e.g. when `PromptTurnLock` grants the turn after
+   *  another modal closed), resolving moot prompts and advancing the queue without flashing them on screen. */
   revalidate(): void {
-    const head = this.queue[0]
-    if (!head || !head.stillAsks || safe(head.stillAsks)) return
-    this.queue.shift()
+    const head = this.windowQueue[0]
+    if (!head || !head.stillAsks || safe(() => head.stillAsks!(false))) return
+    this.windowQueue.shift()
+    this.forget(head.id)
     head.resolve({ run: true, moot: true })
     this.show()
   }
-  private settle(item: QueueItem, answer: CostPromptAnswer): void {
-    const index = this.queue.indexOf(item)
-    if (index < 0) return
-    this.queue.splice(index, 1)
+  /** Moves the prompts of a tab that can no longer show them (it closed, or stopped being a query, before its run was
+   *  stopped) to the main window, after any stop the same change makes, so no prompt waits where nothing draws it. */
+  rehome(): void {
+    if (this.disposed || !this.tabQueues.size) return
+    queueMicrotask(() => {
+      if (this.disposed) return
+      let moved = false
+      for (const [tabId, queue] of [...this.tabQueues]) {
+        if (safe(() => this.hostsTab(tabId), false)) continue
+        this.tabQueues.delete(tabId)
+        this.windowQueue.push(...queue)
+        moved ||= queue.length > 0
+      }
+      if (moved) this.show()
+    })
+  }
+  private forget(id: number): void { this.drafts.delete(id); this.focused.delete(id); this.focusRequests.delete(id) }
+  private owner(tabId: string | undefined): { readonly tabId?: string } {
+    return tabId && safe(() => this.hostsTab(tabId), false) ? { tabId } : {}
+  }
+  private enqueue(signal: AbortSignal | undefined, make: (id: number, resolve: (answer: CostPromptAnswer) => void) => QueueItem): Promise<CostPromptAnswer> {
+    return new Promise(resolve => {
+      const item = make(++this.next, resolve)
+      signal?.addEventListener('abort', () => this.settle(item, { run: false }), { once: true })
+      this.queueOf(item.tabId, true)!.push(item)
+      this.show()
+    })
+  }
+  private queueOf(tabId: string | undefined, create = false): QueueItem[] | undefined {
+    if (tabId === undefined) return this.windowQueue
+    let queue = this.tabQueues.get(tabId)
+    if (!queue && create) this.tabQueues.set(tabId, queue = [])
+    return queue
+  }
+  /** The queue that holds `item`: its tab's, or the main window's (it started there, or its tab went away). */
+  private queueHolding(item: QueueItem): QueueItem[] | undefined {
+    const own = this.queueOf(item.tabId)
+    if (own?.includes(item)) return own
+    return this.windowQueue.includes(item) ? this.windowQueue : undefined
+  }
+  private settle(item: QueueItem, answer: CostPromptAnswer, recheckShown = false): void {
+    const queue = this.queueHolding(item)
+    const index = queue?.indexOf(item) ?? -1
+    if (!queue || index < 0) return
+    queue.splice(index, 1)
+    this.forget(item.id)
     try { item.onAnswer?.(answer) } catch { /* The answer still stands. */ }
     item.resolve(answer)
-    this.show()
+    this.show(recheckShown)
   }
-  private show(): void {
+  /** Publishes each queue's head. A head about to show (and, after an opt-out, one already on screen) whose `stillAsks`
+   *  fails resolves `moot` instead, without showing. */
+  private show(recheckShown = false): void {
     const snapshot = this.getSnapshot()
-    const shownId = snapshot.pending?.id ?? snapshot.pendingMulti?.id
-    if (shownId !== undefined && this.queue[0]?.id === shownId) return
-    let head = this.queue[0]
-    while (head && head.id !== shownId && head.stillAsks && !safe(head.stillAsks)) {
-      this.queue.shift()
-      head.resolve({ run: true, moot: true })
-      head = this.queue[0]
+    const shownIds = new Set<number>([...snapshot.tabs.values()].map(item => item.id))
+    const windowShown = snapshot.pending?.id ?? snapshot.pendingMulti?.id
+    if (windowShown !== undefined) shownIds.add(windowShown)
+    const advance = (queue: QueueItem[]) => {
+      let head = queue[0]
+      while (head && (recheckShown || !shownIds.has(head.id)) && head.stillAsks && !safe(() => head!.stillAsks!(shownIds.has(head!.id)))) {
+        queue.shift()
+        this.forget(head.id)
+        head.resolve({ run: true, moot: true })
+        head = queue[0]
+      }
+      return head
     }
-    if (!head) {
-      if (shownId !== undefined) this.publish({})
-      return
+    const tabs = new Map<string, QueuedCostPrompt>()
+    for (const [tabId, queue] of [...this.tabQueues]) {
+      const head = advance(queue)
+      if (head) tabs.set(tabId, head)
+      else this.tabQueues.delete(tabId)
     }
-    if (head.id === shownId) return
-    if (head.kind === 'single') this.publish({ pending: head })
-    else this.publish({ pendingMulti: head })
+    const windowHead = advance(this.windowQueue)
+    const sameTabs = tabs.size === snapshot.tabs.size && [...tabs].every(([tabId, item]) => snapshot.tabs.get(tabId) === item)
+    if (sameTabs && windowHead?.id === windowShown) return
+    this.publish({
+      tabs: sameTabs ? snapshot.tabs : tabs.size ? tabs : noTabs,
+      ...windowHead?.kind === 'single' ? { pending: windowHead } : windowHead?.kind === 'multi' ? { pendingMulti: windowHead } : {}
+    })
   }
   dispose(): void {
     this.disposed = true
-    for (const item of this.queue.splice(0)) item.resolve({ run: false })
-    this.publish({})
+    const items = [...this.windowQueue.splice(0), ...[...this.tabQueues.values()].flatMap(queue => queue.splice(0))]
+    this.tabQueues.clear()
+    this.drafts.clear()
+    this.focused.clear()
+    this.presenters.clear()
+    for (const item of items) item.resolve({ run: false })
+    this.publish({ tabs: noTabs })
     this.clearListeners()
     turnLocks.get(this)?.reset()
   }
 }
 
-const safe = (check: () => boolean) => { try { return check() } catch { return true } }
+const safe = (check: () => boolean, fallback = true) => { try { return check() } catch { return fallback } }
 
 /** "1.41 TiB (about $8.81 on demand)", or the bytes alone without prices. */
 const figure = (bytes: number, prices: boolean) => prices ? `${formatBytes(bytes)} (about ${formatDollars(bytes)} on demand)` : formatBytes(bytes)
@@ -329,4 +462,14 @@ export function multiCostPromptText(request: MultiProjectCostPromptRequest): Mul
   const optOut = thresholdProjects.length ? `Don't ask again ${projectsScope}` : "Don't warn me about incomplete estimates again"
 
   return { title, sentence, rows, totalText, note, optOut }
+}
+
+/**
+ * The workbench's cost prompts: a query tab shows its own while it is an open query document, and a tab's waiting prompts
+ * move to the main window when it stops being one (it closed, or became another kind, before its run stopped).
+ */
+export function createCostPrompts(documents: Pick<DocumentService, 'get' | 'subscribe'>): { readonly costPrompts: CostPromptService; readonly dispose: () => void } {
+  const costPrompts = new CostPromptService({ hostsTab: tabId => isQueryDocument(documents.get(tabId)) })
+  const homes = documents.subscribe(() => { costPrompts.rehome() })
+  return { costPrompts, dispose: () => { homes() } }
 }

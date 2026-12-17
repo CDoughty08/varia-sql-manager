@@ -61,6 +61,7 @@ import { explorerContribution } from '../../src/renderer/src/contributions/explo
 import { QueryPlansService } from '../../src/renderer/src/plans/QueryPlansService'
 import { QueryOutputService } from '../../src/renderer/src/services/query-output'
 import { outputContribution, revealFinishedOutput } from '../../src/renderer/src/contributions/output'
+import { outputHeld } from '../../src/renderer/src/contributions/output-target'
 import { ObjectDiffService } from '../../src/renderer/src/diff/ObjectDiffService'
 import { JobDiffService } from '../../src/renderer/src/agent/JobDiffService'
 import { messagesContribution } from '../../src/renderer/src/contributions/messages'
@@ -330,7 +331,7 @@ export function updatesApi(initial: UpdateState = { status: 'idle', currentVersi
  * The renderer's services and every command contribution, wired as createWorkbench does but with fake IPC and a fake
  * shell host, so command enablement can be tested in Node.
  */
-export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; platform?: Platform; modal?: () => boolean; storage?: HistoryStorage; timers?: Timers; settings?: Partial<SettingsValues>; recovery?: RecoveryEntry[]; helpFocus?: (id: string) => void; startupReady?: Promise<void>; activeElement?: () => Element | null; windowsClient?: boolean; remote?: RemoteViews; statementPreview?: StatementPreviewService } = {}) {
+export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; platform?: Platform; modal?: () => boolean; storage?: HistoryStorage; timers?: Timers; settings?: Partial<SettingsValues>; recovery?: RecoveryEntry[]; helpFocus?: (id: string) => void; startupReady?: Promise<void>; activeElement?: () => Element | null; windowsClient?: boolean; remote?: RemoteViews; statementPreview?: StatementPreviewService; holds?: (tabId: string) => boolean } = {}) {
   // Settings apply to documents as createWorkbench applies them; `settings` exists before the first document does.
   const doc = documentFixture({ ...settingsDocumentOptions(() => settings.getSnapshot().values), target: id => targets.targetForConnection(id), server: id => connections.get(id)?.server,
     provider: id => { const connection = connections.get(id); return connection ? connection.providerId ?? 'sqlserver' : undefined },
@@ -662,7 +663,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   const releaseNotes = new ReleaseNotesService(documents, () => updates.getSnapshot().currentVersion, vi.fn())
   const help = new HelpService(documents, options.helpFocus ?? vi.fn()), gestures = new GestureService(platform)
   const releaseHistoryReceipt = vi.fn()
-  const queryHistory = new QueryHistoryService({ api, documents, connections, settings, notifications, focus: vi.fn(), releaseReceipt: releaseHistoryReceipt })
+  const queryHistory = new QueryHistoryService({ api, documents, connections, settings, notifications, focus: vi.fn(), releaseReceipt: releaseHistoryReceipt, ...options.holds ? { holds: options.holds } : {} })
   queries.onQueryRecorded = (record, stored) => { void queryHistory.recordExecution(record, stored) }
   const databaseGone = databaseGoneHandler({ documents, properties, notify: toast => { notifications.notify(toast) }, copy: text => { void api.writeClipboardText(text) } })
   const output = new QueryOutputService()
@@ -720,7 +721,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     startupReconnect,
     activeElement
   })
-  const commands = new CommandService({ state: ws => context.getState(ws), modalOpen: options.modal, workspace: () => workspace.active })
+  const commands = new CommandService({ state: ws => context.getState(ws), modalOpen: options.modal, held: (id, args) => outputHeld({ documents, menuTargets }, id, args), workspace: () => workspace.active })
   const stopConnectionBindings = api.onConnectionBindingsChanged(update => { if (connections.bindingsChanged(update) && update.warning) commands.reportWarning(update.warning) })
   const actions = new ObjectActionService({
     api, explorer, documents, queries, connections, selectTopCount: () => settings.get('objectExplorer.selectTopRows'),

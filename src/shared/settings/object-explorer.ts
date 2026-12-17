@@ -109,7 +109,7 @@ export const objectExplorerSettings = [
   {
     key: 'objectExplorer.search.bigQuerySkipShortLived', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Leave out short-lived BigQuery tables', type: 'boolean', default: true,
     keywords: ['search', 'index', 'bigquery', 'temporary', 'expiration', 'expire', 'short-lived', 'dbt', 'tables'],
-    description: 'Leaves tables created to expire within 24 hours (such as drivers\' result tables and dbt temporary tables) out of Search Objects and GoogleSQL completion, so they neither crowd the results nor make the index read their datasets again as they come and go. Object Explorer still lists them. Applies to the next build.'
+    description: 'Leaves tables created to expire within 24 hours (such as drivers\' result tables and dbt temporary tables) out of Search Objects and GoogleSQL completion, so they neither crowd the results nor make the index read their datasets again as they come and go. Ones you make with DDL in a query tab still complete by name in that connection’s editors. Object Explorer still lists them. Applies to the next build.'
   },
   ...scriptingSettingEntries()
 ] as const satisfies readonly SettingDef[]

@@ -16,7 +16,7 @@ import { isQueryDocument, runsFresh } from '../documents'
 import type { DocumentService } from './documents'
 import type { ConnectionService, LiveConnection } from './connections'
 import { isBigQueryConnection } from './connection-availability'
-import { disableIncompleteWarning, isIncompleteWarningEnabled } from './bigquery-cost-prompt'
+import { disableIncompleteWarning, isIncompleteWarningEnabled, type StillAsks } from './bigquery-cost-prompt'
 import type { BigQueryParameterService, BigQueryParameterSliceContext, BuiltParametersResult } from '../bigquery/BigQueryParameterService'
 
 export const dryRunMarkerOwner = 'varia.googlesql.dryRun'
@@ -63,6 +63,9 @@ export interface CostPromptRequest {
   readonly ownThreshold?: true
   /** The prompt is for a query tab: Don't ask again offers "in this tab" beside "for" the connection. */
   readonly tabScope?: true
+  /** The query tab the prompt is for: it shows over that query's editor, in its window. Without one it shows over the
+   *  main window (Script As, a definition, the index's billed build). */
+  readonly tabId?: string
   /** A guarded action cannot change a global setting without invalidating its own review. */
   readonly hideOptOut?: true
 }
@@ -91,6 +94,11 @@ export interface CostOptOut {
   /** A connect named the connection's threshold (0: Options'), as `named` does for the choice. */
   namedThreshold(options: BigQueryConnectionOptions, costThreshold: number, saved: boolean): void
 }
+
+/** The settings a cost prompt's question depends on, as one value, so only a change to them checks the prompts again. */
+const costSettingsOf = (settings: Pick<Settings, 'get'>): string => [
+  settings.get('queryExecution.bigQuery.costPrompt'), settings.get('queryExecution.bigQuery.costThreshold'), settings.get('queryExecution.bigQuery.incompleteEstimateWarning')
+].join('|')
 
 /**
  * "Don't ask again for this connection" as `costPrompt: false` on the saved BigQuery connection (bigquery-connections.json),
@@ -215,8 +223,10 @@ export interface BigQueryCostDeps {
   readonly events: Pick<EventBus, 'subscribe'>
   readonly monaco: MarkerMonaco
   /** Shows a cost prompt (BigQueryCostPrompt) and resolves with the answer. */
-  readonly ask: (request: CostPromptRequest, signal?: AbortSignal, stillAsks?: () => boolean, onAnswer?: (answer: CostPromptAnswer) => void) => Promise<CostPromptAnswer>
+  readonly ask: (request: CostPromptRequest, signal?: AbortSignal, stillAsks?: StillAsks, onAnswer?: (answer: CostPromptAnswer) => void) => Promise<CostPromptAnswer>
   readonly optOut: CostOptOut
+  /** Checks the prompts on screen again (`CostPromptService.recheck`): a choice or setting changed outside them. */
+  readonly recheck?: () => void
   readonly schedule?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
   /** Multi-server BigQuery results: resolves a stored result's owning connection handle (`targetKey -> connectionId`). */
   readonly connectionForResult?: (tabId: string, resultId: number) => string | undefined
@@ -277,6 +287,14 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     super(new Map())
     const reconcile = () => this.reconcile()
     this.subscriptions.push(deps.documents.subscribe(reconcile), deps.connections.subscribe(reconcile), deps.settings.subscribe(reconcile))
+    // Turning the prompt off, or raising the threshold, in Tools › Options while queries ask closes those it made moot.
+    let costSettings = costSettingsOf(deps.settings)
+    this.subscriptions.push(deps.settings.subscribe(() => {
+      const next = costSettingsOf(deps.settings)
+      if (next === costSettings) return
+      costSettings = next
+      deps.recheck?.()
+    }))
     if (deps.queries) this.subscriptions.push(deps.queries.subscribe(() => {
       for (const entry of this.entries.values()) this.checkHints(entry)
     }))
@@ -1036,15 +1054,16 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       warnIncomplete: isIncompleteWarningEnabled(settings) && !entry?.warnedIncomplete
     })
     // Each turn ends in an answer or a prompt found moot by another tab's answer or a settings change, which only the user
-    // makes; the bound is a guard, not a limit anyone reaches.
-    for (let prompt = current(), turns = 0; prompt && turns < 16; turns++) {
+    // makes; the bound is a guard, not a limit anyone reaches, and reaching it with a prompt still to ask does not run.
+    let prompt = current()
+    for (let turns = 0; prompt && turns < 16; turns++) {
       const kind = prompt.kind
       const hideOptOut = !!owned && kind === 'incomplete'
       let applied: Promise<unknown> | undefined
       const answer = await this.deps.ask({
         ...hideOptOut && { hideOptOut: true as const },
         prompt, connection: connection.displayName ?? connection.server, connectionId: connection.id, thresholdBytes: threshold(), ...this.deps.optOut.threshold(connection) ? { ownThreshold: true as const } : {}, prices: settings.get('queryExecution.bigQuery.showCost') !== 'bytes',
-        ...this.cap(connection) ? { cap: this.cap(connection) } : {}, ...rerunOf ? { rerunOf } : {}, ...tab ? { tabScope: true as const } : {}
+        ...this.cap(connection) ? { cap: this.cap(connection) } : {}, ...rerunOf ? { rerunOf } : {}, ...tab ? { tabScope: true as const } : {}, ...tabId ? { tabId } : {}
       }, signal, () => (!owned || owned()) && current()?.kind === kind,
       // Applied as the answer is given, before another tab's waiting prompt is checked: Don't ask again stops it too.
       given => {
@@ -1062,8 +1081,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       if (kind === 'incomplete' && answer.run && entry) entry.warnedIncomplete = true
       return answer.run && !this.disposed
     }
-    // Exhausting the retry bound while a prompt is still required cannot approve a guarded run.
-    return !this.disposed && (!owned || !current())
+    return !prompt && !this.disposed
   }
 
   /** The cap a job on this connection carries: its own, else Options' (undefined: none). */
@@ -1103,6 +1121,8 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     for (const entry of this.entries.values()) if (entry.evidence) this.hintChanges.emit(entry.id)
     this.publishTabPrompts()
     this.publish(new Map(this.getSnapshot()))
+    // Don't ask again turned off in a tab or for a connection: a prompt on screen it made moot closes.
+    this.deps.recheck?.()
   }
 
   /** A run finished: the chip shows what it processed (or keeps the estimate when BigQuery reported no bytes), unless the

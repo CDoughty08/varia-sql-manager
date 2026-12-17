@@ -1224,6 +1224,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Running turns a spinner after the name; unsaved changes are a dot in the close button's place, which the pointer or
    keyboard focus on Close turns back into the X. */
 .tab-select .tab-running { font-size: var(--varia-glyph-sm); }
+.tab-select .tab-prompt-waiting { color: var(--varia-warningForeground); }
 .query-tab .dirty-dot { position: absolute; top: calc(50% - 3px); right: 13px; pointer-events: none; }
 .query-tab[data-dirty] .tab-close .codicon { visibility: hidden; }
 /* Transparent rather than hidden, so screen readers still hear that the query has unsaved changes. */
@@ -1439,7 +1440,22 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .output-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--varia-panel-background); }
 .document-view.query-document { overflow: clip; }
 .query-split-host { position: relative; flex: 1; min-height: 0; min-width: 0; container: query-document / inline-size; }
+/* A query's own prompt (BigQuery cost, safety confirmation, Run Mode) covers its editor and output only: the Query Bar's
+   Cancel, other queries and other windows stay usable. Sized by the query, not the window, so it fits a small query window. */
+.document-prompt-layer { position: absolute; inset: 0; z-index: 8; display: grid; grid-template-columns: minmax(0, 1fr); place-items: start center; padding: var(--varia-space-4) var(--varia-space-3); overflow: auto; background: var(--varia-dialog-backdropBackground); }
+/* Sized against the layer's column (its width less a scrollbar), so a short, narrow query never scrolls sideways; in a narrow
+   query its footer wraps, Cost settings… on a line of its own rather than clipped. */
+.document-prompt-layer > .connection-modal.sub-dialog { width: min(420px, 100%); max-height: none; }
+.document-prompt-layer .dialog-footer > .sub-dialog-status { flex: 1 0 auto; max-width: 100%; }
+.document-prompt-layer > .connection-modal.sub-dialog.bigquery-cost-prompt-multi { width: min(500px, 100%); }
+.document-prompt-layer > .connection-modal.sub-dialog.safety-guard-dialog { width: min(560px, 100%); }
+.document-prompt-layer > .connection-modal.multi-execute-dialog { width: min(580px, 100%); max-height: none; }
+/* A popover the query's output opened outside it waits hidden while the query asks (useQueryPromptFocus). */
+[data-prompt-aside] { visibility: hidden !important; }
 .query-split { display: flex; flex-direction: column; height: 100%; width: 100%; --sash: 5px; --output-min: var(--varia-bar); }
+/* Waiting behind its cost prompt: its editor's and output's own z-indexes (Monaco's find widget, scrollbars) stay under the
+   prompt. Only then: a stacking context would hold Monaco's fixed Quick Fix menu under a neighbouring editor group. */
+.query-split[inert] { isolation: isolate; }
 .query-split > :is(.editor-container, .cross-engine-editor) { flex: 1 1 0; min-width: 0; min-height: 0; }
 .query-output-slot { min-width: 0; min-height: var(--output-min); overflow: clip;
   flex: 0 1 clamp(min(100px, 100% - var(--sash) - 120px), calc((100% - var(--sash)) * var(--below)), max(var(--output-min), 100% - var(--sash) - 120px)); }
@@ -1639,6 +1655,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .rg[data-held] .rg-cs, .rg[data-held] .rg-cf { color: GrayText; opacity: 1; }
 }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* A window's query-prompt live region (promptStatusOf) is the body's last child: placed at its static position, below the
+   app, it would make the page 1px taller than the window and scroll it. */
+[data-query-prompt-status] { top: 0; left: 0; }
 /* Stacked result sets: absolutely placed grids and splitters in a scrolling stack (ResultsStack). */
 .rs-stack { position: relative; flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; }
 /* The results view's body: the stacked grids and, when it is open, the column profile panel beside them. */
@@ -4341,6 +4360,14 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .toast-actions button { padding: 2px 8px; border-color: var(--varia-button-border); }
 .toast-status { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .toast-close { flex: none; }
+/* A repeated notice's count badge, beside the close button; the header above the stack counts the toasts and clears them. */
+.toast-count { flex: none; margin-top: 2px; padding: 0 5px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
+.toast-stack-header { display: flex; align-items: center; gap: var(--varia-space-2); padding: 2px 2px 2px var(--varia-space-2); pointer-events: auto; border: 1px solid var(--varia-notifications-border); border-radius: var(--varia-radius-sm); background: var(--varia-notifications-background); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+.toast-stack-count { font-variant-numeric: tabular-nums; }
+.toast-clear-all { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 1px 6px; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-notifications-foreground); font-size: inherit; line-height: inherit; cursor: pointer; }
+.toast-clear-all:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
+.toast-clear-all:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
+.toast-clear-all .codicon { font-size: var(--varia-glyph-sm); }
 .toast-more { margin: 0; padding: 2px var(--varia-space-2); pointer-events: auto; border-radius: var(--varia-radius-sm); background: var(--varia-notifications-background); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 @media (forced-colors: active) {
   /* A toast keeps its outline, and its glyph says the severity as its role's label does. */

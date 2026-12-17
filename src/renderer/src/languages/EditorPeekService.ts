@@ -53,6 +53,7 @@ export function editorPeekAnchor({ editor, model, position }: EditorPlace): Peek
   const end = { lineNumber: position.lineNumber, column: word?.endColumn ?? position.column }
   return {
     document: dom.ownerDocument,
+    element: dom,
     rect: () => {
       const from = editor.getScrolledVisiblePosition(start), to = editor.getScrolledVisiblePosition(end)
       if (!from) return undefined

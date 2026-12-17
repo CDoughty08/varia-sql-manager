@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { focusGuard, focusOutput } from '../contributions/output-focus'
-import { focusWindowOf } from '../core/focus'
+import { focusWindowOf, waitingQueryOf } from '../core/focus'
 import { SnapshotStore } from '../core/store'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
@@ -132,9 +132,12 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
       const at = event.target as Element | null
       if (card.current?.contains(at)) return
       if (at?.closest('.results-pin-baseline') && element.closest('[data-output-owner]')?.contains(at)) return
+      // Set aside while its query's BigQuery cost prompt asks: a press anywhere (answering it, or other work meanwhile) keeps
+      // it, to come back as it was (QueryCostPrompt).
+      if (waitingQueryOf(element) || at?.closest('.document-prompt-layer')?.parentElement?.contains(element)) return
       compare.closePinPicker(picker)
     }
-    const blur = () => compare.closePinPicker(picker)
+    const blur = () => { if (!waitingQueryOf(element)) compare.closePinPicker(picker) }
     doc.addEventListener('pointerdown', press, true)
     view?.addEventListener('blur', blur)
     return () => { doc.removeEventListener('pointerdown', press, true); view?.removeEventListener('blur', blur) }
@@ -147,7 +150,9 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
 
   const leave = (event: FocusEvent<HTMLFormElement>) => {
     const to = event.relatedTarget as Element | null
-    if (!to || event.currentTarget.contains(to) || to.closest('[role="dialog"]')) return
+    // Nor its query's cost prompt taking the focus as it sets this aside.
+    // Another dialog (the palette) gives focus back; another query's cost prompt, which stays, does not.
+    if (!to || event.currentTarget.contains(to) || to.closest('[role="dialog"]') && !to.closest('.document-prompt-layer') || waitingQueryOf(home.current)) return
     if (to.closest('.results-pin-baseline') && home.current?.closest('[data-output-owner]')?.contains(to)) return
     compare.closePinPicker(picker)
   }
@@ -370,11 +375,14 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
       if (card.current?.contains(at)) return
       // The toolbar's Compare is a toggle: its own press closes the popover.
       if (at?.closest('.results-compare') && element.closest('[data-output-owner]')?.contains(at)) return
+      // Set aside while its query's BigQuery cost prompt asks: a press anywhere (answering it, or other work meanwhile) keeps
+      // it, to come back as it was (QueryCostPrompt).
+      if (waitingQueryOf(element) || at?.closest('.document-prompt-layer')?.parentElement?.contains(element)) return
       compare.close(tabId)
     }
     // A press in another window (the main one, or a popout) reaches this window only as its losing the focus.
     const view = doc.defaultView
-    const blur = () => compare.close(tabId)
+    const blur = () => { if (!waitingQueryOf(element)) compare.close(tabId) }
     doc.addEventListener('pointerdown', press, true)
     view?.addEventListener('blur', blur)
     return () => { doc.removeEventListener('pointerdown', press, true); view?.removeEventListener('blur', blur) }
@@ -385,7 +393,9 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
    *  closes it itself; and not the window losing the focus (no `relatedTarget`), handled above. */
   const leave = (event: FocusEvent<HTMLFormElement>) => {
     const to = event.relatedTarget as Element | null
-    if (!to || event.currentTarget.contains(to) || to.closest('[role="dialog"]')) return
+    // Nor its query's cost prompt taking the focus as it sets this aside.
+    // Another dialog (the palette) gives focus back; another query's cost prompt, which stays, does not.
+    if (!to || event.currentTarget.contains(to) || to.closest('[role="dialog"]') && !to.closest('.document-prompt-layer') || waitingQueryOf(home.current)) return
     if (to.closest('.results-compare') && home.current?.closest('[data-output-owner]')?.contains(to)) return
     compare.close(tabId)
   }

@@ -99,6 +99,42 @@ describe('column filter popover', () => {
     expect(view.onClose).toHaveBeenCalledWith(false)
   })
 
+  it("stays open while its query's BigQuery cost prompt asks (maybe about this value list), whatever is pressed meanwhile", async () => {
+    // .query-split-host > (.query-split > output > grid) + .document-prompt-layer, as QuerySplit draws them.
+    const host = document.body.appendChild(document.createElement('div'))
+    const split = host.appendChild(document.createElement('div'))
+    split.className = 'query-split'
+    const layer = host.appendChild(document.createElement('div'))
+    layer.className = 'document-prompt-layer'
+    const run = layer.appendChild(document.createElement('button'))
+    const view = fixture({ owner: split })
+    await view.settle()
+    // The query waits behind its prompt.
+    split.inert = true
+    act(() => { run.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    // Another query's prompt, or anywhere else: working elsewhere does not cancel this query's question.
+    const other = document.body.appendChild(document.createElement('div')).appendChild(document.createElement('div'))
+    other.className = 'document-prompt-layer'
+    act(() => { other.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    act(() => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    expect(view.onClose).not.toHaveBeenCalled()
+    // Answered: a press outside closes it.
+    split.inert = false
+    layer.remove()
+    act(() => { other.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    expect(view.onClose).toHaveBeenCalledWith(false)
+  })
+
+  it("withdraws its value list's question as it goes with its output (its query's tab hidden, or moved to another window)", async () => {
+    const view = fixture()
+    await view.settle()
+    const [, , , options] = view.results.columnValues.mock.calls[0] as unknown as [string, string, number, { signal: AbortSignal }]
+    expect(options.signal.aborted).toBe(false)
+    // The output's popovers close with it; the prompt that asks for the list's cost answers Cancel (`CostPromptService.ask`).
+    view.unmount()
+    expect(options.signal.aborted).toBe(true)
+  })
+
   it('opens beside its column, not over it, at its remembered size', async () => {
     // happy-dom's window is 1024 × 768: a column from 100 to 200 has room on its right.
     const right = fixture({ anchor: rect(100, 50, 100, 600), size: { width: 400, height: 0 } })

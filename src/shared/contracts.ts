@@ -1917,6 +1917,9 @@ export interface VariaApi {
   /** Brings one of the page's popout windows (by the `varia-popout-<uuid>` or `varia-editor-<uuid>` name it opened it with) to the top, restored, without
    *  activating it by default. Explicit output reveals may activate an editor window. */
   raisePopout(name: string, options?: { readonly activateEditor: true }): Promise<ApiResult<void>>
+  /** Restores the main window if minimized or hidden and activates it, for an explicit request to show something there
+   *  (a query prompt notice's Show): a page's own `window.focus()` does not restore a minimized window. */
+  raiseMainWindow?(): Promise<ApiResult<void>>
   /** Programmatically closes one of the page's popout windows (panel or query editor), bypassing `holdClose` during close prompts. */
   closePopout?(name: string): Promise<ApiResult<void>>
   /** Toggles OS maximize/restore for a maximizable dialog window (`varia-dialog-<kind>-<uuid>`); returns the new maximized state. */

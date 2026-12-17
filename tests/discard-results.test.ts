@@ -246,6 +246,45 @@ describe('discard results after execution', () => {
     view.unmount()
   })
 
+  it("keeps Output progress open, set aside, while its query waits at its BigQuery cost prompt: the prompt taking focus or pressed", () => {
+    const store = <T>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
+    const output = Object.assign(store(0), { get: () => state, register: () => () => {} })
+    const state = { shown: true, available: [], visible: true, position: 'below' }
+    const workbench = {
+      settings: settingsStore({}), panes: {}, queries: Object.assign(store({}), { statistics: store({}) }), output, connections: store([]), resultVisibility: { outputChanged: vi.fn() },
+      results: Object.assign(store({}), { operations: store({ t1: { notice: 'Sorting by Amount…', items: [] } }), panelRequests: new Emitter<PanelRequest>() }),
+      queryPlans: store({}), retainedPlans: store({ entries: [] }), pivot: store({ tabs: {} }),
+      compare: Object.assign(store({ pickers: {}, actionable: {} }), { actionableReason: () => undefined }),
+      menus: { openContext: vi.fn(), menuFor: store(null) }, menuTargets: { register: () => {} },
+      commands: { execute: vi.fn(async () => true), canExecute: () => true, subscribe: () => () => {} },
+      documents: Object.assign(store({ documents: [] }), { focusActive: vi.fn() })
+    } as unknown as Workbench
+    // .query-split-host > .query-split > output, + the prompt's layer, as QuerySplit draws them.
+    const host = document.body.appendChild(document.createElement('div'))
+    host.className = 'query-split-host'
+    const split = host.appendChild(document.createElement('div'))
+    split.className = 'query-split'
+    const layer = host.appendChild(document.createElement('div'))
+    layer.className = 'document-prompt-layer'
+    const cancel = layer.appendChild(document.createElement('button'))
+    const root = createRoot(split)
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(OutputPane, { tabId: 't1', name: 'Query', axis: 'below', cross: false, activate: () => {} }) })) })
+    try {
+      const progress = () => split.querySelector('[role="group"][aria-label="Output progress"]')
+      act(() => { split.querySelector<HTMLButtonElement>('button[aria-label="Output progress"]')!.click() })
+      expect(progress()).not.toBeNull()
+      // The query waits: its prompt takes the focus, and is pressed.
+      split.inert = true
+      act(() => { cancel.focus() })
+      act(() => { cancel.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })) })
+      expect(progress()).not.toBeNull()
+      // Answered: a press outside closes it, as before.
+      split.inert = false
+      act(() => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })) })
+      expect(progress()).toBeNull()
+    } finally { act(() => root.unmount()); host.remove() }
+  })
+
   it('omits the .output-views tablist box before a query has any output views', () => {
     const store = <T>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
     const settings = settingsStore({})
