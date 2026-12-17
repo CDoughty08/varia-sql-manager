@@ -2704,6 +2704,14 @@ app.whenReady().then(async () => {
     const previous = activeWindow()?.window ?? mainWindow
     popouts.raise(name, () => { if (previous && !previous.isDestroyed() && !previous.isFocused()) previous.focus() })
   })
+  // Restores and activates the main window for an explicit Show query; takes no argument.
+  handle('varia:main-raise', () => {
+    const window = mainWindow
+    if (!window || window.isDestroyed()) return
+    if (window.isMinimized()) window.restore()
+    if (!window.isVisible()) window.show()
+    window.focus()
+  })
   // Programmatically closes one of the page's own popouts (panel or query editor), bypassing holdClose during close prompts.
   handle('varia:popout-close', value => {
     const name = z.string().refine(anyPopoutWindowName, 'Invalid popout window name.').parse(value)

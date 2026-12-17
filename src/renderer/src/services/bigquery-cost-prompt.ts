@@ -166,6 +166,8 @@ export class CostPromptService extends SnapshotStore<CostPromptSnapshot> {
   private readonly tabQueues = new Map<string, QueueItem[]>()
   private readonly drafts = new Map<number, CostPromptDraft>()
   private readonly focused = new Set<number>()
+  private readonly seen = new Set<number>()
+  private readonly requested = new Set<number>()
   private readonly hostsTab: (tabId: string) => boolean
   private next = 0
   private disposed = false
@@ -215,10 +217,20 @@ export class CostPromptService extends SnapshotStore<CostPromptSnapshot> {
   }
   /** Notes whether focus is in the open prompt with this id, so its query, drawn again in another window, takes it back. */
   noteFocus(id: number, inPrompt: boolean): void {
+    // A Show query request is spent once focus is known to be in the prompt, or to have left it.
+    this.requested.delete(id)
     if (inPrompt && this.shown().some(item => item.id === id)) this.focused.add(id)
     else this.focused.delete(id)
   }
   hadFocus(id: number): boolean { return this.focused.has(id) }
+  /** Notes that the open prompt with this id has been on screen, so its query, drawn again hidden, raises no notice. */
+  noteSeen(id: number): void { if (this.shown().some(item => item.id === id)) this.seen.add(id) }
+  wasSeen(id: number): boolean { return this.seen.has(id) }
+  /** Asks the open prompt with this id to take focus when it is next drawn (its notice's Show query). */
+  requestFocus(id: number): void { if (this.shown().some(item => item.id === id)) this.requested.add(id) }
+  focusRequested(id: number): boolean { return this.requested.has(id) }
+  /** The request is for the next draw only, whether or not focus could land there. */
+  spendFocusRequest(id: number): void { this.requested.delete(id) }
   /** True while the published head of the main window's prompts (those that belong to no tab) still satisfies its
    *  `stillAsks` predicate (e.g. before mounting after waiting on `PromptTurnLock`). */
   headStillValid(): boolean {
@@ -251,7 +263,7 @@ export class CostPromptService extends SnapshotStore<CostPromptSnapshot> {
       if (moved) this.show()
     })
   }
-  private forget(id: number): void { this.drafts.delete(id); this.focused.delete(id) }
+  private forget(id: number): void { this.drafts.delete(id); this.focused.delete(id); this.seen.delete(id); this.requested.delete(id) }
   private owner(tabId: string | undefined): { readonly tabId?: string } {
     return tabId && safe(() => this.hostsTab(tabId), false) ? { tabId } : {}
   }
@@ -322,6 +334,8 @@ export class CostPromptService extends SnapshotStore<CostPromptSnapshot> {
     this.tabQueues.clear()
     this.drafts.clear()
     this.focused.clear()
+    this.seen.clear()
+    this.requested.clear()
     for (const item of items) item.resolve({ run: false })
     this.publish({ tabs: noTabs })
     this.clearListeners()

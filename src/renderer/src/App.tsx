@@ -69,6 +69,7 @@ import Toasts, { focusToastOwner, toastDocument, watchToastWindow } from './kit/
 import NotificationBell from './kit/NotificationBell'
 import StateChipPopover from './kit/StateChipPopover'
 import { minimapVisibilityStore } from './ssis-studio/canvas/minimap-visibility'
+import { focusWaitingQueryOf } from './query-prompt-focus'
 import { connectionDefaults } from '../../shared/connections'
 
 export { statusBarAppearance }
@@ -439,10 +440,12 @@ export default function App() {
     prevWorkspaceRef.current = activeWorkspace
     const activeLayer = activeWorkspace === 'ssis' ? ssisLayerRef.current : sqlLayerRef.current
     if (!activeLayer) return
+    if (workbench.workspace.takeReturnFocus()?.()) return
     const current = document.activeElement
     if (current instanceof HTMLElement && activeLayer.contains(current)) return
     const remembered = lastFocusByWorkspaceRef.current[activeWorkspace]
     if (remembered && remembered.isConnected && activeLayer.contains(remembered)) {
+      if (focusWaitingQueryOf(remembered)) return
       remembered.focus()
       return
     }
@@ -452,7 +455,7 @@ export default function App() {
       const fallback = activeLayer.querySelector<HTMLElement>('[data-ssis-solution-explorer] [tabindex="0"], [data-ssis-solution-explorer], button:not(:disabled), [tabindex="0"]')
       fallback?.focus()
     }
-  }, [activeWorkspace, documents])
+  }, [activeWorkspace, documents, workbench.workspace])
   const liveConnectionId = useServiceSelector(workbench.connections, list => {
     const connection = activeConnectionId ? list.find(item => item.id === activeConnectionId) : undefined
     return isLiveConnection(connection) ? connection.id : undefined

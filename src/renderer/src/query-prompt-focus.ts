@@ -5,15 +5,18 @@ import { useOptionalWorkbench } from './core/WorkbenchContext'
 /** A query's own prompt layer (its cost, safety or Run Mode prompt), drawn in its `.query-split-host` (`QuerySplit`). */
 export const promptLayerOf = (host: Element | null | undefined): HTMLElement | null => host?.querySelector<HTMLElement>(':scope > .document-prompt-layer') ?? null
 
-/** Puts focus on the query's prompt's Cancel, which a stray Enter cannot turn into Run, bringing its window forward as a
- *  focus on its editor would. False when no prompt is drawn in `host`. */
+/** Puts focus in the query's prompt, bringing its window forward as a focus on its editor would: on the control the prompt
+ *  marks `data-prompt-focus` (the Run Mode prompt's chosen mode, as its modal does), else on its Cancel, which a stray
+ *  Enter cannot turn into Run. False when no prompt is drawn in `host`. */
 export function focusQueryPrompt(host: Element | null | undefined): boolean {
   const layer = promptLayerOf(host)
-  const cancel = layer ? [...layer.querySelectorAll<HTMLButtonElement>('.dialog-footer button[type="button"]')].at(-1) : undefined
-  if (!cancel?.isConnected) return false
-  focusWindowOf(cancel)
-  cancel.focus()
-  return true
+  const target = layer?.querySelector<HTMLElement>('[data-prompt-focus]:not(:disabled)')
+    ?? (layer ? [...layer.querySelectorAll<HTMLButtonElement>('.dialog-footer button[type="button"]')].at(-1) : undefined)
+  if (!target?.isConnected) return false
+  focusWindowOf(target)
+  target.focus()
+  // Not yet focusable (its layer still hidden and inert behind another workspace): the caller tries again later.
+  return target.ownerDocument.activeElement === target
 }
 
 /** Whether focus is with this query (its editor group: the editor, its output, its tab, or a popover its output opened,
@@ -32,6 +35,20 @@ function focusIsWith(host: HTMLElement | null, tabId: string): boolean {
 export interface QueryPromptFocusMemory {
   noteFocus?(id: number, inPrompt: boolean): void
   hadFocus?(id: number): boolean
+  /** Whether the user asked for this prompt (its notice's Show query), so it takes focus when drawn. */
+  focusRequested?(id: number): boolean
+  spendFocusRequest?(id: number): void
+}
+
+/**
+ * Back to a query that waits at its own prompt (switching back from SSIS Studio, say): focus goes to the prompt, not to
+ * the inert editor or the Query Bar control remembered from before. False when `remembered` is not in such a query.
+ */
+export function focusWaitingQueryOf(remembered: Element): boolean {
+  const host = remembered.closest('.query-document')?.querySelector<HTMLElement>('.query-split-host')
+  const layer = promptLayerOf(host)
+  // A control of the prompt itself (its typed name, say) is where the user was: the caller restores it.
+  return !!layer && !layer.contains(remembered) && focusQueryPrompt(host)
 }
 
 export interface QueryPromptFocusOptions {
@@ -68,10 +85,10 @@ export function useQueryPromptFocus({ tabId, host, shownId, announce, memory }: 
     decided.current = shownId
     const doc = element.ownerDocument, active = doc.activeElement
     const inPrompt = isElement(active) && !!promptLayerOf(element)?.contains(active)
-    // The first prompt: focus is with this query, or was in this prompt before the query moved to another window. The next
-    // one in this query's queue: focus is still in the prompt, or nowhere.
+    // The first prompt: focus is with this query, or was in this prompt before the query moved to another window, or the
+    // user asked for it (Show query). The next one in this query's queue: focus is still in the prompt, or nowhere.
     takes.current = first
-      ? focusIsWith(element, tabId) || (!!memory?.hadFocus?.(shownId) && doc.hasFocus())
+      ? focusIsWith(element, tabId) || (!!memory?.hadFocus?.(shownId) && doc.hasFocus()) || !!memory?.focusRequested?.(shownId)
       : doc.hasFocus() && (inPrompt || !isElement(active) || active === doc.body)
     if (first) returnFocus.current = takes.current && isElement(active) && active !== doc.body && !inPrompt ? active : null
     if (first && !takes.current) setSpoken(announce())
@@ -94,8 +111,10 @@ export function useQueryPromptFocus({ tabId, host, shownId, announce, memory }: 
     return () => { element.removeEventListener('focusin', into); element.removeEventListener('focusout', out) }
   }, [shownId, host, memory])
   useEffect(() => {
-    if (shownId === undefined || !takes.current) return
-    if (focusQueryPrompt(host.current)) memory?.noteFocus?.(shownId, true)
+    if (shownId === undefined) return
+    const taken = takes.current && focusQueryPrompt(host.current)
+    memory?.spendFocusRequest?.(shownId)
+    if (taken) memory?.noteFocus?.(shownId, true)
   }, [shownId, host, memory])
   const open = shownId !== undefined
   useEffect(() => {

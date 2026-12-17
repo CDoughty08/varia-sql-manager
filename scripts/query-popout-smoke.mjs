@@ -10,12 +10,13 @@ import { resolve } from 'node:path'
 import { explorerRow, explorerStatics } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, activeGroupEditorText, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, crossEngineGuardStrip, crossEnginePane, dockQueryPopoutBack,
-  documentTab, documentTabId, editorGroupForDocument, editorGroups, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerMultiBar, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
+  documentTab, documentTabId, editorGroupForDocument, editorGroups, focusQueryWindow, toasts, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerMultiBar, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
   multiExecuteDialog, multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus,
   pinDocumentButton, pressToClose, queryBarButton, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
   submitConnect, tabNameBox, toolbarButton
 } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
+import { underXvfb } from './fixtures/xvfb.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'query-popout-profile-'))
@@ -137,6 +138,8 @@ try {
         case 'language.diagnostics':
           return ok({ version: params.version, items: [], isIncomplete: false })
         case 'language.classifySafety': {
+          // Held while the test minimizes the main window, so the confirmation opens unseen (section 7).
+          if (globalThis.__qpState.holdSafety) await new Promise(release => { globalThis.__qpState.releaseSafety = release })
           const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
           const sql = String(params?.sql ?? '').trim()
           const line = Math.max(1, Number(params?.startLine) || 1)
@@ -691,6 +694,36 @@ try {
     await expect(queryBarButton(group, 'Execute')).toBeEnabled()
   }
   expect(await application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(executesBeforeSafety)
+
+  // A main-window query's confirmation that opens while main is minimized (a query window is open, so main's page stays
+  // visible) says so in a notification in the query window, whose Show query restores main with focus on the prompt.
+  await application.evaluate(() => { globalThis.__qpState.holdSafety = true })
+  try {
+    await editorTextbox(guardedLocalGroup).focus()
+    await page.keyboard.press('F5')
+    await expect.poll(() => application.evaluate(() => typeof globalThis.__qpState.releaseSafety)).toBe('function')
+    // A bare X server has no window manager to minimize with: there main is hidden, which its page reports the same way.
+    const mainWindow = await application.browserWindow(page), bare = underXvfb()
+    try {
+      await mainWindow.evaluate((win, bare) => bare ? win.hide() : win.minimize(), bare)
+      await expect.poll(() => mainWindow.evaluate(win => !win.isVisible() || win.isMinimized())).toBe(true)
+      await focusQueryWindow(application, safetyPop)
+      await application.evaluate(() => { globalThis.__qpState.holdSafety = false; globalThis.__qpState.releaseSafety?.(); globalThis.__qpState.releaseSafety = undefined })
+      const notice = toasts(safetyPop).filter({ hasText: `${guardedLocal.name} is waiting for safety confirmation.` })
+      await expect(notice).toBeVisible()
+      await notice.getByRole('button', { name: 'Show query', exact: true }).click()
+      await expect.poll(() => mainWindow.evaluate(win => win.isVisible() && !win.isMinimized())).toBe(true)
+      await expect(safetyPrompt(page).getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+    } finally {
+      await mainWindow.evaluate(win => { if (win.isMinimized()) win.restore(); if (!win.isVisible()) win.show() }).catch(() => {})
+      await mainWindow.dispose()
+    }
+  } finally {
+    await application.evaluate(() => { globalThis.__qpState.holdSafety = false; globalThis.__qpState.releaseSafety?.(); globalThis.__qpState.releaseSafety = undefined })
+  }
+  await safetyPrompt(page).getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(safetyPrompt(page)).toHaveCount(0)
+  expect(await application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(executesBeforeSafety)
   await dockQueryPopoutBack(safetyPop)
   await expect.poll(windowCount).toBe(1)
 
@@ -725,7 +758,7 @@ try {
   expect(await application.evaluate(() => globalThis.__qpState.multiCalls)).toBe(multiCallsBefore)
   await dockQueryPopoutBack(multiPop)
   await expect.poll(windowCount).toBe(1)
-  console.log('Query popout checks: safety confirmations and the Run Mode prompt ask over their own query, in its window, side by side.')
+  console.log('Query popout checks: safety confirmations and the Run Mode prompt ask over their own query, in its window, side by side; Show query restores a minimized main window onto its prompt.')
 
   expect(await application.evaluate(() => globalThis.__qpState.unhandled)).toEqual([])
   expect(failures).toEqual([])

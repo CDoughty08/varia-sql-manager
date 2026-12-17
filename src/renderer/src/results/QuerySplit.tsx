@@ -4,7 +4,7 @@ import { observeResize, windowOf } from '../core/windows'
 import { focusOutput } from '../contributions/output-focus'
 import Icon from '../Icon'
 import OutputPane, { OutputAnnouncer } from './OutputPane'
-import { QueryPrompts, useQueryPromptWaiting } from '../query-prompts'
+import { QueryPrompts, useHiddenQueryPromptNotice, useQueryPromptWaiting } from '../query-prompts'
 import type { OutputPosition } from './output-split'
 
 /** The same constraints as .query-split. A short editor yields only after the output has shrunk to its toolbar. */
@@ -62,9 +62,11 @@ export default function QuerySplit({ tabId, visible, cross, activate, children }
   const { output } = useWorkbench()
   const state = useServiceSelector(output, () => output.get(tabId))
   // This query's own prompt (safety, Run Mode or BigQuery cost) covers its editor and output, which wait behind it.
-  const asking = !!useQueryPromptWaiting(tabId)
+  const waiting = useQueryPromptWaiting(tabId)
+  const asking = !!waiting
   const name = useOutputName(tabId)
   const host = useRef<HTMLDivElement>(null), sash = useRef<HTMLDivElement>(null)
+  useHiddenQueryPromptNotice(tabId, name, visible, host)
   useLayoutEffect(() => {
     if (visible && host.current) return output.mount(tabId, host.current.ownerDocument, host.current.closest<HTMLElement>('[data-query-popout-window]')?.dataset.queryPopoutWindow)
   }, [output, tabId, visible])

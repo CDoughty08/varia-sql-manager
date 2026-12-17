@@ -735,8 +735,12 @@ Messages).
   filter) in a window the user is in; otherwise it waits on screen without taking focus, is announced, and takes focus
   when something focuses the query (Ctrl+Tab, Go to Query, closing a dialog over it). While a query has a prompt, its tab
   shows a warning mark, "Waiting for cost confirmation", in place of the running spinner (also for a tab not in view,
-  whose prompt shows when the tab does). Moving the query to another window while it asks keeps the prompt, its Don't
-  ask again choice and its focus. Prompts that belong to no tab (Script As, Peek and Properties definitions, Compare
+  whose prompt shows when the tab does). A prompt that opens while its query is hidden (behind another tab, behind
+  SSIS Studio, or in a minimized window) says so once in a notification, whose **Show query** brings the query and its
+  window forward with focus on the prompt; one the user has already seen raises none. Coming back to SQL Workbench from
+  SSIS Studio puts focus on the prompt of the query you were last in. The query's safety confirmation and Run Mode prompt
+  ([Multi-server queries](multi-server-query.md)) show the same way; the Run Mode prompt takes focus on its chosen
+  mode. Moving the query to another window while it asks keeps the prompt, its Don't ask again choice and its focus. Prompts that belong to no tab (Script As, Peek and Properties definitions, Compare
   With…, Search Objects' details and billed index build) show over the main window as a modal, one at a time.
 
   An answer always goes to the query it was shown for. A prompt that another prompt's Don't ask again made moot closes

@@ -88,6 +88,10 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // Coming back to a waiting query focuses its prompt, not the inert editor behind it.
     const host = read('src', 'renderer', 'src', 'editor-groups', 'SqlEditorHost.ts')
     expect(host).toMatch(/if \(focusQueryPrompt\(element\.closest\('\.query-split-host'\)\)\) return true\s*focusWindowOf\(element\)\s*editor\.focus\(\)/)
+    // Coming back from SSIS Studio: the switch's own focus (a prompt's Show query) first, then a waiting prompt, then the
+    // control remembered from before.
+    const app = read('src', 'renderer', 'src', 'App.tsx')
+    expect(app).toMatch(/if \(workbench\.workspace\.takeReturnFocus\(\)\?\.\(\)\) return[^]*?if \(focusWaitingQueryOf\(remembered\)\) return\s*remembered\.focus\(\)/)
   })
 
   it('clips the dock shells and the editor\'s slot, which never scroll, in styles.css', () => {

@@ -1355,8 +1355,11 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     and make what it covers `inert`. Queue it per tab (`TabPromptQueue`, `CostPromptService`), so a run in one query
     never waits unseen behind another's prompt. It goes with the document into any window and shifts nothing. It is never
     `aria-modal`, which would hold every window's keys (`modalOpen`), make the whole window inert (`guardModals`) and
-    raise the main window (`watchModals` in `App.tsx`); it takes focus only when focus is with its document
-    (`useQueryPromptFocus`).
+    raise the main window (`watchModals` in `App.tsx`); it takes focus only when focus is with its document, or when the
+    user asks for it (its toast's Show query, or the SQL Workbench coming back to its query: `useQueryPromptFocus`,
+    `focusWaitingQueryOf`), and keeps what the user entered while it is drawn again (`TabPromptQueue` drafts). One that
+    opens while its document is hidden (another tab, SSIS Studio, a minimized window) says so once in a toast that
+    reveals it (`useHiddenQueryPromptNotice`).
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
     `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.

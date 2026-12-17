@@ -43,6 +43,8 @@ export class TabPromptQueue<TRequest extends { readonly tabId: string }, TAnswer
   private readonly tabQueues = new Map<string, Queued<TRequest, TAnswer>[]>()
   private readonly drafts = new Map<number, unknown>()
   private readonly focused = new Set<number>()
+  private readonly seen = new Set<number>()
+  private readonly requested = new Set<number>()
   private readonly hostsTab: (tabId: string) => boolean
   private next = 0
   private disposed = false
@@ -110,8 +112,9 @@ export class TabPromptQueue<TRequest extends { readonly tabId: string }, TAnswer
     })
   }
 
-  /** What the user has entered in the open prompt with this id (a typed name), kept here so it survives the prompt's
-   *  query moving to another window, where its editor is drawn again. */
+  /** What the user has entered in the open prompt with this id (a typed name, or a Run Mode choice with its finished dry
+   *  runs), kept here so it survives the prompt being drawn again: its tab hidden and shown, or its query moved to
+   *  another window. */
   draft<T>(id: number): T | undefined { return this.drafts.get(id) as T | undefined }
   setDraft(id: number, value: unknown): void {
     if (this.shownItems().some(item => item.id === id)) this.drafts.set(id, value)
@@ -119,10 +122,20 @@ export class TabPromptQueue<TRequest extends { readonly tabId: string }, TAnswer
 
   /** Notes whether focus is in the open prompt with this id, so its query, drawn again in another window, takes it back. */
   noteFocus(id: number, inPrompt: boolean): void {
+    // A Show query request is spent once focus is known to be in the prompt, or to have left it.
+    this.requested.delete(id)
     if (inPrompt && this.shownItems().some(item => item.id === id)) this.focused.add(id)
     else this.focused.delete(id)
   }
   hadFocus(id: number): boolean { return this.focused.has(id) }
+  /** Notes that the open prompt with this id has been on screen, so its query, drawn again hidden, raises no notice. */
+  noteSeen(id: number): void { if (this.shownItems().some(item => item.id === id)) this.seen.add(id) }
+  wasSeen(id: number): boolean { return this.seen.has(id) }
+  /** Asks the open prompt with this id to take focus when it is next drawn (its notice's Show query). */
+  requestFocus(id: number): void { if (this.shownItems().some(item => item.id === id)) this.requested.add(id) }
+  focusRequested(id: number): boolean { return this.requested.has(id) }
+  /** The request is for the next draw only, whether or not focus could land there. */
+  spendFocusRequest(id: number): void { this.requested.delete(id) }
 
   /** Every prompt on screen: the tabs' and the main window's. */
   private shownItems(): Queued<TRequest, TAnswer>[] {
@@ -132,7 +145,7 @@ export class TabPromptQueue<TRequest extends { readonly tabId: string }, TAnswer
     return [...this.windowQueue.slice(0, 1), ...[...this.tabQueues.values()].map(queue => queue[0]!)].filter(item => item && shown.has(item.id))
   }
 
-  private forget(id: number): void { this.drafts.delete(id); this.focused.delete(id) }
+  private forget(id: number): void { this.drafts.delete(id); this.focused.delete(id); this.seen.delete(id); this.requested.delete(id) }
 
   private queueOf(tabId: string | undefined, create = false): Queued<TRequest, TAnswer>[] | undefined {
     if (tabId === undefined) return this.windowQueue
@@ -191,6 +204,8 @@ export class TabPromptQueue<TRequest extends { readonly tabId: string }, TAnswer
     this.tabQueues.clear()
     this.drafts.clear()
     this.focused.clear()
+    this.seen.clear()
+    this.requested.clear()
     this.publish({ tabs: noTabs })
     for (const item of items) item.resolve(this.declined)
     this.clearListeners()

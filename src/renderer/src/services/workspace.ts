@@ -25,6 +25,7 @@ export class WorkspaceService extends SnapshotStore<WorkspaceSnapshot> implement
   private ssisDeactivateGuard?: () => Promise<boolean>
   private disableSeq = 0
   private disposed = false
+  private returnFocus?: () => boolean
   /** Whether the main window's SQL Workbench root is currently hidden behind SSIS Studio. */
   readonly sqlHidden: PageVisibility = {
     hidden: () => this.getSnapshot().active !== 'sql',
@@ -75,13 +76,25 @@ export class WorkspaceService extends SnapshotStore<WorkspaceSnapshot> implement
   get active(): WorkspaceId { return this.getSnapshot().active }
   get ssisEnabled(): boolean { return this.getSnapshot().ssisEnabled }
 
-  switchTo(workspace: WorkspaceId): boolean {
+  /**
+   * `focus` is where focus goes when the switch is drawn (App runs it before restoring the workspace's last focus): a
+   * query prompt's Show query asks for its prompt there. It is dropped by the next switch.
+   */
+  switchTo(workspace: WorkspaceId, options: { readonly focus?: () => boolean } = {}): boolean {
     const current = this.getSnapshot()
     if (workspace === 'ssis' && !current.ssisEnabled) return false
+    this.returnFocus = options.focus
     if (current.active === workspace) return true
     this.publish({ ...current, active: workspace })
     this.notifySqlHidden()
     return true
+  }
+
+  /** The focus the last switch asked for, once (`switchTo`'s `focus`). */
+  takeReturnFocus(): (() => boolean) | undefined {
+    const focus = this.returnFocus
+    this.returnFocus = undefined
+    return focus
   }
 
   toggle(): WorkspaceId {
