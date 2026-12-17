@@ -137,7 +137,7 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
 - In `npm run check` on CI the critical path is the vitest chain on Linux, which shares 3 or 4 vCPUs with the .NET chain;
   speeding up vitest under that contention is the next gain there. On macOS and Windows, which skip typechecking, the
   electron-vite build and the pure-managed suites, it is the .NET chain: the Release build, then the offline checks (134
-  to 260 s with the current weights in December 2026).
+  to 279 s with the current weights in December 2026).
 - Most of an offline .NET run used to be waiting, not work (`VARIA_TEST_SLOW_MS=300` found about 64 s of 75.6 s in
   connect timeouts and budget waits), hence `Unreachable.Source` and the lanes below.
 
@@ -196,9 +196,9 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
 - `VARIA_TEST_SLOW_MS=<ms>` prints each offline or live .NET check reached later than that after the previous one
   (offline suites then run in one lane).
 - `offline-stress.mjs` strips the SQL and Entra variables, so its copies never run live suites against a shared server.
-  Each copy has 1,500 s (`--deadline`; five copies on three CPUs took 560 to about 1,000 s each in December 2026), and its suite
+  Each copy has 1,500 s (`--deadline`; five copies on three CPUs took 580 to about 1,000 s each in December 2026), and its suite
   watchdog waits half of that: contended five ways, a suite takes several times its CI time, and the CI watchdog's 3 minutes
-  would stop it. Several sessions' stress runs at once pin the same CPUs, so run one at a time.
+  would stop it. Several sessions' stress runs at once pin the same CPUs, and the machine lock does not cover this script, so run one at a time.
 - Tests pin package.yml's packaged checks against ref or event conditions, bench-desktop.yml's steps and timeouts, the
   check's wide and build layouts, ci.yml's stated job count, and the fixtures that start the Release backend.
 
@@ -213,13 +213,13 @@ in CLAUDE.md, which the owner decides.
 2. **Split `ScriptingLiveChecks` (145 s) in Live group 1** (M). It is 66% of Live group 1; splitting it lets all three
    live groups drop under 200 s.
 3. **Shorten the heaviest OS-scope suites** (S to M each). On macOS and Windows the offline checks are on Check's
-   critical path, and their longest lane ends 20 to 30% after an even split would (December 2026's runs). The heaviest
+   critical path, and their longest lane ends about 20 to 30% after an even split would (December 2026's runs). The heaviest
    on macOS: View 68 to 99 s, SearchNarrowing 52 to 92, IndexFile 75 to 85 (held back), Text 52 to 84, BigQueryIndex 38
    to 62, TsqlCompletion 44 to 52 (held back for Windows, where it takes 2 s) and Search 39 to 51. On Windows: IndexDb
    56 to 74, and Text 43 to 59 with IndexStore 37 to 62 on the longest lane. Host (18 to 28 s) spends most of its time in
    a `Thread.Sleep(1200)` and budget waits. BigQueryJobHistory (100 to 103 s, mostly waiting: 11 s of CPU in 72 s alone)
    and TsqlFormatter (57 to 77 s) run only on Linux, where they save Check time only once the vitest chain shrinks.
-4. **Harden the timing checks `offline-stress.mjs` still fails** (S each). In December 2026, 1 to 7 of a run's 10
+4. **Harden the timing checks `offline-stress.mjs` still fails** (S each). In December 2026, 1 to 4 of a run's 10
    copies failed on these, so until they are fixed a stress run counts only failures outside them. TsqlFormatter:
    R2-SF7, R2-SF10a, R2-SF10b, R3-SF5a, R3-SF5b, R3-Adv8, R3-MF6 and "PR1001 Perf3". TsqlCompletion: "20 ScriptDom +
    IndexLookup completions" and "200 repeated SELECT INTO #r statements stay bounded". StatementScope: "perf bq".

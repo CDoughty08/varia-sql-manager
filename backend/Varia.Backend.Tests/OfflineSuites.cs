@@ -81,7 +81,7 @@ static class OfflineSuites
 
     // Suites that slow sharply beside the other CPU-heavy ones weigh these seconds in both scopes instead of their measured
     // times (Weights and OsScopeWeights leave them out), so they queue behind the lanes' first suites; none may start a
-    // lane. Started early, each took minutes on CI or under offline-stress.mjs (docs/ci.md has the numbers).
+    // lane. Started early, each slowed several-fold on CI or under offline-stress.mjs (docs/ci.md has the numbers).
     public static readonly Dictionary<string, double> HeldBack = new() { ["TsqlFormatter"] = 17.0, ["IndexFile"] = 8.0, ["TsqlCompletion"] = 4.5, ["IndexStore"] = 0.1 };
 
     // macOS and Windows Check run only the OS scope (OsScope), where the .NET checks are the longest chain, and some suites

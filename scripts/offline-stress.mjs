@@ -6,7 +6,7 @@
 //   node scripts/offline-stress.mjs [--copies 5] [--cpus 3] [--rounds 2] [--deadline 1500]
 //
 // A copy still running after --deadline seconds is killed and reported with the suites that never finished: a hang. Five copies
-// on three CPUs took 560 to about 1,000 s each when the default was last measured (docs/ci.md); the default leaves room for a machine
+// on three CPUs took 580 to about 1,000 s each when the default was last measured (docs/ci.md); the default leaves room for a machine
 // other runs share. Each copy's own suite watchdog (VARIA_TEST_OFFLINE_SUITE_MS, 3 minutes in CI) waits half the deadline here,
 // since a suite contended five ways takes several times its CI time and is slow, not stuck; it still names a hung suite first.
 //

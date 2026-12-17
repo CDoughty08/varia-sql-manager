@@ -1233,7 +1233,7 @@ if (liveGroup is null)
         Check(OfflineSuites.HeldBack.Keys.All(name => suiteNames.Contains(name) && !OfflineSuites.Alone.Contains(name) && !OfflineSuites.Weights.ContainsKey(name) && !OfflineSuites.OsScopeWeights.ContainsKey(name))
             && plans.All(plan => plan.All(lane => lane is not [var first, ..] || !OfflineSuites.HeldBack.ContainsKey(OfflineSuites.Base(first))))
             && new[] { false, true }.All(osScope => plans[osScope ? 1 : 0].Zip(OfflineSuites.Assign(Selected(osScope).Select(suite => suite.Name).Where(name => !OfflineSuites.Alone.Contains(OfflineSuites.Base(name))), OfflineSuites.DefaultLanes, name => OfflineSuites.Weight(name, osScope))).All(pair => pair.First.SequenceEqual(pair.Second))),
-            "held-back suites weigh only their held weight, none starts a lane of either scope's run (Linux with the packed pass, the OS scope without the pure-managed suites), and each scope's lanes are planned by that scope's weights");
+            "held-back suites weigh only their held weight, none starts a lane of either scope's run (Linux with the packed pass, the OS scope without the pure-managed suites), and LanePlan plans each scope's lanes by that scope's weights");
     }
     var selectedOffline = Selected(OfflineSuites.OsScope);
     if (OfflineSuites.OsScope) Console.WriteLine("Offline OS scope (VARIA_TEST_OFFLINE_SCOPE=os): running " + selectedOffline.Length + " OS-sensitive suites (skipping " + OfflineSuites.PureManaged.Length + " pure-managed suites and the packed pass, covered on Linux).");
