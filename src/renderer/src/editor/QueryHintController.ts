@@ -28,6 +28,7 @@ import { mergeOutputSchema, withObservedSchema } from './query-hint-output-schem
 import { inspectionLabels, inspectionReason } from './query-hint-inspection'
 import { activateInspection } from './query-hint-inspection-actions'
 import { WildcardHints } from './query-hint-wildcards'
+import { hasWideStarAction, wideStarActions } from './query-hint-wide-stars'
 import { QueryHintTrace } from './query-hint-trace-view'
 import { renderQueryHints, type QueryHintView } from './query-hint-renderer'
 
@@ -40,6 +41,7 @@ type Dependencies = Pick<Workbench, 'monaco' | 'documents' | 'connections' | 'ba
     runs?: QueryRunEvidenceService
     execution?: RunTools
     bigQueryCost?: Workbench['bigQueryCost']
+    hygiene?: Workbench['bigQueryCostHygiene']
   }
 type Editor = editor.IStandaloneCodeEditor
 type Model = editor.ITextModel
@@ -58,6 +60,7 @@ interface Binding {
   readonly id: string
   readonly model: Model
   readonly provider: ProviderId
+  readonly unverifiedDefaults: boolean
   readonly connected: boolean
   readonly key: string
 }
@@ -90,6 +93,7 @@ interface Slot {
   labels?: readonly QueryHintLabel[]
   cteAtCaret?: { current(): boolean, run: QueryHintAction }
   stars?: WildcardHints
+  wideApproval?: object
 }
 
 // Compare the effective mode only. An override for another provider cannot invalidate this trace.
@@ -170,6 +174,8 @@ export class QueryHintController implements Disposable {
       this.sync()
     })
     let previous = settings.getSnapshot()
+    const hygiene = deps.hygiene
+    let advisory = hygiene?.getSnapshot()
     let session = 0
     this.stops = [
       deps.runs?.subscribe(id => {
@@ -181,6 +187,30 @@ export class QueryHintController implements Disposable {
       }) ?? (() => {}),
       deps.bigQueryCost?.subscribeHintEvidence(id => this.refreshEstimates(id)) ?? (() => {}),
       () => bus.dispose(),
+      hygiene?.subscribe(() => {
+        const before = advisory
+        advisory = hygiene.getSnapshot()
+        for (const slot of this.slots.values()) {
+          const { binding, facts } = slot
+          if (binding?.provider !== 'bigquery' || !slot.demand?.families.includes('starAction')) continue
+          const next = advisory.get(binding.id)
+          if (before?.get(binding.id) === next) continue
+          // An offered shortcut owns its publication even if the next advisory is empty.
+          // Otherwise leave open inspections alone unless a fallback can actually appear.
+          if (!slot.wideApproval) {
+            const { values } = settings.getSnapshot()
+            if (!next?.hints.some(hint => hint.starSite) || !facts || slot.stars?.resolving ||
+              facts.reasons.includes('budget') || facts.items.length > values['textEditor.queryHints.maxItems'] ||
+              !hasWideStarAction(hygiene, {
+                id: binding.id, model: binding.model, editor: slot.editor, settings: values, view: this.view(slot, binding),
+                unverifiedDefaults: binding.unverifiedDefaults, existing: span => !!slot.stars?.hasExpansion(span)
+              })) continue
+          }
+          slot.wideApproval = undefined
+          slot.cursor = undefined
+          this.refreshEvidence(slot, slot.run)
+        }
+      }) ?? (() => {}),
       deps.describeOutput.subscribe(() => {
         for (const slot of this.slots.values()) {
           if (slot.binding?.provider !== 'sqlserver') continue
@@ -297,6 +327,11 @@ export class QueryHintController implements Disposable {
       instance.onDidChangeModelContent(() => this.edited(slot)),
       instance.onDidChangeCursorSelection(({ selection, secondarySelections }) => {
         if (slot.binding) slot.navigationRevision++
+        if (slot.wideApproval) {
+          // A round trip before the next frame needs a fresh action, even at the original caret.
+          slot.wideApproval = undefined
+          slot.cursor = undefined
+        }
         slot.trace.selectionChanged(selection, secondarySelections.length > 0)
         if (slot.batchPicker && !slot.batchPicker.current()) this.closePicker(slot)
         this.queue(slot)
@@ -335,12 +370,17 @@ export class QueryHintController implements Disposable {
     if (query?.running?.kind === 'preview' || query?.resettingBigQuery || query?.transaction?.actionInFlight) return
     const provider = binding.context.providerId
     const bq = query?.bigQuerySession?.info
+    // Cost hygiene uses the configured project and dataset. A session or pending job can
+    // override either or shadow one-part names, even with an empty reported temp list.
+    // Run and CTE preview recheck their pre-dispatch binding after reserving their own job.
+    const unverifiedDefaults = provider === 'bigquery' && !!(bq || execution === undefined && query?.running || query?.jobs?.length ||
+      query?.heldOutputJob || queries.sessionLocation(id) || doc.sessionNotice)
     // Do not key on query progress, returned data, user names or parameter values.
     const key = JSON.stringify([id, group.id, doc.targetId, binding.key, binding.epoch, state.generation,
       this.sessions.get(id), query?.session?.spid, doc.sessionNotice, execution ?? queries.executionVersion(id),
       provider === 'bigquery' && [doc.bigQueryMode ?? prefs.values['queryExecution.bigQuery.queryMode'], queries.sessionLocation(id),
-        bq?.defaultProject, bq?.defaultProjectSet, bq?.defaultDataset, bq?.tempTableCount, bq?.transaction]])
-    return { id, model, provider, connected: !!binding.context.connectionId, key }
+        bq?.defaultProject, bq?.defaultProjectSet, bq?.defaultDataset, bq?.tempTableCount, bq?.transaction, unverifiedDefaults]])
+    return { id, model, provider, connected: !!binding.context.connectionId, key, unverifiedDefaults }
   }
 
   private view(slot: Slot, binding: Binding): HintView {
@@ -484,6 +524,7 @@ export class QueryHintController implements Disposable {
         // Reveal can hide an action without changing the graph. Retire its grant before the next frame.
         this.closeInspection(slot)
         slot.labels = undefined
+        slot.wideApproval = undefined
         slot.cursor = undefined
         this.queue(slot)
       } else if (reconfigure || repaint === slot) this.clearView(slot)
@@ -545,6 +586,7 @@ export class QueryHintController implements Disposable {
   }
 
   private clearView(slot: Slot) {
+    slot.wideApproval = undefined
     slot.stars?.dispose()
     slot.stars = undefined
     slot.trace.retire()
@@ -656,12 +698,31 @@ export class QueryHintController implements Disposable {
       return live.length === selections.length && live.every((range, i) =>
         model.getOffsetAt(range.getStartPosition()) === selections[i].start && model.getOffsetAt(range.getEndPosition()) === selections[i].end)
     }
-    const authorized = () => current() && this.deps.documents.getSnapshot().activeId === binding.id &&
+    const activeSelection = () => this.deps.documents.getSnapshot().activeId === binding.id &&
       this.target(binding.id) === slot && samePosition()
+    const authorized = () => current() && activeSelection()
     const localInspectionCurrent = () => !!facts && slot.facts === facts && slot.binding === binding &&
       sameBinding(binding, this.binding(slot)) && this.service.get(model) === facts && model.getVersionId() === facts.version &&
-      this.deps.documents.getSnapshot().activeId === binding.id && this.target(binding.id) === slot && samePosition()
+      activeSelection()
     if (slot.stars) items.push(...slot.stars.labels(values, view, caret, selections, actions))
+    const hygiene = this.deps.hygiene
+    if (hygiene && binding.provider === 'bigquery' && facts && slot.demand?.families.includes('starAction') && !slot.stars?.resolving &&
+      !facts.reasons.includes('budget') && facts.items.length <= limit) {
+      // The command still requires the current rendered label. After that click a clock
+      // tick may repaint it while the user reviews the column count. The grant ends on
+      // a view, policy, graph or advisory change, independently of label identity.
+      const approval = slot.wideApproval ?? {}
+      const wide = wideStarActions(hygiene, {
+        id, model, editor, settings: values, view, caret, selections, actions,
+        unverifiedDefaults: binding.unverifiedDefaults,
+        current: () => slot.wideApproval === approval && slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
+          model.getVersionId() === version && this.service.get(model) === facts && this.view(slot, binding).reveal === view.reveal &&
+          !this.isMuted(id) && !!slot.demand?.families.includes('starAction') && activeSelection(),
+        existing: span => !!slot.stars?.hasExpansion(span)
+      })
+      slot.wideApproval = wide.length ? approval : undefined
+      items.push(...wide)
+    }
     if (facts) for (const { anchor, label, evidence, priority, action, icon } of inspectionLabels(facts, context)) {
       const { lineNumber, column } = model.getPositionAt(anchor)
       const index = action && actions.push(() => activateInspection(action, {

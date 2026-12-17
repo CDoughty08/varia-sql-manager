@@ -39,7 +39,7 @@ export class WildcardHints {
     return owner === this.context.facts && graph === this.graph
   }
 
-  private sites: readonly (Omit<QueryHintStar, 'invoke'> & { writable: boolean })[] = []
+  private sites: readonly (Omit<QueryHintStar, 'invoke'> & { writable: boolean; offered: boolean })[] = []
   private visible?: string
   private generation = 0
   private picker?: number
@@ -98,7 +98,7 @@ export class WildcardHints {
       // Source paths and spans are inputs to stitching only. Keep just the preview
       // fields and the replacement SQL for checking a fresh ticket on click.
       const retained = sites.map(({ star, columns, qualified, invoke }) => ({
-        star, qualified, writable: !!invoke, columns: columns.map(({ name, type, sql }) => ({ name, type, sql }))
+        star, qualified, writable: !!invoke, offered: false, columns: columns.map(({ name, type, sql }) => ({ name, type, sql }))
       }))
       // The scheduler already owns the input nodes. Charge the new outputs, their provenance
       // and the extra routes with the expansion, so none outlive a workbench cache eviction.
@@ -122,6 +122,11 @@ export class WildcardHints {
       if (valid()) { this.pending = false; repaint() }
     })
     return true
+  }
+
+  hasExpansion(span: Span) {
+    // A resolved preview can lack an edit, or its local statement may be outside the action scope.
+    return this.sites.some(site => site.offered && site.star.span.start === span.start && site.star.span.end === span.end)
   }
 
   labels(settings: SettingsValues, view: HintView, caret: number, selections: readonly Span[], actions: QueryHintAction[]) {
@@ -174,7 +179,8 @@ export class WildcardHints {
           this.picker = quickInput.getSnapshot().session
         })
       }
-      if (site.writable && visible('starAction')) {
+      site.offered = site.writable && visible('starAction')
+      if (site.offered) {
         const detail = settings['textEditor.queryHints.starAction.detail'] === 'detailed'
         add('starAction', detail ? 'Expand * · ' + count : 'Expand *', 'Replace this wildcard using the Expand * Quick Fix', async () => {
           // Authorize at invocation. The displayed count may outlive the Quick Fix ticket.

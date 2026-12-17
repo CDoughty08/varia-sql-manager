@@ -3,8 +3,8 @@ import type { VariaApi } from '../../../shared/contracts'
 import { DEFAULT_EXPAND_STAR_CAP, expandStarTarget, findStarsInQuery } from '../../../shared/completion/expand-star'
 import { LookupCache } from '../../../shared/completion/lookup-cache'
 import type { IndexLookup } from '../../../shared/completion/model'
-import { analyzeBigQueryCostHygieneResult, type CostHygieneAnalysisResult, type CostHygieneHint } from '../../../shared/googlesql/cost-hygiene'
-import type { LanguageLookupPath } from '../../../shared/language-lookup'
+import { analyzeBigQueryCostHygieneResult, resolveTablePath, type CostHygieneAnalysisResult, type CostHygieneHint } from '../../../shared/googlesql/cost-hygiene'
+import type { LanguageLookupAnswer, LanguageLookupPath } from '../../../shared/language-lookup'
 import { languageLimits } from '../../../shared/language-service'
 import type { SettingKey, SettingValue } from '../../../shared/settings/catalog'
 import { SnapshotStore } from '../core/store'
@@ -47,7 +47,7 @@ interface Entry {
   key: string
   timer?: ReturnType<typeof setTimeout>
   revision: number
-  published?: { revision: number; version: number }
+  published?: { revision: number; version: number; answers: WeakSet<LanguageLookupAnswer> }
   attachment: number
   lastMarkersSig: string
 }
@@ -62,7 +62,9 @@ function statesEqual(a: TabCostHygieneState | undefined, b: TabCostHygieneState 
     const x = a!.hints[i], y = b!.hints[i]
     if (x.code !== y.code || x.severity !== y.severity || x.span.start !== y.span.start || x.span.end !== y.span.end
       || x.message !== y.message || x.detail !== y.detail || x.tableName !== y.tableName
-      || x.column !== y.column || x.leadingColumn !== y.leadingColumn || x.starLabel !== y.starLabel) {
+      || x.column !== y.column || x.leadingColumn !== y.leadingColumn || x.starLabel !== y.starLabel
+      || x.starSite?.start !== y.starSite?.start || x.starSite?.end !== y.starSite?.end
+      || x.starSite?.qualified !== y.starSite?.qualified || x.starSite?.usesDefaults !== y.starSite?.usesDefaults) {
       return false
     }
   }
@@ -152,7 +154,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     }
   }
 
-  private lookupFor(connection: LiveConnection): IndexLookup {
+  private lookupFor(connection: LiveConnection, cacheOnly = false): IndexLookup {
     const key = this.cacheKey(connection)
     let cache = this.caches.get(key)
     if (!cache) {
@@ -163,7 +165,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
       })
       this.caches.set(key, cache)
     }
-    return requests => cache!.lookup(requests)
+    return requests => cache!.lookup(requests, undefined, { cacheOnly })
   }
 
   private reconcile(): void {
@@ -268,9 +270,16 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     const revision = entry.revision
     const version = entry.model.getVersionId()
     const lookup = this.lookupFor(target.connection)
+    // Another tab can repopulate the same path after expiry. Only the answers behind this
+    // publication can authorize an editor action. Keep no metadata alive beyond the cache.
+    const answers = new WeakSet<LanguageLookupAnswer>()
     let result: CostHygieneAnalysisResult
     try {
-      result = await analyzeBigQueryCostHygieneResult(sql, target.defaults, lookup)
+      result = await analyzeBigQueryCostHygieneResult(sql, target.defaults, async requests => {
+        const batch = await lookup(requests)
+        for (const answer of batch ?? []) answers.add(answer)
+        return batch
+      })
     } catch {
       if (!this.disposed && this.entries.get(entry.id) === entry && !entry.model.isDisposed() && entry.revision === revision && entry.model.getVersionId() === version) {
         this.clearTab(entry.id, entry.model)
@@ -282,7 +291,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     }
     const live = this.target(entry.id)
     if (!live || this.keyFor(entry.id, live) !== entry.key) return []
-    entry.published = { revision, version }
+    entry.published = { revision, version, answers }
     this.applyMarkers(entry, result.hints, version)
     this.put(entry.id, result)
     // Identical results keep the previous snapshot. Actions are bound to its published entries.
@@ -322,9 +331,28 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     this.deps.documents.revealLine(tabId, pos.lineNumber, this.deps.documents.revision(tabId), 'bigquery')
   }
 
+  // A lookup can still serve a detailed table from a dataset marked stale after DDL.
+  // The renderer has only a connection-wide stale count, so require a settled index.
+  private freshIndex(connection: LiveConnection): boolean {
+    const state = this.deps.indexState?.getSnapshot().indexes[connection.id]
+    return state?.status?.state === 'ready' && !state.status.stale && !state.status.staleMark &&
+      !state.requestId && !state.error && this.caches.get(this.cacheKey(connection))?.index === 'ready'
+  }
+
+  /** Read an existing publication only. Never refresh the advisory to satisfy an editor hint. */
+  editableStars(tabId: string, model: Monaco.editor.ITextModel, editor: Monaco.editor.ICodeEditor): readonly CostHygieneHint[] {
+    const entry = this.entries.get(tabId)
+    if (this.disposed || !this.enabled() || !entry?.published || entry.model !== model || model.isDisposed() ||
+      entry.revision !== entry.published.revision || model.getVersionId() !== entry.published.version ||
+      editor.getModel() !== model || starEditor(this.deps.monaco, model) !== editor || isModelReadOnly(this.deps.monaco, model)) return []
+    const bound = this.target(tabId)
+    if (!bound || this.keyFor(tabId, bound) !== entry.key || !this.freshIndex(bound.connection)) return []
+    return this.getSnapshot().get(tabId)?.hints.filter(hint => hint.code === 'select-star-wide' && hint.starSite) ?? []
+  }
+
   /** One-click `Expand SELECT *` for a `select-star-wide` hint, reusing `src/shared/completion/expand-star.ts`.
    *  Routes `capExceeded` (>200 columns) through confirmation rather than blindly splicing, and notifies on any failure. */
-  async expandStarHint(tabId: string, hint: CostHygieneHint): Promise<boolean> {
+  async expandStarHint(tabId: string, hint: CostHygieneHint, owner?: () => boolean): Promise<boolean> {
     const entry = this.entries.get(tabId)
     const target = this.target(tabId)
     if (!entry || !target || entry.model.isDisposed()) {
@@ -337,6 +365,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     const { published, attachment } = entry
     const current = () => {
       if (this.disposed || !published || !sameEditor() || !this.enabled() || model.isDisposed() ||
+        owner && (!owner() || entry.published !== published) ||
         this.entries.get(tabId) !== entry || entry.attachment !== attachment ||
         entry.revision !== published.revision || model.getVersionId() !== published.version ||
         this.deps.documents.activeEditors && !this.deps.documents.activeEditors(tabId).some(owner => owner === editor) ||
@@ -344,9 +373,9 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
         (this.deps.documents.modelFor?.(tabId, 'bigquery') ?? this.deps.documents.getModel(tabId)) !== model ||
         !this.getSnapshot().get(tabId)?.hints.includes(hint) || isModelReadOnly(this.deps.monaco, model)) return false
       const bound = this.target(tabId)
-      return !!bound && this.keyFor(tabId, bound) === entry.key
+      return !!bound && this.keyFor(tabId, bound) === entry.key && (!owner || this.freshIndex(bound.connection))
     }
-    if (hint.code !== 'select-star-wide' || !current()) return false
+    if (hint.code !== 'select-star-wide' || owner && !hint.starSite || !current()) return false
     const sql = model.getValue()
     if (sql.length > languageLimits.documentCharacters) return false
     const star = findStarsInQuery(sql, 'bigquery').find(s => s.span.start === hint.span.start && s.span.end === hint.span.end)
@@ -354,20 +383,46 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
       this.deps.notify?.('Could not locate SELECT * in the query because the text changed.', 'info')
       return false
     }
-    const lookup = this.lookupFor(target.connection)
+    // Only the ordinary cost menu may refresh metadata. The editor shortcut consumes the
+    // advisory's cache, even when the user leaves the query open beyond the cache lifetime.
+    const lookup = this.lookupFor(target.connection, !!owner)
+    let expired = false
     const expanded = await expandStarTarget(star, {
       dialect: 'bigquery',
       defaults: target.defaults,
-      lookup: requests => current() ? lookup(requests) : Promise.resolve(undefined),
+      lookup: async requests => {
+        if (!current()) return
+        const answers = await lookup(requests)
+        if (owner && (!answers || !answers.every(answer => published?.answers.has(answer)))) {
+          expired = true
+          return
+        }
+        return answers
+      },
       maxColumns: DEFAULT_EXPAND_STAR_CAP,
       maxReplacementCharacters: languageLimits.documentCharacters - sql.length + star.span.end - star.span.start
     })
     if (!current()) return false
+    // Preserve the normal confirmation window even when the lookup TTL elapses. A replacement
+    // or eviction of any contributing table, including an alias disambiguator, voids the edit.
+    const retained = () => {
+      if (!owner) return true
+      const cache = this.caches.get(this.cacheKey(target.connection))
+      return !!published && !!cache && star.sources.every(source => {
+        const path = source.kind === 'object' && resolveTablePath(source.parts, target.defaults)
+        return !!path && cache.retainsLatest(path, published.answers)
+      })
+    }
+    if (expired || !retained()) {
+      this.deps.notify?.('The cached column list is no longer available. Use the editor Quick Fix to expand SELECT *.', 'info')
+      return false
+    }
     if ((expanded.status !== 'ok' && expanded.status !== 'capExceeded') || !expanded.replacement || expanded.budgetExceeded) {
       this.deps.notify?.(expanded.message ?? 'Could not expand SELECT * right now.', 'warning')
       return false
     }
-    const handle = prepareStarEdit(this.deps.monaco, model, editor, star, sql.slice(star.span.start, star.span.end), expanded, current)
+    const valid = () => current() && retained()
+    const handle = prepareStarEdit(this.deps.monaco, model, editor, star, sql.slice(star.span.start, star.span.end), expanded, valid)
     if (!this.deps.confirmExpandStar) {
       this.deps.notify?.('Use the editor Quick Fix to expand SELECT *.', 'warning')
       return false

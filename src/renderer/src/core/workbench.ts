@@ -1162,6 +1162,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     openJob: (job, current) => jobHistory.openOwnJob(job, current)
   })
   const queryHints = new QueryHintController({
+    hygiene: bigQueryCostHygiene,
     execution: { api, sqlFormatting, parameters: bigQueryParameters, statementPreview: () => statementPreview },
     bigQueryCost, sqlQuickFixes,
     commands: () => commands, runs, notifications,

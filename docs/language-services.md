@@ -160,11 +160,18 @@ independently. Each has separate switches for qualified and unqualified stars. *
 list you can filter without editing the query. Choose the maximum preview length and whether to show available types
 and warn about repeated names. The total always describes the entire expansion.
 
-Only a complete list from the local editor and available index can produce a hint. In BigQuery the count
+Only a complete list from the local editor and available index can produce a count or preview. In BigQuery the count
 includes each top-level field once, including a repeated field. A partial schema, a sample shard or a list
 of nested paths alone cannot establish that order. A missing hint leaves the
 existing Quick Fix available under its usual conditions. **Expand \*** invokes the same edit with the same
 formatting and confirmation limit. Cancel leaves the text untouched. Undo restores the original star.
+
+BigQuery can also offer **Expand \*** beside a star already flagged by its wide-table advisory.
+The shortcut reuses the advisory’s cached columns and confirmation. It requires a current index and
+stops after a statement that could change the schema. If the list expires, use the ordinary Quick Fix.
+In a session, use a fully qualified table name so the shortcut can identify the source.
+Turning off **Expand wildcard** leaves the cost marker and cost menu available. The table width alone
+cannot predict the number of output columns.
 
 An INSERT or set mapping can cross a visible wildcard when every branch has a complete, matching shape.
 Start a trace at the destination to follow one particular column through a multi-column star.

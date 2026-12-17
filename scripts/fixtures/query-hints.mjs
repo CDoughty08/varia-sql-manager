@@ -4,7 +4,7 @@ import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus, peekCard,
   gridCell, hideOutput, liveGrid, messages, movePane, outputPane, pane, queryHintHistory, queryHintPlanHistory, queryHintJobDetails, queryHintJobStatements, resultGrid, resultTab, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
   queryRunCost, queryRunReview,
-  quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice
+  quickFixMenu, quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice
 } from './ui.mjs'
 
 const snapshot = page => page.evaluate(() => window.__variaQueryHints.snapshot())
@@ -361,6 +361,9 @@ async function configure(page, application, failures) {
   await ui.search.fill('CodeLens')
   await expect(ui.heading).toContainText('Search')
   await capture('search')
+  await ui.search.fill('cost-hygiene')
+  await expect(ui.dialog.getByRole('switch', { name: 'Show free cost-hygiene hints while editing', exact: true })).toBeChecked()
+  await capture('bigquery-wide-table')
   await ui.search.fill('')
   await ui.modified.click()
   await expect(ui.control('outputType.mode')).toHaveValue('onDemand')
@@ -1476,6 +1479,59 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   const calls = (await languageCalls('language.queryHints')).slice(disabled)
   expect(calls.at(-1).params).toMatchObject({ families: ['argument', 'implicitConversion', 'insertTarget', 'lineage', 'narrowing', 'ordinal', 'outputType', 'partialKey', 'relationship', 'setMapping', 'starAction', 'starCount', 'starPreview', 'trace'], context: { providerId: 'bigquery', connectionId } })
   expect(calls.every(call => call.params.context.providerId === 'bigquery')).toBe(true)
+  const wide = 'SELECT *\nFROM `varia-fake.sales.daily_metrics`'
+  const saved = (await page.evaluate(() => window.varia.getSettings())).value.values
+  await settings(page, { 'starAction.mode': 'always', 'starAction.detail': 'detailed' })
+  expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.costHygieneHints': true }))).toMatchObject({ ok: true })
+  await pasteScript(page, mod, wide)
+  await page.keyboard.press('Escape')
+  const action = queryHintActions(page).filter({ hasText: 'Expand *' })
+  await expect(action).toHaveText(['Expand * · wide table'])
+  await captureEditor(page, 'bigquery-wide-table')
+  await settings(page, { 'starAction.mode': 'off' })
+  await expect(action).toHaveCount(0)
+  await settings(page, { 'starAction.mode': 'always' })
+  await expect(action).toHaveCount(1)
+  await action.click()
+  await expect.poll(async () => (await snapshot(page)).text).toContain('measure_18')
+  await editorTextbox(page).focus()
+  await page.keyboard.press(mod + '+Home')
+  await expect(editorLines(page).first()).toContainText('measure_1')
+  await captureEditor(page, 'bigquery-wide-expanded')
+  await page.keyboard.press(`${mod}+Z`)
+  await expect.poll(async () => (await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(wide)
+  // The original Quick Fix remains available beside the one advisory action.
+  await page.keyboard.press(mod + '+Home')
+  await page.keyboard.press('End')
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press(mod + '+Period')
+  const fixes = quickFixMenu(page)
+  await expect(fixes).toContainText('Expand SELECT *')
+  await fixes.screenshot({ path: imagePath('bigquery-wide-quick-fix') })
+  await page.keyboard.press('Escape')
+  await expect(fixes).toBeHidden()
+
+  // The cached advisory must take the same confirmation path as the ordinary edit.
+  await pasteScript(page, mod, wide.replace('daily_metrics', 'daily_metrics_archive'))
+  await page.keyboard.press('Escape')
+  await expect(action).toHaveText(['Expand * · wide table'])
+  const { text, version } = await snapshot(page)
+  const wideLookups = (await languageCalls('language.lookup')).length
+  await action.click()
+  const { notice: confirm, cancel } = starExpansionNotice(page, 201)
+  await expect(confirm).toBeVisible()
+  await confirm.screenshot({ path: imagePath('bigquery-wide-confirm') })
+  await cancel.click()
+  await expect(confirm).toBeHidden()
+  expect(await snapshot(page)).toMatchObject({ text, version })
+  expect(await languageCalls('language.lookup')).toHaveLength(wideLookups)
+  await settings(page, {
+    'starAction.mode': saved['textEditor.queryHints.starAction.mode'],
+    'starAction.detail': saved['textEditor.queryHints.starAction.detail']
+  })
+  expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.costHygieneHints': false }))).toMatchObject({ ok: true })
+  await pasteScript(page, mod, hintSamples.bigquery)
+  await page.keyboard.press('Escape')
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.bigquery)
   await settings(page, { 'trace.mode': 'off' })
   await pasteScript(page, mod, groupedSample)

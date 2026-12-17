@@ -14,7 +14,7 @@
 - **GoogleSQL expression hints.** Follow nested fields through UNNEST, choose how many levels of ARRAY and STRUCT types to display and compare input types with the combined type of a set operation.
 - **Inspect query objects.** View the schema of a common table expression or temporary table and jump to its references. See column counts on indexed objects, check SQL Server index counts and open Peek from the editor.
 - **Column sources.** Follow aliases through common table expressions, derived tables and temporary objects. Choose the nearest or base source and see how GoogleSQL matches columns by name across set operations.
-- **Wildcard hints.** See the number of columns behind a wildcard, preview the list or use the existing Expand \* Quick Fix from the editor. Turn each hint on or off separately.
+- **Wildcard hints.** See the number of columns behind a wildcard, preview the list or use the existing Expand \* Quick Fix from the editor. Turn each hint on or off separately. BigQuery can also offer the shortcut from a wide-table advisory using cached column names.
 - **Review column order.** See which destination receives each value in an INSERT and compare columns across UNION, INTERSECT and EXCEPT. Trace a column in either direction and jump back to where you started.
 - **Follow columns through wildcards.** See column sources beside a wildcard, map complete projections to INSERT targets or set branches, and trace one column from its destination without rewriting the query.
 - **Describe Output Schema.** Review the destination and confirm before sending a supported SELECT to SQL Server for metadata. Inspect the output list or use the response in type and nullability hints until the query, connection or index changes.
