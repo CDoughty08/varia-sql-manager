@@ -997,7 +997,8 @@ dropped the same way, from BigQuery's free metadata calls only: no job runs and 
   listing unchanged and it is not read again. Object Explorer still lists them, Refresh does not bring them back while the
   setting is on, and their details read by Properties or a completion's fetch are not added to an indexed dataset either (a
   completion's fetch that finds one replacing a table held in memory with its dataset's names marks the dataset to be listed
-  again; one held only on disk or as a stub stays until the dataset's next listing). The index
+  again; when that dataset is held cold, only on disk, as a stub, cut or dropped, nothing is marked and the replaced table
+  stays until the dataset's next listing, like other DDL outside Varia ([Freshness](#freshness)). The index
   line counts them ("N short-lived tables left out", per dataset as each was last listed), and an empty search says such
   tables are left out. The setting is one value for the whole backend, sent with each build: a change applies to each
   dataset at its next listing.

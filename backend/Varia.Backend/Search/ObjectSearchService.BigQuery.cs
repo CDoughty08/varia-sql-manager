@@ -2790,8 +2790,9 @@ internal sealed partial class ObjectSearchService
             }
             // A short-lived table is answered but never queued: Apply would add it to the dataset, which its listing leaves out. One
             // the dataset holds by that name was listed before it became short-lived (re-created, altered, or listed while the
-            // setting was off), so the dataset is listed again. Only a unit held with its names can tell; otherwise the held table
-            // stays until the dataset's next listing.
+            // setting was off), so the dataset is listed again. Only a unit held with its names can tell; otherwise (cold, on disk
+            // only, stub-only, cut or dropped) nothing is marked and the held table stays until the dataset's next listing, like any
+            // DDL run outside Varia.
             if (!LeftOutShortLived(freshEntry.Detail)) EnqueuePendingDetail(state, project, dataset, freshEntry, isHydrate: true, hydrateConnectionId: state.Connection);
             else if (held) MarkRelist(state, project, dataset);
             lock (state.Gate)
