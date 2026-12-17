@@ -68,7 +68,7 @@ internal static class AgentLiveChecks
         var profile = host.Profile(info.Id);
         await ProfileAsync(check, service, info, json, profile, Sql);
         await TreeAsync(check, service, info, json, profile);
-        await ServiceAsync(check, Sql);
+        await ServiceAsync(check, Sql, LiveConnections.Band(profile));
         await using var connection = host.Connection(info.Id);
         await host.OpenAsync(connection, CancellationToken.None);
         var reader = new AgentReader();
@@ -97,9 +97,9 @@ internal static class AgentLiveChecks
     /// <summary>Object Explorer's Agent node probe (explorer.agentService, AG-1) on a server whose Agent is up: Agent XPs 1 and
     /// running (4), with the startup type where sys.dm_server_services lists Agent (Windows; the check says whether this server's
     /// DMV does, so the Linux container's answer is in CI's log) and the session fallback otherwise.</summary>
-    private static async Task ServiceAsync(Action<bool, string> check, Func<string, string, Task<SqlRun>> sql)
+    private static async Task ServiceAsync(Action<bool, string> check, Func<string, string, Task<SqlRun>> sql, int band)
     {
-        var probe = await sql(LiveSql.For(LiveSql.AgentServiceProbe, LiveSql.MaxBand)!.Body, "master");
+        var probe = await sql(LiveSql.For(LiveSql.AgentServiceProbe, band)!.Body, "master");
         var dmv = await sql("SELECT COUNT(*) FROM sys.dm_server_services AS s WHERE s.servicename LIKE N'SQL Server Agent%';", "master");
         var listed = dmv.Sets is [[[var count, ..], ..], ..] && count is not null and not "0";
         var row = probe.Sets is [[var first, ..], ..] ? first : null;
