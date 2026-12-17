@@ -136,7 +136,7 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
   which adds one job's setup and `build:smoke` (a few Windows runner-minutes); the next baseline replaces these figures.
 - In `npm run check` on CI the critical path is the vitest chain on Linux, which shares 3 or 4 vCPUs with the .NET chain;
   speeding up vitest under that contention is the next gain there. On macOS and Windows, which skip typechecking and the
-  pure-managed suites, it is the .NET chain: the Release build, then the offline checks (155 to 345 s in recent runs).
+  pure-managed suites, it is the .NET chain: the Release build, then the offline checks (155 to 345 s in December 2026's runs).
 - Most of an offline .NET run used to be waiting, not work (`VARIA_TEST_SLOW_MS=300` found about 64 s of 75.6 s in
   connect timeouts and budget waits), hence `Unreachable.Source` and the lanes below.
 
@@ -196,7 +196,7 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
   (offline suites then run in one lane).
 - `offline-stress.mjs` strips the SQL and Entra variables, so its copies never run live suites against a shared server.
   Each copy has 1,500 s (`--deadline`; five copies on three CPUs took up to 400 s each, measured 2026-11-29), and its suite
-  watchdog waits half of that: contended five ways, IndexFile's 40 s took over the CI watchdog's 3 minutes.
+  watchdog waits half of that: contended five ways, IndexFile (18 to 60 s on Linux CI) took over the CI watchdog's 3 minutes.
 - Tests pin package.yml's packaged checks against ref or event conditions, bench-desktop.yml's steps and timeouts, the
   check's wide and build layouts, ci.yml's stated job count, and the fixtures that start the Release backend.
 
@@ -210,11 +210,13 @@ in CLAUDE.md, which the owner decides.
    rebalance `scripts/smoke-shards.mjs`. Merging sibling 5–12 s suites removes ~3–5 s of Electron cold-start/close per merge.
 2. **Split `ScriptingLiveChecks` (145 s) in Live group 1** (M). It is 66% of Live group 1; splitting it lets all three
    live groups drop under 200 s.
-3. **Split the Host offline suite** (S). It remains a lane floor on small runners (its `Thread.Sleep(1200)` and budget waits).
-4. **Shorten the longest offline suites** (S to M each). On Linux Check, BigQueryJobHistory takes 100 to 112 s, mostly
-   waiting (11 s of CPU in 72 s alone), and TsqlFormatter 96 to 105 s (22 s of CPU alone). IndexFile spends the most
-   CPU of any suite (about 67 s alone), which is why its weight holds it back behind the other CPU-heavy suites.
-5. **Harden the timing checks `offline-stress.mjs` still fails** (S each). About half its copies fail on three checks, so
+3. **Shorten the suites that end the OS-scope lanes** (S to M each). On macOS and Windows the offline checks are on
+   Check's critical path, and their longest lane ends about 60 s after an even split would (225 s against 160 on macOS,
+   replaying December 2026's runs). The longest there on macOS: View 98 to 126 s, IndexFile 54 to 95 (the most CPU of
+   any suite, about 67 s alone, hence its held-back weight), SearchNarrowing 75 to 95, Text 69 to 88 and Host 34 to 49
+   (its `Thread.Sleep(1200)` and budget waits). BigQueryJobHistory (100 to 112 s, mostly waiting: 11 s of CPU in 72 s
+   alone) and TsqlFormatter (96 to 105 s) run only on Linux, where they save Check time only once the vitest chain shrinks.
+4. **Harden the timing checks `offline-stress.mjs` still fails** (S each). About half its copies fail on three checks, so
    until these are fixed a stress run counts only failures outside them: TsqlDiagnostic's bound on 20 ScriptDom +
    IndexLookup passes (`TsqlDiagnosticChecks.cs`), BigQueryIndex's "Wave 2 indexes ready starred project before slow
    sibling finishes listing", and IndexDb's "an idle TRUNCATE a reader blocks backs off".
@@ -275,9 +277,10 @@ Considered and rejected (do not re-propose without new numbers):
   `heavyTimeout` (`tests/fixtures/work-meter.ts`; `tests/idle-waits.test.ts` requires it for every test of 50,000 rows
   or more).
 - **Offline .NET suites run in lanes.** Put a new suite in Program.cs's `offlineSuites` list with its measured seconds
-  in `OfflineSuites.Weights` if over 0.3 s (shorter suites count as 0.1 s), and in `OfflineSuites.Alone` if it touches process-wide state.
+  in `OfflineSuites.Weights` if over 0.3 s (shorter suites count as 0.1 s), or in `OfflineSuites.Alone`, with no weight, if it touches process-wide state.
   Weights are Linux Check's `Offline suite <name>: <ms> ms` times; `OfflineSuites.OsScopeWeights` overrides a suite whose
-  macOS and Windows time is more than 5 s from its Linux one, since those runners schedule only the OS scope.
+  macOS and Windows time is more than 5 s from its Linux one, since those runners schedule only the OS scope. IndexFile
+  is the exception in both tables (the comment above `Weights` says why).
 - **Fold work into an existing job before adding one.** Each job costs 40 to 70 s of setup (plus about 23 s with a SQL
   Server container) and a slot.
 - **Never repeat on one commit what another job already proved.** Packaging does not re-run tsc or vitest. Report-only

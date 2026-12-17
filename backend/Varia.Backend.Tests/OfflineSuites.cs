@@ -44,7 +44,7 @@ static class OfflineSuites
     // 3 to 4 vCPUs with vitest, so a CPU-bound suite's weight is several times its time alone, and longest-first balances
     // the lanes' real lengths. IndexFile (18 to 60 s on CI, the most CPU of any suite) stays at 8: weighed as measured it
     // starts beside the other CPU-heavy suites, and on the 3-CPU macOS runner its budget sweep then took over 3 minutes;
-    // queued behind them it took 54 to 95 s there.
+    // queued behind them it took 54 to 95 s there. Alone suites carry no weight: they run before the lanes.
     public static readonly Dictionary<string, double> Weights = new()
     {
         ["BigQueryJobHistory"] = 105.7, ["TsqlFormatter"] = 97.5, ["ParallelResult"] = 68.1, ["FusedWhole.Diffs"] = 63.1,
@@ -54,18 +54,18 @@ static class OfflineSuites
         ["BigQuerySession"] = 21.2, ["IdlePacker"] = 19.6, ["Packing"] = 17.6, ["PageFilter"] = 16.7, ["Profile"] = 14.1,
         ["Search"] = 14.1, ["Ssis"] = 13.3, ["SsisScriptProxy"] = 12.9, ["Host"] = 11.9, ["Explorer"] = 10.9,
         ["FusedWhole.Faults"] = 10.5, ["BigQueryFormatter"] = 10.1, ["BigQueryCopy"] = 9.1, ["SsisDtsFacade"] = 9.1,
-        ["IndexReloadTier"] = 8.9, ["IndexRebuilds"] = 8.7, ["LiveScheduler"] = 8.1, ["IndexFile"] = 8.0, ["Store"] = 7.8,
+        ["IndexReloadTier"] = 8.9, ["IndexRebuilds"] = 8.7, ["LiveScheduler"] = 8.1, ["IndexFile"] = 8.0,
         ["LiveTable"] = 7.1, ["SqlLanguage"] = 6.3, ["Restore"] = 6.1, ["IndexK19"] = 6.0, ["MultiQuerySql"] = 5.9,
         ["GoogleSqlParser"] = 5.7, ["Agent"] = 5.5, ["BigQueryReload"] = 5.4, ["IndexAccountingAdmission"] = 5.4,
         ["SsisEngineAuditSecurity"] = 5.4, ["BigQueryExplorer"] = 5.2, ["SealPacking"] = 5.0, ["IndexCacheCore"] = 4.9,
         ["Plan"] = 4.9, ["StatementScope"] = 4.9, ["Diff"] = 4.8, ["MultiQueryBigQuery"] = 4.8, ["RoomPool"] = 4.5,
         ["TsqlCompletion"] = 4.5, ["ColdSearch"] = 4.0, ["ActivityAction"] = 3.8, ["BigQueryExecution.ViewsCopySave"] = 3.8,
         ["FusedWhole.MixedServices"] = 3.8, ["SsisEngineDataFlow"] = 3.5, ["ResultSearch"] = 3.3, ["SsisStudio"] = 3.3,
-        ["BigQuery"] = 3.2, ["Live"] = 3.1, ["SsisScriptLang"] = 3.1, ["BigQueryExecution.Core"] = 2.8, ["Deadlock"] = 2.8,
+        ["Live"] = 3.1, ["SsisScriptLang"] = 3.1, ["BigQueryExecution.Core"] = 2.8, ["Deadlock"] = 2.8,
         ["SqlFormatCore"] = 2.8, ["IndexStoreCopies"] = 2.7, ["Packer"] = 2.7, ["AgentActions"] = 2.6, ["Login"] = 2.6,
-        ["Pivot"] = 2.6, ["ServerFiles"] = 2.5, ["SsisDeploy"] = 2.5, ["Entra"] = 2.4, ["SsisRunner"] = 2.4,
+        ["Pivot"] = 2.6, ["ServerFiles"] = 2.5, ["SsisDeploy"] = 2.5, ["SsisRunner"] = 2.4,
         ["LoginDelete"] = 2.3, ["Peek"] = 2.3, ["Seam"] = 2.3, ["ActionProgress"] = 2.2, ["Identity"] = 2.2,
-        ["BackendSafety"] = 2.1, ["SafetyClassifier"] = 2.1, ["Scripting"] = 2.1, ["Action"] = 2.0,
+        ["BackendSafety"] = 2.1, ["SafetyClassifier"] = 2.1, ["Action"] = 2.0,
         ["SsisWave3Audit"] = 2.0, ["SsisEngineControlFlow"] = 1.9, ["AgentHistory"] = 1.6, ["BigQueryParameter"] = 1.5,
         ["Filter"] = 1.5, ["Freshness"] = 1.5, ["SsisPortability"] = 1.5, ["ConnectionFailure"] = 1.4,
         ["ActivitySource"] = 1.3, ["LoginAction"] = 1.3, ["Page"] = 1.2, ["SsisCoreAudit"] = 1.2,
@@ -73,17 +73,19 @@ static class OfflineSuites
         ["BigQueryResultName"] = 0.9, ["TypedForm"] = 0.9, ["IndexBuildLimit"] = 0.8, ["IndexStubLookup"] = 0.8,
         ["ResultName"] = 0.8, ["ServerLog"] = 0.8, ["SqlDefinition"] = 0.8, ["SsisStudioPerf"] = 0.8, ["Unlock"] = 0.8,
         ["Activity"] = 0.7, ["IndexEditorLookup"] = 0.7, ["Protocol"] = 0.7, ["SsisBlueprints"] = 0.7, ["XlsxWriter"] = 0.7,
-        ["BigQueryCredential"] = 0.6, ["ConnectionPrincipal"] = 0.6, ["FloatExact"] = 0.6, ["IndexChanged"] = 0.6,
+        ["BigQueryCredential"] = 0.6, ["FloatExact"] = 0.6, ["IndexChanged"] = 0.6,
         ["SqlReload"] = 0.6, ["SsisExpression"] = 0.6, ["SsisScriptCodec"] = 0.6, ["SsisWave4Audit"] = 0.6,
         ["TsqlDiagnostic"] = 0.6, ["AgentJobDocument"] = 0.5, ["LoginProperties"] = 0.5, ["SqlCompletion"] = 0.5,
-        ["TransposedText"] = 0.5, ["QueryStore"] = 0.4, ["SessionDisconnect"] = 0.4, ["SsisLinkedScript"] = 0.4,
+        ["TransposedText"] = 0.5, ["QueryStore"] = 0.4, ["SsisLinkedScript"] = 0.4,
         ["SsisProperties"] = 0.4, ["SsisSemanticDiff"] = 0.4, ["Visibility"] = 0.4, ["AgentErrorLog"] = 0.3,
         ["AgentProxy"] = 0.3, ["Securables"] = 0.3, ["SsisSolutionSearch"] = 0.3
     };
 
     // macOS and Windows Check run only the OS scope (OsScope), where the .NET checks are the longest chain, and some suites
     // cost very different times there (View: 30 s on Linux, 56 on Windows, 103 on macOS). A suite whose median on those two
-    // runners (same three runs), averaged, is more than 5 s from its Linux weight takes that average in the OS scope.
+    // runners (same three runs), averaged, is more than 5 s from its Linux weight takes that average in the OS scope; one
+    // table serves both runners, so it takes the average even where they differ (TsqlCompletion: 45 s on macOS, 3 on
+    // Windows). IndexFile is the exception and keeps its Weights entry here too, for the reason given there.
     public static readonly Dictionary<string, double> OsScopeWeights = new()
     {
         ["View"] = 79.1, ["Text"] = 63.4, ["IndexDb"] = 50.8, ["Host"] = 37.3, ["IndexUnitCodec"] = 28.9,
@@ -93,8 +95,8 @@ static class OfflineSuites
     };
 
     // Six lanes. The lanes mostly wait, so more lanes than CI's 3 to 4 vCPUs still help: locally, 1 lane took 65 s, 4 took
-    // 26 s, 6 took 22 s and 8 took 19 s, where Host (10 s, 12.5 s since its timing checks were hardened) is the floor. Six leaves headroom for vitest, which runs beside
-    // this in npm run check. VARIA_TEST_OFFLINE_LANES overrides it.
+    // 26 s, 6 took 22 s and 8 took 19 s, when Host (10 to 12.5 s) was the longest suite. Six leaves headroom for vitest, which
+    // runs beside this in npm run check. VARIA_TEST_OFFLINE_LANES overrides it.
     public const int DefaultLanes = 6;
 
     public static int Lanes => int.TryParse(Environment.GetEnvironmentVariable("VARIA_TEST_OFFLINE_LANES"), out var lanes) && lanes > 0 ? lanes : DefaultLanes;
