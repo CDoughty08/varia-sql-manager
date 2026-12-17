@@ -49,10 +49,10 @@ static class OfflineSuites
         ["SearchNarrowing"] = 62.3, ["BigQueryExecution.Residence"] = 62.0, ["FusedWhole.DistinctsSearch"] = 54.8,
         ["Text"] = 49.3, ["BigQueryExecution.Storage"] = 39.1, ["BigQueryIndex"] = 32.8,
         ["View"] = 29.9, ["IndexDb"] = 28.3, ["IndexUnitCodec"] = 23.7, ["FusedRead"] = 22.3, ["SearchFold"] = 21.6,
-        ["BigQuerySession"] = 21.2, ["IdlePacker"] = 19.6, ["Packing"] = 17.6, ["PageFilter"] = 16.7, ["Profile"] = 14.1,
+        ["BigQuerySession"] = 21.2, ["IdlePacker"] = 19.6, ["Packing"] = 17.6, ["TsqlFormatter"] = 17.0, ["PageFilter"] = 16.7, ["Profile"] = 14.1,
         ["Search"] = 14.1, ["Ssis"] = 13.3, ["SsisScriptProxy"] = 12.9, ["Host"] = 11.9, ["Explorer"] = 10.9,
         ["FusedWhole.Faults"] = 10.5, ["BigQueryFormatter"] = 10.1, ["BigQueryCopy"] = 9.1, ["SsisDtsFacade"] = 9.1,
-        ["IndexReloadTier"] = 8.9, ["IndexRebuilds"] = 8.7, ["LiveScheduler"] = 8.1, ["IndexFile"] = 8.0, ["TsqlFormatter"] = 17.0,
+        ["IndexReloadTier"] = 8.9, ["IndexRebuilds"] = 8.7, ["LiveScheduler"] = 8.1, ["IndexFile"] = 8.0,
         ["LiveTable"] = 7.1, ["SqlLanguage"] = 6.3, ["Restore"] = 6.1, ["IndexK19"] = 6.0, ["MultiQuerySql"] = 5.9,
         ["GoogleSqlParser"] = 5.7, ["Agent"] = 5.5, ["BigQueryReload"] = 5.4, ["IndexAccountingAdmission"] = 5.4,
         ["SsisEngineAuditSecurity"] = 5.4, ["BigQueryExplorer"] = 5.2, ["SealPacking"] = 5.0, ["IndexCacheCore"] = 4.9,
@@ -79,12 +79,13 @@ static class OfflineSuites
         ["AgentProxy"] = 0.3, ["Securables"] = 0.3, ["SsisSolutionSearch"] = 0.3
     };
 
-    // CPU-heavy suites that slow sharply beside the others keep a low weight, so they queue behind the lanes' first suites
-    // instead of starting with them. Weighed as measured, IndexFile (18 to 60 s on Linux CI, about 67 s of CPU alone, the
-    // most of any suite) started beside SearchNarrowing, Text and View, and on the 3-CPU macOS runner its budget sweep took
-    // over 3 minutes; queued it takes 54 to 95 s there. TsqlFormatter (96 to 105 s, 22 s of CPU alone) and IndexStore (27
-    // to 37 s) started first ran past offline-stress.mjs's watchdog in 5 of 10 copies, against none at 17 and unweighted.
-    // Started early in the OS scope, IndexStore went from 23 to 79 s on Windows and TsqlCompletion from 3 to 82.
+    // CPU-heavy suites that slow sharply beside the others keep a low weight (TsqlCompletion its measured one, with no OS-scope
+    // override), so they queue behind the lanes' first suites; none may start a lane. Weighed as measured, IndexFile (18 to
+    // 60 s on Linux CI, about 67 s of CPU alone, the most of the 34 heaviest suites) started beside SearchNarrowing, Text and
+    // View, and on the 3-CPU macOS runner its budget sweep took over 3 minutes; queued it takes 54 to 95 s there.
+    // TsqlFormatter (96 to 105 s on Linux CI when it started a lane, 58 s queued) and IndexStore (second in its lane) ran
+    // past offline-stress.mjs's watchdog in 5 of 10 copies, against none with these weights. Second and third in their lane
+    // in the OS scope, IndexStore went from 23 to 79 s on Windows and TsqlCompletion from 3 to 82.
     public static readonly string[] HeldBack = ["IndexFile", "TsqlFormatter", "IndexStore", "TsqlCompletion"];
 
     // macOS and Windows Check run only the OS scope (OsScope), where the .NET checks are the longest chain, and some suites
@@ -159,7 +160,10 @@ static class OfflineSuites
 
     static bool IsPacked(string name) => name.StartsWith(PackedPrefix, StringComparison.Ordinal);
 
-    static string Base(string name) => IsPacked(name) ? name[PackedPrefix.Length..] : name;
+    public static string Base(string name) => IsPacked(name) ? name[PackedPrefix.Length..] : name;
+
+    /// <summary>The lanes <see cref="RunAsync"/> runs <paramref name="names"/> in: every suite but the Alone ones, which run first.</summary>
+    public static List<string>[] LanePlan(IEnumerable<string> names, int lanes, bool osScope) => Assign(names.Where(name => !Alone.Contains(Base(name))), lanes, osScope);
 
     /// <param name="limitMs">How long one suite may run before <paramref name="stuck"/> is told (by default the run exits).</param>
     public static async Task RunAsync((string Name, Func<Task> Run)[] suites, bool serial, int? limitMs = null, Action<string>? stuck = null, Action<string>? log = null)
@@ -210,8 +214,7 @@ static class OfflineSuites
                 ThreadPool.GetMinThreads(out var minWorker, out var minIo);
                 ThreadPool.SetMinThreads(Math.Max(minWorker, lanes + 4), Math.Max(minIo, 8));
                 foreach (var name in suites.Select(suite => suite.Name).Where(name => Alone.Contains(Base(name)))) await Timed(name);
-                var rest = suites.Select(suite => suite.Name).Where(name => !Alone.Contains(Base(name)));
-                await Task.WhenAll(Assign(rest, lanes, OsScope).Select(lane => Task.Run(async () => { foreach (var name in lane) await Timed(name); })));
+                await Task.WhenAll(LanePlan(suites.Select(suite => suite.Name), lanes, OsScope).Select(lane => Task.Run(async () => { foreach (var name in lane) await Timed(name); })));
             }
         }
         finally

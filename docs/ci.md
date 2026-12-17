@@ -195,8 +195,9 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
 - `VARIA_TEST_SLOW_MS=<ms>` prints each offline or live .NET check reached later than that after the previous one
   (offline suites then run in one lane).
 - `offline-stress.mjs` strips the SQL and Entra variables, so its copies never run live suites against a shared server.
-  Each copy has 1,500 s (`--deadline`; five copies on three CPUs took up to 400 s each, measured 2026-11-29), and its suite
-  watchdog waits half of that: contended five ways, IndexFile (18 to 60 s on Linux CI) took over the CI watchdog's 3 minutes.
+  Each copy has 1,500 s (`--deadline`; five copies on three CPUs took 640 to 985 s each in December 2026), and its suite
+  watchdog waits half of that: contended five ways, a suite takes several times its CI time, and the CI watchdog's 3 minutes
+  would stop it. Several sessions' stress runs at once pin the same CPUs, so run one at a time.
 - Tests pin package.yml's packaged checks against ref or event conditions, bench-desktop.yml's steps and timeouts, the
   check's wide and build layouts, ci.yml's stated job count, and the fixtures that start the Release backend.
 
@@ -211,15 +212,17 @@ in CLAUDE.md, which the owner decides.
 2. **Split `ScriptingLiveChecks` (145 s) in Live group 1** (M). It is 66% of Live group 1; splitting it lets all three
    live groups drop under 200 s.
 3. **Shorten the suites that end the OS-scope lanes** (S to M each). On macOS and Windows the offline checks are on
-   Check's critical path, and their longest lane ends about 60 s after an even split would (225 s against 160 on macOS,
+   Check's critical path, and their longest lane ends about 60 s after an even split would (218 s against 160 on macOS,
    replaying December 2026's runs). The longest there on macOS: View 98 to 126 s, IndexFile 54 to 95 (the most CPU of
-   any suite, about 67 s alone, hence held back), SearchNarrowing 75 to 95, Text 69 to 88 and Host 34 to 49
+   the heaviest suites, about 67 s alone, hence held back), SearchNarrowing 75 to 95, Text 69 to 88 and Host 29 to 38
    (its `Thread.Sleep(1200)` and budget waits). BigQueryJobHistory (100 to 112 s, mostly waiting: 11 s of CPU in 72 s
    alone) and TsqlFormatter (96 to 105 s) run only on Linux, where they save Check time only once the vitest chain shrinks.
 4. **Harden the timing checks `offline-stress.mjs` still fails** (S each). About half its copies fail on three checks, so
    until these are fixed a stress run counts only failures outside them: TsqlDiagnostic's bound on 20 ScriptDom +
    IndexLookup passes (`TsqlDiagnosticChecks.cs`), BigQueryIndex's "Wave 2 indexes ready starred project before slow
-   sibling finishes listing", and IndexDb's "an idle TRUNCATE a reader blocks backs off".
+   sibling finishes listing", and IndexDb's "an idle TRUNCATE a reader blocks backs off". In December 2026, 4 of 10 copies
+   on main failed, on TsqlFormatter's time bounds (R2-SF7, R2-SF10a, R3-SF5b, R3-MF6) and BigQueryJobHistory's "a listing
+   the time budget stops goes on from its page".
 
 Considered and rejected (do not re-propose without new numbers):
 
@@ -280,7 +283,7 @@ Considered and rejected (do not re-propose without new numbers):
   in `OfflineSuites.Weights` if over 0.3 s (shorter suites count as 0.1 s), or in `OfflineSuites.Alone`, with no weight, if it touches process-wide state.
   Weights are Linux Check's `Offline suite <name>: <ms> ms` times; `OfflineSuites.OsScopeWeights` overrides a suite whose
   macOS and Windows time is more than 5 s from its Linux one, since those runners schedule only the OS scope. Suites in
-  `OfflineSuites.HeldBack` keep a low weight in both, so they never start beside the other CPU-heavy suites.
+  `OfflineSuites.HeldBack` keep a low weight in both, so they queue behind the lanes' first suites; none may start a lane.
 - **Fold work into an existing job before adding one.** Each job costs 40 to 70 s of setup (plus about 23 s with a SQL
   Server container) and a slot.
 - **Never repeat on one commit what another job already proved.** Packaging does not re-run tsc or vitest. Report-only

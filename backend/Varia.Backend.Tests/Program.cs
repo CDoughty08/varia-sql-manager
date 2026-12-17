@@ -1183,21 +1183,16 @@ if (liveGroup is null)
     Check(suiteNames.Distinct().Count() == suiteNames.Length && OfflineSuites.Alone.All(suiteNames.Contains) && OfflineSuites.Weights.Keys.All(suiteNames.Contains)
         && OfflineSuites.OsScopeWeights.Keys.All(name => suiteNames.Contains(name) && !OfflineSuites.PureManaged.Contains(name) && !OfflineSuites.Alone.Contains(name))
         && !OfflineSuites.Weights.Keys.Intersect(OfflineSuites.Alone).Any()
-        && OfflineSuites.HeldBack.All(name => suiteNames.Contains(name) && !OfflineSuites.OsScopeWeights.ContainsKey(name))
-        && new[] { false, true }.All(osScope => OfflineSuites.Assign(suiteNames, OfflineSuites.DefaultLanes, osScope).All(lane => !OfflineSuites.HeldBack.Contains(lane[0])))
         && OfflineSuites.PureManaged.All(suiteNames.Contains) && OfflineSuites.PureManaged.All(name => !OfflineSuites.Alone.Contains(name))
         && new[] { false, true }.All(osScope => Enumerable.Range(1, 8).All(lanes => OfflineSuites.Assign(suiteNames, lanes, osScope) is var assigned && assigned.Length == lanes && assigned.SelectMany(lane => lane).Order(StringComparer.Ordinal).SequenceEqual(suiteNames.Order(StringComparer.Ordinal))))
         && OfflineSuites.Assign(["A", "B", "C", "D"], 2, FixedWeight) is [["A", "D"], ["B", "C"]]
         && OfflineSuites.Assign(["S", "Packed S", "C", "D"], 2, FixedWeight) is [["C", "Packed S"], ["S", "D"]],
-        "the offline suites have unique names, the ones that must run alone, pure-managed and weighted ones all exist (weights only for suites that run in lanes, OS-scope ones only for the OS scope's, no held-back suite starts a lane in either scope), and every lane count puts each suite in exactly one lane, longest first onto the lightest lane with raw suites before Packed twins");
+        "the offline suites have unique names, the ones that must run alone, pure-managed and weighted ones all exist (weights only for suites that run in lanes, OS-scope ones only for the OS scope's), and every lane count puts each suite in exactly one lane, longest first onto the lightest lane with raw suites before Packed twins");
     Check(OfflineSuites.OsScopeWeights.Keys.All(name => OfflineSuites.Weight(name, osScope: true) == OfflineSuites.OsScopeWeights[name] && OfflineSuites.Weight(OfflineSuites.PackedPrefix + name, osScope: true) == OfflineSuites.OsScopeWeights[name]
             && OfflineSuites.Weight(name, osScope: false) == OfflineSuites.Weights.GetValueOrDefault(name, 0.1))
         && OfflineSuites.Weights.Keys.Where(name => !OfflineSuites.OsScopeWeights.ContainsKey(name)).All(name => OfflineSuites.Weight(name, osScope: true) == OfflineSuites.Weights[name] && OfflineSuites.Weight(OfflineSuites.PackedPrefix + name, osScope: false) == OfflineSuites.Weights[name])
         && OfflineSuites.Weight("No such suite", osScope: false) == 0.1 && OfflineSuites.Weight("No such suite", osScope: true) == 0.1,
         "a suite weighs its OS-scope weight in the OS scope when it has one, else its Linux weight, else 0.1, and a Packed suite weighs as its first run");
-    Check(new[] { false, true }.All(osScope => OfflineSuites.Assign(suiteNames, OfflineSuites.DefaultLanes, osScope).Zip(OfflineSuites.Assign(suiteNames, OfflineSuites.DefaultLanes, name => OfflineSuites.Weight(name, osScope))).All(pair => pair.First.SequenceEqual(pair.Second)))
-        && !OfflineSuites.Assign(suiteNames, OfflineSuites.DefaultLanes, osScope: true).Zip(OfflineSuites.Assign(suiteNames, OfflineSuites.DefaultLanes, osScope: false)).All(pair => pair.First.SequenceEqual(pair.Second)),
-        "the lanes take their scope's weights: the OS scope's assignment differs from Linux's");
     {
         // A suite that never ends is named and stopped, where it used to run the check to CI's 20 minute step timeout.
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1229,9 +1224,17 @@ if (liveGroup is null)
             Varia.Backend.Results.ResultStore.DefaultFilterCapped = true;
         }
     };
-    (string Name, Func<Task> Run)[] selectedOffline = OfflineSuites.OsScope
+    (string Name, Func<Task> Run)[] Selected(bool osScope) => osScope
         ? [.. offlineSuites.Where(suite => !OfflineSuites.PureManaged.Contains(suite.Name))]
         : [.. offlineSuites, .. offlineSuites.Where(suite => packedPass.Contains(suite.Name)).Select(suite => (OfflineSuites.PackedPrefix + suite.Name, Packed(suite.Run)))];
+    {
+        var plans = new[] { false, true }.Select(osScope => OfflineSuites.LanePlan(Selected(osScope).Select(suite => suite.Name), OfflineSuites.DefaultLanes, osScope)).ToArray();
+        Check(OfflineSuites.HeldBack.All(name => suiteNames.Contains(name) && !OfflineSuites.Alone.Contains(name) && !OfflineSuites.OsScopeWeights.ContainsKey(name))
+            && plans.All(plan => plan.All(lane => lane is not [var first, ..] || !OfflineSuites.HeldBack.Contains(OfflineSuites.Base(first))))
+            && !plans[0].Zip(plans[1]).All(pair => pair.First.SequenceEqual(pair.Second)),
+            "no held-back suite starts a lane of either scope's run (Linux with the packed pass, the OS scope without the pure-managed suites), each scope weighed by its own table");
+    }
+    var selectedOffline = Selected(OfflineSuites.OsScope);
     if (OfflineSuites.OsScope) Console.WriteLine("Offline OS scope (VARIA_TEST_OFFLINE_SCOPE=os): running " + selectedOffline.Length + " OS-sensitive suites (skipping " + OfflineSuites.PureManaged.Length + " pure-managed suites and the packed pass, covered on Linux).");
     await OfflineSuites.RunAsync(selectedOffline, serial: slowMs > 0);
     using (var offline = new SqlService())
