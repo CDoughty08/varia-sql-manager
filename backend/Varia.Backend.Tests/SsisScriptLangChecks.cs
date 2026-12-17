@@ -12,6 +12,14 @@ using Varia.Ssis.ScriptLangHost;
 
 namespace Varia.Backend.Tests;
 
+/// <summary>The request limit test engines that compile take: what a check resolves or reports is under test, not how fast,
+/// and a cold Roslyn compile beside the other offline lanes (offline-stress.mjs runs five copies on three CPUs) can take
+/// longer than the product's 10 s. Checks of the limit itself give their engines their own.</summary>
+static class ScriptLangTestLimits
+{
+    public static readonly TimeSpan ColdCompile = TimeSpan.FromMinutes(2);
+}
+
 static class SsisScriptLangChecks
 {
     public const string Argument = "--ssis-script-lang";
@@ -19,7 +27,7 @@ static class SsisScriptLangChecks
     public static async Task RunAsync(Action<bool, string> check, JsonSerializerOptions json)
     {
         // 1. Health & analyzer-disabled invariant
-        using var engine = new ScriptLangWorkspaceEngine();
+        using var engine = new ScriptLangWorkspaceEngine(defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
         var health = engine.GetHealth();
         check(!health.AnalyzersEnabled, "ScriptLangHost reports AnalyzersEnabled == false");
         check(!string.IsNullOrWhiteSpace(health.RoslynVersion), "ScriptLangHost reports Roslyn version");
@@ -230,7 +238,7 @@ static class SsisScriptLangChecks
         engine.CloseSession(new ScriptLangCloseSessionRequest(literalSession.SessionId));
 
         // 10. Strict file count, char length, total char, path containment, and reference allowlist bounds
-        using (var boundedEngine = new ScriptLangWorkspaceEngine(maxFilesPerSession: 2, maxFileChars: 200, maxTotalChars: 300))
+        using (var boundedEngine = new ScriptLangWorkspaceEngine(maxFilesPerSession: 2, maxFileChars: 200, maxTotalChars: 300, defaultOperationTimeout: ScriptLangTestLimits.ColdCompile))
         {
             var tooManyFiles = false;
             try
@@ -385,7 +393,7 @@ static class SsisScriptLangChecks
         }
 
         // Concurrent OpenSessionAsync burst strictly enforces maxSessions cap and CloseSession during queries never leaks ObjectDisposedException
-        using (var capEngine = new ScriptLangWorkspaceEngine(maxSessions: 2))
+        using (var capEngine = new ScriptLangWorkspaceEngine(maxSessions: 2, defaultOperationTimeout: ScriptLangTestLimits.ColdCompile))
         {
             var openTasks = Enumerable.Range(0, 8)
                 .Select(i => Task.Run(async () =>
@@ -433,7 +441,7 @@ static class SsisScriptLangChecks
             new DefaultScriptReferenceProvider(),
             new InMemorySdkReferenceProvider(sdkBytes));
 
-        using var sdkEngine = new ScriptLangWorkspaceEngine(customProvider);
+        using var sdkEngine = new ScriptLangWorkspaceEngine(customProvider, defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
         var sdkScript = """
             using Varia.Ssis.ScriptSdk;
 
@@ -452,7 +460,7 @@ static class SsisScriptLangChecks
         check(sdkDiags.Items.Count(d => d.Severity == "error") == 0, "Script compiles cleanly against pluggable IScriptReferenceProvider SDK");
 
         // 12. Dispatcher round-trip (JSON serialization & unknown method refusal)
-        using var dispatcher = new ScriptLangDispatcher(new ScriptLangWorkspaceEngine());
+        using var dispatcher = new ScriptLangDispatcher(new ScriptLangWorkspaceEngine(defaultOperationTimeout: ScriptLangTestLimits.ColdCompile));
         var healthResult = await dispatcher.DispatchAsync(
             ScriptLangMethodNames.Health,
             JsonDocument.Parse("{}").RootElement,
@@ -546,7 +554,7 @@ static class SsisScriptLangChecks
     private static async Task RunEditOrderingChecksAsync(Action<bool, string> check, JsonSerializerOptions json)
     {
         // 15a. Direct engine monotonic DocumentVersion gating: older version never overwrites newer version.
-        using var engine = new ScriptLangWorkspaceEngine();
+        using var engine = new ScriptLangWorkspaceEngine(defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
         var opened = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
             ProjectName: "EditOrder",
             Files: [new ScriptLangFileInput("ScriptMain.cs", "public sealed class C { public int V1() => 1; }")]));
@@ -706,7 +714,7 @@ static class SsisScriptLangChecks
 
     private static async Task RunBoundedCompletionDocChecksAsync(Action<bool, string> check)
     {
-        using var engine = new ScriptLangWorkspaceEngine();
+        using var engine = new ScriptLangWorkspaceEngine(defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
 
         var libSb = new StringBuilder();
         libSb.AppendLine("namespace BulkLib;");
@@ -778,7 +786,7 @@ static class SsisScriptLangChecks
 
     private static async Task RunSingleParseAndStaticCompletionChecksAsync(Action<bool, string> check)
     {
-        using var engine = new ScriptLangWorkspaceEngine();
+        using var engine = new ScriptLangWorkspaceEngine(defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
         check(engine.DirectiveValidationParseCount == 0, "Fresh engine starts with 0 fallback directive parses");
 
         var code = """
@@ -958,7 +966,7 @@ static class SsisScriptLangChecks
 
             // 18b. DefaultScriptReferenceProvider cache invalidates when DLL mtime/length changes and evicts on removal.
             var refProvider = new DefaultScriptReferenceProvider();
-            using var engine = new ScriptLangWorkspaceEngine(refProvider);
+            using var engine = new ScriptLangWorkspaceEngine(refProvider, defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
 
             var s1 = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
                 ProjectName: "CacheV1",
@@ -1021,7 +1029,7 @@ static class SsisScriptLangChecks
                 "<doc><members><member name=\"M:Varia.Ssis.ScriptSdk.SdkProbeV1.Run\"><summary>SDK doc v1</summary></member></members></doc>");
 
             var sdkProvider = new SdkRefsProvider(explicitSdkDir: sdkDir);
-            using var sdkEngine = new ScriptLangWorkspaceEngine(new CompositeScriptReferenceProvider(new DefaultScriptReferenceProvider(), sdkProvider));
+            using var sdkEngine = new ScriptLangWorkspaceEngine(new CompositeScriptReferenceProvider(new DefaultScriptReferenceProvider(), sdkProvider), defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
 
             var sdkCodeV1 = "using Varia.Ssis.ScriptSdk;\npublic sealed class S { public int Go() => SdkProbeV1.Run(); }";
             var sdkSess1 = await sdkEngine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
@@ -1117,7 +1125,7 @@ static class SsisScriptLangChecks
             Directory.CreateDirectory(stubDir);
             var tierAStubPaths = EmitTierASsisMetadataStubs(stubDir);
 
-            using var tierAEngine = new ScriptLangWorkspaceEngine();
+            using var tierAEngine = new ScriptLangWorkspaceEngine(defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
 
             // 1. Tier A ScriptTask (with variables & without variables)
             var taskVars = new List<DtsxVariable>
@@ -1227,7 +1235,7 @@ static class SsisScriptLangChecks
             var tierBProvider = new CompositeScriptReferenceProvider(
                 new DefaultScriptReferenceProvider(),
                 new InMemorySdkReferenceProvider(realSdkBytes));
-            using var tierBEngine = new ScriptLangWorkspaceEngine(tierBProvider);
+            using var tierBEngine = new ScriptLangWorkspaceEngine(tierBProvider, defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
 
             var tierBCases = new List<(string Label, IReadOnlyList<SsisScriptSourceItem> Files)>
             {
