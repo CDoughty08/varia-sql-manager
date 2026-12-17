@@ -1178,14 +1178,14 @@ if (liveGroup is null)
         return;
     }
     var suiteNames = offlineSuites.Select(suite => suite.Name).ToArray();
-    Dictionary<string, double> fixedWeights = new() { ["A"] = 40, ["B"] = 33, ["C"] = 13, ["D"] = 5.5, ["E"] = 85 };
+    Dictionary<string, double> fixedWeights = new() { ["A"] = 40, ["B"] = 33, ["C"] = 13, ["D"] = 5.5, ["S"] = 85 };
     double FixedWeight(string name) => fixedWeights[name.StartsWith(OfflineSuites.PackedPrefix, StringComparison.Ordinal) ? name[OfflineSuites.PackedPrefix.Length..] : name];
     Check(suiteNames.Distinct().Count() == suiteNames.Length && OfflineSuites.Alone.All(suiteNames.Contains) && OfflineSuites.Weights.Keys.All(suiteNames.Contains)
         && OfflineSuites.OsScopeWeights.Keys.All(name => suiteNames.Contains(name) && !OfflineSuites.PureManaged.Contains(name) && !OfflineSuites.Alone.Contains(name))
         && OfflineSuites.PureManaged.All(suiteNames.Contains) && OfflineSuites.PureManaged.All(name => !OfflineSuites.Alone.Contains(name))
         && new[] { false, true }.All(osScope => Enumerable.Range(1, 8).All(lanes => OfflineSuites.Assign(suiteNames, lanes, osScope) is var assigned && assigned.Length == lanes && assigned.SelectMany(lane => lane).Order(StringComparer.Ordinal).SequenceEqual(suiteNames.Order(StringComparer.Ordinal))))
         && OfflineSuites.Assign(["A", "B", "C", "D"], 2, FixedWeight) is [["A", "D"], ["B", "C"]]
-        && OfflineSuites.Assign(["E", "Packed E", "C", "D"], 2, FixedWeight) is [["C", "Packed E"], ["E", "D"]],
+        && OfflineSuites.Assign(["S", "Packed S", "C", "D"], 2, FixedWeight) is [["C", "Packed S"], ["S", "D"]],
         "the offline suites have unique names, the ones that must run alone, pure-managed and weighted ones all exist (OS-scope weights only for suites the OS scope runs in lanes), and every lane count puts each suite in exactly one lane, longest first onto the lightest lane with raw suites before Packed twins");
     Check(OfflineSuites.OsScopeWeights.Keys.All(name => OfflineSuites.Weight(name, osScope: true) == OfflineSuites.OsScopeWeights[name] && OfflineSuites.Weight(OfflineSuites.PackedPrefix + name, osScope: true) == OfflineSuites.OsScopeWeights[name]
             && OfflineSuites.Weight(name, osScope: false) == OfflineSuites.Weights.GetValueOrDefault(name, 0.1))
