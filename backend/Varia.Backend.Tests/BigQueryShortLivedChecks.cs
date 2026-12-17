@@ -391,8 +391,19 @@ internal static class BigQueryShortLivedChecks
             $"a forced re-list fills the overlay while the unit, its digest and Sync, and its saves are as without claims ({Overlaid(search, id)}, {Sync(search, id, key)}, {Sync(twin, twinId, key)})");
         var byName = (await Completion(search, id, "sales")).Select(item => item.Name).ToList();
         var exact = (await search.LookupBigQueryAsync(new LanguageLookupArgs(id, [new([Billing, "sales"], "tmp_a", Exact: true)]), Billing, TimeSpan.FromSeconds(5), CancellationToken.None)).Answers[0].Items;
-        check(byName.SequenceEqual(["orders", "tmp_a", "tmp_b"]) && exact.Count == 0,
-            $"completion lists the overlay's names by name, and an exact lookup (hover, definition) finds none of them ({string.Join(",", byName)}; {exact.Count})");
+        var ord = (await Completion(search, id, "sales", "ord")).Select(item => item.Name).ToList();
+        check(byName.SequenceEqual(["orders", "tmp_a", "tmp_b"]) && exact.Count == 0 && ord.SequenceEqual(["orders"]),
+            $"completion lists the overlay's names by name and by prefix, and an exact lookup (hover, definition) finds none of them ({string.Join(",", byName)}; {exact.Count}; {string.Join(",", ord)})");
+
+        // A table read since the listing (queued, not yet added) by a claimed name is listed once, from what was read.
+        twin.ApplyDelay = twin.ApplyMaxDelay = TimeSpan.FromMinutes(10);
+        twin.ClaimTable(twinId, Billing, "sales", "tmp_a", dropped: false);
+        twin.MarkStale(twinId, Billing, "sales");
+        await twin.IndexBigQueryAsync(new ObjectIndexArgs(twinId, Guid.NewGuid().ToString(), Stale: true), twinSource, CancellationToken.None);
+        twin.TableRead(twinId, Billing, "sales", "tmp_a", new() { Type = "TABLE", CreationTime = Created + Hour, Schema = new() { Fields = [new TableFieldSchema { Name = "a", Type = "STRING", Mode = "NULLABLE" }] } });
+        var read = (await Completion(twin, twinId, "sales")).Select(item => item.Name + (item.Partial == true ? "?" : "")).ToList();
+        check(Overlaid(twin, twinId) == "sales.tmp_a" && twin.PendingDetailsCount == 1 && read.SequenceEqual(["orders", "tmp_a"]),
+            $"a queued read of a claimed name is listed once, with its details ({string.Join(",", read)})");
 
         // A second connection of the same principal sees nothing of the first one's.
         var second = Guid.NewGuid().ToString();

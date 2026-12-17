@@ -1111,7 +1111,7 @@ internal static partial class BigQueryExecutionChecks
         {
             Statistics = new() { Query = new() { DdlTargetTable = new() { ProjectId = "varia-emulator", DatasetId = "staging", TableId = "late" } } }
         };
-        harness.Service.MarkIndex(harness.ConnectionId, closing, late, "CREATE_TABLE", null, false, "varia-emulator", null, "CREATE TABLE staging.late (a INT64)");
+        harness.Service.MarkBigQueryIndex(harness.ConnectionId, closing, late, "CREATE_TABLE", null, false, "varia-emulator", null, "CREATE TABLE staging.late (a INT64)");
         check(harness.Service.Search.ClaimsOf(harness.ConnectionId).Count == 0, "a claim recorded after its connection closed is dropped");
     }
 

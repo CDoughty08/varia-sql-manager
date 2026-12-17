@@ -113,8 +113,8 @@ internal sealed partial class SqlService
     }
 
     /// <summary>Records a finished job's marks, from what the run already read: no call of its own. A script statement whose listing
-    /// named no target is read in the background (<see cref="ResolveLater"/>). Internal for the checks.</summary>
-    internal void MarkIndex(string connectionId, BigQueryConnection connection, Job finished, string? statement, List<BigQueryChild>? children, bool listedAll, string project,
+    /// named no target is read in the background (<see cref="ResolveLater"/>).</summary>
+    private void MarkIndex(string connectionId, BigQueryConnection connection, Job finished, string? statement, List<BigQueryChild>? children, bool listedAll, string project,
         string? dataset, string? sql)
     {
         var text = finished.Configuration?.Query?.Query ?? sql;
