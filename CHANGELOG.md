@@ -4,7 +4,10 @@
 
 ### Fixes
 
+#### Object Explorer
+
 - **Connection folders:** In Connect and Object Explorer, you can drop a connection below the last one in a folder, even when that folder ends the list, and move a folder to the end\. In Connect, dropping in the empty space under the lists takes a connection out of its folder\. In Object Explorer, a folder's header is outlined when a server dropped on it goes last in the folder, drop lines start at the folder's indent for a place inside it, and a row of space stays below a folder that ends the tree for dropping a server out of it\.
+- **Lists in name order:** An SSIS project’s Packages list by name instead of deployment order\. SQL Server Agent’s Proxies folder lists its subsystems by their names, as SSMS does\. A BigQuery connection’s starred and session projects list by name instead of the order they were added\.
 
 ## [0.12.0] - 2026-12-15
 
