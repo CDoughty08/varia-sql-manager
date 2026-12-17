@@ -268,13 +268,17 @@ export function QueryCostPrompt({ tabId, name, host, place }: { readonly tabId: 
   useEffect(() => {
     const element = host.current
     if (shownId === undefined || !element) return
-    const doc = element.ownerDocument
+    const doc = element.ownerDocument, view = doc.defaultView
+    // The user found it: a notice that it was waiting out of sight has done its work. Not for focus it took quietly in a
+    // window the user is not in (the notice is how they hear of it); once they come to that window, it has.
+    const found = () => {
+      if (promptOnScreen(element) && promptLayerOf(element)?.contains(doc.activeElement)) notifications?.dismissByKey?.(costPromptNoticeKey(tabId), { silent: true })
+    }
     const into = (event: FocusEvent) => {
       if (!promptLayerOf(element)?.contains(event.target as Node)) return
       focusIn.current = true
       costPrompts.noteFocus?.(shownId, true)
-      // The user found it: a notice that it was waiting out of sight has done its work.
-      notifications?.dismissByKey?.(costPromptNoticeKey(tabId), { silent: true })
+      found()
     }
     let live = true
     const forget = () => {
@@ -293,8 +297,10 @@ export function QueryCostPrompt({ tabId, name, host, place }: { readonly tabId: 
     }
     element.addEventListener('focusin', into)
     element.addEventListener('focusout', out)
+    view?.addEventListener('focus', found)
     return () => {
       live = false
+      view?.removeEventListener('focus', found)
       element.removeEventListener('focusin', into)
       element.removeEventListener('focusout', out)
       // Drawn no more while it asks, with focus in it (its tab hidden, or the query moving to another window): the memory

@@ -35,7 +35,7 @@ export interface CostPromptNoticeOptions {
  * A query's cost prompt is drawn over its own editor (docs/bigquery.md, Where the prompt shows). One that opens out of
  * sight (its tab not in view, its window not the one the user is in, or the main window showing SSIS Studio) is told as a
  * warning toast in the window the user is in, whose Show goes to it; the toast goes when the prompt is answered or
- * cancelled. Returns the unsubscribe, which takes the toasts down too.
+ * cancelled, and when the user reaches it (`QueryCostPrompt` takes it down by key once the prompt has focus on screen). Returns the unsubscribe, which takes the toasts down too.
  */
 export function watchCostPromptNotices({ costPrompts, notifications, name, show }: CostPromptNoticeOptions): () => void {
   // The prompt each tab's notice was decided for, so each prompt is considered once, when it shows.
