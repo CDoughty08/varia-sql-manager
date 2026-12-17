@@ -26,6 +26,7 @@ internal static class BigQueryShortLivedChecks
         await SavedBefore(check);
         Claims(check);
         await Overlay(check);
+        await OverlayKinds(check);
     }
 
     private static TableList.TablesData Listed(string name, string type = "TABLE", long? created = Created, long? expires = null, long? partitionMs = null) => new()
@@ -336,6 +337,26 @@ internal static class BigQueryShortLivedChecks
             $"a claim ages out a day and five minutes after it was made ({before}, {aged.Count})");
         search.Forget(id);
         check(search.ClaimsOf(id).Count == 0, "a connection that closes, even one never indexed, drops its claims");
+    }
+
+    /// <summary>A claimed short-lived view, snapshot, materialized view or external table completes with the kind and subtype its
+    /// listing gave, not as a plain table.</summary>
+    private static async Task OverlayKinds(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var source = new Source();
+        source.Add(Billing, "kinds", new Item("VIEW", "v_tmp", Created, Expires: Created + Hour), new Item("SNAPSHOT", "snap_tmp", Created, Expires: Created + Hour),
+            new Item("MATERIALIZED_VIEW", "mv_tmp", Created, Expires: Created + Hour), new Item("EXTERNAL", "ext_tmp", Created, Expires: Created + Hour));
+        using var search = Session(folder);
+        search.UtcNow = () => At(Created + 10 * 60_000);
+        var id = Guid.NewGuid().ToString();
+        foreach (var name in new[] { "v_tmp", "snap_tmp", "mv_tmp", "ext_tmp" }) search.ClaimTable(id, Billing, "kinds", name, dropped: false);
+        await Build(search, source, id);
+        await search.Store.Idle();
+        var kinds = string.Join(",", (await Completion(search, id, "kinds")).Select(item => $"{item.Name}:{item.Kind}:{item.Subtype}:{item.Partial}"));
+        check(kinds == "ext_tmp:bqExternalTable::True,mv_tmp:bqMaterializedView::True,snap_tmp:bqTable:snapshot:True,v_tmp:bqView::True",
+            $"a claimed short-lived view, snapshot, materialized view and external table complete with their own kind and subtype ({kinds})");
+        search.Forget(id);
     }
 
     /// <summary>The overlay: the claimed short-lived tables a listing left out, filled the same way by pass 1 and the single-unit

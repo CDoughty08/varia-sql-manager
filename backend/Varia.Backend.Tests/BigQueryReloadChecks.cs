@@ -86,7 +86,7 @@ internal static class BigQueryReloadChecks
             if (OnObjects is not null) await OnObjects(project, dataset, token);
             if (FailObjects?.Invoke(project, dataset) is { } failure) throw failure;
             if (!Projects.TryGetValue(project, out var sets) || !sets.TryGetValue(dataset, out var items)) throw new RequestException("NOT_FOUND", "Not found.");
-            var listed = items.Where(item => item.Kind is "TABLE" or "VIEW").Select(item => new TableList.TablesData
+            var listed = items.Where(item => item.Kind is not ("ROUTINE" or "MODEL")).Select(item => new TableList.TablesData
             {
                 TableReference = new() { ProjectId = project, DatasetId = dataset, TableId = item.Name }, Type = item.Kind, CreationTime = item.Created, ExpirationTime = item.Expires
             }).ToList();
