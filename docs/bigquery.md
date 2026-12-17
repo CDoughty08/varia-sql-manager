@@ -306,12 +306,12 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
   over the tab's Dataset box. Values read in an earlier session (expired or ended) are dropped with it.
 
   Every query result run in the session carries what the query bar shows (`BigQuerySessionInfo`): the default project
-  and dataset as last read, the temp tables the session's statements created and dropped (from `ddlTargetTable`, the
-  first 64 named, 256 tracked) and the transaction. Completion in the tab suggests those temp tables by name where a
+  and dataset as last read, the temp tables the session's statements created and did not drop (from `ddlTargetTable`,
+  the first 64 named, 256 tracked) and the transaction. Completion in the tab suggests those temp tables by name where a
   table name goes, bare or after `_SESSION.`, until the session ends (names only: the index never reads their columns).
-  While the session sets another project or a dataset, the Dataset box
-  shows the effective default (`project.dataset`, or `<no default dataset>` when Varia sends none) with **Reset**, which
-  runs `SET @@dataset_project_id = NULL` and `SET @@dataset_id = NULL` in the session and reads them back
+  While the session sets another project or a dataset, the Dataset box shows the effective default (`project.dataset`,
+  or `<no default dataset>` when Varia sends none) with **Reset**, which runs `SET @@dataset_project_id = NULL` and
+  `SET @@dataset_id = NULL` in the session and reads them back
   (`bigquery.resetSessionDefaults`; also BigQuery: Reset Session Default Project and Dataset in the palette); the status
   bar's Dataset segment follows. The **Session chip** beside the estimate counts what the session holds that a fresh run
   would not (another project, a dataset, each temp table, an open or unknown transaction); its popover lists them, holds
