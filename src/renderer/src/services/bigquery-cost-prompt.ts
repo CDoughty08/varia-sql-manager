@@ -2,6 +2,7 @@ import { formatBytes, formatDollars } from '../../../shared/bigquery/cost'
 import { incompleteText, pricedBytes, type CostPrompt } from '../../../shared/bigquery/dry-run'
 import type { SettingKey, SettingValue } from '../../../shared/settings/catalog'
 import { SnapshotStore } from '../core/store'
+import { PromptPresenters } from './tab-prompts'
 import { isQueryDocument } from '../documents'
 import type { DocumentService } from './documents'
 import type { CostOptOutScope, CostPromptAnswer, CostPromptRequest } from './bigquery-cost'
@@ -174,7 +175,7 @@ export class CostPromptService extends SnapshotStore<CostPromptSnapshot> {
   private readonly focused = new Set<number>()
   private readonly focusRequests = new Set<number>()
   private readonly hostsTab: (tabId: string) => boolean
-  private readonly presenters = new Map<string, Set<() => boolean>>()
+  private readonly presenters = new PromptPresenters()
   private next = 0
   private disposed = false
   /** The scope last chosen for Don't ask again, which the next prompt's dropdown starts on (this session only). */
@@ -237,22 +238,10 @@ export class CostPromptService extends SnapshotStore<CostPromptSnapshot> {
   takeFocusRequest(id: number): boolean { return this.focusRequests.delete(id) }
   /** A query drawn in a window registers whether its prompt would be seen there now (`onScreen`): the query is in view, in
    *  the window the user is in. Returns the unregister. */
-  present(tabId: string, onScreen: () => boolean): () => void {
-    let set = this.presenters.get(tabId)
-    if (!set) this.presenters.set(tabId, set = new Set())
-    const own = set
-    own.add(onScreen)
-    return () => {
-      own.delete(onScreen)
-      if (!own.size && this.presenters.get(tabId) === own) this.presenters.delete(tabId)
-    }
-  }
+  present(tabId: string, onScreen: () => boolean): () => void { return this.presenters.present(tabId, onScreen) }
   /** Whether this query's prompt would be seen where it is drawn: false for a tab not in view, a window the user is not
-   *  in, or the main window showing SSIS Studio (`watchCostPromptNotices` then tells the user where they are). */
-  onScreen(tabId: string): boolean {
-    for (const check of this.presenters.get(tabId) ?? []) if (safe(check, false)) return true
-    return false
-  }
+   *  in, or the main window showing SSIS Studio (`watchPromptNotices` then tells the user where they are). */
+  onScreen(tabId: string): boolean { return this.presenters.onScreen(tabId) }
   /** Checks every prompt on screen again, after something other than an answer may have made it moot: Don't ask again
    *  turned off for a tab or a connection elsewhere, or a cost setting changed in Tools › Options. */
   recheck(): void {

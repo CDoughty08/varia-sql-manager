@@ -441,11 +441,13 @@ export default function App() {
     prevWorkspaceRef.current = activeWorkspace
     const activeLayer = activeWorkspace === 'ssis' ? ssisLayerRef.current : sqlLayerRef.current
     if (!activeLayer) return
+    // A prompt's notice (Show) asked for its query's prompt, not the focus remembered here.
+    if (workbench.workspace.takeReturnFocus()?.()) return
     const current = document.activeElement
     if (current instanceof HTMLElement && activeLayer.contains(current)) return
     const remembered = lastFocusByWorkspaceRef.current[activeWorkspace]
     if (remembered && remembered.isConnected && activeLayer.contains(remembered)) {
-      // A query waiting at its cost prompt gives focus to the prompt; its editor is inert.
+      // A query waiting at its own prompt gives focus to the prompt; its editor is inert.
       focusInPlace(remembered)
       return
     }
@@ -455,7 +457,7 @@ export default function App() {
       const fallback = activeLayer.querySelector<HTMLElement>('[data-ssis-solution-explorer] [tabindex="0"], [data-ssis-solution-explorer], button:not(:disabled), [tabindex="0"]')
       fallback?.focus()
     }
-  }, [activeWorkspace, documents])
+  }, [activeWorkspace, documents, workbench.workspace])
   const liveConnectionId = useServiceSelector(workbench.connections, list => {
     const connection = activeConnectionId ? list.find(item => item.id === activeConnectionId) : undefined
     return isLiveConnection(connection) ? connection.id : undefined
@@ -629,8 +631,8 @@ export default function App() {
     modalGuardRef.current = guard
     return () => { modalGuardRef.current = null; guard.dispose() }
   }, [])
-  // Dialogs over the main window (MultiExecuteDialog, a cost prompt that belongs to no tab, Disconnect, Recovery, etc.; a
-  // query's own cost prompt shows over its editor, in its window, instead): one opened while
+  // Dialogs over the main window (a safety, Run Mode or cost prompt that belongs to no tab, Disconnect, Recovery, etc.; a
+  // query's own prompts show over its editor, in its window, instead): one opened while
   // working in any popout (panel or OS query window) brings the main window to the front so the popout never looks frozen.
   // Watch direct modal containers (subtree: false) in SQL Workbench so grid scroll & editor DOM churn never sweeps the DOM.
   useEffect(() => {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent } from 'react'
-import { focusInPlace, focusQueryCostPrompt, isElement, isNode, waitingQueryOf } from '../core/focus'
+import { focusInPlace, focusQueryPrompt, isElement, isNode, waitingQueryOf } from '../core/focus'
 import type { PageVisibility } from '../live/LiveService'
 import type { WindowRegistry } from '../core/windows'
 import type { NotificationService, NotificationSnapshot, Toast, ToastSeverity } from '../core/notifications'
@@ -44,8 +44,8 @@ export function focusToastOwner(owner: Document, editor?: { getContainerDomNode(
   if (owner.defaultView?.closed || owner.visibilityState === 'hidden') return
   const visible = (node: HTMLElement) => node.ownerDocument === owner && node.isConnected && !node.closest('[inert], [hidden]') && node.checkVisibility?.({ visibilityProperty: true }) !== false
   const container = editor?.getContainerDomNode()
-  // A query that waits at its cost prompt: the prompt.
-  if (container?.ownerDocument === owner && focusQueryCostPrompt(waitingQueryOf(container), { raise: false })) return
+  // A query that waits at its own prompt: the prompt.
+  if (container?.ownerDocument === owner && focusQueryPrompt(waitingQueryOf(container), { raise: false })) return
   if (editor && container && visible(container)) { editor.focus(); return }
   for (const selector of ['.editor-groups .dv-active-group [role="tab"][aria-selected="true"]', '[data-pane-focus]', '.popout-dock', '.workspace-layer[data-active="true"] button:not(:disabled)']) {
     for (const target of owner.querySelectorAll<HTMLElement>(selector)) {

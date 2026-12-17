@@ -323,15 +323,15 @@ describe('refined 2-line DocumentTab', () => {
       expect(said().every(text => text.includes('Executing')), tab.name).toBe(true)
       let answer!: Promise<unknown>
       await act(async () => { answer = costPrompts.ask({ prompt: { kind: 'threshold', bytes: 2 ** 34 }, connection: 'c', thresholdBytes: 2 ** 33, prices: true, tabId: tab.id }) })
-      expect(view.host.querySelector('.tab-cost-prompt'), tab.name).not.toBeNull()
-      expect(view.host.querySelector('.tab-cost-prompt')?.getAttribute('aria-label') ?? marks().join(), tab.name).toContain('Waiting for cost confirmation')
+      expect(view.host.querySelector('.tab-prompt-waiting'), tab.name).not.toBeNull()
+      expect(view.host.querySelector('.tab-prompt-waiting')?.getAttribute('aria-label') ?? marks().join(), tab.name).toContain('Waiting for cost confirmation')
       for (const text of said()) {
         expect(text, tab.name).toContain('Waiting for cost confirmation')
         expect(text, tab.name).not.toContain('Executing')
       }
       // Answered while the query still runs: Executing again.
       await act(async () => { costPrompts.answer(costPrompts.shownFor(tab.id)!.id, { run: true }); await answer })
-      expect(view.host.querySelector('.tab-cost-prompt'), tab.name).toBeNull()
+      expect(view.host.querySelector('.tab-prompt-waiting'), tab.name).toBeNull()
       expect(said().every(text => text.includes('Executing') && !text.includes('Waiting for cost confirmation')), tab.name).toBe(true)
       snapshot.mockRestore()
     }

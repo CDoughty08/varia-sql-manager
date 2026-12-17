@@ -73,7 +73,7 @@ interface TabBookmarks {
 export class BookmarkService extends SnapshotStore<BookmarkSnapshot> implements Disposable {
   private readonly tabs = new Map<string, TabBookmarks>()
   private readonly subscription: Disposable
-  /** `waiting`: whether a query waits at its cost prompt; a bookmark in it goes to the prompt, leaving its caret alone. */
+  /** `waiting`: whether a query waits at its own prompt; a bookmark in it goes to the prompt, leaving its caret alone. */
   constructor(private readonly documents: BookmarkDocuments, events: Pick<EventBus, 'subscribe'>, private readonly waiting: (tabId: string) => boolean = () => false) {
     super({ counts: {} })
     this.subscription = events.subscribe(event => {

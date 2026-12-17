@@ -2,11 +2,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { StrictMode, act, createElement, useLayoutEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
-import BigQueryCostPrompt, { QueryCostPrompt, promptStatusOf, useTabCostPrompt } from '../src/renderer/src/BigQueryCostPrompt'
+import BigQueryCostPrompt, { QueryCostPrompt, useTabCostPrompt } from '../src/renderer/src/BigQueryCostPrompt'
+import { promptStatusOf } from '../src/renderer/src/query-prompt-focus'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { CostPromptService, multiCostPromptText, promptTurnLockFor, type MultiProjectCostPromptRequest } from '../src/renderer/src/services/bigquery-cost-prompt'
-import { focusInPlace, focusQueryCostPrompt, promptHoldsTab, returnFocusTo } from '../src/renderer/src/core/focus'
+import { focusInPlace, focusQueryPrompt, promptHoldsTab, returnFocusTo } from '../src/renderer/src/core/focus'
 import { guardModals, syncModalInert } from '../src/renderer/src/core/modal-guard'
 import { focusedEditor } from '../src/renderer/src/editor/actions'
 import { costPromptNoticeKey } from '../src/renderer/src/services/cost-prompt-notices'
@@ -109,7 +110,7 @@ function mountQuery(workbench: Workbench, tabId: string, doc: Document = documen
 }
 
 /** The window's live region its query prompts speak into. */
-const statusRegion = () => document.querySelector<HTMLElement>('[data-cost-prompt-status][role="status"][aria-live="polite"][aria-atomic="false"]')!
+const statusRegion = () => document.querySelector<HTMLElement>('[data-query-prompt-status][role="status"][aria-live="polite"][aria-atomic="false"]')!
 
 const button = (form: HTMLFormElement, label: string) => [...form.querySelectorAll('button')].find(item => item.textContent?.trim() === label)!
 
@@ -771,7 +772,7 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
     // Without scrolling its layer to Cancel at its foot: its title and cost stay in view.
     expect(focus).toHaveBeenLastCalledWith({ preventScroll: true })
     elsewhere.focus()
-    expect(focusQueryCostPrompt(view.host(), { raise: false })).toBe(true)
+    expect(focusQueryPrompt(view.host(), { raise: false })).toBe(true)
     expect(focus).toHaveBeenLastCalledWith({ preventScroll: true })
     focus.mockRestore()
     await act(async () => { view.form()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
@@ -1059,7 +1060,7 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
     expect(notifications.dismissByKey).not.toHaveBeenCalled()
     // Focus it takes quietly in a window the user is not in leaves the notice: it is how they hear of the prompt.
     const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
-    focusQueryCostPrompt(view.host(), { raise: false })
+    focusQueryPrompt(view.host(), { raise: false })
     expect(document.activeElement).toBe(button(view.form()!, 'Cancel'))
     expect(notifications.dismissByKey).not.toHaveBeenCalled()
     // The user comes to that window: found.
@@ -1070,7 +1071,7 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
     // Focus put there in the window the user is in: found at once.
     notifications.dismissByKey.mockClear()
     document.body.focus()
-    focusQueryCostPrompt(view.host())
+    focusQueryPrompt(view.host())
     expect(notifications.dismissByKey).toHaveBeenCalledWith(costPromptNoticeKey('t1'), { silent: true })
     await act(async () => { button(view.form()!, 'Cancel').click() })
     await expect(answer).resolves.toEqual({ run: false })
@@ -1147,12 +1148,12 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
     expect(document.activeElement).toBe(elsewhere)
     expect(status.textContent).toBe('Query t1: Run this query? Waiting for cost confirmation.')
     // Ctrl+Tab or Go to Query focuses the query: its editor is inert, so the prompt takes focus (SqlEditorHost.focusText).
-    expect(focusQueryCostPrompt(view.host())).toBe(true)
+    expect(focusQueryPrompt(view.host())).toBe(true)
     expect(document.activeElement).toBe(button(view.form()!, 'Cancel'))
     await act(async () => { button(view.form()!, 'Cancel').click() })
     await expect(answer).resolves.toEqual({ run: false })
     expect(status.textContent).toBe('')
-    expect(focusQueryCostPrompt(view.host())).toBe(false)
+    expect(focusQueryPrompt(view.host())).toBe(false)
   })
 
   it('takes focus from a popover its output opened (a column filter), which carries the query as its owner', async () => {

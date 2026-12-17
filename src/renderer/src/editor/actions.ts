@@ -1,11 +1,11 @@
 import type { editor } from 'monaco-editor'
-import { focusQueryCostPrompt, focusWindowOf, waitingQueryOf } from '../core/focus'
+import { focusQueryPrompt, focusWindowOf, waitingQueryOf } from '../core/focus'
 import type { DocumentService } from '../services/documents'
 
 /**
  * The query editor, focused, for a command to act on, or undefined when no editor or document is bound. Menus restore
  * focus before running a command, so focusing again is cheap, and it puts the caret back for a palette run. An editor
- * that waits behind its query's cost prompt is left alone until the prompt is answered: the command goes to the prompt.
+ * that waits behind its query's own prompt (safety, Run Mode or cost) is left alone until the prompt is answered: the command goes to the prompt.
  */
 export function focusedEditor(documents: Pick<DocumentService, 'boundEditor'>): editor.IStandaloneCodeEditor | undefined {
   const target = documents.boundEditor
@@ -15,10 +15,10 @@ export function focusedEditor(documents: Pick<DocumentService, 'boundEditor'>): 
   return target
 }
 
-/** Whether `target` waits behind its query's cost prompt; if so, the prompt takes focus in its place. */
+/** Whether `target` waits behind its query's own prompt; if so, the prompt takes focus in its place. */
 export function promptHolds(target: { getContainerDomNode?(): HTMLElement } | null | undefined): boolean {
   const waiting = waitingQueryOf(target?.getContainerDomNode?.())
-  if (waiting) focusQueryCostPrompt(waiting)
+  if (waiting) focusQueryPrompt(waiting)
   return !!waiting
 }
 

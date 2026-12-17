@@ -38,7 +38,7 @@ export interface BigQueryCostHygieneDeps {
   readonly confirmExpandStar?: (args: ExpandStarConfirmArgs) => Promise<unknown> | void
   readonly notify?: (message: string, severity?: 'info' | 'warning' | 'error') => void
   readonly schedule?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
-  /** Whether the query waits at its BigQuery cost prompt (taking the focus to it): its text and caret stay as they are,
+  /** Whether the query waits at its own prompt (taking the focus to it): its text and caret stay as they are,
    *  for the run it asks about sends the text it had. */
   readonly holds?: (tabId: string) => boolean
 }

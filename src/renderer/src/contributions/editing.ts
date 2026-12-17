@@ -130,7 +130,7 @@ export function editingContribution(workbench: Pick<Workbench, 'commands' | 'doc
         const snippet = snippetById(item.id), current = documents.boundEditor
         const owns = documents.ownsModel ? documents.ownsModel(tabId, current?.getModel()) : current?.getModel() === documents.getModel(tabId)
         if (!snippet || !current?.getModel() || !owns) return
-        // Its query began waiting at its cost prompt meanwhile: its text stays as the run it asks about sends it.
+        // Its query began waiting at its own prompt meanwhile: its text stays as the run it asks about sends it.
         if (promptHolds(current)) return
         focusWindowOf(current.getContainerDomNode?.())
         current.focus()
@@ -213,7 +213,7 @@ export function editingContribution(workbench: Pick<Workbench, 'commands' | 'doc
     commands.register('edit.formatWithProfile', { run: openFormatWithProfile, when: boundModelIsSql }),
     commands.register('editor.toggleWhitespace', { run: () => editorOptions.toggleWhitespace() }),
     commands.register('editor.toggleLineNumbers', { run: () => editorOptions.toggleLineNumbers() }),
-    // An editor waiting behind its query's cost prompt keeps its bookmarks and caret: these go to the prompt.
+    // An editor waiting behind its query's own prompt keeps its bookmarks and caret: these go to the prompt.
     commands.register('edit.toggleBookmark', { run: () => { if (focusedEditor(documents)) bookmarks.toggle() } }),
     commands.register('edit.nextBookmark', { run: () => { if (!promptHolds(documents.boundEditor)) bookmarks.go(1, 'all') } }),
     commands.register('edit.previousBookmark', { run: () => { if (!promptHolds(documents.boundEditor)) bookmarks.go(-1, 'all') } }),

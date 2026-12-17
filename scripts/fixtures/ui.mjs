@@ -1359,10 +1359,14 @@ export const shortcutsTable = dialog => dialog.getByRole('grid', { name: 'Shortc
 export const shortcutsRow = (dialog, title) => shortcutsTable(dialog).getByRole('row').filter({ has: dialog.page().getByText(title, { exact: true }) }).first()
 export const shortcutsSearch = dialog => dialog.getByRole('searchbox', { name: 'Search shortcuts', exact: true })
 export const shortcutsInspector = (dialog, title) => dialog.getByRole('region', { name: `Shortcuts for ${title}`, exact: true })
-/** A query's BigQuery cost prompt, over its editor in whichever window holds it: named "<query>: <title>", so prompts in
- *  several queries can be told apart. */
-export const queryCostPrompt = (target, title = 'Run this query?') =>
+/** A query's own prompt (cost, safety or Run Mode), over its editor in whichever window holds it: named
+ *  "<query>: <title>", so prompts in several queries can be told apart. */
+export const queryPrompt = (target, title) =>
   target.getByRole('dialog', { name: new RegExp(`^.+: ${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) })
+/** A query's BigQuery cost prompt (`queryPrompt`). */
+export const queryCostPrompt = (target, title = 'Run this query?') => queryPrompt(target, title)
+/** A query's safety confirmation (`queryPrompt`). */
+export const querySafetyPrompt = (target, title = 'Confirm Production Execution') => queryPrompt(target, title)
 /** The accessible name of a query's BigQuery cost prompt (`queryCostPrompt`). */
 export const queryCostPromptName = prompt => prompt.evaluate(form => (form.getAttribute('aria-labelledby') ?? '').split(/\s+/).map(id => form.ownerDocument.getElementById(id)?.textContent ?? '').join(' ').trim())
 /** A sheet over the page (Reset All, Import, a conflict): a dialog, or an alert dialog when it refuses. */
@@ -1505,7 +1509,8 @@ export const chartTableCaption = box => box.locator(part.chartTableCaption)
 export const explorerMultiBar = page => page.getByRole('region', { name: 'Multi-server selection', exact: true })
 export const multiTargetTrigger = scope => queryBar(scope).getByRole('group', { name: 'Targets', exact: true }).getByRole('button')
 export const multiTargetPopover = page => page.getByRole('dialog', { name: /^(?:Query|Cross-Engine) Targets$/ })
-export const multiExecuteDialog = page => page.getByRole('dialog', { name: /^Execute across / })
+/** The Run Mode prompt: over its query's editor, named "<query>: Execute across …", or a modal over the main window. */
+export const multiExecuteDialog = page => page.getByRole('dialog', { name: /^(?:.+: )?Execute across / })
 export const multiRunSummary = page => outputPane(page).getByRole('region', { name: 'Multi-server execution summary', exact: true })
 export const messagesFilterBar = page => outputPane(page).getByRole('region', { name: 'Filter messages by server', exact: true })
 export const crossEngineBar = page => page.getByRole('toolbar', { name: 'Cross-Engine editor layout', exact: true })

@@ -66,8 +66,9 @@ the Measurements below with the new baseline.
   language live suite validates real syntax and binding issues, qualified joined completions and diagnostic cache
   refresh against marked fixtures. `grouped-results-smoke.mjs` covers the results' Tabs layout in its own launch because
   `results-smoke.mjs` is near the split guideline; the other results suites pin the Stacked layout by setting.
-  `query-popout-smoke.mjs` covers OS query popout editing, Dockview splits, Cross-Engine auto-stacking, and popped-out
-  Results coordination in one fast stubbed launch beside `popout-smoke.mjs` and `hot-exit-smoke.mjs`.
+  `query-popout-smoke.mjs` covers OS query popout editing, Dockview splits, Cross-Engine auto-stacking, popped-out
+  Results coordination, and each query's cost, safety and Run Mode prompts in its own window in one fast stubbed
+  launch beside `popout-smoke.mjs` and `hot-exit-smoke.mjs`.
   `updates-smoke.mjs` also carries About (Help and palette opening, focus, clipboard, fixed browser destinations, update
   states, restart), the release reader (installed and history, section and scroll preservation, exact-version and
   unavailable, light and dark) and Getting Started (search, lazy routing and focus, fictional samples, live

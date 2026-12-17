@@ -1,4 +1,4 @@
-import { focusQueryCostPrompt, focusWindowOf, pendingFocusedWindow, waitingQueryOf } from '../core/focus'
+import { focusQueryPrompt, focusWindowOf, pendingFocusedWindow, waitingQueryOf } from '../core/focus'
 import { focusHeld } from '../core/modal'
 import { requestFrame, windows } from '../core/windows'
 import type { Workbench } from '../core/workbench'
@@ -80,8 +80,8 @@ export function focusOutput(host: FocusHost, tabId: string, target: Destination 
     const root = output.root(tabId), state = output.get(tabId)
     if (!state.shown || state.view !== view) return true
     if (!root || !output.onScreen(tabId) || root.getAttribute('data-output-panel') !== view && view !== undefined) return false
-    // The output waits, inert, behind its query's cost prompt: the prompt takes the focus.
-    if (focusQueryCostPrompt(waitingQueryOf(root))) return true
+    // The output waits, inert, behind its query's own prompt: the prompt takes the focus.
+    if (focusQueryPrompt(waitingQueryOf(root))) return true
     const fallback = () => takeFocus(root.querySelector<HTMLElement>('[data-output-tab][aria-selected="true"]'))
       || takeFocus(root.querySelector<HTMLElement>('[data-output-hide]'))
     if (target === 'fallback') {

@@ -62,12 +62,15 @@ Each window is a full citizen (`core/windows.ts`, `workbench.attachWindow`):
   focus). An explicit query output reveal can instead call `raisePopout(name, { activateEditor: true })` to restore and
   activate a hidden or background editor. Main accepts only a tracked `varia-editor-<uuid>` for this request. Automatic output changes
   leave window order and focus alone.
+- `raiseMainWindow()` (`varia:main-raise`, trusted IPC, no argument) restores and activates the main window, for an
+  explicit request to show something there while it is minimized (a query prompt notice's **Show**); the page's own
+  `window.focus()` does not restore a minimized window.
 - `closePopout(name)` (`varia:popout-close`, trusted IPC; `anyPopoutWindowName`, refusing dialogs) programmatically closes a tracked panel or editor popout even while main's `holdClose` is holding OS-initiated popout closes during a pending quit or Windows `query-session-end`, preventing blank zombie windows when a user closes a popout tab while a close prompt is open.
 - `windowRects()` (`varia:window-rects`, trusted IPC) returns read-only visible window geometry (`contentBounds`, `bounds`, `zoomFactor`) in top-to-bottom MRU z-order (plus cursor position and mixed-DPI/Wayland flags) for cross-window editor tab drag-and-drop.
 - A dialog over the main window opened from a popout brings the main window to the front (`watchModals` in `App.tsx`, active for both panel and query popouts); closing it
   gives focus back to the popout element that had it, bringing the popout forward (`focusToReturn`, `returnFocusTo`).
-  A query's BigQuery cost prompt is not one of these: it shows over that query's editor, in the query's own window
-  (docs/bigquery.md, Where the prompt shows).
+  A query's own prompts are not among these: its safety confirmation, its Run Mode prompt and its BigQuery cost prompt
+  show over that query's editor, in the query's own window (docs/bigquery.md, Where the prompt shows).
   Native OS prompts and file choosers (`pageDialog` in `src/main/index.ts`) attach to the active editor or panel popout
   (never a transient frameless dialog window, falling back to the main window and restoring the chosen parent if minimized)
   and hold that popout from closing while the dialog is open.
@@ -80,9 +83,13 @@ Text editor documents (SQL queries, Multi-Server and Cross-Engine SELECT tabs, a
 - **Query output travels with its tab.** To put results on another monitor, move the query to that monitor.
   The selected view, size, grid selection and scroll position follow the query back when it docks. Visible
   query windows keep working when the main window shows SSIS Studio. Minimizing a query window hides its
-  outputs independently. Plan History and Compare plans open in the main window. A BigQuery cost prompt travels with
-  its query too: it shows over the query's editor in that window, and each query in each window asks on its own (a
-  same-engine run against two or more targets confirms its cost in the Run Mode dialog over the main window).
+  outputs independently. Plan History and Compare plans open in the main window. A query's prompts travel with it
+  too: the safety confirmation (**Confirm Production Execution** / **Confirm Guarded Execution**), a Multi-Server
+  query's Run Mode prompt (where a same-engine run against two or more BigQuery projects confirms its cost) and the
+  BigQuery cost prompt show over the query's editor in that window. Each query in each window asks on its own, and its
+  tab shows a warning mark while it waits for an answer. One that opens out of sight (behind another tab, behind SSIS
+  Studio, or in a window you are not in or that is minimized) says so in a notification in the window you are in, whose
+  **Show** brings the query and its window forward with focus on the prompt.
 - **Full Dockview editor host.** `EditorAreaController` (`src/renderer/src/editor-groups/EditorArea.tsx`) renders a `<QueryPopoutWindow>` portal hosting a full `<EditorAreaPane>` (Dockview splits, sashes, `TabShelves`, per-query `QueryBar`, Cross-Engine Dual-Dialect Split, and a local window status bar). Monaco 0.58's multi-window `registerMonacoWindow()` and build-time multi-window DOM patches for Monaco 0.58 and Dockview 8.9.0 (`patchedMonacoMultiWindow`, `patchedDockviewMultiWindow` in `electron.vite.config.ts`) keep focus, mouse coordinates, `find-widget`, hover/suggest popups, Go To Line (`Ctrl+G`), and keyboard chords working in every child window. When two documents both report focus, Monaco’s default command lookup can send typing to the first registered editor. The build patch scopes its focused-editor scan and the Smart Enter handler to the window that received input (`WindowRegistry.editorsForInput`). This preserves selections, IME composition and suggestion widgets while switching SQL or SSIS windows or using a native menu.
 - **Cross-window dragging and tear-off.** Dragging a text tab (or whole editor group) past a window edge tears it off into a new OS query window; dragging over another Varia window lights up its live 9-cell docking compass (`DockingGuides`) using `varia:window-rects` MRU hit-testing and drops directly into any split position or empty main editor area. On Linux Wayland (where window screen positions are unavailable), the popout header provides an HTML5 drag handle (`application/x-varia-document`) to dock back into the main window or another popout.
 - **Closing and persistence.** Closing an OS query popout window via `×` / `Alt+F4` docks all of its tabs back into the main window without prompting; closing an individual dirty tab (`×` / `Ctrl+W`) prompts as usual. Hot Exit and `View › Reload Window` persist each OS query window's full Dockview split tree, `tabRows`, active group, and zoom-independent screen DIP bounds in `session.json` (`EditorGroupsLayout.windows`), docking tabs back into the main window automatically if a saved display is disconnected (`onDisplay`).
@@ -159,7 +166,9 @@ is quarantined and the default place used; a file that cannot be read is never o
 ## Limits
 
 - **Custom documents stay in the main window.** Table Designer, Database/Table/BigQuery/SSIS Properties, Activity Monitor, SQL Server Agent documents, Object Search, Help, Plan History and Release Notes remain docked in the main window's editor area; only text documents (SQL queries, Multi-Server and Cross-Engine tabs, and XML/JSON/plan values) pop out into OS query windows (up to 16 OS query windows and 64 total editor groups across all windows).
-- Notifications follow the active workspace or query window. Dialogs shown over the main window bring it to the front; a query's BigQuery cost prompt shows in its query's window instead.
+- Notifications follow the active workspace or query window. Dialogs shown over the main window bring it to the front; a query's safety, Run Mode and BigQuery cost prompts show in its query's window instead.
+- A minimized window counts as out of sight for a query prompt's notice only where the platform reports minimizing;
+  under Wayland it may not, and **Show** may not be able to restore the window.
 - Live charts draw on the main window's animation frames.
 - Object Explorer's status views in a minimized popout keep sampling: only the main window's minimizing is reported.
 - F10 and Alt in a popout go to the system (no menu bar there); the menu bar's access keys work only in the main window.

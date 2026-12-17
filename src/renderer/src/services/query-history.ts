@@ -79,7 +79,7 @@ export interface QueryHistoryServiceOptions {
   readonly connections: QueryHistoryConnectionsAdapter
   readonly settings: QueryHistorySettingsAdapter
   readonly notifications?: Pick<NotificationService, 'notify'>
-  /** Whether a query waits at its BigQuery cost prompt (taking the focus to it): Insert at Caret leaves its text be, for
+  /** Whether a query waits at its own prompt (taking the focus to it): Insert at Caret leaves its text be, for
    *  the run it asks about sends the text it had. */
   readonly holds?: (tabId: string) => boolean
   readonly releaseReceipt?: (removed?: string | ReadonlySet<string>) => void

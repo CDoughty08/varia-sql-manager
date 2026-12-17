@@ -76,10 +76,12 @@ export default function SubDialog({ title, okLabel = 'OK', cancelLabel = 'Cancel
     return () => returnFocusTo(previous)
   }, [ownerDocument])
   // OK disabled while its work runs (Killing…) drops focus to the page: keep it in the dialog, where Tab and Escape work.
+  // An inline dialog that took no focus leaves focus where the user put it.
+  const holdsFocus = useRef(takeFocus)
   useEffect(() => {
     const doc = form.current?.ownerDocument ?? ownerDocument
     const active = doc.activeElement
-    if (okDisabled && form.current && (!active || active === doc.body)) form.current.focus()
+    if (okDisabled && form.current && holdsFocus.current && (!active || active === doc.body)) form.current.focus()
   }, [okDisabled, ownerDocument])
   const keyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     // A portal's events still bubble to the dialog it opened over, which must not also act on them.
@@ -98,7 +100,9 @@ export default function SubDialog({ title, okLabel = 'OK', cancelLabel = 'Cancel
   }
   const formClass = className ? `connection-modal sub-dialog ${className}` : 'connection-modal sub-dialog'
   const dialog = <form ref={form} className={formClass} role={alert && !inline ? 'alertdialog' : 'dialog'} aria-modal={inline ? undefined : 'true'} aria-labelledby={titleId} aria-describedby={describedBy} noValidate tabIndex={-1}
-    onSubmit={event => { event.preventDefault(); event.stopPropagation(); if (!okDisabled) onOk() }} onKeyDown={keyDown}>
+    onSubmit={event => { event.preventDefault(); event.stopPropagation(); if (!okDisabled) onOk() }} onKeyDown={keyDown}
+    onFocus={() => { holdsFocus.current = true }}
+    onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) holdsFocus.current = takeFocus }}>
     <div className="connection-heading"><h2 id={titleId}>{labelPrefix && <span className="visually-hidden">{labelPrefix}: </span>}{title}</h2></div>
     <div className="sub-dialog-body" role={scrollLabel ? 'region' : undefined} aria-label={scrollLabel} tabIndex={scrollLabel ? 0 : undefined}>{children}</div>
     <DialogFooter wrap={inline}

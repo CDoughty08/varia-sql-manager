@@ -74,7 +74,7 @@ export type DockSide = 'left' | 'right' | 'top' | 'bottom'
 /**
  * Undo and Redo act on the focused text field outside the editor, otherwise on the query editor. While a dialog is open
  * they act only on its text fields: the editor behind it must neither change nor take focus out of the dialog. From a
- * text field's context menu they act on that field. An editor waiting behind its query's cost prompt is left alone.
+ * text field's context menu they act on that field. An editor waiting behind its query's own prompt is left alone.
  */
 function edit(
   documents: Workbench['documents'],
@@ -131,7 +131,7 @@ function edit(
   if (modal || !documents.getSnapshot().documents.length || documents.isCustom(targetId)) return
   const editor = (args?.target?.kind === 'editor' ? documents.editorOf?.(targetId) : undefined) ?? documents.boundEditor
   if (!editor || editor.getContainerDomNode?.()?.ownerDocument?.querySelector?.('[aria-modal="true"]')) return
-  // An editor waiting behind its query's cost prompt does not change: the command goes to the prompt.
+  // An editor waiting behind its query's own prompt does not change: the command goes to the prompt.
   if (promptHolds(editor)) return
   focusWindowOf(editor.getContainerDomNode?.())
   editor.focus()

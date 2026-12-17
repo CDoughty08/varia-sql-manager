@@ -1,6 +1,6 @@
 import type { CommandArgs } from '../core/types'
 import type { Workbench } from '../core/workbench'
-import { focusQueryCostPrompt, pendingFocusedWindow, waitingQuery } from '../core/focus'
+import { focusQueryPrompt, pendingFocusedWindow, waitingQuery } from '../core/focus'
 import type { CommandId } from '../../../shared/commands/catalog'
 import { windows } from '../core/windows'
 import { outputOf, type MenuTargetService, type OutputTarget } from '../menus/targets'
@@ -28,7 +28,7 @@ const paneCommands: ReadonlySet<CommandId> = new Set<CommandId>(['window.results
  *  holds them anyway (the query runs). */
 const runCommands: ReadonlySet<CommandId> = new Set<CommandId>(['query.execute', 'query.executeStatementAtCaret', 'editor.inspectQueryHints', 'editor.activateQueryHint', 'editor.previewQueryCte'])
 
-/** Whether a Query Output, pane or run command's query waits behind its BigQuery cost prompt, which then takes the focus:
+/** Whether a Query Output, pane or run command's query waits behind its own prompt (safety, Run Mode or cost), which then takes the focus:
  *  its output waits, inert, as it was, and opens nothing over the prompt, as its editor's commands go to the prompt
  *  (`promptHolds`). */
 export function outputHeld({ documents, menuTargets }: Pick<Workbench, 'documents' | 'menuTargets'>, id: CommandId, args?: CommandArgs): boolean {
@@ -37,7 +37,7 @@ export function outputHeld({ documents, menuTargets }: Pick<Workbench, 'document
   // A run is for the query named, else the active one, never an output that happens to hold the focus.
   const tabId = run ? args?.tabId ?? documents.getSnapshot().activeId : commandView(menuTargets, args)?.tabId ?? args?.tabId ?? focusedOutputOwner() ?? documents.getSnapshot().activeId
   const host = tabId ? waitingQuery(tabId) : null
-  if (host) focusQueryCostPrompt(host)
+  if (host) focusQueryPrompt(host)
   return !!host
 }
 

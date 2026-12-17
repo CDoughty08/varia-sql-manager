@@ -46,7 +46,7 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
   private readonly modalOpen: () => boolean
   private readonly held: (id: CommandId, args?: CommandArgs) => boolean
   private readonly workspace?: () => WorkspaceId
-  /** `held`: whether something that waits holds the command's target (a query's cost prompt holds its output), taking the
+  /** `held`: whether something that waits holds the command's target (a query's own prompt holds its output), taking the
    *  focus to it; a user's command for it then does nothing. */
   constructor(options: { state?: (workspace?: WorkspaceId) => ContextKeys; modalOpen?: () => boolean; held?: (id: CommandId, args?: CommandArgs) => boolean; workspace?: () => WorkspaceId } = {}) {
     super({ error: '' })

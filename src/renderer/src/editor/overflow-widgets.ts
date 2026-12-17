@@ -1,7 +1,7 @@
 /**
  * Each query editor draws its widgets (hover, suggest, find's overflow) in a node of its own at the body of its document,
  * outside the Dockview stacking contexts (`createQueryEditor`). Kept here by editor element, so what covers an editor (its
- * query's BigQuery cost prompt) can find them.
+ * query's own prompt) can find them.
  */
 const nodes = new Map<HTMLElement, HTMLElement>()
 
