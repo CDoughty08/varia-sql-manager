@@ -29,8 +29,9 @@ internal static partial class CatalogSql
     public const string Prologue = "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 5000; SET DEADLOCK_PRIORITY LOW;\n";
     /// <summary>One declaration list for every statement, so the scope wrapper's text is constant.</summary>
     /// <summary>@ssis_folder and @ssis_project carry the owner's SSIS folder and project, @ssis_catalog the SSIS Catalog's
-    /// database (SSISDB); @kb is the bigint keyset key; @offset is where a page of Peek's module text starts.</summary>
-    public const string Declarations = "@object_schema sysname, @object_name sysname, @k1 sysname, @k2 sysname, @kn int, @take int, @first bit, "
+    /// database (SSISDB); @kb is the bigint keyset key; @offset is where a page of Peek's module text starts. @k1 holds up to 260
+    /// characters: Keyset.NameId's name is an SSIS package's nvarchar(260).</summary>
+    public const string Declarations = "@object_schema sysname, @object_name sysname, @k1 nvarchar(260), @k2 sysname, @kn int, @take int, @first bit, "
         + "@fname nvarchar(400), @fschema nvarchar(400), @fowner nvarchar(400), @d1 date, @d2 date, @ssis_folder nvarchar(128), @ssis_project nvarchar(128), @kb bigint, @ssis_catalog sysname, @offset int, @fcategory nvarchar(400)";
     /// <summary>Runs @stmt in another database without a connection (or pool) per database: the name reaches T-SQL only
     /// through QUOTENAME.</summary>

@@ -99,7 +99,7 @@ export function renderSsisDocs(): string {
     '',
     'Object Explorer serves the catalog as SSMS does, from SQL Server 2016: the server\'s Integration Services Catalogs folder lists the',
     'catalog\'s database when it exists, the catalog lists its folders directly, a folder has Projects and Environments, and a project',
-    'has Packages. Packages list in deployment order (`package_id`), because a package name can be longer than a sysname cursor key; a',
+    'has Packages. Folders, projects, environments and packages list by name, as SSMS lists them (packages then by `package_id`); a',
     'package that is not an entry point has the subtype `child`. On SQL Server on Linux the folder says the catalog is not supported. The',
     'kinds, folders and their identity are in docs/object-explorer.md.',
     '',

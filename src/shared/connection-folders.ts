@@ -506,6 +506,22 @@ export function reorderConnectionInFolder(
   return { state: buildState(folders, assignments, itemOrder), moved: true }
 }
 
+/** Which half of a row a drag is over: its upper half drops before the row, its lower half after it. */
+export type DropEdge = 'before' | 'after'
+
+/**
+ * The slot among `keys` with `dragged` left out that a drop lands in, for `reorderConnectionInFolder`,
+ * `assignConnectionToFolder` and `reorderConnectionFolder`: before or after `target`, or last when there is no target
+ * (the space below the last row). Undefined for a drop on the dragged entry itself, which moves nothing.
+ */
+export function connectionDropSlot<T>(keys: readonly T[], dragged: T, target?: { readonly key: T; readonly edge: DropEdge }): number | undefined {
+  const others = keys.filter(key => key !== dragged)
+  if (!target) return others.length
+  if (target.key === dragged) return undefined
+  const at = others.indexOf(target.key)
+  return at < 0 ? others.length : at + (target.edge === 'after' ? 1 : 0)
+}
+
 export function folderIdOfConnection(state: ConnectionFoldersState, memberKey: string | undefined): string | undefined {
   if (!memberKey || !isSafeRecordKey(memberKey)) return undefined
   const folderId = Object.hasOwn(state.assignments, memberKey) ? state.assignments[memberKey] : undefined
