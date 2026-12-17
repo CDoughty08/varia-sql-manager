@@ -1011,42 +1011,7 @@ internal static class IndexDbChecks
             var again = host.Replace(new IndexDbOptions(), IndexDbClose.MoveAside);
             check(again == IndexDbHostState.Damaged && host.Db is null && host.Lock?.Held == true, "and the session's second damaged file gives the store up, keeping the lock");
         }
-        // A store id or key check that is not a blob of its size (a flipped serial type, a crafted file) is damage, replaced once,
-        // rather than an open that fails the same way at every configure. One longer than it can be is never loaded (its bytes are
-        // read first, so a text value that starts with a NUL, which length() counts as empty, is no way past).
-        foreach (var (what, change) in new[]
-        {
-            ("a key check stored as text", "UPDATE meta SET key_check = 'not a blob'"), ("a short store id", "UPDATE meta SET store_id = x'0102'"),
-            ("a 64 MiB key check", "UPDATE meta SET key_check = zeroblob(67108864)"), ("a 64 MiB store id stored as text from a NUL", "UPDATE meta SET store_id = CAST(zeroblob(67108864) AS TEXT)"),
-            // The counter floor's numbers: SQLite sorts text and blobs above every integer, so a mistyped one would win the MAX.
-            ("a counter stored as text", "UPDATE meta SET counter = 'x'"), ("a counter stored as a blob", "UPDATE meta SET counter = x'01'"),
-            ("a counter stored as a fraction", "UPDATE meta SET counter = 1.5"), ("a counter near the top of its range", "UPDATE meta SET counter = 9223372036854775000"),
-            ("a listing number stored as text", "UPDATE units SET listing_seq = 'x' || listing_seq"), ("a generation stored as a blob", "UPDATE units SET generation = x'01'"),
-            ("a mark's number stored as a fraction", "UPDATE units SET last_mark = 0.5"), ("a dropped number near the top of its range", "UPDATE units SET dropped_at = 9223372036854775000")
-        })
-            using (var folder = new Folder())
-            {
-                var keyed = new IndexDbOptions { Mode = IndexDb.EncryptedMode, KeyCheckFor = id => [.. id] };
-                using (var host = await Hosted(folder, keyed)) await InsertUnitAsync(host.Db!, 1, 1, 10);
-                using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = folder.File("index-0.db"), Pooling = false }.ToString()))
-                {
-                    connection.Open();
-                    using var command = connection.CreateCommand();
-                    command.CommandText = change;
-                    command.ExecuteNonQuery();
-                }
-                using var lockForOpen = new IndexDbLock(folder.Path);
-                lockForOpen.TryAcquire();
-                // The open runs on this thread: its managed allocations and SQLite's peak are measured, and reading the 64 MiB value
-                // in either takes 64 MiB, so a bound of half that sits far from both it and the open's own few hundred KiB.
-                IndexDbOpenResult direct = null!;
-                var allocated = IndexStoreChecks.Allocated(() => direct = IndexDb.Open(folder.Path, lockForOpen, new IndexCounter(), keyed));
-                direct.Db?.Shutdown(Settle);
-                lockForOpen.Release();
-                using var reopened = await Hosted(folder, keyed);
-                check(direct.Problem == IndexDbOpenProblem.Damaged && allocated.Managed < 32L * 1024 * 1024 && allocated.Native < 32L * 1024 * 1024 && reopened.Db is { Number: 1 } db && Units(db) == 0 && File.Exists(folder.File(IndexDbFiles.Damaged)),
-                    "a meta row with " + what + " is damage, never loaded or read by SQLite: the file is moved aside and the next number opens (" + direct.Problem + ", " + allocated.Managed / 1024 + " KiB managed, " + allocated.Native / 1024 + " KiB in SQLite)");
-            }
+        await DamagedMeta(check, huge: false);
         // Under no key store, a native library that did not load can't read the file's mode: the file is kept, encrypted or not.
         foreach (var mode in new[] { IndexDb.EncryptedMode, IndexDb.ClearTextMode })
             using (var folder = new Folder())
@@ -1159,6 +1124,56 @@ internal static class IndexDbChecks
             check(state == IndexDbHostState.Off && host.Db is null && !folder.Files.Any(name => name.StartsWith("index-", StringComparison.Ordinal)) && host.Lock?.Held != true,
                 "a replace into a store-less mode deletes the file, lets go of the lock and leaves the host off");
         }
+    }
+
+    /// <summary>The meta rows that hold an oversized value (<paramref name="huge"/>) run alone, in the SqliteMemory suite (in
+    /// <see cref="OfflineSuites.Alone"/>): their bound on SQLite's peak reads its process-wide high-water mark, which another
+    /// lane's SQLite work would raise. The rest run in the IndexDb suite, bounding only this thread's managed allocations.</summary>
+    internal static async Task DamagedMeta(Action<bool, string> check, bool huge)
+    {
+        // A store id or key check that is not a blob of its size (a flipped serial type, a crafted file) is damage, replaced once,
+        // rather than an open that fails the same way at every configure. One longer than it can be is never loaded (its bytes are
+        // read first, so a text value that starts with a NUL, which length() counts as empty, is no way past).
+        // Huge: the row holds an oversized value, whose read the native bound is there to catch.
+        const int Oversized = IndexStoreChecks.OversizedValue;
+        (string What, string Change, bool Huge)[] rows =
+        [
+            ("a key check stored as text", "UPDATE meta SET key_check = 'not a blob'", false), ("a short store id", "UPDATE meta SET store_id = x'0102'", false),
+            ("an oversized key check", $"UPDATE meta SET key_check = zeroblob({Oversized})", true), ("an oversized store id stored as text from a NUL", $"UPDATE meta SET store_id = CAST(zeroblob({Oversized}) AS TEXT)", true),
+            // The counter floor's numbers: SQLite sorts text and blobs above every integer, so a mistyped one would win the MAX.
+            ("a counter stored as text", "UPDATE meta SET counter = 'x'", false), ("a counter stored as a blob", "UPDATE meta SET counter = x'01'", false),
+            ("a counter stored as a fraction", "UPDATE meta SET counter = 1.5", false), ("a counter near the top of its range", "UPDATE meta SET counter = 9223372036854775000", false),
+            ("a listing number stored as text", "UPDATE units SET listing_seq = 'x' || listing_seq", false), ("a generation stored as a blob", "UPDATE units SET generation = x'01'", false),
+            ("a mark's number stored as a fraction", "UPDATE units SET last_mark = 0.5", false), ("a dropped number near the top of its range", "UPDATE units SET dropped_at = 9223372036854775000", false)
+        ];
+        var chosen = rows.Where(row => row.Huge == huge).ToArray();
+        check(chosen.Length == (huge ? 2 : 10), "the damaged meta rows " + (huge ? "that hold oversized values run alone" : "that hold small values run in the lanes") + " (" + chosen.Length + ")");
+        foreach (var (what, change, _) in chosen)
+            using (var folder = new Folder())
+            {
+                var keyed = new IndexDbOptions { Mode = IndexDb.EncryptedMode, KeyCheckFor = id => [.. id] };
+                using (var host = await Hosted(folder, keyed)) await InsertUnitAsync(host.Db!, 1, 1, 10);
+                using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = folder.File("index-0.db"), Pooling = false }.ToString()))
+                {
+                    connection.Open();
+                    using var command = connection.CreateCommand();
+                    command.CommandText = change;
+                    command.ExecuteNonQuery();
+                }
+                using var lockForOpen = new IndexDbLock(folder.Path);
+                lockForOpen.TryAcquire();
+                // The open runs on this thread: its managed allocations are measured, and SQLite's peak too for an oversized value (run
+                // alone). Reading that value in either takes its whole size, so a bound of half sits far from both it and the open's own.
+                IndexDbOpenResult direct = null!;
+                void Open() => direct = IndexDb.Open(folder.Path, lockForOpen, new IndexCounter(), keyed);
+                var allocated = huge ? IndexStoreChecks.Allocated(Open) : (Managed: IndexStoreChecks.ManagedAllocated(Open), Native: 0L);
+                direct.Db?.Shutdown(Settle);
+                lockForOpen.Release();
+                using var reopened = await Hosted(folder, keyed);
+                check(direct.Problem == IndexDbOpenProblem.Damaged && allocated.Managed < Oversized / 2 && allocated.Native < Oversized / 2 && reopened.Db is { Number: 1 } db && Units(db) == 0 && File.Exists(folder.File(IndexDbFiles.Damaged)),
+                    "a meta row with " + what + " is damage, never loaded" + (huge ? " or read by SQLite" : "") + ": the file is moved aside and the next number opens (" + direct.Problem + ", " + allocated.Managed / 1024 + " KiB managed"
+                    + (huge ? ", " + allocated.Native / 1024 + " KiB in SQLite)" : ")"));
+            }
     }
 
     private static async Task Shutdown(Action<bool, string> check)
