@@ -60,6 +60,51 @@ function estimateFixture() {
   return { ...f, onScreen, create, state, characters, fill }
 }
 describe('query orchestration', () => {
+  it.each(['execute', 'parse', 'estimate'] as const)('notifies version observers once for %s on whitespace without clearing previous output', async operation => {
+    const f = fixture()
+    await f.queries.execute()
+    const before = f.queries.getSnapshot()
+    const versions: number[] = []
+    const stop = f.queries.subscribe(() => versions.push(f.queries.executionVersion(f.tab.id)))
+    vi.spyOn(f.documents, 'getExecuteText').mockReturnValue({ sql: ' ', startLine: 1, startColumn: 7 })
+    const skipped = f.queries[operation](f.tab.id)
+    expect(versions).toEqual([2])
+    await skipped
+    expect(versions).toEqual([2])
+    expect(f.queries.getSnapshot()).toBe(before)
+    expect(f.results.begin).toHaveBeenCalledOnce()
+    expect(f.queryApi.execute).toHaveBeenCalledOnce()
+    expect(f.queryApi.estimatePlan).not.toHaveBeenCalled()
+    stop()
+    f.queries.dispose()
+  })
+
+  it('keeps the newer BigQuery run registered when a version listener starts it during a skipped run', async () => {
+    const f = fixture(), pending = deferred<ApiResult<QueryResult>>()
+    Object.assign(f.connection, { providerId: 'bigquery' })
+    const confirmRunningJob = vi.fn<VariaApi['confirmRunningJob']>(async () => ({ ok: true, value: 'cancel' }))
+    Object.assign(f.queryApi, { confirmRunningJob })
+    f.queryApi.execute.mockReturnValueOnce(pending.promise)
+    vi.spyOn(f.documents, 'getExecuteText').mockReturnValueOnce({ sql: ' ', startLine: 1, startColumn: 7 })
+    let newer: Promise<void> | undefined
+    const versions: number[] = []
+    const stop = f.queries.subscribe(() => {
+      versions.push(f.queries.executionVersion(f.tab.id))
+      if (versions.length === 1) newer = f.queries.execute()
+    })
+    await f.queries.execute()
+    stop()
+    expect(versions).toEqual([1, 2])
+    expect(f.queryApi.execute).toHaveBeenCalledOnce()
+    f.results.begin.mock.calls[0][3]?.onJob?.({ type: 'query.job', project: 'example-project', jobId: 'job_1',
+      state: 'running', transaction: 'none', auxiliary: false })
+    await f.queries.closeRunningJob(f.tab.id)
+    expect(confirmRunningJob).toHaveBeenCalledOnce()
+    pending.resolve({ ok: true, value: output() })
+    await newer
+    f.queries.dispose()
+  })
+
   it('announces an estimate only after publishing its outcome and ignores a forgotten request', async () => {
     const f = fixture(), finished: string[] = []
     f.bus.subscribe(event => {

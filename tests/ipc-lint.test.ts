@@ -77,6 +77,8 @@ await import(${JSON.stringify(core)})`
       [join('src', 'shared', 'language-service.ts'), 'languageHoverSchema = z.object(', 'the whole answer, not a member: no hover answers null'],
       [join('src', 'shared', 'language-service.ts'), /^\}\)\.strict\(\)\.nullable\(\)$/, 'the unindented end of languageDefinitionSchema: the whole answer, not a member: no definition answers null'],
       [join('src', 'shared', 'live', 'schema.ts'), 'metrics: z.array(z.number().nullable())', 'array elements, whose nulls the backend keeps'],
+      [join('src', 'shared', 'query-hints', 'facts.ts'), 'types: z.array(hintLabelSchema.nullable())', 'unknown type entries retain their place in the array'],
+      [join('src', 'shared', 'query-hints', 'facts.ts'), 'dataTypes: z.array(dataType.nullable())', 'unknown conversion operands retain their projected column ordinal in the array'],
       [join('src', 'shared', 'settings', 'schema.ts'), 'settingsPatchSchema = z.object(', 'a patch the renderer sends, where null resets a setting'],
       [join('src', 'shared', 'theme', 'choice.ts'), 'themePreviewSchema = z.object(', 'the renderer\'s own value, never a backend answer'],
       [join('src', 'main', 'index.ts'), 'recoveryIds: z.array(', 'array elements of a request the renderer sends'],
@@ -138,8 +140,11 @@ await import(${JSON.stringify(core)})`
   it('checks the backend answers that have a result schema before the renderer sees them', () => {
     const main = readFileSync(join('src', 'main', 'index.ts'), 'utf8')
     const handler = main.slice(main.indexOf("ipcMain.handle('varia:request'"), main.indexOf("handle('varia:explorer-cancel'"))
-    expect(handler.indexOf('result = validateResult(method as RpcMethod, result)')).toBeGreaterThan(handler.indexOf('result = await backend.request('))
-    expect(handler.indexOf('result = validateResult(method as RpcMethod, result)')).toBeLessThan(handler.indexOf('return { ok: true, value: result }'))
+    const request = handler.indexOf('result = await backend.request(')
+    const validation = handler.indexOf('result = validateResult(method as RpcMethod, result, validated)')
+    expect(request).toBeGreaterThanOrEqual(0)
+    expect(validation).toBeGreaterThan(request)
+    expect(validation).toBeLessThan(handler.indexOf('return { ok: true, value: result }'))
   })
   it('offers developer tools in every build, as VS Code does, and keeps the page sandboxed', () => {
     const main = readFileSync(join('src', 'main', 'index.ts'), 'utf8')

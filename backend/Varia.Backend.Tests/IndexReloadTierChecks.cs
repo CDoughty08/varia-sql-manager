@@ -623,29 +623,28 @@ internal static class IndexReloadTierChecks
             var limit = 1_536 * 1024L; // 1.5 MiB: NetBuildAllowance ~336 KiB, HeldBack = 288 KiB
             using var service = NewService(folder, limits: new ObjectIndexLimits { MemoryBytes = limit, NamesReserveBytes = limit / ObjectIndexLimits.NamesReserveShare });
             var id = Guid.NewGuid().ToString();
-            var enteredA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var enteredB = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var maxConcurrentDatasets = 0;
-            var activeDatasets = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+            // Each normal read parks at _t30 until any reader's token is cancelled (CancelOutgrown cancels an outgrown reader's), so in
+            // any schedule both readers hold their other tables' charges at once; after that nothing parks, so read-alone runs through.
+            var outgrew = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var gateTimedOut = 0;
+            var maxActiveReaders = 0;
             var interactiveFloorViolated = 0;
             var minKeepFree = service.Limits.Shares.HeldBack;
 
             source.OnTable = async (_, dataset, table, token) =>
             {
-                activeDatasets.AddOrUpdate(dataset, 1, (_, c) => c + 1);
-                var now = activeDatasets.Count;
+                token.Register(() => outgrew.TrySetResult());
+                var readers = service.BuildCoordinator.ActiveReaders;
                 int prev;
-                while (now > (prev = Volatile.Read(ref maxConcurrentDatasets)))
-                    Interlocked.CompareExchange(ref maxConcurrentDatasets, now, prev);
+                while (readers > (prev = Volatile.Read(ref maxActiveReaders)))
+                    Interlocked.CompareExchange(ref maxActiveReaders, readers, prev);
                 if (service.Budget.Free < minKeepFree)
                     Interlocked.Exchange(ref interactiveFloorViolated, 1);
-                if (dataset == "ds_a" && table.EndsWith("_t30", StringComparison.Ordinal)) enteredA.TrySetResult();
-                else if (dataset == "ds_b" && table.EndsWith("_t30", StringComparison.Ordinal)) enteredB.TrySetResult();
-                // Synchronize both datasets once each has accumulated significant transient details so they contend for NetBuildAllowance.
-                if (table.EndsWith("_t30", StringComparison.Ordinal))
+                if (table.EndsWith("_t30", StringComparison.Ordinal) && !outgrew.Task.IsCompleted)
                 {
-                    try { await Task.WhenAll(enteredA.Task, enteredB.Task).WaitAsync(TimeSpan.FromMilliseconds(500), token); }
-                    catch (TimeoutException) { }
+                    // Bounded only so a Pass 2 that stopped sharing or outgrowing fails the check instead of hanging the suite.
+                    try { await outgrew.Task.WaitAsync(TimeSpan.FromSeconds(60), token); }
+                    catch (TimeoutException) { Interlocked.Exchange(ref gateTimedOut, 1); outgrew.TrySetResult(); }
                 }
             };
 
@@ -655,7 +654,8 @@ internal static class IndexReloadTierChecks
             var uA = service.IndexOf(id)?.Get(Billing + "\u0001ds_a");
             var uB = service.IndexOf(id)?.Get(Billing + "\u0001ds_b");
             check(res.Status.State == "ready"
-                && maxConcurrentDatasets == 2
+                && gateTimedOut == 0
+                && maxActiveReaders >= 2
                 && service.BuildCoordinator.OutgrowCount >= 1
                 && service.BuildCoordinator.ReadAloneCount >= 1
                 && service.BuildCoordinator.ActiveReaders == 0
@@ -663,7 +663,7 @@ internal static class IndexReloadTierChecks
                 && !service.BuildCoordinator.ReadAloneActive
                 && interactiveFloorViolated == 0
                 && uA is { Detailed: true } && uB is { Detailed: true },
-                $"T-4.6a: concurrent BigQuery Pass 2 shares build allowance, outgrows to read-alone, and respects interactive reserve (concurrent={maxConcurrentDatasets}, outgrows={service.BuildCoordinator.OutgrowCount}, readAlone={service.BuildCoordinator.ReadAloneCount}, active={service.BuildCoordinator.ActiveBuildBytes}, floorViolated={interactiveFloorViolated})");
+                $"T-4.6a: concurrent BigQuery Pass 2 shares build allowance, outgrows to read-alone, and respects interactive reserve (gateTimedOut={gateTimedOut}, readers={maxActiveReaders}, outgrows={service.BuildCoordinator.OutgrowCount}, readAlone={service.BuildCoordinator.ReadAloneCount}, active={service.BuildCoordinator.ActiveBuildBytes}, floorViolated={interactiveFloorViolated})");
 
             service.Forget(id);
             await service.Store.Idle();

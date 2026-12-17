@@ -13,7 +13,7 @@ import {
   documentTab, documentTabId, editorGroupForDocument, editorGroups, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
   multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus,
   pinDocumentButton, pressToClose, queryBarButton, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
-  submitConnect, tabNameBox, toolbarButton,
+  queryHintLabels, submitConnect, tabNameBox, toolbarButton,
   queryCostPrompt, queryCostPromptName
 } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
@@ -137,6 +137,19 @@ try {
           return ok({ providers: [{ id: 'sqlserver', configured: true, completion: true, hover: true, refresh: true, diagnostics: true }] })
         case 'language.diagnostics':
           return ok({ version: params.version, items: [], isIncomplete: false })
+        case 'language.queryHints': {
+          const { text, context, families, version } = params
+          const items = []
+          if (text === 'SELECT Quantity AS first_query FROM dbo.Orders' && context.connectionId
+            && context.providerId === 'sqlserver' && families.includes('outputType')) {
+            items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true },
+              { id: 1, ordinal: 1, kind: 'output', scope: 0, form: 'column',
+                span: { start: text.indexOf('Quantity'), end: text.indexOf(' AS') }, aliasEnd: text.indexOf(' FROM'),
+                name: { value: 'first_query', evidence: 'syntax' }, type: { value: { base: 'int' }, evidence: 'index' } })
+          }
+          return ok({ version, provider: context.providerId, items, edges: [], isIncomplete: false, reasons: [],
+            ...context.connectionId ? { attachSequence: 0 } : {} })
+        }
         case 'language.classifySafety': {
           const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
           const sql = String(params?.sql ?? '').trim()
@@ -419,7 +432,7 @@ try {
     await page.keyboard.insertText(sql)
     await page.keyboard.press('F5')
   }
-  await execute(a, 'SELECT 4242 AS first_query')
+  await execute(a, 'SELECT Quantity AS first_query FROM dbo.Orders')
   await expect(gridCell(resultGrid(aOutput), 0, 1)).toBeVisible()
   const initialId = await resultIdOf(resultGrid(aOutput))
   await visible(initialId)
@@ -547,6 +560,15 @@ try {
   await switcher.getByRole('tab', { name: 'SSIS Studio' }).click()
   await visible(aResult)
   await editorTextbox(child).focus()
+  // A popout stays independently active when the main SQL workspace is hidden.
+  const localHint = queryHintLabels(child).filter({ hasText: /^\s*int\s*$/i })
+  await expect(localHint).toBeVisible()
+  await expect(queryHintLabels(page)).toHaveCount(0)
+  const hintBox = await localHint.boundingBox()
+  const windowWidth = await queryPop.evaluate(() => window.innerWidth)
+  await queryPop.screenshot({ path: 'artifacts/query-hints-popout.png', clip: {
+    x: 0, y: 0, width: windowWidth, height: Math.ceil(hintBox.y + hintBox.height + 32)
+  } })
   await queryPop.keyboard.press('F6')
   await expect(resultGrid(detached)).toBeFocused()
   await queryPop.keyboard.press(`${mod}+r`)

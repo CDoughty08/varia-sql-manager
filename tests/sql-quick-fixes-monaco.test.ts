@@ -1,13 +1,46 @@
 // @vitest-environment happy-dom
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { loadMonaco, type LoadedMonaco } from './fixtures/monaco-runtime'
-import { applySingleUndoEdit, computeMinimalTextEdit } from '../src/renderer/src/editor/sql-quick-fixes'
+import { applySingleUndoEdit, computeMinimalTextEdit, SqlQuickFixService, quickFixExpandStarConfirmCommand } from '../src/renderer/src/editor/sql-quick-fixes'
 
 let monaco: LoadedMonaco['monaco']
 
 beforeAll(async () => {
   monaco = (await loadMonaco()).monaco
-}, 30_000)
+}, 120_000)
+
+it('routes a local wildcard through the registered command and undoes it as one model operation', async () => {
+  const sql = 'SELECT x.* FROM (SELECT 1 AS [Order], 2 AS qty) AS x'
+  const host = document.createElement('div')
+  document.body.append(host)
+  const model = monaco.editor.createModel(sql, 'sql')
+  const editor = monaco.editor.create(host, { model, dimension: { width: 720, height: 240 }, minimap: { enabled: false } })
+  const service = new SqlQuickFixService({
+    monaco, api: {},
+    documents: {
+      get: () => undefined, getModel: () => model,
+      languageContext: () => ({ documentId: 'doc', provider: 'sqlserver', database: 'db' })
+    },
+    connections: { get: () => undefined, isLive: () => false, subscribe: () => () => {} }
+  })
+  try {
+    const result = await service.provideCodeActions(model, new monaco.Range(1, 8, 1, 11), {} as never,
+      { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) })
+    const command = result.actions[0].command!
+    expect(command.id).toBe(quickFixExpandStarConfirmCommand)
+    editor.trigger('keyboard', command.id, command.arguments![0])
+    await vi.waitFor(() => expect(model.getValue()).toBe('SELECT x.[Order], x.qty FROM (SELECT 1 AS [Order], 2 AS qty) AS x'))
+    await model.undo()
+    expect(model.getValue()).toBe(sql)
+    expect(model.canUndo()).toBe(false)
+    result.dispose()
+  } finally {
+    service.dispose()
+    editor.dispose()
+    model.dispose()
+    host.remove()
+  }
+})
 
 describe('SqlQuickFixService real Monaco model UTF-16 surrogate pair safety (PR #1001 MF6)', () => {
   it('never splits emoji surrogate pairs on SELECT [🍕] FROM dbo.T AS [🍔]', () => {

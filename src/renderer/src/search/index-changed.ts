@@ -4,6 +4,7 @@ import { isLiveConnection } from '../services/connection-availability'
 import type { ConnectionService } from '../services/connections'
 
 export interface IndexChangedListeners {
+  readonly queryHints?: { indexChanged(event: IndexChangedEvent): void }
   readonly api: Pick<VariaApi, 'onIndexChanged'>
   readonly connections: Pick<ConnectionService, 'get'>
   /** BigQuery completion's hydrate records, lookup cache and jump cache (IndexCompletionService). */
@@ -48,6 +49,7 @@ export function listenIndexChanged(o: IndexChangedListeners): Disposable {
   const receive = (event: IndexChangedEvent) => {
     const connection = o.connections.get(event.connectionId)
     if (!connection || !isLiveConnection(connection) || connection.generation !== event.generation) return
+    o.queryHints?.indexChanged(event)
     switch (event.reason) {
       case 'evicted':
         o.completion.forgetHydrated(event.connectionId, event.generation, event.truncated ? 'all' : event.targets)

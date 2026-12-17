@@ -1,9 +1,10 @@
 import { scriptLimits } from '../shared/scripting/catalog'
 import { parseStoredScriptingOptions, scriptingOptionKeys, type ScriptingOptions } from '../shared/scripting/options'
-import { defaultSettings, settingsLimits, settingTitle, type SettingKey, type SettingsValues } from '../shared/settings/catalog'
+import { defaultSettings, settingKeys, settingsLimits, settingTitle, type SettingKey, type SettingsValues } from '../shared/settings/catalog'
 import { scriptingSettingPrefix } from '../shared/settings/object-explorer'
 import {
-  parseStoredSettings, settingsPatchSchema, storedSettings, withDefaults, type SettingsLoad, type SettingsPatch, type SettingsState, type UnknownSettingValue
+  guardedSettingsPatchSchema, parseStoredSettings, SettingsConflictError, settingsPatchSchema, storedSettings, withDefaults,
+  type SettingsLoad, type SettingsPatch, type SettingsState, type UnknownSettingValue
 } from '../shared/settings/schema'
 import { quarantine, readJsonFile, writeJsonAtomic, type JsonInvalidReason } from './json-file'
 
@@ -125,12 +126,16 @@ export class SettingsStore {
 
   /**
    * Applies a strict patch (`null` resets a key) after earlier work, merging it into what the file holds now, and
-   * resolves to the new state. A patch that changes nothing writes nothing.
+   * resolves to the new state. A guarded patch checks the saved values inside the same serialized operation.
    */
   update(value: unknown): Promise<SettingsState> {
-    const patch = settingsPatchSchema.parse(value)
+    const { patch, expected } = value && typeof value === 'object' && Object.hasOwn(value, 'patch')
+      ? guardedSettingsPatchSchema.parse(value)
+      : { patch: settingsPatchSchema.parse(value), expected: undefined }
+    const keys = Object.keys(patch) as SettingKey[]
     return this.serial(async () => {
       let content: Content, rewrite = false
+      let damaged: readonly SettingKey[] = []
       try {
         const read = await readJsonFile(this.path, settingsLimits.fileBytes)
         if (read.kind === 'missing') {
@@ -138,28 +143,48 @@ export class SettingsStore {
           rewrite = !!this.unsaved
         } else {
           this.established = true
-          this.unsaved = undefined
           const parsed = read.kind === 'ok' ? parseStoredSettings(read.value) : undefined
-          // What a load would quarantine is kept the same way before the file is replaced.
-          if (!parsed || parsed.invalidKeys.length) { await quarantine(this.path); rewrite = true; this.lost(parsed?.invalidKeys) }
+          damaged = parsed?.invalidKeys ?? settingKeys
+          if (!damaged.length) this.unsaved = undefined
           content = parsed ? { overrides: parsed.overrides, unknown: parsed.unknown } : empty
         }
       } catch { throw new Error(unreadableSettings) }
+      if (expected) {
+        // Check before quarantine. A missing override means the default, a damaged one has no known base.
+        const invalid = new Set(damaged)
+        const conflicts = keys.filter(key => invalid.has(key) || (content.overrides[key] ?? defaultSettings[key]) !== expected[key])
+        if (conflicts.length) {
+          // Refresh valid hand edits without applying defaults for damaged keys or moving the file.
+          const overrides = { ...content.overrides }
+          for (const key of damaged) overrides[key] = this.values[key]
+          this.publish({ ...content, overrides })
+          throw new SettingsConflictError(conflicts)
+        }
+      }
+      if (damaged.length) {
+        try { await quarantine(this.path) } catch { throw new Error(unreadableSettings) }
+        rewrite = true
+        this.lost(damaged)
+      }
       const next: Content = { overrides: merged(content.overrides, patch), unknown: content.unknown }
       if (rewrite || !sameOverrides(next.overrides, content.overrides)) {
         // The file may be quarantined by now: what it held stays for the next update, without this patch.
         try { await this.write(next) } catch (error) { if (rewrite) this.unsaved = content; throw error }
         this.unsaved = undefined
       }
-      for (const key of Object.keys(patch) as SettingKey[]) this.reset.delete(key)
+      for (const key of keys) this.reset.delete(key)
       this.loading = Promise.resolve({})
-      if (!this.apply(next)) return this.state()
-      this.revision++
-      const state = this.state()
-      // The file is written; a listener's failure must not report the update as failed.
-      for (const listener of [...this.listeners]) { try { listener(state) } catch (error) { console.error(error) } }
-      return state
+      return this.publish(next)
     })
+  }
+
+  private publish(content: Content): SettingsState {
+    if (!this.apply(content)) return this.state()
+    this.revision++
+    const state = this.state()
+    // A listener's failure must not report the update as failed.
+    for (const listener of [...this.listeners]) { try { listener(state) } catch (error) { console.error(error) } }
+    return state
   }
 
   /** Records what a quarantine lost: `keys`, or every setting when the whole file was invalid. */
