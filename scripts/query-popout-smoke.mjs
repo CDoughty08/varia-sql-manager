@@ -13,7 +13,8 @@ import {
   documentTab, documentTabId, editorGroupForDocument, editorGroups, focusQueryWindow, toasts, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerMultiBar, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
   multiExecuteDialog, multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus,
   pinDocumentButton, pressToClose, queryBarButton, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
-  submitConnect, tabNameBox, toolbarButton
+  submitConnect, tabNameBox, toolbarButton,
+  queryCostPrompt, queryCostPromptName, querySafetyPrompt
 } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
 import { underXvfb } from './fixtures/xvfb.mjs'
@@ -587,7 +588,7 @@ try {
   // shows beside it instead of queueing out of sight. Both are cancelled, so no query.execute is sent.
   await application.evaluate(() => { globalThis.__qpState.dryRunBytes = Math.round(14.6 * 1024 ** 3) })
   const executesBeforeCost = await application.evaluate(() => globalThis.__qpState.executeCalls)
-  const costPrompt = target => target.getByRole('alertdialog', { name: 'Run this query?', exact: true })
+  const costPrompt = target => queryCostPrompt(target)
   const waitingMark = (target, name) => documentTab(target, name).getByRole('img', { name: 'Waiting for cost confirmation', exact: true })
   const newBigQuery = async sql => {
     await toolbarButton(page, 'New query').click()
@@ -610,6 +611,8 @@ try {
   await expect(costPrompt(bqPop)).toBeVisible()
   await expect(costPrompt(bqPop)).toContainText('bq-analytics-01')
   await expect(costPrompt(bqPop)).toContainText('14.60 GiB')
+  // F5 was pressed in its editor, so the prompt takes the keyboard there: its Cancel, in the OS query window's document.
+  await expect(costPrompt(bqPop).getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   await expect(waitingMark(bqPop, popped.name)).toBeVisible()
   await expect(costPrompt(page)).toHaveCount(0)
   await expect(page.locator('[aria-modal="true"]')).toHaveCount(0)
@@ -624,13 +627,18 @@ try {
   await expect(costPrompt(bqPop)).toBeVisible()
   await expect(waitingMark(page, local.name)).toBeVisible()
   await expect(page.locator('[aria-modal="true"]')).toHaveCount(0)
+  await expect(costPrompt(page).getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  // Each is named for its query, so the two can be told apart.
+  expect(await queryCostPromptName(costPrompt(page))).not.toBe(await queryCostPromptName(costPrompt(bqPop)))
 
-  // Cancel each in its own window: both close, neither query runs, and each can execute again.
+  // Cancel each in its own window: main's by Escape (the keyboard goes back to its editor), the popout's by a click. Both
+  // close, neither query runs, and each can execute again.
+  await page.keyboard.press('Escape')
+  await expect(costPrompt(page)).toHaveCount(0)
+  await expect(editorTextbox(localGroup)).toBeFocused()
+  await expect(costPrompt(bqPop)).toBeVisible()
   await costPrompt(bqPop).getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(costPrompt(bqPop)).toHaveCount(0)
-  await expect(costPrompt(page)).toBeVisible()
-  await costPrompt(page).getByRole('button', { name: 'Cancel', exact: true }).click()
-  await expect(costPrompt(page)).toHaveCount(0)
   for (const [target, group, name] of [[bqPop, poppedGroup, popped.name], [page, localGroup, local.name]]) {
     await expect(waitingMark(target, name)).toHaveCount(0)
     await expect(executingMark(documentTab(target, name))).toHaveCount(0)
@@ -644,7 +652,7 @@ try {
 
   // 7. Production's safety confirmation and the Run Mode prompt show over their own query in the window that holds it,
   // never as a main-window modal behind an OS query window, and a second query's confirmation shows beside the first.
-  const safetyPrompt = target => target.getByRole('alertdialog', { name: 'Confirm Production Execution', exact: true })
+  const safetyPrompt = target => querySafetyPrompt(target)
   const safetyMark = (target, name) => documentTab(target, name).getByRole('img', { name: 'Waiting for safety confirmation', exact: true })
   const executesBeforeSafety = await application.evaluate(() => globalThis.__qpState.executeCalls)
   const newSqlQuery = async sql => {
@@ -696,7 +704,7 @@ try {
   expect(await application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(executesBeforeSafety)
 
   // A main-window query's confirmation that opens while main is minimized (a query window is open, so main's page stays
-  // visible) says so in a notification in the query window, whose Show query restores main with focus on the prompt.
+  // visible) says so in a notification in the query window, whose Show restores main with focus on the prompt.
   await application.evaluate(() => { globalThis.__qpState.holdSafety = true })
   try {
     await editorTextbox(guardedLocalGroup).focus()
@@ -711,7 +719,7 @@ try {
       await application.evaluate(() => { globalThis.__qpState.holdSafety = false; globalThis.__qpState.releaseSafety?.(); globalThis.__qpState.releaseSafety = undefined })
       const notice = toasts(safetyPop).filter({ hasText: `${guardedLocal.name} is waiting for safety confirmation.` })
       await expect(notice).toBeVisible()
-      await notice.getByRole('button', { name: 'Show query', exact: true }).click()
+      await notice.getByRole('button', { name: 'Show', exact: true }).click()
       await expect.poll(() => mainWindow.evaluate(win => win.isVisible() && !win.isMinimized())).toBe(true)
       await expect(safetyPrompt(page).getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
     } finally {
@@ -758,7 +766,7 @@ try {
   expect(await application.evaluate(() => globalThis.__qpState.multiCalls)).toBe(multiCallsBefore)
   await dockQueryPopoutBack(multiPop)
   await expect.poll(windowCount).toBe(1)
-  console.log('Query popout checks: safety confirmations and the Run Mode prompt ask over their own query, in its window, side by side; Show query restores a minimized main window onto its prompt.')
+  console.log('Query popout checks: safety confirmations and the Run Mode prompt ask over their own query, in its window, side by side; Show restores a minimized main window onto its prompt.')
 
   expect(await application.evaluate(() => globalThis.__qpState.unhandled)).toEqual([])
   expect(failures).toEqual([])

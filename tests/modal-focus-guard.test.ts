@@ -272,6 +272,46 @@ describe('modal focus guard (fe-kit-menus-settings-2)', () => {
     expect(shell.workbench.hasAttribute('inert')).toBe(false)
   })
 
+  it("moves no caret on OK when its query began waiting at its BigQuery cost prompt meanwhile, and gives the prompt the focus", async () => {
+    const shell = buildAppShell()
+    const guard = guardModals(document)
+    cleanups.push(() => guard.dispose())
+    // The editor as QuerySplit draws it, its query waiting: .query-split-host > .query-split[inert] > editor, + the prompt's layer.
+    const host = shell.workbench.appendChild(document.createElement('div'))
+    host.className = 'query-split-host'
+    const split = host.appendChild(document.createElement('div'))
+    split.className = 'query-split'
+    const container = split.appendChild(document.createElement('div'))
+    const footer = host.appendChild(document.createElement('div')).appendChild(document.createElement('form')).appendChild(document.createElement('div'))
+    footer.parentElement!.parentElement!.className = 'document-prompt-layer'
+    footer.className = 'dialog-footer'
+    const cancel = footer.appendChild(document.createElement('button'))
+    cancel.type = 'button'
+    const mountHost = document.createElement('div')
+    shell.app.append(mountHost)
+    const root = createRoot(mountHost)
+    cleanups.push(() => { act(() => root.unmount()); mountHost.remove() })
+    const model = { getLineCount: () => 20 }
+    const editor = { getModel: () => model, getContainerDomNode: () => container, setPosition: vi.fn(), revealLineInCenterIfOutsideViewport: vi.fn(), focus: vi.fn() }
+    const workbench = {
+      documents: {
+        editorOf: () => editor, activeModel: () => model, focusActive: vi.fn(), boundEditor: editor, getSnapshot: () => ({ activeId: 'tab-1' })
+      },
+      editorDialogs: { closeGoToLine: vi.fn(() => { root.render(null) }) }
+    } as unknown as Workbench
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench, children: createElement(GoToLineDialog, { request: { tabId: 'tab-1', line: 5, lineCount: 20 } }) }))
+    })
+    await vi.waitFor(() => expect(shell.workbench.hasAttribute('inert')).toBe(true))
+    // The dry run comes back over the threshold while the dialog is open.
+    split.inert = true
+    const ok = [...mountHost.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'OK')!
+    await act(async () => { ok.click() })
+    await vi.waitFor(() => expect(document.activeElement).toBe(cancel))
+    expect(editor.setPosition).not.toHaveBeenCalled()
+    expect(editor.focus).not.toHaveBeenCalled()
+  })
+
   it('ensures all 7 previously-missing in-window [aria-modal="true"] dialogs declare tabIndex={-1}', () => {
     const dialogFiles = [
       'src/renderer/src/RecoveryDialog.tsx',

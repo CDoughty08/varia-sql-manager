@@ -37,6 +37,9 @@ export interface BigQueryCostHygieneDeps {
   readonly confirmExpandStar?: (args: ExpandStarConfirmArgs) => Promise<unknown> | void
   readonly notify?: (message: string, severity?: 'info' | 'warning' | 'error') => void
   readonly schedule?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
+  /** Whether the query waits at its own prompt (taking the focus to it): its text and caret stay as they are,
+   *  for the run it asks about sends the text it had. */
+  readonly holds?: (tabId: string) => boolean
 }
 
 interface Entry {
@@ -289,6 +292,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
 
   /** Jumps the editor cursor to `hint`'s location in `tabId`. */
   revealHint(tabId: string, hint: CostHygieneHint): void {
+    if (this.deps.holds?.(tabId)) return
     const entry = this.entries.get(tabId)
     if (!entry || entry.model.isDisposed()) return
     const pos = entry.model.getPositionAt(hint.span.start)
@@ -298,6 +302,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
   /** One-click `Expand SELECT *` for a `select-star-wide` hint, reusing `src/shared/completion/expand-star.ts`.
    *  Routes `capExceeded` (>200 columns) through confirmation rather than blindly splicing, and notifies on any failure. */
   async expandStarHint(tabId: string, hint: CostHygieneHint): Promise<boolean> {
+    if (this.deps.holds?.(tabId)) return false
     const entry = this.entries.get(tabId)
     const target = this.target(tabId)
     if (!entry || !target || entry.model.isDisposed()) {
@@ -325,6 +330,8 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
       this.deps.notify?.('Skipped Expand SELECT * because the query changed.', 'info')
       return false
     }
+    // Its prompt may have opened while the columns were looked up.
+    if (this.deps.holds?.(tabId)) return false
     const start = model.getPositionAt(star.span.start)
     const end = model.getPositionAt(star.span.end)
     const starRange = {

@@ -5,6 +5,7 @@ import type { MonacoEditorOptions } from '../services/editor-options'
 import { editorFontFamily } from '../fonts'
 import { bindExplorerDrop } from '../explorer/drop'
 import { bindPeekCardKey } from '../languages/EditorPeekService'
+import { trackOverflowWidgets } from './overflow-widgets'
 
 /** A query editor: an editor group's Monaco instance, with Tools › Options applied and Object Explorer drops bound. */
 export interface QueryEditorInstance extends Disposable { readonly instance: editor.IStandaloneCodeEditor; contains(target: Node | null): boolean; setVisible(visible: boolean): void }
@@ -66,6 +67,7 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
   const overflow = container.ownerDocument.createElement('div')
   overflow.className = 'monaco-editor editor-overflow-widgets'
   container.ownerDocument.body.appendChild(overflow)
+  const untrack = trackOverflowWidgets(container, overflow)
   const instance = workbench.monaco.editor.create(container, {
     ...defaultEditorOptions,
     model: null,
@@ -134,7 +136,7 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
       ))
     : undefined
   return { instance, contains: target => container.contains(target) || overflow.contains(target), setVisible: value => { visible = value; syncVisibility() },
-    dispose: () => { visibility?.(); pasteFormat?.dispose(); bookmarks?.dispose(); preview?.dispose(); card?.dispose(); definition.dispose(); drop?.dispose(); options.dispose(); model.dispose(); classes.disconnect(); instance.dispose(); overflow.remove() } }
+    dispose: () => { visibility?.(); pasteFormat?.dispose(); bookmarks?.dispose(); preview?.dispose(); card?.dispose(); definition.dispose(); drop?.dispose(); options.dispose(); model.dispose(); classes.disconnect(); instance.dispose(); untrack(); overflow.remove() } }
 }
 
 /** Monaco's Ctrl+hover definition link (`GotoDefinitionAtPositionEditorContribution.ID`). */

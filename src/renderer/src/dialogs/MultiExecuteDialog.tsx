@@ -13,6 +13,7 @@ import DialogFooter from '../kit/DialogFooter'
 import StatusPill from '../kit/StatusPill'
 import { useDialogWindow } from '../popouts/DialogWindow'
 import { useQueryPromptFocus } from '../query-prompt-focus'
+import { runModePromptNoticeKey } from '../services/cost-prompt-notices'
 import { isIncompleteWarningEnabled, promptTurnLockFor } from '../services/bigquery-cost-prompt'
 import {
   runBoundedPool,
@@ -47,6 +48,8 @@ export interface MultiExecuteDialogModalProps {
   /** Drawn over its query's editor and output (`.document-prompt-layer`, `QueryRunModePrompt`) rather than over the whole
    *  window: not `aria-modal`, Tab is not held, and it takes no focus as it opens (its caller places focus). */
   readonly inline?: boolean
+  /** Whose prompt it is, for assistive technology (its query's name), where several can show at once. */
+  readonly labelPrefix?: string
   /** Keeps the choices and finished estimates of a prompt that is drawn again (its query moved to another window, or its
    *  tab was hidden and shown), so it neither forgets them nor runs its dry runs again. */
   readonly drafts?: RunModeDrafts
@@ -146,16 +149,16 @@ export function useTabRunModePrompt(tabId: string): PendingMultiExecutePrompt | 
  * not a modal; its focus follows `useQueryPromptFocus`. `host` is the query's `.query-split-host`, whose `.query-split`
  * the caller makes inert while a prompt shows.
  */
-export function QueryRunModePrompt({ tabId, name, host, estimateBigQuery }: { readonly tabId: string; readonly name: string; readonly host: RefObject<HTMLElement | null>; readonly estimateBigQuery?: BigQueryDryRunEstimator }) {
+export function QueryRunModePrompt({ tabId, name, host, place, estimateBigQuery }: { readonly tabId: string; readonly name: string; readonly host: RefObject<HTMLElement | null>; readonly place?: string; readonly estimateBigQuery?: BigQueryDryRunEstimator }) {
   const service = useOptionalWorkbench()?.multiExecutePrompts
   const shown = useTabRunModePrompt(tabId)
   const spoken = useQueryPromptFocus({
-    tabId, host, shownId: shown?.id, memory: service,
+    tabId, host, place, shownId: shown?.id, memory: service, noticeKey: runModePromptNoticeKey(tabId),
     announce: () => shown ? `${name}: Execute across ${shown.request.targets.length} targets? Waiting for Run Mode choice.` : ''
   })
   return <>
-    <div className="visually-hidden" role="status" aria-live="polite">{spoken}</div>
-    {shown && service && <MultiExecuteDialogModal key={shown.id} request={shown.request} estimateBigQuery={estimateBigQuery} manageReturnFocus={false} inline
+    {spoken}
+    {shown && service && <MultiExecuteDialogModal key={shown.id} request={shown.request} estimateBigQuery={estimateBigQuery} manageReturnFocus={false} inline labelPrefix={name}
       drafts={{ read: () => service.draft<RunModeDraft>(shown.id), write: draft => service.setDraft(shown.id, draft) }}
       onConfirm={choice => service.answer(shown.id, choice)} onCancel={() => service.cancel(shown.id)} />}
   </>
@@ -246,6 +249,7 @@ export function MultiExecuteDialogModal({
   manageReturnFocus = true,
   onBeforeInitialFocus,
   inline,
+  labelPrefix,
   drafts
 }: MultiExecuteDialogModalProps) {
   const { ownerDocument } = useDialogWindow()
@@ -545,7 +549,7 @@ export function MultiExecuteDialogModal({
         <div className="connection-heading multi-exec-heading">
           <div className="multi-exec-title-group">
             <Icon name={isBigQuery ? 'bigquery' : 'server'} className="multi-exec-engine-icon" />
-            <h2 id={titleId}>Execute across {request.targets.length} {engineNoun}</h2>
+            <h2 id={titleId}>{labelPrefix && <span className="visually-hidden">{labelPrefix}: </span>}Execute across {request.targets.length} {engineNoun}</h2>
             {hasProd && (
               <StatusPill
                 variant="tag"

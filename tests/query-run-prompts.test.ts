@@ -5,8 +5,9 @@ import { createRoot } from 'react-dom/client'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import MultiExecuteDialog, { QueryRunModePrompt } from '../src/renderer/src/dialogs/MultiExecuteDialog'
-import { QueryPrompts, useHiddenQueryPromptNotice, useQueryPromptWaiting } from '../src/renderer/src/query-prompts'
-import { focusQueryPrompt, focusWaitingQueryOf } from '../src/renderer/src/query-prompt-focus'
+import { QueryPrompts, useQueryPromptWaiting } from '../src/renderer/src/query-prompts'
+import { focusQueryPrompt, promptOnScreen } from '../src/renderer/src/core/focus'
+import { runModePromptNoticeKey, safetyPromptNoticeKey, showWaitingQuery, watchPromptNotices } from '../src/renderer/src/services/cost-prompt-notices'
 import SafetyGuardDialog from '../src/renderer/src/safety/SafetyGuardDialog'
 import { CostPromptService } from '../src/renderer/src/services/bigquery-cost-prompt'
 import { MultiExecutePromptService, type BigQueryDryRunEstimator, type MultiExecuteChoice, type MultiExecuteDialogRequest, type MultiExecuteTargetItem } from '../src/renderer/src/services/multi-execute'
@@ -207,7 +208,7 @@ describe('TabPromptQueue (per-tab safety and Run Mode prompt queues)', () => {
 })
 
 describe('QuerySafetyPrompt (a query tab\'s safety confirmation, over its own editor)', () => {
-  it('draws in place in its query\'s host as a non-modal alert dialog, marks the tab, and the main window shows no modal', async () => {
+  it('draws in place in its query\'s host as a non-modal dialog named for its query, marks the tab, and the main window shows no modal', async () => {
     const { safetyPrompts, workbench } = makeWorkbench()
     mountModals(workbench)
     const view = mountQuery(workbench, 't1')
@@ -215,15 +216,16 @@ describe('QuerySafetyPrompt (a query tab\'s safety confirmation, over its own ed
     await act(async () => { answer = safetyPrompts.ask(safetyRequest('t1')) })
 
     const form = view.safety()!
-    expect(form.getAttribute('role')).toBe('alertdialog')
+    expect(form.getAttribute('role')).toBe('dialog')
     expect(form.hasAttribute('aria-modal')).toBe(false)
-    expect(form.querySelector('h2')!.textContent).toBe('Confirm Production Execution')
+    expect(form.querySelector('h2')!.textContent).toBe('Query t1: Confirm Production Execution')
+    expect(form.querySelector('h2 .visually-hidden')!.textContent).toBe('Query t1: ')
     expect(form.textContent).toContain('DELETE without WHERE')
     expect(form.parentElement!.classList.contains('document-prompt-layer')).toBe(true)
     expect(form.parentElement!.parentElement).toBe(view.host())
     expect(view.host().querySelector('.query-split')!.hasAttribute('inert')).toBe(true)
     expect(view.host().dataset.waiting).toBe('Waiting for safety confirmation')
-    expect(document.querySelectorAll('[role="alertdialog"]')).toHaveLength(1)
+    expect(document.querySelectorAll('[role="alertdialog"], [role="dialog"]')).toHaveLength(1)
     expect(document.querySelector('[aria-modal]')).toBeNull()
     expect(safetyPrompts.getSnapshot().pending).toBeUndefined()
 
@@ -244,7 +246,7 @@ describe('QuerySafetyPrompt (a query tab\'s safety confirmation, over its own ed
 
     const form = view.safety()!
     expect(form.ownerDocument).toBe(childDoc)
-    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(document.querySelector('[role="alertdialog"], [role="dialog"]')).toBeNull()
     expect(document.querySelector('[aria-modal]')).toBeNull()
     // Production opens on Cancel, so a stray Enter never runs the statement.
     expect(childDoc.activeElement).toBe(button(form, 'Cancel'))
@@ -304,20 +306,11 @@ describe('QuerySafetyPrompt (a query tab\'s safety confirmation, over its own ed
     elsewhere.focus()
     await act(async () => { void safetyPrompts.ask(safetyRequest('t1')) })
     expect(document.activeElement).toBe(elsewhere)
-    expect(view.host().querySelector('[role="status"]')!.textContent).toBe('Query t1: Confirm Production Execution. Waiting for safety confirmation.')
+    // Said into the window's one live region, already there, as the cost prompt's words are.
+    expect(document.querySelector('[data-query-prompt-status] [data-query-prompt-tab="t1"]')!.textContent).toBe('Query t1: Confirm Production Execution. Waiting for safety confirmation.')
     // Coming back to the query (SqlEditorHost.focusText) lands on the prompt's Cancel.
     expect(focusQueryPrompt(view.host())).toBe(true)
     expect(document.activeElement).toBe(button(view.safety()!, 'Cancel'))
-  })
-
-  it('reports a prompt it could not focus (its layer still inert behind another workspace), so focus is tried again', async () => {
-    const { safetyPrompts, workbench } = makeWorkbench()
-    const view = mountQuery(workbench, 't1')
-    await act(async () => { void safetyPrompts.ask(safetyRequest('t1')) })
-    const cancel = button(view.safety()!, 'Cancel')
-    view.editor().blur(); cancel.blur()
-    vi.spyOn(cancel, 'focus').mockImplementation(() => {})
-    expect(focusQueryPrompt(view.host())).toBe(false)
   })
 
   it('leaves focus where it is when a typed-name confirmation opens in a window the user is not in', async () => {
@@ -460,7 +453,7 @@ describe('QueryRunModePrompt focus when a dry run disables the focused control',
   })
 })
 
-describe('WorkspaceService.switchTo focus (Show query from SSIS Studio)', () => {
+describe('WorkspaceService.switchTo focus (a prompt notice Show from SSIS Studio)', () => {
   it('hands the focus asked for to the next drawn switch once, and a later switch drops it', () => {
     const workspace = new WorkspaceService()
     cleanups.push(() => workspace.dispose())
@@ -476,237 +469,127 @@ describe('WorkspaceService.switchTo focus (Show query from SSIS Studio)', () => 
   })
 })
 
-describe('A query prompt that opens while its tab is hidden', () => {
-  function mountNotice(doc: Document = document) {
-    const { safetyPrompts, workbench: base } = makeWorkbench()
-    const notify = vi.fn((_toast: { key: string; message: string; actions: { label: string; run: () => void }[] }) => 1)
-    const dismissByKey = vi.fn(), activate = vi.fn(), focusActive = vi.fn(), revealDocument = vi.fn(() => true)
-    const workspace = new WorkspaceService()
-    cleanups.push(() => workspace.dispose())
-    // The main window's page (LiveService's): hidden when main is minimized, even with query windows open.
-    let pageHidden = false
-    const pageListeners = new Set<() => void>()
-    const page = { hidden: () => pageHidden, subscribe: (listener: () => void) => { pageListeners.add(listener); return () => { pageListeners.delete(listener) } } }
-    const setPageHidden = (hidden: boolean) => { pageHidden = hidden; act(() => { pageListeners.forEach(listener => listener()) }) }
-    const workbench = { ...base, workspace, live: { page }, notifications: { notify, dismissByKey }, editorGroups: { revealDocument }, documents: { ...base.documents, activate, focusActive } } as unknown as Workbench
-    const container = doc.body.appendChild(doc.createElement('div'))
-    const root = createRoot(container)
-    function Probe({ visible, name }: { readonly visible: boolean; readonly name: string }) {
-      const host = useRef<HTMLDivElement>(null)
-      useHiddenQueryPromptNotice('t1', name, visible, host)
-      return createElement('div', { ref: host })
-    }
-    const render = (visible: boolean, name = 'Query t1') => act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Probe, { visible, name }) })) })
-    cleanups.push(() => { act(() => root.unmount()); container.remove() })
-    return { setPageHidden, pageListeners, safetyPrompts, costPrompts: (workbench as unknown as { costPrompts: CostPromptService }).costPrompts, workbench, workspace, notify, dismissByKey, activate, focusActive, revealDocument, render, unmount: () => act(() => root.unmount()) }
-  }
-  const hiddenKey = 'query-prompt-hidden:t1'
-  /** A shown query whose notice and prompts share one host, as QuerySplit draws them. */
-  function mountNoticeQuery(workbench: Workbench) {
-    const container = document.body.appendChild(document.createElement('div'))
-    container.className = 'query-document'
-    const root = createRoot(container)
-    function Query() {
-      const host = useRef<HTMLDivElement>(null)
-      useHiddenQueryPromptNotice('t1', 'Query t1', true, host)
-      return createElement('div', { className: 'query-split-host', ref: host },
-        createElement('div', { className: 'query-split' }), createElement(QueryPrompts, { tabId: 't1', name: 'Query t1', host }))
-    }
-    act(() => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Query) })) })
-    cleanups.push(() => { act(() => root.unmount()); container.remove() })
-    return container
+describe('A safety or Run Mode prompt that opens out of sight', () => {
+  function watch(prompts: SafetyPromptService | MultiExecutePromptService, key: (tabId: string) => string, waitingFor: string) {
+    const toasts = new Map<string, { key?: string; message: string; actions?: readonly { label: string; run: () => void }[] }>()
+    const notifications = { notify: vi.fn((toast: { key?: string; message: string }) => { toasts.set(toast.key!, toast); return 1 }), dismissByKey: vi.fn((k: string) => { toasts.delete(k) }) }
+    const show = vi.fn()
+    const stop = watchPromptNotices({ prompts, notifications, key, waitingFor, name: tabId => `Query ${tabId}`, show })
+    cleanups.push(stop)
+    return { toasts, notifications, show }
   }
 
-  it('says so once in a toast whose Show query reveals and focuses the query, gone once the query shows', async () => {
-    const view = mountNotice()
-    view.render(false)
-    await act(async () => { void view.safetyPrompts.ask(safetyRequest('t1')) })
-    expect(view.notify).toHaveBeenCalledTimes(1)
-    const toast = view.notify.mock.calls[0][0]
-    expect(toast).toMatchObject({ key: hiddenKey, message: 'Query t1 is waiting for safety confirmation.' })
-    expect(toast.actions[0].label).toBe('Show query')
-    // Another query with the same name renames this one: no second toast.
-    view.render(false, 'Query t1 (2)')
-    expect(view.notify).toHaveBeenCalledTimes(1)
-    toast.actions[0].run()
-    expect(view.activate).toHaveBeenCalledWith('t1')
-    expect(view.revealDocument).toHaveBeenCalledWith('t1')
-    expect(view.focusActive).toHaveBeenCalled()
-    view.render(true)
-    expect(view.dismissByKey).toHaveBeenCalledWith(hiddenKey, { silent: true })
-    // Moving away from a prompt the user has seen raises none.
-    view.render(false)
-    expect(view.notify).toHaveBeenCalledTimes(1)
-  })
-
-  it('raises none for a prompt that opens on screen, and drops its toast when the prompt ends or the query closes', async () => {
-    const view = mountNotice()
-    view.render(true)
-    let first!: Promise<boolean>
-    await act(async () => { first = view.safetyPrompts.ask(safetyRequest('t1')) })
-    expect(view.notify).not.toHaveBeenCalled()
-    view.render(false)
-    expect(view.notify).not.toHaveBeenCalled()
-    // Answered while hidden: the next prompt has not been seen.
-    await act(async () => { view.safetyPrompts.cancel(view.safetyPrompts.shownFor('t1')!.id) })
-    await expect(first).resolves.toBe(false)
-    await act(async () => { void view.safetyPrompts.ask(safetyRequest('t1')) })
-    expect(view.notify).toHaveBeenCalledTimes(1)
-    await act(async () => { view.safetyPrompts.cancel(view.safetyPrompts.shownFor('t1')!.id) })
-    expect(view.dismissByKey).toHaveBeenCalledTimes(1)
-    await act(async () => { void view.safetyPrompts.ask(safetyRequest('t1')) })
-    expect(view.notify).toHaveBeenCalledTimes(2)
-    view.unmount()
-    expect(view.dismissByKey).toHaveBeenCalledTimes(2)
-  })
-
-  it('remembers a prompt the user saw when its query is drawn again hidden, as when its window closes', async () => {
-    const view = mountNotice()
-    view.render(true)
-    await act(async () => { void view.safetyPrompts.ask(safetyRequest('t1')) })
-    view.unmount()
-    // The same queue, drawn again hidden by another QuerySplit.
-    const container = document.body.appendChild(document.createElement('div'))
-    const root = createRoot(container)
-    function Probe() {
-      const host = useRef<HTMLDivElement>(null)
-      useHiddenQueryPromptNotice('t1', 'Query t1', false, host)
-      return createElement('div', { ref: host })
-    }
-    act(() => { root.render(createElement(WorkbenchProvider, { workbench: view.workbench, children: createElement(Probe) })) })
-    cleanups.push(() => { act(() => root.unmount()); container.remove() })
-    expect(view.notify).not.toHaveBeenCalled()
-  })
-
-  it('has Show query put focus on the prompt when it is drawn, even before its window comes forward', async () => {
-    const view = mountNotice()
-    view.render(false)
-    await act(async () => { void view.safetyPrompts.ask(safetyRequest('t1')) })
-    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
-    act(() => { view.notify.mock.calls[0][0].actions[0].run() })
-    const query = mountQuery(view.workbench, 't1')
-    expect(document.activeElement).toBe(button(query.safety()!, 'Cancel'))
-  })
-
-  it('counts a minimized main window as hidden through its page, whose document stays visible with query windows open', async () => {
-    const view = mountNotice()
-    view.render(true)
-    // Watched only while the query waits.
-    expect(view.pageListeners.size).toBe(0)
-    view.setPageHidden(true)
-    expect(document.visibilityState).not.toBe('hidden')
-    await act(async () => { void view.safetyPrompts.ask(safetyRequest('t1')) })
-    expect(view.notify).toHaveBeenCalledTimes(1)
-    // Show query restores main through main's own raise: the page's focus cannot restore a minimized window.
-    const raiseMainWindow = vi.fn(async () => ({ ok: true as const, value: undefined }))
-    Object.defineProperty(window, 'varia', { configurable: true, value: { raiseMainWindow } })
-    cleanups.push(() => { Reflect.deleteProperty(window, 'varia') })
-    act(() => { view.notify.mock.calls[0][0].actions[0].run() })
-    expect(raiseMainWindow).toHaveBeenCalledOnce()
-    view.setPageHidden(false)
-    expect(view.dismissByKey).toHaveBeenCalledWith(hiddenKey, { silent: true })
-    expect(view.pageListeners.size).toBe(1)
-    await act(async () => { view.safetyPrompts.cancel(view.safetyPrompts.shownFor('t1')!.id) })
-    expect(view.pageListeners.size).toBe(0)
-  })
-
-  it('leaves no focus request behind for a prompt already drawn when Show query is used', async () => {
-    const view = mountNotice()
-    const container = mountNoticeQuery(view.workbench)
-    act(() => { view.workspace.switchTo('ssis') })
-    await act(async () => { void view.safetyPrompts.ask(safetyRequest('t1')) })
-    expect(container.querySelector('form.safety-guard-dialog')).not.toBeNull()
-    act(() => { view.notify.mock.calls[0][0].actions[0].run() })
-    expect(view.safetyPrompts.focusRequested(view.safetyPrompts.shownFor('t1')!.id)).toBe(false)
-  })
-
-  it('raises the notice for a BigQuery cost prompt too, and its Show query asks that prompt for focus', async () => {
-    const view = mountNotice()
-    view.render(false)
-    await act(async () => {
-      void view.costPrompts.ask({ prompt: { kind: 'threshold', bytes: 20 * 1024 ** 3 }, connection: 'analytics', thresholdBytes: 10 * 1024 ** 3, prices: true, tabId: 't1' })
-    })
-    expect(view.notify).toHaveBeenCalledWith(expect.objectContaining({ key: hiddenKey, message: 'Query t1 is waiting for cost confirmation.' }))
-    act(() => { view.notify.mock.calls[0][0].actions[0].run() })
-    const id = view.costPrompts.getSnapshot().tabs.get('t1')!.id
-    expect(view.costPrompts.focusRequested(id)).toBe(true)
-  })
-
-  it('spends Show query\'s request on the next draw even when focus could not land there', async () => {
-    const view = mountNotice()
-    view.render(false)
-    await act(async () => { void view.safetyPrompts.ask(safetyRequest('t1')) })
-    act(() => { view.notify.mock.calls[0][0].actions[0].run() })
-    const id = view.safetyPrompts.shownFor('t1')!.id
-    expect(view.safetyPrompts.focusRequested(id)).toBe(true)
-    // A main-window modal holds the window inert: nothing in it takes focus.
-    vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(() => {})
-    mountQuery(view.workbench, 't1')
-    expect(view.safetyPrompts.focusRequested(id)).toBe(false)
-  })
-
-  it('counts a minimized query window as hidden', async () => {
-    const popout = document.implementation.createHTMLDocument('Popout')
-    Object.defineProperty(popout, 'visibilityState', { configurable: true, get: () => 'hidden' })
-    const view = mountNotice(popout)
-    view.render(true)
-    await act(async () => { void view.safetyPrompts.ask(safetyRequest('t1')) })
-    expect(view.notify).toHaveBeenCalledTimes(1)
-    Object.defineProperty(popout, 'visibilityState', { configurable: true, get: () => 'visible' })
-    act(() => { popout.dispatchEvent(new Event('visibilitychange')) })
-    expect(view.dismissByKey).toHaveBeenCalledWith(hiddenKey, { silent: true })
-  })
-
-  it('switching back from SSIS Studio focuses the waiting prompt, not the Query Bar control remembered from before', async () => {
+  it('tells the window the user is in, with Show, about a safety prompt whose query is not on screen, and not one that is', async () => {
     const { safetyPrompts, workbench } = makeWorkbench()
-    const view = mountQuery(workbench, 't1')
-    await act(async () => { void safetyPrompts.ask(safetyRequest('t1')) })
-    const queryBarCancel = view.host().closest('.query-document')!.appendChild(document.createElement('button'))
-    expect(focusWaitingQueryOf(queryBarCancel)).toBe(true)
-    expect(document.activeElement).toBe(button(view.safety()!, 'Cancel'))
-    const elsewhere = document.body.appendChild(document.createElement('button'))
-    cleanups.push(() => elsewhere.remove())
-    expect(focusWaitingQueryOf(elsewhere)).toBe(false)
-    // A control of the prompt itself is where the user was: it is restored as it is.
-    expect(focusWaitingQueryOf(button(view.safety()!, 'Run Anyway'))).toBe(false)
+    const { toasts, show } = watch(safetyPrompts, safetyPromptNoticeKey, 'safety confirmation')
+    // Drawn in the window the user is in: the prompt itself is there.
+    mountQuery(workbench, 'shown')
+    await act(async () => { void safetyPrompts.ask(safetyRequest('shown')) })
+    expect(toasts.size).toBe(0)
+    // Its tab not in view (no window draws it): a notice names the query, and Show goes to it.
+    await act(async () => { void safetyPrompts.ask(safetyRequest('hidden')) })
+    const notice = toasts.get(safetyPromptNoticeKey('hidden'))!
+    expect(notice).toMatchObject({ severity: 'warning', autoHide: false, message: 'Query hidden is waiting for safety confirmation.' })
+    notice.actions![0]!.run()
+    expect(show).toHaveBeenCalledWith('hidden')
+    // Answered from elsewhere (its run stopped): the notice goes with it.
+    await act(async () => { safetyPrompts.cancel(safetyPrompts.shownFor('hidden')!.id) })
+    expect(toasts.size).toBe(0)
   })
 
-  it('spends Show query\'s request once the prompt has focus, so drawing it again later takes none', async () => {
-    const view = mountNotice()
-    view.render(false)
-    await act(async () => { void view.safetyPrompts.ask(safetyRequest('t1')) })
-    act(() => { view.notify.mock.calls[0][0].actions[0].run() })
-    const first = mountQuery(view.workbench, 't1')
-    expect(document.activeElement).toBe(button(first.safety()!, 'Cancel'))
-    const id = view.safetyPrompts.shownFor('t1')!.id
-    expect(view.safetyPrompts.focusRequested(id)).toBe(false)
-    // The user moves on to another window; the query is drawn again there later.
-    const elsewhere = document.body.appendChild(document.createElement('input'))
-    cleanups.push(() => elsewhere.remove())
-    elsewhere.focus()
-    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+  it('keeps the notice of a prompt that took focus quietly in a minimized window, where focus was with its query', async () => {
+    const { safetyPrompts, workbench } = makeWorkbench()
+    const notifications = { notify: vi.fn(() => 1), dismissByKey: vi.fn() }
     const popout = document.implementation.createHTMLDocument('Popout')
     vi.spyOn(popout, 'hasFocus').mockReturnValue(false)
-    const again = mountQuery(view.workbench, 't1', popout)
-    expect(popout.activeElement).not.toBe(button(again.safety()!, 'Cancel'))
+    const view = mountQuery({ ...workbench, notifications } as unknown as Workbench, 'pop', popout)
+    view.editor().focus()
+    const { toasts } = watch(safetyPrompts, safetyPromptNoticeKey, 'safety confirmation')
+    await act(async () => { void safetyPrompts.ask(safetyRequest('pop')) })
+    // Focus waits on its Cancel for the user's return, without counting as the user finding it.
+    expect(popout.activeElement).toBe(button(view.safety()!, 'Cancel'))
+    expect(notifications.dismissByKey).not.toHaveBeenCalled()
+    expect(toasts.get(safetyPromptNoticeKey('pop'))?.message).toBe('Query pop is waiting for safety confirmation.')
   })
 
-  it('counts a main-window query behind SSIS Studio as hidden, and Show query switches back with focus on that prompt', async () => {
-    const view = mountNotice()
-    // The query's prompt drawn (inert, behind SSIS Studio) in the same host as its notice.
-    const container = mountNoticeQuery(view.workbench)
-    act(() => { view.workspace.switchTo('ssis') })
-    const remembered = document.body.appendChild(document.createElement('button'))
-    cleanups.push(() => remembered.remove())
-    remembered.focus()
-    await act(async () => { void view.safetyPrompts.ask(safetyRequest('t1')) })
-    expect(view.notify).toHaveBeenCalledTimes(1)
-    act(() => { view.notify.mock.calls[0][0].actions[0].run() })
-    expect(view.workspace.active).toBe('sql')
-    expect(view.dismissByKey).toHaveBeenCalledWith(hiddenKey, { silent: true })
-    // App runs the switch's focus first, once the SQL Workbench is drawn again: the prompt this toast named.
-    expect(view.workspace.takeReturnFocus()?.()).toBe(true)
-    expect(document.activeElement).toBe(button(container.querySelector<HTMLFormElement>('form.safety-guard-dialog')!, 'Cancel'))
-    expect(view.workspace.takeReturnFocus()).toBeUndefined()
+  it('tells a prompt in the main window minimized with query windows open, whose page still reports itself focused', async () => {
+    const { safetyPrompts, workbench } = makeWorkbench()
+    const notifications = { notify: vi.fn(() => 1), dismissByKey: vi.fn() }
+    // LiveService's page: hidden while main is minimized, though its document stays visible and reports focus.
+    const live = { page: { hidden: () => true, subscribe: () => () => {} } }
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const view = mountQuery({ ...workbench, notifications, live } as unknown as Workbench, 't1')
+    view.editor().focus()
+    const { toasts } = watch(safetyPrompts, safetyPromptNoticeKey, 'safety confirmation')
+    await act(async () => { void safetyPrompts.ask(safetyRequest('t1')) })
+    expect(toasts.get(safetyPromptNoticeKey('t1'))?.message).toBe('Query t1 is waiting for safety confirmation.')
+    // Focus waits on Cancel for the user's return, which does not take the notice down.
+    expect(document.activeElement).toBe(button(view.safety()!, 'Cancel'))
+    expect(notifications.dismissByKey).not.toHaveBeenCalled()
+  })
+
+  it('tells a Run Mode prompt in a minimized query window, and takes the notice down once focus finds the prompt', async () => {
+    const { multiExecutePrompts, workbench } = makeWorkbench()
+    const notifications = { notify: vi.fn(() => 1), dismissByKey: vi.fn() }
+    const popout = document.implementation.createHTMLDocument('Popout')
+    Object.defineProperty(popout, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    vi.spyOn(popout, 'hasFocus').mockReturnValue(true)
+    const view = mountQuery({ ...workbench, notifications } as unknown as Workbench, 'pop', popout)
+    const { toasts } = watch(multiExecutePrompts, runModePromptNoticeKey, 'its Run Mode choice')
+    await act(async () => { void multiExecutePrompts.ask(runModeRequest('pop')) })
+    expect(toasts.get(runModePromptNoticeKey('pop'))?.message).toBe('Query pop is waiting for its Run Mode choice.')
+    act(() => { view.runMode()!.querySelector<HTMLInputElement>('input[type="radio"]:checked')!.focus() })
+    expect(notifications.dismissByKey).toHaveBeenCalledWith(runModePromptNoticeKey('pop'), { silent: true })
+  })
+
+  it('has Show put focus on the prompt when it is drawn, even before its window comes forward, and spends the request', async () => {
+    const { safetyPrompts, workbench } = makeWorkbench()
+    await act(async () => { void safetyPrompts.ask(safetyRequest('t1')) })
+    const id = safetyPrompts.shownFor('t1')!.id
+    // Focusing the query (SqlEditorHost.focusText) before its tab is drawn asks its prompt for focus.
+    safetyPrompts.requestFocus('t1')
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    const query = mountQuery(workbench, 't1')
+    expect(document.activeElement).toBe(button(query.safety()!, 'Cancel'))
+    expect(safetyPrompts.takeFocusRequest(id)).toBe(false)
+  })
+
+  it('Show brings back a minimized main window, and from SSIS Studio focuses the waiting prompt once the SQL workspace shows', async () => {
+    const { safetyPrompts, workbench } = makeWorkbench()
+    const view = mountQuery(workbench, 't1')
+    const workspace = new WorkspaceService()
+    cleanups.push(() => workspace.dispose())
+    workspace.switchTo('ssis')
+    await act(async () => { void safetyPrompts.ask(safetyRequest('t1')) })
+    const calls: string[] = []
+    const deps = (windowId: string | undefined) => ({
+      documents: { activate: (id: string) => { calls.push(`activate ${id}`) }, focusActive: () => { calls.push('focus') } },
+      editorGroups: { windowOf: () => windowId },
+      workspace,
+      raiseMain: () => { calls.push('raise main') }
+    })
+    showWaitingQuery(deps(undefined), 't1')
+    expect(calls.splice(0)).toEqual(['raise main', 'activate t1', 'focus'])
+    expect(workspace.active).toBe('sql')
+    // App runs the switch's focus first, once the SQL Workbench is drawn again: the prompt this notice named.
+    expect(workspace.takeReturnFocus()?.()).toBe(true)
+    expect(document.activeElement).toBe(button(view.safety()!, 'Cancel'))
+    // A query in a window of its own: neither the main window nor its workspace changes.
+    workspace.switchTo('ssis')
+    showWaitingQuery(deps('popout-1'), 't1')
+    expect(calls.splice(0)).toEqual(['activate t1', 'focus'])
+    expect(workspace.active).toBe('ssis')
+  })
+
+  it('counts a query out of sight where it is drawn: a minimized or unfocused window, or a hidden workspace', () => {
+    const host = document.body.appendChild(document.createElement('div'))
+    cleanups.push(() => host.remove())
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    expect(promptOnScreen(host)).toBe(true)
+    host.inert = true
+    expect(promptOnScreen(host)).toBe(false)
+    host.inert = false
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    expect(promptOnScreen(host)).toBe(false)
   })
 })

@@ -2,6 +2,9 @@ import { formatBytes, formatDollars } from '../../../shared/bigquery/cost'
 import { incompleteText, pricedBytes, type CostPrompt } from '../../../shared/bigquery/dry-run'
 import type { SettingKey, SettingValue } from '../../../shared/settings/catalog'
 import { SnapshotStore } from '../core/store'
+import { PromptPresenters } from './tab-prompts'
+import { isQueryDocument } from '../documents'
+import type { DocumentService } from './documents'
 import type { CostOptOutScope, CostPromptAnswer, CostPromptRequest } from './bigquery-cost'
 
 type IncompleteWarningSettings = { get<K extends SettingKey>(key: K): SettingValue<K> }
@@ -58,11 +61,15 @@ export interface MultiProjectCostPromptRequest {
   readonly tabId?: string
 }
 
+/** Whether a prompt still asks; `onScreen`: it is on screen now (a recheck), when only whether it asks at all matters (the
+ *  threshold, cap and prices it shows are drawn live), not whether what it was built from changed. */
+export type StillAsks = (onScreen: boolean) => boolean
+
 interface Pending {
   readonly id: number
   readonly request: CostPromptRequest
   readonly resolve: (answer: CostPromptAnswer) => void
-  readonly stillAsks?: () => boolean
+  readonly stillAsks?: StillAsks
   readonly onAnswer?: (answer: CostPromptAnswer) => void
 }
 
@@ -70,7 +77,7 @@ interface PendingMulti {
   readonly id: number
   readonly request: MultiProjectCostPromptRequest
   readonly resolve: (answer: CostPromptAnswer) => void
-  readonly stillAsks?: () => boolean
+  readonly stillAsks?: StillAsks
   readonly onAnswer?: (answer: CostPromptAnswer) => void
 }
 
@@ -166,9 +173,9 @@ export class CostPromptService extends SnapshotStore<CostPromptSnapshot> {
   private readonly tabQueues = new Map<string, QueueItem[]>()
   private readonly drafts = new Map<number, CostPromptDraft>()
   private readonly focused = new Set<number>()
-  private readonly seen = new Set<number>()
-  private readonly requested = new Set<number>()
+  private readonly focusRequests = new Set<number>()
   private readonly hostsTab: (tabId: string) => boolean
+  private readonly presenters = new PromptPresenters()
   private next = 0
   private disposed = false
   /** The scope last chosen for Don't ask again, which the next prompt's dropdown starts on (this session only). */
@@ -180,15 +187,16 @@ export class CostPromptService extends SnapshotStore<CostPromptSnapshot> {
   /** Shows a single-project prompt (after any shown before it in its tab, or with no tab, in the main window); `signal`
    *  (Cancel, or the tab closing) closes it as Cancel would.
    *  `stillAsks` is checked again when a waiting prompt's turn comes, and for a prompt on screen when another prompt's
-   *  answer opts out (Don't ask again): that answer may have made it moot, and it then resolves `moot` without showing
+   *  answer opts out (Don't ask again) or a cost setting changes (`recheck`; with `onScreen` true): that may have made it
+   *  moot, and it then resolves `moot` without showing
    *  (the caller works out what to ask, if anything). `onAnswer` applies an answer (its Don't ask again) before any other
    *  prompt is checked, so that check sees it. */
-  ask(request: CostPromptRequest, signal?: AbortSignal, stillAsks?: () => boolean, onAnswer?: (answer: CostPromptAnswer) => void): Promise<CostPromptAnswer> {
+  ask(request: CostPromptRequest, signal?: AbortSignal, stillAsks?: StillAsks, onAnswer?: (answer: CostPromptAnswer) => void): Promise<CostPromptAnswer> {
     if (this.disposed || signal?.aborted) return Promise.resolve({ run: false })
     return this.enqueue(signal, (id, resolve) => ({ kind: 'single', id, request, resolve, ...this.owner(request.tabId), ...stillAsks ? { stillAsks } : {}, ...onAnswer ? { onAnswer } : {} }))
   }
   /** Shows a single multi-project prompt listing all flagged BigQuery projects together (never stacking N modals). */
-  askMulti(request: MultiProjectCostPromptRequest, signal?: AbortSignal, stillAsks?: () => boolean, onAnswer?: (answer: CostPromptAnswer) => void): Promise<CostPromptAnswer> {
+  askMulti(request: MultiProjectCostPromptRequest, signal?: AbortSignal, stillAsks?: StillAsks, onAnswer?: (answer: CostPromptAnswer) => void): Promise<CostPromptAnswer> {
     if (this.disposed || signal?.aborted || !request.projects.length) return Promise.resolve({ run: false })
     return this.enqueue(signal, (id, resolve) => ({ kind: 'multi', id, request, resolve, ...this.owner(request.tabId), ...stillAsks ? { stillAsks } : {}, ...onAnswer ? { onAnswer } : {} }))
   }
@@ -217,31 +225,39 @@ export class CostPromptService extends SnapshotStore<CostPromptSnapshot> {
   }
   /** Notes whether focus is in the open prompt with this id, so its query, drawn again in another window, takes it back. */
   noteFocus(id: number, inPrompt: boolean): void {
-    // A Show query request is spent once focus is known to be in the prompt, or to have left it.
-    this.requested.delete(id)
     if (inPrompt && this.shown().some(item => item.id === id)) this.focused.add(id)
     else this.focused.delete(id)
   }
   hadFocus(id: number): boolean { return this.focused.has(id) }
-  /** Notes that the open prompt with this id has been on screen, so its query, drawn again hidden, raises no notice. */
-  noteSeen(id: number): void { if (this.shown().some(item => item.id === id)) this.seen.add(id) }
-  wasSeen(id: number): boolean { return this.seen.has(id) }
-  /** Asks the open prompt with this id to take focus when it is next drawn (its notice's Show query). */
-  requestFocus(id: number): void { if (this.shown().some(item => item.id === id)) this.requested.add(id) }
-  focusRequested(id: number): boolean { return this.requested.has(id) }
-  /** The request is for the next draw only, whether or not focus could land there. */
-  spendFocusRequest(id: number): void { this.requested.delete(id) }
+  /** The query was focused while its prompt asks but before it is drawn (its tab just came into view): the prompt takes
+   *  focus as it is drawn (`takeFocusRequest`), though its window may not have the keyboard yet. */
+  requestFocus(tabId: string): void {
+    const shown = this.shownFor(tabId)
+    if (shown) this.focusRequests.add(shown.id)
+  }
+  takeFocusRequest(id: number): boolean { return this.focusRequests.delete(id) }
+  /** A query drawn in a window registers whether its prompt would be seen there now (`onScreen`): the query is in view, in
+   *  the window the user is in. Returns the unregister. */
+  present(tabId: string, onScreen: () => boolean): () => void { return this.presenters.present(tabId, onScreen) }
+  /** Whether this query's prompt would be seen where it is drawn: false for a tab not in view, a window the user is not
+   *  in, or the main window showing SSIS Studio (`watchPromptNotices` then tells the user where they are). */
+  onScreen(tabId: string): boolean { return this.presenters.onScreen(tabId) }
+  /** Checks every prompt on screen again, after something other than an answer may have made it moot: Don't ask again
+   *  turned off for a tab or a connection elsewhere, or a cost setting changed in Tools › Options. */
+  recheck(): void {
+    if (!this.disposed) this.show(true)
+  }
   /** True while the published head of the main window's prompts (those that belong to no tab) still satisfies its
    *  `stillAsks` predicate (e.g. before mounting after waiting on `PromptTurnLock`). */
   headStillValid(): boolean {
     const head = this.windowQueue[0]
-    return !!head && (!head.stillAsks || safe(head.stillAsks))
+    return !!head && (!head.stillAsks || safe(() => head.stillAsks!(false)))
   }
   /** Re-checks the main window's head prompt's `stillAsks` predicate (e.g. when `PromptTurnLock` grants the turn after
    *  another modal closed), resolving moot prompts and advancing the queue without flashing them on screen. */
   revalidate(): void {
     const head = this.windowQueue[0]
-    if (!head || !head.stillAsks || safe(head.stillAsks)) return
+    if (!head || !head.stillAsks || safe(() => head.stillAsks!(false))) return
     this.windowQueue.shift()
     this.forget(head.id)
     head.resolve({ run: true, moot: true })
@@ -263,7 +279,7 @@ export class CostPromptService extends SnapshotStore<CostPromptSnapshot> {
       if (moved) this.show()
     })
   }
-  private forget(id: number): void { this.drafts.delete(id); this.focused.delete(id); this.seen.delete(id); this.requested.delete(id) }
+  private forget(id: number): void { this.drafts.delete(id); this.focused.delete(id); this.focusRequests.delete(id) }
   private owner(tabId: string | undefined): { readonly tabId?: string } {
     return tabId && safe(() => this.hostsTab(tabId), false) ? { tabId } : {}
   }
@@ -306,7 +322,7 @@ export class CostPromptService extends SnapshotStore<CostPromptSnapshot> {
     if (windowShown !== undefined) shownIds.add(windowShown)
     const advance = (queue: QueueItem[]) => {
       let head = queue[0]
-      while (head && (recheckShown || !shownIds.has(head.id)) && head.stillAsks && !safe(head.stillAsks)) {
+      while (head && (recheckShown || !shownIds.has(head.id)) && head.stillAsks && !safe(() => head!.stillAsks!(shownIds.has(head!.id)))) {
         queue.shift()
         this.forget(head.id)
         head.resolve({ run: true, moot: true })
@@ -334,8 +350,7 @@ export class CostPromptService extends SnapshotStore<CostPromptSnapshot> {
     this.tabQueues.clear()
     this.drafts.clear()
     this.focused.clear()
-    this.seen.clear()
-    this.requested.clear()
+    this.presenters.clear()
     for (const item of items) item.resolve({ run: false })
     this.publish({ tabs: noTabs })
     this.clearListeners()
@@ -447,4 +462,14 @@ export function multiCostPromptText(request: MultiProjectCostPromptRequest): Mul
   const optOut = thresholdProjects.length ? `Don't ask again ${projectsScope}` : "Don't warn me about incomplete estimates again"
 
   return { title, sentence, rows, totalText, note, optOut }
+}
+
+/**
+ * The workbench's cost prompts: a query tab shows its own while it is an open query document, and a tab's waiting prompts
+ * move to the main window when it stops being one (it closed, or became another kind, before its run stopped).
+ */
+export function createCostPrompts(documents: Pick<DocumentService, 'get' | 'subscribe'>): { readonly costPrompts: CostPromptService; readonly dispose: () => void } {
+  const costPrompts = new CostPromptService({ hostsTab: tabId => isQueryDocument(documents.get(tabId)) })
+  const homes = documents.subscribe(() => { costPrompts.rehome() })
+  return { costPrompts, dispose: () => { homes() } }
 }

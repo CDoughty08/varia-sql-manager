@@ -1415,12 +1415,20 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .query-split-host { position: relative; flex: 1; min-height: 0; min-width: 0; container: query-document / inline-size; }
 /* A query's own prompt (BigQuery cost, safety confirmation, Run Mode) covers its editor and output only: the Query Bar's
    Cancel, other queries and other windows stay usable. Sized by the query, not the window, so it fits a small query window. */
-.document-prompt-layer { position: absolute; inset: 0; z-index: 8; display: grid; place-items: start center; padding: var(--varia-space-4) var(--varia-space-3); overflow: auto; background: var(--varia-dialog-backdropBackground); }
-.document-prompt-layer > .connection-modal.sub-dialog { width: min(420px, calc(100cqw - 24px)); max-height: none; }
-.document-prompt-layer > .connection-modal.sub-dialog.bigquery-cost-prompt-multi { width: min(500px, calc(100cqw - 24px)); }
-.document-prompt-layer > .connection-modal.multi-execute-dialog { width: min(580px, calc(100cqw - 24px)); max-height: none; }
-.document-prompt-layer > .connection-modal.sub-dialog.safety-guard-dialog { width: min(560px, calc(100cqw - 24px)); }
-.query-split { display: flex; flex-direction: column; height: 100%; width: 100%; isolation: isolate; --sash: 5px; --output-min: var(--varia-bar); }
+.document-prompt-layer { position: absolute; inset: 0; z-index: 8; display: grid; grid-template-columns: minmax(0, 1fr); place-items: start center; padding: var(--varia-space-4) var(--varia-space-3); overflow: auto; background: var(--varia-dialog-backdropBackground); }
+/* Sized against the layer's column (its width less a scrollbar), so a short, narrow query never scrolls sideways; in a narrow
+   query its footer wraps, Cost settings… on a line of its own rather than clipped. */
+.document-prompt-layer > .connection-modal.sub-dialog { width: min(420px, 100%); max-height: none; }
+.document-prompt-layer .dialog-footer > .sub-dialog-status { flex: 1 0 auto; max-width: 100%; }
+.document-prompt-layer > .connection-modal.sub-dialog.bigquery-cost-prompt-multi { width: min(500px, 100%); }
+.document-prompt-layer > .connection-modal.sub-dialog.safety-guard-dialog { width: min(560px, 100%); }
+.document-prompt-layer > .connection-modal.multi-execute-dialog { width: min(580px, 100%); max-height: none; }
+/* A popover the query's output opened outside it waits hidden while the query asks (useQueryPromptFocus). */
+[data-prompt-aside] { visibility: hidden !important; }
+.query-split { display: flex; flex-direction: column; height: 100%; width: 100%; --sash: 5px; --output-min: var(--varia-bar); }
+/* Waiting behind its cost prompt: its editor's and output's own z-indexes (Monaco's find widget, scrollbars) stay under the
+   prompt. Only then: a stacking context would hold Monaco's fixed Quick Fix menu under a neighbouring editor group. */
+.query-split[inert] { isolation: isolate; }
 .query-split > :is(.editor-container, .cross-engine-editor) { flex: 1 1 0; min-width: 0; min-height: 0; }
 .query-output-slot { min-width: 0; min-height: var(--output-min); overflow: clip;
   flex: 0 1 clamp(min(100px, 100% - var(--sash) - 120px), calc((100% - var(--sash)) * var(--below)), max(var(--output-min), 100% - var(--sash) - 120px)); }

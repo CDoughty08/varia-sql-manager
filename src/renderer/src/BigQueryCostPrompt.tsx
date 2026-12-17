@@ -2,11 +2,12 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import { flushSync } from 'react-dom'
 import { gibibytes } from '../../shared/bigquery/dry-run'
 import { focusToReturn, returnFocusTo } from './core/focus'
-import { useQueryPromptFocus } from './query-prompt-focus'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import SubDialog from './dialogs/SubDialog'
 import EnvironmentTag from './EnvironmentTag'
 import type { CostOptOutScope, CostPromptRequest } from './services/bigquery-cost'
+import { costPromptNoticeKey } from './services/cost-prompt-notices'
+import { useQueryPromptFocus } from './query-prompt-focus'
 import { costPromptText, multiCostPromptText, promptTurnLockFor, type CostOptOutScopes, type CostPromptSnapshot, type MultiProjectCostPromptRequest, type QueuedCostPrompt } from './services/bigquery-cost-prompt'
 
 const noopSubscribe = () => () => {}
@@ -124,26 +125,26 @@ export default function BigQueryCostPrompt() {
 /**
  * A query tab's cost prompt (docs/bigquery.md, Cost), drawn over that query's editor and output in whichever window holds
  * it (main, or an OS query window), so it always shows with its query and each query asks on its own. It is not a modal:
- * the rest of the window, other queries and other windows stay usable, and the Query Bar's Cancel stops the run. Its focus
- * follows `useQueryPromptFocus`. `host` is the query's `.query-split-host`, whose `.query-split` the caller makes inert
- * while a prompt shows.
+ * the rest of the window, other queries and other windows stay usable, and the Query Bar's Cancel stops the run. Its focus,
+ * announcement and notice follow `useQueryPromptFocus`. `host` is the query's `.query-split-host`, whose `.query-split`
+ * the caller makes inert while a prompt shows.
  */
-export function QueryCostPrompt({ tabId, name, host }: { readonly tabId: string; readonly name: string; readonly host: RefObject<HTMLElement | null> }) {
+export function QueryCostPrompt({ tabId, name, host, place }: { readonly tabId: string; readonly name: string; readonly host: RefObject<HTMLElement | null>; readonly place?: string }) {
   const { costPrompts } = useWorkbench()
   const shown = useTabCostPrompt(tabId)
   const spoken = useQueryPromptFocus({
-    tabId, host, shownId: shown?.id, memory: costPrompts,
+    tabId, host, place, shownId: shown?.id, memory: costPrompts, noticeKey: costPromptNoticeKey(tabId),
     announce: () => !shown ? '' : `${name}: ${shown.kind === 'single' ? costPromptText(shown.request).title : multiCostPromptText(shown.request).title} Waiting for cost confirmation.`
   })
   return <>
-    <div className="visually-hidden" role="status" aria-live="polite">{spoken}</div>
-    {shown && <ActivePrompt active={activeOf(shown)} inline takeFocus={false} onBeforeInitialFocus={() => {}} />}
+    {spoken}
+    {shown && <ActivePrompt active={activeOf(shown)} inline takeFocus={false} labelPrefix={name} onBeforeInitialFocus={() => {}} />}
   </>
 }
 
 /** Keeps one SubDialog mounted across back-to-back queued prompts so focus never drops to document.body between items.
  *  `inline`: a query tab's prompt, drawn over its editor (`QueryCostPrompt`). */
-function ActivePrompt({ active, onBeforeInitialFocus, inline, takeFocus = true }: { readonly active: ActiveCostPrompt; readonly onBeforeInitialFocus: () => void; readonly inline?: boolean; readonly takeFocus?: boolean }) {
+function ActivePrompt({ active, onBeforeInitialFocus, inline, takeFocus = true, labelPrefix }: { readonly active: ActiveCostPrompt; readonly onBeforeInitialFocus: () => void; readonly inline?: boolean; readonly takeFocus?: boolean; readonly labelPrefix?: string }) {
   const workbench = useWorkbench()
   const { costPrompts, commands, dialogWindows } = workbench
   const settingsSnap = useSyncExternalStore(
@@ -257,7 +258,7 @@ function ActivePrompt({ active, onBeforeInitialFocus, inline, takeFocus = true }
   if (liveActive.kind === 'single') {
     const text = costPromptText(liveActive.request)
     return <SubDialog title={text.title} okLabel="Run" alert describedBy={describedBy} className="bigquery-cost-prompt"
-      manageReturnFocus={false} onBeforeInitialFocus={onBeforeInitialFocus} inline={inline} takeFocus={takeFocus}
+      manageReturnFocus={false} onBeforeInitialFocus={onBeforeInitialFocus} inline={inline} takeFocus={takeFocus} labelPrefix={labelPrefix}
       onOk={() => costPrompts.answer(active.id, runAnswer(text.scopes))} onCancel={() => costPrompts.answer(active.id, { run: false })}
       status={<button type="button" className="link-button" onClick={settings}>Cost settings…</button>}>
       <div id={describedBy} ref={bodyRef}>
@@ -270,7 +271,7 @@ function ActivePrompt({ active, onBeforeInitialFocus, inline, takeFocus = true }
 
   const text = multiCostPromptText(liveActive.request)
   return <SubDialog title={text.title} okLabel="Run" alert describedBy={describedBy} className="bigquery-cost-prompt bigquery-cost-prompt-multi"
-    manageReturnFocus={false} onBeforeInitialFocus={onBeforeInitialFocus} inline={inline} takeFocus={takeFocus}
+    manageReturnFocus={false} onBeforeInitialFocus={onBeforeInitialFocus} inline={inline} takeFocus={takeFocus} labelPrefix={labelPrefix}
     onOk={() => costPrompts.answer(active.id, runAnswer(text.scopes))} onCancel={() => costPrompts.answer(active.id, { run: false })}
     status={<button type="button" className="link-button" onClick={settings}>Cost settings…</button>}>
     <div id={describedBy} ref={bodyRef}>

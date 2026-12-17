@@ -78,7 +78,7 @@ export class WorkspaceService extends SnapshotStore<WorkspaceSnapshot> implement
 
   /**
    * `focus` is where focus goes when the switch is drawn (App runs it before restoring the workspace's last focus): a
-   * query prompt's Show query asks for its prompt there. It is dropped by the next switch.
+   * query prompt's notice (Show) asks for its prompt there. It is dropped by the next switch.
    */
   switchTo(workspace: WorkspaceId, options: { readonly focus?: () => boolean } = {}): boolean {
     const current = this.getSnapshot()

@@ -155,6 +155,22 @@ function pinFixture(local = [descriptor(1), descriptor(2)]) {
   return { ...f, key, container, main, trigger, dialog, submit, delayPin, output: workbench.output, toast: workbench.notifications.notify }
 }
 
+
+/** The query's `.query-split-host` around `output` (in its `.query-split`, inert while the query waits), with its BigQuery cost
+ *  prompt's layer drawn beside it; returns the prompt's Cancel and a way to answer it (the split no longer inert). */
+function promptBeside(output: HTMLElement): HTMLButtonElement & { answer(): void } {
+  const host = document.body.appendChild(document.createElement('div'))
+  host.className = 'query-split-host'
+  const split = host.appendChild(document.createElement('div'))
+  split.className = 'query-split'
+  split.inert = true
+  split.append(output)
+  const layer = host.appendChild(document.createElement('div'))
+  layer.className = 'document-prompt-layer'
+  const cancel = layer.appendChild(document.createElement('button'))
+  return Object.assign(cancel, { answer: () => { split.inert = false } })
+}
+
 describe('Comparison picker ownership', () => {
   it('does not re-render a closed picker for another tab’s results or result memory updates', () => {
     const f = makeFixture()
@@ -177,6 +193,22 @@ describe('Comparison picker ownership', () => {
     act(() => f.results.notify('t2', 'Copied'))
     act(() => resultMemory.change())
     expect(onRender).not.toHaveBeenCalled()
+  })
+
+  it("keeps Pin as Baseline open while its query's BigQuery cost prompt asks: its taking focus, presses anywhere, the window losing focus", () => {
+    const f = pinFixture()
+    f.dialog()!.querySelector<HTMLElement>('input, button')!.focus()
+    const cancel = promptBeside(f.container)
+    act(() => { cancel.focus() })
+    act(() => { cancel.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    act(() => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    act(() => { window.dispatchEvent(new Event('blur')) })
+    expect(f.compare.getSnapshot().pinPicker).toBeDefined()
+    // Answered: a press outside closes it again.
+    cancel.answer()
+    act(() => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    expect(f.compare.getSnapshot().pinPicker).toBeUndefined()
+    cancel.closest('.query-split-host')!.remove()
   })
 
   it('replaces an initially open pin form with a visible, focused Compare dialog in the same output', () => {

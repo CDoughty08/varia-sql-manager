@@ -8,6 +8,7 @@ import { useQueryCommands } from '../QueryBar'
 import Icon from '../Icon'
 import { useTicker } from '../core/useTicker'
 import { observeResize, windowOf } from '../core/windows'
+import { waitingQueryOf } from '../core/focus'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { gridLimits as g } from '../grid/constants'
 import ResultsStack, { stackNeed } from '../grid/ResultsStack'
@@ -344,6 +345,8 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
       box.style.top = top + 'px'
     }
     const outside = (event: Event) => {
+      // Set aside while its query waits at its cost prompt (taking focus, pressed): it comes back after the answer.
+      if (waitingQueryOf(source)) return
       if (!event.composedPath().includes(source) && !event.composedPath().includes(box)) setOpened(false)
     }
     place()

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { focusInPlace } from './core/focus'
 import { createPortal } from 'react-dom'
 import type { BackendHealth, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ProviderId } from '../../shared/providers'
@@ -69,7 +70,6 @@ import Toasts, { focusToastOwner, toastDocument, watchToastWindow } from './kit/
 import NotificationBell from './kit/NotificationBell'
 import StateChipPopover from './kit/StateChipPopover'
 import { minimapVisibilityStore } from './ssis-studio/canvas/minimap-visibility'
-import { focusWaitingQueryOf } from './query-prompt-focus'
 import { connectionDefaults } from '../../shared/connections'
 
 export { statusBarAppearance }
@@ -440,13 +440,14 @@ export default function App() {
     prevWorkspaceRef.current = activeWorkspace
     const activeLayer = activeWorkspace === 'ssis' ? ssisLayerRef.current : sqlLayerRef.current
     if (!activeLayer) return
+    // A prompt's notice (Show) asked for its query's prompt, not the focus remembered here.
     if (workbench.workspace.takeReturnFocus()?.()) return
     const current = document.activeElement
     if (current instanceof HTMLElement && activeLayer.contains(current)) return
     const remembered = lastFocusByWorkspaceRef.current[activeWorkspace]
     if (remembered && remembered.isConnected && activeLayer.contains(remembered)) {
-      if (focusWaitingQueryOf(remembered)) return
-      remembered.focus()
+      // A query waiting at its own prompt gives focus to the prompt; its editor is inert.
+      focusInPlace(remembered)
       return
     }
     if (activeWorkspace === 'sql') {

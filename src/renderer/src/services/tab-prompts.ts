@@ -29,6 +29,29 @@ interface Queued<TRequest, TAnswer> extends TabPrompt<TRequest> {
 const noTabs: ReadonlyMap<string, never> = new Map<string, never>()
 const safe = (check: () => boolean, fallback = true) => { try { return check() } catch { return fallback } }
 
+/** Where each query is drawn, and whether its prompt would be seen there now: a query drawn in a window registers a check
+ *  (`present`), which a prompt queue's `onScreen` asks (docs/popout-windows.md, Query output travels with its tab). */
+export class PromptPresenters {
+  private readonly presenters = new Map<string, Set<() => boolean>>()
+  /** Registers whether this query's prompt is seen where it is drawn now. Returns the unregister. */
+  present(tabId: string, onScreen: () => boolean): () => void {
+    let set = this.presenters.get(tabId)
+    if (!set) this.presenters.set(tabId, set = new Set())
+    const own = set
+    own.add(onScreen)
+    return () => {
+      own.delete(onScreen)
+      if (!own.size && this.presenters.get(tabId) === own) this.presenters.delete(tabId)
+    }
+  }
+  /** Whether any window that draws this query would show its prompt now. */
+  onScreen(tabId: string): boolean {
+    for (const check of this.presenters.get(tabId) ?? []) if (safe(check, false)) return true
+    return false
+  }
+  clear(): void { this.presenters.clear() }
+}
+
 /**
  * The prompts a query's run waits on before it starts (the safety guardrail confirmation, the Run Mode prompt), queued per
  * query tab (docs/popout-windows.md): each tab's prompts show one at a time over that query's editor, in whichever window
@@ -43,8 +66,8 @@ export class TabPromptQueue<TRequest extends { readonly tabId: string }, TAnswer
   private readonly tabQueues = new Map<string, Queued<TRequest, TAnswer>[]>()
   private readonly drafts = new Map<number, unknown>()
   private readonly focused = new Set<number>()
-  private readonly seen = new Set<number>()
-  private readonly requested = new Set<number>()
+  private readonly focusRequests = new Set<number>()
+  private readonly presenters = new PromptPresenters()
   private readonly hostsTab: (tabId: string) => boolean
   private next = 0
   private disposed = false
@@ -122,20 +145,22 @@ export class TabPromptQueue<TRequest extends { readonly tabId: string }, TAnswer
 
   /** Notes whether focus is in the open prompt with this id, so its query, drawn again in another window, takes it back. */
   noteFocus(id: number, inPrompt: boolean): void {
-    // A Show query request is spent once focus is known to be in the prompt, or to have left it.
-    this.requested.delete(id)
     if (inPrompt && this.shownItems().some(item => item.id === id)) this.focused.add(id)
     else this.focused.delete(id)
   }
   hadFocus(id: number): boolean { return this.focused.has(id) }
-  /** Notes that the open prompt with this id has been on screen, so its query, drawn again hidden, raises no notice. */
-  noteSeen(id: number): void { if (this.shownItems().some(item => item.id === id)) this.seen.add(id) }
-  wasSeen(id: number): boolean { return this.seen.has(id) }
-  /** Asks the open prompt with this id to take focus when it is next drawn (its notice's Show query). */
-  requestFocus(id: number): void { if (this.shownItems().some(item => item.id === id)) this.requested.add(id) }
-  focusRequested(id: number): boolean { return this.requested.has(id) }
-  /** The request is for the next draw only, whether or not focus could land there. */
-  spendFocusRequest(id: number): void { this.requested.delete(id) }
+  /** The query was focused while its prompt asks but before it is drawn (its tab just came into view, or its notice's
+   *  Show): the prompt takes focus as it is drawn (`takeFocusRequest`), though its window may not have the keyboard yet. */
+  requestFocus(tabId: string): void {
+    const shown = this.shownFor(tabId)
+    if (shown) this.focusRequests.add(shown.id)
+  }
+  takeFocusRequest(id: number): boolean { return this.focusRequests.delete(id) }
+  /** A query drawn in a window registers whether its prompt would be seen there now. Returns the unregister. */
+  present(tabId: string, onScreen: () => boolean): () => void { return this.presenters.present(tabId, onScreen) }
+  /** Whether this query's prompt would be seen where it is drawn: false for a tab not in view, a window the user is not
+   *  in, or the main window showing SSIS Studio (`watchPromptNotices` then tells the user where they are). */
+  onScreen(tabId: string): boolean { return this.presenters.onScreen(tabId) }
 
   /** Every prompt on screen: the tabs' and the main window's. */
   private shownItems(): Queued<TRequest, TAnswer>[] {
@@ -145,7 +170,7 @@ export class TabPromptQueue<TRequest extends { readonly tabId: string }, TAnswer
     return [...this.windowQueue.slice(0, 1), ...[...this.tabQueues.values()].map(queue => queue[0]!)].filter(item => item && shown.has(item.id))
   }
 
-  private forget(id: number): void { this.drafts.delete(id); this.focused.delete(id); this.seen.delete(id); this.requested.delete(id) }
+  private forget(id: number): void { this.drafts.delete(id); this.focused.delete(id); this.focusRequests.delete(id) }
 
   private queueOf(tabId: string | undefined, create = false): Queued<TRequest, TAnswer>[] | undefined {
     if (tabId === undefined) return this.windowQueue
@@ -204,8 +229,8 @@ export class TabPromptQueue<TRequest extends { readonly tabId: string }, TAnswer
     this.tabQueues.clear()
     this.drafts.clear()
     this.focused.clear()
-    this.seen.clear()
-    this.requested.clear()
+    this.focusRequests.clear()
+    this.presenters.clear()
     this.publish({ tabs: noTabs })
     for (const item of items) item.resolve(this.declined)
     this.clearListeners()

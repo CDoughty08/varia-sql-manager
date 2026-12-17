@@ -1908,7 +1908,7 @@ export interface VariaApi {
    *  activating it by default. Explicit output reveals may activate an editor window. */
   raisePopout(name: string, options?: { readonly activateEditor: true }): Promise<ApiResult<void>>
   /** Restores the main window if minimized or hidden and activates it, for an explicit request to show something there
-   *  (a hidden query prompt's Show query): a page's own `window.focus()` does not restore a minimized window. */
+   *  (a query prompt notice's Show): a page's own `window.focus()` does not restore a minimized window. */
   raiseMainWindow?(): Promise<ApiResult<void>>
   /** Programmatically closes one of the page's popout windows (panel or query editor), bypassing `holdClose` during close prompts. */
   closePopout?(name: string): Promise<ApiResult<void>>

@@ -211,6 +211,21 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
       setStatus({})
     }
   }, [mountKey, platform])
+  // The layout moves under an open funnel's popover (a sash, a group closing, while its query waited at its cost prompt):
+  // it follows its column, not the place the column was when it opened.
+  const funnelOpen = funnel !== undefined
+  useEffect(() => {
+    const frame = frameRef.current
+    if (!funnelOpen || !frame) return
+    const follow = () => setFunnel(current => {
+      const view = viewRef.current
+      if (!current || !view?.canFilter(current.column)) return current
+      const anchor = view.filterAnchor(current.column), was = current.anchor
+      return anchor.left === was.left && anchor.top === was.top && anchor.width === was.width && anchor.height === was.height ? current : { ...current, anchor }
+    })
+    const observer = observeResize(frame, follow)
+    return () => observer.dispose()
+  }, [funnelOpen])
   // A read here that found the result expired is told once, so its other surfaces stop offering loads that cannot work.
   const expiredSeen = !!(status.tileError && status.expired), seen = expired?.seen
   useEffect(() => { if (expiredSeen) seen?.() }, [expiredSeen, seen])

@@ -2,7 +2,7 @@ import type { editor } from 'monaco-editor'
 import type { Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { defaultRules, type Platform, type ResolvedRule } from '../../../shared/commands/keybindings'
-import { focusedEditor } from '../editor/actions'
+import { focusedEditor, promptHolds } from '../editor/actions'
 import { focusWindowOf } from '../core/focus'
 import { caretFindSeed } from '../editor/find-seed'
 import { followEditorBridge, registerEditorBridge, unbindShadowedMonacoChords, type BridgeMonaco } from '../editor/keybinding-bridge'
@@ -130,6 +130,8 @@ export function editingContribution(workbench: Pick<Workbench, 'commands' | 'doc
         const snippet = snippetById(item.id), current = documents.boundEditor
         const owns = documents.ownsModel ? documents.ownsModel(tabId, current?.getModel()) : current?.getModel() === documents.getModel(tabId)
         if (!snippet || !current?.getModel() || !owns) return
+        // Its query began waiting at its own prompt meanwhile: its text stays as the run it asks about sends it.
+        if (promptHolds(current)) return
         focusWindowOf(current.getContainerDomNode?.())
         current.focus()
         snippetController(current).insert(snippet.body, { undoStopBefore: true, undoStopAfter: true })
@@ -211,11 +213,12 @@ export function editingContribution(workbench: Pick<Workbench, 'commands' | 'doc
     commands.register('edit.formatWithProfile', { run: openFormatWithProfile, when: boundModelIsSql }),
     commands.register('editor.toggleWhitespace', { run: () => editorOptions.toggleWhitespace() }),
     commands.register('editor.toggleLineNumbers', { run: () => editorOptions.toggleLineNumbers() }),
-    commands.register('edit.toggleBookmark', { run: () => { focusedEditor(documents); bookmarks.toggle() } }),
-    commands.register('edit.nextBookmark', { run: () => bookmarks.go(1, 'all') }),
-    commands.register('edit.previousBookmark', { run: () => bookmarks.go(-1, 'all') }),
-    commands.register('edit.nextBookmarkInDocument', { run: () => bookmarks.go(1, 'document') }),
-    commands.register('edit.previousBookmarkInDocument', { run: () => bookmarks.go(-1, 'document') }),
+    // An editor waiting behind its query's own prompt keeps its bookmarks and caret: these go to the prompt.
+    commands.register('edit.toggleBookmark', { run: () => { if (focusedEditor(documents)) bookmarks.toggle() } }),
+    commands.register('edit.nextBookmark', { run: () => { if (!promptHolds(documents.boundEditor)) bookmarks.go(1, 'all') } }),
+    commands.register('edit.previousBookmark', { run: () => { if (!promptHolds(documents.boundEditor)) bookmarks.go(-1, 'all') } }),
+    commands.register('edit.nextBookmarkInDocument', { run: () => { if (!promptHolds(documents.boundEditor)) bookmarks.go(1, 'document') } }),
+    commands.register('edit.previousBookmarkInDocument', { run: () => { if (!promptHolds(documents.boundEditor)) bookmarks.go(-1, 'document') } }),
     commands.register('edit.clearBookmarks', { run: () => { bookmarks.clear(); focusedEditor(documents) } }),
     commands.register('edit.quickFix', { run: withEditor(target => { target.trigger('menu', 'editor.action.quickFix', null) }) }),
     commands.register('edit.insertSnippet', { run: pickSnippet('expansion') }),

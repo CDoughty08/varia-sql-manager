@@ -67,6 +67,22 @@ function fixture(o: { count?: number; columns?: Record<number, ResultColumn[]>; 
   return { compare, results, keys, handle, container, draw, popover, button, status, key, unmount }
 }
 
+
+/** The query's `.query-split-host` around `output` (in its `.query-split`, inert while the query waits), with its BigQuery cost
+ *  prompt's layer drawn beside it; returns the prompt's Cancel and a way to answer it (the split no longer inert). */
+function promptBeside(output: HTMLElement): HTMLButtonElement & { answer(): void } {
+  const host = document.body.appendChild(document.createElement('div'))
+  host.className = 'query-split-host'
+  const split = host.appendChild(document.createElement('div'))
+  split.className = 'query-split'
+  split.inert = true
+  split.append(output)
+  const layer = host.appendChild(document.createElement('div'))
+  layer.className = 'document-prompt-layer'
+  const cancel = layer.appendChild(document.createElement('button'))
+  return Object.assign(cancel, { answer: () => { split.inert = false } })
+}
+
 describe('Compare popover', () => {
   it('with one target shows no list, only the two sides, and takes the focus on Compare', () => {
     const view = fixture()
@@ -177,6 +193,45 @@ describe('Compare popover', () => {
     expect(view.compare.getSnapshot().pickers.t1).toBeDefined()
     act(() => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
     expect(view.compare.getSnapshot().pickers.t1).toBeUndefined()
+    view.unmount()
+  })
+
+  it("stays open (set aside, not closed) while its query's BigQuery cost prompt asks: its taking focus, presses anywhere, the window losing focus", () => {
+    const view = fixture()
+    const field = view.popover()!.querySelector<HTMLElement>('button, input')!
+    field.focus()
+    const cancel = promptBeside(view.container)
+    // The prompt takes the focus as it shows.
+    act(() => { cancel.focus() })
+    expect(view.compare.getSnapshot().pickers.t1).toBeDefined()
+    act(() => { cancel.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    expect(view.compare.getSnapshot().pickers.t1).toBeDefined()
+    // Work elsewhere meanwhile: another query's prompt, anywhere in the window, another window.
+    const other = promptBeside(document.createElement('div'))
+    act(() => { other.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    act(() => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    act(() => { window.dispatchEvent(new Event('blur')) })
+    expect(view.compare.getSnapshot().pickers.t1).toBeDefined()
+    // Answered: a press outside closes it again.
+    cancel.answer()
+    act(() => { other.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    expect(view.compare.getSnapshot().pickers.t1).toBeUndefined()
+    other.closest('.query-split-host')!.remove()
+    cancel.closest('.query-split-host')!.remove()
+    view.unmount()
+  })
+
+  it("closes when focus moves on into another query's cost prompt, which stays (not a dialog that gives focus back)", () => {
+    const view = fixture()
+    view.popover()!.querySelector<HTMLElement>('button, input')!.focus()
+    // Another query waits at its prompt, a dialog in its own query's layer.
+    const other = promptBeside(document.createElement('div'))
+    const form = other.parentElement!.appendChild(document.createElement('form'))
+    form.setAttribute('role', 'dialog')
+    form.append(other)
+    act(() => { other.focus() })
+    expect(view.compare.getSnapshot().pickers.t1).toBeUndefined()
+    other.closest('.query-split-host')!.remove()
     view.unmount()
   })
 

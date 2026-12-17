@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react'
-import { isElement, isNode } from '../core/focus'
+import { focusInPlace, focusQueryPrompt, isElement, isNode, waitingQueryOf } from '../core/focus'
 import type { PageVisibility } from '../live/LiveService'
 import type { WindowRegistry } from '../core/windows'
 import type { NotificationService, NotificationSnapshot, Toast, ToastSeverity } from '../core/notifications'
@@ -43,7 +43,10 @@ export function watchToastWindow(registry: Pick<WindowRegistry, 'all' | 'main' |
 export function focusToastOwner(owner: Document, editor?: { getContainerDomNode(): HTMLElement; focus(): void }): void {
   if (owner.defaultView?.closed || owner.visibilityState === 'hidden') return
   const visible = (node: HTMLElement) => node.ownerDocument === owner && node.isConnected && !node.closest('[inert], [hidden]') && node.checkVisibility?.({ visibilityProperty: true }) !== false
-  if (editor && visible(editor.getContainerDomNode())) { editor.focus(); return }
+  const container = editor?.getContainerDomNode()
+  // A query that waits at its own prompt: the prompt.
+  if (container?.ownerDocument === owner && focusQueryPrompt(waitingQueryOf(container), { raise: false })) return
+  if (editor && container && visible(container)) { editor.focus(); return }
   for (const selector of ['.editor-groups .dv-active-group [role="tab"][aria-selected="true"]', '[data-pane-focus]', '.popout-dock', '.workspace-layer[data-active="true"] button:not(:disabled)']) {
     for (const target of owner.querySelectorAll<HTMLElement>(selector)) {
       if (!visible(target)) continue
@@ -146,8 +149,11 @@ export default function Toasts({ snapshot, notifications, writeClipboard = mainC
     if (sibling?.classList.contains('toast')) sibling.focus()
     else {
       const previous = cameFrom.current
-      if (previous?.isConnected && previous.ownerDocument === element.ownerDocument) previous.focus()
-      if (!previous || element.ownerDocument.activeElement !== previous) focusFallback?.()
+      const doc = element.ownerDocument
+      // Where it came from, or that query's own prompt if it now waits at one.
+      if (previous?.isConnected && previous.ownerDocument === doc) focusInPlace(previous, { raise: false })
+      const now = doc.activeElement
+      if (!previous || !now || now === doc.body || element.contains(now)) focusFallback?.()
     }
   }
   const showStack = !snapshot.tucked && snapshot.visible.length > 0

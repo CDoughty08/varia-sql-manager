@@ -1352,14 +1352,20 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   - **A question one document must answer before its work goes on** (a query's safety confirmation, Run Mode prompt or
     BigQuery cost prompt: `QueryPrompts` in `query-prompts.tsx`): draw it in that document, absolutely over its editor and
     output (`SubDialog` `inline` or `MultiExecuteDialogModal` `inline`, `.document-prompt-layer` in `.query-split-host`),
-    and make what it covers `inert`. Queue it per tab (`TabPromptQueue`, `CostPromptService`), so a run in one query
-    never waits unseen behind another's prompt. It goes with the document into any window and shifts nothing. It is never
-    `aria-modal`, which would hold every window's keys (`modalOpen`), make the whole window inert (`guardModals`) and
-    raise the main window (`watchModals` in `App.tsx`); it takes focus only when focus is with its document, or when the
-    user asks for it (its toast's Show query, or the SQL Workbench coming back to its query: `useQueryPromptFocus`,
-    `focusWaitingQueryOf`), and keeps what the user entered while it is drawn again (`TabPromptQueue` drafts). One that
-    opens while its document is hidden (another tab, SSIS Studio, a minimized window) says so once in a toast that
-    reveals it (`useHiddenQueryPromptNotice`).
+    named for its document (`labelPrefix`), and make what it covers `inert`. Queue it per tab (`TabPromptQueue`,
+    `CostPromptService`), so a run in one query never waits unseen behind another's prompt, and keep what the user entered
+    while it is drawn again (`TabPromptQueue` drafts). Its focus, words and overlays follow one hook
+    (`useQueryPromptFocus`). It goes with the document into any window and shifts nothing.
+    It is never `aria-modal`, which would hold every window's keys (`modalOpen`), make the whole window inert
+    (`guardModals`) and raise the main window (`watchModals` in `App.tsx`); it takes focus only when focus is with its
+    document (not its tab strip) or nowhere in its window (in a window the user is not in, only focus that was with its
+    document, without raising the window). Focus returns (`returnFocusTo`, after a closing modal's `inert` lifts; a dismissed toast's), output
+    focus (`focusOutput`), editor commands (`focusedEditor`, `promptHolds`), Query Output, pane and run commands (`outputHeld`, the
+    `CommandService`'s `held`), bookmarks (`BookmarkService`'s `waiting`) and the Query Bar's cost-hint actions
+    (`promptHoldsTab`) aimed at what it covers go to it; its words
+    go into its window's one live region (`promptStatusOf`); popovers
+    the document opened outside it and its editor's overflow widgets (`overflowWidgetsWithin`) are set aside
+    (`data-prompt-aside`) until it is answered, and an editor Peek card closes (set aside instead while its own Load definition asks, `PeekView.asking`); one that opens out of sight is told as a toast in the window the user is in (`watchPromptNotices`), whose Show restores a minimized main window (`raiseMainWindow`) and, from SSIS Studio, focuses the prompt as the SQL workspace returns (`WorkspaceService.switchTo`'s `focus`).
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
     `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.

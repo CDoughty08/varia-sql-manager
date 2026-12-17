@@ -4,6 +4,7 @@ import { canPopOut, paneIds, type PaneId } from '../../../shared/layouts'
 import { popoutLimits } from '../../../shared/popouts'
 import { isSsisPaneId, type SsisPaneId } from '../../../shared/ssis-studio/layouts'
 import { focusWindowOf, isElement, pendingFocusedWindow } from '../core/focus'
+import { promptHolds } from '../editor/actions'
 import { modalOpen } from '../core/modal'
 import { mainDocument, windows } from '../core/windows'
 import type { CommandArgs, Disposable } from '../core/types'
@@ -73,7 +74,7 @@ export type DockSide = 'left' | 'right' | 'top' | 'bottom'
 /**
  * Undo and Redo act on the focused text field outside the editor, otherwise on the query editor. While a dialog is open
  * they act only on its text fields: the editor behind it must neither change nor take focus out of the dialog. From a
- * text field's context menu they act on that field.
+ * text field's context menu they act on that field. An editor waiting behind its query's own prompt is left alone.
  */
 function edit(
   documents: Workbench['documents'],
@@ -130,6 +131,8 @@ function edit(
   if (modal || !documents.getSnapshot().documents.length || documents.isCustom(targetId)) return
   const editor = (args?.target?.kind === 'editor' ? documents.editorOf?.(targetId) : undefined) ?? documents.boundEditor
   if (!editor || editor.getContainerDomNode?.()?.ownerDocument?.querySelector?.('[aria-modal="true"]')) return
+  // An editor waiting behind its query's own prompt does not change: the command goes to the prompt.
+  if (promptHolds(editor)) return
   focusWindowOf(editor.getContainerDomNode?.())
   editor.focus()
   editor.trigger('menu', command, null)

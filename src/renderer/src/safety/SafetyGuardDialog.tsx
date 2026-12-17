@@ -7,6 +7,7 @@ import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/Wo
 import SubDialog from '../dialogs/SubDialog'
 import EnvironmentTag from '../EnvironmentTag'
 import { useQueryPromptFocus } from '../query-prompt-focus'
+import { safetyPromptNoticeKey } from '../services/cost-prompt-notices'
 import { promptTurnLockFor } from '../services/bigquery-cost-prompt'
 import type { PendingSafetyPrompt } from '../services/safety-prompts'
 
@@ -94,16 +95,16 @@ const titleOf = (prompt: PendingSafetyPrompt) => prompt.request.groups.some(grou
  * not a modal; its focus follows `useQueryPromptFocus`, which puts it on Cancel. `host` is the query's
  * `.query-split-host`, whose `.query-split` the caller makes inert while a prompt shows.
  */
-export function QuerySafetyPrompt({ tabId, name, host }: { readonly tabId: string; readonly name: string; readonly host: RefObject<HTMLElement | null> }) {
+export function QuerySafetyPrompt({ tabId, name, host, place }: { readonly tabId: string; readonly name: string; readonly host: RefObject<HTMLElement | null>; readonly place?: string }) {
   const { safetyPrompts, commands, dialogWindows } = useWorkbench()
   const shown = useTabSafetyPrompt(tabId)
   const spoken = useQueryPromptFocus({
-    tabId, host, shownId: shown?.id, memory: safetyPrompts,
+    tabId, host, place, shownId: shown?.id, memory: safetyPrompts, noticeKey: safetyPromptNoticeKey(tabId),
     announce: () => shown ? `${name}: ${titleOf(shown)}. Waiting for safety confirmation.` : ''
   })
   return <>
-    <div className="visually-hidden" role="status" aria-live="polite">{spoken}</div>
-    {shown && safetyPrompts && <ActiveSafetyPrompt key={shown.id} id={shown.id} request={shown.request} dialogWindows={!!dialogWindows} commands={commands} safetyPrompts={safetyPrompts} inline />}
+    {spoken}
+    {shown && safetyPrompts && <ActiveSafetyPrompt key={shown.id} id={shown.id} request={shown.request} dialogWindows={!!dialogWindows} commands={commands} safetyPrompts={safetyPrompts} inline labelPrefix={name} />}
   </>
 }
 
@@ -114,7 +115,8 @@ function ActiveSafetyPrompt({
   commands,
   safetyPrompts,
   returnFocus,
-  inline
+  inline,
+  labelPrefix
 }: {
   readonly id: number
   readonly request: PendingSafetyPrompt['request']
@@ -124,6 +126,8 @@ function ActiveSafetyPrompt({
   readonly returnFocus?: React.MutableRefObject<HTMLElement | null>
   /** A query tab's confirmation, drawn over its editor (`QuerySafetyPrompt`), which places focus. */
   readonly inline?: boolean
+  /** Whose confirmation it is, for assistive technology (its query's name). */
+  readonly labelPrefix?: string
 }) {
   const describedBy = useId()
   const confirmId = useId()
@@ -167,6 +171,7 @@ function ActiveSafetyPrompt({
       manageReturnFocus={false}
       inline={inline}
       takeFocus={!inline}
+      labelPrefix={labelPrefix}
       onBeforeInitialFocus={() => {
         if (returnFocus && !returnFocus.current) returnFocus.current = focusCandidate()
       }}
