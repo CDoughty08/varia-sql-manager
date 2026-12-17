@@ -95,7 +95,10 @@ suites() {
     say "Running $suite"
     start=$SECONDS
     code=0
-    xvfb-run -a -s '-screen 0 1600x1000x24' node "$suite" || code=$?
+    # WSLg can advertise a Wayland display that produces no animation frames over SSH.
+    # Give only this suite the virtual X display, even when the shell has a desktop.
+    env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET XDG_SESSION_TYPE=x11 \
+      xvfb-run -a -s '-screen 0 1600x1000x24' node "$suite" || code=$?
     say "$suite exited $code after $((SECONDS - start)) s"
     [[ $code -eq 0 ]] || failed+=("$suite")
   done

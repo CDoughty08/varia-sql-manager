@@ -385,6 +385,196 @@
           "description": "SQL brackets two levels in; deeper brackets repeat the three colors. Varia Dark #74b4ef · Varia Light #1d68ad",
           "markdownDescription": "SQL brackets two levels in; deeper brackets repeat the three colors. Varia Dark `#74b4ef` · Varia Light `#1d68ad`"
         },
+        "hintOutputType": {
+          "$ref": "#/definitions/value",
+          "description": "Output type query hint. Varia Dark #78dcca · Varia Light #00534b",
+          "markdownDescription": "Output type query hint. Varia Dark `#78dcca` · Varia Light `#00534b`"
+        },
+        "hintNullability": {
+          "$ref": "#/definitions/value",
+          "description": "Nullability query hint. Varia Dark #d2abfa · Varia Light #60258f",
+          "markdownDescription": "Nullability query hint. Varia Dark `#d2abfa` · Varia Light `#60258f`"
+        },
+        "hintInsertTarget": {
+          "$ref": "#/definitions/value",
+          "description": "INSERT destination query hint. Varia Dark #80d2ee · Varia Light #075776",
+          "markdownDescription": "INSERT destination query hint. Varia Dark `#80d2ee` · Varia Light `#075776`"
+        },
+        "hintImplicitConversion": {
+          "$ref": "#/definitions/value",
+          "description": "Implicit conversion query hint. Varia Dark #efbd88 · Varia Light #7a4200",
+          "markdownDescription": "Implicit conversion query hint. Varia Dark `#efbd88` · Varia Light `#7a4200`"
+        },
+        "hintNarrowing": {
+          "$ref": "#/definitions/value",
+          "description": "Narrowing risk query hint. Varia Dark #ffaaa6 · Varia Light #992d38",
+          "markdownDescription": "Narrowing risk query hint. Varia Dark `#ffaaa6` · Varia Light `#992d38`"
+        },
+        "hintLineage": {
+          "$ref": "#/definitions/value",
+          "description": "Column source query hint. Varia Dark #91baff · Varia Light #134a84",
+          "markdownDescription": "Column source query hint. Varia Dark `#91baff` · Varia Light `#134a84`"
+        },
+        "hintOrdinal": {
+          "$ref": "#/definitions/value",
+          "description": "Ordinal column references query hint. Varia Dark #ecbc7a · Varia Light #6d3e01",
+          "markdownDescription": "Ordinal column references query hint. Varia Dark `#ecbc7a` · Varia Light `#6d3e01`"
+        },
+        "hintArgument": {
+          "$ref": "#/definitions/value",
+          "description": "Positional argument names query hint. Varia Dark #b6c0ff · Varia Light #4e4094",
+          "markdownDescription": "Positional argument names query hint. Varia Dark `#b6c0ff` · Varia Light `#4e4094`"
+        },
+        "hintStarCount": {
+          "$ref": "#/definitions/value",
+          "description": "Wildcard column count query hint. Varia Dark #9bd5cb · Varia Light #005749",
+          "markdownDescription": "Wildcard column count query hint. Varia Dark `#9bd5cb` · Varia Light `#005749`"
+        },
+        "hintStarPreview": {
+          "$ref": "#/definitions/value",
+          "description": "Wildcard column list query hint. Varia Dark #96c4f5 · Varia Light #174e84",
+          "markdownDescription": "Wildcard column list query hint. Varia Dark `#96c4f5` · Varia Light `#174e84`"
+        },
+        "hintStarAction": {
+          "$ref": "#/definitions/value",
+          "description": "Expand wildcard query hint. Varia Dark #88d5ff · Varia Light #045374",
+          "markdownDescription": "Expand wildcard query hint. Varia Dark `#88d5ff` · Varia Light `#045374`"
+        },
+        "hintRelationship": {
+          "$ref": "#/definitions/value",
+          "description": "Join relationship query hint. Varia Dark #9ccefc · Varia Light #144b80",
+          "markdownDescription": "Join relationship query hint. Varia Dark `#9ccefc` · Varia Light `#144b80`"
+        },
+        "hintPartialKey": {
+          "$ref": "#/definitions/value",
+          "description": "Partial composite key query hint. Varia Dark #ffb898 · Varia Light #8c360e",
+          "markdownDescription": "Partial composite key query hint. Varia Dark `#ffb898` · Varia Light `#8c360e`"
+        },
+        "hintSetMapping": {
+          "$ref": "#/definitions/value",
+          "description": "Set operation mapping query hint. Varia Dark #aabafb · Varia Light #354a8b",
+          "markdownDescription": "Set operation mapping query hint. Varia Dark `#aabafb` · Varia Light `#354a8b`"
+        },
+        "hintRun": {
+          "$ref": "#/definitions/value",
+          "description": "Run statement query hint. Varia Dark #a0adff · Varia Light #3a45b9",
+          "markdownDescription": "Run statement query hint. Varia Dark `#a0adff` · Varia Light `#3a45b9`"
+        },
+        "hintDescribeSchema": {
+          "$ref": "#/definitions/value",
+          "description": "Describe output schema query hint. Varia Dark #8cdbc5 · Varia Light #005644",
+          "markdownDescription": "Describe output schema query hint. Varia Dark `#8cdbc5` · Varia Light `#005644`"
+        },
+        "hintLastRun": {
+          "$ref": "#/definitions/value",
+          "description": "Last run query hint. Varia Dark #bac2d6 · Varia Light #3c4a63",
+          "markdownDescription": "Last run query hint. Varia Dark `#bac2d6` · Varia Light `#3c4a63`"
+        },
+        "hintDuration": {
+          "$ref": "#/definitions/value",
+          "description": "Execution duration query hint. Varia Dark #c4afe7 · Varia Light #604185",
+          "markdownDescription": "Execution duration query hint. Varia Dark `#c4afe7` · Varia Light `#604185`"
+        },
+        "hintRowCount": {
+          "$ref": "#/definitions/value",
+          "description": "Row count query hint. Varia Dark #a8b6c8 · Varia Light #3c516b",
+          "markdownDescription": "Row count query hint. Varia Dark `#a8b6c8` · Varia Light `#3c516b`"
+        },
+        "hintViewResults": {
+          "$ref": "#/definitions/value",
+          "description": "View results query hint. Varia Dark #93caee · Varia Light #15497d",
+          "markdownDescription": "View results query hint. Varia Dark `#93caee` · Varia Light `#15497d`"
+        },
+        "hintViewHistory": {
+          "$ref": "#/definitions/value",
+          "description": "View query history query hint. Varia Dark #bcb4f9 · Varia Light #474887",
+          "markdownDescription": "View query history query hint. Varia Dark `#bcb4f9` · Varia Light `#474887`"
+        },
+        "hintViewPlan": {
+          "$ref": "#/definitions/value",
+          "description": "View execution plan query hint. Varia Dark #a2caf7 · Varia Light #284b87",
+          "markdownDescription": "View execution plan query hint. Varia Dark `#a2caf7` · Varia Light `#284b87`"
+        },
+        "hintViewJob": {
+          "$ref": "#/definitions/value",
+          "description": "View BigQuery job query hint. Varia Dark #97d4ec · Varia Light #095578",
+          "markdownDescription": "View BigQuery job query hint. Varia Dark `#97d4ec` · Varia Light `#095578`"
+        },
+        "hintCteColumns": {
+          "$ref": "#/definitions/value",
+          "description": "CTE column count query hint. Varia Dark #96d3c5 · Varia Light #015249",
+          "markdownDescription": "CTE column count query hint. Varia Dark `#96d3c5` · Varia Light `#015249`"
+        },
+        "hintCteReferences": {
+          "$ref": "#/definitions/value",
+          "description": "CTE references query hint. Varia Dark #a4bfff · Varia Light #344882",
+          "markdownDescription": "CTE references query hint. Varia Dark `#a4bfff` · Varia Light `#344882`"
+        },
+        "hintCteSchema": {
+          "$ref": "#/definitions/value",
+          "description": "CTE schema query hint. Varia Dark #8bd5db · Varia Light #005567",
+          "markdownDescription": "CTE schema query hint. Varia Dark `#8bd5db` · Varia Light `#005567`"
+        },
+        "hintCtePreview": {
+          "$ref": "#/definitions/value",
+          "description": "Preview CTE data query hint. Varia Dark #b4bdfa · Varia Light #433f9d",
+          "markdownDescription": "Preview CTE data query hint. Varia Dark `#b4bdfa` · Varia Light `#433f9d`"
+        },
+        "hintTempColumns": {
+          "$ref": "#/definitions/value",
+          "description": "Temporary table column count query hint. Varia Dark #a9d1bd · Varia Light #15543c",
+          "markdownDescription": "Temporary table column count query hint. Varia Dark `#a9d1bd` · Varia Light `#15543c`"
+        },
+        "hintTempReads": {
+          "$ref": "#/definitions/value",
+          "description": "Temporary table reads query hint. Varia Dark #9ec9e7 · Varia Light #214e76",
+          "markdownDescription": "Temporary table reads query hint. Varia Dark `#9ec9e7` · Varia Light `#214e76`"
+        },
+        "hintTempWrites": {
+          "$ref": "#/definitions/value",
+          "description": "Temporary table writes query hint. Varia Dark #f6ba99 · Varia Light #803a1a",
+          "markdownDescription": "Temporary table writes query hint. Varia Dark `#f6ba99` · Varia Light `#803a1a`"
+        },
+        "hintTempSchema": {
+          "$ref": "#/definitions/value",
+          "description": "Temporary table schema query hint. Varia Dark #97d7d7 · Varia Light #14535e",
+          "markdownDescription": "Temporary table schema query hint. Varia Dark `#97d7d7` · Varia Light `#14535e`"
+        },
+        "hintObjectKind": {
+          "$ref": "#/definitions/value",
+          "description": "Object kind query hint. Varia Dark #cabcf6 · Varia Light #58428e",
+          "markdownDescription": "Object kind query hint. Varia Dark `#cabcf6` · Varia Light `#58428e`"
+        },
+        "hintObjectColumns": {
+          "$ref": "#/definitions/value",
+          "description": "Object column count query hint. Varia Dark #8ed5c7 · Varia Light #005449",
+          "markdownDescription": "Object column count query hint. Varia Dark `#8ed5c7` · Varia Light `#005449`"
+        },
+        "hintObjectIndexes": {
+          "$ref": "#/definitions/value",
+          "description": "Object index count query hint. Varia Dark #d3b3f5 · Varia Light #633988",
+          "markdownDescription": "Object index count query hint. Varia Dark `#d3b3f5` · Varia Light `#633988`"
+        },
+        "hintObjectPeek": {
+          "$ref": "#/definitions/value",
+          "description": "Peek at object query hint. Varia Dark #89ccf5 · Varia Light #115381",
+          "markdownDescription": "Peek at object query hint. Varia Dark `#89ccf5` · Varia Light `#115381`"
+        },
+        "hintScanBytes": {
+          "$ref": "#/definitions/value",
+          "description": "Estimated bytes scanned query hint. Varia Dark #ffd28c · Varia Light #704100",
+          "markdownDescription": "Estimated bytes scanned query hint. Varia Dark `#ffd28c` · Varia Light `#704100`"
+        },
+        "hintScanCost": {
+          "$ref": "#/definitions/value",
+          "description": "Estimated scan cost query hint. Varia Dark #f7b791 · Varia Light #7e360c",
+          "markdownDescription": "Estimated scan cost query hint. Varia Dark `#f7b791` · Varia Light `#7e360c`"
+        },
+        "hintEstimateDetails": {
+          "$ref": "#/definitions/value",
+          "description": "Estimate details query hint. Varia Dark #e8c693 · Varia Light #5d4306",
+          "markdownDescription": "Estimate details query hint. Varia Dark `#e8c693` · Varia Light `#5d4306`"
+        },
         "shadow": {
           "$ref": "#/definitions/value",
           "description": "Shadows. Varia Dark #00000085 · Varia Light #10182824",
@@ -406,6 +596,196 @@
       "additionalProperties": false,
       "description": "Color keys. Values are colors or $slot references.",
       "properties": {
+        "editorHint.outputType": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Output type label in a query editor. Default $hintOutputType (Dark #78dcca, Light #00534b).",
+          "markdownDescription": "(Varia) Output type label in a query editor. Default `$hintOutputType` (Dark `#78dcca`, Light `#00534b`)."
+        },
+        "editorHint.nullability": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Nullability label in a query editor. Default $hintNullability (Dark #d2abfa, Light #60258f).",
+          "markdownDescription": "(Varia) Nullability label in a query editor. Default `$hintNullability` (Dark `#d2abfa`, Light `#60258f`)."
+        },
+        "editorHint.insertTarget": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) INSERT destination label in a query editor. Default $hintInsertTarget (Dark #80d2ee, Light #075776).",
+          "markdownDescription": "(Varia) INSERT destination label in a query editor. Default `$hintInsertTarget` (Dark `#80d2ee`, Light `#075776`)."
+        },
+        "editorHint.implicitConversion": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Implicit conversion label in a query editor. Default $hintImplicitConversion (Dark #efbd88, Light #7a4200).",
+          "markdownDescription": "(Varia) Implicit conversion label in a query editor. Default `$hintImplicitConversion` (Dark `#efbd88`, Light `#7a4200`)."
+        },
+        "editorHint.narrowing": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Narrowing risk label in a query editor. Default $hintNarrowing (Dark #ffaaa6, Light #992d38).",
+          "markdownDescription": "(Varia) Narrowing risk label in a query editor. Default `$hintNarrowing` (Dark `#ffaaa6`, Light `#992d38`)."
+        },
+        "editorHint.lineage": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Column source label in a query editor. Default $hintLineage (Dark #91baff, Light #134a84).",
+          "markdownDescription": "(Varia) Column source label in a query editor. Default `$hintLineage` (Dark `#91baff`, Light `#134a84`)."
+        },
+        "editorHint.ordinal": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Ordinal column references label in a query editor. Default $hintOrdinal (Dark #ecbc7a, Light #6d3e01).",
+          "markdownDescription": "(Varia) Ordinal column references label in a query editor. Default `$hintOrdinal` (Dark `#ecbc7a`, Light `#6d3e01`)."
+        },
+        "editorHint.argument": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Positional argument names label in a query editor. Default $hintArgument (Dark #b6c0ff, Light #4e4094).",
+          "markdownDescription": "(Varia) Positional argument names label in a query editor. Default `$hintArgument` (Dark `#b6c0ff`, Light `#4e4094`)."
+        },
+        "editorHint.starCount": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Wildcard column count label in a query editor. Default $hintStarCount (Dark #9bd5cb, Light #005749).",
+          "markdownDescription": "(Varia) Wildcard column count label in a query editor. Default `$hintStarCount` (Dark `#9bd5cb`, Light `#005749`)."
+        },
+        "editorHint.starPreview": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Wildcard column list label in a query editor. Default $hintStarPreview (Dark #96c4f5, Light #174e84).",
+          "markdownDescription": "(Varia) Wildcard column list label in a query editor. Default `$hintStarPreview` (Dark `#96c4f5`, Light `#174e84`)."
+        },
+        "editorHint.starAction": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Expand wildcard label in a query editor. Default $hintStarAction (Dark #88d5ff, Light #045374).",
+          "markdownDescription": "(Varia) Expand wildcard label in a query editor. Default `$hintStarAction` (Dark `#88d5ff`, Light `#045374`)."
+        },
+        "editorHint.relationship": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Join relationship label in a query editor. Default $hintRelationship (Dark #9ccefc, Light #144b80).",
+          "markdownDescription": "(Varia) Join relationship label in a query editor. Default `$hintRelationship` (Dark `#9ccefc`, Light `#144b80`)."
+        },
+        "editorHint.partialKey": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Partial composite key label in a query editor. Default $hintPartialKey (Dark #ffb898, Light #8c360e).",
+          "markdownDescription": "(Varia) Partial composite key label in a query editor. Default `$hintPartialKey` (Dark `#ffb898`, Light `#8c360e`)."
+        },
+        "editorHint.setMapping": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Set operation mapping label in a query editor. Default $hintSetMapping (Dark #aabafb, Light #354a8b).",
+          "markdownDescription": "(Varia) Set operation mapping label in a query editor. Default `$hintSetMapping` (Dark `#aabafb`, Light `#354a8b`)."
+        },
+        "editorHint.run": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Run statement label in a query editor. Default $hintRun (Dark #a0adff, Light #3a45b9).",
+          "markdownDescription": "(Varia) Run statement label in a query editor. Default `$hintRun` (Dark `#a0adff`, Light `#3a45b9`)."
+        },
+        "editorHint.describeSchema": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Describe output schema label in a query editor. Default $hintDescribeSchema (Dark #8cdbc5, Light #005644).",
+          "markdownDescription": "(Varia) Describe output schema label in a query editor. Default `$hintDescribeSchema` (Dark `#8cdbc5`, Light `#005644`)."
+        },
+        "editorHint.lastRun": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Last run label in a query editor. Default $hintLastRun (Dark #bac2d6, Light #3c4a63).",
+          "markdownDescription": "(Varia) Last run label in a query editor. Default `$hintLastRun` (Dark `#bac2d6`, Light `#3c4a63`)."
+        },
+        "editorHint.duration": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Execution duration label in a query editor. Default $hintDuration (Dark #c4afe7, Light #604185).",
+          "markdownDescription": "(Varia) Execution duration label in a query editor. Default `$hintDuration` (Dark `#c4afe7`, Light `#604185`)."
+        },
+        "editorHint.rowCount": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Row count label in a query editor. Default $hintRowCount (Dark #a8b6c8, Light #3c516b).",
+          "markdownDescription": "(Varia) Row count label in a query editor. Default `$hintRowCount` (Dark `#a8b6c8`, Light `#3c516b`)."
+        },
+        "editorHint.viewResults": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) View results label in a query editor. Default $hintViewResults (Dark #93caee, Light #15497d).",
+          "markdownDescription": "(Varia) View results label in a query editor. Default `$hintViewResults` (Dark `#93caee`, Light `#15497d`)."
+        },
+        "editorHint.viewHistory": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) View query history label in a query editor. Default $hintViewHistory (Dark #bcb4f9, Light #474887).",
+          "markdownDescription": "(Varia) View query history label in a query editor. Default `$hintViewHistory` (Dark `#bcb4f9`, Light `#474887`)."
+        },
+        "editorHint.viewPlan": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) View execution plan label in a query editor. Default $hintViewPlan (Dark #a2caf7, Light #284b87).",
+          "markdownDescription": "(Varia) View execution plan label in a query editor. Default `$hintViewPlan` (Dark `#a2caf7`, Light `#284b87`)."
+        },
+        "editorHint.viewJob": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) View BigQuery job label in a query editor. Default $hintViewJob (Dark #97d4ec, Light #095578).",
+          "markdownDescription": "(Varia) View BigQuery job label in a query editor. Default `$hintViewJob` (Dark `#97d4ec`, Light `#095578`)."
+        },
+        "editorHint.cteColumns": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) CTE column count label in a query editor. Default $hintCteColumns (Dark #96d3c5, Light #015249).",
+          "markdownDescription": "(Varia) CTE column count label in a query editor. Default `$hintCteColumns` (Dark `#96d3c5`, Light `#015249`)."
+        },
+        "editorHint.cteReferences": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) CTE references label in a query editor. Default $hintCteReferences (Dark #a4bfff, Light #344882).",
+          "markdownDescription": "(Varia) CTE references label in a query editor. Default `$hintCteReferences` (Dark `#a4bfff`, Light `#344882`)."
+        },
+        "editorHint.cteSchema": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) CTE schema label in a query editor. Default $hintCteSchema (Dark #8bd5db, Light #005567).",
+          "markdownDescription": "(Varia) CTE schema label in a query editor. Default `$hintCteSchema` (Dark `#8bd5db`, Light `#005567`)."
+        },
+        "editorHint.ctePreview": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Preview CTE data label in a query editor. Default $hintCtePreview (Dark #b4bdfa, Light #433f9d).",
+          "markdownDescription": "(Varia) Preview CTE data label in a query editor. Default `$hintCtePreview` (Dark `#b4bdfa`, Light `#433f9d`)."
+        },
+        "editorHint.tempColumns": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Temporary table column count label in a query editor. Default $hintTempColumns (Dark #a9d1bd, Light #15543c).",
+          "markdownDescription": "(Varia) Temporary table column count label in a query editor. Default `$hintTempColumns` (Dark `#a9d1bd`, Light `#15543c`)."
+        },
+        "editorHint.tempReads": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Temporary table reads label in a query editor. Default $hintTempReads (Dark #9ec9e7, Light #214e76).",
+          "markdownDescription": "(Varia) Temporary table reads label in a query editor. Default `$hintTempReads` (Dark `#9ec9e7`, Light `#214e76`)."
+        },
+        "editorHint.tempWrites": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Temporary table writes label in a query editor. Default $hintTempWrites (Dark #f6ba99, Light #803a1a).",
+          "markdownDescription": "(Varia) Temporary table writes label in a query editor. Default `$hintTempWrites` (Dark `#f6ba99`, Light `#803a1a`)."
+        },
+        "editorHint.tempSchema": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Temporary table schema label in a query editor. Default $hintTempSchema (Dark #97d7d7, Light #14535e).",
+          "markdownDescription": "(Varia) Temporary table schema label in a query editor. Default `$hintTempSchema` (Dark `#97d7d7`, Light `#14535e`)."
+        },
+        "editorHint.objectKind": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Object kind label in a query editor. Default $hintObjectKind (Dark #cabcf6, Light #58428e).",
+          "markdownDescription": "(Varia) Object kind label in a query editor. Default `$hintObjectKind` (Dark `#cabcf6`, Light `#58428e`)."
+        },
+        "editorHint.objectColumns": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Object column count label in a query editor. Default $hintObjectColumns (Dark #8ed5c7, Light #005449).",
+          "markdownDescription": "(Varia) Object column count label in a query editor. Default `$hintObjectColumns` (Dark `#8ed5c7`, Light `#005449`)."
+        },
+        "editorHint.objectIndexes": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Object index count label in a query editor. Default $hintObjectIndexes (Dark #d3b3f5, Light #633988).",
+          "markdownDescription": "(Varia) Object index count label in a query editor. Default `$hintObjectIndexes` (Dark `#d3b3f5`, Light `#633988`)."
+        },
+        "editorHint.objectPeek": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Peek at object label in a query editor. Default $hintObjectPeek (Dark #89ccf5, Light #115381).",
+          "markdownDescription": "(Varia) Peek at object label in a query editor. Default `$hintObjectPeek` (Dark `#89ccf5`, Light `#115381`)."
+        },
+        "editorHint.scanBytes": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Estimated bytes scanned label in a query editor. Default $hintScanBytes (Dark #ffd28c, Light #704100).",
+          "markdownDescription": "(Varia) Estimated bytes scanned label in a query editor. Default `$hintScanBytes` (Dark `#ffd28c`, Light `#704100`)."
+        },
+        "editorHint.scanCost": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Estimated scan cost label in a query editor. Default $hintScanCost (Dark #f7b791, Light #7e360c).",
+          "markdownDescription": "(Varia) Estimated scan cost label in a query editor. Default `$hintScanCost` (Dark `#f7b791`, Light `#7e360c`)."
+        },
+        "editorHint.estimateDetails": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Estimate details label in a query editor. Default $hintEstimateDetails (Dark #e8c693, Light #5d4306).",
+          "markdownDescription": "(Varia) Estimate details label in a query editor. Default `$hintEstimateDetails` (Dark `#e8c693`, Light `#5d4306`)."
+        },
         "foreground": {
           "$ref": "#/definitions/value",
           "description": "(VS Code) Default text color of the workbench. Default $text (Dark #d9dce3, Light #1c1f26).",

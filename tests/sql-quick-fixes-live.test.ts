@@ -111,18 +111,19 @@ function createWiredService(
   const connId = '22222222-2222-4222-8222-222222222222'
   const docId = 'live-doc-1'
 
+  const owner = {
+    getModel: () => model,
+    hasTextFocus: () => true,
+    getOption: () => false,
+    executeEdits: (_s: string, edits: any[]) => { model.pushEditOperations([], edits); return true },
+    pushUndoStop: () => {}
+  }
   const service = new SqlQuickFixService({
     monaco: {
       languages: { registerCodeActionProvider: () => ({ dispose: () => {} }) },
       editor: {
         EditorOption: { readOnly: 94 },
-        getEditors: () => [{
-          getModel: () => model,
-          hasTextFocus: () => true,
-          getOption: () => false,
-          executeEdits: (_s: string, edits: any[]) => { model.pushEditOperations([], edits); return true },
-          pushUndoStop: () => {}
-        }] as never,
+        getEditors: () => [owner] as never,
         getModels: () => [model] as never,
         registerCommand: () => ({ dispose: () => {} })
       }
@@ -182,7 +183,7 @@ describe('SqlQuickFixService live Release backend integration (T-SQL & BigQuery)
           { name: 'Total', kind: 'column', type: 'decimal' }
         ],
         truncated: false,
-        object: { name: 'Orders', kind: 'table', detailed: true }
+        object: { name: 'Orders', kind: 'table', detailed: true, starVisibilityKnown: true }
       }
     })
 
@@ -194,8 +195,8 @@ describe('SqlQuickFixService live Release backend integration (T-SQL & BigQuery)
       dummyToken as never
     )
     expect(list1.actions[0].title).toBe('Expand SELECT *')
-    const expandEdit = list1.actions[0].edit!.edits[0] as { textEdit: { range: any; text: string } }
-    model.pushEditOperations([], [expandEdit.textEdit])
+    expect(list1.actions[0].edit).toBeUndefined()
+    expect(await service.runExpandStarConfirm(list1.actions[0].command!.arguments![0] as object)).toBe('applied')
     expect(model.getValue()).toBe('SELECT OrderId, Total FROM dbo.Orders o')
 
     // 2. Normalize AS Aliases (with sub-statement selection inside SELECT list — verifies H4 + exact byte-for-byte Layout-OFF preservation!)
@@ -348,8 +349,8 @@ describe('SqlQuickFixService live Release backend integration (T-SQL & BigQuery)
       dummyToken as never
     )
     expect(list1.actions[0].title).toBe('Expand SELECT *')
-    const expandEdit = list1.actions[0].edit!.edits[0] as { textEdit: { range: any; text: string } }
-    model.pushEditOperations([], [expandEdit.textEdit])
+    expect(list1.actions[0].edit).toBeUndefined()
+    expect(await service.runExpandStarConfirm(list1.actions[0].command!.arguments![0] as object)).toBe('applied')
     expect(model.getValue()).toBe('SELECT id, total FROM sales.orders o')
 
     // 2. Normalize AS Aliases with sub-statement selection (H4) -> adds `AS o` while preserving single-line layout byte-for-byte!

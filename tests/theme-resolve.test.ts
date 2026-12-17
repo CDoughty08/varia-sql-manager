@@ -23,6 +23,19 @@ const resolve = (file: Record<string, unknown>, variant: ThemeType = 'dark') => 
 // faint on dialogs. charts.gray is not in the design: it is the review's color for a stacked chart's
 // Other, the neutral swatch.
 const specValues = `
+editorHint.outputType #78dcca #00534b|editorHint.nullability #d2abfa #60258f|editorHint.insertTarget #80d2ee #075776
+editorHint.implicitConversion #efbd88 #7a4200|editorHint.narrowing #ffaaa6 #992d38|editorHint.lineage #91baff #134a84
+editorHint.ordinal #ecbc7a #6d3e01|editorHint.argument #b6c0ff #4e4094|editorHint.starCount #9bd5cb #005749
+editorHint.starPreview #96c4f5 #174e84|editorHint.starAction #88d5ff #045374|editorHint.relationship #9ccefc #144b80
+editorHint.partialKey #ffb898 #8c360e|editorHint.setMapping #aabafb #354a8b|editorHint.run #a0adff #3a45b9
+editorHint.describeSchema #8cdbc5 #005644|editorHint.lastRun #bac2d6 #3c4a63|editorHint.duration #c4afe7 #604185
+editorHint.rowCount #a8b6c8 #3c516b|editorHint.viewResults #93caee #15497d|editorHint.viewHistory #bcb4f9 #474887
+editorHint.viewPlan #a2caf7 #284b87|editorHint.viewJob #97d4ec #095578|editorHint.cteColumns #96d3c5 #015249
+editorHint.cteReferences #a4bfff #344882|editorHint.cteSchema #8bd5db #005567|editorHint.ctePreview #b4bdfa #433f9d
+editorHint.tempColumns #a9d1bd #15543c|editorHint.tempReads #9ec9e7 #214e76|editorHint.tempWrites #f6ba99 #803a1a
+editorHint.tempSchema #97d7d7 #14535e|editorHint.objectKind #cabcf6 #58428e|editorHint.objectColumns #8ed5c7 #005449
+editorHint.objectIndexes #d3b3f5 #633988|editorHint.objectPeek #89ccf5 #115381|editorHint.scanBytes #ffd28c #704100
+editorHint.scanCost #f7b791 #7e360c|editorHint.estimateDetails #e8c693 #5d4306
 foreground #d9dce3 #1c1f26|descriptionForeground #9298a4 #5c6370|disabledForeground #9298a4 #5c6370|errorForeground #f39a9a #b42229
 warningForeground #e4bb6a #875800|successForeground #74d19c #146f3b|infoForeground #8f9cff #4453d0|focusBorder #8f9cff #4453d0
 icon.foreground #a3a9b5 #4d5461|widget.shadow #00000085 #10182824|widget.border #3a404d #d4d8df|textPreformat.foreground #bcc1cb #3a404b
@@ -143,10 +156,10 @@ describe('built-in themes', () => {
       await expect(JSON.stringify(result.theme, null, 2) + '\n').toMatchFileSnapshot(`fixtures/themes/varia-${type}.resolved.json`)
     }
   })
-  it('have 68 slots, 322 keys and 16 scopes, with an acyclic and complete reference graph', () => {
-    expect(paletteSlots).toHaveLength(68)
-    expect(colorKeys).toHaveLength(322)
-    expect(new Set(colorKeys).size).toBe(322)
+  it('have 106 slots, 360 keys and 16 scopes, with an acyclic and complete reference graph', () => {
+    expect(paletteSlots).toHaveLength(106)
+    expect(colorKeys).toHaveLength(360)
+    expect(new Set(colorKeys).size).toBe(360)
     expect(sqlScopes).toHaveLength(16)
     expect([...colorKeyOrder].sort()).toEqual([...colorKeys].sort())
     for (const key of colorKeys) {
@@ -161,7 +174,7 @@ describe('built-in themes', () => {
       expect(key.includes('-'), key).toBe(false)
       expect(cssVariable(key)).toBe('--varia-' + key.split('.').join('-'))
     }
-    expect(new Set(colorKeys.map(cssVariable)).size).toBe(322)
+    expect(new Set(colorKeys.map(cssVariable)).size).toBe(360)
     for (const value of Object.values(syntaxDefaults)) expect(isPaletteSlot(value!.slice(1))).toBe(true)
     for (const type of types) for (const slot of paletteSlots) {
       const value = builtinPalettes[type][slot]
@@ -263,7 +276,7 @@ describe('theme resolution', () => {
     for (const type of types) {
       const theme = resolveBuiltin(type)
       expect(isResolvedTheme(theme)).toBe(true)
-      expect(Object.keys(theme.colors)).toHaveLength(322)
+      expect(Object.keys(theme.colors)).toHaveLength(360)
       for (const key of colorKeys) expect(theme.colors[key]).toMatch(/^#[0-9a-f]{6}([0-9a-f]{2})?$/)
       for (const scope of sqlScopes) expect(theme.syntax[scope].foreground).toMatch(/^#[0-9a-f]{6}$/)
     }

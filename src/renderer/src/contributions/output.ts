@@ -36,6 +36,30 @@ export function revealFinishedOutput({ queries, results, documents }: Pick<Workb
   })
 }
 
+/** A query hint may only expose its own retained handle. Recheck across tab navigation, focus and deferred stack mount. */
+export function revealRunGrid(
+  host: Pick<Workbench, 'output' | 'results' | 'settings' | 'documents' | 'queries' | 'editorGroups'>,
+  tabId: string, key: string, current: () => boolean
+): boolean {
+  const { output, results, documents, settings } = host
+  const entry = results.currentEntry(tabId, key)
+  if (!entry || !current()) return false
+  const { generation, resultId } = entry.descriptor
+  const retained = () => {
+    const now = results.currentEntry(tabId, key)
+    return current() && !!documents.get(tabId) && now?.handle === entry.handle && now.descriptor.generation === generation
+      && now.descriptor.resultId === resultId && now.handle.getSnapshot().state === 'complete'
+  }
+  if (!retained() || !output.reveal(tabId, 'results', retained) || !retained()) return false
+  results.focusEntry(tabId, key)
+  if (!retained()) return false
+  if (settings.getSnapshot().values['queryResults.grid.layout'] === 'stacked') {
+    const focus = focusGuard(host, tabId)
+    stackReveals.request(tabId, key, undefined, () => focus() && retained() && output.get(tabId).shown && output.get(tabId).view === 'results')
+  }
+  return retained()
+}
+
 /** Columns whose values open in a document tab: XML (FOR XML too), JSON (FOR JSON too) and execution plans. */
 const valueRoles: ReadonlySet<string> = new Set(['xml', 'json', 'plan'])
 

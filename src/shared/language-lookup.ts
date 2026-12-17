@@ -77,14 +77,20 @@ export const languageLookupObjectSchema = z.object({
   rows: z.number().int().min(0).optional(), bytes: z.number().int().min(0).optional(),
   partitioning: z.string().max(4096).optional(), clustering: z.string().max(4096).optional(), signature: z.string().max(4096).optional(),
   shards: shardsSchema.optional(), columnsCut: z.boolean().optional(), modified: z.string().max(64).optional(),
-  description: z.string().max(4096).optional(), requirePartitionFilter: z.boolean().optional(), ambiguous: z.boolean().optional()
+  description: z.string().max(4096).optional(), requirePartitionFilter: z.boolean().optional(), ambiguous: z.boolean().optional(),
+  starVisibilityKnown: z.literal(true).optional(), requestPath: z.array(segment).length(3).optional()
 }).strict()
 export type LanguageLookupObject = z.infer<typeof languageLookupObjectSchema>
 export const languageLookupAnswerSchema = z.object({
   state: z.enum(languageLookupStates), path: z.array(name).max(languageLookupLimits.segments),
   items: z.array(languageLookupItemSchema).max(languageLookupLimits.items), truncated: z.boolean(),
   object: languageLookupObjectSchema.optional(), skip: z.string().max(128).optional()
-}).strict()
+}).strict().refine(({ object, path }) => {
+  if (!object?.requestPath) return true
+  const [database, schema, name] = object.requestPath
+  return !object.ambiguous && !object.kind.startsWith('bq') && path.length === 3 && object.name === path[2] &&
+    (database !== path[0] || schema !== '*' && schema !== path[1] || name !== path[2])
+}, { message: 'invalid SQL Server lookup spelling' })
 export type LanguageLookupAnswer = z.infer<typeof languageLookupAnswerSchema>
 export const languageLookupResultSchema = z.object({
   index: z.enum(['none', 'building', 'ready']),

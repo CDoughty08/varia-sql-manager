@@ -144,6 +144,13 @@ internal sealed partial class ObjectSearchService
         state.Tried[key] = UtcNow().Ticks;
     }
 
+    internal bool SqlHintsStale(string connectionId, DatabaseIndex read)
+    {
+        if (!states.TryGetValue(connectionId, out var state)) return true;
+        lock (state.Gate) return !ReferenceEquals(state.Index.Get(read.Database), read) ||
+            state.SqlStale.ContainsKey(read.Database) || state.Due.ContainsKey(read.Database);
+    }
+
     /// <summary>The SQL Server databases marked stale on a connection (the checks read them).</summary>
     internal List<string> SqlStaleOf(string connectionId)
     {

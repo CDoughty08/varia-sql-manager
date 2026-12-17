@@ -36,6 +36,7 @@ describe('smoke-wsl', () => {
     // scripts/sql-matrix.mjs fetches without building, then runs itself in the clone.
     expect(shell).toMatch(/^ {2}exec\) exec_in_clone "\$@" ;;$/m)
     expect(shell).toMatch(/^prepare\(\) \{\n {2}fetch "\$@"$/m)
-    expect(shell).toContain("xvfb-run -a -s '-screen 0 1600x1000x24'")
+    expect(shell.replace(/\\\n\s*/g, '')).toContain(
+      "env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET XDG_SESSION_TYPE=x11 xvfb-run -a -s '-screen 0 1600x1000x24'")
   })
 })

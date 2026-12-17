@@ -29,6 +29,9 @@ describe('authoritative connection binding contracts', () => {
   it('limits renderer updates to nonsecret exact-generation target snapshots and a bounded warning', () => {
     const change = rendererChange(), event = { generation: 3, changes: [change] }
     expect(connectionBindingsChangedSchema.safeParse(event).success).toBe(true)
+    expect(connectionBindingsChangedSchema.parse({ ...event, changes: [{ ...change, bindingRevision: 2 }] }).changes[0].bindingRevision).toBe(2)
+    for (const bindingRevision of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])
+      expect(connectionBindingsChangedSchema.safeParse({ ...event, changes: [{ ...change, bindingRevision }] }).success).toBe(false)
     expect(connectionBindingsChangedSchema.safeParse({ ...event, changes: Array.from({ length: 200 }, rendererChange) }).success).toBe(true)
     for (const value of [{ ...event, changes: [] }, { ...event, changes: Array.from({ length: 201 }, rendererChange) },
       { ...event, generation: 4 }, { ...event, warning: 'a'.repeat(513) },

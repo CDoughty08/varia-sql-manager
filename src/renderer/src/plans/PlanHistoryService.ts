@@ -64,12 +64,22 @@ export class PlanHistoryService extends SnapshotStore<HistoryState> implements D
     })
   }
 
-  open(): void {
+  /** Leave the comparison and its inputs alone. Only open the exact retained snapshot. */
+  openSnapshot(id: string, current: () => boolean): boolean {
+    const valid = () => current() && !this.getSnapshot().picks && this.retained.getSnapshot().entries.some(entry => entry.id === id)
+    if (!valid()) return false
+    this.open(id)
+    return valid() && this.getSnapshot().selected === id
+  }
+
+  open(snapshotId?: string): void {
     const { documentId } = this.getSnapshot()
-    if (documentId && this.documents.get(documentId)) this.documents.activate(documentId)
-    else {
+    if (documentId && this.documents.get(documentId)) {
+      if (snapshotId) this.select(snapshotId)
+      this.documents.activate(documentId)
+    } else {
       const tab = this.documents.openCustom('planHistory', 'Plan History', undefined, '')
-      this.replace({ documentId: tab.id, selected: this.retained.getSnapshot().entries[0]?.id })
+      this.replace({ documentId: tab.id, selected: snapshotId ?? this.retained.getSnapshot().entries[0]?.id })
     }
     this.documents.focusActive()
   }
