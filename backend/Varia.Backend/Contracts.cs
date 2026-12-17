@@ -990,7 +990,23 @@ internal sealed record FormatSqlArgs(
     string? RequestId = null);
 internal sealed record FormatSqlInactiveRule(string Rule, string Reason);
 internal sealed record FormatSqlConflict(string Rule, string Message);
-internal sealed record FormatSqlSkippedSpan(string Kind, int StartLine, int EndLine, string Reason);
+/// <summary>
+/// A span left unformatted. <c>StartLine</c>/<c>EndLine</c> are the source document's lines; <c>FormattedStartLine</c>/
+/// <c>FormattedEndLine</c>, when known, are the lines the span occupies in <c>FormattedSql</c>. The rest never leave the
+/// backend: <c>OutputAnchorId</c> names the verbatim text a dialect formatter printed for the span
+/// (<see cref="Varia.Backend.Language.Formatting.Doc.AnchoredVerbatim"/>), and <c>OutputStartLine</c>/<c>OutputEndLine</c>
+/// are where the printer put it, lines of that formatter's own output, before the service maps them onto the document.
+/// </summary>
+internal sealed record FormatSqlSkippedSpan(
+    string Kind,
+    int StartLine,
+    int EndLine,
+    string Reason,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? FormattedStartLine = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? FormattedEndLine = null,
+    [property: JsonIgnore] int OutputAnchorId = 0,
+    [property: JsonIgnore] int? OutputStartLine = null,
+    [property: JsonIgnore] int? OutputEndLine = null);
 internal sealed record FormatSqlClassCounts(int Layout, int Casing, int Normalize, int Rewrite);
 internal sealed record FormatSqlReport(
     bool Verified,

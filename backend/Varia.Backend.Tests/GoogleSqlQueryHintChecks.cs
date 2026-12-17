@@ -782,7 +782,7 @@ internal static partial class GoogleSqlQueryHintChecks
         })
         {
             var text = $"SELECT 1 AS a, 2 AS b /* match */ {mode}UNION ALL {keyword} SELECT 3 AS b, 4 AS c";
-            var parsed = GoogleSqlParser.Parse(text, new(ExtendedSetMatching: true));
+            var parsed = GoogleSqlParser.Parse(text);
             var result = Bind(text, ["setMapping"]);
             check(!parsed.HasErrors && parsed.ToFullText() == text && !result.IsIncomplete &&
                 result.Edges is [{ Kind: "branchByName", From: 5, To: 3 }],

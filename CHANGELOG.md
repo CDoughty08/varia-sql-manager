@@ -33,6 +33,10 @@
 - **Connection folders:** In Connect and Object Explorer, you can drop a connection below the last one in a folder, even when that folder ends the list, and move a folder to the end\. In Connect, dropping in the empty space under the lists takes a connection out of its folder\. In Object Explorer, a folder's header is outlined when a server dropped on it goes last in the folder, drop lines start at the folder's indent for a place inside it, and a row of space stays below a folder that ends the tree for dropping a server out of it\.
 - **Lists in name order:** An SSIS project’s Packages list by name instead of deployment order\. SQL Server Agent’s Proxies folder lists its subsystems by their names, as SSMS does\. A BigQuery connection’s starred and session projects list by name instead of the order they were added\.
 
+#### Query editor
+
+- **GoogleSQL formatting of long scripts:** Format Document no longer skips valid statements with a warning, or aborts the whole script, because of comments between words, around commas or at the end of a script, blank lines, or constructs such as PIVOT, MATCH\_RECOGNIZE, BigQuery ML clauses and FOR SYSTEM\_TIME AS OF after an alias\. A statement it still cannot read \(such as GRAPH\_TABLE\) stays as written while the rest of the script formats, and the warning names the line where that statement ends up, in both dialects, offers Go to statement, and closes after a Format Document that skips nothing\. Format Selection no longer warns about, or aborts on, a selection that starts or ends partway through a valid statement\. With BigQuery trailing comma set to Remove trailing comma, a final comma that carries its own comment is removed without a warning, its comment kept beside the last item\.
+
 #### Activity Monitor
 
 - **Agent Job column:** A session running a SQL Server Agent job step no longer shows an empty Agent Job cell for a sample when the computer is busy\.

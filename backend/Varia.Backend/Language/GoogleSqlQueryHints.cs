@@ -50,7 +50,7 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
         var preview = request.Families.Contains("ctePreview");
         var local = BindSources || ReviewEnabled;
         if (!local && !run && !preview) return;
-        var (script, stats) = GoogleSqlParser.ParseWithStats(request.Text, new(MaxNestingDepth: 64, ExtendedSetMatching: true));
+        var (script, stats) = GoogleSqlParser.ParseWithStats(request.Text, new(MaxNestingDepth: 64));
         token.ThrowIfCancellationRequested();
         if (stats.BudgetExhausted || script.HasErrors || script.HasUnparsedStatements)
         {

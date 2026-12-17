@@ -37,6 +37,49 @@ internal static class SqlFormatCoreChecks
         check(broken.Text == "SELECT\n    alpha,\n    beta",
             "Doc.Group breaks and indents when exceeding MaxLineWidth");
 
+        // An anchored verbatim reports the lines it was printed on (its first line is that of its anchor offset, past a
+        // leading comment), counted across CRLF output and earlier verbatim text that holds line breaks.
+        foreach (var eol in new[] { "\n", "\r\n" })
+        {
+            var anchored = SqlFormatCore.Print(Doc.Concat(
+                Doc.Group(Doc.Concat(Doc.Text("SELECT"), Doc.Indent(Doc.Concat(Doc.Line, Doc.Text("alpha,"), Doc.Line, Doc.Text("beta;"))))),
+                Doc.HardLine,
+                Doc.Verbatim("SELECT 'a" + eol + "b';"),
+                Doc.BlankLines(1),
+                Doc.AnchoredVerbatim("-- keep" + eol + "KEEP x" + eol + "  y;", 7, ("-- keep" + eol).Length),
+                Doc.HardLine,
+                Doc.AnchoredVerbatim("KEEP z;", 8)), new DocPrintConfig(MaxLineWidth: 12, IndentSize: 4, LineEnding: eol));
+            var lines = anchored.Text.Split(eol);
+            check(anchored.Anchors is { Count: 2 } a && a[7] == (8, 9) && a[8] == (10, 10) && lines[7] == "KEEP x" && lines[9] == "KEEP z;",
+                $"Doc.AnchoredVerbatim reports its printed lines ({JsonSerializer.Serialize(eol)}): {string.Join(",", anchored.Anchors?.Select(p => $"{p.Key}={p.Value}") ?? [])} in\n{anchored.Text}");
+        }
+
+        // Laid-out anchored content reports the lines its text spans, starting past a pending trailing line comment that
+        // ends the line before it, and measures as its content when a group decides whether it fits.
+        {
+            var printed = SqlFormatCore.Print(Doc.Concat(
+                Doc.Text("SELECT 1;"),
+                new LineSuffixDoc("-- one", 2, IsLineComment: true),
+                Doc.Anchored(Doc.Concat(Doc.Text("select a"), Doc.HardLine, Doc.Indent(Doc.Text("from t")), Doc.Text(";")), 3),
+                Doc.HardLine,
+                Doc.Group(Doc.Concat(Doc.Text("SELECT"), Doc.Indent(Doc.Concat(Doc.Line, Doc.Anchored(Doc.Text("alpha_beta_gamma"), 4)))))),
+                new DocPrintConfig(MaxLineWidth: 12, IndentSize: 4));
+            var lines = printed.Text.Split('\n');
+            check(printed.Anchors is { Count: 2 } a && a[3] == (2, 3) && a[4] == (5, 5) && lines[1] == "select a" && lines[4] == "    alpha_beta_gamma",
+                $"Doc.Anchored reports its printed lines and measures as its content: {string.Join(",", printed.Anchors?.Select(p => $"{p.Key}={p.Value}") ?? [])} in\n{printed.Text}");
+        }
+
+        // Doc.CommentGap is one space after code and none at a line start (indented or not) or after a space, so a comment
+        // that shared a line prints the same whether or not the layout broke before it.
+        {
+            var printed = SqlFormatCore.Print(Doc.Concat(
+                Doc.Text("a"), Doc.CommentGap, Doc.Verbatim("/* x\n y */"), Doc.HardLine,
+                Doc.CommentGap, Doc.Text("b ="), Doc.Text(" "), Doc.CommentGap, Doc.Text("c"),
+                Doc.Indent(Doc.Concat(Doc.HardLine, Doc.CommentGap, Doc.Text("d")))),
+                new DocPrintConfig(MaxLineWidth: 80, IndentSize: 4));
+            check(printed.Text == "a /* x\n y */\nb = c\n    d", $"Doc.CommentGap spaces a comment from code only (got:\n{printed.Text})");
+        }
+
         // 2. Greedy width-driven Fill (IN-list packing)
         var fillParts = new List<Doc>
         {

@@ -119,7 +119,7 @@ internal sealed partial class GoogleSqlQueryHints
         {
             if (!named) wildcardMatch = "position";
             else if (branches.Skip(1).All(b => b.Operator is
-                { MatchMode: null, MatchColumns: null, ColumnMatchKeywords: [var firstKeyword, _] } &&
+                { ModeKeywords: null, ColumnList: null, ColumnMatchKeywords: [var firstKeyword, _] } &&
                 (firstKeyword.IsKeyword("BY") || firstKeyword.IsKeyword("STRICT")))) wildcardMatch = "name";
             // An unsupported name order can retain direct local sources without requesting a catalog shape.
             demand = wildcardMatch is null ? StarDemand.LocalOnly : StarDemand.Full;
@@ -161,7 +161,7 @@ internal sealed partial class GoogleSqlQueryHints
             else if (stable && !named && !Pair("branch", start - 1, first - 1, width)) return false;
         }
         if (stable && (Evaluate || inferShape))
-            Results(starts, width, links, destination > 0 ? root : null, branches.Any(b => b.Operator?.MatchMode?.Count > 0));
+            Results(starts, width, links, destination > 0 ? root : null, branches.Any(b => b.Operator?.ModeKeywords?.Count > 0));
         return true;
     }
 
@@ -177,13 +177,13 @@ internal sealed partial class GoogleSqlQueryHints
             token.ThrowIfCancellationRequested();
             if (branches[i].Operator is not { ColumnMatchKeywords.Count: > 0 } op ||
                 Names(branches[i].Query) is not { } right) return null;
-            var mode = op.MatchMode is [var prefix, ..] ? prefix.Text.ToUpperInvariant() :
+            var mode = op.ModeKeywords is [var prefix, ..] ? prefix.Text.ToUpperInvariant() :
                 op.ColumnMatchKeywords[0].IsKeyword("CORRESPONDING") ? "INNER" : "STRICT";
             // Chained full/inner joins of output names can create a result whose order or
             // columns differ from every preceding branch. No synthetic slots in this graph.
-            if (branches.Count > 2 && (mode != "STRICT" || op.MatchColumns is not null)) return null;
+            if (branches.Count > 2 && (mode != "STRICT" || op.ColumnList is not null)) return null;
             List<string> selected = [];
-            if (op.MatchColumns is { } explicitList)
+            if (op.ColumnList is { } explicitList)
             {
                 var used = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var item in explicitList.Columns)
