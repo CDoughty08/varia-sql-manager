@@ -258,7 +258,7 @@ describe('BigQuery credential material (main)', () => {
     expect(main).toMatch(/await networkProxy\.ensure\(\)\s+assertOpenForMethod\(method\)/)
     expect(main).toMatch(/const credential = await bigQueryCredentials\.material\(params, \{ interactive: method === 'bigquery\.projects' \}\)\s+assertOpenForMethod\(method\)/)
     expect(main).toMatch(/assertOpenForMethod\(method\)\s+if \(method === 'actions\.execute'\) bindingMutation =/)
-    for (const blocked of ['connections.connect', 'connections.databases', 'connections.changePassword', 'actions.execute', 'ssis.execute', 'activity.kill', 'bigquery.account', 'bigquery.projects', 'query.execute', 'query.executeMulti', 'query.attach', 'results.remoteQuery']) {
+    for (const blocked of ['connections.connect', 'connections.databases', 'connections.changePassword', 'language.describeOutput', 'actions.execute', 'ssis.execute', 'activity.kill', 'bigquery.account', 'bigquery.projects', 'query.execute', 'query.executeMulti', 'query.attach', 'results.remoteQuery']) {
       expect(main, blocked).toMatch(new RegExp(`closeBlockedMethods = new Set\\(\\[[\\s\\S]*?'${blocked.replace('.', '\\.')}'`))
     }
   })

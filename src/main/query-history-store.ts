@@ -16,6 +16,7 @@ import {
   queryHistoryRecordSchema,
   queryHistoryTogglePinSchema,
   redactCredentialDdl,
+  type QueryHistoryClearResult,
   type QueryHistoryEntry,
   type QueryHistoryListParams,
   type QueryHistoryListResult,
@@ -1009,6 +1010,7 @@ export class QueryHistoryStore {
     const environments = [...new Set(snapshot.entries.flatMap(entry => entry.environment ? [entry.environment] : []))].sort((a, b) => a.localeCompare(b))
 
     let filtered = snapshot.entries.filter(entry => {
+      if (params.entryId && entry.id !== params.entryId) return false
       if (params.dialect && entry.dialect !== params.dialect) return false
       if (params.server && entry.server !== params.server) return false
       if (params.environment && entry.environment !== params.environment) return false
@@ -1137,7 +1139,7 @@ export class QueryHistoryStore {
     })
   }
 
-  clear(rawOptions?: { readonly keepPinned?: boolean }): Promise<{ readonly deleted: number }> {
+  clear(rawOptions?: { readonly keepPinned?: boolean }): Promise<QueryHistoryClearResult> {
     return this.serial(async () => {
       const options = queryHistoryClearSchema.parse(rawOptions) ?? {}
       const probed = await this.probeUninitializedStatus()
@@ -1148,6 +1150,8 @@ export class QueryHistoryStore {
       await this.ensureInitialized('clear')
       const prevEntries = [...this.entries]
       const toRemove = options.keepPinned ? this.entries.filter(entry => !entry.pinned) : [...this.entries]
+      const deletedIds = options.keepPinned && toRemove.length
+        ? queryHistoryEntryIdSchema.array().max(queryHistoryLimits.maxEntries).parse(toRemove.map(entry => entry.id)) : undefined
       const remaining = options.keepPinned ? this.entries.filter(entry => entry.pinned) : []
       this.entries = remaining
       try {
@@ -1159,7 +1163,7 @@ export class QueryHistoryStore {
       this.searchSeq++
       await mapBounded(toRemove, 16, entry => this.deleteEntryPayload(entry.id))
       await this.cleanupOrphanFiles()
-      return { deleted: toRemove.length }
+      return { deleted: toRemove.length, ...deletedIds ? { deletedIds } : {} }
     })
   }
 }

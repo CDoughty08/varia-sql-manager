@@ -73,7 +73,7 @@ internal sealed partial class SqlService
         }
         void Claim(string? statementType, string? tableProject, string? tableDataset, string? table)
         {
-            if (claims is not null && tableProject is not null && tableDataset is { Length: > 0 } && !tableDataset.StartsWith('_') && BqNames.IsTable(table))
+            if (claims is not null && statementType != "LOAD_DATA" && tableProject is not null && tableDataset is { Length: > 0 } && !tableDataset.StartsWith('_') && BqNames.IsTable(table))
                 claims.Add((tableProject, tableDataset, table!, statementType!.StartsWith("DROP_", StringComparison.Ordinal)));
         }
         var script = statement == "SCRIPT" || children is { Count: > 0 } || job.Statistics?.NumChildJobs > 0;
@@ -82,7 +82,8 @@ internal sealed partial class SqlService
             if (ChangesObjects(statement))
             {
                 Mark(TargetOf(job));
-                if (job.Status?.ErrorResult is null && job.Statistics?.Query?.DdlTargetTable is { } table) Claim(statement, table.ProjectId, table.DatasetId, table.TableId);
+                if (job.Status?.ErrorResult is null && job.Statistics?.Query is { DdlTargetTable: { } table, DdlOperationPerformed: not "SKIP" })
+                    Claim(statement, table.ProjectId, table.DatasetId, table.TableId);
             }
         }
         else if (children is null) { if (mayChange) Mark(null); }
@@ -93,7 +94,7 @@ internal sealed partial class SqlService
                 if (child is { TargetProject: { } childProject, TargetDataset: { } childDataset })
                 {
                     Mark((childProject, childDataset));
-                    if (child is { Done: true, Error: null }) Claim(child.StatementType, childProject, childDataset, child.TargetTable);
+                    if (child is { Done: true, Error: null, Ddl: not "SKIP" }) Claim(child.StatementType, childProject, childDataset, child.TargetTable);
                 }
                 else if (deferred is not null) deferred.Add(child);
                 else Mark(null);
@@ -122,7 +123,9 @@ internal sealed partial class SqlService
             search.RecordQueriedProjects(connectionId, referenced.Select(table => table.ProjectId).Where(id => !string.IsNullOrEmpty(id))!);
         var deferred = new List<BigQueryChild>();
         var claims = new List<(string Project, string Dataset, string Table, bool Dropped)>();
-        var marks = DdlMarks(finished, statement, children, listedAll, project, dataset, text is null || GoogleSqlScanner.MayChangeObjects(text), deferred, claims);
+        // Only the original run and its background follow supply sql. Re-attaching still marks the index stale,
+        // but replaying the DDL would undo newer claims or import another connection's.
+        var marks = DdlMarks(finished, statement, children, listedAll, project, dataset, text is null || GoogleSqlScanner.MayChangeObjects(text), deferred, sql is null ? null : claims);
         foreach (var (claimProject, claimDataset, table, dropped) in claims) search.ClaimTable(connectionId, claimProject, claimDataset, table, dropped);
         // Disconnect removes the handle before search.Forget: a claim made with the handle still there is cleared by that Forget,
         // and one made after it is gone is cleared here, so no claim outlives its connection.

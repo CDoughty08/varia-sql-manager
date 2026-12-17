@@ -313,7 +313,8 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
 
   useEffect(() => {
     setSearchInput(state.filters.search)
-  }, [state.filters.search])
+    if (state.filters.entryId && searchTimerRef.current) clearTimeout(searchTimerRef.current)
+  }, [state.filters.search, state.filters.entryId])
 
   // Close error details popover whenever selection changes.
   useEffect(() => {
@@ -356,7 +357,8 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
     [state.entries, state.selectedId]
   )
   const hasFilters = Boolean(
-    state.filters.search.trim()
+    state.filters.entryId
+    || state.filters.search.trim()
     || state.filters.dialect
     || state.filters.server
     || state.filters.environment
@@ -439,6 +441,12 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
     setSearchInput('')
     queryHistory.setFilter({ search: '' })
+  }
+
+  const resetFilters = () => {
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
+    setSearchInput('')
+    queryHistory.resetFilters()
   }
 
   const toggleDialect = (dialect: QueryHistoryDialect | undefined) => {
@@ -633,9 +641,9 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         type="button"
         className="chip"
         disabled={!hasFilters}
-        onClick={() => { setSearchInput(''); queryHistory.resetFilters() }}
+        onClick={resetFilters}
       >
-        Reset
+        {state.filters.entryId ? 'Show all entries' : 'Reset'}
       </button>
     </ScrollStrip>
 
@@ -665,7 +673,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
                     ? 'Executed SQL Server and BigQuery queries appear here automatically.'
                     : 'Resume recording to capture future executions.'}
                 actions={hasFilters
-                  ? [{ label: 'Reset filters', primary: true, run: () => { setSearchInput(''); queryHistory.resetFilters() } }]
+                  ? [{ label: 'Reset filters', primary: true, run: resetFilters }]
                   : !state.recordingEnabled
                     ? [{ label: 'Resume Recording', primary: true, run: () => void queryHistory.toggleRecording() }]
                     : []}

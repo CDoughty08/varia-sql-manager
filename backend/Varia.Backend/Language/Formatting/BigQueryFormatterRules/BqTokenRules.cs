@@ -230,6 +230,9 @@ internal static class BqTokenRules
 
     public static bool IsBuiltInFunction(string name) => BuiltInFunctions.Contains(name);
 
+    internal static bool IsNamespacedBuiltIn(string prefix, string name) =>
+        BuiltInFunctionNamespaces.Contains(prefix) && BuiltInNamespacedFunctions.Contains(prefix + "." + name);
+
     /// <summary>
     /// Returns true strictly when <paramref name="name"/> refers to a built-in GoogleSQL function
     /// (unqualified built-in, <c>SAFE.&lt;built-in&gt;</c>, or a known built-in namespace function like
@@ -260,15 +263,12 @@ internal static class BqTokenRules
         {
             if (p0.Equals("SAFE", StringComparison.OrdinalIgnoreCase))
                 return !ctx.DeclaredTempFunctions.Contains(p1) && BuiltInFunctions.Contains(p1);
-            return BuiltInFunctionNamespaces.Contains(p0)
-                && BuiltInNamespacedFunctions.Contains(p0 + "." + p1);
+            return IsNamespacedBuiltIn(p0, p1);
         }
 
         // 3 segments: only `SAFE.<NS>.<FN>` (e.g. `SAFE.NET.IP_FROM_STRING`)
         var p2 = name.Segments[2].Tokens[0].Text;
-        return p0.Equals("SAFE", StringComparison.OrdinalIgnoreCase)
-            && BuiltInFunctionNamespaces.Contains(p1)
-            && BuiltInNamespacedFunctions.Contains(p1 + "." + p2);
+        return p0.Equals("SAFE", StringComparison.OrdinalIgnoreCase) && IsNamespacedBuiltIn(p1, p2);
     }
 
     public static string FormatBuiltInFunctionToken(BqFormatContext ctx, GoogleSqlToken tok)
@@ -734,12 +734,19 @@ internal static class BqTokenRules
     /// <summary>
     /// Formats a comment trivia piece honoring <c>bqHashComments</c>, <c>normCommentSpace</c>,
     /// and <c>commentStyle</c>, exempting sentinels, Varia magic comments, dialect prefixes, and banner lines.
-    /// Emits AT MOST ONE net <see cref="DeclaredTokenEdit"/> per mutated comment.
+    /// Emits AT MOST ONE net <see cref="DeclaredTokenEdit"/> per mutated comment, however often it is called for it.
     /// </summary>
     public static string FormatComment(BqFormatContext ctx, GoogleSqlTrivia trivia, bool canConvertToLineComment)
     {
         var orig = trivia.Text;
-        if (trivia.IsUnterminated || ctx.IsSentinelText(orig) || !ctx.Classes.Normalize)
+        if (trivia.IsUnterminated || ctx.IsSentinelText(orig))
+            return orig;
+
+        // A line comment runs to the end of its line, so the printer trims the spaces and tabs that end it. Dropping them
+        // here measures the comment as it is printed: counted, a tab there could break a line the next pass keeps whole.
+        if (ctx.Classes.Layout && ctx.PrintConfig.TrimTrailingWhitespace && trivia.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment)
+            orig = orig.TrimEnd(' ', '\t');
+        if (!ctx.Classes.Normalize)
             return orig;
 
         var updated = orig;
@@ -813,9 +820,7 @@ internal static class BqTokenRules
             }
         }
 
-        if (!string.Equals(orig, updated, StringComparison.Ordinal))
-            ctx.RecordEdit("normalize", string.Join("+", applied), orig, updated);
-
+        ctx.RecordCommentEdit(trivia, string.Join("+", applied), orig, updated);
         return updated;
     }
 

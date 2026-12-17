@@ -50,6 +50,7 @@ describe('Getting Started registration and dependencies', () => {
         expect(guide.related.every(related => isGuideId(related) && related !== id)).toBe(true)
         expect(guide.commands.every(ref => commandIds.includes(ref.id))).toBe(true)
         expect(guide.settings.every(key => settingKeys.includes(key))).toBe(true)
+        expect(new Set(guide.settings).size, id).toBe(guide.settings.length)
         expect(guide.gestures.every(key => gestureIds.includes(key))).toBe(true)
         expect(guide.sourceAreas.every(path => existsSync(path))).toBe(true)
         fixture.help.open(id)
@@ -65,7 +66,27 @@ describe('Getting Started registration and dependencies', () => {
       expect(fixture.api.execute).not.toHaveBeenCalled()
     } finally { fixture.dispose() }
   })
+  it('describes the formatter\'s skipped-statement warning as SqlFormattingService keeps it', async () => {
+    const fixture = workbenchFixture()
+    try {
+      fixture.help.open('run-query')
+      const Page = (await guideLoaders['./guides/run-query.tsx']()).default
+      const html = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(Page, { documentId: fixture.help.getSnapshot().documentId! }) }))
+      const text = html.replace(/<[^>]+>/g, '')
+      // Only a whole-document format retires the warning, and each Cross-Engine Split pane keeps its own.
+      expect(html).toMatch(/A later <[^>]*data-help-command="edit\.formatDocument"[^>]*>.*? of that script that skips nothing closes its warning/)
+      expect(text).toContain('formatting only a selection or the statement at the caret leaves it open')
+      expect(text).toContain('A Cross-Engine Split query keeps a separate warning for its SQL Server and BigQuery panes, and leaving split view closes the BigQuery pane’s warning')
+      expect(text).not.toContain('closes when a later format skips nothing')
+      // T-SQL re-cases and re-indents the statements it falls back on, so only GoogleSQL's are kept exactly as written.
+      expect(text).toContain('a skipped GoogleSQL statement keeps its text as written, also when you format a selection inside it; a skipped T-SQL statement may still be re-cased and re-indented')
+      expect(text).not.toContain('A statement the formatter cannot handle stays exactly as written')
+    } finally { fixture.dispose() }
+  })
   it('searches all words across guide metadata and refuses inherited/unknown route names', () => {
+    expect(matchingGuides('codelens ordinal')).toEqual(['query-hints'])
+    expect(matchingGuides('last run view job')).toEqual(['query-hints'])
+    expect(matchingGuides('view in history estimated plan')).toContain('query-hints')
     expect(matchingGuides('hidden output')).toEqual(['query-output'])
     expect(matchingGuides('split resize')).toEqual(['query-output'])
     expect(matchingGuides('client statistics')).toEqual(['query-output'])

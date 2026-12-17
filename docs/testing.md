@@ -19,7 +19,7 @@ rules.
 - `dotnet run --project backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj --configuration Release -- --live-group 1/3`
   runs one CI live group (no offline checks; needs `VARIA_TEST_SQL_SERVER`); `-- --live-suite <Name>` runs one live
   suite (names in `LiveGroups.Suites`), `-- --suite <Name[,Name]>` runs selected offline suites serially (names in
-  `Program.cs`'s `offlineSuites`), and `-- --index-db-checks` runs only the saved index's SQLite store suite (`IndexDbChecks`; on Linux it needs glibc 2.34, the store's floor, below which the backend runs store-less and `health` reports no `sqliteVersion`). `backend-sidecar.test.ts` and `*-live.test.ts` start the
+  `Program.cs`'s `offlineSuites`), and `-- --index-db-checks` runs only the saved index's SQLite store suite (`IndexDbChecks`; on Linux it needs glibc 2.34, the store's floor, below which the backend runs store-less and `health` reports no `sqliteVersion`). `-- --bigquery-formatter-sweeps` runs the GoogleSQL formatter's large-script checks with every comment, profile and selection sweep exhaustive, by hand after a formatter change (the `BigQueryFormatter` suite runs a fixed sample of them). `backend-sidecar.test.ts` and `*-live.test.ts` start the
   Release backend: build it first with `npm run check` or `npm run backend:test`.
 - Benchmarks, not part of `check`: `npm run bench` (node harness, Release backend), `npm run bench:e2e [-- --live]`,
   `npm run bench:grid [-- --live]` and `npm run bench:startup` (Electron, need `out/`). `node scripts/check-bench.mjs
@@ -101,10 +101,51 @@ benchmarks only when a change can move them. CI runs everything on every PR.
 - `npm run test:smoke:wsl` takes the Windows lock for its WSL work (shared for the build, exclusive for the suites) and
   tells the Linux side it holds it, since WSL's `/tmp` lock does not span the Windows sessions.
 
+## Optional SSH worker
+
+Prefer the worker for builds, type checks, Vitest and offline .NET tests. Queue heavy work there when it is
+busy. Continue other work while it runs and avoid duplicate local runs. Use the worker’s Linux environment
+for `npm run check` over SSH. Windows SSH can run in Session 0, which lacks the interactive desktop needed
+by the SSIS WinForms checks. Run Windows-specific desktop checks in an interactive session.
+Run [Linux smoke suites](#linux-smoke-through-wsl) on the worker when WSL 2 and its toolchain are ready.
+If only WSL is unavailable, run those suites locally and keep other heavy checks on the worker.
+Small checks can stay local when synchronizing would take longer. Keep live tests on their usual hosts.
+Required WSL checks and CI still apply.
+
+1. In PowerShell, use `$worker = $env:VARIA_TEST_SSH_HOST`. If empty on Windows, use
+   `$worker = [Environment]::GetEnvironmentVariable('VARIA_TEST_SSH_HOST','User')`. Keep the alias out of logs and Git.
+   Use `ssh -T -a -x -o BatchMode=yes -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes` with that alias.
+   Never forward credentials or copy local configuration. If the worker is unset, unavailable or unverified,
+   run locally with modest parallelism and avoid overlapping CPU-intensive jobs.
+2. Review the staged snapshot, confirm `git diff --quiet` succeeds and record the ID from `git write-tree`.
+   Check that `git ls-files --others --exclude-standard` returns no paths before and after testing in each
+   worktree. Include new source files in the reviewed snapshot and keep temporary output under `artifacts/`.
+   Start a fresh dedicated remote worktree at a shared base. If its tree differs, send only
+   `git diff --binary --no-ext-diff --no-textconv <base> <tree>` byte-for-byte to `git apply --index` there.
+   Exclude secrets, untracked files and build outputs.
+3. Verify `git write-tree` matches the recorded ID and `git diff --quiet` succeeds in both worktrees.
+   Keep temporary files and outputs in the remote worktree. Before redirecting temp, set `VARIA_LOCK_DIR`
+   to that machine’s usual lock directory. Use `npm ci` and locked .NET restores (`RestoreLockedMode=true`).
+4. Run without live service settings or CI overrides. On a Windows worker, give each active worktree its
+   own `VARIA_WSL_CLONE` on the Linux filesystem. Add `RestoreLockedMode`, `VARIA_WSL_CLONE` and
+   `VARIA_LOCK_HELD` to the worker process’s colon-separated `WSLENV`. Pass the Linux path unchanged
+   (no `/p`). If using a custom `VARIA_WSL_HOME`, forward it the same way.
+   The [WSL smoke runner](#linux-smoke-through-wsl) syncs the clone and handles both locks. Use a fresh
+   build and omit `--committed` for staged changes. For a direct check, first verify the prepared Linux
+   clone’s `HEAD^{tree}` matches the recorded ID and `git status --porcelain` is empty there. From the
+   worker’s Windows worktree run
+   `node scripts/machine-lock.mjs shared wsl.exe -e bash scripts/smoke-wsl.sh exec npm run check`
+   to use that clone and its Linux toolchain under the Windows machine lock. If the smoke runner used
+   `--distro` or `VARIA_WSL_DISTRO`, add `-d <name>` immediately after `wsl.exe` for both the Git
+   verification and the direct check so they use the same distribution.
+5. Never stop or retry a queued run. If disconnected, check its status before starting another.
+   Accept a pass only after a successful exit and repeating the Git checks in each worktree.
+
 ## Linux smoke through WSL
 
 `scripts/smoke-wsl.mjs` (Linux half: `scripts/smoke-wsl.sh`) runs smoke suites under `xvfb-run` in WSL2, so a Linux-only
-failure turns up before a push instead of in CI's `smoke-linux` jobs.
+failure turns up before a push instead of in CI's `smoke-linux` jobs. Each suite uses Xvfb’s display even
+when WSLg advertises a Wayland display in an SSH session.
 
 ```bash
 npm run test:smoke:wsl -- --setup
@@ -371,7 +412,8 @@ from start to exit:
     one when `VARIA_TEST_SLOW_MS` is set; a suite still running after 3 minutes is named and the run exits,
     `VARIA_TEST_OFFLINE_SUITE_MS=<ms>` changes that). A new offline suite goes in Program.cs's `offlineSuites`, with its
     measured seconds in `OfflineSuites.Weights` if over 0.3 s, and in `OfflineSuites.Alone` if it changes or measures
-    process-wide state (console, environment variables, a static override, GC measurements, lock contention counts).
+    process-wide state (console, environment variables, a static override, GC measurements, lock contention counts,
+    SQLite's memory statistics).
     Prefer a setting on the instance under check to a static override: the saved index's bounds and timers are properties
     of its store, file options or host, and `IndexStoreChecks` fails if its namespace grows a settable static. Program.cs
     lengthens every store host's close limit once at startup (a starved runner passes the product's second); a check of a

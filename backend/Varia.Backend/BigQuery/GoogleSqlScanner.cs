@@ -102,8 +102,9 @@ internal static class GoogleSqlScanner
         var tokens = Tokens(sql);
         var first = tokens.FindIndex(token => token.Kind != Kind.Open);
         if (first < 0 || tokens[first].Kind != Kind.Word || !(Is(sql, tokens[first], "SELECT") || Is(sql, tokens[first], "WITH") || Is(sql, tokens[first], "FROM"))) return false;
-        for (var i = 0; i < tokens.Count; i++)
-            if (tokens[i].Kind == Kind.Semicolon && tokens.Skip(i + 1).Any(next => next.Kind != Kind.Semicolon)) return false;
+        // Stop at the last real token. Repeated trailing semicolons must also cost only one pass.
+        var last = tokens.FindLastIndex(token => token.Kind != Kind.Semicolon);
+        for (var i = first; i < last; i++) if (tokens[i].Kind == Kind.Semicolon) return false;
         return true;
     }
 
@@ -3488,24 +3489,11 @@ internal static class GoogleSqlScanner
             {
                 var prevEndOffset = i == 0 ? 0 : scan.Statements[i - 1].EndOffset;
                 var prevEndLine = i == 0 ? 0 : scan.Statements[i - 1].EndLine;
-                while (markerCursor < validMarkers.Count && validMarkers[markerCursor].Offset < prevEndOffset)
-                    markerCursor++;
-                var rangeStart = markerCursor;
-                while (markerCursor < validMarkers.Count && validMarkers[markerCursor].End <= stmt.StartOffset)
-                    markerCursor++;
-                var anchorOffset = stmt.StartOffset;
-                for (var mIdx = markerCursor - 1; mIdx >= rangeStart; mIdx--)
+                if (LeadingMarker(sql, validMarkers, ref markerCursor, stmt.StartOffset, stmt.StartLine, prevEndOffset, prevEndLine) is { } m)
                 {
-                    var m = validMarkers[mIdx];
-                    if (stmt.StartLine > prevEndLine && m.Line == prevEndLine)
-                        break;
-                    var gap = sql.AsSpan(m.End, anchorOffset - m.End);
-                    if (!IsDirectMarkerGap(gap))
-                        break;
                     startOffset = m.Offset;
                     startLine = m.Line;
                     startCol = ColumnOfOffset(lineStarts, m.Line, m.Offset);
-                    anchorOffset = m.Offset;
                 }
             }
             sliceStartOffsets[i] = startOffset;
@@ -3861,6 +3849,25 @@ internal static class GoogleSqlScanner
     {
         var start = lineStarts[Math.Clamp(line - 1, 0, lineStarts.Length - 1)];
         return Math.Max(1, offset - start + 1);
+    }
+
+    // Both the caret resolver and positioned hints must agree on whether a marker extends a statement.
+    internal static ResultMarker? LeadingMarker(string sql, IReadOnlyList<ResultMarker> validMarkers, ref int cursor,
+        int start, int startLine, int prevEnd, int prevEndLine)
+    {
+        while (cursor < validMarkers.Count && validMarkers[cursor].Offset < prevEnd) cursor++;
+        var rangeStart = cursor;
+        while (cursor < validMarkers.Count && validMarkers[cursor].End <= start) cursor++;
+        ResultMarker? first = null;
+        for (var i = cursor - 1; i >= rangeStart; i--)
+        {
+            var marker = validMarkers[i];
+            if (startLine > prevEndLine && marker.Line == prevEndLine ||
+                !IsDirectMarkerGap(sql.AsSpan(marker.End, start - marker.End))) break;
+            first = marker;
+            start = marker.Offset;
+        }
+        return first;
     }
 
     private static bool IsDirectMarkerGap(ReadOnlySpan<char> gap)

@@ -228,7 +228,7 @@ internal static partial class IndexFileChecks
 
     /// <summary>The resource database's objects as its reader leaves them: views, a function and a procedure with typed columns
     /// and parameters, and their definitions (one long).</summary>
-    internal static Task<ObjectTable> ResourceObjects(World world, bool definitions = true)
+    internal static Task<ObjectTable> ResourceObjects(World world, bool definitions = true, bool metadata = false)
     {
         var sets = new List<DataTable>
         {
@@ -243,6 +243,21 @@ internal static partial class IndexFileChecks
                 ("scale", typeof(byte)), ("readonly", typeof(bool)), ("dimensions", typeof(int))],
                 [-200, "", false, 0, 56, (short)4, (byte)10, (byte)0, false, null], [-300, "@loginame", false, 1, 256, (short)256, (byte)0, (byte)0, false, null])
         };
+        if (metadata)
+        {
+            var rows = sets[2];
+            rows.Columns.Add("hidden", typeof(bool));
+            rows.Columns.Add("columnSet", typeof(bool));
+            rows.Columns.Add("generated", typeof(byte));
+            rows.Columns.Add("sparse", typeof(bool));
+            rows.Columns.Add("collation", typeof(string));
+            foreach (DataRow row in rows.Rows)
+            {
+                row["columnSet"] = row["sparse"] = false;
+                row["generated"] = (byte)0;
+                if ((int)row["type"] == 256) row["collation"] = "Latin1_General_100_BIN2";
+            }
+        }
         if (definitions)
             sets.Add(Rows([("id", typeof(int)), ("text", typeof(string))], [-100, Module("sys_objects")], [-300, "CREATE PROCEDURE sys.sp_who @loginame sysname = NULL AS SELECT 1"],
                 [-400, Module("information_schema_tables", 40)]));
@@ -351,6 +366,12 @@ internal static partial class IndexFileChecks
     /// of them are names and definitions, and its details. Two tables with the same text are the same table to any reader.</summary>
     internal static string Dump(ObjectTable table, BigQueryFacts? facts = null, bool texts = true)
     {
+        // The committed pre-extension fixtures still have their original JSON shape.
+        string Typed(TypedDetail value) => table.Details!.HasSqlMetadata ? JsonSerializer.Serialize(value, Json) : JsonSerializer.Serialize(new
+        {
+            value.TypeName, value.TypeSchema, value.UserTypeId, value.SystemTypeId, value.UserDefinedType, value.TableType,
+            value.MaxLength, value.Precision, value.Scale, value.Ordinal, value.Flags, value.TypeText
+        }, Json);
         var text = new StringBuilder();
         for (var at = 0; at < table.Count; at++)
         {
@@ -362,8 +383,9 @@ internal static partial class IndexFileChecks
                 .Append('|').Append(row.Modified is { } modified ? modified.Ticks + ":" + modified.Kind : "-")
                 .Append('|').Append(stored is null ? "-" : (stored is PackedText ? "P" : "S") + DefinitionText.Length(stored) + ":" + Hash(row.Definition)).Append(row.DefinitionCut ? "!" : "")
                 .Append('|').Append(row.System ? "sys" : "").Append('|').Append(table.Label(at)).Append('|').Append(table.LabelLength(at))
-                .Append('|').Append(table.Typed(at) is { } typed ? JsonSerializer.Serialize(typed, Json) : "-")
+                .Append('|').Append(table.Typed(at) is { } typed ? Typed(typed) : "-")
                 .Append('|').Append(string.Join(",", table.KeyColumns(at).Select(column => column.Column + ":" + column.Referenced + ":" + column.Flags))).Append('|').Append(table.Referenced(at));
+            if (table.Details is { HasSqlMetadata: true } sql) text.Append('|').Append(sql.KeyFlags(at));
             if (facts is not null)
                 text.Append('|').Append(facts.Of(at) is { } fact ? JsonSerializer.Serialize(fact, Json) : "-").Append('|').Append(facts.Description(at) is { } description ? Hash(description) + description.Length : "-")
                     .Append('|').Append(facts.Shards(at) is { } shards ? JsonSerializer.Serialize(shards, Json) : "-");
@@ -593,7 +615,7 @@ internal static partial class IndexFileChecks
                 var original = new World();
                 // Starved: shared while less than the names' reserve was free, so every definition is left out and counted.
                 if (starved) original.Limits.NamesReserveBytes = long.MaxValue / 4;
-                var set = await original.Catalog.AcquireAsync(ResourceKey, _ => ResourceObjects(original));
+                var set = await original.Catalog.AcquireAsync(ResourceKey, _ => ResourceObjects(original, metadata: true));
                 original.Connection.PutResource(set);
                 var beside = await Database(original);
                 original.Connection.Put(beside);

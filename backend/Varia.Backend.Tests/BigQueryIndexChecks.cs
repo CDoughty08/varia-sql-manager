@@ -29,6 +29,7 @@ internal static partial class BigQueryIndexChecks
     public static async Task RunAsync(Action<bool, string> check)
     {
         Entries(check);
+        BigQueryMetadataChecks.Run(check);
         Ddl(check);
         Budget(check);
         Reuse(check);
@@ -265,6 +266,11 @@ internal static partial class BigQueryIndexChecks
             SqlService.DdlMarks(job, statement, children, listedAll, "varia-alpha", "sales", true, [], claims);
             return string.Join(",", claims.Select(claim => (claim.Dropped ? "-" : "") + claim.Dataset + "." + claim.Table));
         }
+        var skipped = Table("staging");
+        skipped.Statistics!.Query!.DdlOperationPerformed = "SKIP";
+        check(Claims(skipped, "CREATE_TABLE") == "" && Claims(skipped, "DROP_TABLE") == ""
+            && Claims(none, "SCRIPT", [new("skipped", null, 1, true, "CREATE_TABLE", null, null, "SKIP", "varia-alpha", "staging", TargetTable: "t")]) == "",
+            "a DDL statement BigQuery skipped leaves claims unchanged, alone or in a script");
         var failed = Table("staging");
         failed.Status = new() { ErrorResult = new() { Reason = "invalidQuery" } };
         var routine = new Google.Apis.Bigquery.v2.Data.Job { Statistics = new() { Query = new() { DdlTargetRoutine = new() { ProjectId = "varia-alpha", DatasetId = "staging", RoutineId = "f" } } } };
@@ -513,6 +519,11 @@ internal static partial class BigQueryIndexChecks
         var datasetLists = harness.Fake.Seen.Where(request => request.Method == "GET" && System.Text.RegularExpressions.Regex.IsMatch(request.Url, "/projects/[^/]+/datasets$")).ToList();
         check(datasetLists.Count > 0 && datasetLists.All(request => System.Web.HttpUtility.ParseQueryString(request.Uri.Query)["all"] is null),
             "the index's datasets.list never sets all, so hidden datasets stay out: " + string.Join(" ", datasetLists.Select(request => request.Uri.Query)));
+        var routineReads = harness.Fake.Seen.Where(request => request.Method == "GET" && System.Text.RegularExpressions.Regex.IsMatch(request.Url, "/routines/[^/]+$")).ToList();
+        check(BigQueryService.IndexTableFields.Split(',').Contains("tableConstraints") && BigQueryService.IndexTableFields.Split(',').Contains("schema")
+            && routineReads.Count > 0 && routineReads.All(request => System.Web.HttpUtility.ParseQueryString(request.Uri.Query)["fields"] == BigQueryService.IndexRoutineFields)
+            && new[] { "arguments", "returnType", "returnTableType", "definitionBody" }.All(BigQueryService.IndexRoutineFields.Split(',').Contains),
+            "existing table and routine gets request complete schema, keys, arguments and return shapes");
         var orders = await harness.Search("orders");
         var table = orders.Hits.FirstOrDefault(hit => hit.Label == "sales.orders");
         check(table is { Folder: "bqTables", Object: { Kind: "bqTable", Project: "varia-alpha", Dataset: "sales", Name: "orders", Database: null, Schema: null } }

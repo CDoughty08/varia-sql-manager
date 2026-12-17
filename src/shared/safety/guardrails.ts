@@ -46,6 +46,7 @@ export interface ClassifySafetyParams {
   readonly connectionId?: string
   readonly startLine?: number
   readonly allowDeclareInReadOnly?: boolean
+  readonly ctePreviewRows?: number
 }
 
 export interface ClassifySafetyResult {
@@ -53,6 +54,24 @@ export interface ClassifySafetyResult {
   readonly statements: readonly ClassifiedStatement[]
   readonly hasSyntaxErrors: boolean
   readonly readOnlySafe: boolean
+  readonly verifiedCteRead?: true
+}
+
+/** A positioned action must agree with the independently classified executable slice.
+ * A safety annotation such as DELETE (no WHERE) still identifies that same statement. */
+export function matchesRunClassification(result: ClassifySafetyResult, dialect: ClassifySafetyResult['dialect'],
+  kind: import('../query-hints/ipc').QueryRunAnchor['kind'], line: number): boolean {
+  if (result.hasSyntaxErrors || result.dialect !== dialect || result.statements.length !== 1) return false
+  const [statement] = result.statements
+  if (statement.batchNumber !== 1 || statement.startLine !== line || statement.startColumn !== 1) return false
+  const verb = statement.kind.replace(/^WITH \.\.\. /, '').replace(/ \([^()]+\)$/, '')
+  // The GoogleSQL parser groups pipe queries with SELECT, while the classifier keeps the leading FROM.
+  const pipeQuery = dialect === 'bigquery' && kind === 'select' && statement.kind === 'FROM'
+  if (!pipeQuery && verb !== kind.toUpperCase()) return false
+  return kind === 'select'
+    ? result.readOnlySafe && statement.readOnlyAllowed && statement.category === 'readOnly'
+    : !result.readOnlySafe && !statement.readOnlyAllowed &&
+      (statement.category === 'dmlScoped' || statement.category === 'dmlUnscoped')
 }
 
 export const maxSafetyScriptCharacters = 1_000_000

@@ -83,6 +83,7 @@ internal static partial class BigQueryExecutionChecks
         public long? TableBytes;
         /// <summary>tables.get's type (TABLE, VIEW, ...); none, as the emulator, when null.</summary>
         public string? TableType;
+        public string? InsertResponseProject;
         public readonly ConcurrentQueue<string> InsertedIds = new();
         public readonly ConcurrentQueue<JsonNode> InsertBodies = new();
         public readonly ConcurrentQueue<Uri> Reads = new();
@@ -147,6 +148,7 @@ internal static partial class BigQueryExecutionChecks
         public TaskCompletionSource? TableDataGate;
         /// <summary>The totalRows BigQuery reports, when it is not the rows the fake has (the row cap).</summary>
         public long? ReportedTotal;
+        public bool OmitTotal;
         public readonly ConcurrentQueue<(long? StartIndex, int MaxResults, string? PageToken)> TableReads = new();
 
         BigQueryFake.Reply TableData(BigQueryFake.Request request)
@@ -183,7 +185,9 @@ internal static partial class BigQueryExecutionChecks
                 return new(reply.Value.Status, reply.Value.Body);
             }
             lock (Created) Created.Add(id);
-            return new(200, Job(id, FailsAtInsert ? "DONE" : "RUNNING", FailsAtInsert ? Failure : null, null).ToJsonString());
+            var response = Job(id, FailsAtInsert ? "DONE" : "RUNNING", FailsAtInsert ? Failure : null, null);
+            if (InsertResponseProject is { } project) response["jobReference"]!["projectId"] = project;
+            return new(200, response.ToJsonString());
         }
 
         BigQueryFake.Reply Table(BigQueryFake.Request request)
@@ -275,7 +279,7 @@ internal static partial class BigQueryExecutionChecks
                 // BigQuery leaves out rows and totalRows when a query returns none.
                 if (Rows.Count > 0)
                 {
-                    answer["totalRows"] = (ReportedTotal ?? Rows.Count).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    if (!OmitTotal) answer["totalRows"] = (ReportedTotal ?? Rows.Count).ToString(System.Globalization.CultureInfo.InvariantCulture);
                     if (!CacheRows) answer["rows"] = PageRows(offset, count);
                 }
                 if (offset + count < Rows.Count) answer["pageToken"] = Token ?? "page-" + (offset + count).ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -391,6 +395,8 @@ internal static partial class BigQueryExecutionChecks
         await InsertAsync(check);
         Trace("PollAndPageAsync");
         await PollAndPageAsync(check);
+        await RunEvidenceAsync(check);
+        await ParameterRunEvidenceAsync(check);
         Trace("TruncationAsync");
         await TruncationAsync(check);
         Trace("FailuresAsync");
@@ -774,6 +780,181 @@ internal static partial class BigQueryExecutionChecks
         check(harness.Fake.Unmatched.IsEmpty, "execution sends nothing the scripted BigQuery does not answer: " + string.Join(", ", harness.Fake.Unmatched.Select(request => request.Method + " " + request.Url)));
     }
 
+    static async Task ParameterRunEvidenceAsync(Action<bool, string> check)
+    {
+        const string value = "private-binding";
+        foreach (var (sql, mode) in new[] { ("SELECT @input AS s", "NAMED"), ("SELECT ? AS s", "POSITIONAL") })
+        {
+            var jobs = new Jobs { Schema = Schema(Field("s", "STRING")), Rows = [Row(value)], Location = "US" };
+            using var harness = new Harness(jobs);
+            await harness.ConnectAsync();
+            // This jobs harness uses emulator mode. The dry-run checks cover obtaining this same epoch
+            // from a typed request. Here it must survive validation at the execution queue.
+            var service = harness.Service.BigQuery;
+            var epoch = service.HintEpoch(service.Find(harness.ConnectionId)!, null);
+            void Request(JsonObject args)
+            {
+                var binding = new JsonObject { ["type"] = "STRING", ["value"] = value };
+                if (mode == "NAMED") binding["name"] = "input";
+                args["parameters"] = new JsonArray(binding);
+                args["noSession"] = true;
+                args["noDefaultDataset"] = true;
+                args["runHints"] = new JsonObject
+                {
+                    ["session"] = "fresh", ["guarded"] = true, ["schema"] = true, ["estimateEpoch"] = epoch
+                };
+            }
+            var stale = await harness.Execute(sql, args =>
+            {
+                Request(args);
+                args["runHints"]!["estimateEpoch"] = new string('0', 32);
+            });
+            check(stale.Result is { Status: "failed", Error.Code: "INVALID_PARAMS", RunProof: null } && jobs.InsertBodies.Count == 0,
+                $"a stale estimate refuses a {mode} parameter before job submission: {stale.Code} {stale.Result?.Error?.Code}");
+            var (code, result, message) = await harness.Execute(sql, Request);
+            var sent = jobs.InsertBodies.LastOrDefault()?["configuration"]?["query"];
+            check(code == "ok" && result is { Status: "completed", RunProof: { Kind: "select", Session: "fresh", JobVerified: true,
+                Schema: [{ Name: "s", Type: "STRING", Ordinal: 1 }] } proof } && proof.ResultId == result.ResultSets.Single().ResultId
+                && !JsonSerializer.Serialize(proof, Wire).Contains(value, StringComparison.Ordinal) && jobs.Created.Count == 1
+                && sent?["parameterMode"]?.GetValue<string>() == mode
+                && sent["queryParameters"]?[0]?["parameterValue"]?["value"]?.GetValue<string>() == value,
+                $"one guarded {mode} job sends the value to BigQuery and returns only schema and execution evidence: {code} {message}");
+        }
+    }
+
+    static async Task RunEvidenceAsync(Action<bool, string> check)
+    {
+        var jobs = new Jobs { Schema = Schema(Field("n", "INTEGER")), Rows = [Row("1")], Location = "US" };
+        using var harness = new Harness(jobs);
+        await harness.ConnectAsync();
+        void Request(JsonObject args)
+        {
+            args["noSession"] = true;
+            args["noDefaultDataset"] = true;
+            args["runHints"] = new JsonObject { ["session"] = "fresh", ["schema"] = true };
+        }
+        var (code, result, message) = await harness.Execute("SELECT 1 AS n", Request);
+        check(code == "ok" && result?.RunProof is { Kind: "select", Session: "fresh", JobVerified: true, TotalVerified: true,
+            Schema: [{ Name: "n", Type: "INT64", Ordinal: 1, Nullable: true }] } proof
+            && proof.ResultId == result.ResultSets.Single().ResultId && jobs.Created.Count == 1,
+            $"one existing job and its original page supply an exact grid, schema and verified job: {code} {message}");
+        jobs.InsertResponseProject = "another-project";
+        var wrongInsert = await harness.Execute("SELECT 1 AS n", Request);
+        check(wrongInsert.Result is { Status: "completed", RunProof: null },
+            "a different insertion project withholds observation without disrupting execution");
+        jobs.InsertResponseProject = null;
+        // The original page and jobs.insert are in US. Only jobs.get supplies a different location.
+        harness.Fake.Fault = request =>
+        {
+            if (request.Method == "GET" && request.Url.StartsWith(Base + "/jobs/", StringComparison.Ordinal)) jobs.Location = "EU";
+            return null;
+        };
+        var wrongRegion = await harness.Execute("SELECT 1 AS n", Request);
+        check(wrongRegion.Result is { Status: "completed", RunProof: null },
+            "a conflicting completion location withholds the entire receipt, including the grid and schema");
+        harness.Fake.Fault = null;
+        jobs.Location = null;
+        var unspecified = await harness.Execute("SELECT 1 AS n", Request);
+        check(unspecified.Result?.RunProof is { ResultId: > 0, JobVerified: null, Schema: [{ Type: "INT64" }] },
+            "absent location still allows a matching grid and schema without a job link");
+        jobs.Location = "US";
+        var unsupported = await harness.Execute("SELECT 1; SELECT 2", Request);
+        check(unsupported.Result is { Status: "completed", RunProof: null }, "a successful job is insufficient evidence of a single statement");
+        var ordinary = await harness.Execute("SELECT 1 AS n");
+        check(ordinary.Result is { Status: "completed", RunProof: null }, "normal execution does not opt into any result observations");
+
+        // Grid order is the reverse of source order. The parent and child_2 each report one row.
+        // Only child_1 varies, independently of whether the caller requested any column facts.
+        jobs.ScriptChild = true;
+        jobs.ScriptChildren = 2;
+        jobs.StatementType = "SCRIPT";
+        jobs.Statistics = new JsonObject { ["numChildJobs"] = "2" };
+        harness.Fake.On("GET", Base + "/jobs", request =>
+        {
+            var parent = HttpUtility.ParseQueryString(request.Uri.Query)["parentJobId"];
+            JsonNode Child(int n) => new JsonObject
+            {
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = "child_" + n, ["location"] = "US" },
+                ["state"] = "DONE", ["statistics"] = new JsonObject
+                {
+                    ["parentJobId"] = parent, ["creationTime"] = n, ["query"] = new JsonObject { ["statementType"] = "SELECT" },
+                    ["scriptStatistics"] = new JsonObject
+                    {
+                        ["evaluationKind"] = "STATEMENT", ["stackFrames"] = new JsonArray(new JsonObject { ["startLine"] = 3 - n, ["startColumn"] = 1 })
+                    }
+                }
+            };
+            return new(200, new JsonObject { ["kind"] = "bigquery#jobList", ["jobs"] = new JsonArray(Child(1), Child(2)) }.ToJsonString());
+        });
+        foreach (var report in new string?[] { null, "0", "1" })
+        {
+            var page = new JsonObject
+            {
+                ["kind"] = "bigquery#getQueryResultsResponse", ["jobComplete"] = true,
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = "child_1", ["location"] = "US" },
+                ["schema"] = Schema(Field("n", "INTEGER")), ["rows"] = new JsonArray(Row("2"))
+            };
+            if (report is not null) page["totalRows"] = report;
+            harness.Fake.On("GET", Base + "/queries/child_1", new BigQueryFake.Reply(200, page.ToJsonString()));
+            var run = await harness.Execute("SELECT 1 AS n;\nSELECT 2 AS n;", args =>
+            {
+                Request(args);
+                args["runHints"]!["schema"] = false;
+            });
+            check(run.Result?.RunProof is { Kind: "batch", TotalVerified: null, Parts: [
+                    { Index: 1, JobId: "child_2", TotalVerified: true, Schema: null },
+                    { Index: 0, JobId: "child_1", Schema: null } part] }
+                && (part.TotalVerified == true) == (report == "1"),
+                $"a child needs its own total covering its first page, even with schema disabled (report {report ?? "missing"})");
+        }
+
+        jobs.ScriptChild = false;
+        jobs.ScriptChildren = 1;
+        jobs.StatementType = "SELECT";
+        jobs.Statistics = null;
+        jobs.Rows = [Row("1"), Row("2"), Row("3")];
+        jobs.PageCap = 1;
+        jobs.Destination = Destination;
+        foreach (var residence in new[] { "memory", "windowed" })
+        {
+            void Capped(JsonObject args)
+            {
+                Request(args);
+                args["residence"] = residence;
+                args["maxRows"] = 1;
+            }
+            jobs.OmitTotal = false;
+            var reads = jobs.Reads.Count;
+            var capped = await harness.Execute("SELECT n FROM t", Capped);
+            var expected = residence == "memory" ? "memory" : "remote";
+            check(capped.Result?.RunProof is { TotalVerified: true, ResultId: > 0 }
+                && capped.Result.ResultSets.Single() is { RowsTotal: 3, RowsRead: 3, RowsAvailable: 1, Truncated: "rowLimit" } grid
+                && grid.Residence == expected && jobs.Reads.Count == reads + 1,
+                $"a capped {residence} result uses the verified total without fetching additional pages");
+            jobs.OmitTotal = true;
+            var unknown = await harness.Execute("SELECT n FROM t", Capped);
+            check(unknown.Result?.RunProof is { TotalVerified: null, ResultId: > 0 }
+                && unknown.Result.ResultSets.Single() is { RowsTotal: 1, RowsRead: 1 },
+                $"a {residence} first-page count identical to the descriptor is not a reported total");
+        }
+
+        jobs.OmitTotal = false;
+        jobs.Destination = null;
+        // A schema larger than the hint budget can still fit in the grid. Only a clipped grid needs the flag.
+        foreach (var width in new[] { PageBuilder.MaxColumns, PageBuilder.MaxColumns + 1 })
+        {
+            jobs.Schema = Schema([.. Enumerable.Range(0, width).Select(i => Field("c" + i, "INTEGER"))]);
+            jobs.Rows = [Row(new JsonNode?[width])];
+            var wide = await harness.Execute("SELECT * FROM t", Request);
+            bool? clipped = width > PageBuilder.MaxColumns ? true : null;
+            check(wide.Result?.RunProof is { Kind: "select", ResultId: > 0, TotalVerified: true, Schema: null } receipt
+                && receipt.ColumnsTruncated == clipped
+                && wide.Result.ResultSets.Single() is { RowsRead: 1, RowsStored: 1, Truncated: null, TruncatedCells: 0 } retained
+                && retained.ResultId == receipt.ResultId && retained.Columns.Count == PageBuilder.MaxColumns,
+                $"a {width}-field result reports column clipping independently of its verified row total and unavailable schema");
+        }
+    }
+
     static async Task PollAndPageAsync(Action<bool, string> check)
     {
         var jobs = new Jobs { Schema = Schema(Field("n", "INTEGER")), Rows = [.. Enumerable.Range(0, 1203).Select(i => Row(i.ToString(System.Globalization.CultureInfo.InvariantCulture)))], PollsBeforeDone = 2, PageCap = 400 };
@@ -1042,11 +1223,36 @@ internal static partial class BigQueryExecutionChecks
         (_, result, _) = await harness.Execute("CREATE TEMP TABLE t AS SELECT 1");
         check(result?.IndexStale == first && harness.Service.Search.StaleOf(harness.ConnectionId).Count == 1 && harness.Service.Search.ClaimsOf(harness.ConnectionId).Count == 1,
             $"a temp table marks and claims nothing: {result?.IndexStale}");
+        // Re-attaching to a finished job after the opposite DDL still marks the dataset, without replaying the change.
+        async Task<bool> Replay(string jobId)
+        {
+            var prior = harness.Service.Search.StaleMarkOf(harness.ConnectionId);
+            var (attached, answer, _) = await harness.Call("query.attach", new JsonObject
+            {
+                ["connectionId"] = harness.ConnectionId, ["sessionId"] = Guid.NewGuid().ToString(), ["queryId"] = Guid.NewGuid().ToString(),
+                ["jobKey"] = Guid.NewGuid().ToString(), ["jobId"] = jobId, ["project"] = "varia-emulator", ["adoptSession"] = false
+            });
+            return attached == "ok" && answer is QueryResult { Status: "completed" } replay && replay.IndexStale > prior;
+        }
+        var createId = jobs.InsertedIds.First();
+        jobs.Statistics = Target("staging");
+        jobs.StatementType = "DROP_TABLE";
+        await harness.Execute("DROP TABLE staging.t");
+        var dropId = jobs.InsertedIds.Last();
+        jobs.StatementType = "CREATE_TABLE";
+        check(await Replay(createId) && harness.Service.Search.ClaimsOf(harness.ConnectionId).Count == 0,
+            "re-attaching to an old CREATE marks the dataset without reclaiming a dropped table");
+        await harness.Execute("CREATE TABLE staging.t (a INT64)");
+        jobs.StatementType = "DROP_TABLE";
+        check(await Replay(dropId) && harness.Service.Search.ClaimsOf(harness.ConnectionId).Contains(("varia-emulator", "staging", "t")),
+            "re-attaching to an old DROP marks the dataset without forgetting a newly created table");
         // LOAD DATA counts, by its target table.
         jobs.StatementType = "LOAD_DATA";
         jobs.Statistics = Target("landing");
         (_, result, _) = await harness.Execute("LOAD DATA INTO landing.t FROM FILES (format = 'CSV', uris = ['gs://example/f.csv'])");
-        check(result?.IndexStale > first && harness.Service.Search.StaleOf(harness.ConnectionId).Contains(("varia-emulator", "landing")), $"LOAD DATA marks its table's dataset: {result?.IndexStale}");
+        check(result?.IndexStale > first && harness.Service.Search.StaleOf(harness.ConnectionId).Contains(("varia-emulator", "landing"))
+            && !harness.Service.Search.ClaimsOf(harness.ConnectionId).Contains(("varia-emulator", "landing", "t")),
+            $"LOAD DATA marks its table's dataset without claiming the table: {result?.IndexStale}");
         // A script's DDL statement in another dataset: its entry in the child listing names the target, with no jobs.get of its own.
         jobs.StatementType = "SCRIPT";
         jobs.Statistics = null;
@@ -1093,8 +1299,9 @@ internal static partial class BigQueryExecutionChecks
         await harness.Call("query.cancel", new JsonObject { ["queryId"] = args["queryId"]!.GetValue<string>() });
         var (stopCode, stopped, _) = await running.WaitAsync(TimeSpan.FromSeconds(30));
         var marked = await BigQuerySessionChecks.Poll(() => harness.Service.Search.StaleOf(harness.ConnectionId).Contains(("varia-emulator", "archive")));
-        check(stopCode == "ok" && (stopped as QueryResult)?.Status == "cancelled" && marked && await BigQuerySessionChecks.Poll(() => harness.Service.IndexMarkWatches == 0),
-            $"a stopped CREATE TABLE marks its dataset once the job is DONE: {stopCode} {(stopped as QueryResult)?.Status} {marked}");
+        check(stopCode == "ok" && (stopped as QueryResult)?.Status == "cancelled" && marked && await BigQuerySessionChecks.Poll(() => harness.Service.IndexMarkWatches == 0)
+            && harness.Service.Search.ClaimsOf(harness.ConnectionId).Contains(("varia-emulator", "archive", "t")),
+            $"a stopped CREATE TABLE marks its dataset and claims the table once the job succeeds: {stopCode} {(stopped as QueryResult)?.Status} {marked}");
         // A stopped query with no DDL word follows nothing.
         jobs.Polling = new(TaskCreationOptions.RunContinuationsAsynchronously);
         args = harness.Query("SELECT n FROM slow");

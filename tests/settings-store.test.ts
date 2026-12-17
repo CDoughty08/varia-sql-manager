@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { salvageWarning, SettingsStore, unreadableSettings } from '../src/main/settings-store'
+import type { VariaApi } from '../src/shared/contracts'
+import { SettingsService } from '../src/renderer/src/settings/SettingsService'
 import { scriptLimits } from '../src/shared/scripting/catalog'
 import { defaultScriptingOptions } from '../src/shared/scripting/options'
 import { defaultSettings, settingsLimits, type SettingsValues } from '../src/shared/settings/catalog'
-import type { SettingsState } from '../src/shared/settings/schema'
+import { SettingsConflictError, type SettingsState } from '../src/shared/settings/schema'
 
 // Writes fail while `failWrites` is set, as they do when the user-data folder cannot be written.
 let failWrites = false
@@ -15,13 +17,14 @@ vi.mock('../src/main/json-file', async importOriginal => {
 })
 
 let directory: string
+const scratch = resolve('artifacts', 'tmp')
 beforeEach(async () => {
-  await mkdir('artifacts', { recursive: true })
-  directory = await mkdtemp(join(resolve('artifacts'), 'settings-test-'))
+  await mkdir(scratch, { recursive: true })
+  directory = await mkdtemp(join(scratch, 'settings-test-'))
 })
 afterEach(async () => {
   failWrites = false
-  expect(directory.startsWith(resolve('artifacts') + sep)).toBe(true)
+  expect(directory.startsWith(scratch + sep)).toBe(true)
   await rm(directory, { recursive: true, force: true })
 })
 
@@ -197,6 +200,142 @@ describe('migration from scripting-options.json', () => {
     await writeFile(legacyPath(), legacy)
     await settings.update({ 'textEditor.sql.wordWrap': true })
     expect(Object.keys((await onDisk()).values)).toEqual(['objectExplorer.scripting.scriptUseDatabase', 'objectExplorer.scripting.targetServerVersion', 'textEditor.sql.wordWrap'])
+  })
+})
+
+describe('guarded settings updates', () => {
+  const size = 'textEditor.sql.tabSize', wrap = 'textEditor.sql.wordWrap', timeout = 'queryExecution.executionTimeout'
+  it('rejects an oversized merge without truncating future settings or publishing an unsaved draft', async () => {
+    const settings = store(), seen: SettingsState[] = []
+    // Use two-byte characters so each value is legal while the pretty-printed file has just seven bytes free.
+    const future = Object.fromEntries(Array.from({ length: settingsLimits.unknownKeys }, (_, i) =>
+      ['future.label' + i, 'é'.repeat(i < 97 ? 499 : 498)]))
+    const original = JSON.stringify({ version: 1, values: future }, null, 2) + '\n'
+    expect(Buffer.byteLength(original)).toBeLessThanOrEqual(settingsLimits.fileBytes)
+    expect(Buffer.byteLength(original)).toBeGreaterThan(settingsLimits.fileBytes - 16)
+    await writeFile(path(), original)
+    const before = await settings.load()
+    settings.onDidChange(state => seen.push(state))
+    const patch = { [size]: 2, [timeout]: 30 }
+    const expected = { [size]: before.values[size], [timeout]: before.values[timeout] }
+    await expect(settings.update({ patch, expected })).rejects.toThrow('Settings exceed their size limit.')
+    expect(await readFile(path(), 'utf8')).toBe(original)
+    expect(await quarantined('settings.json')).toEqual([])
+    expect(await settings.load()).toEqual(before)
+    expect(seen).toEqual([])
+  })
+
+  it('keeps the flat preload call and refuses a second window’s stale draft after its last reconciliation', async () => {
+    const settings = store()
+    const invoke = vi.fn(async (channel: string, value: unknown) => {
+      expect(channel).toBe('varia:settings-update')
+      try { return { ok: true, value: await settings.update(value) } }
+      catch (error) { if (error instanceof SettingsConflictError) return error.response; throw error }
+    })
+    let api!: VariaApi
+    vi.doMock('electron', () => ({
+      contextBridge: { exposeInMainWorld: (_name: string, value: VariaApi) => { api = value } },
+      ipcRenderer: { invoke, on: vi.fn() }
+    }))
+    vi.stubGlobal('window', { addEventListener: vi.fn() })
+    try {
+      await import('../src/preload/index')
+      const create = () => SettingsService.create({
+        getSettings: async () => ({ ok: true, value: await settings.load() }),
+        onSettingsChanged: listener => settings.onDidChange(listener),
+        updateSettings: api.updateSettings
+      })
+      const [first, second] = await Promise.all([create(), create()])
+      try {
+        const patch = { [size]: null }
+        const expected = { [size]: second.getStoredSnapshot()[size] }
+        const saved = first.update({ [size]: 2 })
+        const stale = second.update(patch, expected)
+        await expect(stale).rejects.toMatchObject({ keys: [size] })
+        await saved
+        expect(invoke.mock.calls.map(call => call[1])).toEqual([{ [size]: 2 }, { patch, expected }])
+        expect(second.getStoredSnapshot()[size]).toBe(2)
+        await second.update(patch, { [size]: 2 })
+        expect(first.getStoredSnapshot()[size]).toBe(defaultSettings[size])
+      } finally { first.dispose(); second.dispose() }
+    } finally { vi.unstubAllGlobals(); vi.doUnmock('electron') }
+  })
+  it('checks each queued patch against the previous save and applies independent keys together', async () => {
+    const settings = store(), seen: SettingsState[] = []
+    const { values: base } = await settings.load()
+    settings.onDidChange(state => seen.push(state))
+    const first = settings.update({ patch: { [size]: 2, [timeout]: 30 }, expected: { [size]: base[size], [timeout]: base[timeout] } })
+    const second = settings.update({
+      patch: { [size]: 3, [timeout]: null, [wrap]: true },
+      expected: { [size]: base[size], [timeout]: base[timeout], [wrap]: base[wrap] }
+    })
+    const separate = settings.update({ patch: { [wrap]: true }, expected: { [wrap]: base[wrap] } })
+    await expect(second).rejects.toMatchObject({ keys: [size, timeout] })
+    expect((await first).values).toEqual(values({ [size]: 2, [timeout]: 30 }))
+    expect((await separate).values).toEqual(values({ [size]: 2, [timeout]: 30, [wrap]: true }))
+    expect(seen.map(state => state.revision)).toEqual([2, 3])
+    expect((await onDisk()).values).toEqual({ [size]: 2, [timeout]: 30, [wrap]: true })
+  })
+  it('rechecks hand edits at save time, publishes the new base and preserves unrelated keys on retry', async () => {
+    const settings = store(), seen: SettingsState[] = []
+    await settings.update({ [size]: 2 })
+    settings.onDidChange(state => seen.push(state))
+    const edited = file({ [size]: 3, [timeout]: 30, 'future.flag': true })
+    await writeFile(path(), edited)
+    const patch = { [size]: null, [wrap]: true }
+    await expect(settings.update({ patch, expected: { [size]: 2, [wrap]: false } })).rejects.toBeInstanceOf(SettingsConflictError)
+    expect(await readFile(path(), 'utf8')).toBe(edited)
+    expect(seen.map(state => state.values)).toEqual([values({ [size]: 3, [timeout]: 30 })])
+    expect((await settings.load()).values).toEqual(seen[0].values)
+    await settings.update({ patch, expected: { [size]: 3, [wrap]: false } })
+    expect((await onDisk()).values).toEqual({ [wrap]: true, [timeout]: 30, 'future.flag': true })
+    await expect(settings.update({ patch: { [size]: 2 }, expected: { [size]: 3 } })).rejects.toMatchObject({ keys: [size] })
+    expect(seen).toHaveLength(2)
+  })
+  it('refreshes valid concurrent changes even when an unrelated value is damaged', async () => {
+    const settings = store()
+    await settings.update({ [size]: 2, [timeout]: 30 })
+    const edited = file({ [size]: 3, [timeout]: -1 })
+    await writeFile(path(), edited)
+    const patch = { [size]: 8 }
+    await expect(settings.update({ patch, expected: { [size]: 2 } })).rejects.toMatchObject({ keys: [size] })
+    expect((await settings.load()).values).toEqual(values({ [size]: 3, [timeout]: 30 }))
+    expect(await readFile(path(), 'utf8')).toBe(edited)
+    expect(await quarantined('settings.json')).toEqual([])
+    await settings.update({ patch, expected: { [size]: 3 } })
+    expect((await onDisk()).values).toEqual({ [size]: 8 })
+    expect(settings.wasReset(timeout)).toBe(true)
+  })
+  it('refuses incomplete guards and damaged bases before moving a file, even when the expected value is the default', async () => {
+    const settings = store(), patch = { [size]: 2 }
+    await settings.load()
+    for (const edited of ['{', file({ [size]: 0, [timeout]: 30 })]) {
+      await writeFile(path(), edited)
+      for (const invalid of [{ patch }, { patch, expected: {} }, { patch, expected: { [size]: null } },
+        { patch, expected: { [size]: 4 }, extra: true }]) expect(() => settings.update(invalid)).toThrow()
+      await expect(settings.update({ patch, expected: { [size]: defaultSettings[size] } })).rejects.toMatchObject({ keys: [size] })
+      expect(await readFile(path(), 'utf8')).toBe(edited)
+      expect(await quarantined('settings.json')).toEqual([])
+    }
+    // No damaged key is touched. Preserve the original before saving the other values.
+    await settings.update({ patch: { [wrap]: true }, expected: { [wrap]: false } })
+    expect(await quarantined('settings.json')).toHaveLength(1)
+    expect((await onDisk()).values).toEqual({ [wrap]: true, [timeout]: 30 })
+    expect(settings.wasReset(size)).toBe(true)
+  })
+  it('keeps unsaved salvaged content across a conflict and clears reset markers only after a successful update', async () => {
+    const settings = store()
+    await writeFile(path(), file({ [size]: 0, [timeout]: 30, 'future.flag': true }))
+    failWrites = true
+    await settings.load()
+    failWrites = false
+    const patch = { [timeout]: null, [size]: null }
+    await expect(settings.update({ patch, expected: { [timeout]: 0, [size]: 4 } })).rejects.toMatchObject({ keys: [timeout] })
+    expect(settings.wasReset(size)).toBe(true)
+    await expect(readFile(path())).rejects.toMatchObject({ code: 'ENOENT' })
+    await settings.update({ patch, expected: { [timeout]: 30, [size]: 4 } })
+    expect(settings.wasReset(size)).toBe(false)
+    expect((await onDisk()).values).toEqual({ 'future.flag': true })
   })
 })
 

@@ -158,6 +158,30 @@ internal sealed class BigQueryLookup
     /// <summary>Whether a project's datasets were read by name only (no columns, view text or signatures).</summary>
     public bool NamesOnly(string project) => namesOnly.Contains(project);
 
+    /// <summary>Background hints require an exact held dataset. Do not apply the completion fallback to a
+    /// different case, touch foreground recency or promote a skipped dataset's previous read.</summary>
+    internal DatabaseIndex? ExactHintDataset(string project, string dataset)
+    {
+        if (building || namesOnly.Contains(project) || HasPendingOverlay(project, dataset) ||
+            !reads.TryGetValue(project, out var datasets) || !datasets.TryGetValue(dataset, out var read) ||
+            datasetSkips.ContainsKey((project, dataset)) ||
+            skips.Any(skip => skip.Project == project && skip.Database == dataset)) return null;
+        return read;
+    }
+
+    /// <summary>Structured evidence for a verified owner in the caller's active hint lease. No recency
+    /// touch, hydration or subscription. The caller rechecks the dataset generation before publishing facts.</summary>
+    internal BigQueryMetadata? HintMetadata(DatabaseIndex read, ObjectTable table, int owner, Func<DatabaseIndex, bool> current)
+    {
+        if (!leases.Active || read.Dataset is not { } dataset || !ReferenceEquals(read, ExactHintDataset(read.Database, dataset))
+            || !current(read)) return null;
+        var (held, facts, namesHot, childrenHot) = LeaseDatasetForFormatCatalog(read);
+        if (!namesHot || !childrenHot || !ReferenceEquals(held, table) || facts is null || facts.Shards(owner) is not null
+            || facts.Of(owner) is not { Detailed: true, Whole: true, ColumnsCut: false, Stale: false, Unconfirmed: false, PutBack: false })
+            return null;
+        return facts.Metadata.GetValueOrDefault(owner);
+    }
+
     /// <summary>Whether a discovered project was recently queried in this connection.</summary>
     public bool IsRecent(string project) => recent.Contains(project);
 

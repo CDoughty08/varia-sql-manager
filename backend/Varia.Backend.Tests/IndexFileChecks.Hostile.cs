@@ -94,6 +94,7 @@ internal static partial class IndexFileChecks
         /// <summary>BigQuery's facts: a slot for each Names entry, naming texts by their places in <see cref="Texts"/>.</summary>
         public BigQueryFactSlot[]? Facts;
         public List<(int At, string Text)> Descriptions = [];
+        public List<(int At, BigQueryMetadata Value)> Metadata = [];
         public List<(int At, BigQueryShardsDto Group)> Shards = [];
         public byte[] Extra = [];
         public int? DetailEntries;
@@ -118,7 +119,7 @@ internal static partial class IndexFileChecks
             {
                 Flags = (ushort)((unit.ChildrenLeftOut ? 1 : 0) | (unit.DefinitionsLeftOut ? 2 : 0) | (unit.Detailed ? 4 : 0) | (unit.FailedPart ? 8 : 0) | (unit.CaseSensitive is not null ? 16 : 0)
                     | (unit.CaseSensitive == true ? 32 : 0) | (unit.DottedI ? 64 : 0) | (unit.Facts is not null ? 128 : 0) | (unit.Dataset is not null ? 256 : 0)
-                    | (hasExtraFactFlags ? 512 : 0)),
+                    | (hasExtraFactFlags ? 512 : 0) | (unit.Facts is { Metadata.Count: > 0 } ? 2048 : 0)),
                 Name = unit.Database, Dataset = unit.Dataset, Modules = unit.Modules, Cut = unit.Cut, LeftOut = unit.LeftOut,
                 Shapes = [.. table.Shapes.Select(shape => (shape.Kind, shape.Folder, shape.Subtype))], Texts = [.. table.Texts.Select(text => text!)], Entries = table.Entries.ToArray(),
                 Dates = [.. (table.Dates ?? new Dictionary<int, DateTime>()).OrderBy(pair => pair.Key).Select(pair => (pair.Key, pair.Value.Ticks | (long)pair.Value.Kind << 62))],
@@ -128,6 +129,7 @@ internal static partial class IndexFileChecks
             {
                 raw.Facts = facts.Slots.ToArray();
                 raw.Descriptions = [.. facts.Descriptions.OrderBy(pair => pair.Key).Select(pair => (pair.Key, pair.Value))];
+                raw.Metadata = [.. facts.Metadata.OrderBy(pair => pair.Key).Select(pair => (pair.Key, pair.Value))];
                 raw.Shards = [.. facts.ShardGroups.OrderBy(pair => pair.Key).Select(pair => (pair.Key, pair.Value))];
             }
             raw.Retag();
@@ -200,7 +202,7 @@ internal static partial class IndexFileChecks
 
         public long Whole => Entries.Length * IndexMemory.RecordBytes + Texts.Count * IndexMemory.SlotBytes + (Details is null ? 0 : ObjectDetails.FromParts(Details).Bytes)
             + (Facts is null ? 0 : BigQueryFacts.Bytes(Facts.Length))
-            + Descriptions.Sum(item => BigQueryFacts.DescriptionBytes + Chars(item.Text)) + Shards.Sum(item => BigQueryFacts.ShardBytes + Chars(item.Group.Prefix) + Chars(item.Group.First) + Chars(item.Group.Last));
+            + Metadata.Sum(item => item.Value.Bytes) + Descriptions.Sum(item => BigQueryFacts.DescriptionBytes + Chars(item.Text)) + Shards.Sum(item => BigQueryFacts.ShardBytes + Chars(item.Group.Prefix) + Chars(item.Group.First) + Chars(item.Group.Last));
 
         private static long Chars(string? value) => value is null ? 0 : IndexMemory.StringBytes(value.Length);
 
@@ -304,6 +306,17 @@ internal static partial class IndexFileChecks
                 {
                     writer.Write(at);
                     Text(text);
+                }
+                if ((Flags & 2048) != 0)
+                {
+                    writer.Write((byte)1);
+                    writer.Write(Metadata.Count);
+                    foreach (var (at, schema) in Metadata)
+                    {
+                        writer.Write(at);
+                        writer.Write(schema.Encoded.Length);
+                        writer.Write(schema.Encoded);
+                    }
                 }
                 writer.Write(Shards.Count);
                 foreach (var (at, group) in Shards)
@@ -680,6 +693,17 @@ internal static partial class IndexFileChecks
                     if (packedText >= 0) Refused("a fact naming a long definition", raw => Slot(raw).Signature = packedText);
                     Refused("a description of neither a column nor an object", raw => raw.Descriptions[0] = (top, raw.Descriptions[0].Text));
                     Refused("a description of no entry", raw => raw.Descriptions[^1] = (-1, raw.Descriptions[^1].Text));
+                    Refused("metadata of no owner", raw => raw.Metadata[0] = (-1, raw.Metadata[0].Value));
+                    var withMetadata = Raw.Of(unit);
+                    var metadataContent = withMetadata.Write();
+                    var payload = metadataContent.AsSpan().IndexOf(withMetadata.Metadata[0].Value.Encoded);
+                    metadataContent[payload] = 0xff; // Invalid inner frame, valid envelope.
+                    var invalid = Forge(header, metadataContent, protection);
+                    var kept = Load(world, invalid, kind, protection);
+                    var skipped = Load(world, invalid, kind, protection, children: false);
+                    if (skipped.Value is { } namesOnly) world.Connection.Abandon(namesOnly);
+                    check(kept.Problem == IndexFileProblem.Corrupt && skipped.Value?.Facts?.Metadata.Count == 0 && world.Empty,
+                        $"only retaining Children unpacks and validates structured metadata ({mode})");
                     Refused("a shard group of a column", raw => raw.Shards[0] = (child, raw.Shards[0].Group));
                     Refused("a whole fact whose text was left out", raw => Slot(raw).Flags |= BigQueryFactFlags.Detailed | BigQueryFactFlags.Whole | BigQueryFactFlags.TextLeftOut);
                     Refused("a fact left out with no details read", raw => Slot(raw).Flags = Slot(raw).Flags & ~(BigQueryFactFlags.Detailed | BigQueryFactFlags.Whole) | BigQueryFactFlags.TextLeftOut);
@@ -1299,11 +1323,11 @@ internal static partial class IndexFileChecks
             IndexFile.SaveResource(stream, set, GoldenReadAt, options);
             return (stream.ToArray(), GoldenDump(set.Key, set.LeftOut, set.Table));
         }
-        // The committed v3 dataset golden predates QOL-23's optional FactExtraFlagsFlag (RequirePartitionFilter);
-        // Structure() still exercises RequirePartitionFilter = true end-to-end against Raw.Write() and hostile mutations.
+        // The committed v3 dataset predates both optional extensions. Structure() writes today's flags
+        // and structured metadata independently and exercises hostile mutations.
         var read = unit == "database"
             ? await Database(world)
-            : Dataset(world, [.. DatasetEntries().Select(entry => entry.Detail is { RequirePartitionFilter: true } detail ? entry with { Detail = detail with { RequirePartitionFilter = false } } : entry)]);
+            : Dataset(world, [.. DatasetEntries().Select(entry => entry.Detail is { } detail ? entry with { Detail = detail with { RequirePartitionFilter = false, Metadata = null } } : entry)]);
         IndexFile.Save(stream, read, unit == "database" ? IndexUnitKind.Database : IndexUnitKind.Dataset, options);
         return (stream.ToArray(), Dump(read, readAt: false));
     }

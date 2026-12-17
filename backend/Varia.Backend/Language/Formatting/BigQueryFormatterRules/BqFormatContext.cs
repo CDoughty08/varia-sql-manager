@@ -63,8 +63,14 @@ internal sealed class BqFormatContext
     public List<DeclaredTokenEdit> DeclaredEdits { get; } = [];
     public List<FormatSqlConflict> Conflicts { get; } = [];
     public List<FormatSqlSkippedSpan> SkippedSpans { get; } = [];
+    private int _outputAnchorIds;
+
+    /// <summary>A new id for <see cref="Doc.AnchoredVerbatim"/>, so a skipped span can learn where its text was printed.</summary>
+    public int NextOutputAnchorId() => ++_outputAnchorIds;
     public List<string> AmbiguousColumns { get; } = [];
     private readonly HashSet<string> _ambiguousSet = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<GoogleSqlTrivia> _editedComments = new(ReferenceEqualityComparer.Instance);
+    private readonly List<GoogleSqlTrivia> _editedCommentOrder = [];
 
     /// <summary>Declared script variables mapped case-insensitively to their declared casing (colliding declarations excluded).</summary>
     public Dictionary<string, string> DeclaredVariables { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -187,13 +193,18 @@ internal sealed class BqFormatContext
     /// <summary>True when <paramref name="text"/> is a <c>-- fmt: skip</c>, <c>-- fmt: off</c>, or template block (<c>{% %}</c>, <c>{# #}</c>, Dataform block) sentinel.</summary>
     public bool IsProtectedSpanSentinel(string text) => IsProtectedSpanSentinelText(text, SentinelPrefix);
 
-    /// <summary>True when <paramref name="text"/> is a block-comment template/directive sentinel (<c>_JB_</c>, <c>_JC_</c>, <c>_DFB_</c>, <c>_OFF_</c>, <c>_SKIP_</c>) that commas and boolean operators must never cross.</summary>
+    /// <summary>
+    /// True when <paramref name="text"/> is a block-comment template/directive sentinel (<c>_JB_</c>, <c>_JC_</c>, <c>_DFB_</c>,
+    /// <c>_OFF_</c>, <c>_SKIP_</c>, and a Dataform <c>${...}</c> after a complete expression, <c>_DFE_</c>) that commas and boolean
+    /// operators must never cross.
+    /// </summary>
     public bool IsTemplateBlockSentinel(string text) =>
         !string.IsNullOrEmpty(SentinelPrefix)
         && text.Contains(SentinelPrefix, StringComparison.Ordinal)
         && (text.Contains("_JB_", StringComparison.Ordinal)
             || text.Contains("_JC_", StringComparison.Ordinal)
             || text.Contains("_DFB_", StringComparison.Ordinal)
+            || text.Contains("_DFE_", StringComparison.Ordinal)
             || text.Contains("_OFF_", StringComparison.Ordinal)
             || text.Contains("_SKIP_", StringComparison.Ordinal));
 
@@ -205,7 +216,8 @@ internal sealed class BqFormatContext
             || text.Contains("_JB_", StringComparison.Ordinal)
             || text.Contains("_JC_", StringComparison.Ordinal)
             || text.Contains("_JE_", StringComparison.Ordinal)
-            || text.Contains("_DFB_", StringComparison.Ordinal));
+            || text.Contains("_DFB_", StringComparison.Ordinal)
+            || text.Contains("_DFE_", StringComparison.Ordinal));
 
     private static bool IsTemplateSentinelText(string text, string sentinelPrefix) =>
         !string.IsNullOrEmpty(sentinelPrefix)
@@ -220,6 +232,27 @@ internal sealed class BqFormatContext
     public bool IsImmediatelyFollowedByProtectedSpan(GoogleSqlToken? tok) =>
         tok is not null && _tokensFollowedByProtectedSpan is not null && _tokensFollowedByProtectedSpan.Contains(tok.Start);
 
+    /// <summary>
+    /// The statement's last code token when its <c>;</c> prints right after it (no comment before the <c>;</c>, and not
+    /// dropped by <c>semicolons: 'finalOptional'</c>): a line comment printed after that token then moves past the
+    /// <c>;</c>, where the next pass reads it as the <c>;</c>'s.
+    /// </summary>
+    public GoogleSqlToken? TokenBeforeStatementSemicolon { get; set; }
+
+    /// <summary>The code token before <see cref="TokenBeforeStatementSemicolon"/>: where a list's last item ends when that is its final comma.</summary>
+    public GoogleSqlToken? CodeBeforeStatementSemicolonToken { get; set; }
+
+    /// <summary>Set while a statement lays out when its <c>;</c> takes a line of its own (a list's final comma and its comments).</summary>
+    public bool BreakBeforeStatementSemicolon { get; set; }
+
+    /// <summary>
+    /// Set on a first run that collects the final commas <c>bqTrailingComma: 'remove'</c> drops with comments of their own
+    /// (<see cref="BqLayoutHelpers.RemovesFinalComma"/>); without it such commas stay.
+    /// </summary>
+    public HashSet<GoogleSqlToken>? CommentedFinalCommas { get; init; }
+
+    public bool SemicolonFollows(GoogleSqlToken? tok) => tok is not null && ReferenceEquals(tok, TokenBeforeStatementSemicolon);
+
     public bool IsSentinelToken(GoogleSqlToken tok) =>
         tok.Kind == GoogleSqlTokenKind.Word
         && !string.IsNullOrEmpty(SentinelPrefix)
@@ -229,18 +262,27 @@ internal sealed class BqFormatContext
         int DeclaredEditsCount,
         int ConflictsCount,
         int SkippedSpansCount,
-        int AmbiguousColumnsCount);
+        int AmbiguousColumnsCount,
+        int EditedCommentsCount);
 
     public CheckpointState Checkpoint() => new(
         DeclaredEdits.Count,
         Conflicts.Count,
         SkippedSpans.Count,
-        AmbiguousColumns.Count);
+        AmbiguousColumns.Count,
+        _editedCommentOrder.Count);
 
     public void Rollback(CheckpointState cp)
     {
         if (DeclaredEdits.Count > cp.DeclaredEditsCount)
             DeclaredEdits.RemoveRange(cp.DeclaredEditsCount, DeclaredEdits.Count - cp.DeclaredEditsCount);
+
+        if (_editedCommentOrder.Count > cp.EditedCommentsCount)
+        {
+            for (var i = cp.EditedCommentsCount; i < _editedCommentOrder.Count; i++)
+                _editedComments.Remove(_editedCommentOrder[i]);
+            _editedCommentOrder.RemoveRange(cp.EditedCommentsCount, _editedCommentOrder.Count - cp.EditedCommentsCount);
+        }
 
         if (Conflicts.Count > cp.ConflictsCount)
         {
@@ -264,6 +306,18 @@ internal sealed class BqFormatContext
     {
         if (string.Equals(originalText, newText, StringComparison.Ordinal)) return;
         DeclaredEdits.Add(new DeclaredTokenEdit(changeClass, rule, originalText, newText));
+    }
+
+    /// <summary>
+    /// Declares the rewrite of one source comment at most once, however many times a layout emits it: a layout that
+    /// builds a token's comments for more than one candidate (a group and its fallback) prints only one of them, and a
+    /// second declaration would fail verification on a statement with nothing wrong.
+    /// </summary>
+    public void RecordCommentEdit(GoogleSqlTrivia comment, string rule, string originalText, string newText)
+    {
+        if (string.Equals(originalText, newText, StringComparison.Ordinal) || !_editedComments.Add(comment)) return;
+        _editedCommentOrder.Add(comment);
+        DeclaredEdits.Add(new DeclaredTokenEdit("normalize", rule, originalText, newText));
     }
 
     public void RecordConflict(string rule, string message)

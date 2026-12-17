@@ -176,7 +176,7 @@ internal sealed record BigQueryColumn(string Path, bool Record, string Type, boo
 internal sealed record BigQueryDetail(string? Subtype, long? Modified, string? Definition, IReadOnlyList<BigQueryColumn> Columns, long? Rows = null, long? Bytes = null,
     string? Partitioning = null, string? Clustering = null, string? Signature = null, bool ColumnsCut = false, bool DefinitionCut = false, bool Bulk = false, bool Carried = false,
     bool Stale = false, bool TextLeftOut = false, string? Description = null, long Created = 0, long DetailFetch = 0, bool Unconfirmed = false, bool PutBack = false,
-    bool RequirePartitionFilter = false, long Expires = 0);
+    bool RequirePartitionFilter = false, BigQueryMetadata? Metadata = null, long Expires = 0);
 
 /// <summary>An object's facts beside its entry, as a reader sees them: when it was created (what a refresh compares), whether pass 2
 /// read it, and what it read. Held packed in <see cref="BigQueryFacts"/>; this is the view <see cref="BigQueryFacts.Of"/> answers.</summary>
@@ -245,7 +245,7 @@ internal struct BigQueryFactSlot : IEquatable<BigQueryFactSlot>
 /// A BigQuery read's facts beside its <see cref="ObjectTable"/>: one <see cref="BigQueryFactSlot"/> per Names entry (the dataset's own
 /// entry 0 and its objects, which the table holds in <c>[0, NamesCount)</c>), holding creation times and whether details were read,
 /// rows, size, the details' flags, and the partitioning, clustering and signature as ids into the table's pooled texts; and, by entry,
-/// the descriptions (a table's and its columns', the Children tier's) and date-sharded groups. Charged to the budget with the read:
+/// the descriptions and structured metadata (Children), and date-sharded groups. Charged to the budget with the read:
 /// the slots at the array's real size (<see cref="Bytes(int)"/>). The editor's hover reads them with the entries' types.
 /// </summary>
 internal sealed class BigQueryFacts
@@ -258,11 +258,14 @@ internal sealed class BigQueryFacts
     private readonly BigQueryFactSlot[] slots;
     private readonly IReadOnlyList<object?> texts;
     private readonly Dictionary<int, string> descriptions;
+    private readonly Dictionary<int, BigQueryMetadata> metadata;
     private readonly Dictionary<int, Varia.Backend.BigQueryShardsDto> shards;
 
     /// <summary>Facts of <paramref name="table"/>'s Names entries (<paramref name="slots"/>, one for each), whose text ids name its texts.</summary>
-    public BigQueryFacts(ObjectTable table, BigQueryFactSlot[] slots, Dictionary<int, string> descriptions, Dictionary<int, Varia.Backend.BigQueryShardsDto> shards)
+    public BigQueryFacts(ObjectTable table, BigQueryFactSlot[] slots, Dictionary<int, string> descriptions, Dictionary<int, Varia.Backend.BigQueryShardsDto> shards,
+        Dictionary<int, BigQueryMetadata>? metadata = null)
     {
+        this.metadata = metadata ?? [];
         if (slots.Length != table.NamesCount) throw new ArgumentException("The facts must cover the table's Names entries.");
         (this.slots, texts, this.descriptions, this.shards) = (slots, table.Texts, descriptions, shards);
         foreach (ref readonly var slot in slots.AsSpan())
@@ -277,7 +280,7 @@ internal sealed class BigQueryFacts
     /// Names texts at the same numbers): the slots and shard groups are shared, and the descriptions, the Children tier's, are kept
     /// only with <paramref name="descriptions"/>.</summary>
     internal BigQueryFacts ForTable(ObjectTable table, bool descriptions) =>
-        new(table, slots, descriptions ? this.descriptions : [], shards);
+        new(table, slots, descriptions ? this.descriptions : [], shards, descriptions ? metadata : null);
 
     /// <summary>The entries the slots cover: the table's Names entries.</summary>
     public int Length => slots.Length;
@@ -304,6 +307,7 @@ internal sealed class BigQueryFacts
     /// <summary>The slots as they are held, by entry, for <see cref="IndexFile"/>: never changed once the read is built.</summary>
     internal ReadOnlySpan<BigQueryFactSlot> Slots => slots;
     internal IReadOnlyDictionary<int, string> Descriptions => descriptions;
+    internal IReadOnlyDictionary<int, BigQueryMetadata> Metadata => metadata;
     internal IReadOnlyDictionary<int, Varia.Backend.BigQueryShardsDto> ShardGroups => shards;
 
     /// <summary>The text ids the slots name (partitioning, clustering, signature; -1 for none): the Names tier's.</summary>
@@ -375,6 +379,7 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
     /// <summary>Each object's partitioning, clustering and signature text ids, by the builder's numbering (-1 for none).</summary>
     private readonly Dictionary<int, (int Partitioning, int Clustering, int Signature)> factTexts = [];
     private readonly Dictionary<int, string> descriptions = [];
+    private readonly Dictionary<int, BigQueryMetadata> metadata = [];
     private readonly Dictionary<int, Varia.Backend.BigQueryShardsDto> shards = [];
     private readonly Dictionary<string, ushort> types = new(StringComparer.Ordinal);
 
@@ -538,18 +543,19 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
             }
             if (children)
             {
-                long totalColumns = 0;
+                long totalColumns = 0, metadataBytes = 0;
                 var widestTable = 0;
                 foreach (var entry in entries)
                 {
                     var cols = entry.Detail?.Columns.Count ?? 0;
                     totalColumns += cols;
+                    metadataBytes += entry.Detail?.Metadata?.Bytes ?? 0;
                     if (cols > widestTable) widestTable = cols;
                 }
-                if (totalColumns > 0)
+                if (totalColumns > 0 || metadataBytes > 0)
                 {
                     var minDetailSlots = Math.Max(0, widestTable - entries.Count - 1) * IndexMemory.SlotBytes;
-                    var minTotalBytes = minNameBytes + totalColumns * (IndexMemory.RecordBytes + IndexMemory.TypedBytes) + minDetailSlots;
+                    var minTotalBytes = minNameBytes + totalColumns * (IndexMemory.RecordBytes + IndexMemory.TypedBytes) + minDetailSlots + metadataBytes;
                     var effectiveDetailsFloor = lease is not null ? lease.BuildKeepFree(detailsFloor) : detailsFloor;
                     var maxDetailsRoom = nameCredit + detailCredit + Math.Max(0, budget.Free + reserved + otherActive - effectiveDetailsFloor);
                     if (minTotalBytes > maxDetailsRoom || (lease is not null && minTotalBytes > limits.MemoryBytes / 2))
@@ -581,6 +587,11 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
                     var kept = Clip(desc);
                     ChargeDetail(BigQueryFacts.DescriptionBytes + IndexMemory.StringBytes(kept.Length), entryDetailsFloor, requireFloorOnCredit);
                     descriptions[at] = kept;
+                }
+                if (children && detail.Metadata is { } schema)
+                {
+                    ChargeDetail(schema.Bytes, entryDetailsFloor, requireFloorOnCredit);
+                    metadata[at] = schema;
                 }
                 // A bulk read lacks facts pass 2 keeps, and carried details were not whole: the next build reads the object again
                 // rather than reuse it.
@@ -692,7 +703,7 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
             if (leftOut > 0) RecordHeldNeed(leftOutDefBytes);
             var index = new DatabaseIndex(project, table, taken + credited, modules, cut, credited, credited > 0 ? credit : null, pooled: true)
             {
-                Dataset = dataset, Facts = new BigQueryFacts(table, slots, Moved(descriptions), Moved(shards)), ChildrenLeftOut = !children, DefinitionsLeftOut = !definitions,
+                Dataset = dataset, Facts = new BigQueryFacts(table, slots, Moved(descriptions), Moved(shards), Moved(metadata)), ChildrenLeftOut = !children, DefinitionsLeftOut = !definitions,
                 LeftOut = leftOut, Detailed = detailed && children, NameBytes = nameBytes, NeededBytes = leftOut > 0 ? neededBytes : 0
             };
             pool.AddNamesRefs(index.NamesPooled.AsSpan(0, index.PooledNamesCount));
@@ -765,7 +776,7 @@ internal sealed class BigQueryReader(ObjectIndexLimits limits, StringPool pool, 
     /// dataset's objects share. What tells a detail that grew from one that did not.</summary>
     internal static long Weight(BigQueryDetail detail)
     {
-        var bytes = Described(detail.Description);
+        var bytes = Described(detail.Description) + (detail.Metadata?.Bytes ?? 0);
         foreach (var column in detail.Columns)
             bytes += IndexMemory.RecordBytes + IndexMemory.TypedBytes + Described(column.Description);
         return bytes;
@@ -980,6 +991,11 @@ internal static partial class BigQueryEntries
         }
         // Only mix RequirePartitionFilter into the digest when true so existing v3 units (false) keep their digest unchanged.
         if (detail.RequirePartitionFilter) Long(1);
+        if (detail.Metadata is { } schema)
+        {
+            Long(schema.Encoded.Length);
+            hash.AppendData(schema.Encoded);
+        }
         var bytes = hash.GetHashAndReset();
         var digest = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(bytes);
         return digest == 0 ? 1UL : digest;
@@ -1035,7 +1051,7 @@ internal static partial class BigQueryEntries
             known[Key(table.Kind(at), table.Name(at), facts.Shards(at))] = (fact.Created, fact.Listed, new BigQueryDetail(subtype, modified, Definition(at), columns.GetValueOrDefault(at) ?? [],
                 fact.Rows, fact.Bytes, fact.Partitioning, fact.Clustering, fact.Signature, fact.ColumnsCut, table.DefinitionCut(at), Carried: bare || !fact.Whole, Stale: fact.Stale,
                 TextLeftOut: fact.TextLeftOut, Description: facts.Description(at), Created: fact.Created, DetailFetch: fact.DetailFetch, Unconfirmed: fact.Unconfirmed, PutBack: fact.PutBack,
-                RequirePartitionFilter: fact.RequirePartitionFilter));
+                RequirePartitionFilter: fact.RequirePartitionFilter, Metadata: facts.Metadata.GetValueOrDefault(at)));
         }
         return known;
     }
@@ -1063,20 +1079,30 @@ internal static partial class BigQueryEntries
     {
         var columns = new List<BigQueryColumn>();
         var cut = false;
-        void Walk(IList<TableFieldSchema>? fields, string? path, int depth)
+        var schema = new BigQueryMetadata.TableBuilder();
+        void Walk(IList<TableFieldSchema>? fields, string? path, int depth, int parent)
         {
-            foreach (var field in fields ?? [])
+            if (fields is null) { schema.Gaps |= BigQueryPathGaps.Missing; return; }
+            foreach (var field in fields)
             {
                 if (columns.Count >= BigQueryIndexLimits.Columns) { cut = true; return; }
-                if (!Varia.Backend.BigQuery.BqNames.IsColumn(field.Name)) continue;
+                if (field is null || !Varia.Backend.BigQuery.BqNames.IsColumn(field.Name))
+                {
+                    schema.Gaps |= BigQueryPathGaps.Unrepresentable;
+                    continue;
+                }
                 var full = path is null ? field.Name : path + "." + field.Name;
-                if (!Varia.Backend.BigQuery.BqNames.IsFieldPath(full)) continue;
+                if (!Varia.Backend.BigQuery.BqNames.IsFieldPath(full)) { schema.Gaps |= BigQueryPathGaps.Unrepresentable; continue; }
+                var index = schema.Add(parent, full, field);
                 var record = field.Type is "RECORD" or "STRUCT";
                 columns.Add(new(full, record, TypeText(field), field.Mode != "REQUIRED", field.Description));
-                if (record && depth < Varia.Backend.BigQuery.BqNames.FieldDepth) Walk(field.Fields, full, depth + 1);
+                if (record && depth < Varia.Backend.BigQuery.BqNames.FieldDepth) Walk(field.Fields, full, depth + 1, index);
+                else if (field.Fields is { Count: > 0 }) schema.Gaps |= BigQueryPathGaps.Unrepresentable;
+                else if (record && field.Fields is null || string.IsNullOrEmpty(field.Type)) schema.Gaps |= BigQueryPathGaps.Missing;
             }
         }
-        Walk(table.Schema?.Fields, null, 1);
+        Walk(table.Schema?.Fields, null, 1, -1);
+        if (cut) schema.Gaps |= BigQueryPathGaps.Truncated;
         var definition = table.View?.Query ?? table.MaterializedView?.Query;
         var partitioning = table.TimePartitioning is { } time ? (time.Type ?? "DAY") + " on " + (time.Field ?? "_PARTITIONTIME")
             : table.RangePartitioning is { } range ? "integer range on " + range.Field : null;
@@ -1086,16 +1112,17 @@ internal static partial class BigQueryEntries
         var bytes = table.NumBytes is >= 0 ? table.NumBytes : null;
         var description = string.IsNullOrEmpty(table.Description) ? null : table.Description;
         return new(subtype, (long?)table.LastModifiedTime, definition, columns, rows, bytes, partitioning, clustering, ColumnsCut: cut, Description: description, Created: table.CreationTime ?? 0,
-            RequirePartitionFilter: table.RequirePartitionFilter == true, Expires: table.ExpirationTime ?? 0);
+            RequirePartitionFilter: table.RequirePartitionFilter == true, Metadata: schema.Finish(table.TableConstraints), Expires: table.ExpirationTime ?? 0);
     }
 
     /// <summary>routines.get as a detail: its body and its signature (arguments and return type).</summary>
     public static BigQueryDetail FromRoutine(Routine routine)
     {
-        var arguments = string.Join(", ", (routine.Arguments ?? []).Select(argument => (argument.Mode is { Length: > 0 } mode && mode != "IN" ? mode + " " : "") + argument.Name
+        var arguments = string.Join(", ", (routine.Arguments ?? []).Where(argument => argument is not null).Select(argument => (argument.Mode is { Length: > 0 } mode && mode != "IN" ? mode + " " : "") + argument.Name
             + (argument.DataType is { } type ? " " + TypeText(type) : argument.ArgumentKind == "ANY_TYPE" ? " ANY TYPE" : "")));
         var returns = routine.ReturnType is { } result ? " RETURNS " + TypeText(result) : routine.ReturnTableType is not null ? " RETURNS TABLE" : "";
-        return new(RoutineSubtype(routine.RoutineType), routine.LastModifiedTime, routine.DefinitionBody, [], Signature: "(" + arguments + ")" + returns, Created: routine.CreationTime ?? 0);
+        return new(RoutineSubtype(routine.RoutineType), routine.LastModifiedTime, routine.DefinitionBody, [], Signature: "(" + arguments + ")" + returns, Created: routine.CreationTime ?? 0,
+            Metadata: BigQueryMetadata.Routine(routine));
     }
 
     /// <summary>A column's type as search shows it: INT64, STRING(10), NUMERIC(10, 2), ARRAY&lt;STRING&gt;, STRUCT, ARRAY&lt;STRUCT&gt;.</summary>
@@ -1109,10 +1136,11 @@ internal static partial class BigQueryEntries
     }
 
     /// <summary>A routine argument's or return type: its kind, ARRAY&lt;…&gt; and STRUCT&lt;…&gt; spelled out to one level.</summary>
-    public static string TypeText(StandardSqlDataType type) => type.TypeKind switch
+    public static string TypeText(StandardSqlDataType type) => TypeText(type, 1);
+    private static string TypeText(StandardSqlDataType type, int depth) => depth > Varia.Backend.BigQuery.BqNames.FieldDepth ? "?" : type.TypeKind switch
     {
-        "ARRAY" => "ARRAY<" + (type.ArrayElementType is { } element ? TypeText(element) : "?") + ">",
-        "STRUCT" => "STRUCT<" + string.Join(", ", (type.StructType?.Fields ?? []).Select(field => field.Name + " " + (field.Type is { } inner ? inner.TypeKind ?? "?" : "?"))) + ">",
+        "ARRAY" => "ARRAY<" + (type.ArrayElementType is { } element ? TypeText(element, depth + 1) : "?") + ">",
+        "STRUCT" => "STRUCT<" + string.Join(", ", (type.StructType?.Fields ?? []).Where(field => field is not null).Select(field => field.Name + " " + (field.Type is { } inner ? inner.TypeKind ?? "?" : "?"))) + ">",
         null => "?",
         var kind => kind
     };
