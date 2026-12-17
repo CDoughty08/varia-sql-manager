@@ -221,13 +221,13 @@ in CLAUDE.md, which the owner decides.
    and TsqlFormatter (57 to 77 s) run only on Linux, where they save Check time only once the vitest chain shrinks.
 4. **Harden the timing checks `offline-stress.mjs` still fails** (S each). In December 2026, 1 to 7 of a run's 10
    copies failed on these, so until they are fixed a stress run counts only failures outside them. TsqlFormatter:
-   R2-SF7, R2-SF10a, R2-SF10b, R3-SF5a, R3-SF5b and R3-Adv8. TsqlCompletion: "20 ScriptDom + IndexLookup completions"
-   and "200 repeated SELECT INTO #r statements stay bounded". StatementScope: "perf bq". IndexEditorLookup: T-3c.
-   GoogleSqlParser: reading `.Span` on an 8k-term chain. IndexDb: a 20 s wait in `Replacing`. BigQueryJobHistory: its
-   three listing-resumes-from-its-page checks and a "Sequence contains no elements" crash in `Status`. ActivityAction:
-   "Too many live views". Earlier runs also failed BigQueryIndex's "Wave
-   2 indexes ready starred project before slow sibling finishes listing" and IndexDb's "an idle TRUNCATE a reader blocks
-   backs off".
+   R2-SF7, R2-SF10a, R2-SF10b, R3-SF5a, R3-SF5b, R3-Adv8, R3-MF6 and "PR1001 Perf3". TsqlCompletion: "20 ScriptDom +
+   IndexLookup completions" and "200 repeated SELECT INTO #r statements stay bounded". StatementScope: "perf bq".
+   IndexEditorLookup: T-3c. GoogleSqlParser: reading `.Span` on an 8k-term chain. IndexDb: "an idle TRUNCATE a reader
+   blocks backs off" and a 20 s wait in `Replacing`. BigQueryJobHistory: its three listing-resumes-from-its-page checks
+   and a "Sequence contains no elements" crash in `Status`. BigQuerySession: "a plain close while the tab's job runs
+   leaves the job and its session". ActivityAction: "Too many live views". Earlier runs also failed BigQueryIndex's
+   "Wave 2 indexes ready starred project before slow sibling finishes listing".
 
 Considered and rejected (do not re-propose without new numbers):
 
