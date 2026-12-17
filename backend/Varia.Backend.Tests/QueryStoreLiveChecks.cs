@@ -199,11 +199,15 @@ internal static class QueryStoreLiveChecks
             var blockerSession = Guid.NewGuid().ToString();
             try
             {
-                await service.DispatchAsync("query.execute", JsonSerializer.SerializeToElement(
-                    new QueryArgs(info.Id, blockerSession, db, "BEGIN TRAN; UPDATE dbo.QsItems SET Payload = Payload WHERE Id = 1;", Guid.NewGuid().ToString(), 1000, 60, StopOnError: true), json), json);
+                // Change the row under a real write lock. The reader must wait even when the database uses row versions.
+                var blocker = (QueryResult)await service.DispatchAsync("query.execute", JsonSerializer.SerializeToElement(
+                    new QueryArgs(info.Id, blockerSession, db, "BEGIN TRAN; UPDATE dbo.QsItems SET Payload = N'blocked' WHERE Id = 1;", Guid.NewGuid().ToString(), 1000, 60, StopOnError: true), json), json);
+                check(blocker.Status == "completed", "Query Store blocker acquired the row: " + blocker.Error?.Message);
+                // Consume the actual hashes across all 500 × 500 pairs so a small, cached read still needs CPU time.
                 var waitProbeSql =
-                    "SELECT /* QsWaitProbe */ SUM(CONVERT(bigint, DATALENGTH(HASHBYTES('SHA2_256', CONCAT(a.Payload, N':', b.Payload))))) "
-                    + "FROM dbo.QsItems AS a CROSS JOIN dbo.QsItems AS b WHERE a.Id <= 200 AND b.Id <= 200 OPTION (MAXDOP 2, USE HINT('ENABLE_PARALLEL_PLAN_PREFERENCE'));";
+                    "SELECT /* QsWaitProbe */ SUM(CONVERT(bigint, CHECKSUM(HASHBYTES('SHA2_256', CONCAT(a.Payload, a.Id, N':', b.Payload, b.Id))))) "
+                    + "FROM dbo.QsItems AS a WITH (READCOMMITTEDLOCK) CROSS JOIN dbo.QsItems AS b WITH (READCOMMITTEDLOCK) "
+                    + "OPTION (MAXDOP 2, USE HINT('ENABLE_PARALLEL_PLAN_PREFERENCE'));";
                 var waitTask = Sql(waitProbeSql, db);
                 // Poll sys.dm_exec_requests until the probe genuinely shows a lock wait (bounded 5s), then hold briefly so Lock wait >= 50ms alongside CPU/Parallelism/IO waits.
                 var waitDeadline = Stopwatch.StartNew();
@@ -211,7 +215,8 @@ internal static class QueryStoreLiveChecks
                 {
                     var blocked = await Sql(
                         "SELECT COUNT(*) FROM sys.dm_exec_requests AS r CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) AS t "
-                        + "WHERE r.wait_type LIKE N'LCK%' AND t.text LIKE N'%QsWaitProbe%';",
+                        + "WHERE r.session_id <> @@SPID AND t.text LIKE N'%QsWaitProbe%' AND EXISTS "
+                        + "(SELECT 1 FROM sys.dm_os_waiting_tasks AS w WHERE w.session_id = r.session_id AND w.wait_type LIKE N'LCK%');",
                         "master");
                     if (blocked.Error is null && int.TryParse(blocked.Scalar, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n > 0)
                     {
@@ -220,10 +225,13 @@ internal static class QueryStoreLiveChecks
                     }
                     await Task.Delay(25);
                 }
-                await service.DispatchAsync("query.execute", JsonSerializer.SerializeToElement(
+                var rollback = (QueryResult)await service.DispatchAsync("query.execute", JsonSerializer.SerializeToElement(
                     new QueryArgs(info.Id, blockerSession, db, "ROLLBACK TRAN;", Guid.NewGuid().ToString(), 1000, 60, StopOnError: true), json), json);
-                await waitTask;
-                await Sql(waitProbeSql + "\nEXEC sys.sp_query_store_flush_db;", db);
+                check(rollback.Status == "completed", "Query Store blocker rolled back: " + rollback.Error?.Message);
+                var waited = await waitTask;
+                check(waited.Status == "completed", "Query Store wait probe completed: " + waited.Error);
+                var flushed = await Sql(waitProbeSql + "\nEXEC sys.sp_query_store_flush_db;", db);
+                check(flushed.Status == "completed", "Query Store wait probe and flush completed: " + flushed.Error);
             }
             finally
             {
