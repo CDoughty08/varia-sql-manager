@@ -1,4 +1,7 @@
 using System.Text.Json;
+using System.Xml;
+using System.Xml.Linq;
+using Varia.Backend.Plans;
 
 namespace Varia.Backend.Tests;
 
@@ -124,11 +127,11 @@ internal static class ExecutionLiveChecks
             await Run("SET STATISTICS XML ON;");
             var manualCapture = await Run(PairedQuery + PairedQuery, includeActualPlan: true);
             var manualStillOn = await Run(PairedQuery);
-            check(manualCapture.PlanSets is null
-                && manualCapture.ResultSets is [{ Kind: "rows" }, { Kind: "executionPlan" }, { Kind: "rows" }, { Kind: "executionPlan" }]
-                && manualStillOn.PlanSets is null && manualStillOn.ResultSets is [{ Kind: "rows" }, { Kind: "executionPlan" }],
-                "two identical native executions remain distinct with one representation each: " + manualCapture.PlanSets?.Count
-                + " additional captures, then " + string.Join(", ", manualStillOn.ResultSets.Select(set => set.Kind)) + " without the toggle");
+            var paired = manualCapture.PlanSets is null
+                && manualCapture.ResultSets is [{ Kind: "rows" }, { Kind: "executionPlan" }, { Kind: "rows" }, { Kind: "executionPlan" }];
+            var stillOn = manualStillOn.PlanSets is null && manualStillOn.ResultSets is [{ Kind: "rows" }, { Kind: "executionPlan" }];
+            check(paired && stillOn, "two identical native executions remain distinct with one representation each"
+                + (paired ? "" : " " + PairingDifferences(store, manualCapture)) + (stillOn ? "" : " manual-mode-mismatch"));
             await Run("SET STATISTICS XML OFF;");
             var mixedCapture = await Run("SET STATISTICS XML ON; " + PairedQuery
                 + " SET STATISTICS XML OFF; SELECT n FROM #capture_pair WHERE n < 4;", includeActualPlan: true);
@@ -425,6 +428,82 @@ internal static class ExecutionLiveChecks
                 "query.execute honors custom lower and raised per-cell text and binary caps");
         }
         finally { await Call("query.session.close", new SessionArgs(session)); }
+    }
+
+    // Compare the two providers only on failure. Report fixed schema keys and flags, never plan content or XML errors.
+    private static string PairingDifferences(Results.ResultStore store, QueryResult result)
+    {
+        var flags = new SortedSet<string>(StringComparer.Ordinal);
+        var ns = PlanParser.ShowplanName.Namespace;
+        if (result.Messages.Any(message => message.Text.StartsWith("SQL Server's actual plan event buffer did not retain", StringComparison.Ordinal)))
+            flags.Add("event-loss");
+        var native = result.ResultSets.Where(set => set.Kind == "executionPlan").ToArray();
+        var observer = result.PlanSets ?? [];
+        if (native.Length != 2) flags.Add("native-count");
+        if (observer.Count != 2) flags.Add("observer-count");
+        if (observer.Any(set => set.BatchNumber == 0)) flags.Add("missing-batch");
+
+        XElement? Read(ResultDescriptor set, string side)
+        {
+            if (set is not { RowsRead: 1, RowsAvailable: 1, TruncatedCells: 0, Incomplete: false }
+                || LiveResultChecks.RowsOf(store, set) is not [[string xml]])
+            {
+                flags.Add(side + "-incomplete");
+                return null;
+            }
+            try
+            {
+                using var reader = XmlReader.Create(new StringReader(xml), new XmlReaderSettings
+                {
+                    DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = PlanParser.Characters
+                });
+                var root = XDocument.Load(reader).Root;
+                if (root is not null && root.Name == PlanParser.ShowplanName
+                    && root.Elements(ns + "BatchSequence").Elements(ns + "Batch").Elements(ns + "Statements").Elements().Take(2).ToArray() is [var statement]
+                    && statement.Element(ns + "QueryPlan") is not null)
+                {
+                    foreach (var key in new[] { "QueryHash", "QueryPlanHash" })
+                        if (string.IsNullOrEmpty((string?)statement.Attribute(key))) flags.Add(side + "-missing-" + key);
+                    if (!statement.Descendants(ns + "RunTimeCountersPerThread").Attributes("ActualRows").Any()) flags.Add(side + "-missing-ActualRows");
+                    return statement;
+                }
+                flags.Add(side + "-shape");
+            }
+            catch (XmlException) { flags.Add(side + "-invalid-xml"); }
+            return null;
+        }
+
+        void Compare(IEnumerable<XElement> left, IEnumerable<XElement> right, params string[] keys)
+        {
+            foreach (var key in keys)
+            {
+                var a = left.Select(element => (string?)element.Attribute(key)).ToArray();
+                var b = right.Select(element => (string?)element.Attribute(key)).ToArray();
+                if (a.SequenceEqual(b)) continue;
+                if (a.Length != b.Length) flags.Add("different-shape");
+                if (a.All(value => value is null) && b.Any(value => value is not null)) flags.Add("native-missing-" + key);
+                else if (b.All(value => value is null) && a.Any(value => value is not null)) flags.Add("observer-missing-" + key);
+                else flags.Add("different-" + key);
+            }
+        }
+
+        foreach (var (manual, captured) in native.Zip(observer))
+        {
+            if (manual.BatchNumber != captured.BatchNumber || manual.Iteration != captured.Iteration) flags.Add("different-position");
+            var left = Read(manual, "native");
+            var right = Read(captured, "observer");
+            if (left is null || right is null) continue;
+            Compare([left], [right], "QueryHash", "QueryPlanHash", "StatementType");
+            Compare(left.Descendants(ns + "ScalarOperator"), right.Descendants(ns + "ScalarOperator"), "ScalarString");
+            Compare(left.Descendants(ns + "ParameterList").Elements(ns + "ColumnReference"),
+                right.Descendants(ns + "ParameterList").Elements(ns + "ColumnReference"), "Column", "ParameterRuntimeValue");
+            Compare(left.Descendants(ns + "RelOp"), right.Descendants(ns + "RelOp"), "NodeId", "PhysicalOp");
+            Compare(left.Descendants(ns + "RunTimeCountersPerThread"), right.Descendants(ns + "RunTimeCountersPerThread"),
+                "Thread", "ActualRows", "ActualRowsRead", "ActualExecutions", "ActualEndOfScans", "ActualExecutionMode",
+                "ActualCPUms", "ActualElapsedms", "ActualScans", "ActualLogicalReads", "ActualPhysicalReads", "ActualReadAheads",
+                "ActualLobLogicalReads", "ActualLobPhysicalReads", "ActualLobReadAheads", "ActualRebinds", "ActualRewinds", "Batches");
+        }
+        return flags.Count == 0 ? "other-pairing-difference" : string.Join(", ", flags);
     }
 
     /// <summary>Single-GUID names, including main's earlier query-connection naming scheme, cannot prove observer
