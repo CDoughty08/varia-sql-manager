@@ -383,7 +383,9 @@ internal static class BigQueryFormatterLargeScriptChecks
         // The sweeps below (and the profile and line-ending cross-products of a few repro tables) try every combination only
         // under SweepsArgument: thousands of formats, too slow for CI. The suite tries every stride-th one, each stride
         // chosen against the counts inside its loop (mostly coprime to them) so the sample still reaches every construct,
-        // comment shape and profile, rotating which goes with which.
+        // comment shape and profile, rotating which goes with which. Three large-script checks are cut down the same way
+        // (the long CRLF script's repetitions, and the profiles that run the commented and end-comment large scripts), each
+        // back to its full form under SweepsArgument and checked to be.
         Func<bool> Sample(int stride)
         {
             var i = 0;
@@ -404,6 +406,19 @@ internal static class BigQueryFormatterLargeScriptChecks
         static string Fallbacks(FormatSqlResult r) => string.Join("; ", r.Report.SkippedSpans
             .Where(s => s.Kind is not ("fmtOff" or "fmtSkip"))
             .Select(s => $"{s.Kind} L{s.StartLine}-{s.EndLine}: {s.Reason}"));
+
+        // The pairs of loop values a sweep's sample missed: every value of each loop should meet every value of each other.
+        static List<string> MissedPairs(List<string[]> every, List<string[]> taken)
+        {
+            var missed = new List<string>();
+            for (var a = 0; a < every[0].Length; a++)
+            for (var b = a + 1; b < every[0].Length; b++)
+            {
+                var met = taken.Select(t => (t[a], t[b])).ToHashSet();
+                missed.AddRange(every.Select(t => (t[a], t[b])).Distinct().Where(p => !met.Contains(p)).Select(p => $"{p.Item1} with {p.Item2}"));
+            }
+            return missed;
+        }
 
         static int LineOf(string sql, string marker)
         {
@@ -450,12 +465,16 @@ internal static class BigQueryFormatterLargeScriptChecks
                 $"commaPos 'preserve' keeps each comma on its source side: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
         }
 
-        // 2. A long script (both scripts repeated, CRLF) keeps verifying, with no skipped span.
+        // 2. A long script (both scripts repeated, CRLF) keeps verifying, with no skipped span. Four repetitions already pass
+        // every statement shape and line-ending path; the exhaustive sweeps go to the full twelve.
         {
+            var repeats = exhaustive ? 12 : 4;
             var sb = new StringBuilder();
-            for (var i = 0; i < 4; i++)
+            for (var i = 0; i < repeats; i++)
                 sb.Append(RollupScript).Append(";\n").Append(WarehouseScript).Append(";\n");
             var longScript = sb.ToString().Replace("\n", "\r\n", StringComparison.Ordinal);
+            var rollupsIn = longScript.Split(RollupScript.Replace("\n", "\r\n", StringComparison.Ordinal)).Length - 1;
+            check(rollupsIn == (exhaustive ? 12 : 4), $"The long CRLF script repeats both large scripts {(exhaustive ? 12 : 4)} times under these sweeps (got {rollupsIn})");
             var r = Fmt(longScript);
             check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains("\r\n", StringComparison.Ordinal),
                 $"A {longScript.Length:N0}-character CRLF script of many statements formats with no skipped span (abort={r.AbortReason}, spans={Fallbacks(r)})");
@@ -765,9 +784,11 @@ internal static class BigQueryFormatterLargeScriptChecks
                 .Append(("commaPos preserve", new { commaPos = "preserve" }, null))
                 .Append(("aligned, finalOptional", new { commaPos = "leading", alignAs = true, semicolons = "finalOptional" }, null))
                 .ToList();
-            var take = Sample(43);
+            // 71 is the widest stride whose sample still pairs every value of each loop below with every value of each other.
+            var take = Sample(71);
             var failures = new List<string>();
             var runs = 0;
+            List<string[]> every = [], taken = [];
             foreach (var items in new[] { "SELECT\n  a,\n  b", "SELECT a, b", "SELECT a AS x, b AS y" })
             foreach (var beforeComma in new[] { "", " -- c\n  ", " /* c */", "\n  -- c\n  ", " /* c */ -- d\n  ", " # c\n  " })
             foreach (var afterComma in new[] { "\n", " -- d\n", " /* d */\n", " /* d */ -- e\n", "\n\n", " ", " /* d */ ", "\n  -- d\n" })
@@ -776,7 +797,10 @@ internal static class BigQueryFormatterLargeScriptChecks
                 var script = head + items + beforeComma + "," + afterComma + tail;
                 foreach (var (name, options, classes) in finalProfiles)
                 {
+                    string[] values = [items, beforeComma, afterComma, head + tail, name];
+                    every.Add(values);
                     if (!take()) continue;
+                    taken.Add(values);
                     runs++;
                     var r = Fmt(script, options, classes);
                     if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
@@ -785,6 +809,8 @@ internal static class BigQueryFormatterLargeScriptChecks
             }
             check(runs > 0 && failures.Count == 0,
                 $"Comments beside a final trailing comma format under every layout without a skipped span ({failures.Count} of {runs} failed, first: {failures.FirstOrDefault()})");
+            var missed = MissedPairs(every, taken);
+            check(missed.Count == 0, $"The final trailing comma sweep's sample pairs every value of each loop with every other ({missed.Count} missed, first: {JsonSerializer.Serialize(missed.FirstOrDefault())})");
             foreach (var (sql, options, expected) in new (string, object?, string)[]
             {
                 ("SELECT\n  a,\n  b -- c\n  ,\nFROM t;", new { colLayout = "inlineIfFits" }, "SELECT\n    a,\n    b,  -- c\nFROM t;"),
@@ -1104,16 +1130,22 @@ internal static class BigQueryFormatterLargeScriptChecks
             ("warehouse", WarehouseScript.Replace("  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP()\n)", "  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP(),\n  /* b */ PRIMARY KEY (event_id) NOT ENFORCED\n)", StringComparison.Ordinal))
         };
         check(commentedScripts.All(p => p.Item2.Contains("/* b */", StringComparison.Ordinal)), "The large scripts take the inserted block comments");
+        var commentedRuns = new HashSet<string>();
         foreach (var (label, script) in commentedScripts)
         {
-            // The default, and the River and leading-comma layouts the two comments fell back under.
-            foreach (var (name, options, classes) in Profiles.Where(p => p.Name is "varia-calm" or "river").Append(("leading", new { commaPos = "leading" }, null)))
+            // The default, and the River and leading-comma layouts the two comments fell back under (every profile under the
+            // exhaustive sweeps).
+            foreach (var (name, options, classes) in Profiles.Where(p => exhaustive || p.Name is "varia-calm" or "river").Append(("leading", new { commaPos = "leading" }, null)))
             {
+                commentedRuns.Add(name);
                 var r = Fmt(script, options, classes);
                 check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
                     $"Large {label} script with a block comment starting a list item's line formats under '{name}' with no skipped span (abort={r.AbortReason}, spans={Fallbacks(r)})");
             }
         }
+        string[] commentedExpected = exhaustive ? [.. Profiles.Select(p => p.Name), "leading"] : ["varia-calm", "river", "leading"];
+        check(commentedRuns.SetEquals(commentedExpected),
+            $"The large scripts with inserted block comments run under {string.Join(", ", commentedExpected)} (ran {string.Join(", ", commentedRuns)})");
         // Every item line of aligned lists, prefixed with a block comment, under the profiles and each alignment option.
         var alignOptions = Profiles.Select(p => (p.Name, p.Options, p.Classes)).Concat(new (string, object?, object?)[]
         {
@@ -1325,9 +1357,11 @@ internal static class BigQueryFormatterLargeScriptChecks
                 "BEGIN\n  SELECT\n    a,\n    b{C}  FROM t;\nEND"
             ];
             string[] finalCommas = [", -- last\n", ", /* last */\n", ", /* a */ -- b\n", "\n  , -- last\n", "\n  -- above\n  ,\n", " -- x\n  , -- y\n", " /* x */, -- y\n", " -- x\n  , /* y */\n", ", /* c */ ", ",  # h\n", ", -- last\n\n"];
-            var take = Sample(23);
+            // 27 is the widest stride whose sample still pairs every value of each loop below with every value of each other.
+            var take = Sample(27);
             var failures = new List<string>();
             var kept = new List<string>();
+            List<string[]> every = [], taken = [];
             foreach (var list in lists)
             foreach (var tail in new[] { ";\n", ";\nSELECT 2;\n" })
             foreach (var eol in new[] { "\n", "\r\n" })
@@ -1337,7 +1371,10 @@ internal static class BigQueryFormatterLargeScriptChecks
                 var commas = new Lazy<int>(() => Fmt(Script(",\n"), options).FormattedSql.Count(c => c == ','));
                 foreach (var finalComma in finalCommas)
                 {
+                    string[] values = [list, tail, eol, name, finalComma];
+                    every.Add(values);
                     if (!take()) continue;
+                    taken.Add(values);
                     var script = Script(finalComma);
                     var r = Fmt(script, options);
                     if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
@@ -1351,6 +1388,8 @@ internal static class BigQueryFormatterLargeScriptChecks
                 $"A list's final comma with comments formats under bqTrailingComma remove and add without a skipped span or abort ({failures.Count} failed, first: {failures.FirstOrDefault()})");
             check(kept.Count == 0,
                 $"bqTrailingComma 'remove' drops a final comma with comments of its own wherever it drops one without ({kept.Count} kept, first: {kept.FirstOrDefault()})");
+            var missed = MissedPairs(every, taken);
+            check(missed.Count == 0, $"The bqTrailingComma sweep's sample pairs every value of each loop with every other ({missed.Count} missed, first: {JsonSerializer.Serialize(missed.FirstOrDefault())})");
             foreach (var (sql, expected, lastRow) in new[]
             {
                 ("SELECT\n  a,\n  b, -- last\nFROM t;", "    a,\n    b  -- last\nFROM t;", " b  -- last\n"),
@@ -1392,6 +1431,7 @@ internal static class BigQueryFormatterLargeScriptChecks
 
         // A script ending in a comment below two or more blank lines kept one blank line fewer on each pass (the last
         // statement's line break was not counted), so the whole document failed the idempotence check and nothing formatted.
+        var endCommentRollups = new HashSet<string>();
         foreach (var (sql, expected) in new[]
         {
             ("SELECT 1;\n\n\n-- footer\n", "SELECT 1;\n\n-- footer"),
@@ -1404,13 +1444,19 @@ internal static class BigQueryFormatterLargeScriptChecks
         {
             foreach (var (name, options, classes) in Profiles)
             {
-                // The large script under the default profile; a short one stands in for it under the others.
-                var r = Fmt((name == "varia-calm" ? RollupScript : "SELECT a, b FROM t WHERE x = 1") + ";\n" + sql, options, classes);
+                // The large script under the default profile (every profile under the exhaustive sweeps); a short one stands in
+                // for it under the others.
+                var large = exhaustive || name == "varia-calm";
+                if (large) endCommentRollups.Add(name);
+                var r = Fmt((large ? RollupScript : "SELECT a, b FROM t WHERE x = 1") + ";\n" + sql, options, classes);
                 check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
                     && (name is not ("varia-calm" or "strict-sql-server") || r.FormattedSql.EndsWith(expected, StringComparison.Ordinal)),
                     $"A script ending in a comment below blank lines formats under '{name}': {sql} (abort={r.AbortReason}, spans={Fallbacks(r)}, got:\n{r.FormattedSql[^Math.Min(r.FormattedSql.Length, 80)..]})");
             }
         }
+        string[] endCommentExpected = exhaustive ? [.. Profiles.Select(p => p.Name)] : ["varia-calm"];
+        check(endCommentRollups.SetEquals(endCommentExpected),
+            $"The large script ahead of an end-of-script comment runs under {string.Join(", ", endCommentExpected)} (ran {string.Join(", ", endCommentRollups)})");
 
         // A line comment that ends in spaces or a tab: trimTrailingWhitespace trims them, and the verifier compared comment
         // text exactly, so a valid statement beside the comment fell back with a warning and a comment between or after
