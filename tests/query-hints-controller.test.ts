@@ -1067,6 +1067,32 @@ describe('column trace in Monaco', () => {
     expect(f.queryHints).toHaveBeenCalledOnce()
   })
 
+  it.each(['linked', 'unlinked', 'regular command'])('retires only pending inspection feedback on text blur inside Monaco (%s)', async outcome => {
+    const f = traceFixture({ 'textEditor.queryHints.trace.trigger': 'command' })
+    const textBlur = new Emitter<void>()
+    vi.spyOn(f.editor, 'onDidBlurEditorText').mockImplementationOnce(listener => textBlur.subscribe(listener))
+    f.controller.bindEditor(f.editor).setVisible(true)
+    const held = deferred<QueryHintsResult>()
+    f.queryHints.mockReturnValueOnce(held.promise)
+    const { command, reportWarning } = hintCommands(f)
+    const regular = outcome === 'regular command'
+    f.controller.toggleReveal(tab)
+    command(regular ? 'editor.traceQueryColumn' : 'editor.inspectQueryTrace').run()
+    await tick()
+    expect(f.queryHints).toHaveBeenCalledOnce()
+    // Ctrl+F then Escape moves focus within the widget without changing the selection.
+    f.focus.mockReturnValue(false)
+    textBlur.emit()
+    f.focus.mockReturnValue(true)
+    const linked = outcome === 'linked'
+    held.resolve({ ...traceGraph, version: f.model.getVersionId(), edges: linked ? traceGraph.edges : [] })
+    await tick()
+    expect(f.quickInput.visible).toBe(false)
+    expect(reportWarning).toHaveBeenCalledTimes(regular ? 1 : 0)
+    expect(f.controller.hasTrace(tab)).toBe(linked)
+    expect(f.controller.isRevealed(tab)).toBe(true)
+  })
+
   it.each(['cold', 'warm'])('does not inspect a %s trace if restoring editor focus changes the selection', async state => {
     const f = traceFixture({ 'textEditor.queryHints.trace.trigger': 'command' })
     if (state === 'warm') {
