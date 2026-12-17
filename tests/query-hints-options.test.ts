@@ -55,7 +55,21 @@ it('registers the working projection and inspection controls and no future setti
   expect(defaultSettings['textEditor.queryHints.viewJob.children']).toBe(true)
   expect(defaultSettings['textEditor.queryHints.appearance.statementDensity']).toBe('compact')
   expect(defaultSettings['textEditor.queryHints.appearance.actionCap']).toBe(4)
-  expect(defaultSettings['textEditor.queryHints.appearance.objectSite']).toBe('statement')
+  expect(defaultSettings['textEditor.queryHints.appearance.objectSite']).toBe('source')
+  expect(defaultSettings[width]).toBe(400)
+  expect(defaultSettings['textEditor.queryHints.nullability.origin']).toBe(true)
+  expect(defaultSettings['textEditor.queryHints.narrowing.priority']).toBeGreaterThan(defaultSettings['textEditor.queryHints.outputType.priority'])
+  for (const id of ['objectKind', 'objectColumns', 'objectIndexes', 'objectPeek'] as const) {
+    expect(defaultSettings[`textEditor.queryHints.${id}.qualification`]).toBe('alias')
+  }
+  for (const id of ['insertTarget', 'setMapping', 'implicitConversion', 'narrowing', 'starAction', 'ctePreview',
+    'scanBytes', 'scanCost', 'duration', 'viewResults', 'viewHistory', 'viewJob', 'viewPlan'] as const) {
+    const key = `textEditor.queryHints.${id}.detail` as const
+    expect(defaultSettings[key]).toBe('detailed')
+    expect(settingsPatchSchema.safeParse({ [key]: 'brief' }).success).toBe(true)
+  }
+  for (const id of ['outputType', 'nullability', 'ordinal', 'rowCount'] as const)
+    expect(defaultSettings[`textEditor.queryHints.${id}.detail`]).toBe('brief')
   expect(defaultSettings['textEditor.queryHints.enabled']).toBe(true)
   expect(defaultSettings['textEditor.queryHints.appearance.hideEditing']).toBe(true)
   expect(defaultSettings['textEditor.queryHints.defaultMode']).toBe('smart')
@@ -67,9 +81,9 @@ it('registers the working projection and inspection controls and no future setti
   expect(defaultSettings['textEditor.queryHints.viewPlan.bigquery.mode']).toBe('inherit')
   expect(defaultSettings['textEditor.queryHints.viewPlan.showJobId']).toBe(false)
   expect(queryHintSample('outputType', 'bigquery')).toBe('INT64')
-  expect(queryHintSample('implicitConversion')).toBe('varchar(12) → int')
-  expect(queryHintSample('narrowing')).toBe('Risk · varchar(128) → varchar(64) · bytes')
-  for (const [id, sample] of [['implicitConversion', 'INT64 → NUMERIC'], ['narrowing', 'Risk · STRING → STRING(3) · characters']] as const) {
+  expect(queryHintSample('implicitConversion')).toBe('Implicit predicate · varchar(12) → int')
+  expect(queryHintSample('narrowing')).toBe('Width risk · varchar(128) → varchar(64) · bytes')
+  for (const [id, sample] of [['implicitConversion', 'Implicit expression · INT64 → NUMERIC'], ['narrowing', 'Width risk · STRING → STRING(3) · characters']] as const) {
     expect(queryHintSample(id, 'sqlserver')).toBe(queryHintSample(id))
     expect(queryHintSample(id, 'bigquery')).toBe(sample)
     expect(activeHintSettings.definitions.find(def => def.key === `textEditor.queryHints.${id}.bigquery.mode`)?.description)
@@ -82,10 +96,10 @@ it('registers the working projection and inspection controls and no future setti
     expect(setting.description).not.toContain('The editor can show')
   }
   expect(queryHintSample('starPreview')).toBe('Preview columns')
-  expect(queryHintSample('viewPlan', 'sqlserver')).toBe('View actual plan')
-  expect(queryHintSample('viewPlan', 'bigquery')).toBe('Check plan')
+  expect(queryHintSample('viewPlan', 'sqlserver')).toBe('View actual plan · Batch 1, iteration 1')
+  expect(queryHintSample('viewPlan', 'bigquery')).toBe('Check BigQuery plan')
   expect(activeHintSettings.definitions.find(def => def.key === 'textEditor.queryHints.viewPlan.showJobId')?.description)
-    .toContain('Check plan · job_123')
+    .toContain('Check BigQuery plan · job_123')
 })
 
 it('guards all keys in a mixed save from first touch, including unfinished numbers, and skips session fallbacks', () => {
@@ -300,7 +314,7 @@ describe('Query Hints in Tools › Options', () => {
     }
     await enter(picker(), 'viewResults')
     expect(field(style)).toBeNull()
-    expect(sample('dark').textContent).toBe('· View results')
+    expect(sample('dark').textContent).toBe('· View retained results')
     expect(sample('light').style.fontSize).toBe('17px')
     await enter(picker(), 'outputType')
     expect(field(opacity)?.value).toBe('70')
@@ -311,9 +325,9 @@ describe('Query Hints in Tools › Options', () => {
   it('previews named actions and metadata with the same wording as the editor', async () => {
     await mount('appearance')
     for (const [id, label] of Object.entries({
-      describeSchema: 'Describe schema…', ctePreview: 'Preview CTE sales', cteSchema: 'sales · View schema',
-      tempSchema: '#stage · View schema', tempWrites: '#stage · 1 write statement', objectKind: 'Orders · table',
-      objectPeek: 'Peek Orders', scanBytes: 'Estimated 5.00 GiB'
+      describeSchema: 'Describe schema…', ctePreview: 'Preview CTE sales · up to 100 rows', cteSchema: 'sales · View schema',
+      tempSchema: '#stage · View schema', tempWrites: '#stage · 1 write statement', objectKind: 'Orders AS o · table',
+      objectPeek: 'Peek Orders AS o', scanBytes: 'Estimated 5.00 GiB scanned'
     })) {
       await enter(picker(), id)
       expect(sample('dark').textContent).toBe(label)

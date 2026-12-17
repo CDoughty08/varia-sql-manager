@@ -683,7 +683,7 @@ it.each([' ', '\t', ''])('keeps the CTE preview at a statement boundary only bef
   slot.setVisible(true)
   await tick()
   expect(controller.inspect(tab)).toBe(true)
-  expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['Preview CTE c'])
+  expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['Preview CTE c · up to 100 rows'])
   quickInput.hide('cancel')
   editor.setPosition({ lineNumber: 1, column: first.text.length + 1 })
   await tick()
@@ -721,7 +721,7 @@ async function runWithHistoryFixture() {
   await tick()
   const chooseHistory = () => {
     expect(controller.inspect(tab)).toBe(true)
-    const index = quickInput.getSnapshot().rows.findIndex(row => row.item.label === 'View in history')
+    const index = quickInput.getSnapshot().rows.findIndex(row => row.item.label === 'View in Query History')
     expect(index).toBeGreaterThanOrEqual(0)
     quickInput.accept(index)
   }
@@ -767,7 +767,7 @@ it('retires an older Run resolution when a history lookup starts without switchi
   expect(queries.execute).not.toHaveBeenCalled()
 })
 
-it.each(['unchanged', 'reveal', 'hold', 'Run', 'Preview CTE'])('rechecks a delayed Check plan before navigating (%s)', async next => {
+it.each(['unchanged', 'reveal', 'hold', 'Run', 'Preview CTE'])('rechecks a delayed Check BigQuery plan before navigating (%s)', async next => {
   const sample = cteSample()
   const review = next === 'Run' || next === 'Preview CTE'
   const { controller, slot, doc, editor, runs, publishRun, quickInput, queries, notify } = fixture({
@@ -800,10 +800,10 @@ it.each(['unchanged', 'reveal', 'hold', 'Run', 'Preview CTE'])('rechecks a delay
     navigate()
     return true
   })
-  choose('Check plan')
+  choose('Check BigQuery plan')
   expect(runs.openJobPlan.mock.calls[0][2]()).toBe(true)
   if (review) {
-    choose(next === 'Run' ? 'Run this statement' : 'Preview CTE c')
+    choose(next === 'Run' ? 'Run this statement' : 'Preview CTE c · up to 100 rows')
     await tick()
     expect(controller.runReview.getSnapshot()?.title).toBe(next === 'Run' ? 'Review SELECT' : 'Preview CTE c')
     expect(runs.openJobPlan.mock.calls[0][2]()).toBe(false)
@@ -2410,11 +2410,11 @@ describe('editor query hints', () => {
       quickInput.hide('cancel')
       return rows
     }
-    expect(await labels()).toEqual(['Estimated $0.03', 'View estimate'])
+    expect(await labels()).toEqual(['Estimated $0.03 on demand', 'View estimate'])
     settings.set({ 'queryExecution.bigQuery.costThreshold': 10 })
     expect(await labels()).toEqual(['View estimate'])
     settings.set({ 'queryExecution.bigQuery.costThreshold': 1 })
-    expect(await labels()).toContain('Estimated $0.03')
+    expect(await labels()).toContain('Estimated $0.03 on demand')
     settings.set({ 'queryExecution.bigQuery.showCost': 'bytes' })
     expect(await labels()).toEqual(['View estimate'])
     settings.set({ 'textEditor.googleSql.dryRunDiagnostics': false })
@@ -2459,7 +2459,7 @@ describe('editor query hints', () => {
       return false
     })
     expect(controller.inspect(tab)).toBe(true)
-    quickInput.accept(quickInput.getSnapshot().rows.findIndex(row => row.item.label === 'View in history'))
+    quickInput.accept(quickInput.getSnapshot().rows.findIndex(row => row.item.label === 'View in Query History'))
     await tick()
     expect(runs.openHistory).toHaveBeenCalledOnce()
     expect(runs.current(tab, run.queryId)).toBe(true)
@@ -2491,7 +2491,7 @@ describe('editor query hints', () => {
     })
     const chooseJob = () => {
       expect(controller.inspect(tab)).toBe(true)
-      const index = quickInput.getSnapshot().rows.findIndex(row => row.item.label === 'View job')
+      const index = quickInput.getSnapshot().rows.findIndex(row => row.item.label === 'View BigQuery job')
       expect(index).toBeGreaterThanOrEqual(0)
       quickInput.accept(index)
     }
@@ -2521,7 +2521,7 @@ describe('editor query hints', () => {
     expect(runs.openJob.mock.calls[1][2]()).toBe(true)
   })
 
-  it.each(['View results', 'View job'])('supersedes a delayed BigQuery job reveal without stale feedback after %s', async next => {
+  it.each(['View retained results', 'View BigQuery job'])('supersedes a delayed BigQuery job reveal without stale feedback after %s', async next => {
     const { slot, controller, doc, quickInput, publishRun, runs, notify } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.viewJob.mode': 'always',
       'textEditor.queryHints.viewResults.mode': 'always'
@@ -2545,13 +2545,13 @@ describe('editor query hints', () => {
     runs.openJob.mockImplementationOnce(async (_id, _query, allowed) => {
       await pending.promise
       // Job History already rejects an older job reveal, but a grid reveal keeps the tab active.
-      return next === 'View results' && allowed()
+      return next === 'View retained results' && allowed()
     })
-    activate('View job')
+    activate('View BigQuery job')
     const first = runs.openJob.mock.calls[0][2]
     expect(first()).toBe(true)
     activate(next)
-    const latest = next === 'View results' ? runs.openGrid.mock.calls[0][2] : runs.openJob.mock.calls[1][2]
+    const latest = next === 'View retained results' ? runs.openGrid.mock.calls[0][2] : runs.openJob.mock.calls[1][2]
     pending.resolve()
     await tick()
     expect(first()).toBe(false)
@@ -2582,16 +2582,16 @@ describe('editor query hints', () => {
       completedAt: Date.now(), elapsedMs: 42, truncated: false, schema: [{ name: 'a', type: 'INT64' }]
     }
     publishRun(run)
-    expect(await labels()).toEqual(['42 ms', 'INT64', 'View estimate'])
+    expect(await labels()).toEqual(['Elapsed 42 ms', 'INT64', 'View estimate'])
     publishRun({ ...run, schema: [{ name: 'a', nullable: true }] })
-    expect(await labels()).toEqual(['42 ms', 'STRING', 'View estimate'])
+    expect(await labels()).toEqual(['Elapsed 42 ms', 'STRING', 'View estimate'])
     publishRun({ ...run, schema: [{ type: 'INT64' }, { type: 'DATE' }] })
-    expect(await labels()).toEqual(['42 ms', 'STRING', 'View estimate'])
+    expect(await labels()).toEqual(['Elapsed 42 ms', 'STRING', 'View estimate'])
     publishRun(run)
     settings.set({ 'textEditor.queryHints.resultSchema': false })
-    expect(await labels()).toEqual(['42 ms', 'STRING', 'View estimate'])
+    expect(await labels()).toEqual(['Elapsed 42 ms', 'STRING', 'View estimate'])
     settings.set({ 'textEditor.queryHints.estimatedSchema': false })
-    expect(await labels()).toEqual(['42 ms', 'NUMERIC', 'View estimate'])
+    expect(await labels()).toEqual(['Elapsed 42 ms', 'NUMERIC', 'View estimate'])
     expect(queryHints).toHaveBeenCalledOnce()
     expect(send).not.toHaveBeenCalled()
   })
@@ -2740,7 +2740,7 @@ describe('editor query hints', () => {
     expect(peek).not.toHaveBeenCalled()
     quickInput.hide('cancel')
     expect(controller.inspect(tab)).toBe(true)
-    quickInput.accept(rows().findIndex(row => row.item.label === 'View in history'))
+    quickInput.accept(rows().findIndex(row => row.item.label === 'View in Query History'))
     expect(runs.openHistory).toHaveBeenCalledWith(tab, 'captured', expect.any(Function))
     expect(peek).not.toHaveBeenCalled()
     expect(controller.inspect(tab)).toBe(true)
@@ -2778,7 +2778,7 @@ describe('editor query hints', () => {
     expect(queryHints).not.toHaveBeenCalled()
     const click = () => {
       const buttons = editor.getContainerDomNode().querySelectorAll<HTMLButtonElement>('.query-hint-action')
-      const history = Array.from(buttons).filter(button => button.textContent === 'View in history')
+      const history = Array.from(buttons).filter(button => button.textContent === 'View in Query History')
       expect(history).toHaveLength(1)
       history[0].click()
     }
@@ -2812,8 +2812,8 @@ describe('editor query hints', () => {
   })
 
   it.each([
-    { jobLabel: 'Script · View job', part: undefined, cancel: false },
-    { jobLabel: 'Result 1 · View job', part: 0, cancel: true }
+    { jobLabel: 'Script · View BigQuery job', part: undefined, cancel: false },
+    { jobLabel: 'Result 1 · View BigQuery job', part: 0, cancel: true }
   ])('supersedes a pending $jobLabel when the script results picker opens', async ({ jobLabel, part, cancel }) => {
     const sql = 'SELECT 10;\r\nSELECT 20;'
     const provider = 'bigquery' as const
@@ -2850,7 +2850,7 @@ describe('editor query hints', () => {
     const first = runs.openJob.mock.calls[0]
     expect(first[3]).toBe(part)
     expect(first[2]()).toBe(true)
-    activate('Script · View results (2)')
+    activate('Script · View retained results (2)')
     const { session, rows } = quickInput.getSnapshot()
     expect(rows.map(row => row.item.label)).toEqual(['Result 1', 'Result 2'])
     // The picker owns the new click immediately, even if the user later presses Escape.
@@ -2894,7 +2894,7 @@ describe('editor query hints', () => {
     expect(queryHints).not.toHaveBeenCalled()
     const open = () => {
       expect(controller.inspect(tab)).toBe(true)
-      const label = (provider === 'sqlserver' ? 'Batch' : 'Script') + ' · View results (2)'
+      const label = (provider === 'sqlserver' ? 'Batch' : 'Script') + ' · View retained results (2)'
       quickInput.accept(quickInput.getSnapshot().rows.findIndex(r => r.item.label === label))
       expect(quickInput.getSnapshot().rows.map(r => r.item.label)).toEqual(['Result 1', 'Result 2'])
       return quickInput.getSnapshot().session

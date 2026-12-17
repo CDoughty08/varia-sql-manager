@@ -24,7 +24,7 @@ describe('independent query hint settings', () => {
     expect(queryHintSample('tempSchema', 'sqlserver')).toBe('#stage · View schema')
     expect(queryHintSample('tempSchema', 'bigquery')).toBe('stage · View schema')
     expect(queryHintSample('tempReads', 'bigquery')).toBe('stage · 3 read statements')
-    expect(queryHintSample('objectPeek')).toBe('Peek Orders')
+    expect(queryHintSample('objectPeek')).toBe('Peek Orders AS o')
   })
 
   it('disambiguates conflict titles across providers and can filter indexed views independently', () => {

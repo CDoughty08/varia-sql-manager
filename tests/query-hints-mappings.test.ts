@@ -36,15 +36,26 @@ describe('query hint positional labels', () => {
       node.kind === 'scope' && node.destination ? { ...node, destination: ['dbo', 'a'.repeat(80)] } : node) }
     const hints = labels({ 'textEditor.queryHints.appearance.compactNames': true, 'textEditor.queryHints.insertTarget.qualification': 'full',
       'textEditor.queryHints.setMapping.mode': 'off' }, longPath)
-    expect(hints.map(hint => hint.label)).toEqual(['→ ….amount', '→ ….amount'])
+    expect(hints.map(hint => hint.label)).toEqual(['→ INSERT ….amount', '→ INSERT ….amount'])
+  })
+
+  it('distinguishes an INSERT destination from the UNION mapping at the same output by default', () => {
+    const last = (prefs: HintOverrides = {}) => labels(prefs).filter(item => item.anchor === span('gross').end)
+      .map(({ id, label }) => [id, label])
+    expect(last()).toEqual([['insertTarget', '→ INSERT amount'], ['setMapping', 'UNION #1 → net']])
+    expect(last({ 'textEditor.queryHints.insertTarget.detail': 'brief' }))
+      .toEqual([['insertTarget', '→ amount'], ['setMapping', 'UNION #1 → net']])
+    expect(last({ 'textEditor.queryHints.setMapping.detail': 'brief' }))
+      .toEqual([['insertTarget', '→ INSERT amount'], ['setMapping', '→ net']])
   })
 
   it('follows the chain through a set without implying names determine the assignment', () => {
-    expect(labels({ 'textEditor.queryHints.defaultMode': 'statement' }).map(({ anchor, label }) => [anchor, label])).toEqual([
+    expect(labels({ 'textEditor.queryHints.defaultMode': 'statement', 'textEditor.queryHints.insertTarget.detail': 'brief',
+      'textEditor.queryHints.setMapping.detail': 'brief' }).map(({ anchor, label }) => [anchor, label])).toEqual([
       [span('net').end, '→ amount'], [text.length, '→ amount'], [text.length, '→ net']
     ])
     expect(labels({ 'textEditor.queryHints.insertTarget.qualification': 'full', 'textEditor.queryHints.insertTarget.ordinal': true,
-      'textEditor.queryHints.setMapping.mode': 'off' }).map(item => item.label)).toEqual(['→ #1 dbo.T.amount', '→ #1 dbo.T.amount'])
+      'textEditor.queryHints.setMapping.mode': 'off' }).map(item => item.label)).toEqual(['→ INSERT #1 dbo.T.amount', '→ INSERT #1 dbo.T.amount'])
     expect(labels({ 'textEditor.queryHints.insertTarget.mode': 'off', 'textEditor.queryHints.setMapping.first': true,
       'textEditor.queryHints.setMapping.later': false }).map(item => item.label)).toEqual(['UNION #1'])
     expect(labels({ 'textEditor.queryHints.insertTarget.mode': 'off', 'textEditor.queryHints.setMapping.union': false })).toEqual([])
@@ -67,10 +78,10 @@ describe('query hint positional labels', () => {
     expect(matchesQueryHintsRequest(result, { ...sets, families: ['insertTarget'] })).toBe(false)
     expect(labels({ 'textEditor.queryHints.outputType.mode': 'off', 'textEditor.queryHints.insertTarget.targetType': true,
       'textEditor.queryHints.setMapping.typeDetail': true }, mappings).map(item => item.label)).toEqual([
-      '→ amount · int', '→ amount · int', '→ net · result bigint'
+      '→ INSERT amount · int', '→ INSERT amount · int', 'UNION #1 → net · result bigint'
     ])
     expect(labels({ 'textEditor.queryHints.insertTarget.targetType': false, 'textEditor.queryHints.setMapping.typeDetail': false }, mappings)
-      .map(item => item.label)).toEqual(['→ amount', '→ amount', '→ net'])
+      .map(item => item.label)).toEqual(['→ INSERT amount', '→ INSERT amount', 'UNION #1 → net'])
   })
   it('shows combined GoogleSQL types on reordered BY NAME outputs with literal labels off', async () => {
     // @ts-expect-error The Electron smoke backend is a JavaScript fixture.
@@ -87,20 +98,20 @@ describe('query hint positional labels', () => {
         'textEditor.queryHints.setMapping.mode': 'always', 'textEditor.queryHints.setMapping.positions': false,
         'textEditor.queryHints.setMapping.typeDetail': typeDetail, 'textEditor.queryHints.setMapping.byName': byName }
     }).map(item => item.label)
-    expect(render(false)).toEqual(['→ #2 amount', '→ #1 id'])
-    expect(render(true)).toEqual(['→ #2 amount · result INT64', '→ #1 id · result INT64'])
+    expect(render(false)).toEqual(['UNION BY NAME → #2 amount', 'UNION BY NAME → #1 id'])
+    expect(render(true)).toEqual(['UNION BY NAME → #2 amount · result INT64', 'UNION BY NAME → #1 id · result INT64'])
     expect(render(true, false)).toEqual([])
   })
   it('applies selection filters to the alias range and limits each provider independently', () => {
     const prefs = { 'textEditor.queryHints.insertTarget.scope': 'selection', 'textEditor.queryHints.setMapping.sqlserver.mode': 'off' } as const
     expect(labels(prefs)).toEqual([])
-    expect(labels(prefs, graph, { selections: [span('net')] }).map(item => item.label)).toEqual(['→ amount'])
-    expect(labels(prefs, { ...graph, provider: 'bigquery' }).map(item => item.label)).toEqual(['→ net'])
+    expect(labels(prefs, graph, { selections: [span('net')] }).map(item => item.label)).toEqual(['→ INSERT amount'])
+    expect(labels(prefs, { ...graph, provider: 'bigquery' }).map(item => item.label)).toEqual(['UNION #1 → net'])
   })
   it('suppresses unchanged output names without hiding a different destination', () => {
     const same = { ...graph, items: graph.items.map(node => node.id === 6 ? { ...node, name: name('net') } : node) }
     expect(labels({ 'textEditor.queryHints.setMapping.mismatchesOnly': true, 'textEditor.queryHints.defaultMode': 'always' }, same)
-      .map(item => item.label)).toEqual(['→ amount', '→ amount'])
+      .map(item => item.label)).toEqual(['→ INSERT amount', '→ INSERT amount'])
     const target = { ...graph, items: graph.items.map(node => node.id === 2 ? { ...node, name: name('net') } : node) }
     expect(labels({ 'textEditor.queryHints.insertTarget.skipIdentical': true, 'textEditor.queryHints.setMapping.mode': 'off' }, target)
       .map(item => item.anchor)).toEqual([text.length])

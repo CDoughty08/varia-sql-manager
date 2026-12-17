@@ -155,13 +155,14 @@ describe('inline query projection labels', () => {
       ]
     }, { text, caret: 0, selections: [], view: { provider: 'sqlserver' }, settings: { ...activeHintSettings.defaults, ...always, ...prefs } })
       .map(item => item.label)
-    expect(values({ 'textEditor.queryHints.outputType.computed': false })).toEqual(['int', 'bigint', 'nullable'])
+    expect(values({ 'textEditor.queryHints.outputType.computed': false })).toEqual(['int', 'bigint', 'nullable · source not null'])
     expect(values({ 'textEditor.queryHints.outputType.aggregates': false, 'textEditor.queryHints.outputType.windows': false,
       'textEditor.queryHints.nullability.origin': true })).toEqual(['real', 'nullable · source not null'])
     expect(values({ 'textEditor.queryHints.localInference': false })).toEqual([])
     const changedOnly = { 'textEditor.queryHints.outputType.mode': 'off', 'textEditor.queryHints.ordinal.mode': 'off',
       'textEditor.queryHints.nullability.states': 'changed' } as const
-    expect(values(changedOnly)).toEqual(['nullable'])
+    expect(values(changedOnly)).toEqual(['nullable · source not null'])
+    expect(values({ ...changedOnly, 'textEditor.queryHints.nullability.origin': false })).toEqual(['nullable'])
     expect(labels(changedOnly)).toEqual([])
   })
   it('retains the source expression but displays the type after the alias and before the next clause', () => {

@@ -78,8 +78,8 @@ describe('wildcard mappings', () => {
       ...c, inputs: c.inputs.map(input => ({ ...input, sourceKind: 'object' as const, path: parts }))
     })) })
     const joined = stitchWildcardMappings(mapped, [expand(path)], 100)
-    expect(risks(joined, { 'textEditor.queryHints.implicitConversion.mode': 'off' })).toEqual(['#1 a · Risk · varchar(6) → varchar(3) · bytes'])
-    expect(risks(joined, { 'textEditor.queryHints.narrowing.mode': 'off' })).toEqual(['#1 a · varchar(6) → varchar(3)'])
+    expect(risks(joined, { 'textEditor.queryHints.implicitConversion.mode': 'off' })).toEqual(['#1 a · Width risk · varchar(6) → varchar(3) · bytes'])
+    expect(risks(joined, { 'textEditor.queryHints.narrowing.mode': 'off' })).toEqual(['#1 a · Implicit write · varchar(6) → varchar(3)'])
     expect(risks(joined, { 'textEditor.queryHints.localInference': false })).toEqual([])
     expect(risks(stitchWildcardMappings(mapped, [expand(['db', 'dbo', 'Incoming'])], 100))).toEqual([])
     expect(risks(stitchWildcardMappings(mapped, [expand(path)], 6))).toEqual([])
@@ -89,7 +89,7 @@ describe('wildcard mappings', () => {
       items: mapped.items.map(node => node.kind === 'target'
         ? { ...node, type: { value: { base: 'smallmoney' }, evidence: 'index' as const } } : node)
     }, [expand(path)], 100)
-    expect(risks(money, { 'textEditor.queryHints.implicitConversion.mode': 'off' })).toEqual(['#1 a · Risk · money → smallmoney'])
+    expect(risks(money, { 'textEditor.queryHints.implicitConversion.mode': 'off' })).toEqual(['#1 a · Precision risk · money → smallmoney'])
   })
 
   it('uses syntax-proven casts beside and opposite a SQL Server star without calling the cast a column', () => {
@@ -106,13 +106,13 @@ describe('wildcard mappings', () => {
     const expanded = [{ ...site, columns: [{ ...site.columns[0], inputs: [
       { ...site.columns[0].inputs[0], sourceKind: 'object' as const, path }
     ] }] }]
-    expect(risks(stitchWildcardMappings(mapped, expanded, 100))).toEqual(['#1 a · smallint → bigint'])
+    expect(risks(stitchWildcardMappings(mapped, expanded, 100))).toEqual(['#1 a · Implicit set operation · smallint → bigint'])
     const beside: QueryHintsResult = { ...mapped, items: [
       ...items.slice(0, 5).map(node => node.kind === 'target' && node.ordinal === 2 ? { ...node, type: type('tinyint') } : node),
       { ...cast, scope: 3, span: span(28), ordinal: undefined }, { ...source, local: undefined, path }
     ] }
     const write = stitchWildcardMappings(beside, expanded, 100)
-    expect(risks(write, { 'textEditor.queryHints.implicitConversion.mode': 'off' })).toEqual(['Risk · bigint → tinyint'])
+    expect(risks(write, { 'textEditor.queryHints.implicitConversion.mode': 'off' })).toEqual(['Precision risk · bigint → tinyint'])
     expect(risks(write, { 'textEditor.queryHints.implicitConversion.columnOnly': true,
       'textEditor.queryHints.narrowing.columnOnly': true })).toEqual([])
   })
@@ -160,7 +160,7 @@ describe('wildcard mappings', () => {
   it('uses the selected second relation and pre-EXCEPT ordinal, never preview strings or a nearby input', async () => {
     const { graph, facts, site } = await googleWrite(true, 'INT64')
     expect(site.columns[0].inputs).toMatchObject([{ sourceIndex: 0, ordinal: 2, name: 'title' }])
-    expect(risks(graph)).toEqual(['#1 title · Risk · STRING → STRING(3) · characters'])
+    expect(risks(graph)).toEqual(['#1 title · Width risk · STRING → STRING(3) · characters'])
     expect(lineage(graph, site.star.span.start)).toContain('title ← Items.title')
     const input = site.columns[0].inputs![0]
     for (const bad of [{ ordinal: 1 }, { sourceIndex: 1 }, { span: span(0) }, { path: ['sample-project', 'db', 'items'] }]) {
@@ -173,8 +173,8 @@ describe('wildcard mappings', () => {
   })
 
   it('requires agreement across a shadowing CTE and the indexed USING input without hiding unrelated risks', async () => {
-    const title = '#2 title · Risk · STRING → STRING(3) · characters'
-    expect(risks((await googleWrite(false, 'INT64')).graph)).toEqual(['#1 id · INT64 → NUMERIC', title])
+    const title = '#2 title · Width risk · STRING → STRING(3) · characters'
+    expect(risks((await googleWrite(false, 'INT64')).graph)).toEqual(['#1 id · Implicit write · INT64 → NUMERIC', title])
     expect(risks((await googleWrite(false, null)).graph)).toEqual([title])
     expect(risks((await googleWrite(false, 'NUMERIC')).graph)).toEqual([title])
   })
@@ -196,7 +196,7 @@ describe('wildcard mappings', () => {
     ]
     const write = () => resolve(sql, { provider: 'bigquery', version: 1, items, edges: [], attachSequence: 1,
       reasons: ['unknownWidth'], isIncomplete: true })
-    expect(risks(await write())).toEqual(['#1 units · INT64 → NUMERIC'])
+    expect(risks(await write())).toEqual(['#1 units · Implicit write · INT64 → NUMERIC'])
     items[3] = { ...items[3], span: at('SELECT 1 AS units') }
     expect(risks(await write())).toEqual([])
   })
@@ -214,7 +214,7 @@ describe('wildcard mappings', () => {
         ? { ...node, usage: 'read' as const, definitionId: 10 }
         : node.kind === 'output' ? { ...node, type: type('NUMERIC'), form, name: duplicate ? name('b') : node.name } : node)]
     }, [site], 100)
-    expect(risks(result('column'))).toEqual(['#1 a · INT64 → NUMERIC'])
+    expect(risks(result('column'))).toEqual(['#1 a · Implicit set operation · INT64 → NUMERIC'])
     expect(risks(result('literal'))).toEqual([])
     expect(risks(result('column', true))).toEqual([])
     // The ordinary column can be the converted operand. The shared graph stays unmodified.
@@ -225,13 +225,13 @@ describe('wildcard mappings', () => {
           aliasEnd: node.span.end + 5 } : node)
     ] }
     const reversed = stitchWildcardMappings(reverse, [site], 100)
-    expect(risks(reversed, { 'textEditor.queryHints.implicitConversion.columnOnly': true })).toEqual(['INT64 → NUMERIC'])
+    expect(risks(reversed, { 'textEditor.queryHints.implicitConversion.columnOnly': true })).toEqual(['Implicit set operation · INT64 → NUMERIC'])
     const selection = (start: number) => projectionLabels(reversed, {
       text: '', caret: start, selections: [span(start)], view: { provider: 'bigquery' },
       settings: { ...defaultSettings, 'textEditor.queryHints.enabled': true, 'textEditor.queryHints.defaultMode': 'off',
         'textEditor.queryHints.implicitConversion.mode': 'always', 'textEditor.queryHints.implicitConversion.scope': 'selection' }
     })
-    expect(selection(75)).toMatchObject([{ span: span(75), anchor: 76, label: 'INT64 → NUMERIC' }])
+    expect(selection(75)).toMatchObject([{ span: span(75), anchor: 76, label: 'Implicit set operation · INT64 → NUMERIC' }])
     expect(selection(80)).toEqual([]) // Selecting only the alias is not selecting the operand.
     expect(risks(reverse)).toEqual([])
     expect(risks(stitchWildcardMappings(reverse, [], 100))).toEqual([])
@@ -254,10 +254,10 @@ describe('wildcard mappings', () => {
       ] }], 100, () => ' '.repeat(25) + text)
     }
     const arrows = { 'textEditor.queryHints.narrowing.mode': 'off' } as const
-    expect(risks(set('1.5', 'FLOAT64', 'NUMERIC'), arrows)).toEqual(['#1 a · FLOAT64 → NUMERIC'])
+    expect(risks(set('1.5', 'FLOAT64', 'NUMERIC'), arrows)).toEqual(['#1 a · Implicit set operation · FLOAT64 → NUMERIC'])
     expect(risks(set('1.5', 'FLOAT64', 'BIGNUMERIC'))).toEqual([])
-    expect(risks(set('s.f', 'FLOAT64', 'NUMERIC', false), arrows)).toEqual(['NUMERIC → FLOAT64'])
-    expect(risks(set('1', 'INT64', 'FLOAT64'))).toEqual(['#1 a · INT64 → FLOAT64'])
+    expect(risks(set('s.f', 'FLOAT64', 'NUMERIC', false), arrows)).toEqual(['Implicit set operation · NUMERIC → FLOAT64'])
+    expect(risks(set('1', 'INT64', 'FLOAT64'))).toEqual(['#1 a · Implicit set operation · INT64 → FLOAT64'])
   })
 
   it('uses the exact REPLACE expression for a BigQuery STRING limit and never reuses a replaced type', () => {
@@ -273,10 +273,10 @@ describe('wildcard mappings', () => {
     } : data, [{ ...site, star, columns: [
       site.columns[0], { ...site.columns[1], replaced: true, replacementSpan: span(at) }
     ] }], 100)
-    expect(risks(render(25))).toEqual(['#2 b · Risk · STRING → STRING(3) · characters'])
+    expect(risks(render(25))).toEqual(['#2 b · Width risk · STRING → STRING(3) · characters'])
     expect(risks(render(25), { 'textEditor.queryHints.narrowing.columnOnly': true })).toEqual([])
     expect(risks(render(25, true), { 'textEditor.queryHints.narrowing.columnOnly': true }))
-      .toEqual(['#2 b · Risk · STRING → STRING(3) · characters'])
+      .toEqual(['#2 b · Width risk · STRING → STRING(3) · characters'])
     expect(risks(render(24, true), { 'textEditor.queryHints.narrowing.columnOnly': true })).toEqual([])
     expect(risks(render(24))).toEqual([])
     const literal = (text: string) => {
@@ -333,9 +333,9 @@ describe('wildcard mappings', () => {
     })
     expect(selected("'bb'")).toMatchObject([{ span: at("'bb'"), anchor: at("'bb'").end,
       label: '#2 b · Too long · STRING → STRING(1) · characters' }])
-    expect(selected('42')).toMatchObject([{ span: at('42'), anchor: at('42').end, label: '#1 a · INT64 → NUMERIC' }])
+    expect(selected('42')).toMatchObject([{ span: at('42'), anchor: at('42').end, label: '#1 a · Implicit write · INT64 → NUMERIC' }])
     expect(selected('AS b')).toEqual([])
-    expect(selected('o.*')).toMatchObject([{ span: at(star), label: '#3 c · Risk · STRING → STRING(1) · characters' }])
+    expect(selected('o.*')).toMatchObject([{ span: at(star), label: '#3 c · Width risk · STRING → STRING(1) · characters' }])
     expect(graph.items.filter(i => i.kind === 'output').map(i => i.span)).toEqual([at(star), at(star), at(star)])
   })
 
@@ -449,7 +449,7 @@ describe('wildcard mappings', () => {
       sql.length - 1, star, at('total').start, at('o.Amount').start, at('dbo.Orders').start
     ])
     expect(lineage(graph, star)).toEqual(['parsed ← Orders.Amount'])
-    expect(risks(graph)).toEqual(['#1 parsed · smallint → int'])
+    expect(risks(graph)).toEqual(['#1 parsed · Implicit write · smallint → int'])
     expect(lineage(graph, star, { 'textEditor.queryHints.lineage.source': 'nearest' })).toEqual(['parsed ← d.parsed'])
     expect(lineage(graph, star, { 'textEditor.queryHints.lineage.aliasesOnly': true })).toEqual([])
   })
@@ -509,7 +509,7 @@ describe('wildcard mappings', () => {
     }
     const graph = await solve(read)
     const risk = { 'textEditor.queryHints.implicitConversion.mode': 'off' } as const
-    expect(risks(graph, risk)).toEqual(['#1 id · Risk · int → tinyint'])
+    expect(risks(graph, risk)).toEqual(['#1 id · Precision risk · int → tinyint'])
     expect(lineage(graph, at(aliased ? 'o.*' : '*').start)).toEqual(['id ← orders.id'])
     expect(trace(graph, at('dst').start)?.hops.map(h => h.label)).toEqual([
       'Destination 1 · dst', 'Output 1 · id', 'Source · Orders'
@@ -519,7 +519,7 @@ describe('wildcard mappings', () => {
     const inspected = (database: string, schema: string, table: string) => solve({
       ...read, name: { value: table, evidence: 'index' }, object: { ...read.object!, path: [database, schema, table] }
     })
-    expect(risks(await inspected('db', 'İAPP', 'Orders'), risk)).toEqual(['#1 id · Risk · int → tinyint'])
+    expect(risks(await inspected('db', 'İAPP', 'Orders'), risk)).toEqual(['#1 id · Precision risk · int → tinyint'])
     expect(risks(await inspected('other', 'IAPP', 'Orders'), risk)).toEqual([])
     expect(risks(await inspected('db', 'Other', 'Orders'), risk)).toEqual([])
     expect(risks(await inspected('db', 'IAPP', 'Invoices'), risk)).toEqual([])
@@ -779,7 +779,7 @@ describe('wildcard mappings', () => {
         'textEditor.queryHints.insertTarget.mode': 'always', 'textEditor.queryHints.insertTarget.qualification': 'full',
         'textEditor.queryHints.appearance.compactNames': true }
     }).filter(label => label.span.start === 25).map(label => label.label)
-    expect(labels).toEqual([expect.stringMatching(/… → …\.left$/), expect.stringMatching(/… → …\.right$/)])
+    expect(labels).toEqual([expect.stringMatching(/… → INSERT …\.left$/), expect.stringMatching(/… → INSERT …\.right$/)])
     expect(labels.every(label => label.length <= 64)).toBe(true)
   })
 
@@ -799,7 +799,7 @@ describe('wildcard mappings', () => {
         'textEditor.queryHints.insertTarget.mode': 'always', 'textEditor.queryHints.lineage.mode': 'always',
         'textEditor.queryHints.appearance.compactNames': true }
     }).filter(label => label.span.start === 25 && label.label.startsWith('x')).map(label => label.label)
-    expect(labels).toEqual([expect.stringMatching(/… ← Orders\.x+…$/), expect.stringMatching(/… → left$/)])
+    expect(labels).toEqual([expect.stringMatching(/… ← Orders\.x+…$/), expect.stringMatching(/… → INSERT left$/)])
     expect(labels.every(label => label.length <= 64)).toBe(true)
   })
 

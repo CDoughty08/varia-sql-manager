@@ -132,7 +132,7 @@ describe('argument and declared-key hints', () => {
     expect(schema.safeParse({ ...indexed, provider: 'bigquery' }).success).toBe(false)
     const view = { provider: result.provider }
     expect(columnTrace(result, { settings: defaultSettings, view, caret: 7, selection: range(7, 7), explicit: true })).toBeUndefined()
-    expect(labels(result, {}, sql).map(item => item.label)).toEqual(['→ a', '→ b'])
+    expect(labels(result, {}, sql).map(item => item.label)).toEqual(['→ INSERT a', '→ INSERT b'])
     expect(labels(result, { 'textEditor.queryHints.insertTarget.implicit': false }, sql)).toEqual([])
     expect(schema.safeParse({ ...source, edges: source.edges.map(edge => ({ ...edge, evidence: 'index' })) }).success).toBe(false)
     for (const other of [target(2, 'a'), { ...target(2, 'b'), span: range(8) }, { ...target(2, 'b'), implicit: undefined }])

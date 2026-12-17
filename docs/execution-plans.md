@@ -288,8 +288,9 @@ in its own window. Return to the query tab to execute again.
 
 To open a SQL Server snapshot from the editor, enable **View execution plan** under
 [Query Hints](language-services.md#query-hints) before capturing a plan. Choose **View actual plan** after running
-with actual capture on or **View estimated plan** after requesting an estimate. A numbered link marked
-**Run** or **Estimate** refers to the whole submission. You can close the results grid and still use the plan
+with actual capture on or **View estimated plan** after requesting an estimate. The label includes the batch
+and iteration by default, for example `View actual plan · Batch 1, iteration 1`. A numbered link marked
+**Batch**, **Run** or **Estimate** refers to the whole submission. You can close the results grid and still use the plan
 link. Removing the snapshot removes its link. Turning off a plan hint clears its links and leaves the snapshots
 in Plan History. Turn it back on before the next capture. Finish an active comparison before following another plan link.
 

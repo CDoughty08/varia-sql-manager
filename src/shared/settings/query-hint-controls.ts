@@ -13,7 +13,10 @@ const qualification = choice('Name qualification', { short: 'Short', alias: 'Inc
 const maxHops = range('Maximum hops', 1, 16, 5)
 const typeDetail = toggle('Show types')
 const countDetail = toggle('Include details')
-const sources = { qualification, firstOnly: toggle('First occurrence only'), tables: toggle('Tables'), views: toggle('Views'), routines: toggle('Routines') }
+const sources = {
+  qualification: { ...qualification, default: 'alias' as const }, firstOnly: toggle('First occurrence only'),
+  tables: toggle('Tables'), views: toggle('Views'), routines: toggle('Routines')
+}
 const tempSites = { tableVariables: toggle('Include SQL Server table variables'), atUses: toggle('Show at uses', false), atDeclaration: toggle('Show at declaration') }
 const tempReferences = { ...tempSites, countBy: choice('Count by', { statement: 'Statements', reference: 'References' }, 'statement') }
 const starSites = { bare: toggle('Unqualified wildcards'), qualified: toggle('Qualified wildcards') }
@@ -39,7 +42,7 @@ export const hintControls = {
   nullability: {
     states: choice('Which states to show', { nullable: 'All nullable', changed: 'Changed only', both: 'Both states' }, 'nullable'),
     style: choice('Label style', { words: 'Words', symbol: 'Compact symbol' }, 'words'),
-    origin: toggle('Include source nullability', false)
+    origin: toggle('Include source nullability')
   },
   insertTarget: {
     rows: choice('VALUES rows', { first: 'First row', all: 'All rows' }, 'first'),
@@ -114,7 +117,7 @@ export const hintControls = {
   tempSchema: { ...tempSites, typeDetail },
   objectKind: sources,
   objectColumns: { ...sources, countDetail },
-  objectIndexes: { qualification, firstOnly: sources.firstOnly, tables: sources.tables, views: sources.views, countDetail },
+  objectIndexes: { qualification: sources.qualification, firstOnly: sources.firstOnly, tables: sources.tables, views: sources.views, countDetail },
   objectPeek: sources,
   scanBytes: { ...estimate, unit: choice('Units', { auto: 'Automatic', bytes: 'Bytes', mib: 'MiB', gib: 'GiB', tib: 'TiB' }, 'auto') },
   scanCost: estimate,

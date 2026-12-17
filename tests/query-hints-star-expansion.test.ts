@@ -824,9 +824,15 @@ describe('passive stars and Quick Fix parity', () => {
     expect(hygiene.editableStars('q', fx.model, fx.editor)).toEqual([hint])
     expect(actions).toHaveLength(0)
     const duplicate = { editableStars: () => [hint, hint], expandStarHint: hygiene.expandStarHint.bind(hygiene) }
-    expect(wideStarActions(duplicate, context)).toMatchObject([{ line: 1, column: 9, action: 0, icon: 'replace' }])
+    expect(wideStarActions(duplicate, context)).toMatchObject([
+      { line: 1, column: 9, action: 0, icon: 'replace', label: 'Expand * · wide table' }
+    ])
+    expect(wideStarActions(duplicate, { ...context, actions: [],
+      settings: { ...settings, 'textEditor.queryHints.starAction.detail': 'brief' } }))
+      .toMatchObject([{ label: 'Expand *', icon: 'replace', action: 0 }])
     const [plain] = wideStarActions(duplicate, { ...context, actions: [],
       settings: { ...settings, 'textEditor.queryHints.appearance.icons': false } })
+    expect(plain.label).toBe('Expand * · wide table')
     expect(plain.icon).toBeUndefined()
     expect(plain.action).toBe(0)
     expect(actions).toHaveLength(1)

@@ -31,18 +31,27 @@ function render(prefs: Partial<SettingsValues> = {}, change: Partial<BigQueryEst
 
 describe('BigQuery estimate labels', () => {
   it('filters bytes and price separately, even in accessible details', () => {
-    expect(render().labels).toEqual(['Estimated 5.00 GiB', 'Estimated $0.03', 'View estimate'])
+    expect(render().labels).toEqual(['Estimated 5.00 GiB scanned', 'Estimated $0.03 on demand', 'View estimate'])
     const price = render({ 'textEditor.queryHints.scanBytes.mode': 'off', 'textEditor.queryHints.estimateDetails.mode': 'off' })
-    expect(price.labels).toEqual(['Estimated $0.03'])
+    expect(price.labels).toEqual(['Estimated $0.03 on demand'])
     expect(JSON.stringify(price)).not.toMatch(/5\.00|GiB|5368709120/)
     const bytes = render({ 'queryExecution.bigQuery.showCost': 'bytes', 'textEditor.queryHints.scanBytes.unit': 'mib' })
-    expect(bytes.labels).toEqual(['Estimated 5,120 MiB', 'View estimate'])
+    expect(bytes.labels).toEqual(['Estimated 5,120 MiB scanned', 'View estimate'])
     expect(JSON.stringify(bytes)).not.toMatch(/\$|pricing/)
     const details = render({ 'textEditor.queryHints.scanBytes.mode': 'off', 'textEditor.queryHints.scanCost.mode': 'off' })
     expect(details.labels).toEqual(['View estimate'])
     expect(details.details).toHaveLength(2)
     expect(JSON.stringify(details)).not.toMatch(/\$|GiB|5368709120|pricing/)
     expect(render({ 'textEditor.queryHints.appearance.icons': false }).items.at(-1)?.icon).toBeUndefined()
+  })
+
+  it('allows brief scan volume and pricing independently, including in the estimate inspector', () => {
+    const bytes = render({ 'textEditor.queryHints.scanBytes.detail': 'brief' })
+    expect(bytes.labels).toEqual(['Estimated 5.00 GiB', 'Estimated $0.03 on demand', 'View estimate'])
+    expect(bytes.details?.slice(2, 4)).toEqual(bytes.labels.slice(0, 2))
+    const price = render({ 'textEditor.queryHints.scanCost.detail': 'brief' })
+    expect(price.labels).toEqual(['Estimated 5.00 GiB scanned', 'Estimated $0.03', 'View estimate'])
+    expect(price.details?.slice(2, 4)).toEqual(price.labels.slice(0, 2))
   })
 
   it('requires reported values and the correct scope', () => {
@@ -57,7 +66,7 @@ describe('BigQuery estimate labels', () => {
     expect(render({}, {}, { view: { provider: 'sqlserver' } }).items).toEqual([])
     expect(render({}, {}, { view: { provider: 'bigquery', muted: true } }).items).toEqual([])
     expect(render({ 'textEditor.queryHints.defaultMode': 'statement' }, {}, { current: false }).items).toEqual([])
-    expect(render({ 'textEditor.queryHints.scanBytes.scope': 'selection' }).labels).toEqual(['Estimated $0.03', 'View estimate'])
+    expect(render({ 'textEditor.queryHints.scanBytes.scope': 'selection' }).labels).toEqual(['Estimated $0.03 on demand', 'View estimate'])
     expect(render({ 'textEditor.queryHints.scanBytes.scope': 'selection' }, {}, { selections: [span] }).items).toHaveLength(3)
   })
 
@@ -73,15 +82,15 @@ describe('BigQuery estimate labels', () => {
 
   it('does not downplay bounds and applies threshold and completeness per row', () => {
     const partial = render({ 'textEditor.queryHints.scanCost.incomplete': false }, { incomplete: 'lowerBound' })
-    expect(partial.labels).toEqual(['Lower bound ≈ 5.00 GiB', 'View estimate'])
-    expect(render({}, { bytesProcessed: 2 ** 30 - 1, incomplete: 'lowerBound' }).labels[0]).toBe('Lower bound ≈ 1.00 GiB')
-    expect(render({}, { bytesProcessed: 3 * 2 ** 30, incomplete: 'lowerBound' }).labels[1]).toBe('Lower bound ≈ $0.02')
+    expect(partial.labels).toEqual(['Lower bound ≈ 5.00 GiB scanned', 'View estimate'])
+    expect(render({}, { bytesProcessed: 2 ** 30 - 1, incomplete: 'lowerBound' }).labels[0]).toBe('Lower bound ≈ 1.00 GiB scanned')
+    expect(render({}, { bytesProcessed: 3 * 2 ** 30, incomplete: 'lowerBound' }).labels[1]).toBe('Lower bound ≈ $0.02 on demand')
     expect(JSON.stringify(partial)).not.toContain('$')
     expect(render({ 'textEditor.queryHints.scanCost.thresholdOnly': true, 'textEditor.queryHints.estimateDetails.thresholdOnly': true },
-      {}, { thresholdGiB: 5 }).labels).toEqual(['Estimated 5.00 GiB'])
-    expect(render({ 'textEditor.queryHints.scanBytes.unit': 'tib' }, { bytesProcessed: 1 }).labels[0]).toBe('Estimated < 0.01 TiB')
+      {}, { thresholdGiB: 5 }).labels).toEqual(['Estimated 5.00 GiB scanned'])
+    expect(render({ 'textEditor.queryHints.scanBytes.unit': 'tib' }, { bytesProcessed: 1 }).labels[0]).toBe('Estimated < 0.01 TiB scanned')
     const small = render({ 'textEditor.queryHints.scanBytes.unit': 'tib' }, { bytesProcessed: 1, incomplete: 'lowerBound' })
-    expect(small.labels).toEqual(['Lower bound · < 0.01 TiB', 'Lower bound · < $0.01', 'View estimate'])
+    expect(small.labels).toEqual(['Lower bound · < 0.01 TiB scanned', 'Lower bound · < $0.01 on demand', 'View estimate'])
     expect(small.details?.join(' ')).not.toContain('At least <')
   })
 

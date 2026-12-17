@@ -16,6 +16,11 @@ Pause after typing a SELECT to see muted labels beside the expressions. The labe
 Copying, saving or running the SQL leaves them out. The analysis runs locally. It never executes a statement,
 requests a BigQuery estimate or loads a table on your behalf.
 
+**Smart** visibility shows selected hints automatically. The examples below use the default wording.
+Under **Options › Text Editor › Query Hints › Inline** or **Statements**, set **Label detail** for each
+hint to **Brief** or **Detailed**. With the default compact statement density, choosing **Brief** for
+**Execution duration** shortens `Elapsed 42 ms` to `42 ms` while keeping the full names of result links.
+
 Suppose the SQL Server schema index shows that `dbo.Sample` has a `tinyint` column named `a` and a
 nullable `varchar(64)` column named `b`. Under **Options › Text Editor › Query Hints › Inline**,
 set visibility to **Always** for **Output type**, **Nullability** and **Ordinal column references**.
@@ -78,8 +83,8 @@ different units, collations conflict, or a parameterization choice could affect 
 In a `LEFT JOIN` or `OUTER APPLY`, a column on the right can be null even when declared `NOT NULL`.
 A `RIGHT JOIN` can extend the left side with nulls and a `FULL JOIN` can extend both. The editor marks
 a change only when it knows the source was non-nullable. Choose **Changed only** to focus on those columns.
-Turn on **Include source nullability** to see
-`nullable · source not null` in the default style. Qualify columns in joins to make their source clear.
+The default label `nullable · source not null` distinguishes the result from the original column.
+Turn off **Include source nullability** to show just `nullable`.
 
 ### GoogleSQL expression types
 
@@ -123,17 +128,19 @@ the combined result. For example, `SELECT 1 AS id UNION ALL SELECT CAST(2 AS big
 wildcard widths or different column counts can prevent matching. A verified position can still have
 an unknown result type. In GoogleSQL, the editor can also show the common type of two branches
 aligned by name. For instance, `SELECT 1 AS id UNION ALL BY NAME SELECT 2.5 AS id` produces `FLOAT64`.
+Choose **Always** for set mappings to see matching positions that Smart skips.
 
 ### Check conversions before running a query
 
 Turn on **Use local type inference** and choose **Implicit conversion** and **Narrowing risk**
 independently under **Query Hints › Inline**. Both work with output types and destination names hidden.
 
-- **Implicit conversion** marks the operand that changes type. In SQL Server, compare a `smallint`
-  column with an `int` column to see `smallint → int` beside the first column. Filter widening and
-  potentially lossy changes separately. A conversion alone cannot tell you whether a query uses an index.
+- **Implicit conversion** marks the operand that changes type. In a SQL Server `WHERE` clause, compare a
+  `smallint` column with an `int` column to see `Implicit predicate · smallint → int` beside the first column.
+  Filter widening and potentially lossy changes separately. A conversion alone cannot tell you whether
+  a query uses an index.
 - **Narrowing risk** compares ranges and capacities. For example, assigning `varchar(128)` to
-  `varchar(64)` can show `Risk · varchar(128) → varchar(64) · bytes`. The actual value might fit.
+  `varchar(64)` can show `Width risk · varchar(128) → varchar(64) · bytes`. The actual value might fit.
   Choose width, encoding, precision and scale changes separately. Include explicit casts to review
   expressions such as `CAST('west' AS varchar(2))`. Turn off **Include possible loss** to keep only
   literals known to exceed a width. Different SQL Server collations on `char` or `varchar` can mean
@@ -142,9 +149,10 @@ independently under **Query Hints › Inline**. Both work with output types and 
 
 Each hint has filters for predicates, joins, writes, expressions and set operations. **Only on columns**
 excludes changes to literals or computed expressions. If both hints apply to one operand, the higher-priority
-label carries the type arrow. **Inspect Query Hints** shows both explanations. For an INSERT fed by
-a set operation, a **Combined set result** warning beside the first branch applies to the entire
-result. A literal that fits in one branch gives no guarantee about the other branches.
+label carries the type arrow. By default, narrowing risks take priority when space is tight.
+**Inspect Query Hints** shows both explanations. For an INSERT fed by a set operation, inspect the
+warning beside the first branch. If its details say **Combined set result**, the warning applies to the
+entire result. A literal that fits in one branch gives no guarantee about the other branches.
 
 Check units before changing an import. SQL Server measures `nvarchar` in UTF-16 code units. GoogleSQL
 measures `STRING` in characters and `BYTES` in bytes. A four-character literal is too long for a GoogleSQL
@@ -153,7 +161,7 @@ precision can leave fewer integer digits when the scale increases. Unknown width
 wildcards can leave conversions unlabelled.
 
 When a wildcard feeds an INSERT, the editor can label a specific expanded column, for example
-`#2 Code · Risk · varchar(64) → varchar(8) · bytes`. The number is the output position.
+`#2 Code · Width risk · varchar(64) → varchar(8) · bytes`. The number is the output position.
 This works with **Expand** and **Preview columns** turned off. The editor needs the complete column
 order and both types. A GoogleSQL `REPLACE` uses the replacement expression’s type. A missing
 source or an uncertain match leaves the warning hidden.
@@ -185,10 +193,11 @@ and warn about repeated names. The total always describes the entire expansion.
 Only a complete list from the local editor and available index can produce a count or preview. In BigQuery the count
 includes each top-level field once, including a repeated field. A partial schema, a sample shard or a list
 of nested paths alone cannot establish that order. A missing hint leaves the
-existing Quick Fix available under its usual conditions. **Expand \*** invokes the same edit with the same
-formatting and confirmation limit. Cancel leaves the text untouched. Undo restores the original star.
+existing Quick Fix available under its usual conditions. An action such as `Expand * · 24 columns`
+shows the expansion size and uses the Quick Fix formatting and confirmation limit.
+Cancel leaves the text untouched. Undo restores the original star.
 
-BigQuery can also offer **Expand \*** beside a star already flagged by its wide-table advisory.
+BigQuery can also offer `Expand * · wide table` beside a star already flagged by its wide-table advisory.
 The shortcut reuses the advisory’s cached columns and confirmation. It requires a current index and
 stops after a statement that could change the schema. If the list expires, use the ordinary Quick Fix.
 In a session, use a fully qualified table name so the shortcut can identify the source.
@@ -219,12 +228,15 @@ to see more. **Appearance** controls icons, density and the number of items per 
   Read and write counts cover recognized source references and INSERT destinations. Choose statements
   to count a self-join once or references to count both sites. Either list can jump to each original use.
   Unresolved uses and unsupported statements can prevent a complete count.
-- **Indexed objects.** Show the kind, count of catalog columns or **Peek** on a recognized table, view
-  or routine. The editor requires a current, unambiguous match in the connected index. SQL Server
+- **Indexed objects.** Look for object details beside the first eligible reference in each statement.
+  For example, if a query starts with `WITH sales AS (…)` and later uses `JOIN dbo.Orders AS o`,
+  `Peek Orders AS o` appears on the JOIN line. The CTE’s own counts stay beside `sales`. Choose
+  **Appearance › Object information › Statement row** to group object details on the first line instead.
+  Each object hint has its own **Name qualification** setting. **Include alias** is the default.
+  The editor requires a current, unambiguous match in the connected index. SQL Server
   column counts include hidden columns. SQL Server index counts include the physical backing index of
-  a key once. BigQuery counts only top-level fields and requires complete field paths. Choose which
-  kinds to include, how to qualify names and whether to show repeated references within a statement.
-  Move object facts from the statement row to each source line under **Appearance**.
+  a key once. BigQuery counts only top-level fields and requires complete field paths. Choose tables,
+  views or routines and whether to show repeated references within a statement.
 
 The schema and reference lists use local facts. Unknown types stay blank. Opening **Peek** explicitly
 asks the existing object inspector for that object's metadata. It uses the captured object even when
@@ -253,7 +265,8 @@ description request.
 
 With dry-run diagnostics enabled, pause after editing a single GoogleSQL query. **Estimated bytes scanned**,
 **Estimated scan cost** and **Estimate details** reuse a matching dry run. Turning on a hint or opening
-**View estimate** never requests another dry run. A price uses the existing US on-demand rate and can differ
+**View estimate** never requests another dry run. For example, you might see `Estimated 5.00 GiB scanned`
+and `Estimated $0.03 on demand`. A price uses the existing US on-demand rate and can differ
 from actual charges. **Query Execution › BigQuery › Cost › Bytes only** hides prices, including in details.
 
 Choose units for the scan size. For each hint, decide whether to require an estimate above the warning
@@ -296,25 +309,25 @@ If format on execute changes the text, choose the action again to review the new
 
 In **Options › Text Editor › Query Hints › Statements**, enable the hints you want before running SQL.
 After a successful run on one connection, look beside each supported statement. For example, after a
-SELECT you might see `Ran just now`, `42 ms`, `1 row returned` and **View results**. Choose each hint's
+SELECT you might see `Ran just now`, `Elapsed 42 ms`, `1 row returned` and **View retained results**. Choose each hint's
 visibility, level of detail and priority separately. The **Appearance** page limits how many fit on one line.
 
 | Statement hint | How to use it |
 | --- | --- |
 | Last run | Switch between relative time and the completion date and time. |
-| Duration | Show elapsed time in milliseconds or seconds, or let Varia choose the unit. |
+| Execution duration | Show elapsed time in milliseconds or seconds, or let Varia choose the unit. |
 | Row count | Choose returned rows, affected rows or both. For truncated results, the detailed label shows how many rows Varia kept in memory. It can also show rows read from SQL Server or the total BigQuery reported. Windowed results use the BigQuery total without fetching pages. On SQL Server, the affected count can include changes made by triggers. An unknown count stays blank. |
 | View results | Return to the [retained grid](results-tools.md#output-travels-with-the-query), even after hiding output. Closing the grid removes the link. Timing and counts can remain. Choose separately whether to include truncated grids and counts. |
-| View query history | With [Query History](query-history.md#opening-query-history) recording on, **View in history** opens just this entry. Choose **Show all entries** to clear that filter. **Include whole-run summaries** also allows a link to the saved entry for an entire batch or script. |
-| View execution plan | Choose actual plans, estimates or both for SQL Server. Each link opens its retained snapshot in [Plan History](execution-plans.md#plan-history). A **Batch**, **Run** or **Estimate** prefix marks a whole submission. Detailed labels include the batch and iteration. For BigQuery, choose **Check plan** to look for [execution stages](bigquery.md#query-plan-stages--slot-timeline). The job ID option is independent of View BigQuery job. A job may have no stages. |
-| View BigQuery job | Choose **View job** to fetch that job's details and open [Job History](bigquery.md#job-history) in My jobs. You can include the job ID in the label. |
+| View query history | With [Query History](query-history.md#opening-query-history) recording on, **View in Query History** opens just this entry. Choose **Show all entries** to clear that filter. **Include whole-run summaries** also allows a link to the saved entry for an entire batch or script. |
+| View execution plan | Choose actual plans, estimates or both for SQL Server. Each link opens its retained snapshot in [Plan History](execution-plans.md#plan-history). A **Batch**, **Run** or **Estimate** prefix marks a whole submission. The label includes the batch and iteration by default. For BigQuery, choose **Check BigQuery plan** to look for [execution stages](bigquery.md#query-plan-stages--slot-timeline). The job ID option is independent of View BigQuery job. A job may have no stages. |
+| View BigQuery job | Choose **View BigQuery job** to fetch that job's details and open [Job History](bigquery.md#job-history) in My jobs. You can include the job ID in the label. |
 
-For several SELECTs, use the result number beside each statement. **Result 2 · View results** opens the
+For several SELECTs, use the result number beside each statement. **Result 2 · View retained results** opens the
 second retained grid even if the two SELECTs have identical columns. The number refers to the grid in
 Results. BigQuery can deliver those grids in a different order from the statements. Use **Inspect Query
 Hints** to see all the links when several statements share a line.
 
-Turn on **Include whole-run summaries** separately for Last run, Duration, Row count, View results or View query history.
+Turn on **Include whole-run summaries** separately for Last run, Execution duration, Row count, View results or View query history.
 Look for **Batch** on SQL Server or **Script** on BigQuery. Time belongs to the entire execution.
 The result picker lists each available grid with its line and column. A total requires complete coverage
 and comparable counts across the run. **Include verified child jobs** controls the BigQuery job links
@@ -344,7 +357,8 @@ If an earlier run changed the session in ways Varia cannot verify, use a new que
 
 ### Preview one common table expression
 
-Use **Show Query Hints Now** to reveal **Preview CTE** beside a supported definition. Place the caret in
+Use **Show Query Hints Now** to reveal the preview beside a supported definition. The label includes
+the name and row limit, for example `Preview CTE sales · up to 100 rows`. Place the caret in
 the definition and choose **Preview CTE at Caret** or use **Inspect Query Hints** to choose a label.
 The review shows the target, the required earlier definitions and a generated SELECT with TOP in SQL
 Server or LIMIT in BigQuery. It leaves out the consuming statement, even when it writes data. Inspection
@@ -416,6 +430,8 @@ queries in the editor, or **Off** to keep hints beside their expressions. Additi
 line up where space allows. When alignment is on, **Maximum alignment gap** limits the space between SQL and labels.
 Turn off **Word Wrap** to use alignment. Lines with tabs or hints beside several expressions keep each
 label next to its expression. Multiple labels on the same output can still align.
+**Maximum hint width** defaults to 400 pixels. **Statement density** set to **Full** adds context
+to statement labels even when you choose **Brief** for individual result links.
 See [the settings reference](settings.md) for individual controls.
 
 ### Check arguments and joins
@@ -444,7 +460,9 @@ competing keys can hide the hint.
 ### Review INSERT and set operations
 
 Use **INSERT destination** to see the name of the target beside each SELECT expression or VALUES item.
-For example, `INSERT INTO T (city, state) SELECT state, city FROM Staging` puts `state` into `city`.
+In `INSERT INTO T (city) SELECT town FROM A UNION ALL SELECT place FROM B`, look beside `place`.
+`UNION #1 → town` maps it to the first output of the first branch. `→ INSERT city` identifies its destination.
+
 Add target numbers or table names, hide exact matches and choose whether to label the first VALUES row
 or all rows. **Set operation mapping** compares each branch with the first one. Choose which operators
 and branches to include, or show only mismatched names. A type on a branch describes that expression

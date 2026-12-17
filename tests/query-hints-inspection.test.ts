@@ -75,19 +75,46 @@ describe('Query hint statement rows', () => {
     expect(show(incomplete, 'tempColumns')).toHaveLength(1)
   })
 
-  it('applies filtering per site before first occurrence and keeps position distinct from the row anchor', () => {
-    expect(show(objects, 'objectKind')).toMatchObject([{ anchor: 0, label: 'Orders · table' }])
-    expect(show(objects, 'objectColumns')).toMatchObject([{ label: 'Orders · 12 columns' }])
-    expect(show(objects, 'objectIndexes')).toMatchObject([{ label: 'Orders · 0 indexes' }])
-    expect(show(objects, 'objectColumns', { 'textEditor.queryHints.objectColumns.tables': false })).toEqual([])
-    const rows = show(objects, 'objectPeek', {
-      'textEditor.queryHints.appearance.objectSite': 'source', 'textEditor.queryHints.objectPeek.firstOnly': false,
-      'textEditor.queryHints.objectPeek.qualification': 'alias'
+  it('anchors object facts and Peek at the aliased JOIN by default, independently of the CTE declaration', () => {
+    const cte = 'sales AS (SELECT 1 AS id)'
+    const text = 'WITH ' + cte + '\nSELECT o.id FROM sales\nJOIN dbo.Orders AS o ON o.id = sales.id'
+    const join = span('dbo.Orders', text)
+    const graph = queryHintGraphSchema(text).parse({
+      provider: 'sqlserver', isIncomplete: false, reasons: [], edges: [],
+      items: [
+        { kind: 'scope', id: 0, span: span(text, text), returnsRows: true },
+        { kind: 'scope', id: 1, parent: 0, span: span(cte, text), declaration: 'sales', declarationKind: 'cte',
+          identifier: span('sales', text), referencesComplete: true },
+        { kind: 'source', id: 2, scope: 0, usage: 'read', name: name('sales'), definitionId: 1,
+          span: span('sales', text, text.indexOf('FROM')) },
+        { kind: 'source', id: 3, scope: 0, usage: 'read', name: name('Orders'), span: join,
+          object: { path: ['db', 'dbo', 'Orders'], alias: 'o', kind: 'table', columns: 12, indexes: 2 } }
+      ]
     })
+    const rows = (overrides: HintOverrides = {}) => inspectionLabels(graph, {
+      text, caret: 0, view: { provider: graph.provider }, selections: [], settings: { ...activeHintSettings.defaults, ...overrides }
+    })
+    const expected = (anchor: number) => [
+      { id: 'cteReferences', anchor: text.indexOf('sales'), label: 'sales · 1 reference' },
+      { id: 'objectKind', anchor, label: 'Orders AS o · table' },
+      { id: 'objectColumns', anchor, label: 'Orders AS o · 12 columns' },
+      { id: 'objectIndexes', anchor, label: 'Orders AS o · 2 indexes' },
+      { id: 'objectPeek', anchor, label: 'Peek Orders AS o', action: { kind: 'peek', source: { id: 3, span: join } } }
+    ]
+    expect(rows()).toMatchObject(expected(join.start))
+    expect(rows({ 'textEditor.queryHints.appearance.objectSite': 'statement' })).toMatchObject(expected(0))
+  })
+
+  it('applies filtering per site before first occurrence and keeps position distinct from the row anchor', () => {
+    expect(show(objects, 'objectKind')).toMatchObject([{ anchor: objects.items[1].span.start, label: 'Orders AS o · table' }])
+    expect(show(objects, 'objectColumns')).toMatchObject([{ label: 'Orders AS o · 12 columns' }])
+    expect(show(objects, 'objectIndexes')).toMatchObject([{ label: 'Orders AS o · 0 indexes' }])
+    expect(show(objects, 'objectColumns', { 'textEditor.queryHints.objectColumns.tables': false })).toEqual([])
+    const rows = show(objects, 'objectPeek', { 'textEditor.queryHints.objectPeek.firstOnly': false })
     expect(rows.map(row => row.anchor)).toEqual(objects.items.slice(1).map(site => site.span.start))
     expect(rows.map(row => row.label)).toEqual(['Peek Orders AS o', 'Peek Orders AS x'])
     const [selected] = show(objects, 'objectPeek', { 'textEditor.queryHints.objectPeek.scope': 'selection',
-      'textEditor.queryHints.objectPeek.qualification': 'full' }, 0, [objects.items[2].span])
+      'textEditor.queryHints.objectPeek.qualification': 'full', 'textEditor.queryHints.appearance.objectSite': 'statement' }, 0, [objects.items[2].span])
     expect(selected).toMatchObject({ label: 'Peek db.Sales.Orders', anchor: 0, action: { kind: 'peek', source: { id: 2 } } })
   })
 
@@ -123,9 +150,9 @@ describe('Query hint statement rows', () => {
   it('takes the first proven count even when an earlier reference had no count', () => {
     const graph = queryHintGraphSchema(statement).parse({ ...objects, items: objects.items.map(item =>
       item.kind === 'source' && item.id === 1 ? { ...item, object: { ...item.object, columns: undefined, indexes: undefined } } : item) })
-    const site = { 'textEditor.queryHints.appearance.objectSite': 'source' } as const
     const anchor = objects.items[2].span.start
-    expect(show(graph, 'objectColumns', site)).toMatchObject([{ anchor, label: 'Orders · 12 columns' }])
-    expect(show(graph, 'objectIndexes', site)).toMatchObject([{ anchor, label: 'Orders · 0 indexes' }])
+    expect(show(graph, 'objectColumns', { 'textEditor.queryHints.objectColumns.qualification': 'short' }))
+      .toMatchObject([{ anchor, label: 'Orders · 12 columns' }])
+    expect(show(graph, 'objectIndexes')).toMatchObject([{ anchor, label: 'Orders AS x · 0 indexes' }])
   })
 })
