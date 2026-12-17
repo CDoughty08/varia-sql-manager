@@ -346,7 +346,7 @@ What the checks prove:
   of one execution with none lost or duplicated, each with its event message under the same id.
 - **The tree and `ssis.describe` against the fake** (`SsisCatalogLiveChecks`, `VARIA_TEST_SQL_SCRATCH=1`): Object
   Explorer lists the fake as the catalog, its folders, projects, environments and packages (one page per package by
-  `package_id`, a 260-character name included), with names made to break out of brackets, strings, comments and LIKE
+  name, then `package_id`, a 260-character name included), with names made to break out of brackets, strings, comments and LIKE
   patterns; a listing below a folder or project that is gone, and a catalog whose database does not exist, answer
   `NOT_FOUND` (`CATALOG_MISSING` for a describe); every view reads its object, a sensitive parameter or variable without
   its value; a read under a writer's held row returns at once, the committed row under RCSI and the change without it;
@@ -513,7 +513,7 @@ The catalog is the database `SSISDB` (SSMS fixes the name; only an internal test
 
 Object Explorer serves the catalog as SSMS does, from SQL Server 2016: the server's Integration Services Catalogs folder lists the
 catalog's database when it exists, the catalog lists its folders directly, a folder has Projects and Environments, and a project
-has Packages. Packages list in deployment order (`package_id`), because a package name can be longer than a sysname cursor key; a
+has Packages. Folders, projects, environments and packages list by name, as SSMS lists them (packages then by `package_id`); a
 package that is not an entry point has the subtype `child`. On SQL Server on Linux the folder says the catalog is not supported. The
 kinds, folders and their identity are in docs/object-explorer.md.
 

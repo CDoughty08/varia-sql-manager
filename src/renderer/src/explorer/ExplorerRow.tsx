@@ -100,8 +100,13 @@ export interface RowProps {
   /** Live status (ExplorerStatusService): chips at the row's end; for a database, its state in place of the listing's. */
   readonly status?: RowStatus
   readonly recovery?: { readonly label: string; run(): void }
-  /** A server being dragged would drop above or below this server row, or (after) below everything when it is the tree's last row. */
-  readonly drop?: 'before' | 'after'
+  /**
+   * A server being dragged would drop above or below this server row, or (after) below everything when it is the tree's last
+   * row; `into` a Connection Folder's header, which is outlined.
+   */
+  readonly drop?: 'before' | 'after' | 'into'
+  /** Where the drop line starts, in px from the row's start: the indent of the level the dragged row lands at. */
+  readonly dropIndent?: number
   /** Row currently holds `aria-activedescendant` focus in the tree. */
   readonly focused?: boolean
   /** Top-level server row is a member of `multiSelected`. */
@@ -449,10 +454,10 @@ function lockDescriptionOf(incompatible: boolean | undefined, lockedProvider: Pr
 }
 
 /** Root server treeitem: subscribes to the theme accent only on server rows so non-server rows avoid extra subscriptions. */
-function ServerTreeRow({ rowId, top, level, posinset, setsize, node, selected, focused, multiSelected, inMultiSelect, incompatible, lockedProvider, draggable, active, color, environment, actions, menuTarget, status, drop, expandable, dimmed, sublabel, tag, chips, name, tooltip, note, peekable, select, toggle, edgeOf }: {
+function ServerTreeRow({ rowId, top, level, posinset, setsize, node, selected, focused, multiSelected, inMultiSelect, incompatible, lockedProvider, draggable, active, color, environment, actions, menuTarget, status, drop, dropIndent, expandable, dimmed, sublabel, tag, chips, name, tooltip, note, peekable, select, toggle, edgeOf }: {
   rowId: number; top: number; level: number; posinset: number; setsize: number; node: TreeNode; selected: boolean; focused?: boolean; multiSelected?: boolean; inMultiSelect?: boolean; incompatible?: boolean; lockedProvider?: ProviderId
   draggable: boolean; active: boolean; color: string | undefined; environment?: string
-  actions: RowActions; menuTarget: RefCallback<HTMLDivElement>; status?: RowStatus; drop?: 'before' | 'after'; expandable: boolean; dimmed: boolean; sublabel: string | undefined
+  actions: RowActions; menuTarget: RefCallback<HTMLDivElement>; status?: RowStatus; drop?: RowProps['drop']; dropIndent?: number; expandable: boolean; dimmed: boolean; sublabel: string | undefined
   tag: ReturnType<typeof environmentTag>; chips?: readonly StatusChip[]; name: string; tooltip: string; note?: string; peekable: boolean
   select: (event: MouseEvent) => void; toggle: (event: MouseEvent) => void; edgeOf: (event: DragEvent) => 'before' | 'after'
 }) {
@@ -498,11 +503,18 @@ function ServerTreeRow({ rowId, top, level, posinset, setsize, node, selected, f
       sublabel={sublabel} active={active} environment={environment} tag={tag} chips={chips ?? status?.chips}
       multiSelected={multiSelected} inMultiSelect={inMultiSelect} incompatible={incompatible} lockedProvider={lockedProvider}
       actions={node.lost && <LostActions rowId={rowId} label={node.label} actions={actions} />} />
+    <DropLine drop={drop} indent={dropIndent} />
   </div>
 }
 
+/** The line a dragged row drops at, above or below the row, from `indent` (an element, so it can start at a level's indent). */
+function DropLine({ drop, indent }: { drop: RowProps['drop']; indent: number | undefined }) {
+  if (drop !== 'before' && drop !== 'after') return null
+  return <span className="oe-drop-line" aria-hidden="true" style={indent ? { insetInlineStart: indent } : undefined} />
+}
+
 /** One windowed row of the tree: a node, or a loading, error, progress, stopped, capped, or paused row. */
-function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed, text, selected, focused, multiSelected, inMultiSelect, incompatible, lockedProvider, draggable, active, color, environment, actions, menuTarget, renaming, status, recovery, drop }: RowProps) {
+function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed, text, selected, focused, multiSelected, inMultiSelect, incompatible, lockedProvider, draggable, active, color, environment, actions, menuTarget, renaming, status, recovery, drop, dropIndent }: RowProps) {
   const style = { transform: `translateY(${top}px)` }
   const indent = level > 1 ? <span className="oe-indent" style={{ width: (level - 1) * explorerLimits.indent }} aria-hidden="true" /> : null
   const select = (event: MouseEvent) => {
@@ -526,12 +538,13 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
     // As the tree's last row it carries the line a server dragged below everything draws (drop).
     return <div ref={menuTarget} role="treeitem" id={`oe-${rowId}`} data-row-id={rowId} className={'explorer-row synthetic' + tone} aria-level={level} aria-selected={selected}
       aria-disabled={inert || undefined} aria-label={text} title={text} style={style} data-drop={drop} data-focused={focused ? '' : undefined} onMouseDown={select}
-      // Not a place a server drops, except below everything when it is the tree's last row: passing over it clears the line
-      // the row above left, so releasing here moves nothing.
+      // Not a place a server drops, except below it when it is a Connection Folder's last row or the tree's last row: passing
+      // over it clears the line the row above left, so releasing here moves nothing.
       onDragOver={(event: DragEvent) => actions.dragOver(rowId, half(event), event)}>
       {indent}<span className="oe-twistie" /><span className="oe-icon" aria-hidden="true"><Icon name={icon} /></span><bdi className="oe-text">{text}</bdi>
       {!inert && recovery && <button type="button" className="oe-recovery-action" tabIndex={-1} title={`${recovery.label} (Enter)`}
         onMouseDown={event => { event.preventDefault(); event.stopPropagation(); actions.select(rowId) }} onClick={() => { actions.select(rowId); recovery.run() }}>{recovery.label}</button>}
+      <DropLine drop={drop} indent={dropIndent} />
     </div>
   }
   // A database the live status covers shows its state from the chips; any other row keeps the list's.
@@ -565,7 +578,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
   if (isServer) {
     return <ServerTreeRow rowId={rowId} top={top} level={level} posinset={posinset} setsize={setsize} node={node} selected={selected} focused={focused}
       multiSelected={multiSelected} inMultiSelect={inMultiSelect} incompatible={incompatible} lockedProvider={lockedProvider} draggable={draggable && !renaming}
-      active={active} color={color} environment={environment} actions={actions} menuTarget={menuTarget} status={status} drop={drop} expandable={expandable}
+      active={active} color={color} environment={environment} actions={actions} menuTarget={menuTarget} status={status} drop={drop} dropIndent={dropIndent} expandable={expandable}
       dimmed={dimmed} sublabel={sublabel} tag={tag} chips={chips} name={name} tooltip={tooltip} note={note} peekable={peekable} select={serverMouseDown} toggle={toggle} edgeOf={edgeOf} />
   }
   const column = node.kind === 'column' || node.kind === 'bqColumn'
@@ -610,6 +623,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, node: listed,
       {folderBadge}
       {chips && chips.length > 0 && <StatusChips chips={chips} {...agentJob && status?.waiting ? { waiting: status.waiting } : {}} />}
     </RowEnd>
+    <DropLine drop={drop} indent={dropIndent} />
   </div>
 }
 

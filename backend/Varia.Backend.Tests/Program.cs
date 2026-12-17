@@ -260,6 +260,13 @@ if (args is [BigQueryFormatterChecks.Argument])
     Console.WriteLine("Passed " + passed + " BigQuery formatter checks.");
     return;
 }
+// The large-script formatter checks with every sweep exhaustive (docs/testing.md): by hand, not in check or CI.
+if (args is [BigQueryFormatterLargeScriptChecks.SweepsArgument])
+{
+    BigQueryFormatterLargeScriptChecks.Run(Check, exhaustive: true);
+    Console.WriteLine("Passed " + passed + " exhaustive BigQuery formatter sweep checks.");
+    return;
+}
 if (args is ["--bigquery-parameter-checks"])
 {
     await BigQueryParameterChecks.RunAsync(Check);
