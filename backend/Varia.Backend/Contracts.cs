@@ -602,6 +602,8 @@ internal sealed record DependenciesResult(List<PeekDependency> Items, long Elaps
 /// (ObjectIndexLimits.MinMemoryMiB..MaxMemoryMiB); it applies from this build on, and absent leaves the limit as it is.</summary>
 /// <summary>Refresh (BigQuery, with Scope and without MissingOnly): the scoped read is one the user asked for (Ctrl+Shift+R, Object
 /// Explorer's Refresh), which may write again a dataset the saved index flagged too large; an automatic scoped read never does.</summary>
+/// <summary>SkipShortLived (BigQuery only, SQL Server refuses it): Options' objectExplorer.search.bigQuerySkipShortLived, leaving out tables
+/// made to expire within 24 hours of their creation; it is one backend-wide value that applies from this build on, and absent leaves it as it is.</summary>
 internal sealed record ObjectIndexArgs(string ConnectionId, string RequestId, bool? Definitions = null, List<string>? StarredProjects = null, bool? AllProjects = null,
     BigQueryIndexScope? Scope = null, bool? Stale = null, BigQueryBulkArgs? Bulk = null, int? MaxProjects = null, bool? MissingOnly = null, int? MemoryLimitMiB = null,
     string? Database = null, bool? CheckAll = null, bool? Refresh = null, bool? SkipShortLived = null);
