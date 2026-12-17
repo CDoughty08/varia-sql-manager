@@ -1860,15 +1860,31 @@ internal static class IndexStoreChecks
         Exec(folder, "UPDATE units SET stored_bytes = -1099511627776 WHERE generation IS NOT NULL");
         using var reopened = await Open(folder, "clearText");
         check(reopened.Status is { Files: 1, Bytes: 0 }, "a row's negative stored_bytes counts as none: the store's tally and admission never go below what is stored");
-        await OversizedReads(check);
     }
+
+    /// <summary>This class's scenarios whose bounds read SQLite's process-wide statistics (<see cref="SqlitePeak"/>): they run alone, before
+    /// the offline lanes start (the SqliteMemory suite, in <see cref="OfflineSuites.Alone"/>), since another suite's SQLite work (a
+    /// large write, say) raises the high-water mark they read.</summary>
+    internal static async Task NativeBoundsAsync(Action<bool, string> check)
+    {
+        await OversizedReads(check);
+        await OversizedRows(check);
+    }
+
+    /// <summary>The size of the oversized values the native bounds are checked with: far past every value a row may hold (a sealed
+    /// block's 4 MiB included). The bounds, half of it, are twice what one read's own connections take (a reader's 1 MiB cache, the
+    /// writer's 2 MiB for damage work queued meanwhile, statements); the checks' units are small, so no legitimate block is read in
+    /// a measured window. No larger, since the alone suite's writes add straight to the run's wall time.</summary>
+    internal const int OversizedValue = 16 * MiB;
 
     /// <summary>The most SQLite allocated at once during the read, above what it held as the read began: the high-water mark is reset
     /// to the memory in use, which (page caches, earlier statements) is several MiB on its own and differs by runner. The statistics
-    /// are process-wide, so the store is idle first and the bounds the checks use (half the oversized value) leave room for others'
-    /// small allocations.</summary>
+    /// are process-wide, so only a suite that runs alone may read them (<see cref="NativeBoundsAsync"/> and IndexDbChecks.DamagedMeta's
+    /// oversized rows, in the SqliteMemory suite); the store is idle as each read begins, and the bounds the checks use (half the
+    /// oversized value) leave room for the damage work a read queues.</summary>
     internal static long SqlitePeak(Action read)
     {
+        if (OfflineSuites.LanesRunning) throw new InvalidOperationException("SQLite's memory statistics are process-wide: read them only in a suite that runs alone (OfflineSuites.Alone).");
         SQLitePCL.raw.sqlite3_memory_highwater(1);
         var start = SQLitePCL.raw.sqlite3_memory_used();
         read();
@@ -1881,20 +1897,23 @@ internal static class IndexStoreChecks
     internal static (long Managed, long Native) Allocated(Action read)
     {
         long managed = 0;
-        var native = SqlitePeak(() =>
-        {
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            read();
-            managed = GC.GetAllocatedBytesForCurrentThread() - before;
-        });
+        var native = SqlitePeak(() => managed = ManagedAllocated(read));
         return (managed, native);
+    }
+
+    /// <summary>The managed bytes a read allocates on this thread, which other lanes' work never adds to.</summary>
+    internal static long ManagedAllocated(Action read)
+    {
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        read();
+        return GC.GetAllocatedBytesForCurrentThread() - before;
     }
 
     /// <summary>A blob past its bound is never read by SQLite either: the queries select it only within the bound, so stepping its
     /// row does not load it (SQLite's own allocations, which the index budget does not count, stay small).</summary>
     private static async Task OversizedReads(Action<bool, string> check)
     {
-        const long Huge = 32L * MiB;
+        const long Huge = OversizedValue;
         using var folder = new Folder();
         using var store = await Open(folder, "clearText");
         var world = Connected(store);
@@ -1911,6 +1930,7 @@ internal static class IndexStoreChecks
         }));
         var listed = 0;
         var listing = SqlitePeak(() => listed = store.List(Scope()).Count);
+        await store.Idle();
         SavedUnit? found = null;
         var finding = SqlitePeak(() => found = store.Find(Scope(), IndexUnitKind.Database, Database));
         await store.Idle();
@@ -1922,6 +1942,7 @@ internal static class IndexStoreChecks
         Exec(folder, "UPDATE parts SET block = zeroblob(@length) WHERE rowid = (SELECT MIN(rowid) FROM parts WHERE generation = (SELECT generation FROM units WHERE generation IS NOT NULL))",
             ("@length", Huge));
         var unit = store.Find(Scope(), IndexUnitKind.Database, Database);
+        await store.Idle();
         var again = new World();
         IndexLoad<DatabaseIndex> loaded = default;
         var loading = SqlitePeak(() => loaded = unit is null ? default : store.Load(unit, again.Connection, again.Limits, again.Pool));
@@ -1929,6 +1950,74 @@ internal static class IndexStoreChecks
         check(unit is not null && loaded.Problem == IndexFileProblem.Corrupt && loading < Huge / 2 && again.Empty,
             $"a block past its bound is not read by SQLite as the load steps its row ({loading / 1024} KiB at most): the load answers Corrupt");
         world.Connection.Dispose();
+    }
+
+    /// <summary>A salt far longer than a seal's, or a header stored as text from a NUL (which length() counts as empty), is never
+    /// loaded, by startup or by a lookup: the row is damage. Reading one takes its whole size, in SQLite or in managed memory; a
+    /// read that does neither stays far below half of that. Its bounds read SQLite's process-wide peak, so it runs alone
+    /// (<see cref="NativeBoundsAsync"/>).</summary>
+    private static async Task OversizedRows(Action<bool, string> check)
+    {
+        const int Count = 8;
+        using var folder = new Folder();
+        using var store = await Open(folder, "clearText");
+        var world = new World();
+        for (var at = 0; at < Count; at++)
+            store.Save(Scope(), IndexUnitKind.Database, Numbered(store, await IndexFileChecks.Database(world, name: "Db" + at.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+        await store.Idle();
+        static bool Under((long Managed, long Native) allocated) => allocated.Managed < OversizedValue / 2 && allocated.Native < OversizedValue / 2;
+        static string Shown((long Managed, long Native) allocated) => $"{allocated.Managed / 1024} KiB managed, {allocated.Native / 1024} KiB in SQLite";
+        store.Budget = new IndexBudget(16);
+        Exec(folder, "UPDATE units SET salt = zeroblob(@length) WHERE rowid IN (SELECT rowid FROM units WHERE generation IS NOT NULL ORDER BY rowid DESC LIMIT 2)", ("@length", OversizedValue));
+        var unreadable = 0;
+        List<SavedUnit> listed = [];
+        var listing = Allocated(() => listed = store.List(Scope(), out unreadable));
+        await store.Idle();
+        var (lookup, lookupId) = folder.Query(connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT rowid, id FROM units WHERE generation IS NOT NULL ORDER BY rowid DESC LIMIT 1";
+            using var row = command.ExecuteReader();
+            row.Read();
+            return (row.GetInt64(0), (byte[])row.GetValue(1));
+        });
+        var name = listed.Single(unit => unit.Identity.AsSpan().SequenceEqual(lookupId)).Database;
+        Exec(folder, "UPDATE units SET salt = zeroblob(@length) WHERE rowid = @rowid", ("@length", OversizedValue), ("@rowid", lookup));
+        SavedUnit? found = null;
+        var finding = Allocated(() => found = store.Find(Scope(), IndexUnitKind.Database, name));
+        await store.Idle();
+        check(Under(listing) && unreadable == 2 && listed.Count == Count - 2 && Under(finding) && found is null,
+            $"a salt longer than a seal's is damage, never loaded or read by SQLite, by startup or by a lookup ({Shown(listing)}, {Shown(finding)})");
+
+        // A header stored as text from a NUL (which length() counts as empty) is bounded by its bytes: never loaded either.
+        var texts = Live(folder, store, 3);
+        var listedBefore = store.List(Scope()).Count;
+        await store.Idle();
+        Exec(folder, "UPDATE units SET header = CAST(zeroblob(@length) AS TEXT) WHERE rowid IN (@a, @b)", ("@length", OversizedValue), ("@a", texts[0].RowId), ("@b", texts[1].RowId));
+        listing = Allocated(() => listed = store.List(Scope(), out unreadable));
+        await store.Idle();
+        Exec(folder, "UPDATE units SET header = CAST(zeroblob(@length) AS TEXT) WHERE rowid = @rowid", ("@length", OversizedValue), ("@rowid", texts[2].RowId));
+        finding = Allocated(() => found = store.Find(Scope(), IndexUnitKind.Database, texts[2].Name));
+        await store.Idle();
+        check(Under(listing) && unreadable == 2 && listed.Count == listedBefore - 2 && Under(finding) && found is null,
+            $"a header stored as text from a NUL past a seal's length is damage, never loaded or read by SQLite, by startup or by a lookup ({Shown(listing)}, {Shown(finding)}, {unreadable}, {listed.Count} of {listedBefore}, {found is null})");
+    }
+
+    /// <summary>The first <paramref name="count"/> live rows whose clear names figure is an integer: row id and database name.</summary>
+    private static List<(long RowId, string Name)> Live(Folder folder, IndexStore store, int count)
+    {
+        var ids = folder.Query(connection =>
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT rowid, id FROM units WHERE generation IS NOT NULL AND typeof(names_bytes) = 'integer' ORDER BY rowid LIMIT " + count;
+            using var row = command.ExecuteReader();
+            var rows = new List<(long, string)>();
+            while (row.Read()) rows.Add((row.GetInt64(0), Convert.ToHexStringLower((byte[])row.GetValue(1))));
+            return rows;
+        });
+        var names = store.List(Scope());
+        using (IndexStore.Holding(names)) { }
+        return [.. ids.Select(row => (row.Item1, names.Single(unit => unit.Name == row.Item2).Database))];
     }
 
     // ---- An epoch before its file opens, the host's own replacement, a wait for the lock ----
@@ -2334,60 +2423,10 @@ internal static class IndexStoreChecks
         check(Matches(listed, Count - 45) && unreadable == 0 && folder.Units == Count && roomy.Budget.Used == 0,
             "rows whose clear figures are not integers are passed over, never repeating the batches, and the others are each listed once");
 
-        // A salt far longer than a seal's is never loaded, by startup or by a lookup: the row is damage. Reading one takes 64 MiB, in
-        // SQLite or in managed memory; a read that does neither stays far below half of that.
-        static bool Under((long Managed, long Native) allocated) => allocated.Managed < 32L * MiB && allocated.Native < 32L * MiB;
-        static string Shown((long Managed, long Native) allocated) => $"{allocated.Managed / 1024} KiB managed, {allocated.Native / 1024} KiB in SQLite";
-        store.Budget = new IndexBudget(16);
-        Exec(folder, "UPDATE units SET salt = zeroblob(@length) WHERE rowid IN (SELECT rowid FROM units WHERE generation IS NOT NULL ORDER BY rowid DESC LIMIT 2)", ("@length", 64 * MiB));
-        var listing = Allocated(() => listed = store.List(Scope(), out unreadable));
-        await store.Idle();
-        var (lookup, lookupId) = folder.Query(connection =>
-        {
-            using var command = connection.CreateCommand();
-            command.CommandText = "SELECT rowid, id FROM units WHERE generation IS NOT NULL ORDER BY rowid DESC LIMIT 1";
-            using var row = command.ExecuteReader();
-            row.Read();
-            return (row.GetInt64(0), (byte[])row.GetValue(1));
-        });
-        var name = listed.Single(unit => unit.Identity.AsSpan().SequenceEqual(lookupId)).Database;
-        Exec(folder, "UPDATE units SET salt = zeroblob(@length) WHERE rowid = @rowid", ("@length", 64 * MiB), ("@rowid", lookup));
-        SavedUnit? found = null;
-        var finding = Allocated(() => found = store.Find(Scope(), IndexUnitKind.Database, name));
-        await store.Idle();
-        check(Under(listing) && unreadable == 2 && listed.Count == Count - 45 - 2 && Under(finding) && found is null,
-            $"a salt longer than a seal's is damage, never loaded or read by SQLite, by startup or by a lookup ({Shown(listing)}, {Shown(finding)})");
-
-        // A header stored as text from a NUL (which length() counts as empty) is bounded by its bytes: never loaded either.
-        List<(long RowId, string Name)> Live(int count)
-        {
-            var ids = folder.Query(connection =>
-            {
-                using var command = connection.CreateCommand();
-                command.CommandText = "SELECT rowid, id FROM units WHERE generation IS NOT NULL AND typeof(names_bytes) = 'integer' ORDER BY rowid LIMIT " + count;
-                using var row = command.ExecuteReader();
-                var rows = new List<(long, string)>();
-                while (row.Read()) rows.Add((row.GetInt64(0), Convert.ToHexStringLower((byte[])row.GetValue(1))));
-                return rows;
-            });
-            var names = store.List(Scope());
-            using (IndexStore.Holding(names)) { }
-            return [.. ids.Select(row => (row.Item1, names.Single(unit => unit.Name == row.Item2).Database))];
-        }
-        var texts = Live(3);
-        var listedBefore = store.List(Scope()).Count;
-        Exec(folder, "UPDATE units SET header = CAST(zeroblob(@length) AS TEXT) WHERE rowid IN (@a, @b)", ("@length", 64 * MiB), ("@a", texts[0].RowId), ("@b", texts[1].RowId));
-        listing = Allocated(() => listed = store.List(Scope(), out unreadable));
-        await store.Idle();
-        Exec(folder, "UPDATE units SET header = CAST(zeroblob(@length) AS TEXT) WHERE rowid = @rowid", ("@length", 64 * MiB), ("@rowid", texts[2].RowId));
-        finding = Allocated(() => found = store.Find(Scope(), IndexUnitKind.Database, texts[2].Name));
-        await store.Idle();
-        check(Under(listing) && unreadable == 2 && listed.Count == listedBefore - 2 && Under(finding) && found is null,
-            $"a header stored as text from a NUL past a seal's length is damage, never loaded or read by SQLite, by startup or by a lookup ({Shown(listing)}, {Shown(finding)}, {unreadable}, {listed.Count} of {listedBefore}, {found is null})");
-
         // A negative clear names figure contradicts any header: startup counts the row unreadable (a figure below -1 included,
         // which the keyset still reaches), and a lookup finds no unit.
-        var negative = Live(3);
+        store.Budget = new IndexBudget(16);
+        var negative = Live(folder, store, 3);
         var baseline = store.List(Scope()).Count;
         Exec(folder, "UPDATE units SET names_bytes = -1 WHERE rowid = @rowid", ("@rowid", negative[0].RowId));
         Exec(folder, "UPDATE units SET names_bytes = -5 WHERE rowid = @rowid", ("@rowid", negative[1].RowId));
@@ -2397,7 +2436,7 @@ internal static class IndexStoreChecks
         check(unreadable == 2 && negativeListed.Count == baseline - 2 && folder.Hints == hints + 2,
             $"rows whose clear names figure is negative (-1, -5) are counted unreadable and become hint rows, never listed as units ({unreadable})");
         Exec(folder, "UPDATE units SET names_bytes = -1 WHERE rowid = @rowid", ("@rowid", negative[2].RowId));
-        found = store.Find(Scope(), IndexUnitKind.Database, negative[2].Name);
+        var found = store.Find(Scope(), IndexUnitKind.Database, negative[2].Name);
         await store.Idle();
         check(found is null, "a lookup of a row whose clear names figure is negative finds no unit");
     }

@@ -301,6 +301,8 @@ if (args is ["--index-db-checks"])
 {
     var failed = new System.Collections.Concurrent.ConcurrentQueue<string>();
     void Collect(bool condition, string name) { if (condition) Interlocked.Increment(ref passed); else failed.Enqueue(name); }
+    // The bounds on SQLite's process-wide peak first, before other scenarios leave work behind.
+    await IndexDbChecks.DamagedMeta(Collect, huge: true);
     await IndexDbChecks.RunAsync(Collect);
     foreach (var name in failed) Console.Error.WriteLine("FAIL: " + name);
     Console.WriteLine("Passed " + passed + " SQLite store checks, failed " + failed.Count + ".");
@@ -580,6 +582,7 @@ if (args is [IndexBuildLimitChecks.BenchArgument])
 }
 if (args is ["--index-store-checks"])
 {
+    await IndexStoreChecks.NativeBoundsAsync(Check);
     await IndexStoreChecks.RunAsync(Check);
     Console.WriteLine("Passed " + passed + " index store checks.");
     return;
@@ -1086,6 +1089,7 @@ if (liveGroup is null)
         ("IndexK19", () => IndexK19Checks.RunAsync(Check)),
         ("IndexStoreCopies", () => IndexStoreCopiesChecks.RunAsync(Check)),
         ("IndexDb", () => IndexDbChecks.RunAsync(Check)),
+        ("SqliteMemory", async () => { await IndexStoreChecks.NativeBoundsAsync(Check); await IndexDbChecks.DamagedMeta(Check, huge: true); }),
         ("BigQueryReload", () => BigQueryReloadChecks.RunAsync(Check)),
         ("Freshness", () => FreshnessChecks.RunAsync(Check)),
         ("SqlReload", () => SqlReloadChecks.RunAsync(Check)),
@@ -1222,6 +1226,15 @@ if (liveGroup is null)
         Check(named is not null && named.StartsWith("Offline suite", StringComparison.Ordinal) && named.Contains("Hung", StringComparison.Ordinal) && named.Contains(" did not finish within 200 ms; still running: ", StringComparison.Ordinal) && lines.Any(line => line.StartsWith("Offline suite Quick: ", StringComparison.Ordinal))
             && OfflineSuites.DefaultSuiteLimitMs >= 60_000,
             "an offline suite that does not end is named by the watchdog, which leaves the suites that end alone: " + named);
+    }
+    {
+        // SQLite's memory statistics are process-wide: a suite in the lanes that reads them fails at once instead of now and then,
+        // and one that runs alone reads them.
+        bool Refused() { try { IndexStoreChecks.SqlitePeak(() => { }); return false; } catch (InvalidOperationException) { return true; } }
+        Check(Varia.Backend.Search.IndexDbNative.Ready, "SQLite's native library loads for the checks of its memory statistics");
+        bool? inLanes = null, alone = null;
+        await OfflineSuites.RunAsync([("SqliteMemory", () => { alone = Refused(); return Task.CompletedTask; }), ("Lane", () => { inLanes = Refused(); return Task.CompletedTask; })], serial: false, log: _ => { }, laneCount: 2);
+        Check(alone == false && inLanes == true && !Refused(), "only a suite that runs alone, such as SqliteMemory, reads SQLite's process-wide memory statistics");
     }
     // The result suites again with every complete result packed (ResultStore.DefaultPacking is AsyncLocal, so packed suites
     // share the offline lane pool with the raw pass without a mid-run barrier).
