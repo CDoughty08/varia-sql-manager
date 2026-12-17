@@ -76,7 +76,9 @@ export async function start(root: Root): Promise<void> {
   // unpackaged smoke runs.
   if (window.varia.testMode) {
     const stats = workbench.gridStats
+    const { queryHintTestHook } = await import('./editor/query-hint-test')
     Object.assign(window, {
+      __variaQueryHints: queryHintTestHook(workbench),
       __variaResults: workbench.resultClient,
       __variaGrid: {
         stats: async () => ({ ...stats?.snapshot(), client: await workbench.resultClient.stats() }),

@@ -226,7 +226,7 @@ function Details({ state, service, prices }: { readonly state: JobHistoryState; 
         return <button key={action} type="button" className={action === 'cancel' ? 'danger' : undefined} disabled={!allowed.enabled} title={allowed.reason}
           onClick={() => void commands.execute(command, { tabId: state.id }, 'toolbar')}>{label}</button>
       })}
-      {selected.children > 0 && <button type="button" aria-pressed={service.expanded(state.id, selected.jobId)}
+      {service.canToggleStatements(state.id) && <button type="button" aria-pressed={service.expanded(state.id, selected.jobId)}
         onClick={() => service.toggleExpanded(state.id, { jobId: selected.jobId, ...selected.location ? { location: selected.location } : {} })}>
         {service.expanded(state.id, selected.jobId) ? 'Hide statements in grid' : 'Show statements in grid'}</button>}
     </div>}
@@ -272,13 +272,7 @@ export default function JobHistory({ documentId }: { readonly documentId: string
   const [clearSeq, setClearSeq] = useState(0)
   const clearAll = () => { setClearSeq(seq => seq + 1); service.clearFilters(documentId) }
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
-  // A row pressed outside the active row (inside a multi-row selection) rides in the target: the menu acts on its job.
-  const menuTarget = useMenuTarget<HTMLDivElement>((element, from) => {
-    const row = pressedRow(element, from), active = service.grid(documentId)?.getSnapshot().selection?.active.row
-    if (row === undefined || row === active) return { kind: 'jobHistory', tabId: documentId }
-    service.pressRow(documentId, row)
-    return { kind: 'jobHistory', tabId: documentId, row }
-  })
+  const menuTarget = useMenuTarget<HTMLDivElement>((element, from) => service.gridMenuTarget(documentId, pressedRow(element, from)))
   if (!state || !handle) return <EmptyState className="workspace-empty" icon="history" title={jobHistoryTitle} detail="This document has closed." />
   const probe = live.probes[jobHistoryProbe]
   const rows = handle.table(jobHistoryProbe, 0)?.descriptor.rowsAvailable

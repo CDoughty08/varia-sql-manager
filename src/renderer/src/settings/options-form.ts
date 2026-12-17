@@ -4,7 +4,7 @@ import type { Platform } from '../../../shared/commands/keybindings'
 import {
   defaultSettings, pageById, settingDefs, settingPages, visibleSettings, type SettingDef, type SettingKey, type SettingPage, type SettingsValues
 } from '../../../shared/settings/catalog'
-import { valueSchema, type SettingsPatch } from '../../../shared/settings/schema'
+import { SettingsConflictError, valueSchema, type SettingsPatch } from '../../../shared/settings/schema'
 import type { GridRow } from './PropertyGrid'
 import type { ApiResult } from '../../../shared/contracts'
 import type { ShortcutFile } from '../../../shared/commands/shortcut-schema'
@@ -217,7 +217,7 @@ export interface OptionsTargets {
   saveShortcuts(file: ShortcutFile): Promise<ApiResult<{ readonly revision: number }>>
 }
 /** `stale`: another window saved shortcuts after the dialog's draft started, so main refused to overwrite them. */
-export type CommitResult = { readonly ok: true } | { readonly ok: false; readonly stage: 'settings' | 'theme' | 'shortcuts'; readonly message: string; readonly stale?: true }
+export type CommitResult = { readonly ok: true } | { readonly ok: false; readonly stage: 'settings' | 'theme' | 'shortcuts'; readonly message: string; readonly stale?: true; readonly conflicts?: readonly SettingKey[] }
 const failureText = (error: unknown, fallback: string) => error instanceof Error && error.message ? error.message : fallback
 /**
  * OK / Apply writes: the settings patch (when it has any), then theme preferences (when changed), then the shortcuts
@@ -227,7 +227,10 @@ const failureText = (error: unknown, fallback: string) => error instanceof Error
 export async function commitOptions(targets: OptionsTargets, patch: SettingsPatch, shortcuts: ShortcutFile | undefined, options: { readonly early?: boolean; readonly themePatch?: ThemePreferencePatch } = {}): Promise<CommitResult> {
   const settingsChanged = Object.keys(patch).length > 0
   if (settingsChanged) {
-    try { await targets.update(patch) } catch (error) { return { ok: false, stage: 'settings', message: failureText(error, 'The options could not be saved.') } }
+    try { await targets.update(patch) } catch (error) {
+      if (error instanceof SettingsConflictError) return { ok: false, stage: 'settings', message: error.message, conflicts: error.keys }
+      return { ok: false, stage: 'settings', message: failureText(error, 'The options could not be saved.') }
+    }
   }
   const themeChanged = !!options.themePatch && Object.keys(options.themePatch).length > 0
   if (themeChanged && targets.saveTheme) {

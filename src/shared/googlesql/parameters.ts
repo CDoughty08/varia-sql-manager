@@ -31,6 +31,8 @@ export interface ExtractedGoogleSqlParameters {
   readonly positional: readonly ExtractedPositionalParameter[]
   /** Script variable names declared via `DECLARE` (lowercased, without leading `@`). */
   readonly declaredVariables: readonly string[]
+  /** An unquoted @ was skipped as a possible decorator. Exact hint proofs must not assume a parameter-free read. */
+  readonly unresolvedAtSign?: true
   /** Present when `mode === 'mixed'` (GoogleSQL disallows mixing `@named` and `?` parameters). */
   readonly error?: string
 }
@@ -70,6 +72,7 @@ export function extractGoogleSqlParameters(sql: string): ExtractedGoogleSqlParam
   const namedByKey = new Map<string, { name: string; key: string; spans: GoogleSqlParameterSpan[] }>()
   const namedOrder: string[] = []
   const positional: ExtractedPositionalParameter[] = []
+  let unresolvedAtSign = false
 
   for (let i = 0; i < sig.length; i++) {
     const cur = sig[i]
@@ -82,6 +85,7 @@ export function extractGoogleSqlParameters(sql: string): ExtractedGoogleSqlParam
       const prevRaw = rawIndex > 0 ? rawTokens[rawIndex - 1] : undefined
       if (prevRaw && prevRaw.end === token.start
         && (prevRaw.kind === 'word' || prevRaw.kind === 'quotedIdentifier' || prevRaw.kind === 'number')) {
+        unresolvedAtSign = true
         continue
       }
       const name = cur.text.slice(1)
@@ -97,6 +101,7 @@ export function extractGoogleSqlParameters(sql: string): ExtractedGoogleSqlParam
       continue
     }
 
+    if (token.kind === 'punctuation' && cur.text === '@') unresolvedAtSign = true
     if (token.kind === 'punctuation' && cur.text === '?') {
       const index = positional.length
       positional.push({
@@ -113,15 +118,7 @@ export function extractGoogleSqlParameters(sql: string): ExtractedGoogleSqlParam
     return { kind: 'named', name: entry.name, key: entry.key, spans: entry.spans }
   })
 
-  const declaredVariables: readonly string[] = []
-  if (named.length > 0 && positional.length > 0) {
-    return { mode: 'mixed', named, positional, declaredVariables, error: MIXED_PARAMETER_MODE_ERROR }
-  }
-  if (named.length > 0) {
-    return { mode: 'named', named, positional: [], declaredVariables }
-  }
-  if (positional.length > 0) {
-    return { mode: 'positional', named: [], positional, declaredVariables }
-  }
-  return { mode: 'none', named: [], positional: [], declaredVariables }
+  const result = { named, positional, declaredVariables: [], ...unresolvedAtSign && { unresolvedAtSign: true as const } }
+  if (named.length && positional.length) return { ...result, mode: 'mixed', error: MIXED_PARAMETER_MODE_ERROR }
+  return { ...result, mode: named.length ? 'named' : positional.length ? 'positional' : 'none' }
 }

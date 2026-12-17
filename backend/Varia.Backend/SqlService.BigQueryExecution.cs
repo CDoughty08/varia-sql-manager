@@ -216,7 +216,25 @@ internal sealed partial class SqlService
             throw new RequestException("NOT_CONNECTED", "The connection was closed.");
         }
         // Outside the tab's session (above), a run never shares another tab's queue.
+        var guarded = args.RunHints?.Guarded == true;
+        var estimateEpoch = guarded ? bigQuery.HintEpoch(connection, outside ? null : args.SessionId) : null;
+        var priorSession = guarded && !outside ? bigQuery.FindSession(args.SessionId) : null;
         var session = outside ? new BigQueryTabSession(args.SessionId, connection) : bigQuery.Session(args.SessionId, connection);
+        var executionEpoch = guarded ? session.StableHintEpoch() : null;
+        string? observedEpoch = null, observedSession = null;
+        RunStatement? observedStatement = null;
+        QueryRunColumn[]? observedColumns = null;
+        long? observedTotal = null;
+        RunObservations? observations = null;
+        uint? clippedResultId = null;
+        var verifiedJob = false;
+        var requestedSession = false;
+        bool KnownDefaults() => !session.DefaultsStale && !session.DefaultProjectSet && session.DefaultDataset is null
+            && session.TempTables.Count == 0 && session.UnnamedTempTables == 0 && session.Tail is null
+            && session.Transaction == BigQueryTransaction.None;
+        bool CurrentBinding() => bigQuery.Find(args.ConnectionId) == connection && connection.Binding.Epoch == bound.Epoch
+            && (outside || bigQuery.FindSession(args.SessionId) == session);
+        static RequestException ChangedContext() => new("INVALID_PARAMS", "The estimated statement context changed. Review the query and try again.");
         using var cancelled = context?.Token.Register(() => { if (context.Reason == CancelReason.Deadline) TryCancel(cancellation); else running.Cancel(); });
         using var events = new QueryEventSink(context is null ? null : context.SendEvent);
         var messages = new QueryMessages(events.Message);
@@ -331,7 +349,8 @@ internal sealed partial class SqlService
                 if (sets.Count >= args.MaxResultSets) { nameBinder?.RefusedChild(child, incompleteListing, "the run kept no more result sets"); discarded++; return; }
                 var first = await ReadBigQueryChildFirstPageAsync(connection, project, child.Id, child.Location ?? location, token);
                 var childPlan = BigQueryColumnPlan.From(first.Schema, cellCaps);
-                var rows = first.TotalRows ?? 0;
+                var reportedTotal = first.TotalRows;
+                var rows = reportedTotal ?? 0;
                 if (childPlan is null)
                 {
                     nameBinder?.StopPositional("a SELECT statement returned no columns, so the place of later result sets is unknown");
@@ -348,6 +367,14 @@ internal sealed partial class SqlService
                 var left = args.MaxRows > 0 ? args.MaxRows - keptRows : long.MaxValue;
                 var childArgs = args.MaxRows <= 0 ? args : left > 0 ? args with { MaxRows = (int)left } : args with { Residence = "memory" };
                 var keptBefore = left > 0 ? 0 : keptRows;
+                if (observedEpoch is not null && !incompleteListing && sets.Count < QueryRunEvidence.MaxParts
+                    && !childPlan.TruncatedColumns && first.JobComplete && QueryRunEvidence.MatchesPage(first.Root, project, child.Id, child.Location ?? location))
+                {
+                    observations ??= new();
+                    var columns = args.RunHints?.Schema == true && childPlan.SchemaColumns <= observations.Remaining
+                        ? QueryRunEvidence.GoogleColumns(first.Schema) : null;
+                    observations.Add(sets.Count, columns, child, reportedTotal >= first.RowCount ? reportedTotal : null);
+                }
                 sets.Add(set);
                 TryAddChildTable(childTables, ref childTableBytes, sets.Count, childName, child, location, rows);
                 currentSet = set;
@@ -391,6 +418,20 @@ internal sealed partial class SqlService
             // The session runs one job at a time: a close in progress goes first.
             await session.Queue.WaitAsync(token);
             queued = true;
+            observedSession = session.Id;
+            if (attach is null && args.RunHints is not null && !defaultsUse.Mentions && KnownDefaults()
+                && (observedSession is null || session.HasKnownDefaults)
+                && dataset == args.Dataset && (dataset is not null || args.NoDefaultDataset))
+                observedEpoch = QueryRunEvidence.Begin(args, observedSession is not null, session.ObservedEpoch,
+                    parametersValidated: queryParameters is { Count: > 0 });
+            if (guarded && (observedEpoch is null || executionEpoch is null || estimateEpoch is null ||
+                args.RunHints?.EstimateEpoch != estimateEpoch || !CurrentBinding() ||
+                !estimateEpoch.StartsWith(bound.Epoch, StringComparison.Ordinal) ||
+                session.StableHintEpoch(ownsQueue: true) != executionEpoch ||
+                !outside && (priorSession is not null ? priorSession != session || estimateEpoch != bound.Epoch + executionEpoch :
+                    observedSession is not null)))
+                throw ChangedContext();
+            session.ObservedEpoch = null;
             session.ActiveCancelled = false;
             session.StopActive = running.Cancel;
             session.DetachActive = running.Detach;
@@ -552,6 +593,8 @@ internal sealed partial class SqlService
                     var readOnlyEst = await bigQuery.EstimateAsync(connection, args.Sql, token,
                         dataset: defaultDataset?.DatasetId, parameters: queryParameters, location: location,
                         session: session.Id is not null ? (session.Id, session.Location) : null, parameterMode: parameterMode);
+                    // A fallback estimates outside the expired session. Only ordinary Execute may retry in a new session.
+                    if (guarded && readOnlyEst.SessionFallback) throw ChangedContext();
                     if (!readOnlyEst.Faked && readOnlyEst.StatementType is not ("SELECT" or "SCRIPT"))
                         throw new RequestException("READ_ONLY_VIOLATION", $"Read-Only BigQuery dry run reported non-read-only statement type '{readOnlyEst.StatementType ?? "unknown"}'.");
                 }
@@ -577,6 +620,8 @@ internal sealed partial class SqlService
                     }
                 };
                 var retrying = false;
+                // The queue protects this session, but the connection can rebind while location or read-only checks await.
+                if (guarded && !CurrentBinding()) throw ChangedContext();
                 Volatile.Write(ref insertSettled, false);
                 Volatile.Write(ref sent, true);
                 // From here BigQuery may have the job: a close leaves it running (a held tail the poll settles, or drops on a
@@ -585,10 +630,15 @@ internal sealed partial class SqlService
                 try
                 {
                     var inserted = await bigQuery.InsertJobAsync(connection, job, dataset, token);
+                    requestedSession = job.Configuration.Query.CreateSession == true;
                     if (sessionJob && BigQueryJobException.Of(inserted) is { } gone && BigQueryService.SessionGone(gone, session.Id)) throw gone;
                     Volatile.Write(ref created, true);
                     session.AddInserted(jobId);
                     bigQuery.Reached();
+                    // Never attach a receipt to a different job, even if subsequent page reads succeed.
+                    if (observedEpoch is not null && (inserted.JobReference?.ProjectId != project ||
+                        inserted.JobReference.JobId != jobId || location is not null &&
+                        inserted.JobReference.Location is { } placed && placed != location)) observedEpoch = null;
                     location = KnownLocation(inserted.JobReference?.Location) ?? location;
                     BigQueryService.CaptureSession(session, inserted, location);
                     sessionJob |= session.Id is not null;
@@ -607,9 +657,10 @@ internal sealed partial class SqlService
                 }
                 // The session expired (24 hours idle or 7 days): the refused job ran nothing, so the query runs once more in a
                 // new session, and Messages says what was lost.
-                catch (Exception error) when (attempt == 1 && sessionJob && !created && BigQueryService.SessionGone(error, session.Id) && !token.IsCancellationRequested)
+                catch (Exception error) when (!guarded && attempt == 1 && sessionJob && !created && BigQueryService.SessionGone(error, session.Id) && !token.IsCancellationRequested)
                 {
                     retrying = true;
+                    observedEpoch = null;
                     session.Id = null;
                     session.Location = null;
                     session.Transaction = BigQueryTransaction.None;
@@ -673,6 +724,17 @@ internal sealed partial class SqlService
                 // A script's children: the rest are read now, and the full listing decides the transaction.
                 var script = statement == "SCRIPT" || readChildren.Count > 0 || finished.Statistics?.NumChildJobs > 0;
                 isScript = script;
+                if (observedEpoch is not null && finished.Statistics?.ParentJobId is null
+                    && summary.UseLegacySql is not true
+                    && finished.JobReference?.ProjectId == project && finished.JobReference.JobId == jobId
+                    && (location is null || finished.JobReference.Location is null || finished.JobReference.Location == location)
+                    && page is { JobComplete: true } && QueryRunEvidence.MatchesPage(page.Root, project, jobId, location)
+                    && finished.Statistics?.SessionInfo?.SessionId == session.Id
+                    && (outside ? session.Id is null : session.Id is not null && (observedSession is null || observedSession == session.Id)))
+                {
+                    if (!script) observedStatement = QueryRunEvidence.GoogleSql(args.Sql, statement);
+                    verifiedJob = KnownLocation(finished.JobReference.Location) is { } actual && actual == location;
+                }
                 List<BigQueryChild>? children = null;
                 var listedAll = false;
                 if (script)
@@ -683,6 +745,9 @@ internal sealed partial class SqlService
                     scriptListedAll = listedAll;
                     scriptListingFailed = children is null;
                     scriptHasChildren = children is { Count: > 0 };
+                    if (verifiedJob && statement == "SCRIPT" && location is not null)
+                        observedStatement = QueryRunEvidence.GoogleScript(args.Sql, project, location, jobId, finished.Statistics?.NumChildJobs,
+                            children, listedAll && children?.Count == readChildren.Count, observations);
                 }
                 if (attach is null && args.ReadOnly)
                 {
@@ -742,7 +807,11 @@ internal sealed partial class SqlService
                 {
                     if (script && children is null) messages.Add("Varia could not list the script's statements, so only the last statement's rows are shown.");
                     plan = BigQueryColumnPlan.From(page!.Schema, cellCaps);
-                    var totalRows = page.TotalRows ?? 0;
+                    if (observedStatement?.Kind == "select" && args.RunHints?.Schema == true && plan is { TruncatedColumns: false })
+                        observedColumns = QueryRunEvidence.GoogleColumns(page.Schema);
+                    var reportedTotal = page.TotalRows;
+                    if (observedStatement?.Kind == "select" && reportedTotal >= page.RowCount) observedTotal = reportedTotal;
+                    var totalRows = reportedTotal ?? 0;
                     if (page.NumDmlAffectedRows is { } affected) recordsAffected = affected;
                     if (plan is not null && args.DiscardResults)
                     {
@@ -760,6 +829,7 @@ internal sealed partial class SqlService
                         else
                         {
                             sets.Add(currentSet);
+                            if (observedStatement?.Kind == "select" && plan.TruncatedColumns) clippedResultId = currentSet.ResultId;
                             var readingPage = page;
                             page = null;
                             await IngestBigQueryTopLevelResultAsync(args, connection, project, jobId, location, finished, plan, readingPage, currentSet, budget, totalRows, roomWaited, events, warn, messages, token);
@@ -909,6 +979,18 @@ internal sealed partial class SqlService
             Unregister(end: false);
             if (queued)
             {
+                if (observedStatement is not null && complete && status == "completed" && failure is null && !token.IsCancellationRequested
+                    && !running.Superseded && !session.ActiveCancelled && KnownDefaults())
+                {
+                    // Only a verified first job created by this tab proves initially unset session variables.
+                    // Adopted sessions, unverified scripts and queries mentioning defaults must still read those values.
+                    if (requestedSession && observedSession is null && session.Id is not null && verifiedJob
+                        && !session.HasKnownDefaults && !defaultsUse.Mentions)
+                        session.SetDefaults(null, null, false);
+                    if (outside || session.HasKnownDefaults) session.ObservedEpoch = observedEpoch;
+                    else observedStatement = null;
+                }
+                else observedStatement = null;
                 session.StopActive = null;
                 session.DetachActive = null;
                 session.ActiveJob = false;
@@ -952,7 +1034,9 @@ internal sealed partial class SqlService
             TranCount: hasTabSession ? bqTxn.TranCount : null,
             TranState: hasTabSession ? bqTxn.TranState : null,
             XactState: hasTabSession ? bqTxn.XactState : null,
-            TranOpenedAt: hasTabSession ? bqTxn.TranOpenedAt : null);
+            TranOpenedAt: hasTabSession ? bqTxn.TranOpenedAt : null,
+            RunProof: outside || hasTabSession ? QueryRunEvidence.Finish(args, observedEpoch, observedStatement, descriptors,
+                discarded, observedColumns, verifiedJob, observations, observedTotal, clippedResultId) : null);
     }
 
     /// <summary>Polls a top-level BigQuery job for completion and its first page of rows.</summary>

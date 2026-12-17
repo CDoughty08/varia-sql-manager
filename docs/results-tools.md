@@ -16,6 +16,9 @@ second monitor, move the query there.
   without changing your active tab or window.
 - **Output hidden** on the Query Bar brings back the selected view. A dot marks new content. Errors in
   Messages or a failed plan estimate change the button's appearance. In a narrow group, look for its icon.
+- After a single SELECT, choose **View retained results** beside the SQL to reopen the matching grid without
+  executing the query again. This [query hint](language-services.md#revisit-a-completed-statement) works in
+  Tabs and Stacked layouts while Varia still holds the result and the SQL and connection match the run.
 - Choose **Window › Toggle Output Position** to switch between Right and Below, then drag the divider
   to set the split. Narrow groups temporarily use Below. Each position remembers its own size. Cross-Engine
   always shares one output below both editors.

@@ -23,8 +23,10 @@ internal static class BigQueryJobPlanLimits
 
     /// <summary>Dedicated non-duplicated partial response mask for bigquery.jobs.plan (jobs.get, free).</summary>
     public const string FieldsMask =
-        "jobReference,status(state,errorResult),statistics(numChildJobs,query(statementType,queryPlan,timeline,totalSlotMs,totalBytesProcessed,totalBytesBilled,cacheHit))";
+        "jobReference,status(state,errorResult),statistics(parentJobId,numChildJobs,query(statementType,queryPlan,timeline,totalSlotMs,totalBytesProcessed,totalBytesBilled,cacheHit))";
 }
+
+internal sealed record BigQueryJobPlanArgs(string ConnectionId, string JobId, string? Location = null, bool? AllUsers = null, string? Statement = null);
 
 internal sealed record BigQueryPlanStep(
     string Kind,
@@ -304,9 +306,12 @@ internal sealed partial class BigQueryService
     /// <summary>bigquery.jobs.plan: dedicated on-demand query plan stages and slot timeline read through SendRawAsync under
     /// BigQueryJobHistory.JobBytes (8 MiB) with a non-duplicated fields mask. For multi-statement SCRIPT jobs whose top-level
     /// queryPlan is empty, lists bounded child jobs via parentJobId so the UI can pick any child statement's query plan.</summary>
-    public async Task<BigQueryJobPlanResult> JobPlanAsync(BigQueryJobArgs args, CancellationToken token)
+    public async Task<BigQueryJobPlanResult> JobPlanAsync(BigQueryJobPlanArgs args, CancellationToken token)
     {
-        BigQueryJobHistory.Check(args);
+        BigQueryJobHistory.Check(new BigQueryJobArgs(args.ConnectionId, args.JobId, args.Location, args.AllUsers));
+        if (args.Statement is not null && (args.AllUsers == true || string.IsNullOrEmpty(args.Location)
+            || args.Statement is not ("SELECT" or "INSERT" or "UPDATE" or "DELETE" or "MERGE")))
+            throw new RequestException("INVALID_PARAMS", "The statement plan reference is invalid.");
         var connection = Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
         using var lease = connection.Lease() ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
         var project = connection.Options.Project;
@@ -321,6 +326,14 @@ internal sealed partial class BigQueryService
                 request.Location = args.Location;
                 request.Fields = BigQueryJobPlanLimits.FieldsMask;
                 using var page = await SendRawAsync(service, request, t, BigQueryJobHistory.JobBytes);
+                // Statement links must never inherit parser defaults or expand a SCRIPT into a child listing.
+                if (args.Statement is { } statement && (!QueryRunEvidence.MatchesPage(page.Root, project, args.JobId, args.Location)
+                    || BigQueryJobHistory.Member(page.Root, "status") is not { } status
+                    || BigQueryJobHistory.Text(status, "state") != "DONE" || status.TryGetProperty("errorResult", out _)
+                    || BigQueryJobHistory.Member(page.Root, "statistics") is not { } stats || stats.TryGetProperty("parentJobId", out _)
+                    || (stats.TryGetProperty("numChildJobs", out _) && BigQueryJobHistory.Number(stats, "numChildJobs") != 0)
+                    || BigQueryJobHistory.Text(BigQueryJobHistory.Member(stats, "query"), "statementType") != statement))
+                    throw new RequestException("BACKEND_ERROR", "This statement's query plan is unavailable.");
                 return (Plan: BigQueryJobPlanParser.Parse(page.Root, project, args.JobId, args.Location), page.Bytes);
             }, token);
             plan = read.Plan;

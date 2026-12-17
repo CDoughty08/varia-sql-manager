@@ -161,7 +161,7 @@ internal static partial class BigQueryBulk
     {
         if (rows.Over) return null;
         if (entry.Kind == "bqRoutine")
-            return !definitions ? new(null, null, null, [], Bulk: true) : rows.Routines.TryGetValue(entry.Name, out var body) ? new(null, null, body, [], Bulk: true) : null;
+            return !definitions ? new(null, null, null, [], Bulk: true, Metadata: BigQueryMetadata.Bulk) : rows.Routines.TryGetValue(entry.Name, out var body) ? new(null, null, body, [], Bulk: true, Metadata: BigQueryMetadata.Bulk) : null;
         if (entry.Kind == "bqModel" || !rows.Tables.TryGetValue(entry.Name, out var table)) return null;
         string? text = null;
         if (entry.Kind is "bqView" or "bqMaterializedView" && definitions && !rows.Views.TryGetValue(entry.Name, out text)) return null;
@@ -194,7 +194,7 @@ internal static partial class BigQueryBulk
         }
         Walk(table.Fields.Where(field => !field.Path.Contains('.')).OrderBy(field => field.Ordinal).Select(field => (field.Path, field.Type, field.Nullable)), null, 1);
         var subtype = table.Type switch { "CLONE" => "clone", "SNAPSHOT" => "snapshot", _ => null };
-        return new(subtype, null, definition, columns, ColumnsCut: cut, Bulk: true);
+        return new(subtype, null, definition, columns, ColumnsCut: cut, Bulk: true, Metadata: BigQueryMetadata.Bulk);
     }
 
     /// <summary>
