@@ -2,66 +2,59 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-17
+
+Check a query’s output columns before you run it\. SQL Server and BigQuery editors now show column types, trace values back to their sources and flag conversions that could lose data\. Review one statement or preview a common table expression from the editor\. Cost and safety prompts follow the query into its own window\.
+
 ### New and improved
 
-#### Workbench
+#### Query hints
 
-- **Query hints.** See types, nullability and the columns behind numeric sort positions in the SQL Server and BigQuery editors. Check elapsed time and row counts, including verified BigQuery totals for individual SELECTs. Jump to a retained grid or open a BigQuery script or child job. Follow links to saved Query History entries and retained SQL Server actual or estimated plans. For an individual BigQuery job, check for execution stages. Control visibility by hint, engine or tab and choose how soon hints refresh after typing. In **Query Hints › Appearance**, choose from five styles, adjust each label’s size and opacity, and preview its colors in the light and dark themes. Labels use soft fills and align within each statement by default. Inspect a later statement when a long script reaches the analysis limit.
-- **Run a statement beside the SQL.** Review the destination and exact SQL before running one statement on a connected tab. The action starts on demand, offers only verified reads by default and cancels approval if you switch tabs. Choose Smart to show Run on the statement at the caret.
-- **Check joins and calls.** Read positional parameter names beside arguments. See which declared foreign key matches a join, preview missing comparisons when they fit and inspect INSERT destinations when column order is known.
-- **Conversion hints.** See which operand changes type in SQL Server and GoogleSQL. Independently flag narrower destinations and check width, encoding, precision or scale before importing data.
-- **SQL Server expression types.** See the types of calculations, aggregates and window functions. Filter nullability hints to columns changed by an outer join, compare types across a UNION and see the declared type of an INSERT destination.
-- **GoogleSQL expression hints.** Follow nested fields through UNNEST, choose how many levels of ARRAY and STRUCT types to display and compare input types with the combined type of a set operation.
-- **Inspect query objects.** View the schema of a common table expression or temporary table and jump to its references. Column counts, SQL Server index counts and Peek appear beside the first eligible reference and include its alias by default. Choose shorter labels for individual hints or group object details on the statement’s first line.
-- **Column sources.** Follow aliases through common table expressions, derived tables and temporary objects. Choose the nearest or base source and see how GoogleSQL matches columns by name across set operations. SQL Server leaves uncertain column links out of APPLY queries.
-- **Wildcard hints.** See the number of columns behind a wildcard, preview the list or use the existing Expand \* Quick Fix from the editor. Turn each hint on or off separately. BigQuery can also offer the shortcut from a wide-table advisory using cached column names.
-- **Review column order.** See which destination receives each value in an INSERT and compare columns across UNION, INTERSECT and EXCEPT. Trace a column in either direction and jump back to where you started. Inspect the editor selection from the Command Palette while working in Results.
-- **Follow columns through wildcards.** See column sources beside a wildcard, map complete projections to INSERT targets or set branches, and trace one column from its destination without rewriting the query.
-- **Describe Output Schema.** Review the destination and confirm before sending a supported SELECT to SQL Server for metadata. Inspect the output list or use the response in type and nullability hints until the query, connection or index changes.
-- **BigQuery estimate hints.** See scan size, estimated price or estimate details beside a matching statement. Each has its own controls. Hints can use a verified output schema from the same dry run.
-- **Preview CTE data.** Inspect the SQL for a common table expression in SQL Server or BigQuery without copying its consumer. Run a verified read separately with a row limit you choose. Queries with unresolved columns stay inspection-only.
-- **BigQuery parameters.** See a bound parameter’s type beside a SELECT. Changing its type or value clears the document and statement estimates along with inline run links.
-- **Session temp tables in completion:** Completion in a BigQuery tab suggests the temp tables its session created, bare or after `_SESSION.`\.
+- **Read the output beside your SQL:** Pause after typing a SELECT in a single\-target tab to see inferred types, nullability and the column behind a numeric sort position\. Smart visibility is on by default\. The labels stay out of copied, saved and executed SQL\. Local analysis runs without submitting a query or requesting an estimate\.
+- **Trace a column through a query:** Follow a value through aliases, common table expressions, temporary tables and wildcards\. Check which destination receives each INSERT value, compare columns across set operations and see how GoogleSQL matches columns by name\. Use Inspect Column Trace on the editor selection, even when Results has focus\.
+- **Check joins and conversions:** See which foreign key matches a join and preview missing comparisons\. Read parameter names beside positional arguments\. Check which operand changes type and where a shorter length, different encoding or lower precision could change a value\.
+- **Inspect a table or wildcard:** Preview the columns behind SELECT \* before expanding it\. Check column counts and schemas for temporary tables and common table expressions\. In BigQuery, follow nested fields through UNNEST\. In SQL Server, see index counts or use Describe Output Schema to request metadata for a supported SELECT after reviewing the destination\.
+- **Choose what appears:** Use Inspect Query Hints from the Command Palette to see details, including labels that did not fit\. In Tools › Options › Text Editor › Query Hints, choose which hints appear automatically, set overrides by engine and adjust alignment, color, size and opacity\.
 
-#### SQL Server & Object Explorer
+#### Query execution
 
-- The SQL Server search index now keeps column collations, generated column details and index and foreign key status. Varia refreshes older SQL Server indexes once when you reconnect. The `Expand SELECT *` Quick Fix requires verified column visibility. Editor hovers show `NOT NULL` only when the index confirms it.
+- **Run one statement:** On a connected tab with one target, clear the selection and choose Show Query Hints Now from the Command Palette\. Choose Run this statement to review the SQL and destination\. By default, Varia offers simple reads that need no tables or functions\. Switching tabs or changing the connection cancels the approval\.
+- **Preview a common table expression:** Place the caret in a supported definition, show query hints and choose Preview CTE at Caret\. The generated SELECT leaves out the statement that uses the CTE, even if that statement writes data\. Run preview replaces the source tab’s results with up to 100 rows by default\. Some definitions allow inspection only\.
+- **Revisit a run:** See elapsed time and row counts beside the matching statement\. Jump to retained results, a saved Query History entry, a SQL Server execution plan or a BigQuery job\. For a single BigQuery job, check for execution stages\. Editing the statement clears its run links\.
 
-#### Google BigQuery
+#### BigQuery
 
-- **Short\-lived tables stay out of Search Objects:** Tables made to expire within 24 hours of their creation, such as drivers' result tables and dbt temporary tables, are left out of Search Objects and GoogleSQL completion, so they no longer crowd results or make the index read their datasets again\. Object Explorer still lists them, and the index line says how many were left out\. Turn it off with `objectExplorer.search.bigQuerySkipShortLived` in Tools › Options › SQL Server Object Explorer › Commands\.
-- **Short\-lived tables you make still complete:** A short\-lived table made by DDL in a query tab completes by name in that connection's editors until it expires, is dropped in a query tab, its dataset no longer lists it or the connection closes, without columns or a Search Objects hit\.
+- **Read estimates beside the statement:** See a bound parameter’s type beside a SELECT\. With dry\-run diagnostics on, see estimated bytes and cost at the US on\-demand rate for a matching query\. Changing a parameter’s type or value clears estimates and inline run links\.
+- **Complete temporary table names:** Type a temporary table name with or without the \_SESSION qualifier to see suggestions from the current tab’s session\. After the next dataset listing, other editors on the same connection can suggest the names of short\-lived tables you create or alter in a query tab\.
+
+### Changes to everyday use
+
+- **Prompts follow the query:** BigQuery cost, safety and multi\-server Run Mode prompts open over the query editor that needs an answer, including in a separate window\. Other queries can ask at the same time\. A waiting tab shows a mark\. Choose Show on the notification to bring a hidden prompt forward\.
+- **Clear stacked notifications:** When several notifications are open, choose Clear all beside the count to dismiss them together\. Repeated notices without actions can share a counter\. Notifications with action buttons stay separate\.
+- **Less clutter in BigQuery search:** By default, Search Objects leaves out tables set to expire less than 24 hours after creation\. Object Explorer still lists them\. To include them in the next index, turn off Leave out short\-lived BigQuery tables in Tools › Options › SQL Server Object Explorer › Commands\.
 
 ### Fixes
 
-#### Workbench
+#### Formatting
 
-- **Stacked notifications:** When more than one notification is open, a header above them shows how many there are and offers Clear all\. A notice that comes again exactly as before \(the same severity, text and details, and the same urgency and time on screen\) counts up on one notification instead of stacking copies, and a counted error keeps its Copy details button\. A notice with action buttons, such as Move beside, never counts up, because each one acts on something different\.
+- **Format long GoogleSQL scripts:** Comments, blank lines and constructs such as PIVOT, MATCH\_RECOGNIZE, GRAPH\_TABLE and BigQuery ML clauses no longer cause otherwise valid statements to be skipped\. By default, Varia leaves a statement it cannot parse intact and formats the rest\.
+- **Keep comments and selection boundaries intact:** GoogleSQL formatting respects first breaks, aligns comments in River layouts and keeps trailing comments with their items when commas move to the next line\. In both dialects, partial selections and surrounding blank lines are handled more consistently\.
+- **Find a skipped statement:** Choose Go to statement on a warning to return to the skipped SQL in its editor\. The next completed format of the whole script updates or clears that warning and clears the editor’s last formatter error\. A format refused on a read\-only editor, or one that fails, leaves the warning as it is\.
 
-#### Object Explorer
+#### Execution plans
 
-- **Connection folders:** In Connect and Object Explorer, you can drop a connection below the last one in a folder, even when that folder ends the list, and move a folder to the end\. In Connect, dropping in the empty space under the lists takes a connection out of its folder\. In Object Explorer, a folder's header is outlined when a server dropped on it goes last in the folder, drop lines start at the folder's indent for a place inside it, and a row of space stays below a folder that ends the tree for dropping a server out of it\.
-- **Lists in name order:** An SSIS project’s Packages list by name instead of deployment order\. SQL Server Agent’s Proxies folder lists its subsystems by their names, as SSMS does\. A BigQuery connection’s starred and session projects list by name instead of the order they were added\.
+- **Keep one plan per execution on SQL Server 2017:** When Include Actual Execution Plan and STATISTICS XML are both on, Varia recognizes matching plans even when SQL Server omits the statement type from the capture\. Running the same statement twice still gives you two plans\.
 
-#### Queries and results
+#### Object Explorer and monitoring
 
-- **SQL Server 2017 execution plans.** Turning on Include Actual Execution Plan while STATISTICS XML is on no longer shows an extra copy of a matching plan. Repeated executions still have separate plans.
-- **BigQuery cost prompt stays with its query:** The cost prompt now opens over the query it is for, in that query's own window, so it no longer opens behind a separate query window. Each query asks on its own: a query run in another editor or window shows its own prompt at once instead of waiting unseen behind the first. A tab waiting for an answer shows a warning mark, and a prompt that opens out of sight shows a notice with **Show** in the window you are in.
-- **Safety and Run Mode prompts stay with their query:** Confirm Production Execution, Confirm Guarded Execution and a Multi-Server query's Run Mode prompt now open over the query they are for, in that query's own window, so they no longer open behind a separate query window. A query run in another editor or window asks at once instead of waiting unseen behind the first, and its tab shows a warning mark while it waits. As with the cost prompt, one that opens out of sight (behind another tab, behind SSIS Studio, or in a minimized window) shows a notice whose **Show** brings the query and its window forward on the prompt. Production confirmations still open on Cancel, the Run Mode prompt still opens on its chosen mode, and a typed database name or Run Mode choice is kept when the query moves to another window.
+- **Reorder connections and find items by name:** Drop a connection below the last item in a folder or move a folder to the end of the list\. SSIS packages, SQL Server Agent proxy subsystems and BigQuery’s starred and session projects now appear in name order\.
+- **Keep search results current:** A dropped or expired BigQuery object no longer counts as a failed background read\. Varia marks the dataset for a fresh listing\. Three missing objects in a row stop that pass\.
+- **Identify SQL Server Agent jobs:** Activity Monitor keeps the Agent Job column populated when the computer is busy\.
 
-#### Query editor
+### Things to know
 
-- **GoogleSQL formatting of long scripts:** Format Document no longer skips valid statements with a warning, or aborts the whole script, because of comments between words, around commas or at the end of a script, blank lines, or constructs such as PIVOT, MATCH\_RECOGNIZE, BigQuery ML clauses and FOR SYSTEM\_TIME AS OF after an alias\. A statement it still cannot read \(such as SELECT WITH DIFFERENTIAL\_PRIVACY\) stays as written while the rest of the script formats, and the warning names the line where that statement ends up, in both dialects, offers Go to statement, and closes after a Format Document that skips nothing\. Format Selection no longer warns about, or aborts on, a selection that starts or ends partway through a valid statement\. With BigQuery trailing comma set to Remove trailing comma, a final comma that carries its own comment is removed without a warning, its comment kept beside the last item\.
-- **GoogleSQL formatting options:** With Respect first break, SELECT lists and VALUES rows no longer fall back\. Under River, a comment above AND or OR lines up with it instead of starting at column 0\. With leading commas, a comment after an item’s comma stays beside that item, and the next item keeps its comma\. With Boolean operator position set to Trailing, the operand after AND or OR is indented\. Under Casing Only, Format Selection no longer aborts when it ends on the next line’s indentation\. In both dialects, a selection that starts on or within a blank line no longer deletes it, keeps its code’s indent and counts the blank lines around it toward Max consecutive blank lines\. GRAPH\_TABLE, an empty STRUCT\<\>\(\), pipe set operations with a mode or column matching, and Dataform templates that add a condition after WHERE now format instead of staying as written; templates glued to a name, to each other or to an INTERVAL count stay as written\.
-- **Formatter warnings:** A warning about skipped statements belongs to its query editor\. The next completed format of the whole script, including a format on save or a Format Document cancelled at its Rewrite prompt, updates it, or removes it when nothing is skipped, so it no longer points at line numbers from an earlier run\. A format refused on a read\-only editor, or one that fails, leaves the warning as it is\. When a cancelled save prompt undoes a format on save, the previous warning comes back unless it was dismissed meanwhile\. Formatting a selection, a statement or a paste leaves the warning in place and warns separately about skipped statements in that range\. An editor shows only its latest formatter error, which goes after that editor's next completed run over the whole script\. The same error from several editors counts up on one notification, which stays until none of them still has it, and never counts up on another source's notice with the same text\.
-
-#### Activity Monitor
-
-- **Agent Job column:** A session running a SQL Server Agent job step no longer shows an empty Agent Job cell for a sample when the computer is busy\.
-
-#### Google BigQuery
-
-- **Search Objects background re-check:** A table or routine that expired or was dropped no longer counts as a failed call in the background re-check of its dataset, so the re-check goes on past it \(only 3 gone in a row stop it\); the dataset is listed again at its next search\.
+- **BigQuery scan costs:** Inspecting a CTE preview sends no query\. Running a statement or preview from a hint requires a fresh verified estimate and can incur charges\. The row limit does not cap the bytes scanned\.
+- **SQL Server index refresh:** Varia refreshes older SQL Server indexes once when you reconnect\. Hints use the updated column, collation, index and foreign key information\. Expand SELECT \* requires confirmed column visibility\.
 
 ## [0.12.0] - 2026-12-15
 
@@ -858,7 +851,8 @@ Explore execution plans, compare results, and arrange your SQL workspace around 
 
 Release notes for [0.6.0 and earlier](https://github.com/CDoughty08/varia-sql-manager/releases/tag/v0.6.0) are available on GitHub.
 
-[Unreleased]: https://github.com/CDoughty08/varia-sql-manager/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/CDoughty08/varia-sql-manager/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/CDoughty08/varia-sql-manager/releases/tag/v0.13.0
 [0.12.0]: https://github.com/CDoughty08/varia-sql-manager/releases/tag/v0.12.0
 [0.11.2]: https://github.com/CDoughty08/varia-sql-manager/releases/tag/v0.11.2
 [0.11.1]: https://github.com/CDoughty08/varia-sql-manager/releases/tag/v0.11.1
