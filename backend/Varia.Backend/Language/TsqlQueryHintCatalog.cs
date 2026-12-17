@@ -19,13 +19,26 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
         internal bool Found;
     }
 
-    internal sealed class Star(string[] path, bool preview, bool conversions, IEqualityComparer<string> comparer)
+    internal sealed class Star(string[] path)
     {
         internal readonly string[] Path = path;
         internal QueryHintProjection? Projection;
+    }
+
+    // Resolution follows the database comparer. The renderer joins each source to its
+    // exact written path, so share one scan but keep one projection per spelling.
+    internal sealed class StarSet(bool preview, bool conversions, IEqualityComparer<string> comparer)
+    {
+        private readonly Dictionary<(string Database, string Schema, string Table), Star> paths = [];
         private readonly SortedDictionary<short, (string Name, string? Label, QueryHintType? Type)> visible = [];
         private readonly HashSet<string> names = new(comparer);
         private bool invalid;
+
+        internal Star Request((string Database, string Schema, string Table) key)
+        {
+            if (!paths.TryGetValue(key, out var star)) paths.Add(key, star = new([key.Database, key.Schema, key.Table]));
+            return star;
+        }
 
         internal bool Collect(string name, TypedDetail? value, ref int count)
         {
@@ -46,17 +59,18 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
 
         internal void Complete()
         {
-            if (!invalid && visible.Count > 0)
-                Projection = new(Path, [.. visible.Values.Select(c => c.Name)],
-                    preview ? [.. visible.Values.Select(c => c.Label)] : null,
-                    conversions ? [.. visible.Values.Select(c => c.Type)] : null);
+            if (invalid || visible.Count == 0) return;
+            string[] columns = [.. visible.Values.Select(c => c.Name)];
+            string?[]? types = preview ? [.. visible.Values.Select(c => c.Label)] : null;
+            QueryHintType?[]? dataTypes = conversions ? [.. visible.Values.Select(c => c.Type)] : null;
+            foreach (var star in paths.Values) star.Projection = new(star.Path, columns, types, dataTypes);
         }
     }
 
     internal sealed class Source(IEqualityComparer<string> comparer)
     {
         internal readonly Dictionary<string, Column> Columns = new(comparer);
-        internal Star? Expansion;
+        internal StarSet? Expansion;
         internal int? Parent;
         internal Column? Return;
         internal bool Ambiguous, Inspect, CountColumns, CountIndexes;
@@ -85,8 +99,8 @@ internal sealed partial class TsqlQueryHintCatalog(IndexLookup lookup, string? h
     {
         var relation = Table(current, source, null, out var key, out _);
         if (relation is null || key.Schema == "*") return null;
-        var shape = relation.Expansion ??= new([key.Database, key.Schema, key.Table], preview, conversions, relation.Columns.Comparer);
-        return shape.Path[1] == key.Schema && shape.Path[2] == key.Table ? shape : null;
+        relation.Expansion ??= new(preview, conversions, relation.Columns.Comparer);
+        return relation.Expansion.Request(key);
     }
 
     private Source? Table(string? current, NamedTableReference source, string? qualifier,

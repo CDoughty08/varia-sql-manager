@@ -97,6 +97,8 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             {
                 token.ThrowIfCancellationRequested();
                 if (OverBudget) return;
+                // Later declarations cannot contribute to this page. Run and CTE eligibility use the full script above.
+                if (request.Focus is { } focus && focus.End <= statement.StartOffset) return;
                 if (quotedIdentifiers != true && HasDoubleQuote(statement))
                 {
                     // The parser starts in ON mode. Do not reinterpret a possible string as a column,

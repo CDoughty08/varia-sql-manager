@@ -70,6 +70,9 @@ internal static partial class QueryRunEvidence
                     || select.SelectElements.Any(e => e is not SelectScalarExpression)) return null;
                 var names = select.SelectElements.Cast<SelectScalarExpression>().Select(e =>
                 {
+                    // SqlDataReader returns an empty name for an unaliased COLLATE expression.
+                    if (e.Expression is ColumnReferenceExpression { ColumnType: ColumnType.Regular, Collation: not null })
+                        return e.ColumnName?.Value ?? string.Empty;
                     var parts = e.Expression is ColumnReferenceExpression { ColumnType: ColumnType.Regular } col
                         ? col.MultiPartIdentifier?.Identifiers : null;
                     return e.ColumnName?.Value ?? (parts is { Count: > 0 } ? parts[^1].Value : null);

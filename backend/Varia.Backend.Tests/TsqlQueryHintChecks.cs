@@ -101,6 +101,24 @@ internal static partial class TsqlQueryHintChecks
         check(Outputs(await Bind(service, script, families: ["outputType"], focus: new(select, select + 6))) is
             [{ Type.Value.Base: "nvarchar" }, _, _], "focus filters projections without dropping their preamble");
 
+        const string before = "CREATE TABLE #t(n tinyint);\r\nGO\r\n";
+        const string reads = "SELECT n FROM #t;SELECT 2;";
+        var fields = string.Join(',', Enumerable.Range(0, QueryHintBuilder.MaxItems / 2).Select(i => $"c{i} int"));
+        var large = before + reads + $"CREATE TABLE #a({fields});\r\nGO\r\nCREATE TABLE #b({fields});";
+        string[] families = ["outputType", "tempReads"];
+        check(await Bind(service, large, families: families) is { Items.Count: 0, Reasons: ["budget"] },
+            "the complete script exceeds the graph budget");
+        // A caret at SELECT covers its first character. A selection can end exactly at the next CREATE.
+        foreach (var width in new[] { 1, reads.Length })
+        {
+            var page = await Bind(service, large, families: families, focus: new(before.Length, before.Length + width));
+            var outputs = Outputs(page);
+            check(page.Items.All(i => i.ReferencesComplete is null) && page.Items.Count(i => i.Usage == "read") == 1 &&
+                outputs is [_, { Type.Value.Base: "tinyint" }, ..] &&
+                outputs.Length == (width == 1 ? 2 : 3),
+                "focus uses earlier batches without spending slots on later declarations or claiming complete references");
+        }
+
         const string text = "SELECT N'🧭', 'it''s', CAST(NULL AS varchar), CAST(NULL AS nvarchar(max)), CAST(NULL AS datetime2(3));";
         check(Outputs(await Bind(service, text)) is [
             { Type.Value.Capacity: { Size: 2, Unit: "utf16" } }, { Type.Value.Capacity: { Size: 4, Unit: "bytes" } },
@@ -307,6 +325,34 @@ internal static partial class TsqlQueryHintChecks
             split.Items[5] is { Name.Value: "x", Path: ["One", "app", "T"] } &&
             text[split.Items[6].Span.Start..split.Items[6].Span.End] == "app.t",
             "case-sensitive SQL sources stay distinct, visible columns follow ordinal order, repeated inputs share one list");
+        var ci = StarCatalog("CI", ("Orders", "id", 2), ("Wide", "col", QueryHintBuilder.MaxItems / 2 + 1));
+        ci.CaseSensitive = false;
+        index.Put(ci);
+        var variants = await Bind(service, "SELECT * FROM app.Orders; SELECT * FROM app.orders; SELECT * FROM app.Orders",
+            id, ["starPreview", "narrowing"], database: "CI");
+        check(variants.Projections is [{ Path: ["CI", "app", "Orders"], Columns: ["id1", "id2"] },
+                { Path: ["CI", "app", "orders"], Columns: ["id1", "id2"], Types: ["int", "int"],
+                    DataTypes: [{ Base: "int" }, { Base: "int" }] }] &&
+            Outputs(variants) is [{ Source: int a }, { Source: int b }, { Source: int c }] &&
+            variants.Items[a].Path is ["CI", "app", "Orders"] && variants.Items[b].Path is ["CI", "app", "orders"] &&
+            variants.Items[c].Path is ["CI", "app", "Orders"],
+            "a case-insensitive match preserves every written path across statements and shares repeated exact paths");
+        ci.Lookup(service.Search.Budget);
+        var ciJoined = await Bind(service, "SELECT * FROM app.orders a JOIN APP.Orders b ON a.id1 = b.id1",
+            id, ["starAction"], database: "CI");
+        check(Outputs(ciJoined) is [{ Sources: [var ciLeft, var ciRight] }] &&
+            ciJoined.Items[ciLeft].Path is ["CI", "app", "orders"] && ciJoined.Items[ciRight].Path is ["CI", "APP", "Orders"] &&
+            ciJoined.Projections is [{ Columns: ["id1", "id2"] }, { Columns: ["id1", "id2"] }],
+            "a case-insensitive self-join retains each spelling in FROM order with prebuilt lookup arrays");
+        check(await Bind(service, "SELECT * FROM app.Wide; SELECT * FROM app.wide", id, ["starCount"], database: "CI") is
+            { Projections: null, Items.Count: 0, Reasons: ["budget"] },
+            "distinct spellings still charge every emitted column to the projection limit");
+        var ambiguous = StarCatalog("Ambiguous", ("T", "x", 1), ("t", "y", 1));
+        ambiguous.CaseSensitive = false;
+        index.Put(ambiguous);
+        check(await Bind(service, "SELECT * FROM app.T; SELECT * FROM app.t", id, ["starAction"], database: "Ambiguous") is
+            { Projections: null, Items: [_, { Source: null }, _, { Source: null }] },
+            "an ambiguous case-insensitive owner proves neither spelling");
         var inspected = await Bind(service, "SELECT x.* FROM T AS x", id, ["starPreview", "narrowing", "objectColumns", "objectIndexes"]);
         check(inspected.Items.Single(i => i.Object is not null) is
             { Usage: "read", Object: { Path: ["One", "app", "T"], Alias: "x", Columns: 4, Indexes: 0 } } read &&

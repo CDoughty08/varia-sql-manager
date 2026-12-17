@@ -112,6 +112,20 @@ internal static class QueryRunEvidenceChecks
         var implicitPlan = await Parse(implicitSql);
         check(QueryRunEvidence.Finish(args with { Sql = implicitSql }, epoch, implicitPlan, [one, two], 0, null) is { Parts: null },
             "an implicit source column with the wrong name vetoes a shape match");
+        const string collated = "SELECT t.n COLLATE Latin1_General_CI_AS FROM (SELECT 'x' AS n) t; SELECT 2 AS a;";
+        var unnamedGrid = one with { Columns = [new("", "varchar", "text")] };
+        var namedGrid = one with { Columns = [new("a", "varchar", "text")] };
+        var collatedPlan = await Parse(collated);
+        var namedCollationSql = collated.Replace("CI_AS FROM", "CI_AS AS a FROM");
+        var namedCollationPlan = await Parse(namedCollationSql);
+        check(QueryRunEvidence.Finish(args with { Sql = collated }, epoch, collatedPlan, [unnamedGrid, two], 0, null)
+                is { Parts: [{ ResultId: 19 }, { ResultId: 20 }] } &&
+            QueryRunEvidence.Finish(args with { Sql = collated }, epoch, collatedPlan, [namedGrid, two], 0, null) is { Parts: null } &&
+            QueryRunEvidence.Finish(args with { Sql = namedCollationSql }, epoch, namedCollationPlan, [namedGrid, two], 0, null)
+                is { Parts: [{ ResultId: 19 }, { ResultId: 20 }] } &&
+            QueryRunEvidence.Finish(args with { Sql = namedCollationSql }, epoch, namedCollationPlan, [unnamedGrid, two], 0, null)
+                is { Parts: null },
+            "a collated column has an empty result name unless explicitly aliased and both names must match exactly");
         check(await Parse(string.Concat(Enumerable.Repeat("SELECT 1;", QueryRunEvidence.MaxParts + 1))) is null,
             "parts are bounded before collecting any links");
         const string script = "-- 😀\r\nSELECT 1 AS a; SELECT 2 AS a;";

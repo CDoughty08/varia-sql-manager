@@ -126,9 +126,10 @@ internal static partial class QueryCtePreviews
             }
             if (item is not SelectScalarExpression scalar) return null;
             scalar.Expression.Accept(binding);
-            var column = scalar.Expression as ColumnReferenceExpression;
-            if (!binding.Valid || !result.Add(scalar.ColumnName?.Value ?? column?.MultiPartIdentifier?.Identifiers.LastOrDefault()?.Value))
-                return null;
+            var outputName = scalar.ColumnName?.Value ??
+                (scalar.Expression is ColumnReferenceExpression { ColumnType: ColumnType.Regular, Collation: null } column
+                    ? column.MultiPartIdentifier?.Identifiers.LastOrDefault()?.Value : null);
+            if (!binding.Valid || !result.Add(outputName)) return null;
         }
         query.WhereClause?.Accept(binding);
         if (!binding.Valid || result.Width == 0) return null;

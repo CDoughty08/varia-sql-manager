@@ -482,6 +482,50 @@ describe('wildcard mappings', () => {
     ])
   })
 
+  it.each([false, true])('keeps typed SQL Server star routes with canonical object inspection (alias %s)', async aliased => {
+    const body = aliased ? 'SELECT o.* FROM iapp.orders o' : 'SELECT * FROM iapp.orders'
+    const sql = 'INSERT dbo.Sink(dst) ' + body
+    const at = locate(sql)
+    const path = ['db', 'iapp', 'orders']
+    type Read = Extract<QueryHintItem, { kind: 'source' }>
+    const read: Read = { id: 4, kind: 'source', scope: 2, span: at('iapp.orders'), usage: 'read',
+      name: { value: 'Orders', evidence: 'index' },
+      object: { kind: 'table', path: ['db', 'IAPP', 'Orders'], alias: aliased ? 'o' : undefined } }
+    const solve = async (...reads: Read[]) => {
+      const facts: QueryHintsResult = {
+        provider: 'sqlserver', version: 1, attachSequence: 1, isIncomplete: true, reasons: ['unknownWidth'], edges: [],
+        projections: [{ path, columns: ['id'], dataTypes: [{ base: 'int' }] }],
+        items: [
+          { id: 0, kind: 'scope', span: at(sql), destination: ['dbo', 'Sink'] },
+          { id: 1, kind: 'target', span: at('dst'), scope: 0, ordinal: 1, name: name('dst'),
+            type: { value: { base: 'tinyint' }, evidence: 'index' } },
+          { id: 2, kind: 'scope', span: at(body), parent: 0, wildcardMatch: 'position' },
+          { id: 3, kind: 'star', span: at(aliased ? 'o.*' : '*'), scope: 2, source: 5 },
+          ...reads, { id: 5, kind: 'source', scope: 2, span: at('iapp.orders'), name: name(aliased ? 'o' : 'orders'), path }
+        ]
+      }
+      expect(validHintGraph(facts, sql)).toBe(true)
+      return resolve(sql, facts)
+    }
+    const graph = await solve(read)
+    const risk = { 'textEditor.queryHints.implicitConversion.mode': 'off' } as const
+    expect(risks(graph, risk)).toEqual(['#1 id · Risk · int → tinyint'])
+    expect(lineage(graph, at(aliased ? 'o.*' : '*').start)).toEqual(['id ← orders.id'])
+    expect(trace(graph, at('dst').start)?.hops.map(h => h.label)).toEqual([
+      'Destination 1 · dst', 'Output 1 · id', 'Source · Orders'
+    ])
+    expect(risks(await solve({ ...read, object: undefined, name: name('Orders') }), risk)).toEqual([])
+    expect(risks(await solve({ ...read, object: { ...read.object!, alias: 'other' } }), risk)).toEqual([])
+    const inspected = (database: string, schema: string, table: string) => solve({
+      ...read, name: { value: table, evidence: 'index' }, object: { ...read.object!, path: [database, schema, table] }
+    })
+    expect(risks(await inspected('db', 'İAPP', 'Orders'), risk)).toEqual(['#1 id · Risk · int → tinyint'])
+    expect(risks(await inspected('other', 'IAPP', 'Orders'), risk)).toEqual([])
+    expect(risks(await inspected('db', 'Other', 'Orders'), risk)).toEqual([])
+    expect(risks(await inspected('db', 'IAPP', 'Invoices'), risk)).toEqual([])
+    expect(risks(await solve(read, { ...read, id: 6 }), risk)).toEqual([])
+  })
+
   it('walks one physical SQL Server read through explicit and expanded outputs without merging target traces', async () => {
     const sql = 'INSERT dst(a,b,c) SELECT o.*, o.Id FROM dbo.Orders o'
     const at = locate(sql)
