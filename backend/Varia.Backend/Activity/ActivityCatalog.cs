@@ -99,7 +99,9 @@ internal sealed class ActivityCatalog
         FileViews = json.FileViews;
         FileLatency = (json.FileLatency.Warning, json.FileLatency.Error);
         AgentProgramPrefix = json.AgentProgram.Prefix;
-        AgentStepPattern = new Regex(json.AgentProgram.Step, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+        // Linear in the name (at most 128 characters), so no match timeout: a wall-clock one fired whenever a loaded machine or a GC
+        // pause stalled the thread mid-match, and a job step's session then showed no Agent Job for that sample.
+        AgentStepPattern = new Regex(json.AgentProgram.Step, RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, Regex.InfiniteMatchTimeout);
         var names = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var wait in json.Waits) foreach (var name in wait.Names) names[name] = wait.Id;
         foreach (var exception in json.Exceptions) names[exception.Name] = exception.Category;
@@ -157,7 +159,7 @@ internal sealed class ActivityCatalog
     public IReadOnlySet<string> DetailsTexts { get; }
     public IReadOnlyList<string> KillOutcomes { get; }
     /// <summary>SQL Server Agent's program names (AG-16): every Agent session's prefix, and a job step's pattern (groups task, job and
-    /// step), the catalogue's own, which the renderer's parser uses too.</summary>
+    /// step), the catalogue's own, which the renderer's parser uses too. NonBacktracking: a match never times out.</summary>
     public string AgentProgramPrefix { get; }
     public Regex AgentStepPattern { get; }
     /// <summary>What the monitor says for a server it does not serve.</summary>

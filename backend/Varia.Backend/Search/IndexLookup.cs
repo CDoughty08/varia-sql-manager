@@ -64,17 +64,23 @@ internal sealed record LookupKeyColumn(string? Name, short ColumnId, bool Descen
 
 /// <summary>An index (Kind index) or primary or unique key (Kind key) of a table, view or table type, with its columns: key
 /// columns in key order, then included ones.</summary>
-internal sealed record LookupIndex(LookupObject Entry, string Kind, string? Subtype, IReadOnlyList<LookupKeyColumn> Columns);
+internal sealed record LookupIndex(LookupObject Entry, string Kind, string? Subtype, IReadOnlyList<LookupKeyColumn> Columns)
+{
+    public SqlKeyFlags Status => Entry.Table.Details?.KeyFlags(Entry.At) ?? SqlKeyFlags.Unknown;
+}
 
 /// <summary>A foreign key: its table, the table it references (null where the index does not hold it) and its column pairs.</summary>
-internal sealed record LookupForeignKey(LookupObject Entry, LookupObject Table, LookupObject? Referenced, IReadOnlyList<(string? Column, string? ReferencedColumn)> Pairs);
+internal sealed record LookupForeignKey(LookupObject Entry, LookupObject Table, LookupObject? Referenced, IReadOnlyList<(string? Column, string? ReferencedColumn)> Pairs)
+{
+    public SqlKeyFlags Status => Entry.Table.Details?.KeyFlags(Entry.At) ?? SqlKeyFlags.Unknown;
+}
 
 /// <summary>An answer with the state of the database it came from, so a caller tells "none" from "not known yet".</summary>
 internal sealed record LookupAnswer<T>(LookupDatabase Database, T Value);
 
 /// <summary>A SQL Server object's in-memory summary for the editor's lazy details drawer: columns, parameters, keys, indexes, and foreign keys.</summary>
 internal sealed record LookupObjectSummary(LookupDatabase Database, LookupObject Object, IReadOnlyList<LookupColumn> Columns, IReadOnlyList<LookupColumn> Parameters,
-    IReadOnlyList<LookupIndex> Indexes, IReadOnlyList<LookupForeignKey> ForeignKeys, IReadOnlyList<LookupForeignKey> ReferencedBy, bool Ambiguous = false);
+    IReadOnlyList<LookupIndex> Indexes, IReadOnlyList<LookupForeignKey> ForeignKeys, IReadOnlyList<LookupForeignKey> ReferencedBy, bool Ambiguous, bool SingleMatch);
 
 /// <summary>
 /// One table's lookup arrays, 4 bytes per entry and per foreign key: its entries without a parent sorted by name (case ignored),
@@ -650,7 +656,7 @@ internal sealed class IndexLookup
                 }
             }
         }
-        return new(answer.Database, chosen, Columns(chosen), Parameters(chosen), Indexes(chosen), ForeignKeys(chosen), ReferencedBy(chosen), ambiguous);
+        return new(answer.Database, chosen, Columns(chosen), Parameters(chosen), Indexes(chosen), ForeignKeys(chosen), ReferencedBy(chosen), ambiguous, answer.Value.Count == 1);
     }
 
     private static LookupObject PickSummaryObject(IReadOnlyList<LookupObject> matches, string? requestedSchema)
@@ -675,9 +681,19 @@ internal sealed class IndexLookup
         return close.Count == 1 ? close[0] : name;
     }
 
-    public LookupDatabase Database(string name)
+    /// <summary>Exact, lease-scoped probe for passive hints. Do not enumerate close names,
+    /// promote recency or record a foreground use in the saved index.</summary>
+    internal (LookupDatabase Database, IndexTierLease Lease)? LeaseHintDatabase(string name)
     {
-        var database = Resolve(name);
+        if (!leases.Active || !held.TryGetValue(name, out var read)) return null;
+        var lease = leases.LeaseScoped(read, IndexLedgerTier.Names | IndexLedgerTier.Children);
+        return (DatabaseState(name, markUsed: false), lease);
+    }
+
+    public LookupDatabase Database(string name) => DatabaseState(Resolve(name), markUsed: true);
+
+    private LookupDatabase DatabaseState(string database, bool markUsed)
+    {
         held.TryGetValue(database, out var read);
         var failed = skipped.TryGetValue(database, out var last) ? last : ((ObjectIndexSkip Skip, long At)?)null;
         // A read held since the skip was recorded supersedes it (the build records its outcome just after holding it).
@@ -709,7 +725,7 @@ internal sealed class IndexLookup
             : failed is not null || read?.FailedPart == true ? LookupState.Skipped
             : read is null ? LookupState.Absent
             : gaps != LookupGaps.None || stubOnly ? LookupState.Partial : LookupState.Ready;
-        if (read is not null) MarkUsed(read);
+        if (markUsed && read is not null) MarkUsed(read);
         var caseSensitive = read is null ? null : stubOnly ? read.Stub.CaseSensitive : read.CaseSensitive;
         var dottedI = read is not null && (stubOnly ? read.Stub.DottedI : read.DottedI);
         var namesCold = read is not null && stubOnly;

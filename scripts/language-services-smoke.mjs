@@ -1,5 +1,6 @@
 import { electron, expect } from './fixtures/smoke.mjs'
-import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, openMenus, outputPane, paneMenuButton, part, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, quickInputBox, quickInputRows, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorDocumentKeys, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, openMenus, outputPane, paneMenuButton, part, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, quickInputBox, quickInputRows, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
+import { checkBigQueryHints, checkBigQueryRunHints, checkQueryHintEditor, checkQueryHintHover, checkQueryHintIsolation, checkSqlServerHints } from './fixtures/query-hints.mjs'
 import { checkResultsPopout, resizeOutputBy } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -90,7 +91,7 @@ async function ownContext(documentId, connectionId, database) {
 }
 /** Puts the caret after the first `count` characters of the editor's first line. */
 async function caretAt(count) {
-  await page.keyboard.press(`${mod}+Home`)
+  await page.keyboard.press(editorDocumentKeys.top)
   for (let index = 0; index < count; index++) await page.keyboard.press('ArrowRight')
 }
 /** A BigQuery connection through the Connect dialog in emulator mode, which the fake backend answers (project varia-fake). */
@@ -122,6 +123,8 @@ async function connect(server) {
 }
 
 try {
+  // Exercise the renderer proof and ordinary editing with passive analysis explicitly disabled.
+  await writeFile(join(profile, 'settings.json'), JSON.stringify({ version: 1, values: { 'textEditor.queryHints.enabled': false } }))
   await launch()
   await expect.poll(() => editorOverflowHosts(page).evaluateAll(hosts => hosts.every(host => getComputedStyle(host).backgroundColor === 'rgba(0, 0, 0, 0)'))).toBe(true)
   await expect(page.getByLabel('SQL IntelliSense', { exact: true })).toHaveText('IntelliSense off')
@@ -129,6 +132,8 @@ try {
   await editorTextbox(page).focus()
   await page.keyboard.press('Control+Space')
   expect(await languageCalls('language.complete')).toHaveLength(0)
+  await checkQueryHintEditor(page, mod)
+  expect(await languageCalls('language.queryHints')).toHaveLength(0)
   await close()
 
   await writeFile(join(control, 'language-enabled'), '')
@@ -146,6 +151,7 @@ try {
   await expect.poll(async () => (await languageCalls('language.complete')).length).toBeGreaterThan(0)
   console.log('Language checks: missing provider is explained, a failed availability check recovers through Ctrl+Space in the same backend generation, and Tab accepts real suggestions.')
 
+  await checkQueryHintHover(page, languageCalls)
   await hover(page, page, 'Customer table (fake language service).')
   await expect.poll(async () => (await languageCalls('language.hover')).length).toBeGreaterThan(0)
 
@@ -277,6 +283,7 @@ try {
   await expect(queryDatabase(page).getByRole('option', { name: 'AppData', exact: true })).toHaveCount(1)
   await queryDatabase(page).selectOption('AppData')
   const tabA = await activeDocumentName(page)
+  await checkSqlServerHints(page, mod, application, languageCalls, idA, failures)
   await suggestAndAccept(page, page, 'CustomerAppData')
   await expect.poll(async () => (await languageCalls('language.complete')).at(-1)?.params.context).toEqual({ providerId: 'sqlserver', connectionId: idA, database: 'AppData' })
   const documentA = (await languageCalls('language.complete')).at(-1).params.documentId
@@ -400,6 +407,7 @@ try {
   await editorTextbox(groupB).focus()
   await expect(queryServer(page)).toHaveValue(idB)
   console.log('Language checks: both split Monaco editors display suggestions and hover from their own document, connection and database.')
+  await checkQueryHintIsolation(page, groupB, groupA, setText)
 
   await writeFile(join(control, 'language-fail'), '')
   await setText(page, groupB, 'Cus')
@@ -486,7 +494,7 @@ try {
   // T-SQL Lightbulb Quick Fix menu (Ctrl+. / ⌘.): verifies Expand SELECT *, Normalize AS Aliases, Qualify Unqualified Columns,
   // and Format Statement at Caret rewrite the editor text cleanly with zero error/warning notifications.
   await setText(page, bottomB, 'SELECT *\nFROM dbo.Orders o')
-  await page.keyboard.press(`${mod}+Home`)
+  await page.keyboard.press(editorDocumentKeys.top)
   await page.keyboard.press(`${mod}+K`)
   await page.keyboard.press(`${mod}+K`)
   await expect(editorSurface(bottomB).locator(part.bookmarkGlyph)).toBeVisible()
@@ -540,6 +548,7 @@ try {
   await launch({ VARIA_TEST_BIGQUERY_ENDPOINT: 'http://127.0.0.1:9/' })
   const bigQueryId = await connectBigQuery()
   await expect(page.getByLabel('SQL IntelliSense', { exact: true })).toHaveText('IntelliSense')
+  await checkBigQueryHints(page, mod, languageCalls, bigQueryId)
   await setText(page, page, 'SELECT * FROM ord')
   await page.keyboard.press('Control+Space')
   await expect(suggestionOption(page, 'orders')).toBeVisible()
@@ -597,7 +606,7 @@ try {
   await expect(qf).toBeHidden()
   await page.keyboard.press(`${mod}+Period`)
   await expect(qf).toBeVisible()
-  await expect(qf).toContainText('Expand SELECT *')
+  await expect(qf.getByText('Expand SELECT *', { exact: true })).toBeVisible()
   await expect(qf).toContainText('Qualify Unqualified Columns')
   await expect(qf).toContainText('Normalize AS Aliases')
   await expect(qf).toContainText('Format Statement at Caret')
@@ -637,6 +646,8 @@ try {
   expect((await languageCalls('language.refresh')).length).toBe(refreshBefore)
   await expect(errorBanner(page)).toHaveCount(0)
   console.log('Language checks: a BigQuery tab completes tables, alias columns and STRUCT fields, hovers a table, and refreshes IntelliSense cleanly.')
+  // A live session can shadow the tab's implicit dataset. Test unqualified expansion before the first job.
+  await checkBigQueryRunHints(page, mod, languageCalls, bigQueryId)
   expect(failures).toEqual([])
   await close()
   console.log('Language-service suite passed.')

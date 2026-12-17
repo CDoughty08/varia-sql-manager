@@ -12,8 +12,9 @@ static class OfflineSuites
     // IDENTITY_ENDPOINT, Store measures the managed heap across forced collections, Scripting sets
     // ScriptingCulture.Override, SessionDisconnect reads the process-wide Monitor.LockContentionCount, BigQuery sets
     // Google's and AWS's environment variables, and SqliteMemory reads SQLite's process-wide memory high-water mark, which
-    // any other suite's SQLite work raises.
-    public static readonly string[] Alone = ["Entra", "ConnectionPrincipal", "Store", "Scripting", "SessionDisconnect", "BigQuery", "SsisCore", "SqliteMemory"];
+    // any other suite's SQLite work raises. Run the SSIS audit's wide-lineage measurement before parallel index builds and
+    // searches compete for CPU. Its internal concurrent saves still run together.
+    public static readonly string[] Alone = ["Entra", "ConnectionPrincipal", "Store", "Scripting", "SessionDisconnect", "BigQuery", "SsisCore", "SsisWave3Audit", "SqliteMemory"];
 
     // Pure in-memory managed suites with zero OS API, P/Invoke, filesystem-write or OS-collation branches.
     // Linux Check and local runs always execute every suite plus the packed pass; macOS and Windows Check set
@@ -120,6 +121,15 @@ static class OfflineSuites
 
     static string Base(string name) => IsPacked(name) ? name[PackedPrefix.Length..] : name;
 
+    // Task.WhenAll waits for other lanes after a fault. Stop watching this suite immediately so
+    // the watchdog cannot replace its original failure with a timeout while those lanes finish.
+    internal static async Task TrackAsync(ConcurrentDictionary<string, long> underWay, string name, long start, Func<Task> run)
+    {
+        underWay[name] = start;
+        try { await run(); }
+        finally { underWay.TryRemove(name, out _); }
+    }
+
     /// <param name="limitMs">How long one suite may run before <paramref name="stuck"/> is told (by default the run exits).</param>
     /// <param name="laneCount">The lanes when not serial (by default <see cref="Lanes"/>).</param>
     public static async Task RunAsync((string Name, Func<Task> Run)[] suites, bool serial, int? limitMs = null, Action<string>? stuck = null, Action<string>? log = null, int? laneCount = null)
@@ -134,9 +144,7 @@ static class OfflineSuites
         async Task Timed(string name)
         {
             var watch = Stopwatch.StartNew();
-            underWay[name] = started.ElapsedMilliseconds;
-            await byName[name]();
-            underWay.TryRemove(name, out _);
+            await TrackAsync(underWay, name, started.ElapsedMilliseconds, byName[name]);
             times[name] = watch.ElapsedMilliseconds;
             log("Offline suite " + name + ": " + watch.ElapsedMilliseconds + " ms");
         }

@@ -57,14 +57,14 @@ internal sealed partial class BigQueryService
             {
                 var detailFetch = ObjectDetails?.NextDetailFetch() ?? 0;
                 var found = await MetadataAsync(connection, BqMethod.RoutinesGet, t => connection.Client.Service.Routines.Get(args.Project, args.Dataset, args.Name).ExecuteAsync(t), budget.Token);
-                ObjectDetails?.RoutineRead(args.ConnectionId, args.Project, args.Dataset, args.Name, found, detailFetch);
-                return MapRoutine(found, args.Name, fullName, watch.ElapsedMilliseconds);
+                var routineDetail = ObjectDetails?.RoutineRead(args.ConnectionId, args.Project, args.Dataset, args.Name, found, detailFetch);
+                return MapRoutine(found, args.Name, fullName, watch.ElapsedMilliseconds, routineDetail);
             }
             var tableFetch = args.Dataset.StartsWith('_') ? 0 : ObjectDetails?.NextDetailFetch() ?? 0;
             var table = await MetadataAsync(connection, BqMethod.TablesGet, t => connection.Client.Service.Tables.Get(args.Project, args.Dataset, args.Name).ExecuteAsync(t), budget.Token);
             // Anonymous temporary result tables live in hidden `_`-prefixed datasets and do not belong in the Search Objects index.
-            if (!args.Dataset.StartsWith('_')) ObjectDetails?.TableRead(args.ConnectionId, args.Project, args.Dataset, args.Name, table, tableFetch);
-            return MapTable(table, args.Name, fullName, watch.ElapsedMilliseconds);
+            var tableDetail = args.Dataset.StartsWith('_') ? null : ObjectDetails?.TableRead(args.ConnectionId, args.Project, args.Dataset, args.Name, table, tableFetch);
+            return MapTable(table, args.Name, fullName, watch.ElapsedMilliseconds, tableDetail);
         }
         catch (Exception) when (entry.Forgotten && !token.IsCancellationRequested)
         {
@@ -85,9 +85,9 @@ internal sealed partial class BigQueryService
         : (text[..(char.IsHighSurrogate(text[MaxDefinition - 1]) ? MaxDefinition - 1 : MaxDefinition)], true);
 
     /// <summary>The columns and nested fields as the index flattens them (Search.BigQueryEntries.FromTable): path, type and description.</summary>
-    internal static (List<BigQueryColumnFact>? Columns, bool? Cut) ColumnFacts(Table table)
+    internal static (List<BigQueryColumnFact>? Columns, bool? Cut) ColumnFacts(Table table, Search.BigQueryDetail? indexed = null)
     {
-        var detail = Search.BigQueryEntries.FromTable(table);
+        var detail = indexed ?? Search.BigQueryEntries.FromTable(table);
         var columns = detail.Columns;
         if (columns.Count == 0) return (null, null);
         static string Bound(string text) => text.Length <= MaxColumnText ? text : text[..(char.IsHighSurrogate(text[MaxColumnText - 2]) ? MaxColumnText - 2 : MaxColumnText - 1)] + "…";
@@ -110,7 +110,7 @@ internal sealed partial class BigQueryService
         return (mapped.Type, mapped.Groups);
     }
 
-    internal static BigQueryProperties MapRoutine(Routine routine, string name, string fullName, long elapsedMs)
+    internal static BigQueryProperties MapRoutine(Routine routine, string name, string fullName, long elapsedMs, Search.BigQueryDetail? indexed = null)
     {
         var type = routine.RoutineType switch
         {
@@ -126,7 +126,7 @@ internal sealed partial class BigQueryService
         var language = FormatRoutineLanguage(routine.Language);
         var determinism = FormatDeterminism(routine.DeterminismLevel);
         var returnType = FormatRoutineReturnType(routine);
-        var rawSignature = Search.BigQueryEntries.FromRoutine(routine).Signature;
+        var rawSignature = (indexed ?? Search.BigQueryEntries.FromRoutine(routine)).Signature;
         var signature = string.IsNullOrEmpty(rawSignature) ? null : Clip(rawSignature, BigQueryPropertiesLimits.FactValue);
         var (arguments, argumentsTruncated) = MapRoutineArguments(routine.Arguments);
         var createdUtc = Time(routine.CreationTime);
@@ -313,7 +313,7 @@ internal sealed partial class BigQueryService
         return (mapped.Type, mapped.Groups);
     }
 
-    internal static BigQueryProperties MapTable(Table table, string name, string fullName, long elapsedMs)
+    internal static BigQueryProperties MapTable(Table table, string name, string fullName, long elapsedMs, Search.BigQueryDetail? indexed = null)
     {
         var type = table.Type switch
         {
@@ -348,7 +348,7 @@ internal sealed partial class BigQueryService
         var expiresUtc = Time(table.ExpirationTime);
         var snapshotTimeUtc = SnapshotTime(table.SnapshotDefinition);
 
-        var (columns, columnsCut) = ColumnFacts(table);
+        var (columns, columnsCut) = ColumnFacts(table, indexed);
         var (schema, schemaTruncated) = MapSchema(table.Schema?.Fields);
         var (definition, definitionCut) = MapDefinition(table);
 

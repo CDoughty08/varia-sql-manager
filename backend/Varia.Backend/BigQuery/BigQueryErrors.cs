@@ -263,7 +263,8 @@ internal static partial class BigQueryErrors
         var position = 0;
         while (position < text.Length)
         {
-            if (char.IsWhiteSpace(text[position])) { position++; continue; }
+            // Match the GoogleSQL lexer when a pasted statement starts with a byte order mark.
+            if (char.IsWhiteSpace(text[position]) || text[position] == '\uFEFF') { position++; continue; }
             if (string.Compare(text, position, "#legacysql", 0, 10, StringComparison.OrdinalIgnoreCase) == 0
                 && (position + 10 == text.Length || !char.IsLetterOrDigit(text[position + 10]) && text[position + 10] != '_')) return true;
             if (text[position] == '#' || text.AsSpan(position).StartsWith("--"))

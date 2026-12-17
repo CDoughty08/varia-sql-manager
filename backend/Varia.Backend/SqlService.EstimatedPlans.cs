@@ -29,11 +29,16 @@ internal sealed partial class SqlService
             cancellation.Token.ThrowIfCancellationRequested();
             entered = estimatedPlans.Wait(0);
             if (!entered) throw new RequestException("BUSY", "Two estimated plans are already being acquired. Try again shortly.");
-            if (args.Mode == "session") return await EstimateSessionAsync(args, batches, cancellation.Token);
-            // CreateConnection installs the identity guard; promote that same owner for the estimated-plan ledger.
-            await using var connection = Owned(CreateConnection(args.ConnectionId, args.Database, stateful: true), args.ConnectionId);
-            await Open(connection, cancellation.Token);
-            return await EstimatedPlanCapture.ReadAsync(connection, batches, args.StartLine, cancellation.Token);
+            EstimatedPlanResult result;
+            if (args.Mode == "session") result = await EstimateSessionAsync(args, batches, cancellation.Token);
+            else
+            {
+                // CreateConnection installs the identity guard; promote that same owner for the estimated-plan ledger.
+                await using var connection = Owned(CreateConnection(args.ConnectionId, args.Database, stateful: true), args.ConnectionId);
+                await Open(connection, cancellation.Token);
+                result = await EstimatedPlanCapture.ReadAsync(connection, batches, args.StartLine, cancellation.Token);
+            }
+            return await EstimateScopeAsync(args, batches, result, cancellation.Token);
         }
         catch (Exception error) when (cancellation.IsCancellationRequested && error is OperationCanceledException or Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
         {
@@ -56,6 +61,21 @@ internal sealed partial class SqlService
             queries.TryRemove(new(args.RequestId, running));
             if (entered) estimatedPlans.Release();
         }
+    }
+
+    // The request owns the entire compilation. Only one proved statement with one document can
+    // be attributed more narrowly. Never match Showplan text, which may differ from submitted SQL.
+    internal static async Task<EstimatedPlanResult> EstimateScopeAsync(EstimatedPlanArgs args, List<EstimatedPlanScript.Batch> batches,
+        EstimatedPlanResult result, CancellationToken token)
+    {
+        if (!args.ObserveScope || result.Plans.Count == 0 || args.Sql.Length > ResultNames.MaxParseChars || token.IsCancellationRequested) return result;
+        var statement = result.Plans is [{ BatchNumber: 1, Iteration: 1 }] && batches is [{ Database: null } one]
+            ? await QueryRunEvidence.SqlAsync(args.Sql, [one.Source], token) : null;
+        if (token.IsCancellationRequested) return result;
+        var scope = statement is { Kind: "select" or "dml" }
+            ? new EstimatedPlanScope(args.RequestId, statement.Start, statement.End, false)
+            : new EstimatedPlanScope(args.RequestId, 0, args.Sql.Length, true);
+        return result with { Scope = scope };
     }
 
     private async Task<EstimatedPlanResult> EstimateSessionAsync(EstimatedPlanArgs args, List<EstimatedPlanScript.Batch> batches, CancellationToken token)
