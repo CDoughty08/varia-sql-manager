@@ -796,7 +796,7 @@ listers; nothing in it runs a job.
   principal's **Starred projects** (persisted per verified Google principal in `bigquery-connections.json`, mirroring
   BigQuery Studio's explorer starring UX without altering connection identity), then **session-only (unstarred) projects**
   added when Search Objects' Reveal navigates to an unstarred project or when an open BigQuery query tab references another
-  project. Right-click a connection node (or use the palette's **BigQuery: Star a Project…**) to star any accessible
+  project; starred and session projects each list by name. Right-click a connection node (or use the palette's **BigQuery: Star a Project…**) to star any accessible
   project (`bigquery.connectionProjects`) or type any public/dataset-ACL project id such as `bigquery-public-data`
   (typed project ids are verified for existence and access via a free `datasets.list` check before starring). Click a
   non-billing project row's star button (or right-click **Star Project** / **Unstar Project**) to toggle persistence;
