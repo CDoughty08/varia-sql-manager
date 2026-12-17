@@ -1228,6 +1228,8 @@ internal static class GoogleSqlParser
                                 columns = ParseSetOperationColumnList();
                             }
                         }
+                        if (mode is not null && (colMatch.Count == 0 || colMatch[0].IsKeyword("STRICT")))
+                            throw Fail(GoogleSqlDiagnosticCode.UnexpectedToken, "Expected BY NAME or CORRESPONDING after a mode prefix.");
                         var right = ParseQueryTerm();
                         var orderBy = Current.IsKeyword("ORDER") ? ParseOrderByClause() : null;
                         var limit = Current.IsKeyword("LIMIT") ? ParseLimitClause() : null;
@@ -1250,8 +1252,8 @@ internal static class GoogleSqlParser
         {
             var open = ConsumeKind(GoogleSqlTokenKind.OpenParen, GoogleSqlTokenRole.Punctuation, "'('");
             var cols = ParseIdentifierList(GoogleSqlTokenRole.ColumnIdentifier);
-            if (cols.Count == 0)
-                throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Expected at least one column in the set operation's column list.");
+            if (cols.Count == 0 || cols[^1].TrailingComma is not null)
+                throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Expected a column name in the matching list.");
             var close = ConsumeKind(GoogleSqlTokenKind.CloseParen, GoogleSqlTokenRole.Punctuation, "')'");
             return new(open, cols, close);
         }
@@ -1776,8 +1778,12 @@ internal static class GoogleSqlParser
         GoogleSqlTableExpression ParseTablePrimary()
         {
             var primary = ParseTablePrimaryCore();
+            // Each postfix operator wraps the preceding table, adding a level for downstream visitors.
+            var depth = _depth;
             while (IsPivotOperatorStart() || IsMatchRecognizeStart())
             {
+                if (++depth > _maxDepth)
+                    throw Fail(GoogleSqlDiagnosticCode.NestingDepthExceeded, $"Maximum nesting depth of {_maxDepth} exceeded.");
                 primary = Current.IsKeyword("PIVOT") ? ParsePivotOperator(primary)
                     : Current.IsKeyword("UNPIVOT") ? ParseUnpivotOperator(primary)
                     : ParseMatchRecognizeOperator(primary);

@@ -20,6 +20,9 @@ docs/architecture.md or docs/testing.md; add a line here only when an agent woul
 - `npm run dev`: Debug backend build, then electron-vite with renderer hot reload. Restart after C# changes.
 - `npm run check`: typecheck, Release .NET checks, vitest and production build as concurrent lanes (`scripts/check.mjs`).
   Run before every commit.
+- Prefer the [SSH worker](docs/testing.md#optional-ssh-worker) for builds, `npm run check`, offline tests and WSL
+  smoke suites to keep the workstation responsive. Check `VARIA_TEST_SSH_HOST` in the process and Windows user
+  environment before starting heavy local work.
 - `npm run test:smoke`: the Electron suites (needs the Release backend and `out/` from `npm run check`, or
   `npm run build:smoke`). Headless Linux: `xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:smoke`.
   `npm run test:electron` runs `check` then `test:smoke`.
@@ -122,7 +125,7 @@ After changing a catalogue, regenerate its outputs with the matching command and
 For a user-facing feature or behavior change, update the affected docs and guides in the same PR, along with
 CHANGELOG.md's Unreleased summary, or explain concretely why no documentation changes are needed. Published release
 records are frozen: feature PRs do not add their work to an older release (docs/release-notes.md has the process).
-Keep guidance for both Codex and Claude here; AGENTS.md delegates to this file.
+Keep shared guidance for Claude, Codex and Gemini here. AGENTS.md points here and GEMINI.md imports this file.
 
 Keep the docs lean:
 - README.md is a short project overview (highlights, install, quick start, links). Feature detail goes in the area's

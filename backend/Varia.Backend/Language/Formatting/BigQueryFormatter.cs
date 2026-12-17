@@ -122,7 +122,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     HadParseErrors: hadParseErrors,
                     ParseErrorMessage: firstErrorMessage);
             }
-            catch (SqlFormatOutputLimitException ex)
+            catch (Exception ex) when (ex is BqStackDepthExceededException or SqlFormatOutputLimitException)
             {
                 ctx.FlushMetrics();
                 return new DialectFormatOutput(
@@ -1257,6 +1257,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         Stack<(GoogleSqlNode Node, ScopedNameSet? SelectAliases, ScopedNameSet? CteNames, HashSet<string>? TableQualifiers, ScopedNameSet? VisibleRangeVars)> stack,
         ScopedNameSet? accumulateInto = null)
     {
+        BqFormatContext.EnsureStack();
         // H3: Flatten left-leaning JOIN chain with ctx.Tick() and mutate ONE ScopedNameSet per FROM clause in O(N) time/memory!
         var chain = new List<(GoogleSqlJoinTableExpression? Join, GoogleSqlTableExpression Table)>();
         var reversed = new List<(GoogleSqlJoinTableExpression Join, GoogleSqlTableExpression Right)>();

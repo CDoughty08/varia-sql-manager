@@ -2,6 +2,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { workbenchFixture } from './fixtures/workbench'
 import { outputBounds, outputGeometry } from '../src/renderer/src/results/QuerySplit'
+import { revealRunGrid } from '../src/renderer/src/contributions/output'
+import { stackReveals } from '../src/renderer/src/grid/result-picker'
+import { descriptor, summaryOf } from './fixtures/results'
 
 const cleanups: (() => void)[] = []
 afterEach(() => { while (cleanups.length) cleanups.pop()!() })
@@ -18,6 +21,30 @@ function fixture() {
 }
 
 describe('query output', () => {
+  it.each(['tabs', 'stacked'])('rechecks an observed grid across reveal and delayed mount in %s', async layout => {
+    const f = fixture()
+    const { b, results, output } = f
+    results.begin(b, 'one')
+    await results.finish(b, 'one', { summary: summaryOf([descriptor(7, { index: 0 })]) })
+    const make = () => ({ descriptor: { generation: 1, resultId: 7 }, handle: { getSnapshot: () => ({ state: 'complete' }) } })
+    let entry = make(), current = true
+    vi.spyOn(results, 'currentEntry').mockImplementation(() => entry as never)
+    const focus = vi.spyOn(results, 'focusEntry').mockImplementation(() => {})
+    const host = { ...f, settings: { getSnapshot: () => ({ values: { 'queryResults.grid.layout': layout } }) } } as never
+    const reveal = () => revealRunGrid(host, b, 'entry', () => current)
+    expect(reveal()).toBe(true)
+    expect(focus).toHaveBeenCalledWith(b, 'entry')
+    expect(stackReveals.take(b)).toBe(layout === 'stacked' ? 'entry' : undefined)
+    expect(reveal()).toBe(true)
+    current = false
+    expect(stackReveals.take(b)).toBeUndefined()
+    expect(reveal()).toBe(false)
+    current = true
+    vi.spyOn(output, 'reveal').mockImplementationOnce(() => { entry = make(); return true })
+    expect(reveal()).toBe(false)
+    expect(focus).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps automatic reveals, hidden changes and notes local, even when a different document is active', () => {
     const { documents, results, output, events, a, b } = fixture()
     expect(output.get(a).shown).toBe(false)

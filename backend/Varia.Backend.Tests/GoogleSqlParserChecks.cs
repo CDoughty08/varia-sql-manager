@@ -1158,6 +1158,12 @@ internal static class GoogleSqlParserChecks
             var match = ParseAndAssertRoundTrip("SELECT * FROM t MATCH_RECOGNIZE (PARTITION BY a ORDER BY ts MEASURES COUNT(*) AS n PATTERN (x y+ z{1,3}) DEFINE y AS y.v > x.v) AS mr", "MATCH_RECOGNIZE");
             check(FromSource(match) is GoogleSqlMatchRecognizeTableExpression { Source: GoogleSqlTableReference { Alias: null }, Alias: not null, BodyTokens.Count: > 10 },
                 "MATCH_RECOGNIZE parses as an operator on its source with its body kept as tokens");
+            var operatorChain = "SELECT * FROM t" + string.Concat(Enumerable.Repeat(" UNPIVOT (v FOR k IN (a, b))", 24)) + "; SELECT 1;";
+            var boundedChain = ParseAndAssertRoundTrip(operatorChain, "table operator depth", expectClean: false, options: new(MaxNestingDepth: 16));
+            check(boundedChain.Statements is [GoogleSqlUnparsedStatement, GoogleSqlQueryStatement]
+                && boundedChain.Diagnostics.Any(d => d.Code == GoogleSqlDiagnosticCode.NestingDepthExceeded),
+                "A long chain of table operators reaches the nesting limit and preserves its sibling");
+
             var matchAlias = ParseAndAssertRoundTrip("SELECT match_recognize FROM t match_recognize", "MATCH_RECOGNIZE as a plain alias");
             check(FromSource(matchAlias) is GoogleSqlTableReference { Alias: not null }, "MATCH_RECOGNIZE without a parenthesis stays an implicit alias");
 

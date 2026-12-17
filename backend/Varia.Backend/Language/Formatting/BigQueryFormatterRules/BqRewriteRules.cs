@@ -461,7 +461,15 @@ internal static class BqRewriteRules
         {
             if (cur is GoogleSqlWithQueryExpression withQ) { cur = withQ.Body; continue; }
             if (cur is GoogleSqlParenthesizedQueryExpression parenQ) { cur = parenQ.Inner; continue; }
-            if (cur is GoogleSqlSetOperationExpression setQ) { cur = setQ.Left; continue; }
+            if (cur is GoogleSqlSetOperationExpression setQ)
+            {
+                // A matching list, a mode prefix or plain CORRESPONDING can change the set of names.
+                // A discarded name may still refer to a correlated outer column.
+                if (setQ.ColumnList is not null || setQ.ModeKeywords is not null ||
+                    setQ.ColumnMatchKeywords is [var first] && first.IsKeyword("CORRESPONDING")) return null;
+                cur = setQ.Left;
+                continue;
+            }
             break;
         }
         if (cur is not GoogleSqlSelectExpression sel)

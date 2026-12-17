@@ -589,6 +589,17 @@ internal static class BigQueryFormatterChecks
                 && qualCte.Report.AmbiguousColumns.Count == 0,
                 $"qualifyColumns (with metadata) resolves unambiguous CTE columns from AST (got:\n{qualCte.FormattedSql})");
 
+            foreach (var match in new[] { "UNION ALL CORRESPONDING", "INNER UNION ALL BY NAME", "UNION ALL BY NAME ON (k)" })
+            {
+                var correlated = Fmt(
+                    $"WITH c AS (SELECT 1 AS k, 2 AS id {match} SELECT 3 AS k) SELECT (SELECT id FROM c LIMIT 1) FROM t1;",
+                    options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false },
+                    metadata: testCatalog);
+                check(!correlated.Aborted && correlated.Report.Verified && correlated.Report.SkippedSpans.Count == 0
+                    && !correlated.FormattedSql.Contains("c.id", StringComparison.OrdinalIgnoreCase),
+                    $"A column excluded by {match} still binds to the outer scope");
+            }
+
             var qualAmb = Fmt(
                 "SELECT id, id FROM t1 AS a JOIN t2 AS b ON a.k = b.k;",
                 options: new { qualifyColumns = "qualify", colLayout = "inline", nlAfterSelect = false },

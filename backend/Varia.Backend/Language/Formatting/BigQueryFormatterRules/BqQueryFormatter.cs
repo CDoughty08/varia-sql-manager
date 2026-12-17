@@ -1954,6 +1954,7 @@ internal static class BqQueryFormatter
 
     public static Doc FormatTablePrimary(BqFormatContext ctx, GoogleSqlTableExpression expr, BqQueryScope? scope, GoogleSqlToken? prevTok = null)
     {
+        BqFormatContext.EnsureStack();
         switch (expr)
         {
             case GoogleSqlTableReference tr:

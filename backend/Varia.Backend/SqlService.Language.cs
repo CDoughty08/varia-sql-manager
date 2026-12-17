@@ -659,6 +659,42 @@ internal sealed partial class SqlService
         return context.Database ?? DatabaseOf(context.ConnectionId, text);
     }
 
+    // This is a passive reader. Resolve the handle from live state, never from the provider supplied by the editor.
+    private string? QueryHintTarget(LanguageContext context)
+    {
+        if (context.ConnectionId is not { } id) return null;
+        var isBigQuery = bigQuery.Owns(id);
+        if (!isBigQuery && !connections.ContainsKey(id))
+            throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+        if (context.ProviderId != (isBigQuery ? Providers.BigQuery : Providers.SqlServer))
+            throw new RequestException("UNSUPPORTED_PROVIDER", "The connection belongs to a different provider.");
+        if (isBigQuery)
+        {
+            var billing = ((IBigQueryIndexSource)bigQuery).BillingProject(id);
+            if (context.Project is not null && context.Project != billing)
+                throw new RequestException("INVALID_PARAMS", "The project does not match the connection.");
+            return billing;
+        }
+        var home = LanguageActiveDatabase(context with { Database = null });
+        if (context.Database is { } database && database != home && Profile(id).Contained)
+            throw new RequestException("INVALID_PARAMS", "The database is outside this connection's scope.");
+        return context.Database ?? home;
+    }
+
+    private void BindTsqlQueryHints(QueryHintRequest request, string? target, IndexLookup? lookup, QueryHintBuilder facts, CancellationToken token)
+    {
+        TsqlQueryHintCatalog? catalog = null;
+        if (lookup is not null && request.Context.ConnectionId is { } id && profiles.TryGetValue(id, out var profile))
+        {
+            // A database drop can redirect this handle to master. SCHEMA_NAME() was probed only at connect.
+            var home = homes.GetValueOrDefault(id);
+            var schema = BindingRevisionOf(id) == 0 ? profile.DefaultSchema : null;
+            catalog = new(lookup, home, schema, profile.Contained,
+                read => search.SqlHintsStale(id, read), facts, token);
+        }
+        new TsqlQueryHints(request, target, catalog, facts, token).Bind();
+    }
+
     /// <summary>Refreshes Search Objects index metadata for the query's connection and database on Ctrl+Shift+R.
     /// Works across all authentication modes including Microsoft Entra ID using Varia's own connection pool.</summary>
     internal async Task<bool> RefreshLanguageIndexAsync(LanguageContext context, CancellationToken token)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { defaultSettings, settingKeys, settingsLimits } from '../src/shared/settings/catalog'
-import { parseStoredSettings, settingsPatchSchema, settingsStateSchema, settingsValuesSchema, storedSettings, withDefaults } from '../src/shared/settings/schema'
+import { guardedSettingsPatchSchema, parseStoredSettings, settingsPatchSchema, settingsStateSchema, settingsValuesSchema, storedSettings, withDefaults } from '../src/shared/settings/schema'
 
 const patch = (value: unknown) => settingsPatchSchema.safeParse(value).success
 
@@ -17,6 +17,19 @@ describe('settings schemas', () => {
     expect(patch({ 'queryExecution.executionTimeout': 7, 'textEditor.sql.wordWrap': true, 'textEditor.sql.tabs': 'spaces' })).toBe(true)
     expect(patch({ 'queryExecution.executionTimeout': null })).toBe(true)
     expect(patch({ 'objectExplorer.scripting.targetServerVersion': '170' })).toBe(true)
+  })
+  it('requires a concrete saved value for every guarded key including resets, with no extra keys', () => {
+    const key = 'textEditor.sql.tabSize'
+    const patch = { [key]: null, 'textEditor.sql.wordWrap': true }
+    const expected = { [key]: 2, 'textEditor.sql.wordWrap': false }
+    expect(guardedSettingsPatchSchema.parse({ patch, expected })).toEqual({ patch, expected })
+    for (const invalid of [
+      undefined, null, {}, { [key]: 2 }, { [key]: 2, 'textEditor.sql.lineNumbers': true },
+      { ...expected, 'textEditor.sql.lineNumbers': true }, { ...expected, 'future.key': 1 },
+      ...[undefined, null, '2', 0, 2.5].map(value => ({ ...expected, [key]: value }))
+    ]) expect(guardedSettingsPatchSchema.safeParse({ patch, expected: invalid }).success).toBe(false)
+    for (const invalid of [{ patch }, { expected }, { patch, expected, extra: true }, { patch: {}, expected: {} },
+      { patch: { ...patch, [key]: undefined }, expected }]) expect(guardedSettingsPatchSchema.safeParse(invalid).success).toBe(false)
   })
   it('rejects unknown keys, wrong types, out-of-range or fractional integers, unknown enum values, and an empty patch', () => {
     for (const value of [

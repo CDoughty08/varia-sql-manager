@@ -144,6 +144,7 @@ export class ConnectionService extends SnapshotStore<readonly LiveConnection[]> 
     for (const change of accepted) {
       const info = this.metadata.get(change.targetId)
       if (info?.id === change.handle.id && info.generation === change.handle.generation) this.metadata.set(change.targetId, { ...info, authentication: change.authentication,
+        ...change.bindingRevision !== undefined ? { bindingRevision: change.bindingRevision } : {},
         database: isBigQueryTarget(change.options) ? change.options.dataset ?? '' : change.options.database || info.database })
     }
     if (accepted.length) this.refresh()
