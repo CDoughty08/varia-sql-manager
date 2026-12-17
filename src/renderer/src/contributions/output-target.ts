@@ -22,10 +22,11 @@ type Sources = Pick<Workbench, 'documents' | 'results' | 'menuTargets'>
  *  and the editor, would close the popovers its prompt set aside (a column's value list that asks among them). */
 const paneCommands: ReadonlySet<CommandId> = new Set<CommandId>(['window.results', 'window.messages', 'window.plan', 'window.statistics', 'view.toggleResultsPane', 'view.toggleOutputPosition', 'window.switchPane'])
 
-/** Execute and Execute Current Statement: while a windowed result's work (sort, filter, value list, sample) asks, a new run
+/** Execute, Execute Current Statement and query hints that can start a run share the same guard.
+ *  While a windowed result's work (sort, filter, value list, sample) asks, a new run
  *  would ask behind it with the same title, and a Run meant for the run would bill the work instead. A run's own prompt
  *  holds them anyway (the query runs). */
-const runCommands: ReadonlySet<CommandId> = new Set<CommandId>(['query.execute', 'query.executeStatementAtCaret'])
+const runCommands: ReadonlySet<CommandId> = new Set<CommandId>(['query.execute', 'query.executeStatementAtCaret', 'editor.inspectQueryHints', 'editor.activateQueryHint', 'editor.previewQueryCte'])
 
 /** Whether a Query Output, pane or run command's query waits behind its own prompt (safety, Run Mode or cost), which then takes the focus:
  *  its output waits, inert, as it was, and opens nothing over the prompt, as its editor's commands go to the prompt

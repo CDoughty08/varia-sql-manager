@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { pendingFocusedWindow } from '../src/renderer/src/core/focus'
 import { bindExplorerDrop, dropIntoEditor, explorerDragType, explorerServerDragType, maxDropText, parseExplorerDrop, serverDragOf, type DropEditor, type DropEvent } from '../src/renderer/src/explorer/drop'
 
 interface Position { lineNumber: number; column: number }
@@ -100,10 +101,16 @@ describe('dropping on the query editor', () => {
   it('foregrounds the owning popout OS window before focusing the editor on drop', () => {
     const { editor, container, log } = fakeEditor()
     const focusWin = vi.fn(() => { log.push('window.focus') })
-    Object.assign(container, { ownerDocument: { defaultView: { closed: false, focus: focusWin } } })
-    expect(dropIntoEditor(editor, dropEvent(payload('[dbo].[Orders]')))).toBe(true)
-    expect(focusWin).toHaveBeenCalledOnce()
-    expect(log.slice(-2)).toEqual(['window.focus', 'focus'])
+    const popout = { closed: false, focus: focusWin }
+    Object.assign(container, { ownerDocument: { defaultView: popout } })
+    try {
+      expect(dropIntoEditor(editor, dropEvent(payload('[dbo].[Orders]')))).toBe(true)
+      expect(focusWin).toHaveBeenCalledOnce()
+      expect(log.slice(-2)).toEqual(['window.focus', 'focus'])
+      expect(pendingFocusedWindow()).toBe(popout)
+    } finally { popout.closed = true }
+    // The next command in this worker must use its own window.
+    expect(pendingFocusedWindow()).toBeUndefined()
   })
 })
 

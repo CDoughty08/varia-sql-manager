@@ -19,6 +19,7 @@ import {
 } from '../../../shared/formatting'
 import type { ThemeState } from '../../../shared/theme/types'
 import Icon from '../Icon'
+import { skippedSpansOnShownLines } from '../services/sql-formatting'
 import StateChipPopover from '../kit/StateChipPopover'
 
 export type PreviewSourceMode = 'tsqlSample' | 'bqSample' | 'currentEditor' | 'custom'
@@ -566,6 +567,11 @@ export default function SqlFormattingPreview({
   const effectiveOutput = matchedResult && !matchedResult.aborted ? matchedResult.formattedSql : sourceSql
   const report = matchedResult?.report
   const aborted = matchedResult?.aborted === true
+  // The report names lines of the text shown beside it, not of the source.
+  const shownSkippedSpans = useMemo(
+    () => report ? skippedSpansOnShownLines(sourceSql, effectiveOutput, report.skippedSpans, aborted) : [],
+    [report, sourceSql, effectiveOutput, aborted]
+  )
   const isTruncated = cappedSource.truncated
   // Scope last-run editor report strictly to Current Editor SQL for the matching document & version (SF4).
   const activeModelVersion = activeEditorModel && !activeEditorModel.isDisposed?.() && typeof activeEditorModel.getAlternativeVersionId === 'function'
@@ -796,7 +802,7 @@ export default function SqlFormattingPreview({
               <div className="sql-fmt-report-section">
                 <span className="sql-fmt-report-label">Skipped / fmt: off / parse-error spans ({report.skippedSpans.length})</span>
                 <ul className="sql-fmt-report-list">
-                  {report.skippedSpans.map((span, idx) => (
+                  {shownSkippedSpans.map((span, idx) => (
                     <li key={`${span.kind}-${span.startLine}-${idx}`}>
                       <strong>{span.kind}</strong> L{span.startLine}–{span.endLine}: {span.reason}
                     </li>

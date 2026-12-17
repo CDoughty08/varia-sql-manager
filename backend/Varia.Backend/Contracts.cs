@@ -80,7 +80,7 @@ internal sealed record QueryArgs(string ConnectionId, string SessionId, string? 
     long? MaximumBytesBilled = null, bool? Prices = null, int StartColumn = 1, string? Residence = null, int? WindowCacheMiB = null, BigQuery.BigQueryPreviewTarget? Preview = null,
     string? JobKey = null, bool NoDefaultDataset = false, bool NoSession = false, int? MaxTextChars = null, int? MaxDocumentChars = null, int? MaxBinaryBytes = null, bool ProbeTransactionFallback = false,
     bool ReadOnly = false, bool AllowDeclareInReadOnly = false, IReadOnlyList<LineMapSegment>? LineMap = null,
-    IReadOnlyList<BigQuery.BigQueryQueryParameterDto>? Parameters = null);
+    IReadOnlyList<BigQuery.BigQueryQueryParameterDto>? Parameters = null, QueryRunHints? RunHints = null);
 /// <summary>query.parse: SQL Server syntax-only parse (SET PARSEONLY ON) on an isolated non-pooled connection.</summary>
 internal sealed record QueryParseArgs(string ConnectionId, string SessionId, string RequestId, string Database, string Sql, int StartLine = 1);
 internal sealed record QueryParseResult(string Status, List<MessageEntry> Messages, bool MessagesTruncated, int CompletedBatches, int TotalBatches,
@@ -226,7 +226,8 @@ internal sealed record QueryResult(List<ResultDescriptor> ResultSets, int Discar
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? TranCount = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TranState = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? XactState = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? TranOpenedAt = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? TranOpenedAt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] QueryRunProof? RunProof = null);
 
 internal sealed record MultiQueryTargetArgs(string TargetKey, string ConnectionId, string Label, string? Environment = null, string? Database = null,
     string? Dataset = null, long? MaximumBytesBilled = null, bool NoDefaultDataset = false);
@@ -602,9 +603,11 @@ internal sealed record DependenciesResult(List<PeekDependency> Items, long Elaps
 /// (ObjectIndexLimits.MinMemoryMiB..MaxMemoryMiB); it applies from this build on, and absent leaves the limit as it is.</summary>
 /// <summary>Refresh (BigQuery, with Scope and without MissingOnly): the scoped read is one the user asked for (Ctrl+Shift+R, Object
 /// Explorer's Refresh), which may write again a dataset the saved index flagged too large; an automatic scoped read never does.</summary>
+/// <summary>SkipShortLived (BigQuery only, SQL Server refuses it): Options' objectExplorer.search.bigQuerySkipShortLived, leaving out tables
+/// made to expire within 24 hours of their creation; it is one backend-wide value that applies from this build on, and absent leaves it as it is.</summary>
 internal sealed record ObjectIndexArgs(string ConnectionId, string RequestId, bool? Definitions = null, List<string>? StarredProjects = null, bool? AllProjects = null,
     BigQueryIndexScope? Scope = null, bool? Stale = null, BigQueryBulkArgs? Bulk = null, int? MaxProjects = null, bool? MissingOnly = null, int? MemoryLimitMiB = null,
-    string? Database = null, bool? CheckAll = null, bool? Refresh = null);
+    string? Database = null, bool? CheckAll = null, bool? Refresh = null, bool? SkipShortLived = null);
 /// <summary>A BigQuery refresh's scope: a project, or one of its datasets.</summary>
 internal sealed record BigQueryIndexScope(string Project, string? Dataset = null);
 /// <summary>The bulk path's locations, as bigquery.indexEstimate answered them; the cap every job carries (a connection's own wins); and
@@ -640,11 +643,13 @@ internal sealed record ObjectIndexSkip(string Database, string Code, string Mess
 /// KeyReset is IndexStoreStatus's, for the index line. OnDiskUnits counts stub-only units searched on disk (past the names cap);
 /// LeftOutUnits counts units with non-memory left-out parts (distinct from memory-cut LeftOut definitions) with LeftOutCauses
 /// naming the distinct causes ("diskSpace", "diskLimit", "damage", "namesBound"); StoreState carries a store-level
-/// problem ("heldElsewhere", "damaged", "unavailable"). Each absent when zero/none.</summary>
+/// problem ("heldElsewhere", "damaged", "unavailable"). ShortLivedLeftOut (BigQuery) counts the short-lived tables the held datasets'
+/// last listings left out, by Options' choice rather than for want of room. Each absent when zero/none.</summary>
 internal sealed record ObjectIndexStatus(string State, int Databases, int Indexed, int Objects, int Modules, int Cut, List<ObjectIndexSkip> Skipped, bool Definitions, string? BuiltAt = null,
     string? Provider = null, string? Phase = null, List<string>? NamesOnly = null, BigQueryBulkStatus? Bulk = null, int? Projects = null, long? StaleMark = null, bool? Stopped = null,
     int? LeftOut = null, int? LeftOutIn = null, string? SavedAt = null, string? ReadAt = null, bool? Saved = null, string? CheckedAt = null, bool? Checking = null,
-    int? Stale = null, int? Unverified = null, bool? KeyReset = null, int? OnDiskUnits = null, int? LeftOutUnits = null, List<string>? LeftOutCauses = null, string? StoreState = null);
+    int? Stale = null, int? Unverified = null, bool? KeyReset = null, int? OnDiskUnits = null, int? LeftOutUnits = null, List<string>? LeftOutCauses = null, string? StoreState = null,
+    int? ShortLivedLeftOut = null);
 internal sealed record ObjectIndexResult(ObjectIndexStatus Status, long ElapsedMs);
 /// <summary>explorer.indexStatus: what a connection's index holds now, without building or searching.</summary>
 internal sealed record ObjectIndexStatusArgs(string ConnectionId);
@@ -908,7 +913,7 @@ internal sealed record LanguageLookupItem(string Name, string Kind, string? Subt
 /// <summary>An object's facts: Detailed is false until the index has read its details (columns, size, layout).</summary>
 internal sealed record LanguageLookupObject(string Name, string Kind, string? Subtype, bool Detailed, long? Rows = null, long? Bytes = null, string? Partitioning = null,
     string? Clustering = null, string? Signature = null, BigQueryShardsDto? Shards = null, bool? ColumnsCut = null, DateTime? Modified = null, string? Description = null,
-    bool? RequirePartitionFilter = null, bool? Ambiguous = null);
+    bool? RequirePartitionFilter = null, bool? Ambiguous = null, bool? StarVisibilityKnown = null, string[]? RequestPath = null);
 /// <summary>language.hydrate: free on-demand REST tables.get / routines.get hydration of referenced BigQuery objects into the in-memory index under the shared memory budget.</summary>
 internal sealed record LanguageHydrateTarget(string Project, string Dataset, string Name, string? Kind = null, bool? AllowExternal = null);
 internal sealed record LanguageHydrateArgs(string ConnectionId, List<LanguageHydrateTarget> Targets);
@@ -917,7 +922,8 @@ internal sealed record LanguageHydrateResult(List<LanguageHydrateOutcome> Outcom
 internal sealed record LanguageParseError(int Line, int Column, int Number, string Message);
 internal sealed record LanguageParseResult(IReadOnlyList<LanguageParseError> Errors, bool Truncated);
 /// <summary>language.classifySafety (QOL-02): static safety &amp; read-only classification for T-SQL and GoogleSQL scripts.</summary>
-internal sealed record ClassifySafetyArgs(string Sql, string? Dialect = null, string? ConnectionId = null, int StartLine = 1, bool AllowDeclareInReadOnly = false);
+internal sealed record ClassifySafetyArgs(string Sql, string? Dialect = null, string? ConnectionId = null, int StartLine = 1,
+    bool AllowDeclareInReadOnly = false, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? CtePreviewRows = null);
 internal sealed record ClassifiedStatement(
     string Category,
     string Kind,
@@ -931,7 +937,8 @@ internal sealed record ClassifiedStatement(
     string Summary,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetName = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReadOnlyReason = null);
-internal sealed record ClassifySafetyResult(string Dialect, IReadOnlyList<ClassifiedStatement> Statements, bool HasSyntaxErrors, bool ReadOnlySafe);
+internal sealed record ClassifySafetyResult(string Dialect, IReadOnlyList<ClassifiedStatement> Statements, bool HasSyntaxErrors, bool ReadOnlySafe,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? VerifiedCteRead = null);
 /// <summary>Compact line-mapping segment translating effective (synthesized) SQL lines back to 1-based source editor lines.
 /// Bounded to <see cref="QueryMessages.MaxLineMapSegments"/> (256) segments in both Zod and C#.</summary>
 internal sealed record LineMapSegment(
@@ -987,7 +994,23 @@ internal sealed record FormatSqlArgs(
     string? RequestId = null);
 internal sealed record FormatSqlInactiveRule(string Rule, string Reason);
 internal sealed record FormatSqlConflict(string Rule, string Message);
-internal sealed record FormatSqlSkippedSpan(string Kind, int StartLine, int EndLine, string Reason);
+/// <summary>
+/// A span left unformatted. <c>StartLine</c>/<c>EndLine</c> are the source document's lines; <c>FormattedStartLine</c>/
+/// <c>FormattedEndLine</c>, when known, are the lines the span occupies in <c>FormattedSql</c>. The rest never leave the
+/// backend: <c>OutputAnchorId</c> names the verbatim text a dialect formatter printed for the span
+/// (<see cref="Varia.Backend.Language.Formatting.Doc.AnchoredVerbatim"/>), and <c>OutputStartLine</c>/<c>OutputEndLine</c>
+/// are where the printer put it, lines of that formatter's own output, before the service maps them onto the document.
+/// </summary>
+internal sealed record FormatSqlSkippedSpan(
+    string Kind,
+    int StartLine,
+    int EndLine,
+    string Reason,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? FormattedStartLine = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? FormattedEndLine = null,
+    [property: JsonIgnore] int OutputAnchorId = 0,
+    [property: JsonIgnore] int? OutputStartLine = null,
+    [property: JsonIgnore] int? OutputEndLine = null);
 internal sealed record FormatSqlClassCounts(int Layout, int Casing, int Normalize, int Rewrite);
 internal sealed record FormatSqlReport(
     bool Verified,

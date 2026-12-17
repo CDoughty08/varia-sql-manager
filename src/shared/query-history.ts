@@ -59,6 +59,7 @@ export const queryHistoryRecordSchema = z.object({
 }).strict()
 
 export const queryHistoryListSchema = z.object({
+  entryId: queryHistoryEntryIdSchema.optional(),
   search: z.string().max(queryHistoryLimits.searchChars).optional(),
   dialect: queryHistoryDialectSchema.optional(),
   server: z.string().max(queryHistoryLimits.serverChars).optional(),
@@ -85,6 +86,12 @@ export const queryHistoryDeleteSchema = z.object({
 export const queryHistoryClearSchema = z.object({
   keepPinned: z.boolean().optional()
 }).strict().optional()
+
+export interface QueryHistoryClearResult {
+  readonly deleted: number
+  /** Only Keep Pinned needs to distinguish the removed entries from those still available. */
+  readonly deletedIds?: readonly string[]
+}
 
 export interface QueryHistoryEntry {
   readonly id: string

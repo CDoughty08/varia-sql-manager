@@ -998,7 +998,7 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
     // behind it with the same title. Another query's run is not held.
     const other = f.documents.create('Other.sql', 'SELECT 2', 'master')
     f.documents.activate(doc.id)
-    for (const id of ['query.execute', 'query.executeStatementAtCaret'] as const) {
+    for (const id of ['query.execute', 'query.executeStatementAtCaret', 'editor.inspectQueryHints', 'editor.activateQueryHint', 'editor.previewQueryCte'] as const) {
       document.body.focus()
       expect(outputHeld(f, id), id).toBe(true)
       expect(outputHeld(f, id, { tabId: doc.id }), id).toBe(true)

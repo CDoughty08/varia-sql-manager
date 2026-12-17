@@ -13,9 +13,10 @@ internal sealed partial class BigQueryService : IBigQueryIndexSource
 {
     /// <summary>One index read's own deadline, inside the build (a slower call is a TIMEOUT skip for its dataset).</summary>
     internal TimeSpan IndexCallBudget { get; set; } = TimeSpan.FromSeconds(30);
-    /// <summary>The fields tables.get returns for the index (a partial response, <c>fields</c>): what search, details and the editor
+    /// <summary>The fields tables.get and routines.get return for the index (a partial response, <c>fields</c>): what search, details and the editor
     /// need, never the rows or the full resource. Not tables.get's <c>selectedFields</c>, which picks the table's columns by name.</summary>
-    internal const string IndexTableFields = "type,creationTime,lastModifiedTime,numRows,numBytes,description,schema,timePartitioning,rangePartitioning,requirePartitionFilter,clustering,view,materializedView,cloneDefinition,snapshotDefinition";
+    internal const string IndexRoutineFields = "routineReference,routineType,creationTime,lastModifiedTime,arguments,returnType,returnTableType,definitionBody";
+    internal const string IndexTableFields = "type,creationTime,expirationTime,lastModifiedTime,numRows,numBytes,description,schema,tableConstraints,timePartitioning,rangePartitioning,requirePartitionFilter,clustering,view,materializedView,cloneDefinition,snapshotDefinition";
 
     string IBigQueryIndexSource.BillingProject(string connectionId) => Connection(connectionId).Options.Project;
 
@@ -244,7 +245,12 @@ internal sealed partial class BigQueryService : IBigQueryIndexSource
     Task<Routine> IBigQueryIndexSource.RoutineAsync(string connectionId, string project, string dataset, string routine, CancellationToken token)
     {
         var connection = Connection(connectionId);
-        return IndexCallAsync(connection, BqMethod.RoutinesGet, t => connection.Client.Service.Routines.Get(project, dataset, routine).ExecuteAsync(t), token);
+        return IndexCallAsync(connection, BqMethod.RoutinesGet, t =>
+        {
+            var call = connection.Client.Service.Routines.Get(project, dataset, routine);
+            call.Fields = IndexRoutineFields;
+            return call.ExecuteAsync(t);
+        }, token);
     }
 
     Exception IBigQueryIndexSource.Map(Exception error, string project, string? permission, CancellationToken token) =>

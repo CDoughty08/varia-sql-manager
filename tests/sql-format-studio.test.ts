@@ -32,9 +32,13 @@ import { FormatProfileWidget } from '../src/renderer/src/editor/FormatProfileWid
 import {
   AUTO_FORMAT_MAX_CHARS,
   clampSelectionsToText,
+  describeSkippedFallbackSpans,
+  mapSkippedSpansThroughFormat,
   MAX_SCOPED_LAST_REPORTS,
+  revealFormattedDocumentLine,
   selectRewriteConfirmationHunks,
   SqlFormattingService,
+  skippedSpansOnShownLines,
   type ActiveTabProfileResolution,
   type SqlFormattingApi
 } from '../src/renderer/src/services/sql-formatting'
@@ -522,6 +526,7 @@ function createFakeModel(initial: string, languageId = 'sql', initialEol: '\n' |
   const model = {
     getValue: () => value,
     getValueLength: () => value.length,
+    getLineCount: () => value.split(/\r\n|\r|\n/).length,
     setValue: (next: string) => { value = next; version += 1; notifyChange() },
     getEOL: () => eol,
     pushEOL,
@@ -599,6 +604,8 @@ function createFakeCodeEditor(
     executeEdits,
     pushUndoStop,
     setSelections,
+    setPosition: vi.fn(),
+    revealLineInCenter: vi.fn(),
     onDidPaste: (cb: typeof pasteListener) => { pasteListener = cb; return { dispose: () => { pasteListener = undefined } } }
   }
   return {
@@ -2214,9 +2221,9 @@ describe('PR #1000 review regressions (Must Fix 1–5, Should Fix 1–13, Nits 1
     expect(await svcParseErr.formatDocument(edParseErr.editor, doc)).toBe(false)
     expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({
       severity: 'warning',
-      message: expect.stringContaining('Skipped 1 parse error')
+      message: expect.stringContaining('Skipped 1 statement the formatter could not parse')
     }))
-    const action = notifications.notify.mock.calls[0][0].actions?.[0]
+    const action = notifications.notify.mock.calls[0][0].actions?.find((a: { label: string }) => a.label === 'Open Formatter Studio')
     expect(action?.label).toBe('Open Formatter Studio')
     action?.run()
     expect(openStudioSpy).toHaveBeenCalledTimes(1)
@@ -2692,7 +2699,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
     const toastArg = notifications.notify.mock.calls[0]![0]
     expect(toastArg.severity).toBe('warning')
     expect(toastArg.message).not.toContain('Already formatted')
-    expect(toastArg.message).toContain('unsupported construct')
+    expect(toastArg.message).toContain('statement the formatter could not lay out safely')
     expect(toastArg.message).toContain('lines 1–4')
     expect(toastArg.message).toContain('Inter-clause comment fell back to verbatim.')
     expect(svc.getSnapshot().lastReport?.skippedSpans).toHaveLength(1)
@@ -2721,7 +2728,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         root.render(createElement(WorkbenchProvider, { workbench: fakeWb, children: createElement(SqlFormattingStudio, { draft: defaultSettings }) }))
       })
       const statusText = host.querySelector('.sql-fmt-feedback-strip')?.textContent ?? ''
-      expect(statusText).toContain('unsupported construct')
+      expect(statusText).toContain('statement the formatter could not lay out safely')
       expect(statusText).toContain('lines 1–4')
 
       // While preview source is T-SQL Sample, last editor run skipped spans must NOT pollute the preview badge or popover (SF4)!
@@ -4333,5 +4340,347 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       ;(window as unknown as { varia: unknown }).varia = prevVaria
       svc.dispose()
     }
+  })
+})
+
+describe('Skipped spans name the lines the user sees (large GoogleSQL scripts)', () => {
+  type Span = FormatSqlResult['report']['skippedSpans'][number]
+  const span = (startLine: number, endLine: number, reason = 'Unsupported statement.'): Span => ({ kind: 'parseError', startLine, endLine, reason })
+
+  it('lists every span up to three, sorted, then a count, with the first one\'s reason', () => {
+    expect(describeSkippedFallbackSpans([span(4, 6, 'A')])).toBe('Skipped 1 statement the formatter could not parse (lines 4–6: A)')
+    expect(describeSkippedFallbackSpans([span(40, 40, 'B'), span(4, 6, 'A')])).toBe('Skipped 2 statements the formatter could not parse (lines 4–6, 40; first at line 4: A)')
+    expect(describeSkippedFallbackSpans([span(9, 9), span(1, 2, 'First'), span(5, 5), span(30, 31), span(12, 12)]))
+      .toBe('Skipped 5 statements the formatter could not parse (lines 1–2, 5, 9 and 2 more; first at line 1: First)')
+    expect(describeSkippedFallbackSpans([{ ...span(3, 3, 'C'), kind: 'unsupportedConstruct' }, span(8, 8)])).toBe('Skipped 2 statements (lines 3, 8; first at line 3: C)')
+  })
+
+  it('never says a statement was kept as written: T-SQL re-cases and re-indents the ones it falls back on', () => {
+    for (const kind of ['parseError', 'unsupportedConstruct', 'commentFallback'] as const) {
+      for (const spans of [[{ ...span(3, 3, 'C'), kind }], [{ ...span(3, 3, 'C'), kind }, { ...span(8, 8, 'D'), kind }]]) {
+        expect(describeSkippedFallbackSpans(spans)).not.toMatch(/as written|unchanged|untouched/)
+      }
+    }
+    expect(describeSkippedFallbackSpans([{ ...span(3, 3, 'C'), kind: 'commentFallback' }])).toBe('Skipped 1 statement the formatter could not lay out around a comment (line 3: C)')
+  })
+
+  it('moves source lines to the formatted text\'s lines', () => {
+    const before = 'select a, b, c from t where x = 1 and y = 2;\nCREATE SEARCH INDEX i ON t (ALL COLUMNS);\nselect 1;\n'
+    const after = 'SELECT\n    a,\n    b,\n    c\nFROM t\nWHERE x = 1\n    AND y = 2;\n\nCREATE SEARCH INDEX i ON t (ALL COLUMNS);\n\nSELECT 1;\n'
+    expect(mapSkippedSpansThroughFormat(before, after, [span(2, 2)])).toEqual([span(9, 9)])
+    const multiBefore = 'select 1;\nPIVOT_LIKE x\n  y\n  z;\n'
+    const multiAfter = 'SELECT\n    1;\n\nPIVOT_LIKE x\n  y\n  z;\n'
+    expect(mapSkippedSpansThroughFormat(multiBefore, multiAfter, [span(2, 4)])).toEqual([span(4, 6)])
+    expect(mapSkippedSpansThroughFormat(before, before, [span(2, 2)])).toEqual([span(2, 2)])
+  })
+
+  it('uses the backend\'s formatted lines where the diff cannot place a statement (re-indented, trimmed, or sharing a line)', () => {
+    // The formatter re-indents the kept statement inside BEGIN...END, so its line is in a changed hunk: diff mapping would
+    // land on the `b` column line (4). The backend reports where it placed the statement.
+    const blockBefore = 'BEGIN\n  select a, b from t;\n  CREATE SEARCH INDEX i ON ds.t (ALL COLUMNS);\n  select c from u;\nEND;\n'
+    const blockAfter = 'BEGIN\n    SELECT\n        a,\n        b\n    FROM t;\n    CREATE SEARCH INDEX i ON ds.t (ALL COLUMNS);\n    SELECT\n        c\n    FROM u;\nEND;\n'
+    expect(mapSkippedSpansThroughFormat(blockBefore, blockAfter, [{ ...span(3, 3), formattedStartLine: 6, formattedEndLine: 6 }])).toEqual([span(6, 6)])
+    const oneLineBefore = 'select a, b from t; CREATE SEARCH INDEX i ON ds.t (ALL COLUMNS); select c, d from u;\n'
+    const oneLineAfter = 'SELECT\n    a,\n    b\nFROM t;\n\nCREATE SEARCH INDEX i ON ds.t (ALL COLUMNS);\n\nSELECT\n    c,\n    d\nFROM u;\n'
+    expect(mapSkippedSpansThroughFormat(oneLineBefore, oneLineAfter, [{ ...span(1, 1), formattedStartLine: 6, formattedEndLine: 6 }])).toEqual([span(6, 6)])
+    // A span without formatted lines (a `-- fmt: off` region) still maps through the diff, in its place among the others.
+    const mixed = mapSkippedSpansThroughFormat(
+      'select 1;\nKEEP x;\nselect 2;\n',
+      'SELECT\n    1;\n\nKEEP x;\n\nSELECT\n    2;\n',
+      [{ ...span(3, 3), formattedStartLine: 6, formattedEndLine: 7 }, span(2, 2)])
+    expect(mixed).toEqual([span(6, 7), span(4, 4)])
+  })
+
+  it('moves a T-SQL parse error\'s line inside its kept batch with the span', () => {
+    const before = 'select a,b from t\nGO\nselect a,\n  b,\n  c\nfrom t\nwhere x = 1\n  and y = 2\n  and z fromm 3\nGO\n'
+    const after = 'SELECT\n    a,\n    b\nFROM t;\n\nGO\n\nselect a,\n  b,\n  c\nfrom t\nwhere x = 1\n  and y = 2\n  and z fromm 3\n\nGO\n'
+    const [moved] = mapSkippedSpansThroughFormat(before, after, [span(3, 10, 'Line 9, column 9: Incorrect syntax near \'fromm\'.')])
+    expect(moved!.startLine).toBe(8)
+    expect(moved!.reason).toBe('Line 14, column 9: Incorrect syntax near \'fromm\'.')
+    expect(after.split('\n')[13]).toBe('  and z fromm 3')
+    // Placed by the backend, unmoved, or naming a line outside its span.
+    expect(mapSkippedSpansThroughFormat(before, after, [{ ...span(3, 10, 'Line 4, column 3: X.'), formattedStartLine: 8, formattedEndLine: 15 }])[0]!.reason).toBe('Line 9, column 3: X.')
+    expect(mapSkippedSpansThroughFormat(before, before, [span(3, 10, 'Line 9, column 9: X.')])[0]!.reason).toBe('Line 9, column 9: X.')
+    expect(mapSkippedSpansThroughFormat(before, after, [{ ...span(3, 10, 'Line 12, column 1: X.'), formattedStartLine: 8, formattedEndLine: 15 }])[0]!.reason).toBe('X.')
+  })
+
+  it('Formatter Studio\'s preview report names the lines of the preview it sits beside', () => {
+    const statements = Array.from({ length: 60 }, (_, i) => `select a, b from ds.t${i};`)
+    const source = [...statements, 'SELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);'].join('\r\n') + '\r\n'
+    const formatted = [...statements.map((_, i) => `SELECT\n    a,\n    b\nFROM ds.t${i};\n`), 'SELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);'].join('\n') + '\n'
+    expect(formatted.split('\n').indexOf('SELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);') + 1).toBe(301)
+    const placed = { ...span(61, 61), formattedStartLine: 301, formattedEndLine: 301 }
+    expect(skippedSpansOnShownLines(source, formatted, [placed], false)).toEqual([span(301, 301)])
+    // A span without formatted lines maps through the diff, across a line-ending change.
+    expect(skippedSpansOnShownLines('select 1;\r\nKEEP x;\r\n', 'SELECT\n    1;\n\nKEEP x;\n', [span(2, 2)], false)).toEqual([span(4, 4)])
+    // An aborted run shows the source, so the report keeps source lines.
+    expect(skippedSpansOnShownLines(source, source, [placed], true)).toEqual([span(61, 61)])
+  })
+
+  it('a long script\'s warning after Format Document names the formatted lines, replaces the last warning, and goes to the line', async () => {
+    const statements = Array.from({ length: 60 }, (_, i) => `select col_a, col_b from ds.t${i} where id = ${i};`)
+    const source = [...statements, 'CREATE SEARCH INDEX i ON ds.t (ALL COLUMNS);', 'select 1;'].join('\n') + '\n'
+    const formatted = [
+      ...statements.map((_, i) => `SELECT\n    col_a,\n    col_b\nFROM ds.t${i}\nWHERE id = ${i};\n`),
+      'CREATE SEARCH INDEX i ON ds.t (ALL COLUMNS);\n',
+      'SELECT 1;'
+    ].join('\n') + '\n'
+    const formattedLine = formatted.split('\n').indexOf('CREATE SEARCH INDEX i ON ds.t (ALL COLUMNS);') + 1
+    expect(formattedLine).toBe(361)
+    const notifications = { notify: vi.fn() }
+    const m = createFakeModel(source, googleSqlLanguageId)
+    const ed = createFakeCodeEditor(m.model)
+    const doc: QueryDocument = { id: 'bq-long', name: 'Long.sql', dirty: false, savedVersionId: null, database: '' }
+    const svc = new SqlFormattingService(
+      {
+        formatSql: vi.fn(async () => ({
+          ok: true as const,
+          value: makeFormatResult(formatted, {
+            dialect: 'bigquery',
+            report: { skippedSpans: [span(61, 61, 'Unexpected keyword or identifier in CREATE statement.')] } as unknown as FormatSqlResult['report']
+          })
+        }))
+      },
+      makeSettings(),
+      notifications,
+      undefined,
+      undefined,
+      undefined,
+      vi.fn()
+    )
+
+    expect(await svc.formatDocument(ed.editor, doc)).toBe(true)
+    expect(m.model.getValue()).toBe(formatted)
+    const toast = notifications.notify.mock.calls.at(-1)![0]
+    expect(toast.severity).toBe('warning')
+    expect(toast.message).toContain(`line ${formattedLine}:`)
+    expect(toast.message).not.toContain('line 61')
+    expect(toast.key).toMatch(/^sql-formatting\.skipped:bq-long:/)
+    expect(svc.getSnapshot().lastReport?.skippedSpans[0]).toMatchObject({ startLine: formattedLine, endLine: formattedLine })
+    const goTo = toast.actions.find((a: { label: string }) => a.label === 'Go to statement')
+    expect(goTo).toBeDefined()
+    goTo.run()
+    const fakeEditor = ed.editor as unknown as { setPosition: ReturnType<typeof vi.fn>; revealLineInCenter: ReturnType<typeof vi.fn> }
+    expect(fakeEditor.setPosition).toHaveBeenCalledWith({ lineNumber: formattedLine, column: 1 })
+    expect(fakeEditor.revealLineInCenter).toHaveBeenCalledWith(formattedLine)
+  })
+
+  it('Go to statement shows its document when another tab of the group took the editor', async () => {
+    const source = 'select a, b from t;\nKEEP x;\nselect 1;\n'
+    const formatted = 'SELECT\n    a,\n    b\nFROM t;\n\nKEEP x;\n\nSELECT 1;\n'
+    const notifications = { notify: vi.fn() }
+    const m = createFakeModel(source, googleSqlLanguageId)
+    const other = createFakeModel('select 2;\n', googleSqlLanguageId)
+    const ed = createFakeCodeEditor(m.model)
+    const doc: QueryDocument = { id: 'bq-a', name: 'A.sql', dirty: false, savedVersionId: null, database: '' }
+    const reveal = vi.fn()
+    const svc = new SqlFormattingService(
+      {
+        formatSql: vi.fn(async () => ({
+          ok: true as const,
+          value: makeFormatResult(formatted, {
+            dialect: 'bigquery',
+            report: { skippedSpans: [{ ...span(2, 2), formattedStartLine: 6, formattedEndLine: 6 }] } as unknown as FormatSqlResult['report']
+          })
+        }))
+      },
+      makeSettings(),
+      notifications,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      reveal
+    )
+
+    expect(await svc.formatDocument(ed.editor, doc)).toBe(true)
+    const goTo = notifications.notify.mock.calls.at(-1)![0].actions.find((a: { label: string }) => a.label === 'Go to statement')
+    ed.setModel(other.model) // query B now shows in the group's editor
+    goTo.run()
+    expect(reveal).toHaveBeenCalledWith('bq-a', m.model, 6)
+    const fakeEditor = ed.editor as unknown as { setPosition: ReturnType<typeof vi.fn> }
+    expect(fakeEditor.setPosition).not.toHaveBeenCalled()
+
+    // The workbench activates the document in the SQL workspace and reveals the line in the pane holding the model.
+    const primary = m.model, secondary = other.model
+    const calls: unknown[][] = []
+    const deps = (poppedOut: boolean) => ({
+      documents: {
+        ownsModel: (id: string, model: unknown) => id === 'bq-a' && (model === primary || model === secondary),
+        getSecondaryModel: () => secondary,
+        revision: () => 7,
+        revealLine: (...args: unknown[]) => { calls.push(['reveal', ...args]); return true }
+      },
+      editorGroups: { isPoppedOut: () => poppedOut },
+      workspace: { switchTo: (id: string) => { calls.push(['switch', id]); return true } }
+    }) as unknown as Parameters<typeof revealFormattedDocumentLine>[0]
+    expect(revealFormattedDocumentLine(deps(false), 'bq-a', primary, 6)).toBe(true)
+    expect(revealFormattedDocumentLine(deps(true), 'bq-a', secondary, 3)).toBe(true)
+    expect(revealFormattedDocumentLine(deps(false), 'closed', primary, 6)).toBe(false)
+    expect(calls).toEqual([['switch', 'sql'], ['reveal', 'bq-a', 6, 7, 'sqlserver'], ['reveal', 'bq-a', 3, 7, 'bigquery']])
+  })
+
+  it('retires the warning when a later format finds nothing to skip, and Go to statement follows edits', async () => {
+    const source = 'select a, b from t;\nKEEP x;\nselect 1;\n'
+    const formatted = 'SELECT\n    a,\n    b\nFROM t;\n\nKEEP x;\n\nSELECT 1;\n'
+    const clean = 'SELECT\n    a,\n    b\nFROM t;\n\nSELECT 1;\n'
+    const notifications = { notify: vi.fn(), dismissByKey: vi.fn() }
+    const m = createFakeModel(source, googleSqlLanguageId)
+    // The decoration Monaco keeps on the statement's line; an edit above it moves it down.
+    let markedLine = 0
+    const fakeModel = m.model as unknown as Record<string, unknown>
+    fakeModel.deltaDecorations = vi.fn((_old: string[], next: { range: { startLineNumber: number } }[]) => {
+      if (next.length > 0) markedLine = next[0]!.range.startLineNumber
+      return next.map((_, i) => `mark-${i}`)
+    })
+    fakeModel.getDecorationRange = vi.fn(() => ({ startLineNumber: markedLine, startColumn: 1, endLineNumber: markedLine, endColumn: 1 }))
+    const ed = createFakeCodeEditor(m.model)
+    const doc: QueryDocument = { id: 'bq-stale', name: 'Stale.sql', dirty: false, savedVersionId: null, database: '' }
+    let next = makeFormatResult(formatted, {
+      dialect: 'bigquery',
+      report: { skippedSpans: [{ ...span(2, 2), formattedStartLine: 6, formattedEndLine: 6 }] } as unknown as FormatSqlResult['report']
+    })
+    const formatSql = vi.fn(async (_req: { range?: unknown }) => ({ ok: true as const, value: next }))
+    const svc = new SqlFormattingService(
+      {
+        formatSql: formatSql as never,
+        resolveStatement: vi.fn(async () => ({
+          ok: true as const,
+          value: { dialect: 'bigquery', found: true, primaryRange: { startLine: 1, startColumn: 1, endLine: 4, endColumn: 7, kind: 'SELECT' }, preambleRanges: [], effectiveSql: '', lineMap: [], summary: '', notes: [], fallbackToBatch: false }
+        })) as never
+      },
+      makeSettings(),
+      notifications
+    )
+
+    expect(await svc.formatDocument(ed.editor, doc)).toBe(true)
+    const toast = notifications.notify.mock.calls.at(-1)![0]
+    expect(toast.message).toContain('line 6:')
+    expect(toast.key).toMatch(/^sql-formatting\.skipped:bq-stale:/)
+    markedLine = 8 // two lines typed above the statement
+    toast.actions.find((a: { label: string }) => a.label === 'Go to statement').run()
+    const fakeEditor = ed.editor as unknown as { setPosition: ReturnType<typeof vi.fn> }
+    expect(fakeEditor.setPosition).toHaveBeenCalledWith({ lineNumber: 8, column: 1 })
+    markedLine = 3
+    toast.actions.find((a: { label: string }) => a.label === 'Go to statement').run()
+    expect(fakeEditor.setPosition).toHaveBeenLastCalledWith({ lineNumber: 3, column: 1 })
+
+    // Format Selection and Format Statement at Caret may not cover the skipped statement: a clean result leaves the warning.
+    next = makeFormatResult(formatted, { dialect: 'bigquery' })
+    ed.setSelection({ startLineNumber: 1, startColumn: 1, endLineNumber: 4, endColumn: 7 })
+    await svc.formatSelection(ed.editor, doc)
+    ed.setSelection({ startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 1 })
+    await svc.formatStatementAtCaret(ed.editor, doc)
+    expect(formatSql).toHaveBeenCalledTimes(3)
+    expect(formatSql.mock.calls.slice(1).every(([req]) => req.range !== undefined)).toBe(true)
+    expect(notifications.dismissByKey).not.toHaveBeenCalled()
+    m.model.setValue(source)
+    next = makeFormatResult(clean, { dialect: 'bigquery' })
+    expect(await svc.formatDocument(ed.editor, doc)).toBe(true)
+    expect(notifications.dismissByKey).toHaveBeenCalledWith(toast.key, { silent: true })
+    expect(fakeModel.deltaDecorations).toHaveBeenLastCalledWith(['mark-0'], [])
+  })
+
+  it('keeps a Cross-Engine Split tab\'s SQL Server and BigQuery warnings apart, and closing the tab takes down both', async () => {
+    const notifications = { notify: vi.fn(), dismissByKey: vi.fn() }
+    const markModel = (fake: ReturnType<typeof createFakeModel>, prefix: string) => {
+      const record = fake.model as unknown as Record<string, unknown>
+      record.deltaDecorations = vi.fn((_old: string[], next: unknown[]) => next.map((_, i) => `${prefix}-${i}`))
+      record.getDecorationRange = vi.fn(() => ({ startLineNumber: 6, startColumn: 1, endLineNumber: 6, endColumn: 1 }))
+      return record.deltaDecorations as ReturnType<typeof vi.fn>
+    }
+    const bq = createFakeModel('select a, b from t;\nKEEP x;\nselect 1;\n', googleSqlLanguageId)
+    const ss = createFakeModel('select 1;\nKEEP y;\n', 'sql')
+    const bqMarks = markModel(bq, 'bq')
+    const ssMarks = markModel(ss, 'ss')
+    const bqEditor = createFakeCodeEditor(bq.model)
+    const ssEditor = createFakeCodeEditor(ss.model)
+    const doc: QueryDocument = { id: 'split-1', name: 'Split.sql', dirty: false, savedVersionId: null, database: '' }
+    const skipping = (formatted: string, dialect: 'bigquery' | 'sqlserver') => makeFormatResult(formatted, {
+      dialect,
+      report: { skippedSpans: [{ ...span(2, 2), formattedStartLine: 6, formattedEndLine: 6 }] } as unknown as FormatSqlResult['report']
+    })
+    let next = skipping('SELECT\n    a,\n    b\nFROM t;\n\nKEEP x;\n\nSELECT 1;\n', 'bigquery')
+    const svc = new SqlFormattingService({ formatSql: vi.fn(async () => ({ ok: true as const, value: next })) }, makeSettings(), notifications)
+
+    expect(await svc.formatDocument(bqEditor.editor, doc)).toBe(true)
+    const bqToast = notifications.notify.mock.calls.at(-1)![0]
+    expect(bqToast.key).toContain('split-1')
+
+    // The SQL Server pane formats clean: the BigQuery pane's warning and its Go to statement mark stay.
+    next = makeFormatResult('SELECT 1;\n\nKEEP y;\n', { dialect: 'sqlserver' })
+    expect(await svc.formatDocument(ssEditor.editor, doc)).toBe(true)
+    expect(notifications.dismissByKey).not.toHaveBeenCalledWith(bqToast.key, expect.anything())
+    expect(bqMarks).not.toHaveBeenCalledWith(['bq-0'], [])
+    bqToast.actions.find((a: { label: string }) => a.label === 'Go to statement').run()
+    expect((bqEditor.editor as unknown as { setPosition: ReturnType<typeof vi.fn> }).setPosition).toHaveBeenCalledWith({ lineNumber: 6, column: 1 })
+
+    // A SQL Server warning gets its own key rather than replacing the BigQuery one.
+    ss.model.setValue('select 1;\nKEEP y;\n')
+    next = skipping('SELECT 1;\n\nKEEP y;\n', 'sqlserver')
+    expect(await svc.formatDocument(ssEditor.editor, doc)).toBe(true)
+    const ssToast = notifications.notify.mock.calls.at(-1)![0]
+    expect(ssToast.key).toContain('split-1')
+    expect(ssToast.key).not.toBe(bqToast.key)
+    expect(bqMarks).not.toHaveBeenCalledWith(['bq-0'], [])
+
+    // Closing the tab takes down both panes' warnings and marks.
+    svc.clearDocumentReport('split-1')
+    expect(notifications.dismissByKey).toHaveBeenCalledWith(bqToast.key, { silent: true })
+    expect(notifications.dismissByKey).toHaveBeenCalledWith(ssToast.key, { silent: true })
+    expect(bqMarks).toHaveBeenLastCalledWith(['bq-0'], [])
+    expect(ssMarks).toHaveBeenLastCalledWith(['ss-0'], [])
+  })
+
+  it('retires a warning when its model goes away, so a script whose model was replaced is not left with a stale warning', async () => {
+    const notifications = { notify: vi.fn(), dismissByKey: vi.fn() }
+    const withDisposeEvent = (fake: ReturnType<typeof createFakeModel>, prefix: string) => {
+      const record = fake.model as unknown as Record<string, unknown>
+      const listeners = new Set<() => void>()
+      record.onWillDispose = vi.fn((cb: () => void) => {
+        listeners.add(cb)
+        return { dispose: () => { listeners.delete(cb) } }
+      })
+      const dispose = record.dispose as () => void
+      record.dispose = () => { for (const cb of [...listeners]) cb(); dispose() }
+      record.deltaDecorations = vi.fn((_old: string[], next: unknown[]) => next.map((_, i) => `${prefix}-${i}`))
+      record.getDecorationRange = vi.fn(() => ({ startLineNumber: 6, startColumn: 1, endLineNumber: 6, endColumn: 1 }))
+      return { listeners, marks: record.deltaDecorations as ReturnType<typeof vi.fn> }
+    }
+    const source = 'select a, b from t;\nKEEP x;\nselect 1;\n'
+    const first = createFakeModel(source, googleSqlLanguageId)
+    const firstWatch = withDisposeEvent(first, 'first')
+    const doc: QueryDocument = { id: 'split-2', name: 'Split.sql', dirty: false, savedVersionId: null, database: '' }
+    let next = makeFormatResult('SELECT\n    a,\n    b\nFROM t;\n\nKEEP x;\n\nSELECT 1;\n', {
+      dialect: 'bigquery',
+      report: { skippedSpans: [{ ...span(2, 2), formattedStartLine: 6, formattedEndLine: 6 }] } as unknown as FormatSqlResult['report']
+    })
+    const svc = new SqlFormattingService({ formatSql: vi.fn(async () => ({ ok: true as const, value: next })) }, makeSettings(), notifications)
+
+    expect(await svc.formatDocument(createFakeCodeEditor(first.model).editor, doc)).toBe(true)
+    const toast = notifications.notify.mock.calls.at(-1)![0]
+    expect(firstWatch.listeners.size).toBe(1)
+    // A second warning for the same model replaces the first and keeps one watch.
+    first.model.setValue(source)
+    expect(await svc.formatDocument(createFakeCodeEditor(first.model).editor, doc)).toBe(true)
+    expect(notifications.notify.mock.calls.at(-1)![0].key).toBe(toast.key)
+    expect(firstWatch.listeners.size).toBe(1)
+    expect(notifications.dismissByKey).not.toHaveBeenCalled()
+
+    // The pane leaves split view: its model is disposed, and the warning and its mark go with it.
+    first.model.dispose()
+    expect(notifications.dismissByKey).toHaveBeenCalledWith(toast.key, { silent: true })
+    expect(firstWatch.marks).toHaveBeenLastCalledWith(['first-0'], [])
+    expect(firstWatch.listeners.size).toBe(0)
+
+    // A clean format of the new model raises nothing, and a warning on it is retired by a later clean format.
+    const second = createFakeModel(source, googleSqlLanguageId)
+    const secondWatch = withDisposeEvent(second, 'second')
+    next = makeFormatResult('SELECT\n    a,\n    b\nFROM t;\n\nSELECT 1;\n', { dialect: 'bigquery' })
+    const notified = notifications.notify.mock.calls.length
+    expect(await svc.formatDocument(createFakeCodeEditor(second.model).editor, doc)).toBe(true)
+    expect(notifications.notify.mock.calls.slice(notified).some(([t]) => t.severity === 'warning')).toBe(false)
+    expect(secondWatch.listeners.size).toBe(0)
+    svc.dispose()
   })
 })

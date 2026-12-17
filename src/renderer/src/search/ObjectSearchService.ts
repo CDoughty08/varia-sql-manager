@@ -640,9 +640,12 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
         finalBulk = locations.length ? { ...finalBulk, locations } : undefined
       }
       const liveMemoryLimitMiB = this.o.settings.get('objectExplorer.search.memoryLimitMiB')
+      // Read at send, like the limit: every BigQuery build carries it, so the backend's one value is the one Options holds when sent.
+      const skipShortLived = bigQuery ? this.o.settings.get('objectExplorer.search.bigQuerySkipShortLived') : undefined
       void this.o.api.explorerIndex({
         connectionId, requestId, definitions, memoryLimitMiB: liveMemoryLimitMiB,
-        ...allProjects !== undefined ? { allProjects } : {}, ...maxProjects !== undefined ? { maxProjects } : {}, ...currentStarred ? { starredProjects: currentStarred } : {},
+        ...allProjects !== undefined ? { allProjects } : {}, ...maxProjects !== undefined ? { maxProjects } : {}, ...skipShortLived !== undefined ? { skipShortLived } : {},
+        ...currentStarred ? { starredProjects: currentStarred } : {},
         ...partial && (bigQuery || 'stale' in partial) ? partial : {}, ...finalBulk ? { bulk: finalBulk } : {}
       }).then(result => {
         const entry = this.getSnapshot().indexes[connectionId]

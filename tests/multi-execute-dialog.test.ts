@@ -956,6 +956,28 @@ describe('MultiExecuteDialog', () => {
 })
 
 describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
+  it('keeps the incomplete warning opt-out for ordinary execution only', async () => {
+    const costPrompts = new CostPromptService()
+    const workbench = { costPrompts, commands: { execute: vi.fn() } } as unknown as Workbench
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove(); costPrompts.dispose() })
+    const request = { connection: 'example', thresholdBytes: 10 * GiB, prices: false,
+      prompt: { kind: 'incomplete', bytes: GiB, reason: 'lowerBound' } } as const
+    let guarded!: ReturnType<CostPromptService['ask']>
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench, children: createElement(BigQueryCostPrompt) }))
+      guarded = costPrompts.ask({ ...request, hideOptOut: true })
+      void costPrompts.ask(request)
+    })
+    const dialog = () => document.body.querySelector<HTMLFormElement>('form.bigquery-cost-prompt')!
+    expect(dialog().textContent).toContain('may be low')
+    expect(dialog().querySelector('input[type="checkbox"]')).toBeNull()
+    await act(async () => { dialog().querySelector<HTMLButtonElement>('button[type="submit"]')!.click() })
+    await expect(guarded).resolves.toEqual({ run: true, dontAskAgain: false })
+    expect(dialog().querySelector('input[type="checkbox"]')).not.toBeNull()
+  })
+
   it('formats multi-project cost prompt text with per-project rows, cap warnings, and total', () => {
     const text = multiCostPromptText({
       kind: 'multi',

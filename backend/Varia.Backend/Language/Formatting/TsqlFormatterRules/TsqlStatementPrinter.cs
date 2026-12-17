@@ -268,9 +268,11 @@ internal sealed class TsqlStatementPrinter
                 var fallbackBody = FormatFallbackStatement(stmt, lastCodeBeforeSemi);
                 if (emitLeadingSemiWith[i] && ctx.Stream[stmtFirst].TokenType != TSqlTokenType.Semicolon)
                     fallbackBody = Doc.Concat(Doc.Text(";"), fallbackBody);
-                stmtDoc = appendSemiNow
+                // Re-cased and re-indented, not verbatim: the printer reports where it lands, as the line diff cannot.
+                var anchorId = ctx.NextOutputAnchorId();
+                stmtDoc = Doc.Anchored(appendSemiNow
                     ? Doc.Concat(fallbackBody, Doc.Text(";"))
-                    : fallbackBody;
+                    : fallbackBody, anchorId);
 
                 var startLine = ctx.AbsoluteLineOf(stmtFirst);
                 var endLine = Math.Max(startLine, ctx.AbsoluteLineOf(lastCodeBeforeSemi));
@@ -278,7 +280,8 @@ internal sealed class TsqlStatementPrinter
                     "commentFallback",
                     startLine,
                     endLine,
-                    "Statement layout fell back to token-preserving casing to keep an interior comment in exact position."));
+                    "Statement layout fell back to token-preserving casing to keep an interior comment in exact position.",
+                    OutputAnchorId: anchorId));
             }
             else if (ctx.VerifyPerStatement
                 && !passTransferredSemi[i]
@@ -291,9 +294,10 @@ internal sealed class TsqlStatementPrinter
                     var fallbackBody = FormatFallbackStatement(stmt, lastCodeBeforeSemi);
                     if (emitLeadingSemiWith[i] && ctx.Stream[stmtFirst].TokenType != TSqlTokenType.Semicolon)
                         fallbackBody = Doc.Concat(Doc.Text(";"), fallbackBody);
-                    stmtDoc = appendSemiNow
+                    var anchorId = ctx.NextOutputAnchorId();
+                    stmtDoc = Doc.Anchored(appendSemiNow
                         ? Doc.Concat(fallbackBody, Doc.Text(";"))
-                        : fallbackBody;
+                        : fallbackBody, anchorId);
 
                     var startLine = ctx.AbsoluteLineOf(stmtFirst);
                     var endLine = Math.Max(startLine, ctx.AbsoluteLineOf(lastCodeBeforeSemi));
@@ -301,7 +305,8 @@ internal sealed class TsqlStatementPrinter
                         "unsupportedConstruct",
                         startLine,
                         endLine,
-                        "Statement fell back to token-preserving formatting after verification mismatch."));
+                        "Statement fell back to token-preserving formatting after verification mismatch.",
+                        OutputAnchorId: anchorId));
                 }
             }
 

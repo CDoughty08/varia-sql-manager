@@ -52,6 +52,7 @@ internal static class TsqlFormatterChecks
         Round4ReviewRegressionChecks(service, check);
         Pr1001ReviewRegressionChecks(service, check);
         AdversarialCorpusPropertyChecks(service, check);
+        FallbackStatementFormattedLineChecks(service, check);
         await RpcAndParseFailureChecksAsync(check);
     }
 
@@ -4640,6 +4641,55 @@ internal static class TsqlFormatterChecks
             && errSpanMid is { StartLine: 501 }
             && errSpanMid.Reason.Contains("Line 501, column 36", StringComparison.Ordinal),
             $"PR1001 R3 Nit: mid-line narrowed parseError adjusts column to 36 on line 501 (got startLine={errSpanMid?.StartLine}, reason={errSpanMid?.Reason})");
+    }
+
+    /// <summary>
+    /// A statement that falls back is re-cased, re-indented and given its `;`, so its lines change and the editor's line
+    /// diff cannot place it once statements above it grow: the report names where the printer put it in the formatted text.
+    /// </summary>
+    private static void FallbackStatementFormattedLineChecks(SqlFormatService service, Action<bool, string> check)
+    {
+        const string script = "select a, b, c, d from t where a = 1 and b = 2\n"
+            + "select a /* x */ + b from t\n"
+            + "select cast(a /* y */ as int) from t\n"
+            + "if 1 = 1\n"
+            + "begin\n"
+            + "    select a, b from t where a = 1 and b = 2\n"
+            + "    select c, d from t where c = 1 or d = 2\n"
+            + "    select e from t group by e having count(*) > 1\n"
+            + "    select a from t where x = 1 + /* z */ 2\n"
+            + "end";
+        static int LineOf(string text, string marker)
+        {
+            var at = text.IndexOf(marker, StringComparison.Ordinal);
+            if (at < 0) return -1;
+            var line = 1;
+            for (var i = 0; i < at; i++)
+                if (text[i] == '\n') line++;
+            return line;
+        }
+
+        foreach (var (name, options) in new (string, object?)[] { ("default", null), ("river", new { clauseAlign = "river", commaPos = "leading" }) })
+        {
+            var r = Fmt(service, script, options);
+            var spans = r.Report.SkippedSpans.Where(s => s.Kind == "commentFallback").OrderBy(s => s.StartLine).ToList();
+            var expected = new[] { "/* x */", "/* y */", "/* z */" }.Select(m => LineOf(r.FormattedSql, m)).ToArray();
+            check(!r.Aborted && spans.Select(s => s.StartLine).SequenceEqual([2, 3, 9])
+                && expected.All(line => line > 0) && expected[0] > 2
+                && spans.Select(s => s.FormattedStartLine ?? -1).SequenceEqual(expected)
+                && spans.All(s => s.FormattedEndLine == s.FormattedStartLine),
+                $"T-SQL statements that fall back around a comment ({name}) are reported at their formatted lines {string.Join(",", expected)} (got {string.Join(",", spans.Select(s => $"L{s.StartLine}->{s.FormattedStartLine}-{s.FormattedEndLine}"))}; formatted:\n{r.FormattedSql})");
+        }
+
+        // A fallback statement that spans lines is reported from its first line to its last.
+        {
+            const string multi = "select a, b, c, d from t where a = 1 and b = 2\nselect a /* x */\n  + b\nfrom t";
+            var r = Fmt(service, multi);
+            var span = r.Report.SkippedSpans.SingleOrDefault(s => s.Kind == "commentFallback");
+            var start = LineOf(r.FormattedSql, "/* x */");
+            check(!r.Aborted && span is { StartLine: 2, EndLine: 4 } && start > 2 && span.FormattedStartLine == start && span.FormattedEndLine == start + 2,
+                $"A multi-line T-SQL fallback statement is reported at formatted lines {start}-{start + 2} (got {span?.FormattedStartLine}-{span?.FormattedEndLine}; formatted:\n{r.FormattedSql})");
+        }
     }
 
     /// <summary>

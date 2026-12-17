@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { bundledReleaseNotes, releaseNotesFor } from '../src/shared/releases/catalog'
-import { releaseNotesMarkdown, releaseNotesSchema } from '../src/shared/releases/schema'
+import { releaseNoteSchema, releaseNotesMarkdown, releaseNotesSchema } from '../src/shared/releases/schema'
 import { ReleaseNotesService } from '../src/renderer/src/release-notes/ReleaseNotesService'
 import ReleaseNotes from '../src/renderer/src/release-notes/ReleaseNotes'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -26,6 +26,16 @@ describe('published release content', () => {
     expect(releaseNotesFor('Unreleased')).toBeUndefined()
     expect(releaseNotesFor('99.0.0')).toBeUndefined()
     expect(releaseNotesFor(undefined)).toBeUndefined()
+  })
+  it('keeps each Unreleased changelog item within what a release record accepts', () => {
+    // Release preparation copies each item into a record's title and text, so an item the schema refuses stops the release.
+    const changelog = readFileSync('CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n')
+    const unreleased = changelog.slice(changelog.indexOf('## [Unreleased]'), changelog.indexOf('\n## [', changelog.indexOf('## [Unreleased]') + 1))
+    const items = [...unreleased.matchAll(/^- \*\*(.+?):\*\* (.+)$/gm)]
+    for (const [, title, text] of items) {
+      expect(releaseNoteSchema.shape.title.safeParse(title).success, title).toBe(true)
+      expect(releaseNoteSchema.shape.text.safeParse(text).success, `${title} (${text.length} characters)`).toBe(true)
+    }
   })
   it('refuses HTML, control characters, unknown fields, invalid dates and duplicate titles', () => {
     const record = releaseRecord(), change = record.changes[0]

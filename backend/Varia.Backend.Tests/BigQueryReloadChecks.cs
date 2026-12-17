@@ -41,7 +41,8 @@ internal static class BigQueryReloadChecks
 
     // ---- The fake ----
 
-    internal sealed record Item(string Kind, string Name, long Created, long? Modified = null, int Columns = 3);
+    /// <summary>An object of the fake; <c>Expires</c> is a table's expiration time, which tables.list and tables.get then answer.</summary>
+    internal sealed record Item(string Kind, string Name, long Created, long? Modified = null, int Columns = 3, long? Expires = null);
 
     /// <summary>Projects, their datasets and objects; counts every call by kind. The billing project is varia-alpha; discovery
     /// answers every other project.</summary>
@@ -85,7 +86,7 @@ internal static class BigQueryReloadChecks
             if (!Projects.TryGetValue(project, out var sets) || !sets.TryGetValue(dataset, out var items)) throw new RequestException("NOT_FOUND", "Not found.");
             var listed = items.Where(item => item.Kind is "TABLE" or "VIEW").Select(item => new TableList.TablesData
             {
-                TableReference = new() { ProjectId = project, DatasetId = dataset, TableId = item.Name }, Type = item.Kind, CreationTime = item.Created
+                TableReference = new() { ProjectId = project, DatasetId = dataset, TableId = item.Name }, Type = item.Kind, CreationTime = item.Created, ExpirationTime = item.Expires
             }).ToList();
             var routinesListed = items.Where(item => item.Kind == "ROUTINE").Select(item => new Routine
             {
@@ -104,7 +105,9 @@ internal static class BigQueryReloadChecks
             TablesOf.AddOrUpdate(project + "." + dataset, 1, (_, count) => count + 1);
             var item = Projects[project][dataset].Single(entry => entry.Name == table);
             var fields = Enumerable.Range(0, item.Columns).Select(at => new TableFieldSchema { Name = "col_" + at, Type = "STRING", Mode = "NULLABLE" }).ToList();
-            return new Table { Type = item.Kind, Schema = new() { Fields = fields }, View = item.Kind == "VIEW" ? new() { Query = "SELECT 1 AS reload_view_marker" } : null };
+            var answer = new Table { Type = item.Kind, Schema = new() { Fields = fields }, View = item.Kind == "VIEW" ? new() { Query = "SELECT 1 AS reload_view_marker" } : null };
+            if (item.Expires is { } expires) (answer.CreationTime, answer.ExpirationTime) = (item.Created, expires);
+            return answer;
         }
         public Task<Routine> RoutineAsync(string connectionId, string project, string dataset, string routine, CancellationToken token)
         {

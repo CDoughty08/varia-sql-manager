@@ -863,7 +863,10 @@ export const formatSqlSkippedSpanSchema = z.object({
   kind: z.enum(['fmtOff', 'fmtSkip', 'parseError', 'unsupportedConstruct', 'commentFallback']),
   startLine: z.number().int().min(1),
   endLine: z.number().int().min(1),
-  reason: z.string().min(1).max(512)
+  reason: z.string().min(1).max(512),
+  /** The lines the span occupies in `formattedSql`, when the backend knows where it placed the span. */
+  formattedStartLine: z.number().int().min(1).optional(),
+  formattedEndLine: z.number().int().min(1).optional()
 }).strict()
 
 export const formatSqlClassCountsSchema = z.object({

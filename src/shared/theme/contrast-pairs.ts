@@ -63,6 +63,7 @@ const restingOutline = (foregrounds: ContrastPair['foreground'][], ...background
 export const contrastPairs: readonly ContrastPair[] = [
   ...text(['foreground'], editor, sideBar, panel, widget, striped),
   ...text(['button.secondaryForeground'], toolbar, widget, sideBar, panel, editor, inactiveSelection),
+  ...text(['button.secondaryForeground'], ['editor.background', 'editor.lineHighlightBackground'], ['editor.background', 'editor.statementPreviewBg']),
   ...text(['button.secondaryHoverForeground'], hover),
   ...text(['button.foreground'], ['editorWidget.background', 'button.background'], ['editorWidget.background', 'button.hoverBackground']),
   ...text(['titleBar.activeForeground'], titleBar),

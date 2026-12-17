@@ -5,6 +5,7 @@ import type { CellValue } from '../src/renderer/src/results/ResultClient'
 import { retainedPlanLimits, RetainedPlansService, type PlanExecutionContext, type PlanOutcome, type SnapshotSource } from '../src/renderer/src/plans/RetainedPlansService'
 import { ResultsService } from '../src/renderer/src/results/ResultsService'
 import { QueryService } from '../src/renderer/src/services/queries'
+import { PlanHistoryService } from '../src/renderer/src/plans/PlanHistoryService'
 import { PlanPreparationCache } from '../src/renderer/src/plans/preparation'
 import { deferred, documentFixture } from './fixtures/documents'
 import { descriptor, fakeResultClient, summaryOf } from './fixtures/results'
@@ -21,6 +22,25 @@ function history(limits: Partial<typeof retainedPlanLimits> | { entries?: number
 afterEach(() => { for (const service of services.splice(0).reverse()) service.dispose(); vi.useRealTimers() })
 
 describe('immutable bounded retained XML', () => {
+  it('opens the retained snapshot by ID and protects an in-progress comparison', async () => {
+    const { documents } = documentFixture(), retained = history(), cache = new PlanPreparationCache()
+    const panel = new PlanHistoryService(documents, retained, cache, vi.fn())
+    services.push(documents, cache, panel)
+    await retained.capture(context, outcome, [source('first'), source('second')])
+    const [recent, older] = retained.getSnapshot().entries
+    expect(panel.openSnapshot(older.id, () => false)).toBe(false)
+    expect(panel.getSnapshot().documentId).toBeUndefined()
+    expect(panel.openSnapshot(older.id, () => true)).toBe(true)
+    expect(panel.getSnapshot().selected).toBe(older.id)
+    panel.beginComparison()
+    expect(panel.openSnapshot(recent.id, () => true)).toBe(false)
+    expect(panel.getSnapshot().picks).toBeDefined()
+    panel.endComparison()
+    expect(panel.openSnapshot(recent.id, () => true)).toBe(true)
+    retained.remove(older.id)
+    expect(panel.openSnapshot(older.id, () => true)).toBe(false)
+    expect(panel.getSnapshot().selected).toBe(recent.id)
+  })
   it('reopens original XML after preparation-cache eviction and release of the originating result identity', async () => {
     const service = history(), cache = new PlanPreparationCache()
     services.push(cache)

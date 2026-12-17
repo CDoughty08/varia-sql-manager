@@ -21,7 +21,7 @@ import { hitIcon, hitOpenTitle, openHit, searchHitTarget } from '../src/renderer
 import { objectRow } from '../src/renderer/src/contributions/palette'
 import { insertTextFor } from '../src/shared/explorer/refs'
 import { indexSummary, searchHitPath, unindexedServers } from '../src/renderer/src/search/ObjectSearch'
-import { allIndexesSummary, allServersSummary, bigQueryIndexSummary, BigQueryScope, DatabaseScope, freshnessText, freshnessTitle, groupNote, indexDiskNote, indexDiskShort, indexGap, indexIncomplete, indexMemoryNote, indexMemoryShort, indexedCount, KindBadge, listTabStop, moreMatches, searchHitLabel, searchProviders, stopForKey } from '../src/renderer/src/search/SearchPanel'
+import { allIndexesSummary, allServersSummary, bigQueryIndexSummary, BigQueryScope, DatabaseScope, freshnessText, freshnessTitle, groupNote, indexDiskNote, indexDiskShort, indexGap, indexIncomplete, indexMemoryNote, indexMemoryShort, indexedCount, KindBadge, listTabStop, moreMatches, noMatchDetail, searchHitLabel, searchProviders, stopForKey } from '../src/renderer/src/search/SearchPanel'
 import { indexStatusText } from '../src/renderer/src/search/IndexStatus'
 import { settingDef } from '../src/shared/settings/catalog'
 import { kindSpecs, nodeKinds } from '../src/shared/explorer/catalog'
@@ -165,6 +165,9 @@ describe('object search contracts', () => {
     for (const bad of [{ refresh: true }, { scope: { project: 'varia-alpha' }, missingOnly: true, refresh: true }, { scope: { project: 'varia-alpha' }, refresh: false }, { stale: true, refresh: true }])
       expect(index(bad), JSON.stringify(bad)).toBe(false)
     expect(index({ stale: true })).toBe(true)
+    // BigQuery's short-lived tables setting rides on any of its builds as a boolean (SQL Server's refuses it in the backend).
+    for (const skipShortLived of [true, false]) expect(index({ skipShortLived, stale: true })).toBe(true)
+    for (const skipShortLived of ['true', 1, null]) expect(index({ skipShortLived }), String(skipShortLived)).toBe(false)
     // The memory limit rides on either engine's build, within the setting's bounds.
     for (const memoryLimitMiB of [objectSearchLimits.memoryMiB.min, objectSearchLimits.memoryMiB.default, objectSearchLimits.memoryMiB.max]) expect(index({ memoryLimitMiB })).toBe(true)
     for (const memoryLimitMiB of [objectSearchLimits.memoryMiB.min - 1, objectSearchLimits.memoryMiB.max + 1, 0, -512, 512.5, '512', null])
@@ -282,7 +285,7 @@ class Connections extends SnapshotStore<readonly LiveConnection[]> {
 }
 const connection = (id: string, lost = false) => ({ id, server: 'srv-' + id, database: 'master', serverVersion: '16.0', options: {}, ...lost ? { lost: true } : {} }) as unknown as LiveConnection
 
-function harness(settings: { indexOnConnect?: boolean; definitions?: boolean; allProjects?: boolean; maxProjects?: number; memoryLimitMiB?: number; starredProjects?: (connectionId: string) => readonly string[] } = {}) {
+function harness(settings: { indexOnConnect?: boolean; definitions?: boolean; allProjects?: boolean; maxProjects?: number; memoryLimitMiB?: number; skipShortLived?: boolean; starredProjects?: (connectionId: string) => readonly string[] } = {}) {
   const calls = { index: [] as Parameters<VariaApi['explorerIndex']>[0][], search: [] as Parameters<VariaApi['explorerSearch']>[0][], cancel: [] as string[][] }
   const pendingIndex: ((result: ApiResult<ObjectIndexResult>) => void)[] = []
   const pendingSearch: ((result: ApiResult<ObjectSearchResult>) => void)[] = []
@@ -305,7 +308,8 @@ function harness(settings: { indexOnConnect?: boolean; definitions?: boolean; al
   const values: Record<string, boolean | number> = { get 'objectExplorer.search.indexOnConnect'() { return settings.indexOnConnect ?? true }, get 'objectExplorer.search.definitions'() { return settings.definitions ?? true },
     get 'objectExplorer.search.bigQueryAccessibleProjects'() { return settings.allProjects ?? true },
     get 'objectExplorer.search.bigQueryMaxProjects'() { return settings.maxProjects ?? objectSearchLimits.bigQuery.maxProjects },
-    get 'objectExplorer.search.memoryLimitMiB'() { return settings.memoryLimitMiB as number } }
+    get 'objectExplorer.search.memoryLimitMiB'() { return settings.memoryLimitMiB as number },
+    get 'objectExplorer.search.bigQuerySkipShortLived'() { return settings.skipShortLived as boolean } }
   const listeners = new Set<(event: WorkbenchEvent) => void>()
   const events = { subscribe: (listener: (event: WorkbenchEvent) => void) => { listeners.add(listener); return { dispose: () => { listeners.delete(listener) } } }, emit: (event: WorkbenchEvent) => listeners.forEach(listener => listener(event)) }
   const timers: Timers & { run(): void } = (() => {
@@ -522,6 +526,17 @@ describe('ObjectSearchService', () => {
     const off = harness({ allProjects: false, maxProjects: 1200, starredProjects: () => [] })
     off.connections.set([bigQueryConnection('bq')])
     expect(off.calls.index).toEqual([{ connectionId: 'bq', requestId: 'req1', definitions: true, allProjects: false }])
+  })
+
+  it('sends the short-lived tables setting with every BigQuery build, as Options holds it now, and never to SQL Server', async () => {
+    const settings: { skipShortLived?: boolean } = { skipShortLived: false }
+    const { service, calls, connections } = harness(settings)
+    connections.set([bigQueryConnection('bq'), connection('a')])
+    expect(calls.index.map(call => [call.connectionId, call.skipShortLived])).toEqual([['bq', false], ['a', undefined]])
+    expect(calls.index[1]).not.toHaveProperty('skipShortLived')
+    settings.skipShortLived = true
+    service.build('bq', { scope: { project: 'varia-alpha', dataset: 'sales' }, refresh: true })
+    expect(calls.index.at(-1)).toMatchObject({ connectionId: 'bq', scope: { project: 'varia-alpha', dataset: 'sales' }, skipShortLived: true })
   })
 
   it('sends each engine only its own kinds, and a database scope only to SQL Server', async () => {
@@ -1648,6 +1663,21 @@ describe('ObjectSearchService', () => {
     const entries = ['a', 'b'].map(connectionId => ({ connectionId, done: 2, total: 2, objects: 40, status: reset }))
     expect(allIndexesSummary(entries)).toBe('Indexes: 80 objects on 2 servers · saved indexes were reset because their key could no longer be read')
     expect(allIndexesSummary(entries.map(entry => ({ ...entry, status: { ...reset, keyReset: undefined } })))).not.toMatch(/reset/)
+  })
+
+  it('says how many short-lived BigQuery tables the index left out, as information, and hints at it when nothing matches', () => {
+    const now = Date.parse('2026-11-26T10:05:09Z')
+    const shortLived = status({ provider: 'bigquery', indexed: 4, shortLivedLeftOut: 3 })
+    const entry = { connectionId: 'b', done: 4, total: 4, objects: 40, status: shortLived }
+    expect(bigQueryIndexSummary(undefined, shortLived, now)).toBe('Index: 40 objects, 5 definitions in 4 datasets · 3 short-lived tables left out')
+    expect(bigQueryIndexSummary(undefined, { ...shortLived, shortLivedLeftOut: 1 }, now)).toBe('Index: 40 objects, 5 definitions in 4 datasets · 1 short-lived table left out')
+    // Left out by choice, not a gap: the line need not stay in view, and All servers names no gap for it.
+    expect(indexIncomplete(entry, shortLived)).toBe(false)
+    expect(indexGap(entry, now)).toBeUndefined()
+    const sql = { connectionId: 'a', done: 2, total: 2, objects: 40, status: status() }
+    expect(noMatchDetail([sql, entry], true)).toBe('Try another spelling, turn off Match Case or Whole Word, or search names and definitions of every type. Tables made to expire within 24 hours are left out of the index.')
+    expect(noMatchDetail([sql], false)).toBe('Try another spelling, turn off Match Case or Whole Word, or search names and definitions.')
+    expect(noMatchDetail([{ ...entry, requestId: 'r' }], false)).toBe('The index is still being built; results update when it finishes.')
   })
 
   it('reports on-disk stub units, left-out causes, disk-limit suggestion, and store states on the index line', () => {

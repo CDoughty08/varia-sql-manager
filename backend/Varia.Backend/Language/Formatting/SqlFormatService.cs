@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Varia.Backend.Language.Formatting;
 
@@ -117,10 +119,15 @@ internal sealed class SqlFormatService
         string dialectString,
         SqlFormatDialect dialect,
         CancellationToken cancellationToken,
-        SqlFormatCatalogMetadata? catalog)
+        SqlFormatCatalogMetadata? catalog,
+        bool splitCutRange = true,
+        bool applyEdits = false)
     {
         var classes = SqlFormatOptionsParser.ParseEnabledClasses(args.EnabledClasses);
         var behavior = SqlFormatOptionsParser.ParseBehavior(args.Behavior);
+        // The complete statements of a range that cuts others format as a range of their own: the caller needs their text
+        // even in lint-only mode, to place what follows them.
+        if (applyEdits) behavior = behavior with { LintOnlyMode = false };
         var options = SqlFormatOptionsParser.ParseOptions(dialect, args.Options, args.BaseVersion);
 
         var hasDialectAst = dialectFormatters.TryGetValue(dialect, out var astFormatter);
@@ -193,6 +200,7 @@ internal sealed class SqlFormatService
         var rangeStatus = StatementRangeStatus.Complete;
         var rangeParseErrorLine = 1;
         string? rangeParseErrorMessage = null;
+        BigQueryRangeCut? bigQueryCut = null;
         if (isRange && astFormatter is TsqlFormatter)
         {
             rangeStatus = TsqlFormatter.CheckCompleteStatementRange(
@@ -214,19 +222,58 @@ internal sealed class SqlFormatService
                 rangeSlice.FullMaskedSql is not null ? rangeSlice.MaskedEndOffset : rangeSlice.EndOffset,
                 cancellationToken,
                 out rangeParseErrorLine,
-                out rangeParseErrorMessage);
+                out rangeParseErrorMessage,
+                out bigQueryCut);
         }
         var isCompleteStatementRange = rangeStatus == StatementRangeStatus.Complete;
+        var astPassRequested = classes.Layout
+            || (classes.Normalize && (
+                (options.ColAliasAs != "preserve" && options.ColAliasStyle != "equalsLeft" && inactiveDisabledRules?.Contains("colAliasAs") != true)
+                || (options.TableAliasAs != "preserve" && inactiveDisabledRules?.Contains("tableAliasAs") != true)))
+            || (classes.Rewrite && options.QualifyColumns == "qualify" && inactiveDisabledRules?.Contains("qualifyColumns") != true);
+
+        // A BigQuery range that starts or ends inside a statement the formatter cannot parse: that statement is kept as
+        // written (or the format aborts) under its own line and error, not the fragment's, and the complete statements
+        // inside the range format as a range of their own. casingOnly keeps casing the whole range instead.
+        if (splitCutRange && bigQueryCut is not null && rangeStatus == StatementRangeStatus.ParseError && behavior.ParseFailurePolicy != "casingOnly")
+            return FormatAroundCutStatements(args, dialectString, dialect, cancellationToken, catalog, rangeSlice, bigQueryCut, behavior, options, inactiveRules, astPassRequested);
 
         var documentDefaultLineEnding = ResolveLineEnding(args.Sql, behavior.LineEndings);
 
-        var run = RunSinglePass(
+        // A range that ends before code on its line (`--x` / `; SELECT 3` with the range ending at the `;`): when the
+        // range's layout ends in a line comment, one it moved past that end, the code after the range would join the comment.
+        // It moves onto a line of its own at its line's indent; every pass assembles the document this way. The space that
+        // separated the range from that code (`; ` before `SELECT 3`) would now end the comment's line, so it goes.
+        var suffixCodeOnRangeEndLine = isRange && RestOfLineHasText(suffix) && !EndsInsideLineComment(targetSlice, dialect, cancellationToken);
+        var sliceTrailingSpace = targetSlice.Length - targetSlice.TrimEnd(' ', '\t').Length;
+        bool MovesCodeAfterRange(string formattedSlice) => suffixCodeOnRangeEndLine && EndsInsideLineComment(formattedSlice, dialect, cancellationToken);
+        // The range's layout as the assembled document holds it, which the second pass reads back.
+        string RangeInDocument(string formattedSlice)
+        {
+            if (!MovesCodeAfterRange(formattedSlice)) return formattedSlice;
+            if (behavior.TrimTrailingWhitespace) return formattedSlice.TrimEnd(' ', '\t');
+            return sliceTrailingSpace > 0 && formattedSlice.EndsWith(targetSlice[^sliceTrailingSpace..], StringComparison.Ordinal)
+                ? formattedSlice[..^sliceTrailingSpace]
+                : formattedSlice;
+        }
+        string AssembleRange(string formattedSlice)
+        {
+            if (!MovesCodeAfterRange(formattedSlice))
+                return string.Concat(prefix, formattedSlice, suffix);
+            var endLineStart = prefix.Length + targetSlice.Length;
+            while (endLineStart > 0 && args.Sql[endLineStart - 1] is not ('\n' or '\r')) endLineStart--;
+            var endLineIndent = endLineStart;
+            while (endLineIndent < args.Sql.Length && args.Sql[endLineIndent] is ' ' or '\t') endLineIndent++;
+            return string.Concat(prefix, RangeInDocument(formattedSlice), documentDefaultLineEnding, args.Sql[endLineStart..endLineIndent], suffix.TrimStart(' ', '\t'));
+        }
+
+        SinglePassOutput FirstPass(ISqlDialectFormatter? formatter) => RunSinglePass(
             targetSlice,
             dialect,
             options,
             classes,
             behavior,
-            effectiveAstFormatter,
+            formatter,
             inactiveDisabledRules,
             baseIndent,
             isRange,
@@ -242,23 +289,43 @@ internal sealed class SqlFormatService
             cancellationToken,
             documentLineEnding: documentDefaultLineEnding,
             isCompleteStatementRange: isCompleteStatementRange);
+        var run = FirstPass(effectiveAstFormatter);
+        // A BigQuery selection inside a statement formats through the AST when it parses on its own (a subquery, a clause
+        // body). One that does not (`a, b, c` of a SELECT list) is valid SQL cut mid-statement, not a statement the
+        // formatter failed on: no parseError span. The complete statements it holds format as a range of their own and the
+        // cut part stays as written; with none, it gets the token pass, as in T-SQL. Either way with the partial-range conflict.
+        if (rangeStatus == StatementRangeStatus.Partial
+            && effectiveAstFormatter is BigQueryFormatter
+            && (run.HadParseErrors || run.SkippedSpans.Any(s => s.Kind == "parseError")))
+        {
+            if (splitCutRange && bigQueryCut is { HasInner: true })
+                return FormatAroundCutStatements(args, dialectString, dialect, cancellationToken, catalog, rangeSlice, bigQueryCut, behavior, options, inactiveRules, astPassRequested);
+            effectiveAstFormatter = null;
+            run = FirstPass(null);
+        }
 
         if (isRange && rangeStatus != StatementRangeStatus.Complete)
         {
-            var astPassRequested = classes.Layout
-                || (classes.Normalize && (
-                    (options.ColAliasAs != "preserve" && options.ColAliasStyle != "equalsLeft" && inactiveDisabledRules?.Contains("colAliasAs") != true)
-                    || (options.TableAliasAs != "preserve" && inactiveDisabledRules?.Contains("tableAliasAs") != true)))
-                || (classes.Rewrite && options.QualifyColumns == "qualify" && inactiveDisabledRules?.Contains("qualifyColumns") != true);
             if (rangeStatus == StatementRangeStatus.ParseError && !run.SkippedSpans.Any(s => s.Kind == "parseError"))
             {
+                // The range check reads the whole masked document, where a sentinel takes one line for an original that
+                // may span several (a fmt: off region): its line, and the one its reason names, move onto the document's.
+                var fullMaskLines = rangeSlice.FullMaskedSql is { } fullMasked && rangeSlice.FullMaskEntries is { } fullEntries
+                    ? MaskedLineMap.Build(fullMasked, fullEntries)
+                    : null;
                 var errLine = Math.Max(1, rangeParseErrorLine);
+                var errReason = rangeParseErrorMessage ?? "Syntax error prevents formatting this range.";
+                if (fullMaskLines is not null)
+                {
+                    errLine = fullMaskLines.ToSliceStartLine(errLine);
+                    errReason = PlaceParseErrorLocation(errReason, fullMaskLines, lineOffset: 0);
+                }
                 run = run with
                 {
                     SkippedSpans =
                     [
                         .. run.SkippedSpans,
-                        new FormatSqlSkippedSpan("parseError", errLine, errLine, rangeParseErrorMessage ?? "Syntax error prevents formatting this range.")
+                        new FormatSqlSkippedSpan("parseError", errLine, errLine, errReason)
                     ]
                 };
             }
@@ -282,7 +349,7 @@ internal sealed class SqlFormatService
             return BuildAbortedResult(dialectString, args.Sql, options, behavior, mergedInactiveRules, run, args.EditorRulerColumn);
         }
 
-        var candidateFull = isRange ? string.Concat(prefix, run.FormattedSlice, suffix) : run.FormattedSlice;
+        var candidateFull = isRange ? AssembleRange(run.FormattedSlice) : run.FormattedSlice;
 
         // Enforce 1,000,000-character script limit on output too so formatted SQL always remains re-formattable
         // via language.formatSql without triggering INVALID_PARAMS.
@@ -343,7 +410,7 @@ internal sealed class SqlFormatService
                         return new SecondPassOutcome(second.FormattedSlice, second.Aborted || introducedParseErrors, introducedParseErrors);
                     }
 
-                    var secondSliceInput = firstFull.Substring(prefix.Length, candidateRun.FormattedSlice.Length);
+                    var secondSliceInput = firstFull.Substring(prefix.Length, RangeInDocument(candidateRun.FormattedSlice).Length);
                     var secondRange = RunSinglePass(
                         secondSliceInput,
                         dialect,
@@ -367,7 +434,7 @@ internal sealed class SqlFormatService
                         verifyPerStatement: usePerStatementVerify,
                         documentLineEnding: documentDefaultLineEnding,
                         isCompleteStatementRange: isCompleteStatementRange);
-                    var secondFull = string.Concat(prefix, secondRange.FormattedSlice, suffix);
+                    var secondFull = AssembleRange(secondRange.FormattedSlice);
                     var introducedRangeParseErrors = !candidateRun.HadParseErrors && secondRange.HadParseErrors;
                     return new SecondPassOutcome(secondFull, secondRange.Aborted || introducedRangeParseErrors, introducedRangeParseErrors);
                 },
@@ -411,7 +478,7 @@ internal sealed class SqlFormatService
 
                 if (!recoveredRun.Aborted)
                 {
-                    var recoveredFull = isRange ? string.Concat(prefix, recoveredRun.FormattedSlice, suffix) : recoveredRun.FormattedSlice;
+                    var recoveredFull = isRange ? AssembleRange(recoveredRun.FormattedSlice) : recoveredRun.FormattedSlice;
                     if (recoveredFull.Length <= MaxScriptCharacters)
                     {
                         var recoveredVerification = VerifyRun(recoveredRun, recoveredFull, usePerStatementVerify: true);
@@ -534,6 +601,7 @@ internal sealed class SqlFormatService
         var effectiveDisabledRules = MergeDisabledRules(MergeDisabledRules(mask.DisabledRules, boundary.InheritedDisabledRules), inactiveDisabledRules);
         var conflicts = new List<FormatSqlConflict>();
         var skippedSpans = OffsetSkippedSpans(mask.SkippedSpans, boundary.LineOffset);
+        var maskLines = MaskedLineMap.Build(mask);
         var ambiguous = new List<string>();
         var declaredEdits = new List<DeclaredTokenEdit>();
         var extraInactive = new List<FormatSqlInactiveRule>();
@@ -554,6 +622,10 @@ internal sealed class SqlFormatService
 
         string formattedMasked;
         var hadParseErrors = false;
+        // Layout OFF and the casing-only fallback keep every line break, so a span's formatted lines are its source lines.
+        var linesPreserved = !classes.Layout;
+        // Line breaks put before the dialect formatter's output (a range's preserved leading newlines).
+        var linesBeforeOutput = 0;
         var forcedLineEnding = behavior.LineEndings switch
         {
             "lf" => "\n",
@@ -597,7 +669,8 @@ internal sealed class SqlFormatService
                 RangeEndsAtClauseOrStatementBoundary: endsAtClauseOrStatementBoundary,
                 MaxOutputCharacters: MaxOutputCharacters,
                 DocumentHasTemplateSentinels: boundary.DocumentHasTemplateSentinels,
-                IsCompleteStatementRange: isCompleteStatementRange);
+                IsCompleteStatementRange: isCompleteStatementRange,
+                TrailCommentGap: options.TrailCommentGap);
 
             HashSet<string>? sqlCmdIncludeSentinels = null;
             if (astFormatter is TsqlFormatter && mask.Entries.Count > 0)
@@ -705,15 +778,7 @@ internal sealed class SqlFormatService
                 conflicts.AddRange(astResult.Conflicts);
                 if (astResult.InactiveRules is { Count: > 0 })
                     extraInactive.AddRange(astResult.InactiveRules);
-                if (boundary.LineOffset > 0)
-                {
-                    foreach (var span in astResult.SkippedSpans)
-                        skippedSpans.Add(span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset });
-                }
-                else
-                {
-                    skippedSpans.AddRange(astResult.SkippedSpans);
-                }
+                skippedSpans.AddRange(MapMaskedSkippedSpans(astResult.SkippedSpans, maskLines, boundary.LineOffset));
                 ambiguous.AddRange(astResult.AmbiguousColumns);
 
                 return new SinglePassOutput(
@@ -735,6 +800,7 @@ internal sealed class SqlFormatService
 
             if (astResult.HadParseErrors && behavior.ParseFailurePolicy == "casingOnly")
             {
+                linesPreserved = true;
                 // Discard AST-pass conflicts, ambiguousColumns, inactiveRules, and non-parseError
                 // skipped spans (e.g. commentFallback from earlier valid batches) since the entire
                 // AST pass output is replaced by the casing-only fallback.
@@ -743,9 +809,7 @@ internal sealed class SqlFormatService
                 {
                     if (span.Kind == "parseError")
                     {
-                        skippedSpans.Add(boundary.LineOffset > 0
-                            ? span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset }
-                            : span);
+                        skippedSpans.Add(MapMaskedSkippedSpan(span, maskLines, boundary.LineOffset));
                     }
                 }
                 if (!skippedSpans.Any(s => s.Kind == "parseError"))
@@ -792,20 +856,43 @@ internal sealed class SqlFormatService
                 conflicts.AddRange(astResult.Conflicts);
                 if (astResult.InactiveRules is { Count: > 0 })
                     extraInactive.AddRange(astResult.InactiveRules);
-                if (boundary.LineOffset > 0)
-                {
-                    foreach (var span in astResult.SkippedSpans)
-                        skippedSpans.Add(span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset });
-                }
-                else
-                {
-                    skippedSpans.AddRange(astResult.SkippedSpans);
-                }
+                skippedSpans.AddRange(MapMaskedSkippedSpans(astResult.SkippedSpans, maskLines, boundary.LineOffset));
                 ambiguous.AddRange(astResult.AmbiguousColumns);
 
                 formattedMasked = astResult.FormattedSql;
-                var leadingNl = preserveLeadingSliceNewlines ? ExtractBoundaryNewlines(slice, leading: true, forcedLineEnding) : "";
-                var trailingNl = preserveTrailingSliceNewlines ? ExtractBoundaryNewlines(slice, leading: false, forcedLineEnding) : "";
+                // Layout OFF keeps every line break in place, so the range's boundary line breaks are already there: added
+                // again, a casing-only range ending on the indentation before the next statement broke its line, and aborted.
+                // A range that starts at the start of a line, below code, keeps the blank lines it starts on (as many as
+                // maxBlankLines keeps, counting those above it, and below it too when the range holds only blank lines) rather
+                // than the layout dropping them as a document's leading blank lines.
+                var blankOnlySlice = isRange && classes.Layout && string.IsNullOrWhiteSpace(slice);
+                // A range that starts within the spaces of a line holding nothing else counts that line among its blank lines.
+                var capsLeadingBlankLines = isRange && boundary.SliceStartsAtLineStart && boundary.BlankLinesBefore >= 0
+                    && (!preserveLeadingSliceNewlines || StartsWithBlankLine(slice));
+                // The spaces before a range that starts within a blank line stay outside it: the line break that ends them does too.
+                var leadingNl = !classes.Layout ? ""
+                    : capsLeadingBlankLines
+                        ? LimitLineBreaks(
+                            ExtractBoundaryNewlines(slice, leading: true, forcedLineEnding, acrossBlankLines: true),
+                            Math.Max(boundary.StartsWithinBlankLine ? 1 : 0,
+                                options.MaxBlankLines - boundary.BlankLinesBefore - (blankOnlySlice ? boundary.BlankLinesAfter : 0)))
+                    : preserveLeadingSliceNewlines ? ExtractBoundaryNewlines(slice, leading: true, forcedLineEnding)
+                    : "";
+                var trailingNl = classes.Layout && preserveTrailingSliceNewlines ? ExtractBoundaryNewlines(slice, leading: false, forcedLineEnding) : "";
+                // A range of only blank lines becomes just the line breaks it keeps, then the part of the next line's indent it
+                // holds (none at the end of the document). One that starts after code on its line keeps at least the break that
+                // ends that line, and counts the blank lines below it.
+                var blankOnlyBreaks = blankOnlySlice && !boundary.SliceStartsAtLineStart ? CountLineBreaks(slice) : 0;
+                if (blankOnlySlice && (capsLeadingBlankLines || blankOnlyBreaks > 0))
+                {
+                    if (!capsLeadingBlankLines)
+                        leadingNl = string.Concat(Enumerable.Repeat(defaultLineEnding,
+                            Math.Min(blankOnlyBreaks, Math.Max(1, options.MaxBlankLines + 1 - boundary.BlankLinesAfter))));
+                    var blankOnlyIndent = boundary.EndsAtDocumentEnd ? "" : slice[(slice.LastIndexOfAny(['\r', '\n']) + 1)..];
+                    formattedMasked = leadingNl + blankOnlyIndent;
+                    linesBeforeOutput = CountLineBreaks(leadingNl);
+                    leadingNl = "";
+                }
 
                 // When range starts partially or completely past line 1's leading indent, strip only the
                 // portion already present in `prefix` so line 1 gets exact `baseIndent` total (unless a
@@ -821,20 +908,32 @@ internal sealed class SqlFormatService
                 if (leadingNl.Length > 0 && !formattedMasked.StartsWith('\n') && !formattedMasked.StartsWith('\r'))
                 {
                     formattedMasked = leadingNl + formattedMasked;
+                    linesBeforeOutput = CountLineBreaks(leadingNl);
+                }
+                // A range that starts after code on its line, on the space before its first token (`UNION ALL| SELECT b`):
+                // the layout starts at that token, which would glue it to the code before the range. The space stays.
+                else if (isRange && classes.Layout && !boundary.SliceStartsAtLineStart && leadingNl.Length == 0
+                    && slice.Length > 0 && slice[0] is ' ' or '\t'
+                    && formattedMasked.Length > 0 && formattedMasked[0] is not (' ' or '\t' or '\n' or '\r'))
+                {
+                    var leadingWs = 0;
+                    while (leadingWs < slice.Length && slice[leadingWs] is ' ' or '\t') leadingWs++;
+                    formattedMasked = slice[..leadingWs] + formattedMasked;
                 }
                 // Preserve whole-line (or partial-indent trailing-line) range trailing newline(s) so selecting
                 // lines (2,1)-(3,1) or (2,1)-(3,3) keeps its line break (and any partial line-3 indent) and
                 // never merges line 3 onto the end of line 2 (or into a trailing `-- note` comment!).
-                if (trailingSliceLineBreaks > 0 && !formattedMasked.EndsWith('\n') && !formattedMasked.EndsWith('\r'))
+                // The blank lines kept count those right below the range toward maxBlankLines.
+                if (trailingSliceLineBreaks > 0 && !blankOnlySlice && !formattedMasked.EndsWith('\n') && !formattedMasked.EndsWith('\r'))
                 {
-                    var keepBreaks = Math.Min(trailingSliceLineBreaks, options.MaxBlankLines + 1);
+                    var keepBreaks = Math.Min(trailingSliceLineBreaks, Math.Max(1, options.MaxBlankLines + 1 - boundary.BlankLinesAfter));
                     var nlBuilder = new StringBuilder(formattedMasked.Length + keepBreaks * defaultLineEnding.Length + trailingSliceIndent.Length);
                     nlBuilder.Append(formattedMasked);
                     for (var b = 0; b < keepBreaks; b++) nlBuilder.Append(defaultLineEnding);
                     if (trailingSliceIndent.Length > 0) nlBuilder.Append(trailingSliceIndent);
                     formattedMasked = nlBuilder.ToString();
                 }
-                else if (trailingNl.Length > 0 && !formattedMasked.EndsWith('\n') && !formattedMasked.EndsWith('\r'))
+                else if (trailingNl.Length > 0 && !blankOnlySlice && !formattedMasked.EndsWith('\n') && !formattedMasked.EndsWith('\r'))
                 {
                     formattedMasked += trailingNl;
                 }
@@ -920,9 +1019,7 @@ internal sealed class SqlFormatService
                         {
                             if (span.Kind == "parseError")
                             {
-                                skippedSpans.Add(boundary.LineOffset > 0
-                                    ? span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset }
-                                    : span);
+                                skippedSpans.Add(MapMaskedSkippedSpan(span, maskLines, boundary.LineOffset));
                             }
                         }
                         if (!skippedSpans.Any(s => s.Kind == "parseError"))
@@ -963,15 +1060,7 @@ internal sealed class SqlFormatService
                         conflicts.AddRange(inPlaceAst.Conflicts);
                         if (inPlaceAst.InactiveRules is { Count: > 0 })
                             extraInactive.AddRange(inPlaceAst.InactiveRules);
-                        if (boundary.LineOffset > 0)
-                        {
-                            foreach (var span in inPlaceAst.SkippedSpans)
-                                skippedSpans.Add(span with { StartLine = span.StartLine + boundary.LineOffset, EndLine = span.EndLine + boundary.LineOffset });
-                        }
-                        else
-                        {
-                            skippedSpans.AddRange(inPlaceAst.SkippedSpans);
-                        }
+                        skippedSpans.AddRange(MapMaskedSkippedSpans(inPlaceAst.SkippedSpans, maskLines, boundary.LineOffset));
                         ambiguous.AddRange(inPlaceAst.AmbiguousColumns);
                         declaredEdits.AddRange(inPlaceAst.DeclaredEdits);
                         formattedMasked = inPlaceAst.FormattedSql;
@@ -980,6 +1069,9 @@ internal sealed class SqlFormatService
             }
         }
 
+        ResolveFormattedSpanLines(skippedSpans, formattedMasked, mask, linesBeforeOutput, boundary.LineOffset, linesPreserved);
+        for (var i = 0; i < skippedSpans.Count; i++)
+            skippedSpans[i] = skippedSpans[i] with { Reason = PlaceParseErrorLocation(skippedSpans[i].Reason, maskLines, boundary.LineOffset) };
         var restored = SqlFormatSentinels.Restore(formattedMasked, mask, cancellationToken);
         if (!restored.AllRestored)
         {
@@ -1070,6 +1162,253 @@ internal sealed class SqlFormatService
         merged.UnionWith(inheritedRules);
         return merged;
     }
+
+    /// <summary>
+    /// Formats a BigQuery range that starts or ends inside a statement by formatting only the complete statements inside it
+    /// (a range of their own); the rest of the range stays as written. A statement the formatter cannot parse there is
+    /// reported under its own lines and error, as a whole-document format would, or aborts the format under
+    /// <c>parseFailurePolicy: abort</c>; code of a valid statement there adds the partial-range conflict.
+    /// </summary>
+    private FormatSqlResult FormatAroundCutStatements(
+        FormatSqlArgs args,
+        string dialectString,
+        SqlFormatDialect dialect,
+        CancellationToken cancellationToken,
+        SqlFormatCatalogMetadata? catalog,
+        RangeSlice rangeSlice,
+        BigQueryRangeCut cut,
+        FormatBehaviorOptions behavior,
+        SqlFormatResolvedOptions options,
+        IReadOnlyList<FormatSqlInactiveRule> inactiveRules,
+        bool astPassRequested)
+    {
+        // The check read the whole masked document, where a sentinel takes one line for an original of several.
+        var fullMaskLines = rangeSlice.FullMaskedSql is { } fullMasked && rangeSlice.FullMaskEntries is { } fullEntries
+            ? MaskedLineMap.Build(fullMasked, fullEntries)
+            : null;
+        var kept = new List<(FormatSqlSkippedSpan Span, bool AfterInner)>(cut.UnparsedOutside.Count);
+        foreach (var statement in cut.UnparsedOutside)
+        {
+            var startLine = fullMaskLines?.ToSliceStartLine(statement.StartLine) ?? statement.StartLine;
+            var endLine = Math.Max(startLine, fullMaskLines?.ToSliceEndLine(statement.EndLine) ?? statement.EndLine);
+            kept.Add((new FormatSqlSkippedSpan("parseError", startLine, endLine, TruncateSurrogateSafe(statement.Reason, MaxReasonChars)), cut.HasInner && statement.Start >= cut.InnerEnd));
+        }
+        IReadOnlyList<FormatSqlConflict> cutConflicts = cut.CutsParsedStatement && astPassRequested
+            ? [new FormatSqlConflict("partialStatementRange", "Selection does not cover complete statements.")]
+            : [];
+        var linesOverWidth = SqlFormatCore.CountLinesOverWidth(args.Sql, options.EffectiveMaxLineWidth(args.EditorRulerColumn), options.TabWidth);
+
+        if (kept.Count > 0 && behavior.ParseFailurePolicy == "abort")
+        {
+            var abortReason = CapOptionalReason(kept[0].Span.Reason);
+            var abortReport = new FormatSqlReport(
+                Verified: false,
+                Idempotent: true,
+                Changed: false,
+                WouldChange: false,
+                LintOnly: behavior.LintOnlyMode,
+                Aborted: true,
+                AbortReason: abortReason,
+                LinesOverWidth: linesOverWidth,
+                ChangedTokensByClass: new FormatSqlClassCounts(0, 0, 0, 0),
+                InactiveRules: inactiveRules,
+                Conflicts: cutConflicts,
+                SkippedSpans: CapSkippedSpans([.. kept.Select(k => k.Span)], MaxSkippedSpans),
+                AmbiguousColumns: [],
+                DirectivesSeen: [],
+                ProfileOverrideDirective: null,
+                SentinelsMasked: 0);
+            return new FormatSqlResult(dialectString, args.Sql, Changed: false, WouldChange: false, Aborted: true, AbortReason: abortReason, abortReport);
+        }
+
+        if (!cut.HasInner)
+        {
+            // Nothing in the range formats: every span keeps its lines.
+            var identity = SqlFormatVerifier.Verify(args.Sql, args.Sql, dialect, SqlFormatOptionsParser.ParseEnabledClasses(args.EnabledClasses), cancellationToken: cancellationToken);
+            var keptReport = new FormatSqlReport(
+                Verified: identity.Verified,
+                Idempotent: true,
+                Changed: false,
+                WouldChange: false,
+                LintOnly: behavior.LintOnlyMode,
+                Aborted: false,
+                AbortReason: null,
+                LinesOverWidth: linesOverWidth,
+                ChangedTokensByClass: identity.ChangedTokensByClass,
+                InactiveRules: inactiveRules,
+                Conflicts: cutConflicts,
+                SkippedSpans: CapSkippedSpans([.. kept.Select(k => k.Span with { FormattedStartLine = k.Span.StartLine, FormattedEndLine = k.Span.EndLine })], MaxSkippedSpans),
+                AmbiguousColumns: [],
+                DirectivesSeen: [],
+                ProfileOverrideDirective: null,
+                SentinelsMasked: 0);
+            return new FormatSqlResult(dialectString, args.Sql, Changed: false, WouldChange: false, Aborted: false, AbortReason: null, keptReport);
+        }
+
+        var entries = rangeSlice.FullMaskEntries;
+        var innerStart = MapMaskedToOriginalOffset(cut.InnerStart, entries);
+        var innerEnd = MapMaskedToOriginalOffset(cut.InnerEnd, entries);
+        var (startLine1, startColumn) = OffsetToLineColumn(args.Sql, innerStart);
+        var (endLine1, endColumn) = OffsetToLineColumn(args.Sql, innerEnd);
+        var inner = FormatCoreInner(
+            args with { Range = new FormatSqlRange(startLine1, startColumn, endLine1, endColumn) },
+            dialectString,
+            dialect,
+            cancellationToken,
+            catalog,
+            splitCutRange: false,
+            applyEdits: true);
+
+        // Only the inner range changed: lines after it move by its change in line count.
+        var shift = inner.Aborted ? 0 : CountLineBreaks(inner.FormattedSql) - CountLineBreaks(args.Sql);
+        var spans = inner.Report.SkippedSpans
+            .Concat(kept.Select(k => k.Span with
+            {
+                FormattedStartLine = k.Span.StartLine + (k.AfterInner ? shift : 0),
+                FormattedEndLine = k.Span.EndLine + (k.AfterInner ? shift : 0)
+            }))
+            .OrderBy(s => s.StartLine)
+            .ToList();
+        var lintOnly = behavior.LintOnlyMode && !inner.Aborted;
+        var report = inner.Report with
+        {
+            Changed = !lintOnly && inner.Report.Changed,
+            LintOnly = behavior.LintOnlyMode,
+            Conflicts = CapConflicts([.. inner.Report.Conflicts, .. cutConflicts], MaxConflicts),
+            SkippedSpans = CapSkippedSpans(spans, MaxSkippedSpans)
+        };
+        return inner with
+        {
+            FormattedSql = lintOnly ? args.Sql : inner.FormattedSql,
+            Changed = !lintOnly && inner.Changed,
+            Report = report
+        };
+    }
+
+    private static int MapMaskedToOriginalOffset(int maskedOffset, IReadOnlyList<SentinelEntry>? entries)
+    {
+        if (entries is null) return maskedOffset;
+        var delta = 0;
+        foreach (var e in entries)
+        {
+            var maskedStart = e.OriginalStart + delta;
+            if (maskedOffset <= maskedStart) break;
+            // Statement boundaries never fall inside a sentinel; were one to, it would take the sentinel whole.
+            if (maskedOffset < maskedStart + e.Token.Length) return e.OriginalStart;
+            delta += e.Token.Length - (e.OriginalEnd - e.OriginalStart);
+        }
+        return maskedOffset - delta;
+    }
+
+    private static (int Line, int Column) OffsetToLineColumn(string sql, int offset)
+    {
+        var line = OffsetToLine(sql, offset);
+        var lineStart = offset;
+        while (lineStart > 0 && sql[lineStart - 1] is not ('\n' or '\r')) lineStart--;
+        return (line, offset - lineStart + 1);
+    }
+
+    /// <summary>
+    /// Sets each span's lines in the formatted text. Layout OFF and the casing-only fallback keep every line break, so they
+    /// are the span's source lines. Otherwise a dialect formatter reports where its printer put a statement it kept as
+    /// written (<see cref="FormatSqlSkippedSpan.OutputStartLine"/>, lines of its own output): searching the output for the
+    /// statement's text instead can land on an earlier statement with the same text. Those lines move down by the line
+    /// breaks put before that output, then past sentinels that hide lines in it. A span with neither keeps no formatted lines.
+    /// </summary>
+    private static void ResolveFormattedSpanLines(
+        List<FormatSqlSkippedSpan> spans,
+        string formattedMasked,
+        SentinelMaskResult mask,
+        int linesBeforeOutput,
+        int lineOffset,
+        bool linesPreserved)
+    {
+        MaskedLineMap? outputLines = null;
+        for (var i = 0; i < spans.Count; i++)
+        {
+            var span = spans[i] with { OutputAnchorId = 0, OutputStartLine = null, OutputEndLine = null };
+            if (linesPreserved)
+            {
+                span = span with { FormattedStartLine = span.StartLine, FormattedEndLine = span.EndLine };
+            }
+            else if (spans[i] is { OutputStartLine: { } start, OutputEndLine: { } end })
+            {
+                outputLines ??= MaskedLineMap.Build(formattedMasked, mask.Entries);
+                span = span with
+                {
+                    FormattedStartLine = outputLines.ToSliceStartLine(start + linesBeforeOutput) + lineOffset,
+                    FormattedEndLine = outputLines.ToSliceEndLine(Math.Max(start, end) + linesBeforeOutput) + lineOffset
+                };
+            }
+            spans[i] = span;
+        }
+    }
+
+    private static readonly Regex ParseErrorLocation = new(@"^Line (\d{1,9}), column (\d{1,9}): ", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// A T-SQL parse error's reason starts <c>Line N, column M: </c>, N counted in the masked slice, where a sentinel takes
+    /// one line for an original of several. N is moved onto the document's lines, those of the span's
+    /// <see cref="FormatSqlSkippedSpan.StartLine"/>: the statement is kept as written, so the editor moves N with the span
+    /// when it moves the span onto the formatted text's lines.
+    /// </summary>
+    private static string PlaceParseErrorLocation(string reason, MaskedLineMap maskLines, int lineOffset)
+    {
+        var match = ParseErrorLocation.Match(reason);
+        if (!match.Success || match.Length == reason.Length) return reason;
+        var line = int.Parse(match.Groups[1].ValueSpan, CultureInfo.InvariantCulture);
+        var documentLine = maskLines.ToSliceStartLine(line) + lineOffset;
+        return documentLine == line
+            ? reason
+            : TruncateSurrogateSafe($"Line {documentLine.ToString(CultureInfo.InvariantCulture)}, column {match.Groups[2].Value}: {reason[match.Length..]}", MaxReasonChars);
+    }
+
+    private static bool RestOfLineHasText(string text)
+    {
+        foreach (var c in text)
+        {
+            if (c is '\n' or '\r') return false;
+            if (c is not (' ' or '\t')) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Whether text ends inside a line comment: text put after it on the same line would be read as comment.</summary>
+    private static bool EndsInsideLineComment(string text, SqlFormatDialect dialect, CancellationToken cancellationToken)
+    {
+        var tokens = SqlFormatLexer.Tokenize(text, dialect, cancellationToken);
+        for (var i = tokens.Count - 1; i >= 0; i--)
+        {
+            if (tokens[i].Kind == SqlTokenKind.Whitespace) continue;
+            return tokens[i].Kind == SqlTokenKind.LineComment;
+        }
+        return false;
+    }
+
+    private static int CountLineBreaks(string text)
+    {
+        var count = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\n' || (text[i] == '\r' && (i + 1 >= text.Length || text[i + 1] != '\n'))) count++;
+        }
+        return count;
+    }
+
+    private static IEnumerable<FormatSqlSkippedSpan> MapMaskedSkippedSpans(IReadOnlyList<FormatSqlSkippedSpan> spans, MaskedLineMap maskLines, int lineOffset)
+    {
+        foreach (var span in spans)
+            yield return MapMaskedSkippedSpan(span, maskLines, lineOffset);
+    }
+
+    // Dialect formatters see the masked text, where each sentinel takes one line for an original that may span several
+    // (a fmt: off region, a multi-line template); their spans are moved back onto the slice's lines, then the document's.
+    private static FormatSqlSkippedSpan MapMaskedSkippedSpan(FormatSqlSkippedSpan span, MaskedLineMap maskLines, int lineOffset) =>
+        span with
+        {
+            StartLine = maskLines.ToSliceStartLine(span.StartLine) + lineOffset,
+            EndLine = maskLines.ToSliceEndLine(span.EndLine) + lineOffset
+        };
 
     private static List<FormatSqlSkippedSpan> OffsetSkippedSpans(IReadOnlyList<FormatSqlSkippedSpan> spans, int lineOffset)
     {
@@ -1334,7 +1673,33 @@ internal sealed class SqlFormatService
     private static IReadOnlyList<T> CapList<T>(IReadOnlyList<T> items, int max) =>
         items.Count <= max ? items : items.Take(max).ToArray();
 
-    private static string ExtractBoundaryNewlines(string text, bool leading, string? forcedLineEnding)
+    /// <summary>The first <paramref name="max"/> line breaks of <paramref name="lineBreaks"/> (a run of <c>\n</c>, <c>\r\n</c> or <c>\r</c>).</summary>
+    /// <summary>Whether <paramref name="text"/> starts with spaces and tabs up to a line break.</summary>
+    private static bool StartsWithBlankLine(string text)
+    {
+        var i = 0;
+        while (i < text.Length && text[i] is ' ' or '\t') i++;
+        return i < text.Length && text[i] is '\r' or '\n';
+    }
+
+    private static string LimitLineBreaks(string lineBreaks, int max)
+    {
+        if (max <= 0) return "";
+        var count = 0;
+        for (var i = 0; i < lineBreaks.Length; i++)
+        {
+            if (count == max) return lineBreaks[..i];
+            if (lineBreaks[i] == '\r' && i + 1 < lineBreaks.Length && lineBreaks[i + 1] == '\n') i++;
+            count++;
+        }
+        return lineBreaks;
+    }
+
+    /// <summary>
+    /// The line breaks at the start or end of <paramref name="text"/>; with <paramref name="acrossBlankLines"/>, at its start,
+    /// also those after lines that hold only spaces and tabs (which are dropped).
+    /// </summary>
+    private static string ExtractBoundaryNewlines(string text, bool leading, string? forcedLineEnding, bool acrossBlankLines = false)
     {
         string raw;
         if (leading)
@@ -1344,6 +1709,21 @@ internal sealed class SqlFormatService
             var nlStart = i;
             while (i < text.Length && text[i] is '\r' or '\n') i++;
             raw = i > nlStart ? text[nlStart..i] : "";
+            if (acrossBlankLines && raw.Length > 0)
+            {
+                var breaks = new StringBuilder(raw);
+                while (true)
+                {
+                    var j = i;
+                    while (j < text.Length && text[j] is ' ' or '\t') j++;
+                    var runStart = j;
+                    while (j < text.Length && text[j] is '\r' or '\n') j++;
+                    if (j == runStart) break;
+                    breaks.Append(text, runStart, j - runStart);
+                    i = j;
+                }
+                raw = breaks.ToString();
+            }
         }
         else
         {
@@ -2395,7 +2775,11 @@ internal sealed class SqlFormatService
         bool SuffixHasProtectedSpan = false,
         bool DocumentHasTemplateSentinels = false,
         QuotedIdentifierState InitialQuotedIdentifiers = QuotedIdentifierState.On,
-        string? InitialUseDatabase = null)
+        string? InitialUseDatabase = null,
+        int BlankLinesBefore = -1,
+        int BlankLinesAfter = 0,
+        bool StartsWithinBlankLine = false,
+        bool EndsAtDocumentEnd = false)
     {
         public static RangeBoundaryContext FullDocument => new(
             LineOffset: 0,
@@ -2432,7 +2816,8 @@ internal sealed class SqlFormatService
         int EndOffset = 0,
         string? FullMaskedSql = null,
         int MaskedStartOffset = 0,
-        int MaskedEndOffset = 0);
+        int MaskedEndOffset = 0,
+        IReadOnlyList<SentinelEntry>? FullMaskEntries = null);
 
     internal static bool IsSqlCmdIncludeDirective(string text)
     {
@@ -2619,7 +3004,7 @@ internal sealed class SqlFormatService
                         lastIdentEnd = -1;
                         lastIdentWasInlineSentinel = false;
                         leadingAtLineStart = false;
-                        if (entry.Kind is "CMD" or "DFB" or "JC" or "JB" or "JE")
+                        if (entry.Kind is "CMD" or "DFB" or "JC" or "JB" or "JE" or "DFE")
                             startsAfterCode = true;
                     }
                     continue;
@@ -2733,7 +3118,7 @@ internal sealed class SqlFormatService
                             1);
                         break;
                     }
-                    if (entry.Kind is "OFF" or "SKIP" or "JB" or "JC" or "DFB" or "JE")
+                    if (entry.Kind is "OFF" or "SKIP" or "JB" or "JC" or "DFB" or "JE" or "DFE")
                     {
                         suffixHasProtectedSpan = true;
                     }
@@ -2765,10 +3150,60 @@ internal sealed class SqlFormatService
         var indentEnd = lineStart;
         while (indentEnd < sql.Length && sql[indentEnd] is ' ' or '\t') indentEnd++;
         var baseIndent = sql[lineStart..indentEnd];
+        // A range that starts on a blank line lays out at the indent of its first line of code, not the blank line's (nor
+        // of a comment line above that code, whose indent may be its own).
+        if (indentEnd == sql.Length || sql[indentEnd] is '\r' or '\n')
+        {
+            string? commentIndent = null;
+            var codeLine = indentEnd;
+            while (codeLine < endOffset)
+            {
+                while (codeLine < endOffset && sql[codeLine] is '\r' or '\n') codeLine++;
+                var codeIndentEnd = codeLine;
+                while (codeIndentEnd < endOffset && sql[codeIndentEnd] is ' ' or '\t') codeIndentEnd++;
+                if (codeIndentEnd < endOffset && sql[codeIndentEnd] is not ('\r' or '\n'))
+                {
+                    if (!StartsLineComment(sql, codeIndentEnd, dialect))
+                    {
+                        commentIndent = null;
+                        baseIndent = sql[codeLine..codeIndentEnd];
+                        break;
+                    }
+                    commentIndent ??= sql[codeLine..codeIndentEnd];
+                    while (codeIndentEnd < endOffset && sql[codeIndentEnd] is not ('\r' or '\n')) codeIndentEnd++;
+                }
+                codeLine = codeIndentEnd;
+            }
+            if (commentIndent is not null) baseIndent = commentIndent;
+        }
+        // The blank lines right above the range's first line, or -1 when only blank lines are above it.
+        var blankLinesBefore = -1;
+        {
+            var back = lineStart;
+            var breaksAbove = 0;
+            while (back > 0 && sql[back - 1] is ' ' or '\t' or '\r' or '\n')
+            {
+                if (sql[back - 1] == '\n' || (sql[back - 1] == '\r' && (back == sql.Length || sql[back] != '\n'))) breaksAbove++;
+                back--;
+            }
+            if (back > 0) blankLinesBefore = Math.Max(0, breaksAbove - 1);
+        }
+        // The blank lines right below a range whose last line holds only spaces and tabs up to its end.
+        var blankLinesAfter = 0;
+        var endLineStart = endOffset;
+        while (endLineStart > 0 && sql[endLineStart - 1] is ' ' or '\t') endLineStart--;
+        if (endLineStart > startOffset && sql[endLineStart - 1] is '\r' or '\n')
+        {
+            for (var j = endOffset; j < sql.Length && sql[j] is ' ' or '\t' or '\r' or '\n'; j++)
+            {
+                if (sql[j] == '\n' || (sql[j] == '\r' && (j + 1 == sql.Length || sql[j + 1] != '\n'))) blankLinesAfter++;
+            }
+        }
         // How many characters of line 1's leading indent are already in `prefix` (0 if startColumn == 1,
         // partial if startOffset falls inside `[lineStart, indentEnd]`, or full `baseIndent.Length` if past indentEnd).
         var existingLine1IndentLen = Math.Clamp(startOffset - lineStart, 0, baseIndent.Length);
-        var sliceStartsAtLineStart = (startOffset - lineStart) == existingLine1IndentLen;
+        // Only spaces and tabs before the range on its first line.
+        var sliceStartsAtLineStart = startOffset <= indentEnd;
 
         var documentHasTemplateSentinels = false;
         for (var eIdx = 0; eIdx < entries.Count; eIdx++)
@@ -2809,6 +3244,10 @@ internal sealed class SqlFormatService
 
         var boundary = new RangeBoundaryContext(
             LineOffset: sliceStartLine - 1,
+            BlankLinesBefore: blankLinesBefore,
+            BlankLinesAfter: blankLinesAfter,
+            StartsWithinBlankLine: startOffset > lineStart && (indentEnd == sql.Length || sql[indentEnd] is '\r' or '\n'),
+            EndsAtDocumentEnd: endOffset == sql.Length,
             SliceEndLine: sliceEndLine,
             StartsAfterCode: startsAfterCode,
             SliceStartsAtLineStart: sliceStartsAtLineStart,
@@ -2843,7 +3282,8 @@ internal sealed class SqlFormatService
             EndOffset: endOffset,
             FullMaskedSql: fullMask.MaskedSql,
             MaskedStartOffset: maskedStartOffset,
-            MaskedEndOffset: maskedEndOffset);
+            MaskedEndOffset: maskedEndOffset,
+            FullMaskEntries: fullMask.Entries);
     }
 
     private static int MapOriginalToMaskedOffset(int origOffset, IReadOnlyList<SentinelEntry> entries)
@@ -2866,6 +3306,10 @@ internal sealed class SqlFormatService
         while (i > 0 && text[i - 1] is ' ' or '\t') i--;
         return i < text.Length ? text[i..] : "";
     }
+
+    /// <summary>Whether a line comment starts at <paramref name="i"/> (<c>--</c>, or <c>#</c> in GoogleSQL).</summary>
+    private static bool StartsLineComment(string sql, int i, SqlFormatDialect dialect) =>
+        (sql[i] == '-' && i + 1 < sql.Length && sql[i + 1] == '-') || (dialect == SqlFormatDialect.BigQuery && sql[i] == '#');
 
     private static int CountTrailingLineBreaks(string text, out string trailingHorizontalWhitespace)
     {

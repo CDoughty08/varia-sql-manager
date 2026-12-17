@@ -1104,6 +1104,14 @@ internal sealed class TsqlFormatter : ISqlDialectFormatter
         }
 
         var printed = SqlFormatCore.Print(Doc.Concat(rootParts), printConfig, cancellationToken);
+        // Where the printer put each statement that fell back: it is re-cased and re-indented, so the editor's line diff
+        // cannot place it.
+        for (var i = 0; i < skippedSpans.Count; i++)
+        {
+            var span = skippedSpans[i];
+            if (span.OutputAnchorId > 0 && printed.Anchors?.TryGetValue(span.OutputAnchorId, out var lines) == true)
+                skippedSpans[i] = span with { OutputStartLine = lines.StartLine, OutputEndLine = lines.EndLine };
+        }
         return new DialectFormatOutput(
             printed.Text,
             declaredEdits,

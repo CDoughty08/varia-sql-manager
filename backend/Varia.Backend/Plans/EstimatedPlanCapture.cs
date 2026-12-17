@@ -4,10 +4,12 @@ using Microsoft.Data.SqlClient;
 
 namespace Varia.Backend.Plans;
 
-internal sealed record EstimatedPlanArgs(string ConnectionId, string SessionId, string RequestId, string Database, string Sql, int StartLine = 1, string Mode = "isolated");
+internal sealed record EstimatedPlanArgs(string ConnectionId, string SessionId, string RequestId, string Database, string Sql, int StartLine = 1, string Mode = "isolated", bool ObserveScope = false);
 internal sealed record EstimatedPlanXml(string Xml, int BatchNumber, int Iteration);
 internal sealed record EstimatedPlanSession(int Spid, string? Login);
-internal sealed record EstimatedPlanResult(List<EstimatedPlanXml> Plans, string Database, EstimatedPlanSession? Session = null);
+internal sealed record EstimatedPlanScope(string RequestId, int Start, int End, bool WholeRun);
+internal sealed record EstimatedPlanResult(List<EstimatedPlanXml> Plans, string Database, EstimatedPlanSession? Session = null,
+    EstimatedPlanScope? Scope = null);
 
 internal sealed class EstimatedPlanCleanupException(Exception inner) : Exception("Estimated plan capture cleanup failed.", inner);
 

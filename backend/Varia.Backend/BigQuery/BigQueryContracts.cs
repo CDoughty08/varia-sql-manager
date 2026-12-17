@@ -155,7 +155,8 @@ internal sealed record BigQueryJobSummary(string Project, string JobId, string? 
 /// or the text Execute is about to run) and the tab's default dataset; or, instead of text, Remote: a results.remoteQuery request
 /// whose query is estimated (docs/bigquery.md, Sort and filter in BigQuery). SessionId is the tab's (query.execute's sessionId):
 /// when the tab already has a BigQuery session the text is dry-run in it, so temp tables and variables resolve; none is created.</summary>
-internal sealed record BigQueryDryRunArgs(string ConnectionId, string? Sql = null, string? Dataset = null, RemoteDryRunArgs? Remote = null, string? SessionId = null, bool NoDefaultDataset = false, IReadOnlyList<LineMapSegment>? LineMap = null, int? StartColumn = null, IReadOnlyList<BigQueryQueryParameterDto>? Parameters = null);
+internal sealed record BigQueryDryRunArgs(string ConnectionId, string? Sql = null, string? Dataset = null, RemoteDryRunArgs? Remote = null, string? SessionId = null, bool NoDefaultDataset = false, IReadOnlyList<LineMapSegment>? LineMap = null, int? StartColumn = null, IReadOnlyList<BigQueryQueryParameterDto>? Parameters = null,
+    string? HintEvidence = null);
 
 /// <summary>A results.remoteQuery request (view, distinct, sample or rerun) to estimate, without its query ID; the answer says
 /// whether running it would fall back to the original query (BigQueryDryRunResult.Fallback).</summary>
@@ -165,7 +166,13 @@ internal sealed record RemoteDryRunArgs(uint ResultId, int Generation, string Ki
 /// <summary>bigquery.dryRun's answer: the bytes the query would process, why the figure may be low, the statement type, and
 /// whether emulator mode faked it; for a remote request, Fallback when its result table expired, so the figure is the original
 /// query's, run again. A refused query is an error value (SQL_ERROR with BigQuery's <c>[line:column]</c>).</summary>
-internal sealed record BigQueryDryRunResult(long BytesProcessed, string? Incomplete = null, string? StatementType = null, bool Faked = false, bool? Fallback = null);
+internal sealed record BigQueryDryRunResult(long BytesProcessed, string? Incomplete = null, string? StatementType = null, bool Faked = false, bool? Fallback = null,
+    bool? BytesPresent = null, bool? SessionFallback = null, string? ContextEpoch = null, bool? InSession = null,
+    bool? SchemaComplete = null, BigQueryEstimateField[]? Schema = null);
+
+/// <summary>Only these bounded fields from the query's output may leave the backend. No provider descriptions,
+/// policy tags, examples, defaults or raw type strings.</summary>
+internal sealed record BigQueryEstimateField(string Name, string Type, string Mode, BigQueryEstimateField[]? Fields = null);
 
 /// <summary>query.execute's Preview Rows target (docs/bigquery.md, Preview Rows): the table whose first rows tabledata.list reads
 /// instead of running the query text, which is the SELECT the tab shows. BigQuery handles only.</summary>

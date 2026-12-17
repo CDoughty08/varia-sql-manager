@@ -15,6 +15,25 @@ have a BigQuery chip of their own ([Object Explorer](#object-explorer), Running 
 [docs/mockups/bigquery-ui.html](mockups/bigquery-ui.html) mocks the BigQuery screens on Varia's own renderer; where it and
 this page differ, this page describes what ships.
 
+## Editor hints
+
+In a single GoogleSQL query, [query hints](language-services.md#query-hints) show known output types,
+nullability and the columns referenced by numeric `ORDER BY` and `GROUP BY` positions. Use the BigQuery
+overrides in Options to change visibility just for this dialect. A session default, temporary table or
+incomplete field path can make a column uncertain. The editor skips those labels. Revealing a hint does
+not submit a job, run a dry run or request additional schema data. A complete cached schema lets the editor
+count top-level fields, including one for each record regardless of how many members it contains.
+Choose **Peek** beside a table, view or routine to open its metadata. For example,
+`JOIN sales.orders AS o` can show `Peek orders AS o` on the JOIN line.
+
+After a script with several SELECTs, **Script · View BigQuery job** opens the parent in My jobs.
+**Include verified child jobs** under **View BigQuery job** adds a link for each matching SELECT.
+If BigQuery returns only the final page or omits a child or its source position, Varia skips the
+per-statement links and combined row count. A script total **in BigQuery** requires a reported total
+for every SELECT. If one is missing, Varia can still sum rows returned or retained locally when every
+grid supplies the same kind of count. Other verified counts and grid links remain available.
+See [query hints](language-services.md#query-hints) for result navigation and whole-run options.
+
 ## Connect dialog
 
 **Server type** (SQL Server or BigQuery) sits above the details tabs on the right pane. A new dialog opens on the type connected to
@@ -714,7 +733,9 @@ Messages).
     row-level-security tables also report 0 bytes before they run), or an estimate BigQuery marks `LOWER_BOUND` or
     `UNKNOWN` (DDL that reads no table, such as DROP or TRUNCATE, never counts as 0-byte; DML and CREATE TABLE AS SELECT
     do). **Don't warn me about incomplete estimates
-    again** clears `queryExecution.bigQuery.incompleteEstimateWarning`.
+    again** clears `queryExecution.bigQuery.incompleteEstimateWarning`. The editor’s **Run** hint and **Run preview**
+    for a CTE omit that checkbox because a settings change would cancel the reviewed query. You can still change
+    the warning in Options.
 
   Every billed path asks through these same prompts with the same threshold: Execute, Job History's Re-run, a windowed
   result's sort, filter, value list and sample, Script As › CREATE and the on-demand definitions of Peek and Properties,
@@ -734,10 +755,10 @@ Messages).
   picked after it appeared) and a
   Query Output command for it (Go to Result, Next Result, Columns, Compare) or a Window menu pane command for it (Show
   Results Pane, Ctrl+R; Switch Between Query and Results, F6; Toggle Output Position; Results, Messages) go to the
-  prompt instead, as does Execute (F5, the Query Bar's Execute, Execute Current Statement) while a windowed result's
-  sort, filter, value list or sample asks, so a new run never waits behind it under the same title, as do the Query
-  Bar's cost hints' Show in editor and Expand SELECT \* and Query History's Insert at Caret into it (the run it asks
-  about sends the text it had; Clear Bookmarks, for every query, still runs), and a popover the query's output opened (a column's filter, Compare, Pin as Baseline, Go to Result,
+  prompt instead. While a windowed result's sort, filter, value list or sample asks, Execute (F5 or the Query Bar),
+  Execute Current Statement, Inspect Query Hints and Preview CTE at Caret also focus the prompt. This keeps a second run
+  from waiting behind a question with the same title. Show in editor, Expand SELECT \* on the Query Bar and Query History's
+  Insert at Caret leave the waiting query alone. Clear Bookmarks still applies to all queries. A popover the query's output opened (a column's filter, Compare, Pin as Baseline, Go to Result,
   Columns, Output progress) or a hover its editor showed is hidden until the answer, then comes back as it was, whatever
   the user does elsewhere meanwhile, while the query stays in view (hiding its tab or moving it to another window closes
   its output's popovers, as at any time; a column's value list that was asking answers Cancel); a Peek card opened from
@@ -770,7 +791,8 @@ Messages).
   An answer always goes to the query it was shown for. A prompt that another prompt's Don't ask again made moot closes
   (or, waiting, is never shown); the incomplete-estimate warning it was hiding still asks.
 
-  A dry run that fails (the network, a permission) does not block: the query runs and reports its own error. Cancel,
+  If the dry run fails due to a network or permission error, ordinary Execute runs the query and reports its own error.
+  The editor’s **Run** hint and **Run preview** for a CTE both require a verified estimate before submission. Cancel,
   closing the tab or disconnecting while the estimate is worked out or a prompt is open or waiting stops the run at once,
   closes the prompt and sends nothing; its Don't ask again is not kept. An edit with the diagnostics setting off clears
   the chip and the marker for the old text. Emulator mode's faked estimates never ask.
@@ -800,6 +822,13 @@ Messages).
   parameterized runs also omit raw BigQuery error text from Query History), or disk. Both free dry-run estimates and
   query execution send your typed parameters, and re-running a re-attached parameterized result preserves its original
   parameters. SQL Server tabs reject BigQuery query parameters.
+  With [Output type hints](language-services.md#query-hints) enabled, a direct parameter such as
+  `SELECT @input AS example` can show its bound type. Changing a parameter’s type or value clears the cost
+  chip, cached statement estimate and inline run links, even if you restore the original value. With dry runs enabled
+  while editing, Varia checks the document after a pause once all required parameters are set.
+  **Run this statement** requires a fresh estimate using the same bindings as execution.
+  If a binding changes during review, start again. Parameter-dependent hints cover up to 256 occurrences
+  per query, counting repeated names. The usual execution limits still apply when hints are unavailable.
 - **Free cost-hygiene hints.** With **Tools › Options › Text Editor › GoogleSQL › Show free cost-hygiene hints**
   (`textEditor.googleSql.costHygieneHints`, on by default), Varia checks your query against the cached Search Objects
   table metadata (partitioning, `require_partition_filter`, clustering, column count, and table size) at 0 bytes billed.
@@ -1006,6 +1035,11 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   Keep and says why; one such project among others is named in a notification. The Messages link shows only while the tab is
   still on the job's project. A filtered document says so beside the filters, where × shows
   every job again.
+- **From the editor.** Choose **View BigQuery job** beside a completed statement to look up its verified job
+  and open the details in My jobs. This [query hint](language-services.md#revisit-a-completed-statement)
+  replaces the current Job History filters with that one job, including when the document previously showed
+  All users. The lookup checks the project, location and job ID on the original live connection. It never
+  reruns the query. A missing or mismatched reference leaves the document unchanged.
 - **Scope.** My jobs (the default) lists the principal's jobs. All users lists the project's (`allUsers`): it needs
   `bigquery.jobs.list` (BigQuery User), and without `bigquery.jobs.listAll` BigQuery leaves out other users' configuration,
   so such a row says "Details hidden by BigQuery" in place of its SQL. A refused All users listing turns the toggle back
@@ -1099,10 +1133,21 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 
 ## Query Plan Stages & Slot Timeline
 
-- **On-demand plan fetch (`bigquery.jobs.plan`, metadata lane, free):** Reads a completed query job's `queryPlan` stages and `timeline` samples via `jobs.get` routed through `SendRawAsync` under the 8 MiB `BigQueryJobHistory.JobBytes` cap using the non-duplicated partial response mask `jobReference,status(state,errorResult),statistics(numChildJobs,query(statementType,queryPlan,timeline,totalSlotMs,totalBytesProcessed,totalBytesBilled,cacheHit))`. Enforces strict bounds (`maxStages: 1000`, `maxStepsPerStage: 64`, `maxSubstepsPerStep: 64`, `maxTimelineSamples: 2000`, `maxChildJobs: 200`). For multi-statement `SCRIPT` jobs whose top-level `queryPlan` is empty, lists bounded child jobs via `parentJobId` so you can pick any child statement's execution plan.
+In the editor, choose **Check BigQuery plan** beside a completed single statement to open its stages. If
+another run hint kept the verified job, you can enable **View execution plan** in
+[Query Hints](language-services.md#query-hints) after the run without repeating the query.
+The link uses the live connection that ran the job and reads metadata only when you choose it. Varia
+checks the returned project, location, job ID and statement type. It can reuse a plan tab for your own
+job, even if you opened it from **All users**. Known cache hits, attached jobs and scripts have no
+statement plan link. For scripts, use
+**View Query Plan** in Job History and select a child. The editor link opens a snapshot. To refresh
+it or recover a plan that has left the cache, choose **Check BigQuery plan** again on the unchanged query.
+Moving the caret, switching tabs, closing the plan tab or disconnecting while the plan loads cancels navigation.
+
+- **On-demand plan fetch (`bigquery.jobs.plan`, metadata lane, free):** Reads a completed query job's `queryPlan` stages and `timeline` samples via `jobs.get` routed through `SendRawAsync` under the 8 MiB `BigQueryJobHistory.JobBytes` cap using the non-duplicated partial response mask `jobReference,status(state,errorResult),statistics(parentJobId,numChildJobs,query(statementType,queryPlan,timeline,totalSlotMs,totalBytesProcessed,totalBytesBilled,cacheHit))`. Enforces strict bounds (`maxStages: 1000`, `maxStepsPerStage: 64`, `maxSubstepsPerStep: 64`, `maxTimelineSamples: 2000`, `maxChildJobs: 200`). For multi-statement `SCRIPT` jobs whose top-level `queryPlan` is empty, lists bounded child jobs via `parentJobId` so you can pick any child statement's execution plan.
 - **Pixi Stage DAG & Inspector:** Renders each stage left-to-right on Varia's shared `PixiCanvasHost` with stacked **Wait / Read / Compute / Write** phase bars, slot time, input/output row counts, shuffle bytes, and automatic **Skew** (`max/avg > 4×`), **Shuffle Spill** (`shuffleOutputBytesSpilled > 0`), and **Wait Contention** badges. A docked `ChartView` **Slot Timeline** plots active, pending, and completed units over elapsed time alongside a right-hand `steps[]` inspector showing each step's `kind`, `substeps[]`, phase timings, and clickable `inputStages` links.
 - **Slot timeline.** Short panes start with the timeline collapsed. Expand it to see the chart and sample statistics. Tab into the chart and use Left and Right to step through samples, Home and End to jump to the first or last, and Escape to hide the crosshair. **Last sample** is the time of the last reported point, even when the chart axis extends farther. The graph fits available space until you zoom or pan. After that, resizing keeps the same zoom level and center point. Use **Fit to view** to resume automatic fitting.
-- **Entry points:** Available on the **Execution plan** output tab of any completed BigQuery query and via **View Query Plan** in BigQuery Job History (which opens a dedicated `bigQueryPlan` document tab).
+- **Entry points** include the **Execution plan** output tab of a completed query, **View Query Plan** in BigQuery Job History and **Check BigQuery plan** in the editor.
 
 ## Save Results to BigQuery Table (Zero-Requery Copy)
 

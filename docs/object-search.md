@@ -115,10 +115,22 @@ column-wise beside the entries, found by binary search on the entry):
   precision, scale and ordinal, with flags: nullable, identity, computed, has a default, output, read-only. Types are
   the database's own list (system, alias, CLR and table types) with their names pooled as names, so a type text such as
   `nvarchar(40)`, `decimal(18,2)`, `datetime2(7)`, `vector(3)` or an alias's own name is formatted on demand.
+- SQL Server columns retain the existing Quick Fix hidden and column-set flags. An additional status byte records
+  whether those values were actually present, along with sparse storage, nullable metadata availability and
+  generation availability. The index keeps the raw `generated_always_type` code and pools column collation names.
+  A verified SQL Server 2014 engine has no generated-always or hidden columns. If the probe fails or omits
+  the engine edition, version 12 alone cannot establish either fact because Azure SQL can report that version
+  on a newer engine. The shared
+  system views on later versions leave visibility unknown because `sys.all_columns` does not guarantee the
+  hidden field. Editor lookups, completion, hover and query hints keep a column's type when its nullability is unknown.
+  Only an explicit non-nullable catalog value supports a `NOT NULL` label.
 - Each index's key columns in key order (descending marked) and then its included columns (not a partitioning column SQL
   Server adds to an aligned index); a primary or unique key
   shares its index's list; each foreign key's column pairs and the table it references (none when that table is not
-  indexed, as a hidden or left-out one).
+  indexed, as a hidden or left-out one). Each SQL Server index and its backing constraint share the unique,
+  disabled and filtered flags. Foreign keys report disabled, untrusted and replication-exemption flags. Missing
+  status stays unknown, even when column pairs are available. A declared relationship alone cannot establish
+  join cardinality or whether an implicit INSERT target list is safe.
 - The resource database's columns and parameters carry their types too. A database read without its children
   (`CHILDREN_LEFT_OUT`) has no metadata.
 
@@ -308,12 +320,13 @@ States come from the build's skip list, which keeps the first 255 skips and the 
 - **Rebuilds with cold parts, off-request-path `Apply`, details digest, and whole-project `Relist` marks (`ObjectSearchService.BigQueryApply.cs`, `IndexStore.Coordinator.cs`, `BigQueryIndex.cs`, `ObjectSearchService.BigQueryRefresh.cs`).**
   - **No rebuild from a partial unit:** Merges (SQL Server selective re-read loading cold Listing first and checking `Worth` before cold Names/Children/Definitions; BigQuery changed listing and pass 2), `Apply` (including `language.hydrate` for indexed datasets), and the 4 h background re-read load every cold part first through `EnsureAllPartsHotForRebuildAsync` and assert `EnsureNotPartialForRebuild` before rebuilding; when cold parts cannot all be made hot (room or deleted disk copy), they fall back to a whole read (recording `NeededBytes` and incrementing `RebuildWholeFallbacks`).
   - **Pass 1 stub/Names decisions & details digest:** BigQuery pass 1 decides "unchanged" from hot Names facts or `IndexStub` (`AllWhole`, `RoomGatedWhole` gated by `NeededBytes` vs `FreeRetryRoomBytes()`, matching definitions setting, and `droppedAt == 0`) before calling `BigQueryEntries.Known` or loading cold parts. Each detailed BigQuery object stores an 8-byte SHA-256 details digest (`BigQueryEntries.DetailsDigest`, over `SameDetails` fields after `FactChars`/`DefinitionChars` clipping, remapping 0 → 1, definitions-setting-aware, excluding table description) alongside `DetailFetch` (taken per batch of 64 in pass 2, per call in `Apply`/hydrate/4 h re-read, 0 for listed-only objects, with pre-configure store-less fetch numbers zeroed on save) and `Unconfirmed` / `PutBack` flags persisted in `BigQueryFacts`.
-  - **Off-request-path coalesced `Apply`, lookup overlay, and `language.hydrate`:** `TableRead`, `RoutineRead`, and `language.hydrate` (for tracked/stub-only/cut/indexed datasets; external unindexed datasets keep `HydratedOnlyDatasets`) queue details into a bounded per-dataset pending set (1,000 objects / 16 MiB service-wide held back up front outside the write-queue cap; hydrate's own 200 objects / 2 MiB cap), coalesced 2 s after last detail (10 s max) and executed off the request path under the unit's write turn (`IndexStore.AcquireUnitTurnAsync` / `SaveUnderTurnAsync`) after waiting out running builds and reserving room without self-evicting the unit. Dropped details raise `droppedAt` in the unit slot and per-copy handles (cleared only by a full pass 2 or 4 h pass numbered strictly above it). Pending details are exposed immediately as a lookup overlay read by `BigQueryLookup` / `EditorLookup` (including kept hydrate details on `ChildrenLeftOut` cut datasets and re-created tables, which mark `Relist`) and Properties. `Hold` merges held-copy moved details and pending details before reading and uses `ChangeStamp` to re-queue concurrent moves without blocking `Put`; slower BigQuery saves below `slot.Applied` merge newer details via `MergeBelowApplied`.
+  - **Off-request-path coalesced `Apply`, lookup overlay, and `language.hydrate`:** `TableRead`, `RoutineRead`, and `language.hydrate` (for tracked/stub-only/cut/indexed datasets; external unindexed datasets keep `HydratedOnlyDatasets`) queue details into a bounded per-dataset pending set (1,000 objects / 16 MiB service-wide held back up front outside the write-queue cap; hydrate's own 200 objects / 2 MiB cap), coalesced 2 s after last detail (10 s max) and executed off the request path under the unit's write turn (`IndexStore.AcquireUnitTurnAsync` / `SaveUnderTurnAsync`) after waiting out running builds and reserving room without self-evicting the unit. Dropped details raise `droppedAt` in the unit slot and per-copy handles (cleared only by a full pass 2 or 4 h pass numbered strictly above it). Pending details are exposed immediately as a lookup overlay read by `BigQueryLookup` / `EditorLookup` (including kept hydrate details on `ChildrenLeftOut` cut datasets and re-created tables, which mark `Relist`); Properties (`bigquery.properties`) does not read it, as it always gets the object. `Hold` merges held-copy moved details and pending details before reading and uses `ChangeStamp` to re-queue concurrent moves without blocking `Put`; slower BigQuery saves below `slot.Applied` merge newer details via `MergeBelowApplied`.
   - **4 h re-read and detail lookups:** The 4 h sweep reads hot Names and facts only (skipping cold Children/Definitions when digests match), gets `Unconfirmed`/`PutBack`/`TextLeftOut` objects without a room gate, and applies changed passes directly under the unit's write turn. Detail-carrying `language.lookup` requests load cold Children through the bounded async lookup path above (jumps with `details` never load or wait). `Ctrl+Shift+R` scoped refreshes work with cold parts across SQL Server and BigQuery (dataset and project-only scopes running `Spread`). Whole-project BigQuery DDL marks keep stored rows and cold parts, spreading into `State.Relist` instead of `State.Stale`. `ObjectSearchService.EvictionEnabled` is now `true` by default.
   - **Rebuild fallback baseline (`--index-rebuild-bench`, 512 MiB limit, Release):** Synthesized 300,000-entry SQL Server database (7.3 MiB, 112 MiB net build allowance): cold-part load from stub-only attaches in 99 ms (15.2 MiB budget used, 0 fallbacks) under open room and falls back cleanly (`Partial`, 61 ms, 1 fallback) when free room is pinned to 8 MiB. Largest fake BigQuery dataset (20,000 tables × 10 cols, 220,001 entries, 8.9 MiB): off-request-path `Apply` from stub-only loads cold parts, merges, and commits in 408 ms (0 fallbacks) under open room and records `droppedAt` + 1 fallback cleanly when pinned to 8 MiB free.
-- The editor metadata is charged per item: 13 bytes a typed column, parameter or function, 14 an index or key,
-  5 a key column and 16 a type. On msdb that is about 85 KB (5,600 columns and parameters, 460 indexes and foreign keys,
-  840 key columns) beside about 195 KB of entries.
+- The editor metadata costs 13 bytes per typed column, parameter or function, 14 per index or key,
+  5 per key column and 16 per type. With the SQL Server extension a typed entry costs 19 bytes and a key
+  costs 15, plus pooled collation strings and their text slots. The details belong to the
+  [Children tier](search-index.md#tiers).
 - A database's first editor lookup builds its lookup arrays (names, children by parent, and foreign keys by the table
   they reference, 4 bytes per entry and per such foreign key), charged until its read is replaced or dropped; where the
   budget cannot take them (for a BigQuery dataset, above its names floor), lookups scan the table instead. The Memory
@@ -757,7 +770,9 @@ and BigQuery's background re-read is scheduled by the backend.
   dataset a pass (a larger dataset's passes go on from where the last stopped, and its details count as re-read once
   they reach its end), giving up a pass after 3 failed calls in a row. It pauses while any build or check of the connection
   runs, and stops when the connection closes. A dataset whose objects changed is held and saved again; an object gone
-  marks its dataset due.
+  (expired or dropped since the listing) is no failed call: it marks its dataset due, whose next search lists it again,
+  and the pass goes on past it. Gone objects between failed calls neither count toward the 3 nor break the run, and 3
+  gone in a row also stop the pass (the dataset itself may be gone).
 - **What is missed until a check.** DDL run outside Varia (another tool, a job, a deployment) is seen at the next due
   search (one of every database, for the server's own objects and Agent's) or Refresh; so is DDL a Varia script runs
   where its scan cannot see it (inside dynamic SQL's text, or a procedure that changes another database). On BigQuery an in-place change is seen at the next background pass over its dataset, or when its
@@ -962,8 +977,8 @@ dropped the same way, from BigQuery's free metadata calls only: no job runs and 
      (`tables.list`, `routines.list`, `models.list`, 32 datasets at a time), then reads details (`tables.get` for
      columns, nested STRUCT fields by path such as `address.city`, descriptions, partitioning, clustering, rows, size and
      view text, and `routines.get` for routine bodies and signatures, 64 at a time; or the opt-in billed bulk path).
-  2. **Starred and discovered projects (names).** When Options › Object Explorer › Commands › Index all accessible
-     BigQuery projects (`objectExplorer.search.bigQueryAccessibleProjects`, on by default) is on, a full build calls
+  2. **Starred and discovered projects (names).** When Options › SQL Server Object Explorer › Commands › Index all
+     accessible BigQuery projects (`objectExplorer.search.bigQueryAccessibleProjects`, on by default) is on, a full build calls
      `projects.list` (up to `objectExplorer.search.bigQueryMaxProjects`, default 500, configurable 1–5,000, sorted
      deterministically) and combines the user's starred projects with all
      discovered accessible projects. It lists their datasets (16 projects at a time) and objects (32 datasets at a
@@ -987,9 +1002,22 @@ dropped the same way, from BigQuery's free metadata calls only: no job runs and 
   details — including public or dataset-ACL projects such as `bigquery-public-data` that `projects.list` does not return.
   Turning off `objectExplorer.search.bigQueryAccessibleProjects` limits indexing to the billing project and starred
   projects.
+- **Short-lived tables.** A table `tables.list` says was made to expire less than 24 hours after it was created (a driver's
+  result table, a dbt temporary table; any kind, views and snapshots too) is left out of Search Objects and GoogleSQL
+  completion while Options › SQL Server Object Explorer › Commands › Leave out short-lived BigQuery tables
+  (`objectExplorer.search.bigQuerySkipShortLived`) is on, as it is by default. The rule reads only the listing's creation and
+  expiration times, never the clock and never partition expiration, so such tables coming and going leave their dataset's
+  listing unchanged and it is not read again. Object Explorer still lists them, Refresh does not bring them back while the
+  setting is on, and their details read by Properties or a completion's fetch are not added to an indexed dataset either.
+  Such a read of a table held in memory with its dataset's names (re-created or altered to be short-lived) marks the dataset
+  to be listed again; when that dataset is held cold, only on disk, as a stub, cut or dropped, nothing is marked and the
+  table stays until the dataset's next listing, like other DDL outside Varia ([Freshness](#freshness)). The index
+  line counts them ("N short-lived tables left out", per dataset as each was last listed), and an empty search says such
+  tables are left out. The setting is one value for the whole backend, sent with each build: a change applies to each
+  dataset at its next listing.
 - **Sharded tables.** Tables whose names end in a valid date (`events_20260101`, `events_20260102`, …), two or more with
-  the same prefix, are one entry, the newest shard, whose row names the shard count and date range. Its schema is read
-  once.
+  the same prefix, are one entry, the newest shard, whose row names the shard count and date range (short-lived shards left
+  out first). Its schema is read once.
 - **Refresh.** A rebuild lists everything again, prunes projects no longer accessible (when discovery succeeded and was
   not cut), and reuses what an earlier read knew about an object whose creation time (and, for routines and models, last
   change) is unchanged, since `tables.list` reports no change time. Refresh on a project or dataset in Object Explorer
@@ -1097,14 +1125,14 @@ the saved index are unchecked,
 relayed only to the requesting window, at most 4 a second) and `explorer.search` (15 s) run on the explorer lane and are
 cancelled with `explorerCancel` by `requestId`; docs/ipc.md has the details. Failures are values: an invalid pattern
 answers `problem`, and skipped databases are listed in the status. Both methods serve BigQuery connections too: `explorer.index`
-takes BigQuery's `starredProjects`, `allProjects`, `maxProjects`, `scope` (a project, or a project's dataset) and `bulk` (SQL Server refuses them), `stale`
+takes BigQuery's `starredProjects`, `allProjects`, `maxProjects`, `scope` (a project, or a project's dataset), `bulk` and `skipShortLived` (SQL Server refuses them), `stale`
 (a check) on either engine, and on SQL Server with `stale` either `database` (a database to check whatever its age, at most
 128 UTF-16 units) or `checkAll` (every database and the server; BigQuery refuses both), and
 `explorer.search` its `project` and `dataset` (SQL Server's `database` is refused for BigQuery, and theirs for SQL Server).
 On either engine `explorer.index` takes `memoryLimitMiB` (512 to 16,384, checked in zod and in C#), and main sends
 `explorer.index.setMemoryLimit` (main-only, control lane) at backend start and on every change of
 `objectExplorer.search.memoryLimitMiB`, updating the shared limit immediately; a status carries `leftOut` and `leftOutIn` when definitions were left out
-for memory, `onDiskUnits` for stub-only units searched on disk, `leftOutUnits` and `leftOutCauses` (`diskSpace`, `diskLimit`, `damage`, `namesBound`) when disk-refused or damaged units have parts left out or could not be saved, `storeState` (`heldElsewhere`, `damaged`, `unavailable`) for shared store problems, and a BigQuery status `savedAt` (UTC, to the second) while some of what it holds was loaded from the saved index and
+for memory, `onDiskUnits` for stub-only units searched on disk, `leftOutUnits` and `leftOutCauses` (`diskSpace`, `diskLimit`, `damage`, `namesBound`) when disk-refused or damaged units have parts left out or could not be saved, `storeState` (`heldElsewhere`, `damaged`, `unavailable`) for shared store problems, a BigQuery status `shortLivedLeftOut` for the short-lived tables its datasets' listings left out, and `savedAt` (UTC, to the second) while some of what it holds was loaded from the saved index and
 not yet checked. Every status carries its freshness: `readAt` (UTC, the oldest unit's read), `saved` (it came from the
 saved index), `checkedAt`, `checking`, `stale` (units marked or due) and `unverified` (SQL Server reads without a fingerprint, and `too_large` / `names_too_large` flagged units on either engine). The saved index has two methods of its own that only main sends, `explorer.indexStore.configure` and
 `explorer.indexStore.clear` ([ipc.md](ipc.md#methods)); its figures reach the window on `explorer.index.memory`.

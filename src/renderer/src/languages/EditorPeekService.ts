@@ -7,6 +7,7 @@ import type { Disposable } from '../core/types'
 import { monacoKeyCodes, type BridgeMonaco } from '../editor/keybinding-bridge'
 import type { PeekAnchor, PeekService, PeekSource } from '../explorer/PeekService'
 import type { PeekTabService } from '../explorer/PeekTabService'
+import type { ExplorerMenuNode } from '../menus/targets'
 import type { ScriptingService } from '../scripting/ScriptingService'
 import { bigQueryDefinitionKinds, definitionErrors, definitionLabel, definitionMessages, definitionNode, indexObjectLabel, indexObjectNode } from './definition'
 import { googleSqlLanguageId } from './googlesql'
@@ -163,7 +164,20 @@ export class EditorPeekService {
    * `wanted` (a hover's) turns false once the hover is cancelled: the lookup's answer then opens nothing. Resolves to whether
    * the card, tab or script opened.
    */
-  async run(mode: DefinitionMode, place: EditorPlace, source: PeekSource = 'keyboard', wanted: () => boolean = () => true): Promise<boolean> {
+  async run(mode: DefinitionMode, place: EditorPlace, source: PeekSource = 'keyboard', wanted: () => boolean = () => true,
+    inspected?: ExplorerMenuNode): Promise<boolean> {
+    // A query hint already holds the exact object and a positional grant. Never fall back to
+    // resolving the caret (or a different default schema) if that grant expires.
+    if (inspected) {
+      if (mode !== 'card' || !wanted() || place.editor.getModel() !== place.model ||
+        !this.options.connections.isLive(inspected.connectionId)) return false
+      const anchor = editorPeekAnchor(place)
+      if (!anchor) return false
+      // A pending Alt+F12 must not replace this newer card when its lookup finishes.
+      this.setOpening(undefined)
+      const tab = bigQueryDefinitionKinds.has(inspected.kind) ? 'definition' : undefined
+      return wanted() && !!this.options.peek?.peekAt(inspected, anchor, source, tab)
+    }
     if (!this.options.scripting) return false
     // Until Alt+F12's card opens, Escape in its editor drops it, so a slow lookup never opens a card (and takes focus) later.
     const opening = mode === 'card' && source !== 'hover' ? { editor: place.editor } : undefined

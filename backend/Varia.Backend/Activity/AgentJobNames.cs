@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
 
 namespace Varia.Backend.Activity;
 
@@ -18,9 +17,7 @@ internal static class AgentPrograms
     public static AgentJobRef? Parse(string? program, ActivityCatalog catalog)
     {
         if (program is null || program.Length > ProgramChars || !program.StartsWith(catalog.AgentProgramPrefix, StringComparison.Ordinal)) return null;
-        Match match;
-        try { match = catalog.AgentStepPattern.Match(program); }
-        catch (RegexMatchTimeoutException) { return null; }
+        var match = catalog.AgentStepPattern.Match(program);
         // .NET's $ also matches before a final newline, which JavaScript's does not: the match must be the whole name.
         if (!match.Success || match.Length != program.Length) return null;
         if (!int.TryParse(match.Groups["step"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var step) || step < 1) return null;

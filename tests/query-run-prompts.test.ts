@@ -126,6 +126,38 @@ function track<T>(promise: Promise<T>) {
 }
 const settle = async () => { await act(async () => { await Promise.resolve() }) }
 
+describe('Concurrent prompts in one query', () => {
+  it.each(['safety', 'Run Mode'])('keeps a late cost estimate behind %s until the run prompt closes', async kind => {
+    const { safetyPrompts, multiExecutePrompts, workbench } = makeWorkbench()
+    const view = mountQuery(workbench, 't1')
+    view.editor().focus()
+    await act(async () => {
+      if (kind === 'safety') void safetyPrompts.ask(safetyRequest('t1'))
+      else void multiExecutePrompts.ask(runModeRequest('t1'))
+    })
+    const first = (kind === 'safety' ? view.safety() : view.runMode())!
+    const focused = document.activeElement
+    expect(first.contains(focused)).toBe(true)
+
+    // A sort on the previous result finishes estimating while this run waits for its answer.
+    await act(async () => {
+      void workbench.costPrompts.ask({ tabId: 't1', connection: 'billing', thresholdBytes: 1, prices: false, prompt: { kind: 'threshold', bytes: 2 } })
+    })
+    expect(view.host().querySelectorAll('.document-prompt-layer')).toHaveLength(1)
+    expect(view.host().dataset.waiting).toBe(kind === 'safety' ? 'Waiting for safety confirmation' : 'Waiting for Run Mode choice')
+    expect(document.activeElement).toBe(focused)
+
+    await act(async () => { button(first, 'Cancel').click() })
+    const cost = view.host().querySelector<HTMLFormElement>('form.bigquery-cost-prompt')!
+    expect(view.host().querySelectorAll('.document-prompt-layer')).toHaveLength(1)
+    expect(view.host().dataset.waiting).toBe('Waiting for cost confirmation')
+    expect(document.activeElement).toBe(button(cost, 'Cancel'))
+    await act(async () => { button(cost, 'Cancel').click() })
+    expect(view.host().dataset.waiting).toBe('')
+    expect(view.host().querySelector('.query-split')!.hasAttribute('inert')).toBe(false)
+  })
+})
+
 describe('TabPromptQueue (per-tab safety and Run Mode prompt queues)', () => {
   it('shows each tab\'s prompt at once, side by side, and queues a second prompt in the same tab behind the first', async () => {
     const queue = new TabPromptQueue<{ tabId: string; label: string }, boolean>(false)

@@ -6,7 +6,7 @@ namespace Varia.Backend;
 /// empty when it has none, so a batch without one is never parsed.</param>
 /// <param name="ParenDepth">The deepest nesting of parentheses outside comments, strings and quoted names, which bounds what
 /// ScriptDom is given (ResultNames.MaxParenDepth).</param>
-internal sealed record SqlBatch(string Sql, int StartLine, int RepeatCount, bool SourceLinesSafe = true, IReadOnlyList<ResultMarker>? Markers = null, int ParenDepth = 0);
+internal sealed record SqlBatch(string Sql, int StartLine, int RepeatCount, bool SourceLinesSafe = true, IReadOnlyList<ResultMarker>? Markers = null, int ParenDepth = 0, int SourceOffset = 0);
 
 /// <summary>Recognizes client batch delimiters without interpreting or rewriting T-SQL.</summary>
 internal static class SqlScript
@@ -142,7 +142,7 @@ internal static class SqlScript
         {
             executions += count;
             if (executions > MaxBatchExecutions) throw Invalid(startLine, $"A script may execute at most {MaxBatchExecutions} batches, including GO repetitions.");
-            batches.Add(new(sql[start..stop], startLine, count, sourceLinesSafe, Take(start, stop, start), parenDepth));
+            batches.Add(new(sql[start..stop], startLine, count, sourceLinesSafe, Take(start, stop, start), parenDepth, start));
         }
 
         // A comment that is a marker or a malformed one is kept; any other comment, the usual case, costs one search for '#'.

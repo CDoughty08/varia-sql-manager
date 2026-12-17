@@ -47,7 +47,7 @@ import type { AgentHistoryMessageRequest, AgentHistoryMessageResult } from './ag
 import type { AgentCounterValuesRequest, AgentCounterValuesResult } from './actions/agent-alert.ts'
 import type { AgentErrorLogsRequest, AgentErrorLogsResult } from './agent/error-log.ts'
 import type { LanguageParseRequest, LanguageParseResult } from './agent/parse.ts'
-import type { SettingsLoad, SettingsPatch, SettingsState } from './settings/schema'
+import type { SettingsConflict, SettingsExpected, SettingsLoad, SettingsPatch, SettingsState } from './settings/schema'
 import type { RunningJobRequest, SessionAnswer, SessionCloseOptions, SessionCloseResult, SessionEnd, SessionPromptRequest } from './sessions.ts'
 import type { RecentFile } from './files/recent'
 import type { UpdateState } from './updates'
@@ -65,10 +65,13 @@ import type { PlanDocument } from './plans'
 import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
 import type { LanguageRequest, LanguageCompleteRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
+import type { QueryHintsRequest, QueryHintsResult } from './query-hints/ipc'
+import type { DescribeOutputRequest, DescribeOutputResult } from './query-hints/describe'
 import type { ClassifySafetyParams, ClassifySafetyResult } from './safety/guardrails'
 import type { LineMapSegment, ResolveStatementParams, ResolveStatementResult } from './statement-scope'
 import type { DeleteProfileRequest, FolderFormatResolution, FormatSqlParams, FormatSqlResult, SetScopedDefaultRequest, SqlFormatProfile, SqlFormatProfilesState, SqlTrustedFolderEntry } from './formatting'
 import type {
+  QueryHistoryClearResult,
   QueryHistoryEntry,
   QueryHistoryListParams,
   QueryHistoryListResult,
@@ -481,6 +484,7 @@ export interface BackendHealth {
   sqliteVersion?: string
 }
 export interface QueryOptions {
+  runHints?: import('./query-hints/run-evidence').QueryRunHints
   connectionId: string
   sessionId: string
   /** SQL Server's database, required there; a BigQuery query ignores it and uses `dataset`. */
@@ -696,6 +700,7 @@ export type QueryStatus = 'completed' | 'completedWithErrors' | 'failed' | 'canc
 /** The query.execute summary: the rows stay in the backend (ResultClient reads them). `completedAt` is the backend's
  *  local time with 7 fractional digits, for SSMS's "Completion time:" line. */
 export interface QueryResult {
+  runProof?: import('./query-hints/run-evidence').QueryRunProof
   resultSets: ResultDescriptor[]
   /** Toolbar-captured plans are kept separately from the data grids. */
   planSets?: ResultDescriptor[]
@@ -1260,6 +1265,8 @@ export interface RpcMethods {
   'language.complete': { params: LanguageCompleteRequest; result: LanguageCompletions }
   'language.hover': { params: LanguageHoverRequest; result: LanguageHover }
   'language.diagnostics': { params: LanguageDiagnosticsRequest; result: LanguageDiagnosticResult }
+  'language.queryHints': { params: QueryHintsRequest; result: QueryHintsResult }
+  'language.describeOutput': { params: DescribeOutputRequest; result: DescribeOutputResult }
   'language.refresh': { params: LanguageRefreshRequest; result: LanguageRefreshResult }
   'language.close': { params: { documentId: string }; result: { closed: boolean } }
   'language.definition': { params: LanguageRequest; result: LanguageDefinition }
@@ -1582,6 +1589,9 @@ export interface VariaApi {
   languageComplete(request: LanguageCompleteRequest): Promise<ApiResult<LanguageCompletions>>
   languageHover(request: LanguageHoverRequest): Promise<ApiResult<LanguageHover>>
   languageDiagnostics(request: LanguageDiagnosticsRequest): Promise<ApiResult<LanguageDiagnosticResult>>
+  languageQueryHints(request: QueryHintsRequest): Promise<ApiResult<QueryHintsResult>>
+  /** Explicit, isolated SQL Server metadata request. Never used by passive language features. */
+  languageDescribeOutput(request: DescribeOutputRequest): Promise<ApiResult<DescribeOutputResult>>
   languageRefresh(request: LanguageRefreshRequest): Promise<ApiResult<LanguageRefreshResult>>
   languageDefinition(request: LanguageRequest): Promise<ApiResult<LanguageDefinition>>
   languageCancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
@@ -1791,8 +1801,8 @@ export interface VariaApi {
   cancelActivity(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   /** Tools › Options as main stored it, complete; `warning` reports a file that was reset or salvaged (once). */
   getSettings(): Promise<ApiResult<SettingsLoad>>
-  /** Changes settings: known keys only, `null` resets one. Main validates strictly and resolves to the new state. */
-  updateSettings(patch: SettingsPatch): Promise<ApiResult<SettingsState>>
+  /** Known keys only, `null` resets one. With `expected`, any stale key rejects the entire patch. */
+  updateSettings(patch: SettingsPatch, expected?: SettingsExpected): Promise<ApiResult<SettingsState> | SettingsConflict>
   /** Main's state after every change, complete and validated. */
   onSettingsChanged(callback: (state: SettingsState) => void): () => void
   shortcuts: ShortcutsApi
@@ -1995,7 +2005,7 @@ export interface QueryHistoryApi {
   record(input: QueryHistoryRecordInput): Promise<ApiResult<QueryHistoryEntry | null>>
   togglePin(entryId: string, pinned?: boolean): Promise<ApiResult<QueryHistoryEntry | null>>
   delete(entryId: string): Promise<ApiResult<boolean>>
-  clear(options?: { readonly keepPinned?: boolean }): Promise<ApiResult<{ readonly deleted: number }>>
+  clear(options?: { readonly keepPinned?: boolean }): Promise<ApiResult<QueryHistoryClearResult>>
   status(): Promise<ApiResult<QueryHistoryStatusInfo>>
 }
 
