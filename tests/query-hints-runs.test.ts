@@ -88,6 +88,18 @@ describe('exact execution labels', () => {
     expect([...(runOverlay(facts, batch)?.keys() ?? [])]).toEqual([1, 3])
   })
 
+  it('applies detailed results labels to the whole-run picker and each retained grid', () => {
+    const prefs = { ...off, 'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.viewResults.includeBatch': true } as const
+    const script: QueryRunEvidence = { ...batch, provider: 'bigquery', parts: parts.map(part => ({ ...part, provider: 'bigquery' })) }
+    for (const [value, group] of [[batch, 'Batch'], [script, 'Script']] as const) {
+      for (const detail of [{ 'textEditor.queryHints.viewResults.detail': 'detailed' }, { 'textEditor.queryHints.appearance.statementDensity': 'full' }] as const) {
+        expect(show(value, { ...prefs, ...detail }, { positionAt }).names).toEqual([
+          group + ' · View retained results (2)', 'Result 1 · View retained results', 'Result 2 · View retained results · truncated'
+        ])
+      }
+    }
+  })
+
   it('labels plans and history once per run without treating their IDs as result indexes', () => {
     const action = vi.fn(() => 0)
     const prefs = { ...off, 'environment.queryHistory.enabled': true, 'textEditor.queryHints.viewHistory.mode': 'always',

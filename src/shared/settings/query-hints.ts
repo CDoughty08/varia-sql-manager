@@ -95,6 +95,8 @@ const help: Record<string, string> = {
   'viewPlan.showJobId': 'Include the BigQuery job ID in the plan link independently of the View job label.',
   mode: 'Inherit uses the general visibility setting unless a provider overrides it.',
   scope: 'Narrow the eligible sites. Selection shows nothing when there is no selection.',
+  'run.mode': 'Smart shows Run on the statement at the caret. Always shows Run for every eligible statement within the selected scope.',
+  'run.scope': 'Choose Current statement to limit Run to the statement at the caret even during reveal. Clear any selection to use Run.',
   priority: 'Higher values take precedence when labels compete for space.',
   detail: 'Choose a brief or detailed label.',
   columnOnly: 'Show only conversions on a column, skipping literals, parameters and computed expressions.',

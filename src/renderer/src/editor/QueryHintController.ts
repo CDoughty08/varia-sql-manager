@@ -87,7 +87,7 @@ interface Slot {
   clock?: Timer
   frame?: number
   cursor?: string
-  selectionRevision: number
+  navigationRevision: number
   hold?: Timer
   held: boolean
   reveal: boolean
@@ -97,7 +97,6 @@ interface Slot {
   labels?: readonly QueryHintLabel[]
   layoutLimited?: boolean
   cteAtCaret?: { current(): boolean, run: QueryHintAction }
-  cteReview?: { current(): boolean, stop(): void }
   stars?: WildcardHints
   wideApproval?: object
 }
@@ -324,7 +323,6 @@ export class QueryHintController implements Disposable {
     const release = () => {
       if (this.slots.get(instance) !== slot) return
       this.slots.delete(instance)
-      slot.cteReview?.stop()
       if (this.runIntent?.slot === slot) this.runIntent.stop.abort()
       if (this.focused === slot) this.focused = undefined
       page.removeEventListener('visibilitychange', sync)
@@ -333,7 +331,7 @@ export class QueryHintController implements Disposable {
       if (!this.disposed) this.demandChanged.emit()
     }
     const slot: Slot = {
-      editor: instance, page, dispose: release, visible: false, composing: false, held: false, reveal: false, selectionRevision: 0,
+      editor: instance, page, dispose: release, visible: false, composing: false, held: false, reveal: false, navigationRevision: 0,
       trace: new QueryHintTrace(instance, this.deps.quickInput, (graph, ownerOnly) => !!slot.binding &&
         this.deps.documents.getSnapshot().activeId === slot.binding.id && this.target(slot.binding.id) === slot &&
         slot.binding.model.getVersionId() === graph.version && (slot.stars && !ownerOnly
@@ -353,7 +351,12 @@ export class QueryHintController implements Disposable {
       instance.onDidChangeModelLanguage(sync),
       instance.onDidChangeModelContent(() => this.edited(slot)),
       instance.onDidChangeCursorSelection(({ selection, secondarySelections }) => {
-        if (slot.binding) slot.selectionRevision++
+        if (slot.binding) slot.navigationRevision++
+        if (slot.wideApproval) {
+          // A round trip before the next frame needs a fresh action, even at the original caret.
+          slot.wideApproval = undefined
+          slot.cursor = undefined
+        }
         slot.trace.selectionChanged(selection, secondarySelections.length > 0)
         if (slot.batchPicker && !slot.batchPicker.current()) this.closePicker(slot)
         this.queue(slot)
@@ -503,7 +506,6 @@ export class QueryHintController implements Disposable {
     let changed = false
     for (const slot of this.slots.values()) {
       const next = this.binding(slot)
-      if (slot.cteReview && !slot.cteReview.current()) slot.cteReview.stop()
       if (next?.id !== this.deps.documents.getSnapshot().activeId) {
         this.closePicker(slot)
         slot.trace.closePicker()
@@ -582,8 +584,23 @@ export class QueryHintController implements Disposable {
     slot.watch = undefined
   }
 
+  // A newer review supersedes pending result navigation and any previous resolution
+  // or dispatch approval, even if the new review is cancelled.
+  private async reviewExecution(slot: Slot, current: () => boolean, review: (signal: AbortSignal) => Promise<void>) {
+    this.runAction = undefined
+    const previous = this.runIntent
+    const intent = { slot, current, stop: new AbortController() }
+    this.runIntent = intent
+    previous?.stop.abort()
+    try {
+      if (!intent.stop.signal.aborted) await review(intent.stop.signal)
+    } finally {
+      if (this.runIntent === intent) this.runIntent = undefined
+    }
+  }
+
   private edited(slot: Slot) {
-    slot.cteReview?.stop()
+    if (this.runIntent?.slot === slot) this.runIntent.stop.abort()
     const model = slot.editor.getModel()
     if (model) this.service.noteEdit(model)
     if (slot.binding) {
@@ -840,20 +857,21 @@ export class QueryHintController implements Disposable {
         const jobPlan = kind === 'viewPlan' && run.provider === 'bigquery'
         const action = { id, kind }
         this.runAction = action
-        if (kind === 'viewResults' && run.kind === 'batch' && target === undefined) {
-          this.pickBatchResult(slot, binding, runs, run, () => this.runAction === action)
-          return
-        }
         const mode = this.mode(id, kind), revision = settings.getSnapshot().revision
-        const selectionRevision = slot.selectionRevision
-        // A graph or clock repaint may replace the label. Keep the newest click across paints,
-        // but moving away and back or restoring an override must never revive a dismissed lookup.
-        const allowed = () => action === this.runAction && !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
-          slot.selectionRevision === selectionRevision && settings.getSnapshot().revision === revision &&
-          !model.isDisposed() && model.getVersionId() === version &&
+        const navigationRevision = slot.navigationRevision
+        this.runIntent?.stop.abort()
+        // Opening the destination can park the editor. Keep the newest click through that
+        // transition and clock repaints, but never revive a dismissed reveal or selection.
+        const ownsClick = () => action === this.runAction && slot.navigationRevision === navigationRevision
+        const allowed = () => ownsClick() && !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
+          settings.getSnapshot().revision === revision && !model.isDisposed() && model.getVersionId() === version &&
           (slot.binding ? slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
             this.view(slot, binding).reveal === view.reveal && samePosition()
             : !jobPlan || this.deps.documents.getSnapshot().activeId !== id)
+        if (kind === 'viewResults' && run.kind === 'batch' && target === undefined) {
+          if (allowed()) this.pickBatchResult(slot, binding, runs, run, ownsClick)
+          return
+        }
         const open = async (part?: number) => {
           if (!allowed() || runs.evidence(id, model) !== run) return
           const args: [] | [number] = part === undefined ? [] : [part]
@@ -865,7 +883,9 @@ export class QueryHintController implements Disposable {
             else opened = await (kind === 'viewResults' ? runs.openGrid(id, run.queryId, allowed, ...args) : runs.openJob(id, run.queryId, allowed, ...args))
           } catch { /* Never expose an underlying provider message or identifiers. */ }
           // Only the BigQuery plan viewer can distinguish a dismissed lookup from an unavailable plan.
-          if (!opened && !jobPlan && allowed() && this.deps.documents.getSnapshot().activeId === id && runs.current(id, run.queryId)) this.deps.notifications.notify({ severity: 'info',
+          // History reports expiry even when timing or results are still available.
+          if (!opened && !jobPlan && allowed() && this.deps.documents.getSnapshot().activeId === id && runs.current(id, run.queryId) &&
+            (kind !== 'viewHistory' || runs.evidence(id, model)?.historyId === run.historyId)) this.deps.notifications.notify({ severity: 'info',
             message: kind === 'viewHistory' ? 'Could not open this query history entry. Try again.'
               : kind === 'viewPlan' ? 'This plan is unavailable. Close any active Plan History comparison and try again.'
               : kind === 'viewResults' ? 'These results are no longer available.' : 'This BigQuery job is unavailable in Job History.' })
@@ -880,8 +900,9 @@ export class QueryHintController implements Disposable {
         ?? facts.executions.find(({ span }) => caret === span.end && (caret === text.length || /[\s;]/.test(text[caret])))
       for (const anchor of facts.executions) {
         const { start } = anchor.span
+        const isActive = active === anchor
         if (values['textEditor.queryHints.run.readsOnly'] && !anchor.verifiedRead ||
-          !showsHint(values, 'run', view, { smart: true, current: active === anchor,
+          !showsHint(values, 'run', view, { smart: isActive, current: isActive,
             hasSelection: false, selected: false })) continue
         const { lineNumber: line, column } = model.getPositionAt(start)
         // Prove just the selected statement when an unrelated statement has unset bindings or
@@ -897,18 +918,11 @@ export class QueryHintController implements Disposable {
           priority: values['textEditor.queryHints.run.priority'],
           action: actions.push(() => {
             const revision = this.tabs.get(id)?.runRevision ?? 0, execution = this.deps.queries.executionVersion(id)
-            // Only a new click may replace a pending resolution. Parking an editor retires the
-            // old gesture, even if it returns with the same model and connection.
-            this.runIntent?.stop.abort()
-            const intent = { slot, stop: new AbortController(),
-              current: () => this.slots.get(editor) === slot && sameBinding(binding, this.binding(slot, execution)) &&
-                (this.tabs.get(id)?.runRevision ?? 0) === revision &&
-                resolveHintMode(this.deps.settings.getSnapshot().values, 'run', this.view(slot, binding)).mode !== 'off' }
-            this.runIntent = intent
-            return reviewAndRun(this.deps, tools, this.runReview, runs, id, binding.provider, editor, model,
-              anchor, intent.current, intent.stop.signal).finally(() => {
-              if (this.runIntent === intent) this.runIntent = undefined
-            })
+            const owned = () => this.slots.get(editor) === slot && sameBinding(binding, this.binding(slot, execution)) &&
+              (this.tabs.get(id)?.runRevision ?? 0) === revision &&
+              resolveHintMode(this.deps.settings.getSnapshot().values, 'run', this.view(slot, binding)).mode !== 'off'
+            return this.reviewExecution(slot, owned, signal => reviewAndRun(this.deps, tools, this.runReview,
+              runs, id, binding.provider, editor, model, anchor, owned, signal))
           }) - 1 })
       }
     }
@@ -921,7 +935,7 @@ export class QueryHintController implements Disposable {
         const inside = caret >= start && caret < end
         const selected = selections.some(s => s.start !== s.end && s.start < end && s.end > start)
         const current = anchor.statement.start <= caret && (caret < anchor.statement.end ||
-          caret === anchor.statement.end && (caret === text.length || text[caret] === '\r' || text[caret] === '\n'))
+          caret === anchor.statement.end && (caret === text.length || /[\s;]/.test(text[caret])))
         if (!showsHint(values, 'ctePreview', view, { smart: inside, current, hasSelection, selected })) continue
         const { lineNumber: line, column } = model.getPositionAt(start)
         const rows = values['textEditor.queryHints.ctePreview.rows']
@@ -932,20 +946,13 @@ export class QueryHintController implements Disposable {
           evidence: 'Review the generated SQL for ' + anchor.name + ' without running it',
           priority: values['textEditor.queryHints.ctePreview.priority'],
           icon: values['textEditor.queryHints.appearance.icons'] ? 'eye' : undefined,
-          action: actions.push(async () => {
+          action: actions.push(() => {
             const owned = (execution: number) => this.slots.get(editor) === slot && sameBinding(binding, this.binding(slot, execution)) &&
               this.mode(id, 'ctePreview') === mode && this.tabs.get(id)?.cteRevision === revision &&
               this.deps.documents.getSnapshot().activeId === id && !this.disposed && !this.isMuted(id)
             const execution = this.deps.queries.executionVersion(id)
-            const abort = new AbortController()
-            slot.cteReview?.stop()
-            const owner = { current: () => owned(execution), stop: () => abort.abort() }
-            slot.cteReview = owner
-            try {
-              await reviewCte(this.deps, tools, this.runReview, runs, id, binding.provider, editor, model, anchor, owned, abort.signal)
-            } finally {
-              if (slot.cteReview === owner) slot.cteReview = undefined
-            }
+            return this.reviewExecution(slot, () => owned(execution), signal => reviewCte(this.deps, tools, this.runReview,
+              runs, id, binding.provider, editor, model, anchor, owned, signal))
           }) - 1
         }
         // Trimming the combined list below recreates action labels with new indices.
@@ -1060,6 +1067,7 @@ export class QueryHintController implements Disposable {
     if (!slot?.binding) return false
     const tab = this.tab(slot.binding)
     tab.muted = !tab.muted
+    if (this.runAction?.id === id) this.runAction = undefined
     tab.cteRevision = (tab.cteRevision ?? 0) + 1
     tab.runRevision++
     for (const other of this.slots.values()) if (other.binding?.id === id) {
@@ -1075,9 +1083,10 @@ export class QueryHintController implements Disposable {
   toggleReveal(id: string) {
     const slot = this.target(id)
     if (!slot || this.isMuted(id)) return false
+    const revealed = slot.reveal || slot.held
     slot.reveal = !slot.reveal
     this.release(slot)
-    this.sync(slot)
+    if (revealed !== slot.reveal) this.revealChanged(slot)
     return true
   }
 
@@ -1210,7 +1219,7 @@ export class QueryHintController implements Disposable {
 
   // A retained run can paint before the local graph arrives after returning from history.
   // The picker owns that exact run and selection independently of later label repaints.
-  private pickBatchResult(slot: Slot, binding: Binding, runs: QueryRunEvidenceService, run: QueryRunEvidence, latest: () => boolean) {
+  private pickBatchResult(slot: Slot, binding: Binding, runs: QueryRunEvidenceService, run: QueryRunEvidence, ownsClick: () => boolean) {
     const { id, model } = binding
     const { settings, documents, notifications } = this.deps
     const { values, revision } = settings.getSnapshot()
@@ -1218,7 +1227,7 @@ export class QueryHintController implements Disposable {
     const selections = slot.editor.getSelections(), version = model.getVersionId()
     if (!selections) return
     const current = () => {
-      if (!latest() || this.disposed || slot.binding !== binding || documents.getSnapshot().activeId !== id || this.target(id) !== slot ||
+      if (!ownsClick() || this.disposed || slot.binding !== binding || documents.getSnapshot().activeId !== id || this.target(id) !== slot ||
         model.getVersionId() !== version || settings.getSnapshot().revision !== revision || this.isMuted(id) ||
         this.mode(id, 'viewResults') !== mode || this.isRevealed(id) !== revealed) return false
       const live = slot.editor.getSelections()
@@ -1297,11 +1306,16 @@ export class QueryHintController implements Disposable {
     })
   }
 
+  private revealChanged(slot: Slot) {
+    slot.navigationRevision++
+    this.sync(slot)
+  }
+
   private clearReveal(slot: Slot) {
     const repaint = slot.reveal || slot.held
     this.release(slot)
     slot.reveal = false
-    if (repaint) this.sync(slot)
+    if (repaint) this.revealChanged(slot)
   }
 
   blur(owner?: Window) {
@@ -1333,7 +1347,7 @@ export class QueryHintController implements Disposable {
         slot.hold = undefined
         if (!slot.binding || !slot.editor.hasTextFocus() || this.deps.quickInput.visible || this.isMuted(slot.binding.id)) return
         slot.held = true
-        this.sync(slot)
+        if (!slot.reveal) this.revealChanged(slot)
       }, 300)
     }
   }
@@ -1344,9 +1358,9 @@ export class QueryHintController implements Disposable {
   }
 
   private endHold(slot: Slot) {
-    const repaint = slot.held
+    const repaint = slot.held && !slot.reveal
     this.release(slot)
-    if (repaint) this.sync(slot)
+    if (repaint) this.revealChanged(slot)
   }
 
   dispose() {

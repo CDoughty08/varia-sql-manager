@@ -269,6 +269,8 @@ intended tab. The action also stops if a safety check fails or the SQL contains 
 controls that could rearrange the preview.
 
 In **Options › Text Editor › Query Hints › Statements**, **Run statement** starts on demand.
+Choose **Smart** to see Run on the statement at the caret or **Always** to see it on every eligible statement.
+With **Limit to** set to **Current statement**, even **Show Query Hints Now** keeps Run on the statement at the caret.
 Change the label to **Run** or include the statement kind. Compact and expanded previews both
 show all the SQL. **Only verified reads** limits the action to simple expressions without table or
 function dependencies. Turning it off also allows supported top-level reads and writes. Always

@@ -443,6 +443,12 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
     queryHistory.setFilter({ search: '' })
   }
 
+  const resetFilters = () => {
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
+    setSearchInput('')
+    queryHistory.resetFilters()
+  }
+
   const toggleDialect = (dialect: QueryHistoryDialect | undefined) => {
     queryHistory.setFilter({ dialect })
   }
@@ -635,7 +641,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         type="button"
         className="chip"
         disabled={!hasFilters}
-        onClick={() => { setSearchInput(''); queryHistory.resetFilters() }}
+        onClick={resetFilters}
       >
         {state.filters.entryId ? 'Show all entries' : 'Reset'}
       </button>
@@ -667,7 +673,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
                     ? 'Executed SQL Server and BigQuery queries appear here automatically.'
                     : 'Resume recording to capture future executions.'}
                 actions={hasFilters
-                  ? [{ label: 'Reset filters', primary: true, run: () => { setSearchInput(''); queryHistory.resetFilters() } }]
+                  ? [{ label: 'Reset filters', primary: true, run: resetFilters }]
                   : !state.recordingEnabled
                     ? [{ label: 'Resume Recording', primary: true, run: () => void queryHistory.toggleRecording() }]
                     : []}

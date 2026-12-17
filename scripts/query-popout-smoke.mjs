@@ -557,9 +557,14 @@ try {
   await visible(aResult)
   await editorTextbox(child).focus()
   // A popout stays independently active when the main SQL workspace is hidden.
-  await expect(queryHintLabels(child).filter({ hasText: /^\s*int\s*$/i })).toBeVisible()
+  const localHint = queryHintLabels(child).filter({ hasText: /^\s*int\s*$/i })
+  await expect(localHint).toBeVisible()
   await expect(queryHintLabels(page)).toHaveCount(0)
-  await queryPop.screenshot({ path: 'artifacts/query-hints-popout.png' })
+  const hintBox = await localHint.boundingBox()
+  const windowWidth = await queryPop.evaluate(() => window.innerWidth)
+  await queryPop.screenshot({ path: 'artifacts/query-hints-popout.png', clip: {
+    x: 0, y: 0, width: windowWidth, height: Math.ceil(hintBox.y + hintBox.height + 32)
+  } })
   await queryPop.keyboard.press('F6')
   await expect(resultGrid(detached)).toBeFocused()
   await queryPop.keyboard.press(`${mod}+r`)

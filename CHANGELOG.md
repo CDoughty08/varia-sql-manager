@@ -6,7 +6,7 @@
 
 #### Workbench
 
-- **Run a statement beside the SQL.** Review the destination and exact SQL before running one statement on a connected tab. The action starts on demand, offers only verified reads by default and cancels approval if you switch tabs.
+- **Run a statement beside the SQL.** Review the destination and exact SQL before running one statement on a connected tab. The action starts on demand, offers only verified reads by default and cancels approval if you switch tabs. Choose Smart to show Run on the statement at the caret.
 - **Check joins and calls.** Read positional parameter names beside arguments. See which declared foreign key matches a join, preview missing comparisons when they fit and inspect INSERT destinations when column order is known.
 - **Conversion hints.** See which operand changes type in SQL Server and GoogleSQL. Independently flag narrower destinations and check width, encoding, precision or scale before importing data.
 - **Query hints.** See types, nullability and the columns behind numeric sort positions in the SQL Server and BigQuery editors. Check elapsed time and row counts, including verified BigQuery totals for individual SELECTs. Jump to a retained grid or open a BigQuery script or child job. Follow links to saved Query History entries and retained SQL Server actual or estimated plans. For an individual BigQuery job, check for execution stages. Control visibility by hint, engine or tab and choose how soon hints refresh after typing. In **Query Hints › Appearance**, choose from five styles, adjust each label’s size and opacity, and preview its colors in the light and dark themes. Labels use soft fills and align within each statement by default.

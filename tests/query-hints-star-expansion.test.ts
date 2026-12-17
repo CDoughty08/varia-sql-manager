@@ -789,7 +789,7 @@ describe('passive stars and Quick Fix parity', () => {
     fx.fixes.dispose()
   })
 
-  it.each(['\n', '\r\n', ''])('keeps End in a wide statement unless it starts the next statement (separator %j)', async separator => {
+  it.each(['\n', '\r\n', ' ', '\t', ''])('keeps End in a wide statement unless it starts the next statement (separator %j)', async separator => {
     const first = 'SELECT * FROM ds.Orders;'
     const fx = setup(Array.from({ length: 20 }, (_, i) => 'c' + i), first + separator + 'SELECT 1', true)
     const hygiene = fx.advisory()
@@ -844,6 +844,32 @@ describe('passive stars and Quick Fix parity', () => {
     }
     hygiene.dispose()
     fx.fixes.dispose()
+  })
+
+  it('explains a replaced alias disambiguator without attempting a second edit or a lookup', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10)
+    const confirm = vi.fn(async () => false)
+    const fx = setup(Array.from({ length: 201 }, (_, i) => 'c' + i), 'SELECT * FROM ds.Other', true, confirm)
+    const hygiene = fx.advisory()
+    try {
+      await hygiene.refreshTab('q')
+      clock.mockReturnValue(10 + lookupCacheLimits.ttlMs / 2)
+      fx.state.text = 'SELECT a.* FROM ds.Wide a CROSS JOIN ds.Other b;\nSELECT * FROM ds.Other'
+      fx.state.version++
+      const [qualified, other] = await hygiene.refreshTab('q')
+      expect(qualified.starSite?.qualified).toBe(true)
+      // The regular menu refreshes Other after it expires. Wide is still fresh.
+      clock.mockReturnValue(11 + lookupCacheLimits.ttlMs)
+      expect(await hygiene.expandStarHint('q', other)).toBe(false)
+      expect(confirm).toHaveBeenCalledOnce()
+      fx.notify.mockClear()
+      fx.lookup.mockClear()
+      expect(await hygiene.expandStarHint('q', qualified, () => true)).toBe(false)
+      expect(fx.notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Quick Fix'), 'info')
+      expect(fx.lookup).not.toHaveBeenCalled()
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(fx.edit).not.toHaveBeenCalled()
+    } finally { clock.mockRestore(); hygiene.dispose(); fx.fixes.dispose() }
   })
 
   it('keeps an expired advisory shortcut cache-only and lets the ordinary cost menu refresh it', async () => {

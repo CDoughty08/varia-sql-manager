@@ -186,7 +186,11 @@ function sourceOffsets(model: Model, provider: Provider, sql: string, line: numb
       if (at < end || !source.startsWith(text, at)) return
       if (n === 0) start = delta = at
       else {
-        if (source.slice(end, at).trim() || (j === 0 && !source.slice(end, at).includes('\n') && source[end - 1] !== ';')) return
+        const gap = source.slice(end, at)
+        if (gap.trim()) return
+        // SQL Server can separate same-line statements with horizontal whitespace alone.
+        if (j === 0 && !gap.includes('\n') && source[end - 1] !== ';' &&
+          !(provider === 'sqlserver' && /^[ \t]+$/.test(gap))) return
         if (at - effective !== delta) {
           if (shifts.length >= maxLineMapSegments) return
           shifts.push({ effective, delta: at - effective })
@@ -402,18 +406,27 @@ export class QueryRunEvidenceService implements Disposable {
       if (!queryHistoryEntryIdPattern.test(entryId) || this.captures.get(id) !== o || !o.history || !o.value
         || o.value.historyId || !this.matches(o) || !this.deps.hintOptions(id).history) return
       if ((o.value.kind === 'run' || o.value.kind === 'batch') && !this.deps.hintOptions(id).historyBatch) return
-      const value = { ...o.value, historyId: entryId }
-      if (!this.budget.retain(o, value, () => this.invalidate(id))) return
-      o.value = value
-      this.emit(id)
+      if (this.retain(o, { ...o.value, historyId: entryId })) this.emit(id)
     }
   }
 
-  executionStarted(id: string) {
-    // Execution version is part of the editor binding even when there is no previous result.
-    const visible = this.captures.get(id)?.value
-    this.invalidate(id)
-    if (!visible) this.emit(id)
+  private retain(o: Origin, value: QueryRunEvidence): boolean {
+    // Evicting a peer can synchronously trim this entry or start a new query. Let those
+    // listeners see the same value the cache charges and never overwrite their changes.
+    const previous = o.value
+    o.value = value
+    const retained = this.budget.retain(o, value, () => this.invalidate(o.tabId))
+    if (this.captures.get(o.tabId) !== o) return false
+    if (!retained && previous) {
+      // An oversized history receipt leaves the original observation in the cache.
+      o.value = previous
+      return false
+    }
+    if (!retained || !this.matches(o)) {
+      this.invalidate(o.tabId)
+      return false
+    }
+    return true
   }
 
   private withoutSchema(o: Origin, value: QueryRunEvidence) {
@@ -443,24 +456,26 @@ export class QueryRunEvidenceService implements Disposable {
       !knownSession(state) || state?.jobs?.length || state?.running) return
     const provider = doc.provider ?? 'sqlserver'
     const connection = connections.get(doc.connectionId)
-    if (!connection || (connection.providerId ?? 'sqlserver') !== provider ||
+    if (!connection || connection.id !== doc.connectionId || (doc.targetId && doc.targetId !== connection.targetId) ||
+      (connection.providerId ?? 'sqlserver') !== provider ||
       (provider === 'sqlserver' ? !doc.database : doc.database && !/^\w{1,1024}$/.test(doc.database))) return
     const session = activeSession(state, provider)
     const fresh = provider === 'bigquery' && runsFresh(doc, settings.get('queryExecution.bigQuery.queryMode'))
     const epoch = session && this.epochs.get(session)
-    if (session && (!epoch || fresh)) return
+    if (session && (session.connectionId !== connection.id || !epoch || fresh)) return
     const request: QueryRunHints = epoch ? { session: 'reuse', schema: false, contextEpoch: epoch }
       : { session: fresh ? 'fresh' : 'initial', schema: false }
-    const revision = connections.bindingRevision(connection), environment = connection.environment
+    const revision = connections.bindingRevision(connection)
+    const { generation, bindingRevision, targetId, environment } = connection
     const params = provider === 'bigquery' ? this.deps.parameterRevision?.(id) : undefined
     const current = () => {
       const now = queries.getSnapshot()[id], selected = documents.get(id), live = connections.get(connection.id)
-      return !!selected && !selected.multiMode && selected.database === doc.database &&
+      return !!selected && isQueryDocument(selected) && !selected.multiMode && (selected.provider ?? 'sqlserver') === provider && selected.database === doc.database &&
         selected.connectionId === connection.id && selected.targetId === doc.targetId && !!selected.readOnlyLock === !!doc.readOnlyLock &&
-        !!live && live.generation === connection.generation && live.targetId === connection.targetId &&
+        !!live && live.id === selected.connectionId && live.generation === generation && live.bindingRevision === bindingRevision && live.targetId === targetId &&
         live.environment === environment && (live.providerId ?? 'sqlserver') === provider && connections.isLive(connection.id) &&
         connections.bindingRevision(connection) === revision && knownSession(now) && !now?.jobs?.length &&
-        activeSession(now, provider) === session && (!session || this.epochs.get(session) === epoch) &&
+        activeSession(now, provider) === session && (!session || session.connectionId === live.id && this.epochs.get(session) === epoch) &&
         (provider !== 'bigquery' || params === this.deps.parameterRevision?.(id) &&
           runsFresh(selected, settings.get('queryExecution.bigQuery.queryMode')) === fresh)
     }
@@ -577,10 +592,9 @@ export class QueryRunEvidenceService implements Disposable {
       || scope.wholeRun && (scope.start !== 0 || scope.end !== o.length)) return this.invalidate(id)
     if (o.estimate === 'session') {
       if (!result.session || result.session.spid !== state.session?.spid || state.session.connectionId !== o.connectionId
+        || (o.session && !o.unverifiedSession && o.session !== state.session)
         || (o.session && 'spid' in o.session && o.session.spid !== result.session.spid)) return this.invalidate(id)
-      const epoch = o.session && this.epochs.get(o.session)
       o.session = state.session
-      if (epoch) this.epochs.set(state.session, epoch)
     } else if (result.session || state.session !== o.session) return this.invalidate(id)
     const plans = estimatedPlans(this.deps.retainedPlans?.getSnapshot().entries ?? [], o, result)
     if (!plans.length) return this.invalidate(id)
@@ -589,9 +603,7 @@ export class QueryRunEvidenceService implements Disposable {
     if (!hintBoundary(source, start) || !hintBoundary(source, end)) return this.invalidate(id)
     const value: QueryRunEvidence = { queryId: requestId, kind: 'estimate', provider: 'sqlserver', truncated: false, plans,
       span: { start, end } }
-    if (!this.budget.retain(o, value, () => this.invalidate(id))) return this.invalidate(id)
-    o.value = value
-    this.emit(id)
+    if (this.retain(o, value)) this.emit(id)
   }
 
   /** Carry forward only the opaque session proof. Generated SQL has no source statement to annotate. */
@@ -662,9 +674,7 @@ export class QueryRunEvidenceService implements Disposable {
       o.source.shifts.length = 0
       const value: QueryRunEvidence = { queryId, provider: o.provider, kind: 'run', span: { start, end },
         truncated: false, ...plans.length ? { plans } : {} }
-      if (!this.budget.retain(o, value, () => this.invalidate(id))) return this.invalidate(id)
-      o.value = value
-      this.emit(id)
+      if (this.retain(o, value)) this.emit(id)
       return
     }
     if (session) this.epochs.set(session, proof.contextEpoch)
@@ -720,11 +730,7 @@ export class QueryRunEvidenceService implements Disposable {
         : observe(boundGrid(summary, proof, o.generation), proof, proof.columnsTruncated)
     }
     o.source.shifts.length = 0
-    // Eviction can replace this run or withdraw schema permission for all of its results.
-    const kept = this.budget.retain(o, value, () => this.invalidate(id))
-    if (this.captures.get(id) !== o) return
-    if (!kept || !this.matches(o)) return this.invalidate(id)
-    o.value = o.omitSchema && (value.schema || value.parts?.some(part => part.schema)) ? this.withoutSchema(o, value) : value
+    if (!this.retain(o, value)) return
     for (const { key, handle, descriptor } of retained) o.handles.set(key, {
       handle, index: descriptor.index, batch: descriptor.batchNumber, width: descriptor.columns.length,
       stop: handle.subscribe(() => this.releaseStaleGrids(o))

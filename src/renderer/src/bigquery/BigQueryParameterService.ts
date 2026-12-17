@@ -77,7 +77,7 @@ export interface TabBigQueryParametersState {
 export type TabParametersSnapshot = ReadonlyMap<string, TabBigQueryParametersState>
 
 export type BuiltParametersResult =
-  | { readonly ok: true; readonly parameters?: BigQueryQueryParameter[]; readonly signature: string; readonly proof?: ParameterProof }
+  | { readonly ok: true; readonly parameters?: BigQueryQueryParameter[]; readonly signature: string; readonly proof?: ParameterProof; readonly bindingRevision?: number }
   | { readonly ok: false; readonly error: string; readonly reason?: 'unset' | 'invalid'; readonly parameterKey?: string }
 
 type BindingChecks = Map<string, { error: string | undefined; chars: number }>
@@ -805,7 +805,10 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     }
     if (overLimitKey) return { ok: false, error: totalValueError(), reason: 'invalid', parameterKey: overLimitKey }
     if (checks) return { ok: true, signature: '', proof }
-    return { ok: true, parameters: wire, signature: exact === 'describe' ? '' : JSON.stringify(wire), ...proof && { proof } }
+    // Ordinary Execute can outlive a binding even when its occurrences cannot be mapped.
+    // Keep only the revision for detached pricing. It never authorizes hints or Run.
+    return { ok: true, parameters: wire, signature: exact === 'describe' ? '' : JSON.stringify(wire), ...proof && { proof },
+      ...!proof && exact === 'observe' && owner && { bindingRevision: owner.revision } }
   }
 
   /** A renderer-only epoch. A recreated tab or binding always gets a new identity. */

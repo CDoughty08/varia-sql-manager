@@ -35,7 +35,9 @@ describe('mapping effective parameter slots without retaining bindings', () => {
       expect(owner.buildForSql(id, above, undefined, true).ok).toBe(false)
       const ordinary = owner.buildForSql(id, above)
       expect(ordinary).toMatchObject({ ok: true, parameters: [{ name: 'p', value: 'bound' }] })
-      expect(owner.buildForSql(id, above, undefined, 'observe')).toEqual(ordinary)
+      const observed = owner.buildForSql(id, above, undefined, 'observe')
+      expect(observed).toEqual({ ...ordinary, bindingRevision: owner.parameterRevision(id) })
+      expect(observed).not.toHaveProperty('proof')
     } finally { owner.dispose() }
   })
 
@@ -65,7 +67,9 @@ describe('mapping effective parameter slots without retaining bindings', () => {
       expect(owner.describeParameters(id, text, { startLine: 2, lineMap })).toBeUndefined()
       expect(owner.describeParameters(id, text, { startColumn: text.length + 2, lineMap })).toBeUndefined()
       expect(owner.describeParameters(id, text)).toBeUndefined()
-      expect(owner.buildForSql(id, text, undefined, 'observe')).toEqual(owner.buildForSql(id, text))
+      expect(owner.buildForSql(id, text, undefined, 'observe')).toEqual({
+        ...owner.buildForSql(id, text), bindingRevision: owner.parameterRevision(id)
+      })
     } finally { owner.dispose() }
   })
 

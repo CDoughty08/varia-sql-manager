@@ -2,7 +2,7 @@ import { expect } from './smoke.mjs'
 import { conversionSql, cteInput, cteOutput, fullKeySample, googleStarSample, groupedSample, hintBatch, hintInsert, hintJob, hintParameter, hintPositional, hintRead, hintSamples, hintWrite, implicitSample, keySample, importSample, inferenceSample, inspectionSample, namedSample, nestedSample, scopeSample, scriptJob, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus, peekCard,
-  gridCell, hideOutput, liveGrid, messages, movePane, outputPane, pane, queryHintHistory, queryHintPlanHistory, queryHintPlan, queryHintJobDetails, queryHintJobStatements, resultGrid, resultTab, queryHintActions, queryHintLabels, queryHintSeams, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryHintParameter, queryTraceHighlights,
+  gridCell, hideOutput, liveGrid, messages, movePane, outputPane, pane, planCanvas, queryHintHistory, queryHintPlanHistory, queryHintPlan, queryHintJobDetails, queryHintJobStatements, resultGrid, resultTab, queryHintActions, queryHintLabels, queryHintSeams, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryHintParameter, queryTraceHighlights,
   queryRunCost, queryRunReview,
   quickFixMenu, quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice, toasts
 } from './ui.mjs'
@@ -852,6 +852,9 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     const plans = queryHintPlanHistory(page)
     await expect(plans.getByRole('combobox', { name: 'Retained plan', exact: true })).toBeVisible()
     await expect(plans).toContainText(kind === 'estimated' ? 'Estimated plan request' : 'Completed Extended Events capture')
+    await expect(planCanvas(plans).locator('canvas')).toBeVisible({ timeout: 15_000 })
+    await expect(plans.getByText('Preparing execution plans…', { exact: true })).toBeHidden()
+    await expect(plans).toContainText('Table Scan')
     await page.screenshot({ path: imagePath('sqlserver-' + kind + '-plan') })
     await closeTab()
     await expect(plans).toBeHidden()
@@ -1079,6 +1082,31 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
   await expect(labels(page)).toHaveCount(0)
   await pasteScript(page, mod, original)
   expect(await runs()).toBe(before + (big ? 2 : 3))
+  if (big) {
+    // A verified SELECT can have an exact row total and still omit columns.
+    await pasteScript(page, mod, hintSamples.clipped)
+    await settings(page, { enabled: true, 'rowCount.mode': 'always', 'viewResults.mode': 'always',
+      'rowCount.truncated': true, 'viewResults.truncated': true, 'viewJob.mode': 'off', 'viewPlan.mode': 'off' })
+    await execute()
+    await expect(resultGrid(page)).toBeVisible()
+    await expect(shows('1 row returned · truncated')).toBeVisible()
+    const clipped = shows('View results · truncated')
+    await expect(clipped).toHaveAttribute('aria-description', /columns omitted/)
+    await hide()
+    await captureEditor(page, 'bigquery-truncated', 150)
+    await settings(page, { 'rowCount.truncated': false })
+    await expect(shows('1 row returned')).toHaveCount(0)
+    await expect(clipped).toBeVisible()
+    await palette(page, 'Inspect Query Hints')
+    await expect(option(page, 'View results · truncated')).toContainText('columns omitted')
+    await quickInput(page).screenshot({ path: imagePath('bigquery-omitted-columns') })
+    await page.keyboard.press('Escape')
+    await expect(quickInput(page)).toBeHidden()
+    expect(await runs()).toBe(before + 3)
+    await settings(page, { enabled: false, 'rowCount.mode': null, 'rowCount.truncated': null,
+      'viewResults.mode': null, 'viewResults.truncated': null, 'viewJob.mode': null, 'viewPlan.mode': null })
+    await pasteScript(page, mod, original)
+  }
   console.log('Query hints: ' + provider + ' execution metadata, timing, rows, navigation and invalidation passed.')
 }
 
@@ -2050,6 +2078,20 @@ async function checkEstimateHints(page, mod, languageCalls) {
   await expect(quickInput(page)).toBeHidden()
   await expect(actions).toHaveCount(0)
   expect(await dryRuns()).toBe(requests + 2)
+  // Keep the bytes-only preference. One new document estimate supplies both the label and its caveat.
+  await settings(page, { 'scanBytes.mode': 'always', 'scanBytes.unit': 'auto' })
+  await pasteScript(page, mod, groupedSample)
+  await page.keyboard.press('Escape')
+  await expect(actions).toHaveText(['Lower bound ≈ 8.00 GiB', 'View estimate'])
+  await captureEditor(page, 'estimate-lower-bound')
+  await actions.filter({ hasText: 'View estimate' }).click()
+  await expect(quickInputRows(page)).toHaveText([
+    'Document dry run', 'Lower bound. The query may process more data.', 'Lower bound ≈ 8.00 GiB'
+  ])
+  await quickInput(page).screenshot({ path: imagePath('estimate-lower-bound-details') })
+  await page.keyboard.press('Escape')
+  await expect(quickInput(page)).toBeHidden()
+  expect(await dryRuns()).toBe(requests + 3)
   await settings(page, { enabled: false, 'scanBytes.mode': null, 'scanCost.mode': null, 'estimateDetails.mode': null,
     'scanBytes.unit': null, 'outputType.detail': null })
   await expect(actions).toHaveCount(0)
