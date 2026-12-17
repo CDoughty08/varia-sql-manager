@@ -1036,10 +1036,12 @@ internal static partial class BigQueryExecutionChecks
         var first = result?.IndexStale;
         check(code == "ok" && first > 0 && harness.Service.Search.StaleOf(harness.ConnectionId).SequenceEqual([("varia-emulator", "staging")]),
             $"a finished CREATE TABLE marks its target's dataset, and the result numbers the mark: {code} {first}");
+        check(harness.Service.Search.ClaimsOf(harness.ConnectionId).SetEquals([("varia-emulator", "staging", "t")]), "a finished CREATE TABLE claims its table for completion");
         // A temp table's target is the session's anonymous dataset: nothing more is marked.
         jobs.Statistics = Target("_session_8f2c");
         (_, result, _) = await harness.Execute("CREATE TEMP TABLE t AS SELECT 1");
-        check(result?.IndexStale == first && harness.Service.Search.StaleOf(harness.ConnectionId).Count == 1, $"a temp table marks nothing: {result?.IndexStale}");
+        check(result?.IndexStale == first && harness.Service.Search.StaleOf(harness.ConnectionId).Count == 1 && harness.Service.Search.ClaimsOf(harness.ConnectionId).Count == 1,
+            $"a temp table marks and claims nothing: {result?.IndexStale}");
         // LOAD DATA counts, by its target table.
         jobs.StatementType = "LOAD_DATA";
         jobs.Statistics = Target("landing");
@@ -1056,6 +1058,15 @@ internal static partial class BigQueryExecutionChecks
         check(code == "ok" && harness.Service.Search.StaleOf(harness.ConnectionId).Contains(("varia-emulator", "marketing")) && harness.Service.Search.StaleProjectsOf(harness.ConnectionId).Count == 0
             && harness.Fake.To(Base + "/jobs/" + Jobs.ChildId + @"(\?.*)?").Count(request => request.Method == "GET") == childGets,
             $"a script's DDL on another dataset marks that dataset, read from the child listing without a jobs.get: {code} {string.Join(",", harness.Service.Search.StaleOf(harness.ConnectionId))}");
+        // A script's CREATE claims its table from the child listing, and its DROP gives the claim up.
+        jobs.ChildStatementType = "CREATE_TABLE";
+        jobs.ChildStatistics = Target("reports");
+        await harness.Execute("DECLARE n INT64 DEFAULT 1; CREATE TABLE reports.t (a INT64);");
+        var claimedChild = harness.Service.Search.ClaimsOf(harness.ConnectionId).Contains(("varia-emulator", "reports", "t"));
+        jobs.ChildStatementType = "DROP_TABLE";
+        await harness.Execute("DECLARE n INT64 DEFAULT 1; DROP TABLE reports.t;");
+        check(claimedChild && !harness.Service.Search.ClaimsOf(harness.ConnectionId).Contains(("varia-emulator", "reports", "t")),
+            $"a script statement's CREATE claims its table and its DROP gives the claim up ({claimedChild})");
         // A listing that names no target: the statement's own job is read in the background, and its target marked.
         jobs.ListChildTarget = false;
         jobs.ChildStatistics = Target("finance");

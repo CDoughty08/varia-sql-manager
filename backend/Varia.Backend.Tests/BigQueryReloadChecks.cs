@@ -60,6 +60,8 @@ internal static class BigQueryReloadChecks
         public Func<string, string, string, CancellationToken, Task>? OnTable { get; set; }
         /// <summary>The error a dataset's listing throws, or null to list it (the checks fail a read whole with it).</summary>
         public Func<string, string, Exception?>? FailObjects { get; set; }
+        /// <summary>Whether a dataset's listing says it was cut short (null: never).</summary>
+        public Func<string, string, bool>? CutObjects { get; set; }
 
         public void Reset()
         {
@@ -96,7 +98,7 @@ internal static class BigQueryReloadChecks
             {
                 ModelReference = new() { ProjectId = project, DatasetId = dataset, ModelId = item.Name }, CreationTime = item.Created, LastModifiedTime = item.Modified
             }).ToList();
-            return new BigQueryListing(listed, routinesListed, models, false);
+            return new BigQueryListing(listed, routinesListed, models, CutObjects?.Invoke(project, dataset) == true);
         }
         public async Task<Table> TableAsync(string connectionId, string project, string dataset, string table, CancellationToken token)
         {

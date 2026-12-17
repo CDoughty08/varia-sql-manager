@@ -8,7 +8,8 @@ namespace Varia.Backend.Tests;
 /// Short-lived BigQuery tables left out of the Search Objects index (docs/object-search.md, BigQuery), offline on the reload
 /// fakes: the rule (expiring less than 24 hours after creation, from the listing alone), shard groups that describe only what is
 /// kept, a listing digest that rotating temporary tables leave unchanged, one value for pass 1 and the single-unit re-read, the
-/// per-dataset count in the status, and details read on their own (hydrate, bigquery.properties) that never add one back.
+/// per-dataset count in the status, and details read on their own (hydrate, bigquery.properties) that never add one back; and the
+/// ones a query tab on the connection made, which complete by name only, from a memory-only overlay outside units and digests.
 /// </summary>
 internal static class BigQueryShortLivedChecks
 {
@@ -23,6 +24,8 @@ internal static class BigQueryShortLivedChecks
         await Builds(check);
         await DetailsAlone(check);
         await SavedBefore(check);
+        Claims(check);
+        await Overlay(check);
     }
 
     private static TableList.TablesData Listed(string name, string type = "TABLE", long? created = Created, long? expires = null, long? partitionMs = null) => new()
@@ -296,5 +299,169 @@ internal static class BigQueryShortLivedChecks
         check(next.Store.Counts.Saved == 0 && Hits(next, id, "sandbox") == 1,
             $"a saved table read again with its expiration matches its saved details, so its dataset is not saved again ({next.Store.Counts.Saved})");
         next.Forget(id);
+    }
+
+    private static DateTime At(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime;
+
+    private static string Overlaid(ObjectSearchService search, string id) =>
+        string.Join(",", search.ShortLivedOverlayOf(id).SelectMany(pair => pair.Value.Select(table => pair.Key.Dataset + "." + table.Name)).Order(StringComparer.Ordinal));
+
+    /// <summary>The table names completion lists in a dataset of the billing project.</summary>
+    private static async Task<List<LanguageLookupItem>> Completion(ObjectSearchService search, string id, string dataset, string? prefix = null) =>
+        (await search.LookupBigQueryAsync(new LanguageLookupArgs(id, [new([Billing, dataset], prefix)]), Billing, TimeSpan.FromSeconds(5), CancellationToken.None)).Answers[0].Items;
+
+    /// <summary>Claims are kept per connection, apart from its index: capped with the oldest going first, aged out after a day and
+    /// five minutes, given up by a DROP, and gone when the connection closes.</summary>
+    private static void Claims(Action<bool, string> check)
+    {
+        using var search = new ObjectSearchService(new BigQueryIndexChecks.UnusedHost());
+        var now = At(Created);
+        search.UtcNow = () => now;
+        var id = Guid.NewGuid().ToString();
+        for (var at = 0; at <= ObjectSearchService.MaxShortLivedClaims; at++) search.ClaimTable(id, Billing, "ds", "t" + at, dropped: false);
+        var claims = search.ClaimsOf(id);
+        check(claims.Count == ObjectSearchService.MaxShortLivedClaims && !claims.Contains((Billing, "ds", "t0")) && claims.Contains((Billing, "ds", "t1"))
+            && claims.Contains((Billing, "ds", "t" + ObjectSearchService.MaxShortLivedClaims)),
+            $"a connection keeps {ObjectSearchService.MaxShortLivedClaims} claims, the oldest going first ({claims.Count})");
+        search.ClaimTable(id, Billing, "ds", "t1", dropped: true);
+        check(!search.ClaimsOf(id).Contains((Billing, "ds", "t1")) && search.ClaimsOf(Guid.NewGuid().ToString()).Count == 0,
+            "a DROP gives its table's claim up, and another connection has none");
+        now += TimeSpan.FromMinutes(1);
+        search.ClaimTable(id, Billing, "ds", "later", dropped: false);
+        now = At(Created) + ObjectSearchService.ShortLivedClaimLifetime - TimeSpan.FromSeconds(1);
+        var before = search.ClaimsOf(id).Count;
+        now = At(Created) + ObjectSearchService.ShortLivedClaimLifetime;
+        var aged = search.ClaimsOf(id);
+        check(before == ObjectSearchService.MaxShortLivedClaims && aged.SetEquals([(Billing, "ds", "later")]),
+            $"a claim ages out a day and five minutes after it was made ({before}, {aged.Count})");
+        search.Forget(id);
+        check(search.ClaimsOf(id).Count == 0, "a connection that closes, even one never indexed, drops its claims");
+    }
+
+    /// <summary>The overlay: the claimed short-lived tables a listing left out, filled the same way by pass 1 and the single-unit
+    /// re-read, kept by a cut listing, and outside every unit, digest and save; completion lists its names after the index's.</summary>
+    private static async Task Overlay(Action<bool, string> check)
+    {
+        static Source World()
+        {
+            var source = new Source();
+            source.Add(Billing, "sales", new Item("TABLE", "orders", Created), new Item("TABLE", "tmp_a", Created, Expires: Created + Hour), new Item("TABLE", "tmp_b", Created, Expires: Created + 2 * Hour));
+            return source;
+        }
+        using var folder = new Folder();
+        using var twinFolder = new Folder();
+        var source = World();
+        var twinSource = World();
+        using var search = Session(folder);
+        using var twin = Session(twinFolder);
+        var now = At(Created + 10 * 60_000);
+        search.UtcNow = () => now;
+        twin.UtcNow = () => now;
+        var id = Guid.NewGuid().ToString();
+        var twinId = Guid.NewGuid().ToString();
+
+        // A claim made before the connection's first build reaches the overlay at that build.
+        search.ClaimTable(id, Billing, "sales", "tmp_a", dropped: false);
+        var status = (await Build(search, source, id)).Status;
+        await Build(twin, twinSource, twinId);
+        await search.Store.Idle();
+        await twin.Store.Idle();
+        var key = Billing + "\u0001sales";
+        static string? Sync(ObjectSearchService service, string connection, string unit) => service.IndexOf(connection)?.Get(unit) is { } held ? Convert.ToHexString(held.Sync.Span) : null;
+        check(Overlaid(search, id) == "sales.tmp_a" && Overlaid(twin, twinId) == "" && status.ShortLivedLeftOut == 2 && Hits(search, id, "tmp_a") == 0,
+            $"a claim made before the first build reaches the overlay at that build, and the table stays out of Search Objects and the count ({Overlaid(search, id)}, {status.ShortLivedLeftOut})");
+        var names = (await Completion(search, id, "sales")).Select(item => item.Name + (item.Partial == true ? "?" : "")).ToList();
+        var prefixed = (await Completion(search, id, "sales", "tmp")).Select(item => item.Name).ToList();
+        check(names.SequenceEqual(["orders", "tmp_a?"]) && prefixed.SequenceEqual(["tmp_a"]),
+            $"completion lists the overlay's names after the dataset's, names only, and by prefix ({string.Join(",", names)}; {string.Join(",", prefixed)})");
+
+        // A forced re-list adds a table claimed since; the unit, its digest, its Sync and the saves match a twin without claims.
+        search.ClaimTable(id, Billing, "sales", "tmp_b", dropped: false);
+        twin.ClaimTable(twinId, Billing, "other", "tmp_b", dropped: false);
+        var (savedBefore, twinSavedBefore) = (search.Store.Counts.Saved, twin.Store.Counts.Saved);
+        search.MarkStale(id, Billing, "sales");
+        twin.MarkStale(twinId, Billing, "sales");
+        await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Stale: true), source, CancellationToken.None);
+        await twin.IndexBigQueryAsync(new ObjectIndexArgs(twinId, Guid.NewGuid().ToString(), Stale: true), twinSource, CancellationToken.None);
+        await search.Store.Idle();
+        await twin.Store.Idle();
+        check(Overlaid(search, id) == "sales.tmp_a,sales.tmp_b" && Hits(search, id, "tmp_b") == 0 && Sync(search, id, key) is { } sync && sync == Sync(twin, twinId, key)
+            && search.Store.Counts.Saved - savedBefore == twin.Store.Counts.Saved - twinSavedBefore,
+            $"a forced re-list fills the overlay while the unit, its digest and Sync, and its saves are as without claims ({Overlaid(search, id)}, {Sync(search, id, key)}, {Sync(twin, twinId, key)})");
+
+        // A second connection of the same principal sees nothing of the first one's.
+        var second = Guid.NewGuid().ToString();
+        await Build(search, source, second);
+        await search.Store.Idle();
+        check(Overlaid(search, second) == "" && (await Completion(search, second, "sales")).Select(item => item.Name).SequenceEqual(["orders"]),
+            "another connection of the same principal neither holds nor completes the first one's claimed tables");
+        search.Forget(second);
+
+        // The single-unit re-read fills the overlay as pass 1 did (turning the setting off and on again empties it first).
+        var listed = Overlaid(search, id);
+        search.SkipShortLived = false;
+        var off = Overlaid(search, id);
+        search.SkipShortLived = true;
+        var unit = search.IndexOf(id)!.Get(key)!;
+        unit.MarkDiskGone(IndexLeftOutCause.DiskLimit);
+        unit.SaveWhenHeld = false;
+        search.IndexOf(id)!.Evict(unit, IndexLedgerTier.Children);
+        var reread = await search.LoadPartAsync(id, key, IndexLedgerTier.Children);
+        check(off == "" && reread == PartLoadOutcome.Reloaded && Overlaid(search, id) == listed,
+            $"the setting turned off empties the overlay, and the single-unit re-read fills it as pass 1 did ({off}, {reread}, {Overlaid(search, id)})");
+
+        // A cut listing keeps what it may not have reached; an uncut one that no longer names a table drops it.
+        source.Projects[Billing]["sales"] = [.. source.Projects[Billing]["sales"].Where(item => item.Name != "tmp_b")];
+        source.CutObjects = (_, dataset) => dataset == "sales";
+        search.MarkStale(id, Billing, "sales");
+        await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Stale: true), source, CancellationToken.None);
+        var cut = Overlaid(search, id);
+        source.CutObjects = null;
+        search.MarkStale(id, Billing, "sales");
+        await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Stale: true), source, CancellationToken.None);
+        await search.Store.Idle();
+        check(cut == "sales.tmp_a,sales.tmp_b" && Overlaid(search, id) == "sales.tmp_a",
+            $"a cut listing never drops an overlay table, and an uncut one that no longer names it does ({cut}, {Overlaid(search, id)})");
+
+        // A table the index holds by the same name wins (here re-created to last while a cut listing kept the overlay's).
+        source.Projects[Billing]["sales"] = [new Item("TABLE", "orders", Created), new Item("TABLE", "tmp_a", Created + Hour / 2)];
+        source.CutObjects = (_, dataset) => dataset == "sales";
+        search.MarkStale(id, Billing, "sales");
+        await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Stale: true), source, CancellationToken.None);
+        await search.Store.Idle();
+        var same = (await Completion(search, id, "sales")).Where(item => item.Name == "tmp_a").ToList();
+        check(Overlaid(search, id) == "sales.tmp_a" && same.Count == 1 && Hits(search, id, "tmp_a") == 1,
+            $"a table the dataset holds by an overlay table's name is listed once, from the index ({Overlaid(search, id)}, {same.Count})");
+        source.CutObjects = null;
+
+        // A claim given up, or the table's expiration passed, takes it out where the overlay is read.
+        source.Projects[Billing]["sales"] = [new Item("TABLE", "orders", Created), new Item("TABLE", "tmp_a", Created, Expires: Created + Hour), new Item("TABLE", "tmp_b", Created, Expires: Created + 2 * Hour)];
+        search.MarkStale(id, Billing, "sales");
+        await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Stale: true), source, CancellationToken.None);
+        var both = Overlaid(search, id);
+        search.ClaimTable(id, Billing, "sales", "tmp_b", dropped: true);
+        var dropped = Overlaid(search, id);
+        search.ClaimTable(id, Billing, "sales", "tmp_b", dropped: false);
+        search.MarkStale(id, Billing, "sales");
+        await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Stale: true), source, CancellationToken.None);
+        now = At(Created + Hour);
+        var expired = Overlaid(search, id);
+        check(both == "sales.tmp_a,sales.tmp_b" && dropped == "sales.tmp_a" && expired == "sales.tmp_b"
+            && (await Completion(search, id, "sales", "tmp")).Count == 1,
+            $"a dropped claim and a table at its expiration leave the overlay and completion ({both}; {dropped}; {expired})");
+        search.Forget(id);
+        check(Overlaid(search, id) == "" && search.ClaimsOf(id).Count == 0, "a connection that closes drops its overlay and claims");
+
+        // At most 256 overlay tables a connection, however many its listings leave out and its tabs claimed.
+        var many = new Source();
+        many.Add(Billing, "bulk", [.. Enumerable.Range(0, ObjectSearchService.MaxShortLivedOverlay + 10).Select(at => new Item("TABLE", "tmp_" + at, Created, Expires: Created + Hour))]);
+        var full = Guid.NewGuid().ToString();
+        for (var at = 0; at < ObjectSearchService.MaxShortLivedOverlay + 10; at++) search.ClaimTable(full, Billing, "bulk", "tmp_" + at, dropped: false);
+        now = At(Created + 10 * 60_000);
+        await Build(search, many, full);
+        await search.Store.Idle();
+        var held = search.ShortLivedOverlayOf(full).Values.Sum(tables => tables.Count);
+        check(held == ObjectSearchService.MaxShortLivedOverlay, $"a connection's overlay holds at most {ObjectSearchService.MaxShortLivedOverlay} tables ({held})");
+        search.Forget(full);
     }
 }

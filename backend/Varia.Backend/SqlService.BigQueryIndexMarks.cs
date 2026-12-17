@@ -55,9 +55,12 @@ internal sealed partial class SqlService
     /// to be read with jobs.get, or without it marks the default dataset, or with none the project. A listing that failed marks the
     /// default dataset, or with none the project; one cut short marks the project whole. Neither marks anything when the script's
     /// text holds no word of a statement that changes objects (<paramref name="mayChange"/> false).
+    /// <paramref name="claims"/> gets each table a successful statement's DDL names in <c>ddlTargetTable</c> outside a <c>_</c>
+    /// dataset, Dropped for a <c>DROP_*</c>: the tables made in a query tab whose names complete even when short-lived (docs/object-search.md,
+    /// BigQuery). A script's come from its child listing read whole; a statement deferred to jobs.get claims nothing.
     /// </summary>
     internal static BigQueryIndexMarks DdlMarks(Job job, string? statement, IReadOnlyList<BigQueryChild>? children, bool listedAll,
-        string project, string? dataset, bool mayChange, ICollection<BigQueryChild>? deferred = null)
+        string project, string? dataset, bool mayChange, ICollection<BigQueryChild>? deferred = null, ICollection<(string Project, string Dataset, string Table, bool Dropped)>? claims = null)
     {
         var found = new HashSet<(string, string)>();
         var whole = false;
@@ -68,17 +71,30 @@ internal sealed partial class SqlService
             else if (dataset is not null) found.Add((project, dataset));
             else whole = true;
         }
+        void Claim(string? statementType, string? tableProject, string? tableDataset, string? table)
+        {
+            if (claims is not null && tableProject is not null && tableDataset is { Length: > 0 } && !tableDataset.StartsWith('_') && BqNames.IsTable(table))
+                claims.Add((tableProject, tableDataset, table!, statementType!.StartsWith("DROP_", StringComparison.Ordinal)));
+        }
         var script = statement == "SCRIPT" || children is { Count: > 0 } || job.Statistics?.NumChildJobs > 0;
         if (!script)
         {
-            if (ChangesObjects(statement)) Mark(TargetOf(job));
+            if (ChangesObjects(statement))
+            {
+                Mark(TargetOf(job));
+                if (job.Status?.ErrorResult is null && job.Statistics?.Query?.DdlTargetTable is { } table) Claim(statement, table.ProjectId, table.DatasetId, table.TableId);
+            }
         }
         else if (children is null) { if (mayChange) Mark(null); }
         else if (!listedAll) whole = mayChange;
         else
             foreach (var child in children.Where(child => ChangesObjects(child.StatementType)))
             {
-                if (child is { TargetProject: { } childProject, TargetDataset: { } childDataset }) Mark((childProject, childDataset));
+                if (child is { TargetProject: { } childProject, TargetDataset: { } childDataset })
+                {
+                    Mark((childProject, childDataset));
+                    if (child is { Done: true, Error: null }) Claim(child.StatementType, childProject, childDataset, child.TargetTable);
+                }
                 else if (deferred is not null) deferred.Add(child);
                 else Mark(null);
             }
@@ -105,7 +121,9 @@ internal sealed partial class SqlService
         if (finished.Statistics?.Query?.ReferencedTables is { Count: > 0 } referenced)
             search.RecordQueriedProjects(connectionId, referenced.Select(table => table.ProjectId).Where(id => !string.IsNullOrEmpty(id))!);
         var deferred = new List<BigQueryChild>();
-        var marks = DdlMarks(finished, statement, children, listedAll, project, dataset, text is null || GoogleSqlScanner.MayChangeObjects(text), deferred);
+        var claims = new List<(string Project, string Dataset, string Table, bool Dropped)>();
+        var marks = DdlMarks(finished, statement, children, listedAll, project, dataset, text is null || GoogleSqlScanner.MayChangeObjects(text), deferred, claims);
+        foreach (var (claimProject, claimDataset, table, dropped) in claims) search.ClaimTable(connectionId, claimProject, claimDataset, table, dropped);
         Record(connectionId, connection, project, marks);
         if (deferred.Count > 0)
         {

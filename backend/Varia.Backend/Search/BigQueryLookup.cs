@@ -46,6 +46,7 @@ internal sealed class BigQueryLookup
     private readonly IndexReservation? reservation;
     private readonly LookupLeaseTracker leases = new();
     private readonly IReadOnlyDictionary<(string Project, string Dataset), IReadOnlyList<PendingBigQueryObject>>? pendingOverlay;
+    private readonly IReadOnlyDictionary<(string Project, string Dataset), IReadOnlyList<BigQueryShortLivedTable>>? shortLived;
 
     internal BigQueryLookup(string billing, IReadOnlyList<string> extras, IEnumerable<DatabaseIndex> held, IEnumerable<string>? namesOnly, IEnumerable<ObjectIndexSkip> skips,
         bool building, bool built, IndexBudget budget, Action? arraysBuilt = null, IEnumerable<string>? partialProjects = null,
@@ -53,7 +54,8 @@ internal sealed class BigQueryLookup
         long keepFree = 0, IEnumerable<string>? starredProjects = null, IEnumerable<string>? recentProjects = null, string? phase = null,
         IEnumerable<string>? externalHydratedProjects = null, IEnumerable<(string Project, string Dataset)>? hydratedOnlyDatasets = null,
         IndexLedger? ledger = null, IndexReservation? reservation = null, Action<DatabaseIndex>? onUsed = null,
-        IReadOnlyDictionary<(string Project, string Dataset), IReadOnlyList<PendingBigQueryObject>>? pendingOverlay = null)
+        IReadOnlyDictionary<(string Project, string Dataset), IReadOnlyList<PendingBigQueryObject>>? pendingOverlay = null,
+        IReadOnlyDictionary<(string Project, string Dataset), IReadOnlyList<BigQueryShortLivedTable>>? shortLived = null)
     {
         this.billing = billing;
         this.phase = phase;
@@ -62,6 +64,7 @@ internal sealed class BigQueryLookup
         this.reservation = reservation;
         this.onUsed = onUsed;
         this.pendingOverlay = pendingOverlay;
+        this.shortLived = shortLived;
         var starredList = (starredProjects ?? []).Where(project => !string.IsNullOrEmpty(project) && project != billing).Distinct(StringComparer.Ordinal).ToList();
         this.starred = new HashSet<string>(starredList, StringComparer.Ordinal);
         this.externalHydrated = new HashSet<string>(externalHydratedProjects ?? [], StringComparer.Ordinal);
@@ -887,6 +890,11 @@ internal sealed class BigQueryLookup
             if (item.SlotListingAtSnapshot < item.Detail.DetailFetch && !existingNames.Contains(item.Name))
                 yield return item;
     }
+
+    /// <summary>The short-lived tables this connection's query tabs made that <paramref name="dataset"/>'s listing left out, names only
+    /// (<see cref="ObjectSearchService.ClaimTable"/>).</summary>
+    internal IReadOnlyList<BigQueryShortLivedTable> ShortLivedTables(string project, string dataset) =>
+        shortLived is not null && shortLived.TryGetValue((project, dataset), out var list) ? list : [];
 
     /// <summary>The name as given when <paramref name="names"/> holds it, else the one name that differs from it only in case.</summary>
     private static string? Resolve(IEnumerable<string> names, string name)

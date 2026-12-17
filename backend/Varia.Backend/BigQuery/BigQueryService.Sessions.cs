@@ -37,12 +37,13 @@ internal sealed class BigQueryTail(string jobId, string? location, bool cancelle
 }
 
 /// <summary>A script statement's job, as jobs.list's full projection reports it. TargetProject and TargetDataset: where its DDL
-/// acted (statistics' ddlTargetTable, Routine or Dataset), for the Search Objects index's stale marks. ScriptStartLine,
+/// acted (statistics' ddlTargetTable, Routine or Dataset), for the Search Objects index's stale marks; TargetTable: the table id,
+/// only from ddlTargetTable, for the index's claims of tables made in a query tab. ScriptStartLine,
 /// ScriptStartColumn, ScriptFrameCount, InProcedure and ScriptEvaluationKind come from statistics.scriptStatistics (the
 /// frame's SQL text is never read or kept) for binding #Name result markers.</summary>
 internal sealed record BigQueryChild(string Id, string? Location, long Created, bool Done, string? StatementType, ErrorProto? Error, long? DmlAffected, string? Ddl,
     string? TargetProject = null, string? TargetDataset = null, int? ScriptStartLine = null, int? ScriptStartColumn = null, int ScriptFrameCount = 0, bool InProcedure = false,
-    string? ScriptEvaluationKind = null, BigQueryDestinationTable? Destination = null, long? BytesProcessed = null, string? TempTable = null);
+    string? ScriptEvaluationKind = null, BigQueryDestinationTable? Destination = null, long? BytesProcessed = null, string? TempTable = null, string? TargetTable = null);
 
 /// <summary>
 /// A query tab's BigQuery session (docs/bigquery.md, Sessions), keyed by Varia's tab id. BigQuery's own session id never
@@ -387,12 +388,14 @@ internal sealed partial class BigQueryService
                 destination = new(destProject!, destDataset!, destName!, destDataset!.StartsWith('_'));
         }
         var bytesProcessed = BigQueryJobHistory.Number(query, "totalBytesProcessed") ?? BigQueryJobHistory.Number(statistics, "totalBytesProcessed");
-        var tempTable = BigQueryJobHistory.Member(query, "ddlTargetTable") is { } ddlTable ? SessionTempTable(BigQueryJobHistory.Text(ddlTable, "datasetId"), BigQueryJobHistory.Text(ddlTable, "tableId")) : null;
+        var ddlTable = BigQueryJobHistory.Member(query, "ddlTargetTable");
+        var tempTable = ddlTable is { } temp ? SessionTempTable(BigQueryJobHistory.Text(temp, "datasetId"), BigQueryJobHistory.Text(temp, "tableId")) : null;
         return new(id, Bounded(BigQueryJobHistory.Text(reference, "location"), BigQueryLimits.Location), BigQueryJobHistory.Number(statistics, "creationTime") ?? 0, done,
             StatementOf(new JobStatistics { Query = new JobStatistics2 { StatementType = BigQueryJobHistory.Text(query, "statementType") } }), error,
             BigQueryJobHistory.Number(query, "numDmlAffectedRows"), Bounded(BigQueryJobHistory.Text(query, "ddlOperationPerformed"), 64),
             Bounded(BigQueryJobHistory.Text(target, "projectId"), 128), Bounded(BigQueryJobHistory.Text(target, "datasetId"), 1024),
-            scriptStartLine, scriptStartColumn, scriptFrameCount, inProcedure, evaluationKind, destination, bytesProcessed, tempTable);
+            scriptStartLine, scriptStartColumn, scriptFrameCount, inProcedure, evaluationKind, destination, bytesProcessed, tempTable,
+            ddlTable is { } table && BigQueryJobHistory.Text(table, "tableId") is { } tableId && BqNames.IsTable(tableId) ? tableId : null);
 
         static string? Bounded(string? name, int max) => name is { Length: > 0 } && name.Length <= max ? name : null;
     }

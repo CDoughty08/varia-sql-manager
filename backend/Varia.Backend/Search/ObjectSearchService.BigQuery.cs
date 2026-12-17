@@ -179,17 +179,31 @@ internal sealed partial class ObjectSearchService
     /// <summary>Options' <c>objectExplorer.search.bigQuerySkipShortLived</c> as the last BigQuery build sent it (on until one says
     /// otherwise): one value for the whole backend, which every listing, Apply, hydrate and bigquery.properties read, so no two
     /// readers keep different objects from one listing.</summary>
-    internal bool SkipShortLived { get => skipShortLived; set => skipShortLived = value; }
+    internal bool SkipShortLived
+    {
+        get => skipShortLived;
+        set
+        {
+            if (skipShortLived == value) return;
+            skipShortLived = value;
+            // What a listing leaves out changes with it: the overlays of claimed tables start again from the next listings.
+            foreach (var state in states.Values) lock (state.Gate) state.ShortLivedOverlay.Clear();
+        }
+    }
 
     /// <summary>A listing's entries under <see cref="SkipShortLived"/>, and its digest: pass 1 and the single-unit re-read both make
-    /// them here, so they agree. Records how many short-lived tables the dataset's listing left out, for the status.</summary>
+    /// them here, so they agree. Records how many short-lived tables the dataset's listing left out, for the status, and which of
+    /// them this connection's query tabs made, for completion (<see cref="SetShortLivedLocked"/>).</summary>
     private (List<BigQueryEntry> Entries, string Digest) ListedEntries(State state, string project, string dataset, BigQueryListing listing)
     {
-        var entries = BigQueryEntries.FromListing(listing, SkipShortLived, out var leftOut);
+        var shortLived = new List<BigQueryShortLivedTable>();
+        var entries = BigQueryEntries.FromListing(listing, SkipShortLived, out var leftOut, shortLived);
+        var claimed = ClaimsOf(state.Connection);
         lock (state.Gate)
         {
             if (leftOut > 0) state.ShortLivedLeftOut[(project, dataset)] = leftOut;
             else state.ShortLivedLeftOut.Remove((project, dataset));
+            SetShortLivedLocked(state, project, dataset, claimed, shortLived, listing.Cut);
         }
         return (entries, BigQueryEntries.ListingDigest(entries, listing.Cut));
     }
@@ -381,6 +395,7 @@ internal sealed partial class ObjectSearchService
     {
         if (!states.TryGetValue(connectionId, out var state)) return new(billing, [], [], null, [], false, false, budget, Changed, ledger: ledger, reservation: reservation);
         var overlay = SnapshotPendingOverlay(state);
+        var claimed = ClaimsOf(connectionId);
         lock (state.Gate)
         {
             if (!state.BigQuery) return new(billing, [], [], null, [], false, false, budget, Changed, ledger: ledger, reservation: reservation);
@@ -401,7 +416,8 @@ internal sealed partial class ObjectSearchService
                 new Dictionary<(string Project, string Dataset), ObjectIndexSkip>(state.DatasetSkips), BigQueryNamesFloor,
                 starredProjects: [.. state.StarredProjects], recentProjects: recent, phase: state.FullBuild ? state.Phase : null,
                 externalHydratedProjects: [.. externalOnly], hydratedOnlyDatasets: [.. state.HydratedOnlyDatasets],
-                ledger: ledger, reservation: reservation, onUsed: state.Index.Sink is { } sink ? sink.Used : null, pendingOverlay: overlay);
+                ledger: ledger, reservation: reservation, onUsed: state.Index.Sink is { } sink ? sink.Used : null, pendingOverlay: overlay,
+                shortLived: LiveShortLivedLocked(state, claimed));
         }
     }
 
@@ -1021,6 +1037,7 @@ internal sealed partial class ObjectSearchService
                                 state.Index.KeepWhere(read => !(read.Database == project && read.Dataset == dataset), gone: true);
                                 state.DatasetSkips.Remove((project, dataset));
                                 state.ShortLivedLeftOut.Remove((project, dataset));
+                                state.ShortLivedOverlay.Remove((project, dataset));
                                 if (state.Stale.TryGetValue((project, dataset), out var mark) && mark <= beforeObjects)
                                     RemoveStaleLocked(state, (project, dataset));
                                 if (state.Relist.TryGetValue((project, dataset), out var relistMark) && relistMark <= beforeObjects)
@@ -1254,6 +1271,9 @@ internal sealed partial class ObjectSearchService
                         foreach (var gone in state.ShortLivedLeftOut.Keys.Where(key => key.Project == project && !names.Contains(key.Dataset)
                             && (onlyDataset is null || onlyDataset == key.Dataset)).ToList())
                             state.ShortLivedLeftOut.Remove(gone);
+                        foreach (var gone in state.ShortLivedOverlay.Keys.Where(key => key.Project == project && !names.Contains(key.Dataset)
+                            && (onlyDataset is null || onlyDataset == key.Dataset)).ToList())
+                            state.ShortLivedOverlay.Remove(gone);
                     }
                     if (names.Count == 0) PruneEmptyProjectLocked(project, beforeListing);
                 }
@@ -2057,6 +2077,8 @@ internal sealed partial class ObjectSearchService
                                 state.DatasetSkips.Remove(gone);
                             foreach (var gone in state.ShortLivedLeftOut.Keys.Where(key => !tracked.Contains(key.Project)).ToList())
                                 state.ShortLivedLeftOut.Remove(gone);
+                            foreach (var gone in state.ShortLivedOverlay.Keys.Where(key => !tracked.Contains(key.Project)).ToList())
+                                state.ShortLivedOverlay.Remove(gone);
                         }
                     }
                 }

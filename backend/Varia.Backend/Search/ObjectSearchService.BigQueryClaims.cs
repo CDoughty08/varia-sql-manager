@@ -1,0 +1,107 @@
+using System.Collections.Concurrent;
+
+namespace Varia.Backend.Search;
+
+/// <summary>A short-lived table a listing left out (<see cref="BigQueryEntries.ShortLived"/>): its kind, name, and creation and
+/// expiration times (Unix milliseconds).</summary>
+internal sealed record BigQueryShortLivedTable(string Kind, string? Subtype, string Name, long Created, long Expires);
+
+/// <summary>
+/// Short-lived BigQuery tables made in this connection's query tabs (docs/object-search.md, BigQuery): DDL run in a query tab
+/// claims the tables it names, and the listings the build makes anyway give back the claimed ones they left out as an overlay that
+/// only the editor's completion reads, names only. Both are memory only and per connection: never in a unit, digest, Sync, save or
+/// count, and gone when the connection closes.
+/// </summary>
+internal sealed partial class ObjectSearchService
+{
+    /// <summary>The most claims and overlay tables a connection keeps; past it the oldest claim goes first.</summary>
+    internal const int MaxShortLivedClaims = 256;
+    internal const int MaxShortLivedOverlay = 256;
+    /// <summary>A claim's life: longer than any short-lived table's, so one made just under 24 hours to live still completes.</summary>
+    internal static readonly TimeSpan ShortLivedClaimLifetime = TimeSpan.FromHours(24) + TimeSpan.FromMinutes(5);
+
+    /// <summary>One connection's claims (under its own lock: DDL writes them on the query's thread, builds read them): when each was
+    /// made, and its order for eviction. Kept apart from <see cref="State"/>, so claims made before the first build reach it.</summary>
+    private sealed class ShortLivedClaims
+    {
+        public readonly Dictionary<(string Project, string Dataset, string Table), (DateTime At, long Order)> Tables = [];
+        public long Order;
+    }
+
+    private readonly ConcurrentDictionary<string, ShortLivedClaims> shortLivedClaims = new(StringComparer.Ordinal);
+
+    private sealed partial class State
+    {
+        /// <summary>The claimed short-lived tables each dataset's last listing left out (under Gate).</summary>
+        public readonly Dictionary<(string Project, string Dataset), List<BigQueryShortLivedTable>> ShortLivedOverlay = [];
+    }
+
+    /// <summary>Claims a table DDL in a query tab on <paramref name="connectionId"/> made or changed, or with
+    /// <paramref name="dropped"/> gives a dropped table's claim up.</summary>
+    internal void ClaimTable(string connectionId, string project, string dataset, string table, bool dropped)
+    {
+        if (dropped)
+        {
+            if (shortLivedClaims.TryGetValue(connectionId, out var held)) lock (held) held.Tables.Remove((project, dataset, table));
+            return;
+        }
+        var claims = shortLivedClaims.GetOrAdd(connectionId, _ => new());
+        lock (claims)
+        {
+            claims.Tables[(project, dataset, table)] = (UtcNow(), ++claims.Order);
+            if (claims.Tables.Count > MaxShortLivedClaims) claims.Tables.Remove(claims.Tables.MinBy(pair => pair.Value.Order).Key);
+        }
+    }
+
+    /// <summary>A connection's live claims; ones past <see cref="ShortLivedClaimLifetime"/> are dropped.</summary>
+    internal HashSet<(string Project, string Dataset, string Table)> ClaimsOf(string connectionId)
+    {
+        if (!shortLivedClaims.TryGetValue(connectionId, out var claims)) return [];
+        var now = UtcNow();
+        lock (claims)
+        {
+            foreach (var aged in claims.Tables.Where(pair => pair.Value.At + ShortLivedClaimLifetime <= now).Select(pair => pair.Key).ToList()) claims.Tables.Remove(aged);
+            return [.. claims.Tables.Keys];
+        }
+    }
+
+    /// <summary>Sets a dataset's overlay from its listing's left-out tables: the claimed ones. A listing cut short keeps what the
+    /// overlay had, as it may not have reached those tables.</summary>
+    private void SetShortLivedLocked(State state, string project, string dataset, HashSet<(string, string, string)> claimed, List<BigQueryShortLivedTable> leftOut, bool cut)
+    {
+        LiveShortLivedLocked(state, claimed);
+        var key = (project, dataset);
+        var kept = new Dictionary<string, BigQueryShortLivedTable>(StringComparer.Ordinal);
+        if (cut && state.ShortLivedOverlay.TryGetValue(key, out var earlier))
+            foreach (var table in earlier) kept[table.Name] = table;
+        foreach (var table in leftOut)
+            if (claimed.Contains((project, dataset, table.Name))) kept[table.Name] = table;
+        var room = MaxShortLivedOverlay - state.ShortLivedOverlay.Where(pair => pair.Key != key).Sum(pair => pair.Value.Count);
+        if (kept.Count == 0 || room <= 0) state.ShortLivedOverlay.Remove(key);
+        else state.ShortLivedOverlay[key] = [.. kept.Values.OrderByDescending(table => table.Created).Take(room)];
+    }
+
+    /// <summary>The overlay as the editor's lookup reads it: tables not yet expired and still claimed; the others leave it.</summary>
+    private Dictionary<(string Project, string Dataset), IReadOnlyList<BigQueryShortLivedTable>>? LiveShortLivedLocked(State state, HashSet<(string, string, string)> claimed)
+    {
+        if (state.ShortLivedOverlay.Count == 0) return null;
+        var now = (long)(UtcNow() - DateTime.UnixEpoch).TotalMilliseconds;
+        Dictionary<(string Project, string Dataset), IReadOnlyList<BigQueryShortLivedTable>>? live = null;
+        foreach (var ((project, dataset), tables) in state.ShortLivedOverlay.ToList())
+        {
+            tables.RemoveAll(table => table.Expires <= now || !claimed.Contains((project, dataset, table.Name)));
+            if (tables.Count == 0) state.ShortLivedOverlay.Remove((project, dataset));
+            else (live ??= [])[(project, dataset)] = [.. tables];
+        }
+        return live;
+    }
+
+    /// <summary>The live overlay of a connection (the checks read it).</summary>
+    internal IReadOnlyDictionary<(string Project, string Dataset), IReadOnlyList<BigQueryShortLivedTable>> ShortLivedOverlayOf(string connectionId)
+    {
+        var empty = new Dictionary<(string Project, string Dataset), IReadOnlyList<BigQueryShortLivedTable>>();
+        if (!states.TryGetValue(connectionId, out var state)) return empty;
+        var claimed = ClaimsOf(connectionId);
+        lock (state.Gate) return LiveShortLivedLocked(state, claimed) ?? empty;
+    }
+}

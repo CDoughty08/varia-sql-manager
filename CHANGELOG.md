@@ -7,6 +7,7 @@
 #### Google BigQuery
 
 - **Short\-lived tables stay out of Search Objects:** Tables made to expire within 24 hours of their creation, such as drivers' result tables and dbt temporary tables, are left out of Search Objects and GoogleSQL completion, so they no longer crowd results or make the index read their datasets again\. Object Explorer still lists them, and the index line says how many were left out\. Turn it off with `objectExplorer.search.bigQuerySkipShortLived` in Tools › Options › SQL Server Object Explorer › Commands\.
+- **Short\-lived tables you make still complete:** A short\-lived table made by DDL in a query tab completes by name in that connection's editors until it expires, is dropped or Varia restarts, without columns or a Search Objects hit\.
 
 ### Fixes
 
