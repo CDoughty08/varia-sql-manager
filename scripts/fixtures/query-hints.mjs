@@ -668,8 +668,12 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     await openPlan('actual')
     await palette(page, 'Include Actual Execution Plan')
   }
+  // On return, run links can precede the new language graph. Inspect only once
+  // the projection is back so its arrival cannot retire an action-only picker.
+  const observedType = big ? 'STRING' : 'varchar(96)'
+  await expect(labels(page).filter({ hasText: observedType })).toBeVisible()
   await palette(page, 'Inspect Query Hints')
-  await expect(option(page, big ? 'STRING' : 'varchar(96)')).toContainText('Execution result')
+  await expect(option(page, observedType)).toContainText('Execution result')
   await quickInput(page).screenshot({ path: imagePath(provider + '-observed') })
   await page.keyboard.press('Escape')
   await expect(quickInput(page)).toBeHidden()
