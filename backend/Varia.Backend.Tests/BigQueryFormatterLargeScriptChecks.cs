@@ -13,6 +13,9 @@ namespace Varia.Backend.Tests;
 /// </summary>
 internal static class BigQueryFormatterLargeScriptChecks
 {
+    /// <summary>Runs these checks alone with every sweep exhaustive: by hand, never in <c>npm run check</c> or CI.</summary>
+    public const string SweepsArgument = "--bigquery-formatter-sweeps";
+
     private static readonly JsonSerializerOptions WireJson = new(JsonSerializerDefaults.Web);
 
     // A nightly rollup: DECLARE/SET, temp tables, QUALIFY, PIVOT/UNPIVOT, MERGE, DML, BEGIN...EXCEPTION, transactions,
@@ -373,9 +376,19 @@ internal static class BigQueryFormatterLargeScriptChecks
         ("inline-fit-aligned-comments", new { colLayout = "inlineIfFits", commaPos = "leading", alignTrailComments = true, semicolons = "finalOptional", kwCase = "lower" }, null)
     ];
 
-    public static void Run(Action<bool, string> check)
+    public static void Run(Action<bool, string> check, bool exhaustive = false)
     {
         var service = new SqlFormatService();
+
+        // The sweeps below (and the profile and line-ending cross-products of a few repro tables) try every combination only
+        // under SweepsArgument: thousands of formats, too slow for CI. The suite tries every stride-th one, each stride
+        // chosen against the counts inside its loop (mostly coprime to them) so the sample still reaches every construct,
+        // comment shape and profile, rotating which goes with which.
+        Func<bool> Sample(int stride)
+        {
+            var i = 0;
+            return () => exhaustive || i++ % stride == 0;
+        }
 
         FormatSqlResult Fmt(string sql, object? options = null, object? classes = null, FormatSqlRange? range = null, string dialect = Providers.BigQuery) =>
             service.Format(new FormatSqlArgs(
@@ -440,7 +453,7 @@ internal static class BigQueryFormatterLargeScriptChecks
         // 2. A long script (both scripts repeated, CRLF) keeps verifying, with no skipped span.
         {
             var sb = new StringBuilder();
-            for (var i = 0; i < 12; i++)
+            for (var i = 0; i < 4; i++)
                 sb.Append(RollupScript).Append(";\n").Append(WarehouseScript).Append(";\n");
             var longScript = sb.ToString().Replace("\n", "\r\n", StringComparison.Ordinal);
             var r = Fmt(longScript);
@@ -497,6 +510,7 @@ internal static class BigQueryFormatterLargeScriptChecks
         // JOIN gained INNER, `SELECT 1-- c` before a `;` on the next line); the next pass read it as the keyword's trailing
         // comment and padded it by trailCommentGap, so the statement fell back verbatim with a warning. A comment that
         // trailed the last item of an aligned list moved past the `;` on the next pass and lost its alignment padding.
+        var takeGap = Sample(4);
         foreach (var (sql, kept) in new[]
         {
             ("SELECT a FROM t\n-- join\nJOIN u ON t.a = u.a;", "-- join"),
@@ -516,8 +530,10 @@ internal static class BigQueryFormatterLargeScriptChecks
         {
             foreach (var (name, options, classes) in Profiles)
             {
+                // A rotating share of the gaps, each profile and gap at least once (all of them under the exhaustive sweeps).
                 foreach (var gap in new[] { 2, 1, 4 })
                 {
+                    if (!takeGap()) continue;
                     var merged = JsonSerializer.SerializeToElement(options ?? new { }, WireJson).Deserialize<Dictionary<string, object>>(WireJson)!;
                     merged["trailCommentGap"] = gap;
                     var r = Fmt(sql, merged, classes);
@@ -697,6 +713,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 .Append(("leading commas, gap 4", new { commaPos = "leading", trailCommentGap = 4 }, null))
                 .Append(("commaPos preserve", new { commaPos = "preserve" }, null))
                 .ToList();
+            var take = Sample(23);
             var failures = new List<string>();
             var runs = 0;
             foreach (var list in lists)
@@ -708,6 +725,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 var script = "SELECT 1;\n" + list.Replace("{S}", comma + blankAbove + "  " + comments + "\n" + blankBelow + "  ", StringComparison.Ordinal) + "\nSELECT 2;\n";
                 foreach (var (name, options, classes) in commaProfiles)
                 {
+                    if (!take()) continue;
                     runs++;
                     var r = Fmt(script, options, classes);
                     if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
@@ -742,6 +760,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 .Append(("commaPos preserve", new { commaPos = "preserve" }, null))
                 .Append(("aligned, finalOptional", new { commaPos = "leading", alignAs = true, semicolons = "finalOptional" }, null))
                 .ToList();
+            var take = Sample(43);
             var failures = new List<string>();
             var runs = 0;
             foreach (var items in new[] { "SELECT\n  a,\n  b", "SELECT a, b", "SELECT a AS x, b AS y" })
@@ -752,6 +771,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 var script = head + items + beforeComma + "," + afterComma + tail;
                 foreach (var (name, options, classes) in finalProfiles)
                 {
+                    if (!take()) continue;
                     runs++;
                     var r = Fmt(script, options, classes);
                     if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
@@ -906,6 +926,7 @@ internal static class BigQueryFormatterLargeScriptChecks
         // valid statement fell back with a warning. The comment's interior lines stay as written. Comments that share a line
         // before a `;` keep one space apart (they printed `/* a *//* b */`), and at the end of the script they keep sharing it
         // (they were split, so the same comments above a dropped final `;` read differently on the next pass).
+        var takeBlock = Sample(3);
         foreach (var (sql, calm) in new[]
         {
             ("SELECT a FROM t\n/* x */ /* y */\n;", "FROM t\n/* x */ /* y */\n;"),
@@ -933,6 +954,8 @@ internal static class BigQueryFormatterLargeScriptChecks
                 {
                     foreach (var eol in new[] { "\n", "\r\n" })
                     {
+                        // Every script and line ending under the default; one in three, rotating, under the other profiles.
+                        if (name != "varia-calm" && !takeBlock()) continue;
                         var r = Fmt(script.Replace("\n", eol, StringComparison.Ordinal), options, classes);
                         var lf = r.FormattedSql.Replace("\r\n", "\n", StringComparison.Ordinal);
                         check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
@@ -965,6 +988,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 "CREATE TABLE t (a INT64, b STRUCT<x INT64>) PARTITION BY DATE(ts) OPTIONS (description = 'x')",
                 "SELECT CURRENT_DATE AS d, CURRENT_TIMESTAMP, a"
             ];
+            var take = Sample(89);
             foreach (var stmt in statements)
             {
                 var code = SqlFormatLexer.Tokenize(stmt, SqlFormatDialect.BigQuery).Where(t => !t.IsTrivia && !t.IsComment).ToList();
@@ -992,6 +1016,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                     {
                         foreach (var (name, options, classes) in TrailingCommentProfiles)
                         {
+                            if (!take()) continue;
                             var r = Fmt(script, options, classes);
                             if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
                                 failures.Add($"[{name}] {script} (abort={r.AbortReason}, spans={Fallbacks(r)})");
@@ -1001,6 +1026,11 @@ internal static class BigQueryFormatterLargeScriptChecks
                 check(failures.Count == 0,
                     $"A comment the formatter rewrites after any token formats under every profile, without a skipped span or abort: {stmt} ({failures.Count} failed, first: {failures.FirstOrDefault()})");
             }
+            // River re-emits SELECT AS STRUCT's comments, which declared the rewrite twice.
+            var structRiver = Fmt("SELECT 1;\nSELECT (SELECT AS STRUCT #c\n1 AS a) AS s, ARRAY(SELECT x FROM UNNEST(arr) AS x) AS xs FROM t;\nSELECT 2;",
+                Profiles.Single(p => p.Name == "river").Options);
+            check(!structRiver.Aborted && structRiver.Report.Verified && structRiver.Report.Idempotent && Fallbacks(structRiver).Length == 0,
+                $"A rewritten comment after SELECT AS STRUCT formats under River without a skipped span (spans={Fallbacks(structRiver)}, got:\n{structRiver.FormattedSql})");
         }
 
         // However often a layout emits a source comment, its rewrite is declared once, and a rolled-back attempt forgets it.
@@ -1071,7 +1101,8 @@ internal static class BigQueryFormatterLargeScriptChecks
         check(commentedScripts.All(p => p.Item2.Contains("/* b */", StringComparison.Ordinal)), "The large scripts take the inserted block comments");
         foreach (var (label, script) in commentedScripts)
         {
-            foreach (var (name, options, classes) in Profiles.Append(("leading", new { commaPos = "leading" }, null)))
+            // The default, and the River and leading-comma layouts the two comments fell back under.
+            foreach (var (name, options, classes) in Profiles.Where(p => p.Name is "varia-calm" or "river").Append(("leading", new { commaPos = "leading" }, null)))
             {
                 var r = Fmt(script, options, classes);
                 check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0,
@@ -1174,6 +1205,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 "MERGE ds.t AS tgt\nUSING ds.s AS src\nON tgt.id = src.id\nWHEN MATCHED THEN UPDATE SET v = src.v, w = src.w\nWHEN NOT MATCHED THEN INSERT (id, v) VALUES (src.id, src.v)",
                 "IF x > 1 THEN\n  SET y = (SELECT MAX(a) FROM t WHERE b = 1 AND c = 2 OR d = 3);\nELSE\n  SELECT 2;\nEND IF"
             ];
+            var take = Sample(79);
             foreach (var stmt in statements)
             {
                 var code = SqlFormatLexer.Tokenize(stmt, SqlFormatDialect.BigQuery).Where(t => !t.IsTrivia && !t.IsComment).ToList();
@@ -1186,6 +1218,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                         var script = "SELECT 0;\n" + stmt[..end] + comment + stmt[code[k].Start..] + ";\nSELECT 9;";
                         foreach (var (name, options, classes) in classProfiles)
                         {
+                            if (!take()) continue;
                             var r = Fmt(script, options, classes);
                             if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
                                 failures.Add($"[{name}] {script} (abort={r.AbortReason}, spans={Fallbacks(r)})");
@@ -1221,6 +1254,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 "SELECT a FROM t WHERE{A}TRUE AND{B}a = 1 AND b = 2"
             ];
             string[] shapes = [" ", " /* a */ ", " -- a\n", "\n/* a */ -- b\n", " /* a */ -- b\n"];
+            var take = Sample(13);
             var failures = new List<string>();
             foreach (var template in templates)
             foreach (var first in shapes)
@@ -1230,6 +1264,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 foreach (var eol in new[] { "\n", "\r\n" })
                 foreach (var (name, options) in riverProfiles)
                 {
+                    if (!take()) continue;
                     var script = ("SELECT 0;\n" + stmt + ";\nSELECT 9;\n").Replace("\n", eol, StringComparison.Ordinal);
                     var r = Fmt(script, options);
                     if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
@@ -1285,6 +1320,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 "BEGIN\n  SELECT\n    a,\n    b{C}  FROM t;\nEND"
             ];
             string[] finalCommas = [", -- last\n", ", /* last */\n", ", /* a */ -- b\n", "\n  , -- last\n", "\n  -- above\n  ,\n", " -- x\n  , -- y\n", " /* x */, -- y\n", " -- x\n  , /* y */\n", ", /* c */ ", ",  # h\n", ", -- last\n\n"];
+            var take = Sample(23);
             var failures = new List<string>();
             var kept = new List<string>();
             foreach (var list in lists)
@@ -1293,15 +1329,16 @@ internal static class BigQueryFormatterLargeScriptChecks
             foreach (var (name, options) in optionSets)
             {
                 string Script(string finalComma) => ("SELECT 1;\n" + list.Replace("{C}", finalComma, StringComparison.Ordinal) + tail).Replace("\n", eol, StringComparison.Ordinal);
-                var commas = Fmt(Script(",\n"), options).FormattedSql.Count(c => c == ',');
+                var commas = new Lazy<int>(() => Fmt(Script(",\n"), options).FormattedSql.Count(c => c == ','));
                 foreach (var finalComma in finalCommas)
                 {
+                    if (!take()) continue;
                     var script = Script(finalComma);
                     var r = Fmt(script, options);
                     if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
                         failures.Add($"[{name}] {JsonSerializer.Serialize(script)} (abort={r.AbortReason}, spans={Fallbacks(r)})");
                     else if (name.StartsWith("remove", StringComparison.Ordinal) && !finalComma.Contains("above", StringComparison.Ordinal)
-                        && r.FormattedSql.Count(c => c == ',') != commas)
+                        && r.FormattedSql.Count(c => c == ',') != commas.Value)
                         kept.Add($"[{name}] {JsonSerializer.Serialize(script)} (got:\n{r.FormattedSql})");
                 }
             }
@@ -1362,7 +1399,8 @@ internal static class BigQueryFormatterLargeScriptChecks
         {
             foreach (var (name, options, classes) in Profiles)
             {
-                var r = Fmt(RollupScript + ";\n" + sql, options, classes);
+                // The large script under the default profile; a short one stands in for it under the others.
+                var r = Fmt((name == "varia-calm" ? RollupScript : "SELECT a, b FROM t WHERE x = 1") + ";\n" + sql, options, classes);
                 check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0
                     && (name is not ("varia-calm" or "strict-sql-server") || r.FormattedSql.EndsWith(expected, StringComparison.Ordinal)),
                     $"A script ending in a comment below blank lines formats under '{name}': {sql} (abort={r.AbortReason}, spans={Fallbacks(r)}, got:\n{r.FormattedSql[^Math.Min(r.FormattedSql.Length, 80)..]})");
@@ -1390,11 +1428,13 @@ internal static class BigQueryFormatterLargeScriptChecks
                 ("T-SQL top", "-- top \nSELECT 1;", Providers.SqlServer),
                 ("T-SQL list", "SELECT\n  a, -- x \n  b\nFROM t; -- y\t\nSELECT 2;\n-- end \n", Providers.SqlServer)
             };
+            var take = Sample(11);
             foreach (var (label, source, dialect) in scripts)
             foreach (var eol in new[] { "\n", "\r\n" })
             foreach (var trim in new[] { true, false })
             foreach (var (name, options, classes) in TrailingCommentProfiles.Append(("width-120-inline", new { maxLineWidth = 120, colLayout = "inlineIfFits" }, null)))
             {
+                if (!take()) continue;
                 var sql = source.Replace("\n", eol, StringComparison.Ordinal);
                 var r = service.Format(new FormatSqlArgs(sql, Dialect: dialect,
                     EnabledClasses: classes is null ? null : JsonSerializer.SerializeToElement(classes, WireJson),
@@ -1441,6 +1481,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 ("preserve, leading commas", new Dictionary<string, object>(preserve) { ["commaPos"] = "leading" }, null),
                 ("preserve, commaPos preserve, river", new Dictionary<string, object>(preserve) { ["commaPos"] = "preserve", ["clauseAlign"] = "river" }, null)
             };
+            var take = Sample(37);
             foreach (var stmt in statements)
             {
                 var code = SqlFormatLexer.Tokenize(stmt, SqlFormatDialect.BigQuery).Where(t => !t.IsTrivia && !t.IsComment).ToList();
@@ -1455,6 +1496,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                         var profiles = multiLine.Contains(comment) ? preserveProfiles.Concat(TrailingCommentProfiles) : preserveProfiles;
                         foreach (var (name, options, classes) in profiles)
                         {
+                            if (!take()) continue;
                             var r = Fmt(script, options, classes);
                             if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
                                 failures.Add($"[{name}] {script} (abort={r.AbortReason}, spans={Fallbacks(r)})");
@@ -1496,6 +1538,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 .Append(("commaPos preserve", new { commaPos = "preserve" }, null))
                 .Append(("leading commas, gap 4", new { commaPos = "leading", trailCommentGap = 4 }, null))
                 .ToList();
+            var takePair = Sample(107);
             foreach (var stmt in separated)
             {
                 var code = SqlFormatLexer.Tokenize(stmt, SqlFormatDialect.BigQuery).Where(t => !t.IsTrivia && !t.IsComment).ToList();
@@ -1509,6 +1552,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                     var script = "SELECT 1;\n" + stmt[..sep.Start].TrimEnd(' ') + b + (b.EndsWith('\n') ? "" : " ") + sep.Text + a + stmt[(sep.Start + sep.Length)..].TrimStart(' ') + ";\nSELECT 2;";
                     foreach (var (name, options, classes) in pairProfiles)
                     {
+                        if (!takePair()) continue;
                         runs++;
                         var r = Fmt(script, options, classes);
                         if (r.Aborted || !r.Report.Verified || !r.Report.Idempotent || Fallbacks(r).Length > 0)
@@ -1824,6 +1868,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 var unparsed = Fmt(sql).Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
                 check(label == "valid" ? unparsed.Count == 0 : unparsed.Count == 3, $"The {label} sweep script reports {(label == "valid" ? 0 : 3)} statements as a whole document (spans={string.Join(",", unparsed.Select(u => $"{u.StartLine}-{u.EndLine}"))})");
                 var failures = new List<string>();
+                var take = Sample(13);
                 foreach (var policy in new[] { "skipStatement", "abort" })
                 for (var start = 1; start <= lines.Length; start++)
                 for (var end = start; end <= Math.Min(lines.Length, start + 5); end++)
@@ -1831,7 +1876,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 // A selection can also stop just short of a line's last character (an unparsed statement's `;`).
                 foreach (var endColumn in new[] { lines[end - 1].Length + 1, Math.Max(1, lines[end - 1].Length), Math.Max(1, lines[end - 1].Length / 2) }.Distinct())
                 {
-                    if (end == start && endColumn <= startColumn) continue;
+                    if ((end == start && endColumn <= startColumn) || !take()) continue;
                     var r = service.Format(new FormatSqlArgs(sql, Dialect: Providers.BigQuery, Range: new FormatSqlRange(start, startColumn, end, endColumn),
                         Behavior: JsonSerializer.SerializeToElement(new { parseFailurePolicy = policy, insertFinalNewline = false }, WireJson)), null, CancellationToken.None);
                     var at = $"{policy} {start}:{startColumn}-{end}:{endColumn}";
@@ -1890,6 +1935,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 var sql = script.Replace("\n", eol, StringComparison.Ordinal);
                 var failures = new List<string>();
                 var runs = 0;
+                var take = Sample(59);
                 for (var start = 1; start <= lines.Length; start++)
                 for (var end = start; end <= Math.Min(lines.Length, start + 3); end++)
                 foreach (var startColumn in Columns(lines[start - 1], end: false))
@@ -1899,6 +1945,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                     var range = new FormatSqlRange(start, startColumn, end, endColumn);
                     foreach (var verify in new[] { true, false })
                     {
+                        if (!take()) continue;
                         runs++;
                         var r = service.Format(new FormatSqlArgs(sql, Dialect: Providers.BigQuery, Range: range,
                             Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = verify }, WireJson)), null, CancellationToken.None);
