@@ -42,22 +42,22 @@ static class OfflineSuites
     // 49549873255 and 49942095037 and PR #1047's run 49948287625, 2026-12-15/16). Suites under 0.3 s are left out and count as
     // 0.1 s. Refresh an entry when its suite moves by more than a few seconds. The times are contended: the lanes share CI's
     // 3 to 4 vCPUs with vitest, so a CPU-bound suite's weight is several times its time alone, and longest-first balances
-    // the lanes' real lengths. HeldBack suites are the exception. Alone suites carry no weight: they run before the lanes.
+    // the lanes' real lengths. HeldBack suites are left out, and so are Alone suites, which run before the lanes.
     public static readonly Dictionary<string, double> Weights = new()
     {
         ["BigQueryJobHistory"] = 105.7, ["ParallelResult"] = 68.1, ["FusedWhole.Diffs"] = 63.1,
         ["SearchNarrowing"] = 62.3, ["BigQueryExecution.Residence"] = 62.0, ["FusedWhole.DistinctsSearch"] = 54.8,
         ["Text"] = 49.3, ["BigQueryExecution.Storage"] = 39.1, ["BigQueryIndex"] = 32.8,
         ["View"] = 29.9, ["IndexDb"] = 28.3, ["IndexUnitCodec"] = 23.7, ["FusedRead"] = 22.3, ["SearchFold"] = 21.6,
-        ["BigQuerySession"] = 21.2, ["IdlePacker"] = 19.6, ["Packing"] = 17.6, ["TsqlFormatter"] = 17.0, ["PageFilter"] = 16.7, ["Profile"] = 14.1,
+        ["BigQuerySession"] = 21.2, ["IdlePacker"] = 19.6, ["Packing"] = 17.6, ["PageFilter"] = 16.7, ["Profile"] = 14.1,
         ["Search"] = 14.1, ["Ssis"] = 13.3, ["SsisScriptProxy"] = 12.9, ["Host"] = 11.9, ["Explorer"] = 10.9,
         ["FusedWhole.Faults"] = 10.5, ["BigQueryFormatter"] = 10.1, ["BigQueryCopy"] = 9.1, ["SsisDtsFacade"] = 9.1,
-        ["IndexReloadTier"] = 8.9, ["IndexRebuilds"] = 8.7, ["LiveScheduler"] = 8.1, ["IndexFile"] = 8.0,
+        ["IndexReloadTier"] = 8.9, ["IndexRebuilds"] = 8.7, ["LiveScheduler"] = 8.1,
         ["LiveTable"] = 7.1, ["SqlLanguage"] = 6.3, ["Restore"] = 6.1, ["IndexK19"] = 6.0, ["MultiQuerySql"] = 5.9,
         ["GoogleSqlParser"] = 5.7, ["Agent"] = 5.5, ["BigQueryReload"] = 5.4, ["IndexAccountingAdmission"] = 5.4,
         ["SsisEngineAuditSecurity"] = 5.4, ["BigQueryExplorer"] = 5.2, ["SealPacking"] = 5.0, ["IndexCacheCore"] = 4.9,
         ["Plan"] = 4.9, ["StatementScope"] = 4.9, ["Diff"] = 4.8, ["MultiQueryBigQuery"] = 4.8, ["RoomPool"] = 4.5,
-        ["TsqlCompletion"] = 4.5, ["ColdSearch"] = 4.0, ["ActivityAction"] = 3.8, ["BigQueryExecution.ViewsCopySave"] = 3.8,
+        ["ColdSearch"] = 4.0, ["ActivityAction"] = 3.8, ["BigQueryExecution.ViewsCopySave"] = 3.8,
         ["FusedWhole.MixedServices"] = 3.8, ["SsisEngineDataFlow"] = 3.5, ["ResultSearch"] = 3.3, ["SsisStudio"] = 3.3,
         ["Live"] = 3.1, ["SsisScriptLang"] = 3.1, ["BigQueryExecution.Core"] = 2.8, ["Deadlock"] = 2.8,
         ["SqlFormatCore"] = 2.8, ["IndexStoreCopies"] = 2.7, ["Packer"] = 2.7, ["AgentActions"] = 2.6, ["Login"] = 2.6,
@@ -79,14 +79,15 @@ static class OfflineSuites
         ["AgentProxy"] = 0.3, ["Securables"] = 0.3, ["SsisSolutionSearch"] = 0.3
     };
 
-    // CPU-heavy suites that slow sharply beside the others keep a low weight (TsqlCompletion its measured one, with no OS-scope
-    // override), so they queue behind the lanes' first suites; none may start a lane. Weighed as measured, IndexFile (18 to
-    // 60 s on Linux CI, about 67 s of CPU alone, the most of the 34 heaviest suites) started beside SearchNarrowing, Text and
-    // View, and on the 3-CPU macOS runner its budget sweep took over 3 minutes; queued it takes 54 to 95 s there.
-    // TsqlFormatter (96 to 105 s on Linux CI when it started a lane, 58 s queued) and IndexStore (second in its lane) ran
-    // past offline-stress.mjs's watchdog in 5 of 10 copies, against none with these weights. Second and third in their lane
-    // in the OS scope, IndexStore went from 23 to 79 s on Windows and TsqlCompletion from 3 to 82.
-    public static readonly string[] HeldBack = ["IndexFile", "TsqlFormatter", "IndexStore", "TsqlCompletion"];
+    // Suites that slow sharply beside the other CPU-heavy ones weigh these seconds in both scopes, not their measured times
+    // (Weights and OsScopeWeights leave them out), so they queue behind the lanes' first suites; none may start a lane.
+    // Weighed as measured, IndexFile (18 to 60 s on Linux CI, about 67 s of CPU alone, the most of the 34 heaviest suites)
+    // started beside SearchNarrowing, Text and View, and on the 3-CPU macOS runner its budget sweep took over 3 minutes;
+    // queued it takes 54 to 95 s there. At their measured 97.5 and 33.5, TsqlFormatter started a lane and IndexStore came
+    // second in one, and offline-stress.mjs's watchdog stopped 5 of 10 copies with one or both still running; at these
+    // weights it stopped none of 10, run beside 10 of main's. Second and third in an OS-scope lane at 24 and 16.1,
+    // TsqlCompletion went from 3 to 82 s on Windows and IndexStore from 23 to 79.
+    public static readonly Dictionary<string, double> HeldBack = new() { ["TsqlFormatter"] = 17.0, ["IndexFile"] = 8.0, ["TsqlCompletion"] = 4.5, ["IndexStore"] = 0.1 };
 
     // macOS and Windows Check run only the OS scope (OsScope), where the .NET checks are the longest chain, and some suites
     // cost very different times there (View: 30 s on Linux, 56 on Windows, 103 on macOS). A suite whose median on those two
@@ -149,10 +150,12 @@ static class OfflineSuites
         Environment.Exit(1);
     }
 
-    /// <summary>The seconds <see cref="Assign"/> weighs a suite at: its OS-scope weight when <paramref name="osScope"/> has one,
-    /// else its Linux weight, else 0.1. A Packed suite weighs as its first run.</summary>
+    /// <summary>The seconds <see cref="Assign"/> weighs a suite at: its held-back weight if it has one, else its OS-scope weight
+    /// when <paramref name="osScope"/> has one, else its Linux weight, else 0.1. A Packed suite weighs as its first run.</summary>
     public static double Weight(string name, bool osScope) =>
-        osScope && OsScopeWeights.TryGetValue(Base(name), out var os) ? os : Weights.TryGetValue(Base(name), out var seconds) ? seconds : 0.1;
+        HeldBack.TryGetValue(Base(name), out var held) ? held
+        : osScope && OsScopeWeights.TryGetValue(Base(name), out var os) ? os
+        : Weights.TryGetValue(Base(name), out var seconds) ? seconds : 0.1;
 
     /// <summary>Prefixed to the result suites' second run with every result packed (Program.cs): the same suite, alone or
     /// weighed as the first run's.</summary>

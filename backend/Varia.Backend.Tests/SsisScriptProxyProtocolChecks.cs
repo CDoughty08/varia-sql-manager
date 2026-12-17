@@ -682,10 +682,6 @@ static class SsisScriptProxyProtocolChecks
         }
     }
 
-    // What these engines resolve is under check, not how fast: a cold Roslyn compile beside the other offline lanes, under
-    // offline-stress.mjs or on the 3-CPU macOS runner, can take longer than the product's 10 s request limit.
-    static readonly TimeSpan ColdCompileLimit = TimeSpan.FromMinutes(2);
-
     private static async Task CheckRoslynSdkRefsProviderFromDllAndNupkgAsync(Action<bool, string> check)
     {
         var sdkTfm = SdkRefsProvider.DefaultSdkTargetFramework;
@@ -695,7 +691,7 @@ static class SsisScriptProxyProtocolChecks
         // 1. Resolve from loose DLL + XML doc file.
         using (var engine = new ScriptLangWorkspaceEngine(new CompositeScriptReferenceProvider(
             new DefaultScriptReferenceProvider(),
-            new SdkRefsProvider(sdkDir)), defaultOperationTimeout: ColdCompileLimit))
+            new SdkRefsProvider(sdkDir)), defaultOperationTimeout: ScriptLangTestLimits.ColdCompile))
         {
             var opened = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
                 SessionId: "tierb-dll",
@@ -755,7 +751,7 @@ static class SsisScriptProxyProtocolChecks
 
             using var engine = new ScriptLangWorkspaceEngine(new CompositeScriptReferenceProvider(
                 new DefaultScriptReferenceProvider(),
-                new SdkRefsProvider(tempNupkgDir)), defaultOperationTimeout: ColdCompileLimit);
+                new SdkRefsProvider(tempNupkgDir)), defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
 
             var opened = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
                 SessionId: "tierb-nupkg",
@@ -812,7 +808,7 @@ static class SsisScriptProxyProtocolChecks
             }
             using (var fallbackEngine = new ScriptLangWorkspaceEngine(new CompositeScriptReferenceProvider(
                 new DefaultScriptReferenceProvider(),
-                new SdkRefsProvider(fallbackDir)), defaultOperationTimeout: ColdCompileLimit))
+                new SdkRefsProvider(fallbackDir)), defaultOperationTimeout: ScriptLangTestLimits.ColdCompile))
             {
                 var fbOpened = await fallbackEngine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
                     SessionId: "tierb-fallback",
@@ -848,7 +844,7 @@ static class SsisScriptProxyProtocolChecks
             }
             using (var multiEngine = new ScriptLangWorkspaceEngine(new CompositeScriptReferenceProvider(
                 new DefaultScriptReferenceProvider(),
-                new SdkRefsProvider(multiTfmDir)), defaultOperationTimeout: ColdCompileLimit))
+                new SdkRefsProvider(multiTfmDir)), defaultOperationTimeout: ScriptLangTestLimits.ColdCompile))
             {
                 var mtOpened = await multiEngine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
                     SessionId: "tierb-multi-tfm",

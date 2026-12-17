@@ -854,10 +854,12 @@ internal static class SsisDtsFacadeChecks
         check(!timeoutProbe.Available && timeoutProbe.Status == "timeout",
             "ExternalToolProber reports timeout cleanly");
 
-        // Real process probe: dotnet --version
+        // Real process probe: dotnet --version, with the longest limit the prober allows, since a dotnet start beside the
+        // other offline lanes can take longer than the default 5 s.
         var realProbe = await ExternalToolProber.ProbeAsync(
             installed.Manifest.ExternalTools![0],
-            workspaceTrusted: true);
+            workspaceTrusted: true,
+            timeoutMs: ExternalToolProber.MaxTimeoutMs);
         check(realProbe.Available && realProbe.Status == "available" && !string.IsNullOrEmpty(realProbe.DetectedVersion),
             $"real safe ExternalToolProber succeeded for 'dotnet --version' (detected v{realProbe.DetectedVersion})");
     }
@@ -943,7 +945,7 @@ internal static class SsisDtsFacadeChecks
 
         var probeObj = (SsisStudioPluginsProbeToolsResult)await dispatcher.DispatchAsync(
             "ssisStudio.plugins.probeTools",
-            JsonSerializer.SerializeToElement(new { workspaceTrusted = true, workspaceRoot = wsDir, id = "bq-cli-task", version = "1.0.0", storeRoot = storeDir }, json),
+            JsonSerializer.SerializeToElement(new { workspaceTrusted = true, workspaceRoot = wsDir, id = "bq-cli-task", version = "1.0.0", storeRoot = storeDir, timeoutMs = ExternalToolProber.MaxTimeoutMs }, json),
             json,
             CancellationToken.None);
         check(
