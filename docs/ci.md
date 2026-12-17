@@ -213,7 +213,7 @@ in CLAUDE.md, which the owner decides.
 3. **Shorten the suites that end the OS-scope lanes** (S to M each). On macOS and Windows the offline checks are on
    Check's critical path, and their longest lane ends about 60 s after an even split would (225 s against 160 on macOS,
    replaying December 2026's runs). The longest there on macOS: View 98 to 126 s, IndexFile 54 to 95 (the most CPU of
-   any suite, about 67 s alone, hence its held-back weight), SearchNarrowing 75 to 95, Text 69 to 88 and Host 34 to 49
+   any suite, about 67 s alone, hence held back), SearchNarrowing 75 to 95, Text 69 to 88 and Host 34 to 49
    (its `Thread.Sleep(1200)` and budget waits). BigQueryJobHistory (100 to 112 s, mostly waiting: 11 s of CPU in 72 s
    alone) and TsqlFormatter (96 to 105 s) run only on Linux, where they save Check time only once the vitest chain shrinks.
 4. **Harden the timing checks `offline-stress.mjs` still fails** (S each). About half its copies fail on three checks, so
@@ -279,8 +279,8 @@ Considered and rejected (do not re-propose without new numbers):
 - **Offline .NET suites run in lanes.** Put a new suite in Program.cs's `offlineSuites` list with its measured seconds
   in `OfflineSuites.Weights` if over 0.3 s (shorter suites count as 0.1 s), or in `OfflineSuites.Alone`, with no weight, if it touches process-wide state.
   Weights are Linux Check's `Offline suite <name>: <ms> ms` times; `OfflineSuites.OsScopeWeights` overrides a suite whose
-  macOS and Windows time is more than 5 s from its Linux one, since those runners schedule only the OS scope. IndexFile
-  is the exception in both tables (the comment above `Weights` says why).
+  macOS and Windows time is more than 5 s from its Linux one, since those runners schedule only the OS scope. Suites in
+  `OfflineSuites.HeldBack` keep a low weight in both, so they never start beside the other CPU-heavy suites.
 - **Fold work into an existing job before adding one.** Each job costs 40 to 70 s of setup (plus about 23 s with a SQL
   Server container) and a slot.
 - **Never repeat on one commit what another job already proved.** Packaging does not re-run tsc or vitest. Report-only

@@ -42,19 +42,17 @@ static class OfflineSuites
     // 49549873255 and 49942095037 and PR #1047's run 49948287625, 2026-12-15/16). Suites under 0.3 s are left out and count as
     // 0.1 s. Refresh an entry when its suite moves by more than a few seconds. The times are contended: the lanes share CI's
     // 3 to 4 vCPUs with vitest, so a CPU-bound suite's weight is several times its time alone, and longest-first balances
-    // the lanes' real lengths. IndexFile (18 to 60 s on CI, the most CPU of any suite) stays at 8: weighed as measured it
-    // starts beside the other CPU-heavy suites, and on the 3-CPU macOS runner its budget sweep then took over 3 minutes;
-    // queued behind them it took 54 to 95 s there. Alone suites carry no weight: they run before the lanes.
+    // the lanes' real lengths. HeldBack suites are the exception. Alone suites carry no weight: they run before the lanes.
     public static readonly Dictionary<string, double> Weights = new()
     {
-        ["BigQueryJobHistory"] = 105.7, ["TsqlFormatter"] = 97.5, ["ParallelResult"] = 68.1, ["FusedWhole.Diffs"] = 63.1,
+        ["BigQueryJobHistory"] = 105.7, ["ParallelResult"] = 68.1, ["FusedWhole.Diffs"] = 63.1,
         ["SearchNarrowing"] = 62.3, ["BigQueryExecution.Residence"] = 62.0, ["FusedWhole.DistinctsSearch"] = 54.8,
-        ["Text"] = 49.3, ["BigQueryExecution.Storage"] = 39.1, ["IndexStore"] = 33.5, ["BigQueryIndex"] = 32.8,
+        ["Text"] = 49.3, ["BigQueryExecution.Storage"] = 39.1, ["BigQueryIndex"] = 32.8,
         ["View"] = 29.9, ["IndexDb"] = 28.3, ["IndexUnitCodec"] = 23.7, ["FusedRead"] = 22.3, ["SearchFold"] = 21.6,
         ["BigQuerySession"] = 21.2, ["IdlePacker"] = 19.6, ["Packing"] = 17.6, ["PageFilter"] = 16.7, ["Profile"] = 14.1,
         ["Search"] = 14.1, ["Ssis"] = 13.3, ["SsisScriptProxy"] = 12.9, ["Host"] = 11.9, ["Explorer"] = 10.9,
         ["FusedWhole.Faults"] = 10.5, ["BigQueryFormatter"] = 10.1, ["BigQueryCopy"] = 9.1, ["SsisDtsFacade"] = 9.1,
-        ["IndexReloadTier"] = 8.9, ["IndexRebuilds"] = 8.7, ["LiveScheduler"] = 8.1, ["IndexFile"] = 8.0,
+        ["IndexReloadTier"] = 8.9, ["IndexRebuilds"] = 8.7, ["LiveScheduler"] = 8.1, ["IndexFile"] = 8.0, ["TsqlFormatter"] = 17.0,
         ["LiveTable"] = 7.1, ["SqlLanguage"] = 6.3, ["Restore"] = 6.1, ["IndexK19"] = 6.0, ["MultiQuerySql"] = 5.9,
         ["GoogleSqlParser"] = 5.7, ["Agent"] = 5.5, ["BigQueryReload"] = 5.4, ["IndexAccountingAdmission"] = 5.4,
         ["SsisEngineAuditSecurity"] = 5.4, ["BigQueryExplorer"] = 5.2, ["SealPacking"] = 5.0, ["IndexCacheCore"] = 4.9,
@@ -81,16 +79,24 @@ static class OfflineSuites
         ["AgentProxy"] = 0.3, ["Securables"] = 0.3, ["SsisSolutionSearch"] = 0.3
     };
 
+    // CPU-heavy suites that slow sharply beside the others keep a low weight, so they queue behind the lanes' first suites
+    // instead of starting with them. Weighed as measured, IndexFile (18 to 60 s on Linux CI, about 67 s of CPU alone, the
+    // most of any suite) started beside SearchNarrowing, Text and View, and on the 3-CPU macOS runner its budget sweep took
+    // over 3 minutes; queued it takes 54 to 95 s there. TsqlFormatter (96 to 105 s, 22 s of CPU alone) and IndexStore (27
+    // to 37 s) started first ran past offline-stress.mjs's watchdog in 5 of 10 copies, against none at 17 and unweighted.
+    // Started early in the OS scope, IndexStore went from 23 to 79 s on Windows and TsqlCompletion from 3 to 82.
+    public static readonly string[] HeldBack = ["IndexFile", "TsqlFormatter", "IndexStore", "TsqlCompletion"];
+
     // macOS and Windows Check run only the OS scope (OsScope), where the .NET checks are the longest chain, and some suites
     // cost very different times there (View: 30 s on Linux, 56 on Windows, 103 on macOS). A suite whose median on those two
     // runners (same three runs), averaged, is more than 5 s from its Linux weight takes that average in the OS scope; one
-    // table serves both runners, so it takes the average even where they differ (TsqlCompletion: 45 s on macOS, 3 on
-    // Windows). IndexFile is the exception and keeps its Weights entry here too, for the reason given there.
+    // table serves both runners, so it takes the average even where they differ (IndexDb: 39 s on macOS, 62 on
+    // Windows). HeldBack suites take none.
     public static readonly Dictionary<string, double> OsScopeWeights = new()
     {
         ["View"] = 79.1, ["Text"] = 63.4, ["IndexDb"] = 50.8, ["Host"] = 37.3, ["IndexUnitCodec"] = 28.9,
-        ["SearchFold"] = 27.1, ["TsqlCompletion"] = 24.0, ["Search"] = 19.9, ["BigQueryIndex"] = 19.7,
-        ["IndexStore"] = 16.1, ["IndexBuildLimit"] = 14.1, ["BigQueryReload"] = 14.0, ["IndexEditorLookup"] = 8.6,
+        ["SearchFold"] = 27.1, ["Search"] = 19.9, ["BigQueryIndex"] = 19.7,
+        ["IndexBuildLimit"] = 14.1, ["BigQueryReload"] = 14.0, ["IndexEditorLookup"] = 8.6,
         ["Live"] = 8.2, ["TypedForm"] = 6.0, ["SsisLinkedScript"] = 5.6, ["SsisScriptProxy"] = 4.3
     };
 
