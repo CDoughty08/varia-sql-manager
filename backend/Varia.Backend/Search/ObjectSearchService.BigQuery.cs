@@ -198,9 +198,9 @@ internal sealed partial class ObjectSearchService
     {
         var shortLived = new List<BigQueryShortLivedTable>();
         var entries = BigQueryEntries.FromListing(listing, SkipShortLived, out var leftOut, shortLived);
-        var claimed = ClaimsOf(state.Connection);
         lock (state.Gate)
         {
+            var claimed = ClaimsOf(state.Connection);
             if (leftOut > 0) state.ShortLivedLeftOut[(project, dataset)] = leftOut;
             else state.ShortLivedLeftOut.Remove((project, dataset));
             SetShortLivedLocked(state, project, dataset, claimed, shortLived, listing.Cut);
@@ -395,7 +395,6 @@ internal sealed partial class ObjectSearchService
     {
         if (!states.TryGetValue(connectionId, out var state)) return new(billing, [], [], null, [], false, false, budget, Changed, ledger: ledger, reservation: reservation);
         var overlay = SnapshotPendingOverlay(state);
-        var claimed = ClaimsOf(connectionId);
         lock (state.Gate)
         {
             if (!state.BigQuery) return new(billing, [], [], null, [], false, false, budget, Changed, ledger: ledger, reservation: reservation);
@@ -417,7 +416,7 @@ internal sealed partial class ObjectSearchService
                 starredProjects: [.. state.StarredProjects], recentProjects: recent, phase: state.FullBuild ? state.Phase : null,
                 externalHydratedProjects: [.. externalOnly], hydratedOnlyDatasets: [.. state.HydratedOnlyDatasets],
                 ledger: ledger, reservation: reservation, onUsed: state.Index.Sink is { } sink ? sink.Used : null, pendingOverlay: overlay,
-                shortLived: LiveShortLivedLocked(state, claimed));
+                shortLived: LiveShortLivedLocked(state, ClaimsOf(connectionId)));
         }
     }
 

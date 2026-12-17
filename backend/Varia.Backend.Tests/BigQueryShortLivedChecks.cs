@@ -345,7 +345,8 @@ internal static class BigQueryShortLivedChecks
         static Source World()
         {
             var source = new Source();
-            source.Add(Billing, "sales", new Item("TABLE", "orders", Created), new Item("TABLE", "tmp_a", Created, Expires: Created + Hour), new Item("TABLE", "tmp_b", Created, Expires: Created + 2 * Hour));
+            // tmp_b is listed before tmp_a, so completion's name order is not just the listing's.
+            source.Add(Billing, "sales", new Item("TABLE", "orders", Created), new Item("TABLE", "tmp_b", Created, Expires: Created + 2 * Hour), new Item("TABLE", "tmp_a", Created, Expires: Created + Hour));
             return source;
         }
         using var folder = new Folder();
@@ -388,6 +389,10 @@ internal static class BigQueryShortLivedChecks
         check(Overlaid(search, id) == "sales.tmp_a,sales.tmp_b" && Hits(search, id, "tmp_b") == 0 && Sync(search, id, key) is { } sync && sync == Sync(twin, twinId, key)
             && search.Store.Counts.Saved - savedBefore == twin.Store.Counts.Saved - twinSavedBefore,
             $"a forced re-list fills the overlay while the unit, its digest and Sync, and its saves are as without claims ({Overlaid(search, id)}, {Sync(search, id, key)}, {Sync(twin, twinId, key)})");
+        var byName = (await Completion(search, id, "sales")).Select(item => item.Name).ToList();
+        var exact = (await search.LookupBigQueryAsync(new LanguageLookupArgs(id, [new([Billing, "sales"], "tmp_a", Exact: true)]), Billing, TimeSpan.FromSeconds(5), CancellationToken.None)).Answers[0].Items;
+        check(byName.SequenceEqual(["orders", "tmp_a", "tmp_b"]) && exact.Count == 0,
+            $"completion lists the overlay's names by name, and an exact lookup (hover, definition) finds none of them ({string.Join(",", byName)}; {exact.Count})");
 
         // A second connection of the same principal sees nothing of the first one's.
         var second = Guid.NewGuid().ToString();

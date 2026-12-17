@@ -56,7 +56,8 @@ internal sealed partial class ObjectSearchService
     /// <summary>Drops a closed connection's claims (<see cref="Forget"/>, and a claim recorded after it).</summary>
     internal void ForgetClaims(string connectionId) => shortLivedClaims.TryRemove(connectionId, out _);
 
-    /// <summary>A connection's live claims; ones past <see cref="ShortLivedClaimLifetime"/> are dropped.</summary>
+    /// <summary>A connection's live claims; ones past <see cref="ShortLivedClaimLifetime"/> are dropped. Readers of the overlay call it
+    /// under the state's Gate (the claims lock nests inside it and never takes Gate), so the snapshot is never older than the overlay.</summary>
     internal HashSet<(string Project, string Dataset, string Table)> ClaimsOf(string connectionId)
     {
         if (!shortLivedClaims.TryGetValue(connectionId, out var claims)) return [];
@@ -81,7 +82,7 @@ internal sealed partial class ObjectSearchService
         foreach (var table in leftOut)
             if (claimed.Contains((project, dataset, table.Name))) kept[table.Name] = table;
         if (kept.Count == 0) state.ShortLivedOverlay.Remove(key);
-        else state.ShortLivedOverlay[key] = [.. kept.Values.OrderByDescending(table => table.Created)];
+        else state.ShortLivedOverlay[key] = [.. kept.Values];
     }
 
     /// <summary>The overlay as the editor's lookup reads it: tables not yet expired and still claimed; the others leave it.</summary>
@@ -111,7 +112,6 @@ internal sealed partial class ObjectSearchService
     {
         var empty = new Dictionary<(string Project, string Dataset), IReadOnlyList<BigQueryShortLivedTable>>();
         if (!states.TryGetValue(connectionId, out var state)) return empty;
-        var claimed = ClaimsOf(connectionId);
-        lock (state.Gate) return LiveShortLivedLocked(state, claimed) ?? empty;
+        lock (state.Gate) return LiveShortLivedLocked(state, ClaimsOf(connectionId)) ?? empty;
     }
 }
