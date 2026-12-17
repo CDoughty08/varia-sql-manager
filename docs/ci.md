@@ -166,7 +166,10 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
   unrelated tests. Look for a process above the job's priority when a Windows test stalls with its worker using no CPU.
 - The offline .NET suites run in six concurrent lanes (`OfflineSuites.cs`) with a raised `ThreadPool.SetMinThreads` floor
   so synchronous lanes do not starve async checks, after the few suites that change or measure process-wide state run
-  alone; each prints its time. `ResultStore.DefaultPacking` is `AsyncLocal`, so the packed-pass result suites share the same
+  alone. The SSIS audit also runs before those lanes so its wide-lineage measurement avoids parallel index
+  builds. Its concurrent saves still overlap. The watchdog removes a suite when it finishes or fails so
+  another lane can finish without obscuring the original failure. Each successful suite prints its time.
+  `ResultStore.DefaultPacking` is `AsyncLocal`, so the packed-pass result suites share the same
   six-lane schedule without a mid-run barrier. `FusedWhole` (`Diffs`, `DistinctsSearch`, `MixedServices`, `Faults`) and
   `BigQueryExecution` (`Core`, `Residence`, `ViewsCopySave`, `Storage`) are split into four concurrent suites each, and
   BigQuery residence checks poll asynchronously instead of busy-spinning on `SpinWait`. `OfflineSuites` names any suite
