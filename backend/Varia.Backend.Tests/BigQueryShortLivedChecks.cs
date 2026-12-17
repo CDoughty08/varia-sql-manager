@@ -85,8 +85,13 @@ internal static class BigQueryShortLivedChecks
         source.Add(Billing, "scratch", new Item("TABLE", "tmp_x", Created, Expires: Created + Hour), new Item("TABLE", "tmp_y", Created, Expires: Created + Hour));
         using var search = Session(folder);
         var id = Guid.NewGuid().ToString();
-        var first = (await Build(search, source, id)).Status;
+        var events = new List<object>();
+        var first = (await Build(search, source, id, progress: events.Add)).Status;
         await search.Store.Idle();
+        var lookup = search.LookupBigQuery(id, Billing);
+        var listed = events.OfType<BigQueryIndexProgress>().LastOrDefault(item => item is { Phase: "names", Total: > 0 });
+        check(lookup.ProjectState(Billing) == LookupState.Ready && lookup.Dataset(Billing, "scratch") is { State: LookupState.Ready } && listed is { Done: 2, Total: 2 },
+            $"a dataset of only temporary tables counts as read whole: its project is not partial and the build's progress counts it ({lookup.ProjectState(Billing)}, {listed?.Done}/{listed?.Total})");
         check(first is { ShortLivedLeftOut: 3, Databases: 2, Indexed: 2, Skipped.Count: 0, NamesOnly: null } && Hits(search, id, "orders") == 1 && Hits(search, id, "tmp_a") == 0
             && Hits(search, id, "tmp_x") == 0 && source.TableCalls == 2 && search.IndexOf(id)?.Get(Billing + "\u0001scratch") is not null && folder.Units.Length == 2,
             $"a build leaves short-lived tables out, gets no details of them, keeps a dataset of only temporary tables as an empty held one, and counts them ({first.ShortLivedLeftOut}, {first.Indexed}, {source.TableCalls}, {folder.Units.Length})");
@@ -109,6 +114,13 @@ internal static class BigQueryShortLivedChecks
         check(stale is { ShortLivedLeftOut: 2, Stale: null, Skipped.Count: 0, Indexed: 2 } && search.StaleOf(id).Count == 0 && source.ObjectCalls == 1 && source.TableCalls == 0
             && search.IndexOf(id)?.Get(Billing + "\u0001scratch") is not null,
             $"a stale-only build of a dataset of only temporary tables lists it, spends its mark, keeps it held and keeps the total ({stale.ShortLivedLeftOut}, {stale.Stale}, {source.ObjectCalls})");
+        search.MarkProjectStale(id, Billing);
+        source.Reset();
+        var relisted = (await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Stale: true), source, CancellationToken.None)).Status;
+        await search.Store.Idle();
+        check(relisted is { ShortLivedLeftOut: 2, Stale: null, StaleMark: null, Skipped.Count: 0, Indexed: 2 } && search.RelistOf(id).Count == 0 && search.StaleProjectsOf(id).Count == 0
+            && source.TableCalls == 0 && search.IndexOf(id)?.Get(Billing + "\u0001scratch") is not null,
+            $"a project marked whole re-lists its datasets: the one of only temporary tables spends its Relist mark and stays held and empty ({relisted.ShortLivedLeftOut}, {string.Join(",", search.RelistOf(id))}, {source.TableCalls})");
 
         // The setting is one value for the backend: off keeps them (their digests differ, so the datasets are read again), and a
         // request without it leaves it as it was.
@@ -132,12 +144,14 @@ internal static class BigQueryShortLivedChecks
         unit.MarkDiskGone(IndexLeftOutCause.DiskLimit);
         unit.SaveWhenHeld = false;
         index.Evict(unit, IndexLedgerTier.Children);
+        // One more short-lived table in sales: the digest is the same, so only a re-read that records its count makes the total 3.
+        source.Projects[Billing]["sales"] = [.. source.Projects[Billing]["sales"], new Item("TABLE", "tmp_c", Created, Expires: Created + Hour)];
         source.Reset();
         var reread = await search.LoadPartAsync(id, key, IndexLedgerTier.Children);
         var again = index.Get(key);
         var rereadDigest = again is null ? null : BigQuerySync.From(again.Sync.Span)?.Listing;
-        check(reread == PartLoadOutcome.Reloaded && source.ObjectCalls == 1 && digest is not null && rereadDigest == digest && Hits(search, id, "tmp_b") == 0 && search.IndexStatus(new ObjectIndexStatusArgs(id), bigQuery: true).Status is { ShortLivedLeftOut: 2 },
-            $"the single-unit re-read leaves out what pass 1 did, with the same listing digest ({reread}, {source.ObjectCalls}, {digest}, {rereadDigest})");
+        check(reread == PartLoadOutcome.Reloaded && source.ObjectCalls == 1 && digest is not null && rereadDigest == digest && Hits(search, id, "tmp_b") == 0 && search.IndexStatus(new ObjectIndexStatusArgs(id), bigQuery: true).Status is { ShortLivedLeftOut: 3 },
+            $"the single-unit re-read leaves out what pass 1 did, with the same listing digest, and records the dataset's count ({reread}, {source.ObjectCalls}, {digest}, {rereadDigest})");
         search.Forget(id);
     }
 

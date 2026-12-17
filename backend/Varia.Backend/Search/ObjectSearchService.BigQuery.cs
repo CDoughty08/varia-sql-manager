@@ -200,7 +200,7 @@ internal sealed partial class ObjectSearchService
     private sealed partial class State
     {
         /// <summary>Short-lived tables each dataset's last listing left out (under Gate): kept per dataset, so a build that lists only
-        /// some datasets leaves the others' counts; the status sums those of the datasets the index holds.</summary>
+        /// some datasets leaves the others' counts, and dropped with the dataset's skip; the status sums those the index holds.</summary>
         public readonly Dictionary<(string Project, string Dataset), int> ShortLivedLeftOut = [];
         /// <summary>Recently queried projects on this connection (project → monotonic sequence, capped at <see cref="MaxRecentProjects"/>; under Gate).</summary>
         public readonly Dictionary<string, long> RecentProjects = new(StringComparer.Ordinal);
@@ -638,6 +638,8 @@ internal sealed partial class ObjectSearchService
                     state.ProjectListingSkips.Remove(gone);
                 foreach (var gone in state.DatasetSkips.Keys.Where(key => !allowed.Contains(key.Project)).ToList())
                     state.DatasetSkips.Remove(gone);
+                foreach (var gone in state.ShortLivedLeftOut.Keys.Where(key => !allowed.Contains(key.Project)).ToList())
+                    state.ShortLivedLeftOut.Remove(gone);
                 if (state.NamesOnly is { Count: > 0 } currentNamesOnly)
                 {
                     var remaining = currentNamesOnly.Where(allowed.Contains).ToList();
@@ -1011,6 +1013,7 @@ internal sealed partial class ObjectSearchService
                             {
                                 state.Index.KeepWhere(read => !(read.Database == project && read.Dataset == dataset), gone: true);
                                 state.DatasetSkips.Remove((project, dataset));
+                                state.ShortLivedLeftOut.Remove((project, dataset));
                                 if (state.Stale.TryGetValue((project, dataset), out var mark) && mark <= beforeObjects)
                                     RemoveStaleLocked(state, (project, dataset));
                                 if (state.Relist.TryGetValue((project, dataset), out var relistMark) && relistMark <= beforeObjects)
@@ -1241,6 +1244,9 @@ internal sealed partial class ObjectSearchService
                         foreach (var gone in state.DatasetSkips.Keys.Where(key => key.Project == project && !names.Contains(key.Dataset)
                             && (onlyDataset is null || onlyDataset == key.Dataset)).ToList())
                             state.DatasetSkips.Remove(gone);
+                        foreach (var gone in state.ShortLivedLeftOut.Keys.Where(key => key.Project == project && !names.Contains(key.Dataset)
+                            && (onlyDataset is null || onlyDataset == key.Dataset)).ToList())
+                            state.ShortLivedLeftOut.Remove(gone);
                     }
                     if (names.Count == 0) PruneEmptyProjectLocked(project, beforeListing);
                 }
@@ -1694,6 +1700,8 @@ internal sealed partial class ObjectSearchService
                         state.ProjectListingSkips.Remove(project);
                         foreach (var gone in state.DatasetSkips.Keys.Where(key => key.Project == project).ToList())
                             state.DatasetSkips.Remove(gone);
+                        foreach (var gone in state.ShortLivedLeftOut.Keys.Where(key => key.Project == project).ToList())
+                            state.ShortLivedLeftOut.Remove(gone);
                         state.InFlightProjects.Remove(project);
                         state.DiscoveredProjects = [.. state.DiscoveredProjects.Where(item => item != project)];
                         if (state.NamesOnly is { Count: > 0 } currentNamesOnly && currentNamesOnly.Contains(project, StringComparer.Ordinal))
@@ -2042,6 +2050,8 @@ internal sealed partial class ObjectSearchService
                                 state.ProjectListingSkips.Remove(gone);
                             foreach (var gone in state.DatasetSkips.Keys.Where(key => !tracked.Contains(key.Project)).ToList())
                                 state.DatasetSkips.Remove(gone);
+                            foreach (var gone in state.ShortLivedLeftOut.Keys.Where(key => !tracked.Contains(key.Project)).ToList())
+                                state.ShortLivedLeftOut.Remove(gone);
                         }
                     }
                 }

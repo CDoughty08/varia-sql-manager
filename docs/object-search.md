@@ -991,7 +991,7 @@ dropped the same way, from BigQuery's free metadata calls only: no job runs and 
   projects.
 - **Short-lived tables.** A table `tables.list` says was made to expire less than 24 hours after it was created (a driver's
   result table, a dbt temporary table; any kind, views and snapshots too) is left out of Search Objects and GoogleSQL
-  completion while Options › Object Explorer › Commands › Leave out short-lived BigQuery tables
+  completion while Options › SQL Server Object Explorer › Commands › Leave out short-lived BigQuery tables
   (`objectExplorer.search.bigQuerySkipShortLived`) is on, as it is by default. The rule reads only the listing's creation and
   expiration times, never the clock and never partition expiration, so such tables coming and going leave their dataset's
   listing unchanged and it is not read again. Object Explorer still lists them, Refresh does not bring them back while the
