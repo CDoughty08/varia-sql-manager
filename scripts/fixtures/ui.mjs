@@ -633,6 +633,9 @@ export const kindIcon = (tab, kind) => tab.getByRole('img', { name: kind, exact:
 export const editorSurface = scope => scope.locator('.monaco-editor[role="code"]:not([data-messages-editor] *, .cell-preview-panel *)')
 export const editorTextbox = scope => editorSurface(scope).locator('[role="textbox"]')
 export const editorViewLines = scope => editorSurface(scope).locator('.view-lines')
+export const editorDocumentKeys = process.platform === 'darwin'
+  ? { top: 'Meta+ArrowUp', bottom: 'Meta+ArrowDown' }
+  : { top: 'Control+Home', bottom: 'Control+End' }
 export const queryHintLabels = scope => editorViewLines(scope).locator('.query-hint-inline')
 export const queryHintSeams = scope => queryHintLabels(scope).evaluateAll(parts => parts.slice(1).map((span, index) => {
   const before = parts[index]
