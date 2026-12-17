@@ -343,6 +343,10 @@ internal static class ActivityChecks
         check(AgentPrograms.Parse(program, Catalog) == new AgentJobRef(jobId, 2) && AgentPrograms.Parse(program.Replace(stored, stored.ToLowerInvariant(), StringComparison.Ordinal), Catalog) == new AgentJobRef(jobId, 2)
             && AgentPrograms.Parse("SQLAgent - CmdExec JobStep (Job 0x" + stored + " : Step 999999999)", Catalog) == new AgentJobRef(jobId, 999_999_999),
             "a job step's program name gives the job id in SQL Server's byte order and the step");
+        // A wall-clock match timeout fired when a loaded machine or a GC pause stalled the thread mid-match, blanking the column.
+        check(Catalog.AgentStepPattern.Options.HasFlag(System.Text.RegularExpressions.RegexOptions.NonBacktracking)
+            && Catalog.AgentStepPattern.MatchTimeout == System.Text.RegularExpressions.Regex.InfiniteMatchTimeout,
+            "the job step pattern runs in linear time with no match timeout, so a stalled thread never loses a session's Agent Job");
         string?[] bad =
         [
             null, "", "SSMS", "SQLAgent - Generic Refresher", "SQLAgent - Job invocation engine", "sqlagent - TSQL JobStep (Job 0x" + stored + " : Step 2)",

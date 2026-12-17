@@ -1981,6 +1981,27 @@ internal sealed record GoogleSqlMatchRecognizeTableExpression(
     }
 }
 
+/// <summary>
+/// <c>GRAPH_TABLE (graph MATCH ... COLUMNS (...)) [AS alias]</c>. The body is kept as balanced tokens: its graph pattern
+/// syntax is not SQL, and its names are graph elements and pattern variables, not the query's tables.
+/// </summary>
+internal sealed record GoogleSqlGraphTableExpression(
+    GoogleSqlToken Keyword,
+    GoogleSqlToken OpenParen,
+    IReadOnlyList<GoogleSqlToken> BodyTokens,
+    GoogleSqlToken CloseParen,
+    GoogleSqlAliasClause? Alias) : GoogleSqlTableExpression
+{
+    internal override void CollectChildren(List<object> children)
+    {
+        children.Add(Keyword);
+        children.Add(OpenParen);
+        AddChildren(children, BodyTokens);
+        children.Add(CloseParen);
+        AddChild(children, Alias);
+    }
+}
+
 internal sealed record GoogleSqlPivotItem(
     GoogleSqlExpressionNode Expression,
     GoogleSqlAliasClause? Alias,

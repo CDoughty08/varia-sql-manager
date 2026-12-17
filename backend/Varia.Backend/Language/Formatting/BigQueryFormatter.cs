@@ -122,7 +122,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     HadParseErrors: hadParseErrors,
                     ParseErrorMessage: firstErrorMessage);
             }
-            catch (SqlFormatOutputLimitException ex)
+            catch (Exception ex) when (ex is BqStackDepthExceededException or SqlFormatOutputLimitException)
             {
                 ctx.FlushMetrics();
                 return new DialectFormatOutput(
@@ -336,9 +336,12 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             {
                 // Comments that shared a line keep sharing it, as they do before any other token, unless the earlier one
                 // became a line comment (commentStyle 'line'), which ends its line.
+                // Templates glued together (`${a}${b}`) stay glued: a space would change what they expand to.
+                var gluedTemplates = ctx.IsSentinelText(tr.Text) && BqLayoutHelpers.IsCommentTrivia(eof.LeadingTrivia[i - 1])
+                    && ctx.IsSentinelText(eof.LeadingTrivia[i - 1].Text);
                 parts.Add(pendingNewlines >= 2 && ctx.Options.MaxBlankLines > 0
                     ? Doc.BlankLines(Math.Min(pendingNewlines - 1, ctx.Options.MaxBlankLines))
-                    : pendingNewlines >= 1 || previousIsLine ? Doc.HardLine : Doc.CommentGap);
+                    : pendingNewlines >= 1 || previousIsLine ? Doc.HardLine : gluedTemplates ? Doc.Empty : Doc.CommentGap);
             }
 
             var isSentinel = ctx.IsSentinelText(tr.Text);
@@ -724,6 +727,15 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                         if (buf[i] is GoogleSqlNode child)
                             stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, child, nextScope, AllowQualify: true));
                     }
+                    continue;
+                }
+
+                // A graph query's names are graph elements and pattern variables: nothing in it is qualified.
+                if (node is GoogleSqlGraphTableExpression graphNode)
+                {
+                    RecordAliasEdit(graphNode.Alias, tblAsMode, "tableAliasAs");
+                    if (graphNode.Alias is not null)
+                        stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, graphNode.Alias, Scope: null, AllowQualify: false));
                     continue;
                 }
 
@@ -1257,6 +1269,7 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
         Stack<(GoogleSqlNode Node, ScopedNameSet? SelectAliases, ScopedNameSet? CteNames, HashSet<string>? TableQualifiers, ScopedNameSet? VisibleRangeVars)> stack,
         ScopedNameSet? accumulateInto = null)
     {
+        BqFormatContext.EnsureStack();
         // H3: Flatten left-leaning JOIN chain with ctx.Tick() and mutate ONE ScopedNameSet per FROM clause in O(N) time/memory!
         var chain = new List<(GoogleSqlJoinTableExpression? Join, GoogleSqlTableExpression Table)>();
         var reversed = new List<(GoogleSqlJoinTableExpression Join, GoogleSqlTableExpression Right)>();
@@ -1379,6 +1392,9 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     if (match.Alias is not null)
                         qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(match.Alias.Alias.Text));
                     stack.Push(match.Source);
+                    break;
+                case GoogleSqlGraphTableExpression graph when graph.Alias is not null:
+                    qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(graph.Alias.Alias.Text));
                     break;
             }
         }

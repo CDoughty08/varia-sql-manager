@@ -589,6 +589,17 @@ internal static class BigQueryFormatterChecks
                 && qualCte.Report.AmbiguousColumns.Count == 0,
                 $"qualifyColumns (with metadata) resolves unambiguous CTE columns from AST (got:\n{qualCte.FormattedSql})");
 
+            foreach (var match in new[] { "UNION ALL CORRESPONDING", "INNER UNION ALL BY NAME", "UNION ALL BY NAME ON (k)" })
+            {
+                var correlated = Fmt(
+                    $"WITH c AS (SELECT 1 AS k, 2 AS id {match} SELECT 3 AS k) SELECT (SELECT id FROM c LIMIT 1) FROM t1;",
+                    options: new { qualifyColumns = "qualify", qualifySingleTableExempt = false },
+                    metadata: testCatalog);
+                check(!correlated.Aborted && correlated.Report.Verified && correlated.Report.SkippedSpans.Count == 0
+                    && !correlated.FormattedSql.Contains("c.id", StringComparison.OrdinalIgnoreCase),
+                    $"A column excluded by {match} still binds to the outer scope");
+            }
+
             var qualAmb = Fmt(
                 "SELECT id, id FROM t1 AS a JOIN t2 AS b ON a.k = b.k;",
                 options: new { qualifyColumns = "qualify", colLayout = "inline", nlAfterSelect = false },
@@ -601,15 +612,15 @@ internal static class BigQueryFormatterChecks
 
         // 13. Parse-Failure Policies, Templates/Directives & Range Formatting
         {
-            const string partialBad = "select a from t;\nSELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);\nselect b from u;";
+            const string partialBad = "select a from t;\nSELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id) item FROM t;\nselect b from u;";
             var skipRes = Fmt(partialBad, options: new { colLayout = "inline", nlAfterSelect = false },
                 behavior: new { parseFailurePolicy = "skipStatement", insertFinalNewline = false, verifyFormattingOutput = true });
             check(!skipRes.Aborted && skipRes.Report.Verified && skipRes.Report.Idempotent
                 && skipRes.FormattedSql.Contains("SELECT a\nFROM t;", StringComparison.Ordinal)
-                && skipRes.FormattedSql.Contains("SELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);", StringComparison.Ordinal)
+                && skipRes.FormattedSql.Contains("SELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id) item FROM t;", StringComparison.Ordinal)
                 && skipRes.FormattedSql.Contains("SELECT b\nFROM u;", StringComparison.Ordinal)
                 && skipRes.Report.SkippedSpans.Any(s => s.Kind == "parseError"),
-                $"parseFailurePolicy=skipStatement formats valid sibling statements and preserves an unsupported GRAPH_TABLE query verbatim (got:\n{skipRes.FormattedSql})");
+                $"parseFailurePolicy=skipStatement formats valid sibling statements and preserves an unsupported differential privacy query verbatim (got:\n{skipRes.FormattedSql})");
 
             var abortRes = Fmt(partialBad,
                 behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
@@ -936,10 +947,10 @@ internal static class BigQueryFormatterChecks
             var h6Range = Fmt("BEGIN\n  select a from t;\nEND;",
                 enabledClasses: new { layout = false, casing = true, normalize = false, rewrite = false },
                 range: new FormatSqlRange(2, 2, 2, 19));
-            var h6Abort = Fmt("select a from t;\nSELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);",
+            var h6Abort = Fmt("select a from t;\nSELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id) item FROM t;",
                 enabledClasses: new { layout = false, casing = true, normalize = false, rewrite = false },
                 behavior: new { parseFailurePolicy = "abort", insertFinalNewline = false, verifyFormattingOutput = true });
-            var h6Skip = Fmt("select a from t;\nSELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);",
+            var h6Skip = Fmt("select a from t;\nSELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id) item FROM t;",
                 enabledClasses: new { layout = false, casing = true, normalize = false, rewrite = false },
                 behavior: new { parseFailurePolicy = "skipStatement", insertFinalNewline = false, verifyFormattingOutput = true });
             check(!h6Range.Aborted && h6Range.FormattedSql == "BEGIN\n  SELECT a FROM t;\nEND;"

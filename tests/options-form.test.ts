@@ -20,7 +20,7 @@ describe('Options page tree', () => {
     expect(treeRows(new Set()).map(row => row.page.title)).toEqual(['Environment', 'Text Editor', 'Query Execution', 'Query Results', 'SQL Server Object Explorer', 'Activity Monitor', 'SQL Server Integration Services'])
     const open = treeRows(new Set(['textEditor', 'textEditor.transactSql']))
     expect(open.map(row => `${row.level}:${row.page.title}:${row.expandable ? row.expanded : '-'}`)).toEqual([
-      '1:Environment:false', '1:Text Editor:true', '2:General:-', '2:Editor Tab and Status Bar:-', '2:Transact-SQL:true', '3:General:-', '3:IntelliSense:-', '3:Tabs:-', '2:GoogleSQL:false', '2:Monaco Advanced:-', '2:SQL Formatting:-', '1:Query Execution:false', '1:Query Results:false', '1:SQL Server Object Explorer:false', '1:Activity Monitor:-', '1:SQL Server Integration Services:false'
+      '1:Environment:false', '1:Text Editor:true', '2:General:-', '2:Editor Tab and Status Bar:-', '2:Transact-SQL:true', '3:General:-', '3:IntelliSense:-', '3:Tabs:-', '2:GoogleSQL:false', '2:Monaco Advanced:-', '2:SQL Formatting:-', '2:Query Hints:false', '1:Query Execution:false', '1:Query Results:false', '1:SQL Server Object Explorer:false', '1:Activity Monitor:-', '1:SQL Server Integration Services:false'
     ])
   })
   it('shows a category\'s first page when it is selected, with the path to it expanded', () => {
@@ -48,12 +48,17 @@ describe('Options search', () => {
     expect(searchPages('transact-sql', 'win32')!.pages).toEqual(['textEditor.transactSql.general', 'textEditor.transactSql.intelliSense', 'textEditor.transactSql.tabs', 'textEditor.monacoAdvanced'])
     expect(searchPages('color theme', 'win32')!.pages).toContain('environment.general')
     // SSMS calls the page Keyboard; it also answers to Visual Studio Code's and other tools' words, and to mouse gestures.
-    for (const word of ['shortcut', 'keybinding', 'hotkey', 'keymap', 'chord', 'mapping'])
+    for (const word of ['shortcut', 'keybinding', 'hotkey', 'keymap', 'chord'])
       expect(searchPages(word, 'win32')!.pages, word).toEqual(['environment.shortcuts'])
+    expect(searchPages('mapping', 'win32')!.pages).toEqual([
+      'environment.shortcuts', 'textEditor.queryHints.inline', 'textEditor.queryHints.appearance',
+      'textEditor.queryHints.sqlserver', 'textEditor.queryHints.bigquery'
+    ])
     // The execution plan outline setting also describes its keyboard support.
     expect(searchPages('Keyboard', 'win32')!.pages).toEqual(['environment.shortcuts', 'queryResults.sqlServer.grid'])
     // Text Editor › General has a mouse gesture setting too.
-    for (const word of ['mouse', 'gesture']) expect(searchPages(word, 'win32')!.pages, word).toEqual(['environment.shortcuts', 'textEditor.general'])
+    expect(searchPages('mouse', 'win32')!.pages).toEqual(['environment.shortcuts', 'textEditor.general'])
+    expect(searchPages('gesture', 'win32')!.pages).toEqual(['environment.shortcuts', 'textEditor.general', 'textEditor.queryHints.general'])
     expect(searchPages('follow active query', 'win32')!.pages).toEqual(['environment.objectExplorer'])
     // The result limits answer to the words their labels and the grid's strip use, shortened as people type them.
     for (const words of ['max rows', 'row limit', 'rows kept', 'max result sets', 'result set limit', 'result memory limit', 'discard'])

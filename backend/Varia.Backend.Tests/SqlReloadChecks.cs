@@ -2,6 +2,7 @@ using System.Data;
 using System.Globalization;
 using System.Text;
 using Varia.Backend.Explorer;
+using Varia.Backend.Language;
 using Varia.Backend.Search;
 
 namespace Varia.Backend.Tests;
@@ -25,6 +26,7 @@ internal static class SqlReloadChecks
         Listings(check);
         Plans(check);
         Lint(check);
+        await Metadata(check);
         await Merges(check);
         await HistoryCases(check);
         await Adopted(check);
@@ -56,6 +58,7 @@ internal static class SqlReloadChecks
         first[0] = 1;
         first[1] = 3;
         check(SqlSync.From(first) is null && SqlSync.From([1, .. bytes.AsSpan(1)]) is null, "a version 1 sync state (before the hardened fingerprint) says nothing");
+        check(SqlSync.Version >= 4 && SqlSync.From([3, .. bytes.AsSpan(1)]) is null, "a saved pre-extension column batch forces a whole read");
         check(SqlSync.From([]) is null && SqlSync.From(foreign) is null && SqlSync.From(version) is null && SqlSync.From(flags) is null && SqlSync.From(bytes.AsSpan(0, SqlSync.Bytes - 1)) is null
             && SqlSync.From([.. bytes, 0]) is null, "an empty, foreign, newer, unknown-flagged or cut sync state says nothing (the database is read whole)");
         var other = sample with { Digest = [.. sample.Digest.Select(value => (byte)(value ^ 1))] };
@@ -250,14 +253,20 @@ internal static class SqlReloadChecks
             Rows([("id", typeof(int)), ("name", typeof(string)), ("modified", typeof(DateTime)), ("system", typeof(bool))], [[50, "ddl_audit", At, false]]),
             Rows([("name", typeof(string)), ("modified", typeof(DateTime)), ("bytes", typeof(long)), ("text", typeof(string))], [["pg_orders", At, Length("SELECT 1"), "SELECT 1"]]),
             Rows([("id", typeof(int)), ("schema", typeof(string)), ("name", typeof(string)), ("system", typeof(byte)), ("user", typeof(bool)), ("table", typeof(bool))],
-                [.. SearchChecks.SystemTypes, [257, "dbo", "List", (byte)243, true, true], [258, "dbo", "Phone", (byte)231, true, false]]),
+                [.. SearchChecks.SystemTypes, [42, "sys", "datetime2", (byte)42, false, false], [257, "dbo", "List", (byte)243, true, true], [258, "dbo", "Phone", (byte)231, true, false]]),
             Rows([("id", typeof(int)), ("name", typeof(string)), ("column", typeof(int)), ("type", typeof(int)), ("length", typeof(short)), ("precision", typeof(byte)), ("scale", typeof(byte)),
-                ("nullable", typeof(bool)), ("identity", typeof(bool)), ("computed", typeof(bool)), ("default", typeof(bool)), ("dimensions", typeof(int)), ("bytes", typeof(long)), ("expression", typeof(string))],
+                ("nullable", typeof(bool)), ("identity", typeof(bool)), ("computed", typeof(bool)), ("default", typeof(bool)), ("dimensions", typeof(int)),
+                ("hidden", typeof(bool)), ("columnSet", typeof(bool)), ("generated", typeof(byte)), ("sparse", typeof(bool)), ("collation", typeof(string)),
+                ("bytes", typeof(long)), ("expression", typeof(string))],
                 model.Columns.Where(column => Keeps(column.Owner)).OrderBy(column => column.Owner).ThenBy(column => column.Column)
                     .Select(column => new object?[] { column.Owner, column.Name, column.Column, column.Type, (short)4, (byte)10, (byte)0, true, false, column.Name == "note", false, null,
+                        column.Name == "period", false, (byte)(column.Name == "period" ? 1 : 0), column.Name == "label",
+                        column.Type is 231 or 258 ? "Latin1_General_100_BIN2" : null,
                         Length(column.Name == "note" ? "(N'x')" : null), column.Name == "note" ? "(N'x')" : null })),
-            Rows([("id", typeof(int)), ("name", typeof(string)), ("type", typeof(byte)), ("index", typeof(int))],
-                model.Indexes.Where(index => Keeps(index.Owner)).OrderBy(index => index.Owner).ThenBy(index => index.Index).Select(index => new object?[] { index.Owner, index.Name, index.Type, index.Index })),
+            Rows([("id", typeof(int)), ("name", typeof(string)), ("type", typeof(byte)), ("index", typeof(int)),
+                ("unique", typeof(bool)), ("disabled", typeof(bool)), ("filtered", typeof(bool))],
+                model.Indexes.Where(index => Keeps(index.Owner)).OrderBy(index => index.Owner).ThenBy(index => index.Index)
+                    .Select(index => new object?[] { index.Owner, index.Name, index.Type, index.Index, true, index.Index == 2, index.Index == 2 })),
             Rows([("id", typeof(int)), ("name", typeof(string))], model.Stats.Where(stat => only is null || only.Contains(stat.Owner)).OrderBy(stat => stat.Owner).Select(stat => new object?[] { stat.Owner, stat.Name })),
             Rows([("id", typeof(int)), ("name", typeof(string)), ("output", typeof(bool)), ("parameter", typeof(int)), ("type", typeof(int)), ("length", typeof(short)),
                 ("precision", typeof(byte)), ("scale", typeof(byte)), ("readonly", typeof(bool)), ("dimensions", typeof(int))],
@@ -267,9 +276,10 @@ internal static class SqlReloadChecks
                 model.IndexColumns.Where(column => Keeps(column.Owner)).OrderBy(column => column.Owner).ThenBy(column => column.Index).Select(column => new object?[] { column.Owner, column.Index, column.Column, false, false })),
             Rows([("id", typeof(int)), ("parent", typeof(int)), ("index", typeof(int))],
                 model.KeyIndexes.Where(key => Keeps(key.Table)).OrderBy(key => key.Key).Select(key => new object?[] { key.Key, key.Table, key.Index })),
-            Rows([("id", typeof(int)), ("column", typeof(int)), ("referenced", typeof(int)), ("other", typeof(int))],
+            Rows([("id", typeof(int)), ("column", typeof(int)), ("referenced", typeof(int)), ("other", typeof(int)),
+                ("untrusted", typeof(bool)), ("disabled", typeof(bool)), ("replication", typeof(bool))],
                 model.ForeignKeys.Where(key => only is null || only.Contains(parents.GetValueOrDefault(key.Key))).OrderBy(key => key.Key)
-                    .Select(key => new object?[] { key.Key, key.Column, key.Referenced, key.Other })),
+                    .Select(key => new object?[] { key.Key, key.Column, key.Referenced, key.Other, key.Key == 31, key.Key == 31, key.Key == 31 })),
             // Every module's row, a NULL definition's too (an encrypted module): the batch no longer filters them.
             Rows([("id", typeof(int)), ("bytes", typeof(long)), ("text", typeof(string))],
                 model.Objects.Where(item => (item.Definition is not null || item.Type is "P" or "V" or "FN" or "TR") && (only is null || only.Contains(item.Id) || item.Parent != 0 && (only.Contains(item.Parent) || item.Parent == TableType)))
@@ -316,6 +326,8 @@ internal static class SqlReloadChecks
             new(47, "usp_secret", "P"),
             new(901, "pk_list", "PK", TableType),
         ]);
+        // The selectively retained Customers has a collation and a hidden generated column to carry across entry and text-id changes.
+        model.Columns.AddRange([(20, "label", 2, 231), (20, "period", 3, 42)]);
         model.Columns.AddRange([(10, "id", 1, 56), (10, "customer_id", 2, 56), (10, "phone", 3, 258), (20, "id", 1, 56), (70, "id", 1, 56), (70, "order_id", 2, 56),
             (12, "rate", 1, 56), (11, "rate", 1, 56), (45, "one", 1, 56), (TableType, "value", 1, 56)]);
         model.Indexes.AddRange([(10, "pk_orders", 1, 1), (10, "ix_orders_customer", 2, 2), (20, "pk_customers", 1, 1), (TableType, "PK__List", 1, 1)]);
@@ -363,7 +375,8 @@ internal static class SqlReloadChecks
             var row = table.Row(at);
             lines.Add(string.Join("|", Label(at), row.Folder, row.Subtype, row.System, row.Modified?.Ticks, Label(table.Parent(at)), Label(table.Via(at)),
                 row.Definition is { } definition ? definition.Length + ":" + Fnv(definition) : "-", row.DefinitionCut,
-                table.Typed(at) is { } typed ? typed.TypeText + "/" + typed.Ordinal + "/" + typed.Flags : "-",
+                table.Typed(at) is { } typed ? $"{typed.TypeText}/{typed.Ordinal}/{typed.Flags}/{typed.ColumnFlags}/{typed.GeneratedAlwaysType}/{typed.Collation}" : "-",
+                table.Details?.KeyFlags(at),
                 string.Join(",", table.KeyColumns(at).Select(column => column.Column + ":" + column.Referenced + ":" + column.Flags)), Label(table.Referenced(at))));
         }
         lines.Sort(StringComparer.Ordinal);
@@ -382,6 +395,124 @@ internal static class SqlReloadChecks
                 + (row.Entry < 0 ? "-" : read.Table.Kind(row.Entry) + ":" + read.Table.Label(row.Entry)));
         }
         return string.Join("\n", lines);
+    }
+
+    private static async Task Metadata(Action<bool, string> check)
+    {
+        var world = new IndexFileChecks.World();
+        var sets = Sets(Start());
+        // Missing status is different from a trusted, enabled FK. Its ordered pairs remain available.
+        sets[12].Rows[1]["untrusted"] = DBNull.Value;
+        sets[6].Select("name = 'period'").Single()["nullable"] = DBNull.Value;
+        sets[6].Select("id = 10 AND name = 'id'").Single()["nullable"] = false;
+        sets[6].Select("id = 70 AND name = 'id'").Single()["hidden"] = DBNull.Value;
+        sets[6].Select("id = 12 AND name = 'rate'").Single()["columnSet"] = DBNull.Value;
+        var read = (await new DatabaseReader("Sales", world.Limits, world.Pool)
+            .ReadAsync(new SearchCostChecks.Batch([.. sets]), true, CancellationToken.None))!;
+        var details = read.Table.Details!;
+        var extra = details.Bytes - ObjectDetails.FromParts(details.ToParts() with { Sql = null }).Bytes;
+        check(extra == details.TypedCount * 6L + details.KeyCount && details.HasSqlMetadata, "SQL metadata charges six bytes per typed row and one per key");
+        world.Connection.Put(read);
+        var lookup = new IndexLookup(world.Connection, world.Budget, false, new LookupLedger().Snapshot());
+        var orders = lookup.ObjectSummary("Sales", "dbo", "Orders")!;
+        var customers = lookup.ObjectSummary("Sales", "dbo", "Customers")!;
+        check(customers.Columns.Single(column => column.Name == "period").Type is { Hidden: true, ColumnSet: false, GeneratedAlwaysType: 1, Sparse: false, SqlNullable: null }
+            && customers.Columns.Single(column => column.Name == "label").Type is { Hidden: false, ColumnSet: false, GeneratedAlwaysType: 0, Sparse: true, Collation: "Latin1_General_100_BIN2", SqlNullable: true }
+            && orders.Columns.Single(column => column.Name == "id").Type is { SqlNullable: false },
+            "the index retains generation and storage facts, and separates missing nullability from true or false");
+        var answers = EditorLookup.Answer(lookup, new LanguageLookupArgs("11111111-1111-4111-8111-111111111111",
+            [new(["Sales", "dbo", "Customers"], Details: true), new(["Sales", "dbo", "Lines"], Details: true),
+             new(["Sales", "dbo", "Prices"], Details: true), new(["Sales", "dbo", "Customers"], Prefix: "label")])).Answers;
+        check(answers[0].Object?.StarVisibilityKnown == true &&
+            answers[0].Items.Single(i => i.Name == "period").Detail?.Contains("HIDDEN", StringComparison.Ordinal) == true &&
+            answers.Skip(1).All(a => a.Object is { Detailed: true, StarVisibilityKnown: null }),
+            "wildcard expansion needs a complete object with both visibility flags even when every returned column is unmarked");
+        var columnFacts = EditorLookup.Answer(lookup, new LanguageLookupArgs("11111111-1111-4111-8111-111111111111",
+            [new(["Sales", "dbo", "Orders"], Details: true), new(["Sales", "dbo", "usp_get"], Details: true)])).Answers;
+        check(answers[0].Items.Single(i => i.Name == "period").Nullable is null &&
+            answers[0].Items.Single(i => i.Name == "label").Nullable == true &&
+            columnFacts[0].Items.Single(i => i.Name == "id").Nullable == false &&
+            columnFacts[1].Items.Single(i => i.Name == "@id").Nullable is null,
+            "editor lookup preserves three-state column nullability and omits unverified parameter nullability");
+        var columns = TsqlCompletionService.ResolveSourceColumns(
+            new("c", "c", true, "table", new("Sales", "dbo", "Customers")), lookup, "Sales", 0).Columns;
+        check(columns.Single(c => c.Name == "period").Nullable is null && columns.Single(c => c.Name == "label").Nullable == true,
+            "completion keeps unknown nullability separate from known nullable columns");
+        string? Hover(string marked)
+        {
+            var cursor = marked.IndexOf('|');
+            var text = marked.Remove(cursor, 1);
+            var request = new LanguageRequest(Guid.NewGuid().ToString(), 1, text, new("sqlserver", Guid.NewGuid().ToString(), "Sales"),
+                TsqlLanguageService.EndPosition(text[..cursor]));
+            return TsqlHoverService.Hover(request, lookup, "Sales")?.Contents;
+        }
+        var tableHover = Hover("SELECT * FROM dbo.Cust|omers");
+        var columnHover = Hover("SELECT c.per|iod FROM dbo.Customers c");
+        check(tableHover?.Contains("period", StringComparison.Ordinal) == true && !tableHover.Contains("NOT NULL", StringComparison.Ordinal) &&
+            columnHover?.Contains("period", StringComparison.Ordinal) == true && !columnHover.Contains("NOT NULL", StringComparison.Ordinal) &&
+            Hover("SELECT * FROM dbo.Ord|ers")?.Contains("NOT NULL", StringComparison.Ordinal) == true &&
+            Hover("SELECT o.i|d FROM dbo.Orders o")?.Contains("NOT NULL", StringComparison.Ordinal) == true,
+            "object and column hovers only claim NOT NULL with a known false nullable bit");
+        var primary = orders.Indexes.Where(index => index.Entry.Name == "pk_orders").ToArray();
+        check(primary.Length == 2 && primary.All(index => index.Status == (SqlKeyFlags.Index | SqlKeyFlags.Unique))
+            && orders.Indexes.Single(index => index.Entry.Name == "ix_orders_customer").Status ==
+                (SqlKeyFlags.Index | SqlKeyFlags.Unique | SqlKeyFlags.Filtered | SqlKeyFlags.Disabled),
+            "the PK and its physical index share status without promoting a disabled filtered index to an unconditional key");
+        check(orders.ForeignKeys.Single().Status == (SqlKeyFlags.ForeignKey | SqlKeyFlags.Disabled | SqlKeyFlags.NotTrusted | SqlKeyFlags.NotForReplication)
+            && customers.ReferencedBy.Single().Status == orders.ForeignKeys.Single().Status
+            && orders.ReferencedBy.Single() is { Status: SqlKeyFlags.Unknown, Pairs.Count: 1 },
+            "incoming and outgoing FK status agrees and partial status is unknown");
+
+        var (summary, blocks) = IndexUnitCodecChecks.Encode(read, IndexUnitKind.Database);
+        var protection = IndexFileProtection.ClearText;
+        var file = IndexFileChecks.Save(read, IndexUnitKind.Database, protection);
+        foreach (var codec in new[] { false, true })
+        {
+            var target = new IndexFileChecks.World();
+            var back = codec ? IndexUnitCodecChecks.Decode(target, summary, blocks).Value
+                : IndexFileChecks.Load(target, file, IndexUnitKind.Database, protection).Value;
+            check(back is not null && Content(back) == Content(read) && back.Bytes == read.Bytes && IndexTiers.Problem(back.Table) is null,
+                $"SQL column facts, pooled collation ids and key status survive a saved reload (sectioned codec {codec})");
+            if (back is not null) target.Connection.Abandon(back);
+            check(target.Empty, "discarding the reloaded extension releases its budget and text references");
+        }
+        // The fixture has a single Children range-2 block ending with the four SQL arrays and a zero description count.
+        // Both codecs use CheckDetails to reject invalid text references, evidence bits and contradictory key kinds.
+        void Refused(string description, Action<byte[], int> corrupt)
+        {
+            var bad = blocks.Copy();
+            var raw = bad.Raw(IndexSection.Children, 0);
+            corrupt(raw, raw.Length - sizeof(int) - checked((int)extra));
+            bad.Store(IndexSection.Children, 0, raw);
+            var target = new IndexFileChecks.World();
+            var decoded = IndexUnitCodecChecks.Decode(target, summary, bad);
+            check(decoded.Problem == IndexFileProblem.Corrupt && decoded.Value is null && target.Empty, description);
+        }
+        Refused("out-of-range collation id", (raw, start) => System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(raw.AsSpan(start), int.MaxValue));
+        var typedAt = details.ToParts().TypedAt;
+        var parameter = Array.FindIndex(typedAt, at => read.Table.Kind(at) == "parameter");
+        var function = Array.FindIndex(typedAt, at => read.Table.Kind(at) == "function");
+        Refused("generation on a parameter", (raw, start) =>
+        {
+            raw[start + 4 * details.TypedCount + parameter] = (byte)SqlColumnFlags.GeneratedKnown;
+            raw[start + 5 * details.TypedCount + parameter] = 1;
+        });
+        Refused("visibility on a function return", (raw, start) =>
+            raw[start + 4 * details.TypedCount + function] = (byte)SqlColumnFlags.HiddenKnown);
+        Refused("collation on a parameter", (raw, start) =>
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(raw.AsSpan(start + 4 * parameter),
+                details.ToParts().Sql!.Collation.First(id => id >= 0)));
+        Refused("unknown column status", (raw, start) => raw[start + 4 * details.TypedCount] = 128);
+        Refused("generation without a reported value", (raw, start) =>
+        {
+            raw[start + 4 * details.TypedCount] = 0;
+            raw[start + 5 * details.TypedCount] = 1;
+        });
+        Refused("key marked as both physical and foreign", (raw, start) => raw[start + 6 * details.TypedCount] = (byte)(SqlKeyFlags.Index | SqlKeyFlags.ForeignKey));
+        var foreign = Array.IndexOf(details.ToParts().KeyAt, orders.ForeignKeys.Single().Entry.At);
+        Refused("foreign key carrying a physical index's status", (raw, start) =>
+            raw[start + 6 * details.TypedCount + foreign] = (byte)(SqlKeyFlags.Index | SqlKeyFlags.Unique));
+        world.Connection.Dispose();
     }
 
     private static async Task Merges(Action<bool, string> check)

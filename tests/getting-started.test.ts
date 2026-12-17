@@ -50,6 +50,7 @@ describe('Getting Started registration and dependencies', () => {
         expect(guide.related.every(related => isGuideId(related) && related !== id)).toBe(true)
         expect(guide.commands.every(ref => commandIds.includes(ref.id))).toBe(true)
         expect(guide.settings.every(key => settingKeys.includes(key))).toBe(true)
+        expect(new Set(guide.settings).size, id).toBe(guide.settings.length)
         expect(guide.gestures.every(key => gestureIds.includes(key))).toBe(true)
         expect(guide.sourceAreas.every(path => existsSync(path))).toBe(true)
         fixture.help.open(id)
@@ -89,6 +90,9 @@ describe('Getting Started registration and dependencies', () => {
     } finally { fixture.dispose() }
   })
   it('searches all words across guide metadata and refuses inherited/unknown route names', () => {
+    expect(matchingGuides('codelens ordinal')).toEqual(['query-hints'])
+    expect(matchingGuides('last run view job')).toEqual(['query-hints'])
+    expect(matchingGuides('view in history estimated plan')).toContain('query-hints')
     expect(matchingGuides('hidden output')).toEqual(['query-output'])
     expect(matchingGuides('split resize')).toEqual(['query-output'])
     expect(matchingGuides('client statistics')).toEqual(['query-output'])

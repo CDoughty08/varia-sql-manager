@@ -175,18 +175,32 @@ internal static class BqQueryFormatter
 
     private static Doc FormatSetOperationColumnList(BqFormatContext ctx, GoogleSqlSetOperationColumnList list)
     {
-        var parts = new List<Doc>(list.Columns.Count * 2 + 2) { BqLayoutHelpers.EmitToken(ctx, list.OpenParen, "(") };
+        // Inline when it fits; otherwise, or when a line comment ends a line in it, one indented column per line.
+        var items = new List<Doc>(list.Columns.Count * 2);
         for (var i = 0; i < list.Columns.Count; i++)
         {
             var col = list.Columns[i];
-            parts.Add(BqLayoutHelpers.EmitToken(ctx, col.Identifier, BqTokenRules.FormatIdentifierToken(ctx, col.Identifier, allowIdentCase: false)));
+            items.Add(BqLayoutHelpers.EmitToken(ctx, col.Identifier, BqTokenRules.FormatIdentifierToken(ctx, col.Identifier, allowIdentCase: false)));
             if (i < list.Columns.Count - 1)
-                parts.Add(BqLayoutHelpers.EmitInlineComma(ctx, col.TrailingComma, list.Columns[i + 1].Identifier));
+            {
+                var next = list.Columns[i + 1].Identifier;
+                items.Add(col.TrailingComma is { } comma && !BqLayoutHelpers.HasAnyComment(comma) && !BqLayoutHelpers.StartsWithLineComment(ctx, next)
+                    ? Doc.Concat(Doc.Text(","), BqLayoutHelpers.InlineCommaSuffix(ctx, comma, next).Length > 1 ? Doc.Line : Doc.SoftLine)
+                    : BqLayoutHelpers.EmitInlineComma(ctx, col.TrailingComma, next));
+            }
             else if (col.TrailingComma is not null)
-                parts.Add(BqLayoutHelpers.EmitFinalTrailingComma(ctx, col.TrailingComma, isMultiLine: false, "trailing", allowAdd: false));
+                items.Add(BqLayoutHelpers.EmitFinalTrailingComma(ctx, col.TrailingComma, isMultiLine: false, "trailing", allowAdd: false));
         }
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, list.CloseParen, ")"));
-        return Doc.Concat(parts);
+        // A comment above the `)` stays with the columns, at their indent; the line break that ends it is the list's own.
+        var closeComments = BqLayoutHelpers.EmitLeadingComments(ctx, list.CloseParen);
+        if (closeComments is ConcatDoc { Parts: [.., LineDoc { Hard: true }] } concat)
+            closeComments = Doc.Concat(concat.Parts.Take(concat.Parts.Count - 1).ToList());
+        return Doc.Group(Doc.Concat(
+            BqLayoutHelpers.EmitToken(ctx, list.OpenParen, "("),
+            Doc.Indent(Doc.Concat(Doc.SoftLine, Doc.Concat(items), closeComments)),
+            Doc.SoftLine,
+            Doc.Text(")"),
+            BqLayoutHelpers.EmitTrailingComments(ctx, list.CloseParen)));
     }
 
     private static Doc FormatParenthesizedQuery(BqFormatContext ctx, GoogleSqlParenthesizedQueryExpression pq, bool isCteOrSubquery)
@@ -353,6 +367,9 @@ internal static class BqQueryFormatter
                 break;
             case GoogleSqlMatchRecognizeTableExpression match when match.Alias is not null:
                 target.Add(BqTokenRules.UnquoteBacktickSingle(match.Alias.Alias.Text));
+                break;
+            case GoogleSqlGraphTableExpression graph when graph.Alias is not null:
+                target.Add(BqTokenRules.UnquoteBacktickSingle(graph.Alias.Alias.Text));
                 break;
         }
     }
@@ -916,12 +933,12 @@ internal static class BqQueryFormatter
         return Doc.Concat(parts);
     }
 
-    private static void AddRiverLeadingComments(BqFormatContext ctx, GoogleSqlToken tok, List<RiverEntry> entries)
+    private static void AddRiverLeadingComments(BqFormatContext ctx, GoogleSqlToken tok, List<RiverEntry> entries, bool alignWithKeyword = false)
     {
-        if (BqLayoutHelpers.HasLeadingComment(tok)) AddRiverCommentEntries(ctx, tok.LeadingTrivia, entries);
+        if (BqLayoutHelpers.HasLeadingComment(tok)) AddRiverCommentEntries(ctx, tok.LeadingTrivia, entries, alignWithKeyword);
     }
 
-    private static void AddRiverCommentEntries(BqFormatContext ctx, IReadOnlyList<GoogleSqlTrivia> trivia, List<RiverEntry> entries)
+    private static void AddRiverCommentEntries(BqFormatContext ctx, IReadOnlyList<GoogleSqlTrivia> trivia, List<RiverEntry> entries, bool alignWithKeyword = false)
     {
         for (var i = 0; i < trivia.Count; i++)
         {
@@ -933,7 +950,14 @@ internal static class BqQueryFormatter
             var doc = (isSentinel || formatted.Contains('\n'))
                 ? Doc.Verbatim(formatted)
                 : Doc.Text(formatted, isLineComment: isLine);
-            entries.Add(new RiverEntry("", doc, IsStandaloneComment: true));
+            // A template glued to the template before it (`${a}${b}`) shares its line, still glued.
+            if (isSentinel && i > 0 && BqLayoutHelpers.IsCommentTrivia(trivia[i - 1]) && ctx.IsSentinelText(trivia[i - 1].Text)
+                && entries.Count > 0 && entries[^1].IsStandaloneComment)
+            {
+                entries[^1] = entries[^1] with { Body = Doc.Concat(entries[^1].Body, doc) };
+                continue;
+            }
+            entries.Add(new RiverEntry("", doc, IsStandaloneComment: true, AlignsWithNextKeyword: alignWithKeyword));
         }
     }
 
@@ -1314,7 +1338,9 @@ internal static class BqQueryFormatter
             // after a final comma; a final comma's line comment that moves past the `;` is the `;`'s on the next pass.
             var isLastItem = i == items.Count - 1;
             var commaCommentMovesPastSemicolon = isLastItem && BqLayoutHelpers.FinalCommaCommentMovesPastSemicolon(ctx, it.FullDoc, it.TrailingComma);
-            if ((commaPos != "trailing" && it.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead) && !commaCommentMovesPastSemicolon)
+            // Under leading commas a line comment after a comma that ended the item's line is the item's (CommaLineCommentMovesToItem).
+            var commaCommentMovesToItem = commaPos == "leading" && !isLastItem && BqLayoutHelpers.CommaLineCommentMovesToItem(ctx, it.TrailingComma);
+            if ((commaPos != "trailing" && it.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead) && !commaCommentMovesPastSemicolon && !commaCommentMovesToItem)
                 || (commaPos != "trailing" && isLastItem && BqLayoutHelpers.LineCommentMovesPastFinalComma(ctx, it.FullDoc, it.TrailingComma))
                 || (commaPos == "leading" && i > 0 && it.FirstToken is { } itemFirst && BqLayoutHelpers.HasLeadingComment(itemFirst)))
             {
@@ -1335,12 +1361,12 @@ internal static class BqQueryFormatter
 
             if (it.AliasDoc is null)
             {
-                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.FullDoc, out var flat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx, ownLine: prefix.Length > 0 ? BqLayoutHelpers.OwnLineComments.Reject : BqLayoutHelpers.OwnLineComments.AtRowStart))
+                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.FullDoc, out var flat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd && !commaCommentMovesToItem, allowFill: false, ctx: ctx, ownLine: prefix.Length > 0 ? BqLayoutHelpers.OwnLineComments.Reject : BqLayoutHelpers.OwnLineComments.AtRowStart))
                 {
                     ctx.Rollback(cp);
                     return false;
                 }
-                if ((commaPos == "trailing" || commaCommentMovesPastSemicolon) && it.TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc))
+                if ((commaPos == "trailing" || commaCommentMovesPastSemicolon || commaCommentMovesToItem) && it.TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc))
                 {
                     if (trail is not null || !BqLayoutHelpers.TryExtractAlignableCommaTrailingComment(ctx, tc, out trail, allowConvertEndBlock: allowConvertEnd))
                     {
@@ -1359,14 +1385,14 @@ internal static class BqQueryFormatter
             else
             {
                 if (!BqLayoutHelpers.TryRenderDocFlat(it.ExprDoc, out var exprFlat, pendingBlockEdits, allowFill: false, ctx: ctx)
-                    || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.AliasDoc, out var aliasFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx, ownLine: BqLayoutHelpers.OwnLineComments.Reject))
+                    || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.AliasDoc, out var aliasFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd && !commaCommentMovesToItem, allowFill: false, ctx: ctx, ownLine: BqLayoutHelpers.OwnLineComments.Reject))
                 {
                     ctx.Rollback(cp);
                     return false;
                 }
                 // H4: Under commaPos == "trailing", pick up a single trailing line/convertible comment on the comma (and, under
                 // any commaPos, a final comma's line comment that ends the row after the `;`)!
-                if ((commaPos == "trailing" || commaCommentMovesPastSemicolon) && it.TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc))
+                if ((commaPos == "trailing" || commaCommentMovesPastSemicolon || commaCommentMovesToItem) && it.TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc))
                 {
                     if (trail is not null || !BqLayoutHelpers.TryExtractAlignableCommaTrailingComment(ctx, tc, out trail, allowConvertEndBlock: allowConvertEnd))
                     {
@@ -1444,15 +1470,21 @@ internal static class BqQueryFormatter
                 continue;
             if (it.TrailingComma is { } tc && BqLayoutHelpers.HasLeadingComment(tc))
                 continue;
-            if (commaPos == "leading" && i > 0 && items[i - 1].TrailingComma is { } prevTc && BqLayoutHelpers.HasAnyComment(prevTc))
+            // A line comment after a comma that ended its item's line is the item's under leading commas, and lines up as one.
+            if (commaPos == "leading" && i > 0 && items[i - 1].TrailingComma is { } prevTc && BqLayoutHelpers.HasAnyComment(prevTc)
+                && !BqLayoutHelpers.CommaLineCommentMovesToItem(ctx, prevTc))
                 continue;
             if (commaPos == "leading" && i > 0 && it.FirstToken is { } itemFirst && BqLayoutHelpers.HasLeadingComment(itemFirst))
                 continue;
-            if (commaPos == "leading" && it.TrailingComma is { } curTc && BqLayoutHelpers.HasAnyComment(curTc))
+            if (commaPos == "leading" && it.TrailingComma is { } curTc && BqLayoutHelpers.HasAnyComment(curTc)
+                && !BqLayoutHelpers.CommaLineCommentMovesToItem(ctx, curTc))
                 continue;
             var allowConvertEnd = i < items.Count - 1 || ctx.PrintConfig.AllowEofLineComment;
+            // A comma comment that moves beside the item ends its line, so a block comment before that comma does not: it
+            // stays a block comment, as the next pass reads it.
+            var commaCommentMovesToItem = commaPos == "leading" && i < items.Count - 1 && BqLayoutHelpers.CommaLineCommentMovesToItem(ctx, it.TrailingComma);
             var localEdits = new List<(string Rule, string Before, string After)>();
-            if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.FullDoc, out var flat, out var trail, out _, localEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx, ownLine: BqLayoutHelpers.OwnLineComments.AtRowStart))
+            if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.FullDoc, out var flat, out var trail, out _, localEdits, allowConvertEndBlock: allowConvertEnd && !commaCommentMovesToItem, allowFill: false, ctx: ctx, ownLine: BqLayoutHelpers.OwnLineComments.AtRowStart))
                 continue;
 
             var commaHasTrail = it.TrailingComma is { } tc2 && BqLayoutHelpers.HasTrailingComment(tc2);
@@ -1560,15 +1592,17 @@ internal static class BqQueryFormatter
             var isLastItem = idx == items.Count - 1;
             if (idx > 0)
             {
-                parts.Add(BqLayoutHelpers.EmitItemLineBreak(ctx, items[idx - 1].TrailingComma, item.FirstToken, commaPos == "leading", item.HasLeadingBlankLine, allowBlankLines: true));
+                var prev = items[idx - 1];
+                var prevComma = commaPos == "leading" && BqLayoutHelpers.CommaLineCommentMovesToItem(ctx, prev.TrailingComma) ? null : prev.TrailingComma;
+                parts.Add(BqLayoutHelpers.EmitItemLineBreak(ctx, prevComma, item.FirstToken, commaPos == "leading", item.HasLeadingBlankLine, allowBlankLines: true));
             }
             parts.Add(item.FullDoc);
             if (!isLastItem)
             {
                 if (commaPos != "leading")
-                {
                     BqLayoutHelpers.EmitTrailingCommaWithComments(ctx, item.TrailingComma, parts);
-                }
+                else if (BqLayoutHelpers.CommaLineCommentMovesToItem(ctx, item.TrailingComma))
+                    parts.Add(BqLayoutHelpers.EmitTrailingComments(ctx, item.TrailingComma!));
             }
             else
             {
@@ -1642,6 +1676,16 @@ internal static class BqQueryFormatter
                 var right = chain[i].Table;
                 if (join.CommaToken is not null)
                 {
+                    // A line comment after a comma that ended the table's line is the table's, as in a leading-comma list.
+                    if (entries.Count > 0 && entries[^1] is { IsStandaloneComment: false, IsBlankLine: false } prevEntry
+                        && BqLayoutHelpers.CommaLineCommentMovesToItem(ctx, join.CommaToken))
+                    {
+                        entries[^1] = prevEntry with { Body = Doc.Concat(prevEntry.Body, BqLayoutHelpers.EmitTrailingComments(ctx, join.CommaToken)) };
+                        var plainBody = Doc.Concat(Doc.Text(BqLayoutHelpers.CommaBeforeItem(ctx, BqLayoutHelpers.FirstToken(right), ", ")), FormatTablePrimary(ctx, right, scope, join.CommaToken));
+                        RegisterSingleTableRangeVariable(right, fromRangeVars);
+                        entries.Add(new RiverEntry("", plainBody));
+                        continue;
+                    }
                     var commaDoc = BqLayoutHelpers.TryEmitCommaBesideOwnLineComment(ctx, join.CommaToken, out var besideComment, BqLayoutHelpers.BlankLineAfterCommaComment(ctx, BqLayoutHelpers.FirstToken(right)))
                         ? Doc.Concat(BqLayoutHelpers.EmitLeadingComments(ctx, join.CommaToken), besideComment)
                         : BqLayoutHelpers.HasTrailingComment(join.CommaToken)
@@ -1954,6 +1998,7 @@ internal static class BqQueryFormatter
 
     public static Doc FormatTablePrimary(BqFormatContext ctx, GoogleSqlTableExpression expr, BqQueryScope? scope, GoogleSqlToken? prevTok = null)
     {
+        BqFormatContext.EnsureStack();
         switch (expr)
         {
             case GoogleSqlTableReference tr:
@@ -2081,6 +2126,8 @@ internal static class BqQueryFormatter
 
             case GoogleSqlMatchRecognizeTableExpression match:
                 return FormatMatchRecognize(ctx, match, scope, prevTok);
+            case GoogleSqlGraphTableExpression graph:
+                return FormatGraphTable(ctx, graph);
 
             default:
                 return Doc.Text(expr.ToFullText());
@@ -2256,6 +2303,46 @@ internal static class BqQueryFormatter
         return Doc.Concat(parts);
     }
 
+    private static readonly HashSet<string> GraphTableClauseWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "MATCH", "OPTIONAL", "WHERE", "COLUMNS", "RETURN", "LET", "FILTER", "ORDER", "LIMIT", "OFFSET", "NEXT"
+    };
+
+    // As MATCH_RECOGNIZE's body: the graph query keeps its tokens and their spacing (a pattern such as
+    // `(a:Account)-[t:Transfers]->(b)` is not SQL); only its clauses at the top level start lines.
+    private static Doc FormatGraphTable(BqFormatContext ctx, GoogleSqlGraphTableExpression graph)
+    {
+        var body = new List<Doc>(graph.BodyTokens.Count * 2);
+        var depth = 0;
+        for (var i = 0; i < graph.BodyTokens.Count; i++)
+        {
+            var tok = graph.BodyTokens[i];
+            if (i > 0)
+            {
+                // OPTIONAL MATCH and ORDER BY start their line once, at their first word.
+                var prev = graph.BodyTokens[i - 1];
+                if (depth == 0 && GraphTableClauseWords.Contains(tok.Text) && prev.Kind != GoogleSqlTokenKind.Dot
+                    && !(tok.IsKeyword("MATCH") && prev.IsKeyword("OPTIONAL")))
+                    body.Add(Doc.Line);
+                // A comment after the previous token prints a space before it, so one follows it too (`a. /* c */ filter`).
+                else if (BqLayoutHelpers.HasHorizontalSpaceBetween(prev, tok) || BqLayoutHelpers.HasTrailingComment(prev))
+                    body.Add(Doc.Text(" "));
+            }
+            if (tok.Kind is GoogleSqlTokenKind.OpenParen or GoogleSqlTokenKind.OpenBracket) depth++;
+            else if (tok.Kind is GoogleSqlTokenKind.CloseParen or GoogleSqlTokenKind.CloseBracket) depth--;
+            body.Add(BqLayoutHelpers.EmitToken(ctx, tok, tok.Text, isVerbatim: tok.Kind == GoogleSqlTokenKind.StringLiteral && tok.IsTripleQuoted));
+        }
+        var parts = new List<Doc>(4)
+        {
+            BqLayoutHelpers.EmitToken(ctx, graph.Keyword, BqTokenRules.FormatKeyword(ctx, graph.Keyword)),
+            Doc.Text(BqLayoutHelpers.FnParenSpace(ctx, graph.Keyword, graph.OpenParen)),
+            OperatorParens(ctx, graph.OpenParen, Doc.Concat(body), graph.CloseParen)
+        };
+        if (graph.Alias is not null)
+            parts.Add(FormatAliasClause(ctx, graph.Alias, isColumnAlias: false).CombinedWithLeadingSpace);
+        return Doc.Concat(parts);
+    }
+
     private static Doc FormatUnpivotColumnSet(BqFormatContext ctx, GoogleSqlUnpivotColumnSet set)
     {
         var parts = new List<Doc>(set.Columns.Count * 2 + 2);
@@ -2371,8 +2458,9 @@ internal static class BqQueryFormatter
         for (var i = 1; i < segments.Count; i++)
         {
             var seg = segments[i];
+            // A comment above AND or OR lines up with it, inside the clause, rather than at the start of the line.
             if (seg.LeadingOp is not null)
-                AddRiverLeadingComments(ctx, seg.LeadingOp, entries);
+                AddRiverLeadingComments(ctx, seg.LeadingOp, entries, alignWithKeyword: true);
             var opText = seg.LeadingOp is not null
                 ? BqTokenRules.FormatKeyword(ctx, seg.LeadingOp)
                 : (seg.InsertedOpText ?? BqTokenRules.FormatInsertedKeyword(ctx, "AND"));
@@ -2940,10 +3028,16 @@ internal static class BqQueryFormatter
             case GoogleSqlPipeOperatorKind.SetOperation:
             {
                 var kws = FormatKeywordList(ctx, stage.OperatorKeywords);
-                var parts = new List<Doc>(stage.PayloadNodes.Count * 2 + 4) { pipeDoc, Doc.Text(" "), kws };
+                // A line comment between its words leaves the rest of them indented under the pipe.
+                var parts = new List<Doc>(stage.PayloadNodes.Count * 2 + 4) { pipeDoc, Doc.Text(" "), Doc.Indent(kws) };
                 foreach (var payload in stage.PayloadNodes)
                 {
-                    if (payload is GoogleSqlParenthesizedQueryExpression pq)
+                    if (payload is GoogleSqlSetOperationColumnList columns)
+                    {
+                        parts.Add(Doc.Text(" "));
+                        parts.Add(FormatSetOperationColumnList(ctx, columns));
+                    }
+                    else if (payload is GoogleSqlParenthesizedQueryExpression pq)
                     {
                         parts.Add(Doc.Text(" "));
                         parts.Add(FormatParenthesizedQuery(ctx, pq, isCteOrSubquery: true));

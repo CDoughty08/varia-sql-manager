@@ -10,6 +10,482 @@ completion & hover). BigQuery queries are GoogleSQL, which completes from the Se
 SQL Server language services run directly inside Varia's .NET backend with zero external language-server child processes,
 separate installation, path setting, or first-launch download.
 
+## Query hints
+
+Pause after typing a SELECT to see muted labels beside the expressions. The labels belong to the editor.
+Copying, saving or running the SQL leaves them out. The analysis runs locally. It never executes a statement,
+requests a BigQuery estimate or loads a table on your behalf.
+
+**Smart** visibility shows selected hints automatically. The examples below use the default wording.
+Under **Options › Text Editor › Query Hints › Inline** or **Statements**, set **Label detail** for each
+hint to **Brief** or **Detailed**. With the default compact statement density, choosing **Brief** for
+**Execution duration** shortens `Elapsed 42 ms` to `42 ms` while keeping the full names of result links.
+
+Suppose the SQL Server schema index shows that `dbo.Sample` has a `tinyint` column named `a` and a
+nullable `varchar(64)` column named `b`. Under **Options › Text Editor › Query Hints › Inline**,
+set visibility to **Always** for **Output type**, **Nullability** and **Ordinal column references**.
+Try this query in the editor.
+
+```sql
+SELECT
+    a,
+    b
+FROM dbo.Sample
+ORDER BY 2
+```
+
+The editor places `tinyint` after the comma and `varchar(64)` beside `b`. The sort position points
+to `b`. By default, all three labels share a column and `nullable` sits in the next column. Each
+label has a soft background in its theme color. [Appearance](#style-the-labels) controls the style
+and alignment.
+
+Use a single-target SQL Server or GoogleSQL query. A supported literal or cast can have a type even when
+disconnected. A column needs current, unambiguous metadata. A missing hint means the editor could not prove
+the fact, the site is filtered out or there was no room. **Inspect Query Hints** in the Command Palette
+lists eligible labels with their source, including labels that would wrap or overlap SQL. Choose an entry
+to move to the expression, or select an action to invoke it.
+
+If a long script reaches the analysis limit, put the caret on a statement that has no hints and choose
+**Inspect Query Hints**. The editor can make one more local analysis request for that statement. It uses
+the current text and the same metadata, without running SQL. Moving outside the statement restores the
+original hints. With **Command** activation, starting a trace can recheck the inspected statement once.
+Following a trace to an earlier definition keeps the trace available so you can return to its origin.
+Clear the trace there or move away manually to restore the original hints.
+Moving the caret alone never requests another part of the script. The **Maximum items to
+display** setting still applies. If the inspector names that limit, raise it in Query Hints options or
+work with a shorter script.
+
+| Inline hint | What to look for |
+| --- | --- |
+| Output type | Smart highlights the current column, renamed outputs and supported expressions. Choose whether to include literals, casts, direct columns, length, precision and scale. |
+| Nullability | Show nullable expressions, changes caused by joins or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
+| Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
+
+In GoogleSQL, try `SELECT @input AS example`. Open **Parameters**, choose `INT64` and enter `42`.
+The output type hint shows `INT64`. It can also show a bound array type or a positional parameter's
+type. The label never includes the value. A missing or invalid binding can leave it blank.
+[BigQuery parameter settings](bigquery.md#cost) also apply to estimates and execution.
+
+### SQL Server expression types
+
+Try `DECLARE @price decimal(12,2), @rate decimal(10,4)` followed by `SELECT @price * @rate AS total`.
+The inferred result is `decimal(23,6)`. A `SUM(@price)` in that query's place yields `decimal(38,2)`.
+These are SQL Server's [precision and scale rules](https://learn.microsoft.com/en-us/sql/t-sql/data-types/precision-scale-and-length-transact-sql).
+A type describes the result shape. A calculation can still overflow or fail.
+
+Under **Output type**, choose **Computed expressions**, **Aggregates** and **Window functions** separately.
+For example, you can keep `SUM(price)` and `ROW_NUMBER() OVER (ORDER BY price)` visible while hiding the
+type of `price * rate`. The editor also handles supported casts, concatenation, `CASE`, `ISNULL` and
+`COALESCE`. A schema-qualified scalar function needs an indexed return type. String widths use
+bytes for `varchar` and UTF-16 code units for `nvarchar`. The editor may omit a type when lengths use
+different units, collations conflict, or a parameterization choice could affect precision.
+
+In a `LEFT JOIN` or `OUTER APPLY`, a column on the right can be null even when declared `NOT NULL`.
+A `RIGHT JOIN` can extend the left side with nulls and a `FULL JOIN` can extend both. The editor marks
+a change only when it knows the source was non-nullable. Choose **Changed only** to focus on those columns.
+The default label `nullable · source not null` distinguishes the result from the original column.
+Turn off **Include source nullability** to show just `nullable`.
+
+### GoogleSQL expression types
+
+Try this query with **Output type** set to **Always** and local inference on.
+
+```sql
+SELECT
+    [item] AS entries,
+    item.x AS qty,
+    item.x / 2 AS half,
+    SUM(item.x) OVER () AS total
+FROM UNNEST([STRUCT(7 AS x)]) AS item
+```
+
+The field `item.x` has type `INT64`. Division by 2 produces `FLOAT64`, while this windowed sum returns
+`INT64`. Use **Nested type depth** to choose how much of the array type to read. For `entries`, depth
+0 shows `ARRAY`, 1 shows `ARRAY<STRUCT>` and 2 shows `ARRAY<STRUCT<INT64>>`. The label lists field types in
+order, omits field names and can collapse a large or incomplete structure to its outer kind.
+
+The editor can follow indexed nested fields, repeated columns, `UNNEST` elements and offsets. A missing
+or ambiguous field path can leave a label blank. A `LEFT JOIN UNNEST` can add nulls even to required
+fields. `SAFE_CAST` can also produce a null. The editor needs a verified signature to show the return
+type of a dataset-qualified scalar function.
+
+### Compare input and destination types
+
+For `INSERT INTO Contacts (PostalCode) SELECT zip FROM Customers`, **Show target type** can add the
+declared type of `PostalCode` to the destination label. The editor uses a known type from a local
+declaration, a `SELECT INTO` projection or the available index. If you omit the target list, **Include
+omitted target lists** also requires a proven order for the writable columns. A CTE can hide a table
+with the same name. In that case the editor omits the destination type. You can still see types on
+the input expressions with **INSERT destination** turned off.
+
+In GoogleSQL, a `STRING(12)` target allows
+12 characters and `BYTES(12)` allows 12 bytes. A read of either column shows the base type. The same
+rule drops precision and scale when you read a `NUMERIC` or `BIGNUMERIC` column.
+
+For positional `UNION`, `INTERSECT` and `EXCEPT`, choose **Show types** in the set mapping settings to see
+the combined result. For example, `SELECT 1 AS id UNION ALL SELECT CAST(2 AS bigint)` combines an
+`int` and a `bigint` into a `bigint`. Both mapping options work with **Output type** turned off. Unknown
+wildcard widths or different column counts can prevent matching. A verified position can still have
+an unknown result type. In GoogleSQL, the editor can also show the common type of two branches
+aligned by name. For instance, `SELECT 1 AS id UNION ALL BY NAME SELECT 2.5 AS id` produces `FLOAT64`.
+Choose **Always** for set mappings to see matching positions that Smart skips.
+
+### Check conversions before running a query
+
+Turn on **Use local type inference** and choose **Implicit conversion** and **Narrowing risk**
+independently under **Query Hints › Inline**. Both work with output types and destination names hidden.
+
+- **Implicit conversion** marks the operand that changes type. In a SQL Server `WHERE` clause, compare a
+  `smallint` column with an `int` column to see `Implicit predicate · smallint → int` beside the first column.
+  Filter widening and potentially lossy changes separately. A conversion alone cannot tell you whether
+  a query uses an index.
+- **Narrowing risk** compares ranges and capacities. For example, assigning `varchar(128)` to
+  `varchar(64)` can show `Width risk · varchar(128) → varchar(64) · bytes`. The actual value might fit.
+  Choose width, encoding, precision and scale changes separately. Include explicit casts to review
+  expressions such as `CAST('west' AS varchar(2))`. Turn off **Include possible loss** to keep only
+  literals known to exceed a width. Different SQL Server collations on `char` or `varchar` can mean
+  different code pages, even when the destination is wider. The editor flags possible encoding loss
+  when both collations are known and at least one uses a legacy encoding.
+
+Each hint has filters for predicates, joins, writes, expressions and set operations. **Only on columns**
+excludes changes to literals or computed expressions. If both hints apply to one operand, the higher-priority
+label carries the type arrow. By default, narrowing risks take priority when space is tight.
+**Inspect Query Hints** shows both explanations. For an INSERT fed by a set operation, inspect the
+warning beside the first branch. If its details say **Combined set result**, the warning applies to the
+entire result. A literal that fits in one branch gives no guarantee about the other branches.
+
+Check units before changing an import. SQL Server measures `nvarchar` in UTF-16 code units. GoogleSQL
+measures `STRING` in characters and `BYTES` in bytes. A four-character literal is too long for a GoogleSQL
+`STRING(3)` write. The write can be rejected. A smaller decimal scale can round a value. Even a larger
+precision can leave fewer integer digits when the scale increases. Unknown widths and unresolved
+wildcards can leave conversions unlabelled.
+
+When a wildcard feeds an INSERT, the editor can label a specific expanded column, for example
+`#2 Code · Width risk · varchar(64) → varchar(8) · bytes`. The number is the output position.
+This works with **Expand** and **Preview columns** turned off. The editor needs the complete column
+order and both types. A GoogleSQL `REPLACE` uses the replacement expression’s type. A missing
+source or an uncertain match leaves the warning hidden.
+### Find the source of an output
+
+Turn on **Column source** for aliases or all supported outputs. If a common table expression (CTE) named
+`sales` renames `Orders.Total` to `amount`, a query that selects `sales.amount AS Revenue` can show
+`← sales.amount` for **Nearest** or `← Orders.Total` for **Base**. Choose how much of the name to include
+and how many steps to follow. An origin comes from the SQL and can be visible even without a connection.
+It does not verify that the source exists or describe the data returned.
+
+Follow supported CTEs, derived tables and temporary objects using the same column trace commands. Set a
+source limit or summarize several inputs with a count. Ambiguous names, incomplete expressions and paths
+beyond the hop limit can leave an output unlabelled. After a write can change which rows a temporary
+table contains, **Base** stops at that table. You can still trace a read to a declared column.
+On the right of a SQL Server `CROSS APPLY` or `OUTER APPLY`, an unqualified column can come from the
+left input. If the editor cannot establish the source, it leaves the link out. Qualify the column with
+its table alias to make a local source explicit.
+
+The output type option for CTEs controls labels inside the definition separately from types in the outer query.
+
+GoogleSQL **Name-based mapping** shows the matching name and position in the first branch of a supported
+`BY NAME` or `CORRESPONDING` operation. A name match can change position. Disable **Positional mapping**
+to concentrate on those sets, or choose **Only mismatches** to focus on reordered columns.
+
+### Inspect a wildcard
+
+For `SELECT *` or `SELECT t.*`, choose **Wildcard column count**, **Wildcard column list** and **Expand wildcard**
+independently. Each has separate switches for qualified and unqualified stars. **Preview columns** opens an ordered
+list you can filter without editing the query. Choose the maximum preview length and whether to show available types
+and warn about repeated names. The total always describes the entire expansion.
+
+Only a complete list from the local editor and available index can produce a count or preview. In BigQuery the count
+includes each top-level field once, including a repeated field. A partial schema, a sample shard or a list
+of nested paths alone cannot establish that order. A missing hint leaves the
+existing Quick Fix available under its usual conditions. An action such as `Expand * · 24 columns`
+shows the expansion size and uses the Quick Fix formatting and confirmation limit.
+Cancel leaves the text untouched. Undo restores the original star.
+
+BigQuery can also offer `Expand * · wide table` beside a star already flagged by its wide-table advisory.
+The shortcut reuses the advisory’s cached columns and confirmation. It requires a current index and
+stops after a statement that could change the schema. If the list expires, use the ordinary Quick Fix.
+In a session, use a fully qualified table name so the shortcut can identify the source.
+Turning off **Expand wildcard** leaves the cost marker and cost menu available. The table width alone
+cannot predict the number of output columns.
+
+An INSERT or set mapping can cross a visible wildcard when every branch has a complete, matching shape.
+Start a trace at the destination to follow one particular column through a multi-column star.
+**Column source** prefixes each label with its output name, such as `price ← Orders.price`. Both source labels
+and mappings work with the three wildcard controls off. In GoogleSQL, `USING` can contribute more than
+one source. A `REPLACE` column follows the replacement expression. If any input is unresolved,
+the base source label stays hidden.
+
+### Inspect schemas and references
+
+In **Options › Text Editor › Query Hints › Statements**, choose each count, list and action independently.
+Smart shows a row for the active statement. A temporary declaration can also show its row when you put
+the caret on a use. Choose a row item or use **Inspect Query Hints** from the keyboard. If analysis
+is incomplete, the list explains why some hints are missing. When space runs out, open the **+** menu
+to see more. **Appearance** controls icons, density and the number of items per row.
+
+- **Common table expressions.** Turn on the column count, reference count or **View schema**. Select a
+  reference to reveal its exact range. Choose a column in the schema list to see its expression. For
+  example, `WITH sales AS (SELECT 1 AS id) SELECT id FROM sales` has one column and one reference.
+  An unknown wildcard width can hide the schema while leaving the reference count available.
+- **Temporary tables.** Inspect declarations from this script, including SQL Server table variables if
+  enabled. Choose the declaration, uses or both for each hint. A drop and recreation starts a new list.
+  Read and write counts cover recognized source references and INSERT destinations. Choose statements
+  to count a self-join once or references to count both sites. Either list can jump to each original use.
+  Unresolved uses and unsupported statements can prevent a complete count.
+- **Indexed objects.** Look for object details beside the first eligible reference in each statement.
+  For example, if a query starts with `WITH sales AS (…)` and later uses `JOIN dbo.Orders AS o`,
+  `Peek Orders AS o` appears on the JOIN line. The CTE’s own counts stay beside `sales`. Choose
+  **Appearance › Object information › Statement row** to group object details on the first line instead.
+  Each object hint has its own **Name qualification** setting. **Include alias** is the default.
+  The editor requires a current, unambiguous match in the connected index. SQL Server
+  column counts include hidden columns. SQL Server index counts include the physical backing index of
+  a key once. BigQuery counts only top-level fields and requires complete field paths. Choose tables,
+  views or routines and whether to show repeated references within a statement.
+
+The schema and reference lists use local facts. Unknown types stay blank. Opening **Peek** explicitly
+asks the existing object inspector for that object's metadata. It uses the captured object even when
+the caret is elsewhere. Editing the text or changing the target retires pending actions.
+### Ask SQL Server for the output schema
+
+Open a new connected SQL Server tab with a simple SELECT and clear any selection. Choose **Describe Output
+Schema…** from the Command Palette or reveal the statement action. Check the server, database and full text
+before choosing **Send to SQL Server**. Cancel is the default. For a supported query, Varia sends the
+**entire document**, including literals. SQL Server compiles it for metadata. Varia never runs the query
+to discover its schema.
+
+The action supports one restricted SELECT, optionally preceded by simple local declarations, in a document
+of at most 32,768 characters. Omit comments and wildcards. An active query session, a transaction or an
+unverified table can prevent a description. For a table, use the schema and table name and a login with
+database **VIEW DEFINITION**. The inspector lists up to 128 verified outputs. Choose one to return to its
+expression. **May be null** means SQL Server could not guarantee a non-null value.
+
+Under **Query Hints › Statements**, turn on **Use verified output facts inline** to apply the response to
+matching output types and nullability. Keep **Use SQL Server described schemas** enabled in General.
+An inspection identifies conflicts with local inference. Editing, reconnecting, changing the target or
+rebuilding its index discards the response. Revealing hints and turning on either setting never send a
+description request.
+
+### Read a BigQuery estimate
+
+With dry-run diagnostics enabled, pause after editing a single GoogleSQL query. **Estimated bytes scanned**,
+**Estimated scan cost** and **Estimate details** reuse a matching dry run. Turning on a hint or opening
+**View estimate** never requests another dry run. For example, you might see `Estimated 5.00 GiB scanned`
+and `Estimated $0.03 on demand`. A price uses the existing US on-demand rate and can differ
+from actual charges. **Query Execution › BigQuery › Cost › Bytes only** hides prices, including in details.
+
+Choose units for the scan size. For each hint, decide whether to require an estimate above the warning
+threshold or include incomplete estimates. Lower bounds are labelled. A missing or simulated estimate never
+appears as a numeric zero. These choices leave execution prompts and billing limits unchanged.
+
+**Use BigQuery dry-run schemas** can supplement type and nullability hints when the returned schema matches
+every output. Turning it off drops the schema and keeps any matching scan estimate. Turning it back on
+waits for the next ordinary dry run. A single statement preview can supply a schema for that SELECT alone.
+Open **View estimate** during a preview to keep reading its details after releasing the preview keys.
+An edit, target change, session change or unverifiable statement removes stale evidence. The hints stay
+hidden when the session defaults are unknown. Script estimates, remote result estimates and ambiguous
+output lists cannot establish a schema for an individual SELECT.
+
+### Review a statement before running it
+
+On a connected tab, clear any selections and choose **Show Query Hints Now**. Next to a statement
+such as `SELECT 42`, choose **Run this statement**. Review the destination, starting position and
+complete SQL. Choose **Cancel** or press Escape to leave the query alone. Choosing **Run statement**
+continues through the usual read-only and safety checks. BigQuery also requires a fresh dry run.
+A change to the selection, tab, connection or settings cancels that approval. Start again on the
+intended tab. The action also stops if a safety check fails or the SQL contains directional
+controls that could rearrange the preview.
+
+In **Options › Text Editor › Query Hints › Statements**, **Run statement** starts on demand.
+Choose **Smart** to see Run on the statement at the caret or **Always** to see it on every eligible statement.
+With **Limit to** set to **Current statement**, even **Show Query Hints Now** keeps Run on the statement at the caret.
+Change the label to **Run** or include the statement kind. Compact and expanded previews both
+show all the SQL. **Only verified reads** limits the action to simple expressions without table or
+function dependencies. Turning it off also allows supported top-level reads and writes. Always
+review what a `WITH` clause feeds. The action shows the statement that consumes it.
+
+Run stays hidden when the session or statement scope is uncertain. A script with multiple SQL Server
+batches, a selection, an earlier context change or a required declaration can prevent an exact match.
+The action also skips statements with an attached `#Name` result marker or a direct reference to
+BigQuery's `@@dataset_id` or `@@dataset_project_id`. Use the regular execution command for those.
+If format on execute changes the text, choose the action again to review the new version.
+
+### Revisit a completed statement
+
+In **Options › Text Editor › Query Hints › Statements**, enable the hints you want before running SQL.
+After a successful run on one connection, look beside each supported statement. For example, after a
+SELECT you might see `Ran just now`, `Elapsed 42 ms`, `1 row returned` and **View retained results**. Choose each hint's
+visibility, level of detail and priority separately. The **Appearance** page limits how many fit on one line.
+
+| Statement hint | How to use it |
+| --- | --- |
+| Last run | Switch between relative time and the completion date and time. |
+| Execution duration | Show elapsed time in milliseconds or seconds, or let Varia choose the unit. |
+| Row count | Choose returned rows, affected rows or both. For truncated results, the detailed label shows how many rows Varia kept in memory. It can also show rows read from SQL Server or the total BigQuery reported. Windowed results use the BigQuery total without fetching pages. On SQL Server, the affected count can include changes made by triggers. An unknown count stays blank. |
+| View results | Return to the [retained grid](results-tools.md#output-travels-with-the-query), even after hiding output. Closing the grid removes the link. Timing and counts can remain. Choose separately whether to include truncated grids and counts. |
+| View query history | With [Query History](query-history.md#opening-query-history) recording on, **View in Query History** opens just this entry. Choose **Show all entries** to clear that filter. **Include whole-run summaries** also allows a link to the saved entry for an entire batch or script. |
+| View execution plan | Choose actual plans, estimates or both for SQL Server. Each link opens its retained snapshot in [Plan History](execution-plans.md#plan-history). A **Batch**, **Run** or **Estimate** prefix marks a whole submission. The label includes the batch and iteration by default. For BigQuery, choose **Check BigQuery plan** to look for [execution stages](bigquery.md#query-plan-stages--slot-timeline). The job ID option is independent of View BigQuery job. A job may have no stages. |
+| View BigQuery job | Choose **View BigQuery job** to fetch that job's details and open [Job History](bigquery.md#job-history) in My jobs. You can include the job ID in the label. |
+
+For several SELECTs, use the result number beside each statement. **Result 2 · View retained results** opens the
+second retained grid even if the two SELECTs have identical columns. The number refers to the grid in
+Results. BigQuery can deliver those grids in a different order from the statements. Use **Inspect Query
+Hints** to see all the links when several statements share a line.
+
+Turn on **Include whole-run summaries** separately for Last run, Execution duration, Row count, View results or View query history.
+Look for **Batch** on SQL Server or **Script** on BigQuery. Time belongs to the entire execution.
+The result picker lists each available grid with its line and column. A total requires complete coverage
+and comparable counts across the run. **Include verified child jobs** controls the BigQuery job links
+beside individual SELECTs. The script's own job link stays independent.
+
+Varia checks up to 16 SELECTs with explicit output lists, including SQL Server batches separated by
+unrepeated `GO`. Simple leading scalar declarations and SQL Server `SET NOCOUNT` are supported.
+Writes mixed with reads, branches, dynamic SQL, repeated batches and procedures prevent this mapping.
+Missing results, uncertain shapes or an incomplete BigQuery child listing can leave only a run summary.
+With actual or live plan collection on, a SQL Server batch can show a saved plan or history link without
+assigning result grids to individual statements.
+
+These links never run the query again or start recording history. An INSERT, UPDATE, DELETE or MERGE can show its time and affected rows
+without a grid link. When the editor can match every output of one SELECT to the result in order,
+**Use exact result metadata** on the General page lets returned types and nullability take precedence. Look for **Execution result**
+in the inspector. Turning this option off drops those details. Turning it back on applies to future runs.
+
+**Row count** and **View results** each have an **Include truncated results** switch. It also applies when
+the grid omits BigQuery columns or shortens individual cell values, even if it keeps every row. Inspect
+either hint for details. A grid with missing columns cannot supply types or nullability to the editor.
+
+Run hints last only in memory. Editing the text, changing targets or sessions, or starting another run can
+clear them. Undoing an edit cannot restore them. A selection must contain complete statements in the editor.
+Changing a BigQuery parameter clears the previous run hints, even when the SQL stays the same.
+Previews and sessions with uncertain defaults can have no run hints.
+If an earlier run changed the session in ways Varia cannot verify, use a new query tab for your next run.
+
+### Preview one common table expression
+
+Use **Show Query Hints Now** to reveal the preview beside a supported definition. The label includes
+the name and row limit, for example `Preview CTE sales · up to 100 rows`. Place the caret in
+the definition and choose **Preview CTE at Caret** or use **Inspect Query Hints** to choose a label.
+The review shows the target, the required earlier definitions and a generated SELECT with TOP in SQL
+Server or LIMIT in BigQuery. It leaves out the consuming statement, even when it writes data. Inspection
+creates no tab, runs no query or dry run and records no history.
+
+Set **Preview CTE data** separately under **Text Editor › Query Hints › Statements**. Choose a compact or
+expanded SQL review and a row limit from 1 to 1,000. A row limit does not cap BigQuery bytes scanned.
+A disconnected tab, an uncertain session, an open or unconfirmed transaction, a selection or an unverified
+table, view or function can limit a preview to inspection. Execution requires each referenced column to
+resolve to a single local input.
+Joins, set operations, duplicate output names and unresolved columns stay inspection-only. Recursive
+definitions, parameters and ambiguous table references can hide the preview entirely.
+
+For a verified, self-contained read, choose **Run preview** to submit the displayed SQL in Read-Only mode.
+It uses the source tab’s connection and replaces that tab’s output. Safety checks, billing limits and query
+history settings still apply. In BigQuery, both **Run preview** and the **Run** hint require a verified
+estimate before submitting the query. Cancel in the source tab or close
+its results as usual. Error lines refer to the generated SQL. Review again if you switch away from the editor,
+change the target or open another review while approval is pending.
+
+### Control what appears
+
+Right-click in the editor and open **Query Hints**. **Show Hints Now** temporarily reveals eligible hints
+for that editor. Press Escape, edit, leave the editor or use the command again to hide the temporary labels.
+Escape dismisses an active editor widget, Peek or a selection first.
+Use **Set Visibility for This Tab** for one kind, **Restore Inherited Visibility** to clear those choices,
+or **Toggle Hints for This Tab** to mute all kinds. Closing the tab or changing dialect clears the temporary
+choices. You can assign shortcuts in Keyboard Shortcuts.
+
+Under **Options › Text Editor › Query Hints** choose a general mode, set each hint independently and override
+it for either provider. The first explicit choice wins, in order from tab to provider to hint to general.
+Off stays off during reveal. On demand waits for reveal or a configured modifier hold. Current statement
+follows the caret. Always includes every eligible site within the configured limits. Selection and statement
+filters apply even during reveal. Turning off the master switch stops hint analysis and clears visible labels.
+
+Each edit clears the old hints immediately. With **Appearance › Wait for typing pause** on, set
+**General › Typing pause** to choose how long to wait after the last edit before checking for new hints.
+Turn it off to use the 100 ms minimum. Turning it back on restores your saved delay.
+
+Choose **Per-hint settings** to apply a preset across both providers, or target the overrides
+for one provider. Preview the changes and include existing customizations only when you want to change them.
+Undo a preset in the draft, or cancel to discard pending changes. If another option hides an edited field,
+**Modified** still lists its pending value and lets you revert it.
+The existing **Expand `*`** Quick Fix remains available independently.
+
+### Style the labels
+
+Open **Options › Text Editor › Query Hints › Appearance**. Under **Label defaults**, choose a style,
+font size and text opacity for inline hints and statement actions. **Soft fill** adds a faint tint
+behind the text by default. Other styles show **Middle dot** (`· tinyint`), **Angle marks** (`⟨tinyint⟩`),
+**Plain text** (`tinyint`) or **Brackets** (`[tinyint]`).
+
+**Show action icons** includes **Preview columns** and **Expand \***. Turning the icons off keeps
+the same actions available. If the inspector reports a full hint cache, close an editor you no longer
+need and choose **Inspect Query Hints** again.
+
+Under **Customize a hint**, select one kind to override any of those choices. **Inherit** follows the
+shared setting. Pick separate dark and light colors or enter a six-digit hex value such as `#265584`.
+Clear either field to follow that theme again. The previews show the requested font size and contrast
+against the built-in themes. The editor reduces oversized labels to fit the SQL line height.
+Aim for at least 4.5:1 and check the editor if you use a custom theme.
+
+**Reset appearance** clears just that hint's overrides and keeps its visibility.
+
+Under **Layout and visibility**, **Alignment** defaults to **Statement**. This lines up trailing output
+labels with position hints in `ORDER BY` and, in GoogleSQL, `GROUP BY` within each statement. Choose
+**Projection group** to align only consecutive outputs within each projection, **Editor** to align across
+queries in the editor, or **Off** to keep hints beside their expressions. Additional columns of labels
+line up where space allows. When alignment is on, **Maximum alignment gap** limits the space between SQL and labels.
+Turn off **Word Wrap** to use alignment. Lines with tabs or hints beside several expressions keep each
+label next to its expression. Multiple labels on the same output can still align.
+**Maximum hint width** defaults to 400 pixels. **Statement density** set to **Full** adds context
+to statement labels even when you choose **Brief** for individual result links.
+See [the settings reference](settings.md) for individual controls.
+
+### Check arguments and joins
+
+Use **Positional argument names** to see what each value supplies. In SQL Server,
+`SUBSTRING('Seattle', 2, 3)` uses 2 for the start and 3 for the length. In GoogleSQL,
+`SUBSTR('Seattle', 2, 3)` labels those positions `position` and `length`. Limit labels to literals,
+hide names that match the expression or choose built-ins, user-defined functions and procedures
+separately. Qualified functions and `EXEC` or `CALL` need one known, complete signature. Named or
+dynamic calls, uncertain overloads and unsupported built-ins can leave the arguments unlabelled.
+
+Use **Join relationship** to follow a declared foreign key (FK) from the referencing alias to the
+referenced alias. For example, `o.CustomerId = c.Id AND o.TenantId = c.TenantId` can match both
+columns of a composite key. A **Unique target** label requires a verified SQL Server unique key
+covering the referenced columns. A declared key alone cannot predict the number of returned rows.
+SQL Server keys that are disabled or untrusted appear as declared. BigQuery keys always appear as unenforced.
+
+**Partial composite key** works independently. If a query joins the same tables only on
+`o.CustomerId = c.Id`, the hint can show `FK also uses TenantId`. Choose missing names or a matched
+count. Hover or use **Inspect Query Hints** to preview the other comparison without changing the query.
+If the full comparison is too long, the warning stays visible without a preview. A partial join
+may be intentional. The editor needs a single unambiguous key and direct equality comparisons
+between two qualified tables. Casts, explicit collations, temporal queries, OR conditions and
+competing keys can hide the hint.
+
+### Review INSERT and set operations
+
+Use **INSERT destination** to see the name of the target beside each SELECT expression or VALUES item.
+In `INSERT INTO T (city) SELECT town FROM A UNION ALL SELECT place FROM B`, look beside `place`.
+`UNION #1 → town` maps it to the first output of the first branch. `→ INSERT city` identifies its destination.
+
+Add target numbers or table names, hide exact matches and choose whether to label the first VALUES row
+or all rows. **Set operation mapping** compares each branch with the first one. Choose which operators
+and branches to include, or show only mismatched names. A type on a branch describes that expression
+before the set operation combines inputs. An unknown wildcard width, a missing target list or unequal
+column counts can leave positions blank.
+
+When you leave out the column list, **Include omitted target lists** uses a plain local table
+declaration or verified SQL Server table order. Identity, hidden or generated columns and uncertain
+write rules can prevent a match. For a permanent BigQuery table, specify the columns explicitly.
+A shared table name never acts as the trace location for an individual omitted target.
+
+Under **Query Hints › Tracing**, choose caret, selection or command activation. **Trace Query Column**
+follows the focused column through proven inputs, set branches and destinations. **Inspect Column Trace**
+opens a list of linked locations for the current editor selection, even if focus is in Results.
+Moving focus away while the list loads cancels the popup. Use **Next Trace Hop** and
+**Previous Trace Hop** to navigate directly. **Return to Trace Origin**
+restores the starting selection. You can pin the highlight, limit the walk, hide sibling branches and
+change the highlight style. Escape, **Clear Column Trace** or an edit clears a pinned trace.
+
 ## Using IntelliSense
 
 - **Completion.** **Ctrl+Space**, or a provider trigger character such as `.` (and `` ` `` in GoogleSQL). Suggestions use the query tab's
@@ -260,10 +736,13 @@ when the bookmark takes the lightbulb’s place in the margin.
   automatic polling / non-preferred inside `EXISTS (SELECT * ...)`), then expands columns in
   ordinal order directly from the cached `language.lookup` Search Objects index (zero extra database round-trips) plus
   script-local `WITH` CTEs and derived tables. Multi-table joins prefix columns with aliases or disambiguated table
-  names; BigQuery `JOIN ... USING (...)` emits coalesced join keys once, unqualified and first (failing closed if a
-  later `ON`-joined table exposes a colliding column name); BigQuery `* EXCEPT (...)`
-  exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place; SQL Server `HIDDEN` temporal columns,
-  nested BigQuery `STRUCT` fields, and pseudo-columns are excluded; sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
+  names. In a BigQuery join, use `alias.*` to distinguish a table from a nested field path. The Quick Fix accepts a
+  multi-part BigQuery table path only for a single input with no conflicting field or range variable.
+  BigQuery `JOIN ... USING (...)` emits each shared key once, unqualified and first. Expansion needs an unambiguous
+  key on each side and stops if a later `ON` join introduces a conflicting column. BigQuery `* EXCEPT (...)`
+  exclusions and `* REPLACE (expr AS col)` substitutions are preserved in place. SQL Server `HIDDEN` temporal columns,
+  nested BigQuery `STRUCT` fields, and pseudo-columns are excluded. SQL Server expansion requires known hidden and
+  column-set status for every indexed column. Sparse `COLUMN_SET`, `PIVOT`/`UNPIVOT` (including
   after `JOIN ... ON` or `CROSS JOIN`), ambiguous multi-schema 1-part names, CTE/derived-table nesting deeper than 16
   levels (a CTE wrapping a derived table counts as two levels), and queries exceeding the 64-path lookup or 4,096-source
   traversal cap fail closed with a non-refreshable advisory; identifiers are quoted per dialect (`[col]` on SQL Server,
@@ -459,10 +938,10 @@ before promoting any SQL Server-specific assumption into the common contract.
 
 #### BigQuery / GoogleSQL CST/Doc-IR Formatter (`BigQueryFormatter`)
 
-Formats directly over the lossless `GoogleSqlParser` CST and Doc-IR (inline on the `lookup` lane) with fail-closed parse-failure policies (`skipStatement`, `casingOnly`, `abort`), per-statement verification fallback (recovering multi-statement scripts so a single unverified statement falls back verbatim while sibling statements still format), an execution-stack safety guard, range-boundary semicolon, trailing-newline, and mid-line trailing-whitespace preservation, sub-statement selections laid out when they parse on their own (a subquery) and otherwise given the token pass with a `partialStatementRange` conflict rather than a `parseError` span on valid SQL, selections that start or end inside a statement formatting only the complete statements they hold (as a range of their own) and keeping the cut part as written (a statement the formatter cannot parse there is reported, or aborts the format, under `parseFailurePolicy` as in a whole-document format; `casingOnly` cases the whole selection), code beside a range kept apart from it (a range that starts on the space after code keeps that space, and code after a range on its last line moves onto a line of its own, at that line's indent, when the range's layout ends in a line comment, such as one moved past a `;`), and an honest Layout-OFF in-place mode that applies AST-role casing, safe token normalizations, and AST-backed `colAliasAs`, `tableAliasAs`, and catalog-backed `qualifyColumns` passes (honoring `parseFailurePolicy` and skipping partial sub-statement ranges with a `partialStatementRange` conflict) without altering whitespace or newlines:
+Formats directly over the lossless `GoogleSqlParser` CST and Doc-IR (inline on the `lookup` lane) with fail-closed parse-failure policies (`skipStatement`, `casingOnly`, `abort`), per-statement verification fallback (recovering multi-statement scripts so a single unverified statement falls back verbatim while sibling statements still format), an execution-stack safety guard, range-boundary semicolon, trailing-newline, and mid-line trailing-whitespace preservation, sub-statement selections laid out when they parse on their own (a subquery) and otherwise given the token pass with a `partialStatementRange` conflict rather than a `parseError` span on valid SQL, selections that start or end inside a statement formatting only the complete statements they hold (as a range of their own) and keeping the cut part as written (a statement the formatter cannot parse there is reported, or aborts the format, under `parseFailurePolicy` as in a whole-document format; `casingOnly` cases the whole selection), code beside a range kept apart from it (a range that starts on the space after code keeps that space, one that starts on an empty line keeps it, up to `maxBlankLines` counted with the blank lines just above and below the range, and lays out at the indent of its first line of code past any comment lines (a selection of only blank lines keeps the part of the next line's indent it holds, and one that starts within the spaces of a blank line keeps the line break that ends them), in both dialects, and under Casing Only one that ends on the next line's indentation keeps its line breaks, and code after a range on its last line moves onto a line of its own, at that line's indent, when the range's layout ends in a line comment, such as one moved past a `;`), and an honest Layout-OFF in-place mode that applies AST-role casing, safe token normalizations, and AST-backed `colAliasAs`, `tableAliasAs`, and catalog-backed `qualifyColumns` passes (honoring `parseFailurePolicy` and skipping partial sub-statement ranges with a `partialStatementRange` conflict) without altering whitespace or newlines:
 
 - **AST-role casing (`[C]`):** Distinguishes `DATE(x)` (`fnCase`) from `CAST(x AS DATE)` (`typeCase`), restricts `fnCase` to built-in GoogleSQL functions and built-in namespaces (`SAFE.`/`NET.`/`KEYS.`/`AEAD.`/etc.) so case-sensitive user-defined functions (UDFs), TVFs, qualified calls, backticked names, and `CREATE [TEMP] FUNCTION` names stay as written, keeps `IS NULL`/`NOT NULL` on `kwCase`, supports `fnLikeKwCase` (`CAST`/`SAFE_CAST`/`EXTRACT`/`COALESCE`/`NULLIF`/`IF`), `STRUCT`/`ARRAY` types, `literalCase`, `asCase`, `hexLiteralCase`/`exponentCase`, `@@system_var`, and `insertedKwCase: 'matchPrevailing'`, while never altering backticked identifiers or JS UDF bodies.
-- **BigQuery-specific constructs & normalizations:** Pipe syntax (`|>` with `bqPipeLayout`, `bqPipeBreakOverN`, `bqPipeIndent`, `AGGREGATE ... GROUP BY`, `EXTEND`, `SET`, `WHERE`, `SELECT`, `ORDER BY`, `LIMIT`), `bqTrailingComma` (`preserve`/`add`/`remove`, never dropped when Layout-only runs without Normalize, conflict-reported alongside leading commas, suppressed adjacent to protected `-- fmt: skip`/`off` spans and template sentinels; a kept final comma that has its own comment takes a line of its own after a last item that ends in a line comment, and a `;` right after it takes its own line when that comment is a line comment, so each comment stays where the next pass reads it; `remove` also drops a final comma that has comments of its own, which stay beside the last item and lay the list out as the next pass reads them, except a comma with a comment above it on a line of its own, which stays), `bqTypeAliases` strictly in type positions only, `bqBackticks` (`preserve`/`always`/`perSegment`/`strip` with GoogleSQL reserved-word and hyphenated-project guards, never inventing dataset/project prefixes), `bqStringQuotes` (preserving triple-quoted and `r`/`b`/`rb`/`br` literals verbatim), `bqHashComments` (exempting `########`/`--------` banners and `#standardSQL`/`#legacySQL`/`# #Name` directives), `STRUCT<...>`/`ARRAY<...>`/`SELECT * EXCEPT`/`REPLACE`, `UNNEST ... WITH OFFSET`, `FOR SYSTEM_TIME AS OF` after a table's alias or before it, DDL `OPTIONS (...)` measured independently of `PARTITION BY`/`CLUSTER BY`, scripting blocks (`BEGIN...EXCEPTION...END`, `IF`, `LOOP`, `WHILE`, `FOR`, `REPEAT`, `CALL`, `DECLARE`), `PIVOT`/`UNPIVOT` operators (inline when they fit, otherwise broken and indented inside their parentheses; their columns are never qualified), `MATCH_RECOGNIZE` (each clause on its own line when it does not fit, pattern and definitions kept as written; for all three a comment after the closing parenthesis or above a final `;` that `finalOptional` drops does not break the parentheses), `MODEL`/`TABLE` TVF arguments (`ML.PREDICT(MODEL m, TABLE t)`), set operations with a mode (`INNER`, `FULL`/`LEFT [OUTER]`) and column matching (`BY NAME [ON (...)]`, `[STRICT] CORRESPONDING [BY (...)]`), and verbatim JS UDF bodies. A comment on its own line stays on its own line (a multi-line block comment too, its inner lines as written), also beside a clause keyword (`WHERE`, `FROM`, `JOIN`, `ON`, `WITH`, a final `;`), and so does a block comment that starts a line with code after it (`/* label */ expr`, which breaks the list or clause it is in, also before an aligned list's first row; an aligned list does not align rows where such a comment follows other text: before an alias, a value, a column type, a `CASE` result or an `ON` equality, or before a later item after a leading comma), so the next pass reads it the same way and the statement does not fall back; a multi-line block comment that starts on a line of code stays beside that code, one space after it (beside `AND` or `OR` inside a condition, the operand after it continues indented), and comments that share a line stay one space apart (a line comment after a block comment beside a leading comma or after a clause keyword under River takes `trailCommentGap`, as when both trailed the comma; under River the comments after each word of a clause keyword such as `ORDER BY` or `LEFT OUTER JOIN` share the keyword's line, or, when a line comment comes before another of them, move above the clause in their order), also before a `;` and at the end of the script (there, and above a final `;` that `finalOptional` drops, each block comment that `commentStyle: 'line'` turns into a line comment ends its line); a comment that ends the script keeps one blank line above it when the source had one or more; after a leading comma it prints beside the comma, spaced by `trailCommentGap` like a comment that already trailed it (a block comment by one space), also when another comment sits above the comma and in lists that print their commas inline (window `PARTITION BY`, `ROLLUP`, `PIVOT ... IN`, `DECLARE`) or keep the source's tokens (`ALTER TABLE` actions, utility statements), where a block comment there keeps the line break after it. A blank line that `maxBlankLines: 0` removes does not keep a list broken, so the next pass lays it out the same way. Under the layouts that keep the source's line breaks (`preserve` list layouts, `boolPos: preserve`, `commaPos: preserve`), a line break the formatter prints itself, after a multi-line block comment or below a trailing comma whose comments move above the next item, is not read as the source's, so a comment before or after a comma, `AND` or `OR` lays the list out the same way on the next pass; under `colLayout: preserve` a `SELECT` list that the formatter breaks onto the line after `SELECT` is laid out as the next pass reads it (a one-item list then takes `bqTrailingComma: 'add'`). A comment the next pass reads elsewhere does not change the layout either: one after a window's closing parenthesis (`OVER (...)`, `WINDOW w AS (...)`) does not break it, one above `CASE` does not decide whether it fits on one line, the last trailing comment of an aligned list that ends the statement prints after the `;` without lining the others up with it, and a statement's `;` (or a CTE's `,`) that carries its own comment after code ending in a line comment keeps its own line, so the next pass does not read that comment as the next statement's. A comment above a final `;` that `finalOptional` drops ends the script, also when blank lines separated them. A word the formatter drops (`OUTER`, `INNER`, `AS`) leaves its comments one space before the next word, an `ASC` with a comment above it is kept under `explicitAsc: 'omit'`, and a comment on an `OPTIONS` item's comma breaks the list as one ending the item does. A comment rewrite (`--c` to `-- c`, `#` to `--`, `/*c*/` to `/* c */`) is declared to verification once, however many candidate layouts emit the comment, so it never fails a valid statement. `CREATE SEARCH INDEX`, `CREATE VECTOR INDEX`, `CREATE ROW ACCESS POLICY` and reservation DDL format as utility statements (keyword casing and spacing, no layout). An external table's `WITH PARTITION COLUMNS` starts its own line, its column list laid out as a `CREATE TABLE`'s. BigQuery ML's `CREATE MODEL` clauses `TRANSFORM (...)`, `INPUT (...)`, `OUTPUT (...)` and named training queries (`AS (training_data AS (...), ...)`) get the same treatment, each on its own line, while the rest of the statement lays out as other `CREATE` statements do. `GRAPH_TABLE` and `WITH DIFFERENTIAL_PRIVACY` stay verbatim with a `parseError` span.
+- **BigQuery-specific constructs & normalizations:** Pipe syntax (`|>` with `bqPipeLayout`, `bqPipeBreakOverN`, `bqPipeIndent`, `AGGREGATE ... GROUP BY`, `EXTEND`, `SET`, `WHERE`, `SELECT`, `ORDER BY`, `LIMIT`), `bqTrailingComma` (`preserve`/`add`/`remove`, never dropped when Layout-only runs without Normalize, conflict-reported alongside leading commas, suppressed adjacent to protected `-- fmt: skip`/`off` spans and template sentinels; a kept final comma that has its own comment takes a line of its own after a last item that ends in a line comment, and a `;` right after it takes its own line when that comment is a line comment, so each comment stays where the next pass reads it; `remove` also drops a final comma that has comments of its own, which stay beside the last item and lay the list out as the next pass reads them, except a comma with a comment above it on a line of its own, which stays), `bqTypeAliases` strictly in type positions only, `bqBackticks` (`preserve`/`always`/`perSegment`/`strip` with GoogleSQL reserved-word and hyphenated-project guards, never inventing dataset/project prefixes), `bqStringQuotes` (preserving triple-quoted and `r`/`b`/`rb`/`br` literals verbatim), `bqHashComments` (exempting `########`/`--------` banners and `#standardSQL`/`#legacySQL`/`# #Name` directives), `STRUCT<...>` (also the empty `STRUCT<>()`)/`ARRAY<...>`/`SELECT * EXCEPT`/`REPLACE`, `UNNEST ... WITH OFFSET`, `FOR SYSTEM_TIME AS OF` after a table's alias or before it, DDL `OPTIONS (...)` measured independently of `PARTITION BY`/`CLUSTER BY`, scripting blocks (`BEGIN...EXCEPTION...END`, `IF`, `LOOP`, `WHILE`, `FOR`, `REPEAT`, `CALL`, `DECLARE`), `PIVOT`/`UNPIVOT` operators (inline when they fit, otherwise broken and indented inside their parentheses; their columns are never qualified), `MATCH_RECOGNIZE` (each clause on its own line when it does not fit, pattern and definitions kept as written; for all three a comment after the closing parenthesis or above a final `;` that `finalOptional` drops does not break the parentheses), `MODEL`/`TABLE` TVF arguments (`ML.PREDICT(MODEL m, TABLE t)`), set operations with a mode (`INNER`, `FULL`/`LEFT [OUTER]`) and column matching (`BY NAME [ON (...)]`, `[STRICT] CORRESPONDING [BY (...)]`, whose column list takes one column per line when it does not fit or a line comment ends a line in it), also as pipe operators (`|> LEFT UNION ALL CORRESPONDING (...)`), `GRAPH_TABLE (...)` (its graph query's tokens and spacing kept as written, each top-level clause such as `MATCH`, `WHERE` or `COLUMNS` on its own line when it does not fit, while a clause word after a `.` such as `a.filter` is a property; its names are never qualified), Dataform templates (a `${...}` after a space and a complete expression and before the end of a clause, as in `WHERE x = 1 ${when(incremental(), ...)}`, stays a template block beside the code rather than an operand (templates glued together are decided as one run), while one glued to a name (`events_${env}`), followed by an operand, or after `INTERVAL` and its count (an expression of any form) stays part of the expression; templates beside one another keep the space between them, or its absence; and a template block on its own line before a statement's `;` keeps that line), and verbatim JS UDF bodies. A comment on its own line stays on its own line (a multi-line block comment too, its inner lines as written), also beside a clause keyword (`WHERE`, `FROM`, `JOIN`, `ON`, `WITH`, a final `;`), and so does a block comment that starts a line with code after it (`/* label */ expr`, which breaks the list or clause it is in, also before an aligned list's first row; an aligned list does not align rows where such a comment follows other text: before an alias, a value, a column type, a `CASE` result or an `ON` equality, or before a later item after a leading comma), so the next pass reads it the same way and the statement does not fall back; a multi-line block comment that starts on a line of code stays beside that code, one space after it (beside `AND` or `OR` inside a condition, the operand after it continues indented), and comments that share a line stay one space apart (a line comment after a block comment beside a leading comma or after a clause keyword under River takes `trailCommentGap`, as when both trailed the comma; under River the comments after each word of a clause keyword such as `ORDER BY` or `LEFT OUTER JOIN` share the keyword's line, or, when a line comment comes before another of them, move above the clause in their order), also before a `;` and at the end of the script (there, and above a final `;` that `finalOptional` drops, each block comment that `commentStyle: 'line'` turns into a line comment ends its line); a comment that ends the script keeps one blank line above it when the source had one or more; after a leading comma it prints beside the comma, spaced by `trailCommentGap` like a comment that already trailed it (a block comment by one space), while a single line comment that ended an item's line after its comma (`b, -- PII`) stays beside that item (`, b  -- PII`), as does a block comment there that `commentStyle: 'line'` turns into a line comment, in aligned lists and River comma joins too, also when another comment sits above the comma and in lists that print their commas inline (window `PARTITION BY`, `ROLLUP`, `PIVOT ... IN`, `DECLARE`) or keep the source's tokens (`ALTER TABLE` actions, utility statements), where a block comment there keeps the line break after it. Under River a comment on its own line before `AND` or `OR` lines up with that keyword. Under `boolPos: 'after'` the operand after an `AND` or `OR` that ends its line is indented as one after a leading operator is, and an operator that a line comment, or a comment above it, puts on a line of its own starts that line with its operand. `respectFirstBreak` reads the source's break between a list's first two items, not the one the formatter puts after `SELECT` or `VALUES`, so a list it keeps on one line stays there on the next pass. A blank line that `maxBlankLines: 0` removes does not keep a list broken, so the next pass lays it out the same way. Under the layouts that keep the source's line breaks (`preserve` list layouts, `boolPos: preserve`, `commaPos: preserve`), a line break the formatter prints itself, after a multi-line block comment or below a trailing comma whose comments move above the next item, is not read as the source's, so a comment before or after a comma, `AND` or `OR` lays the list out the same way on the next pass; under `colLayout: preserve` a `SELECT` list that the formatter breaks onto the line after `SELECT` is laid out as the next pass reads it (a one-item list then takes `bqTrailingComma: 'add'`). A comment the next pass reads elsewhere does not change the layout either: one after a window's closing parenthesis (`OVER (...)`, `WINDOW w AS (...)`) does not break it, one above `CASE` does not decide whether it fits on one line, the last trailing comment of an aligned list that ends the statement prints after the `;` without lining the others up with it, and a statement's `;` (or a CTE's `,`) that carries its own comment after code ending in a line comment keeps its own line, so the next pass does not read that comment as the next statement's. A comment above a final `;` that `finalOptional` drops ends the script, also when blank lines separated them. A block comment between a function name, `UNNEST` or `GRAPH_TABLE` and its `(` keeps a space on both sides. A word the formatter drops (`OUTER`, `INNER`, `AS`) leaves its comments one space before the next word, an `ASC` with a comment above it is kept under `explicitAsc: 'omit'`, and a comment on an `OPTIONS` item's comma breaks the list as one ending the item does. A comment rewrite (`--c` to `-- c`, `#` to `--`, `/*c*/` to `/* c */`) is declared to verification once, however many candidate layouts emit the comment, so it never fails a valid statement. `CREATE SEARCH INDEX`, `CREATE VECTOR INDEX`, `CREATE ROW ACCESS POLICY` and reservation DDL format as utility statements (keyword casing and spacing, no layout). An external table's `WITH PARTITION COLUMNS` starts its own line, its column list laid out as a `CREATE TABLE`'s. BigQuery ML's `CREATE MODEL` clauses `TRANSFORM (...)`, `INPUT (...)`, `OUTPUT (...)` and named training queries (`AS (training_data AS (...), ...)`) get the same treatment, each on its own line, while the rest of the statement lays out as other `CREATE` statements do. `SELECT WITH DIFFERENTIAL_PRIVACY` stays verbatim with a `parseError` span.
 - **Anchors, semicolons & shared Doc-IR parity:** `whereAnchor`/`havingAnchor`/`qualifyAnchor` with top-level `OR` safety (`parenthesize`/`skip`), `whereAnchorScope` (`selectOnly`/`allDml`), safe `removeExisting`, `semicolons: 'finalOptional'` preserving all inter-statement, script-block, and non-EOF range semicolons, River alignment (including `QUALIFY` and `LIMIT`), tabs-for-indent / spaces-for-alignment discipline, `alignAs`/`alignEquals`/`alignOnEquals`/`alignDdl`/`alignCaseThen`/`alignTrailComments` with unified `maxAlignmentPadding` and `alignOutlierPolicy`, unary-minus guard (`a - -1`), and width-driven `IN`-list `fill`. Metadata-backed rewrite rules (`qualifyColumns`, `autoGenAliases`, and `identCase`) read a cached in-memory catalog assembled from connected BigQuery Search Objects metadata (`TryBuildBigQueryFormatCatalog`, strictly bounded to 8,192 table entries and 131,072 columns, skipping date-part/keyword argument positions, table qualifiers, and unknown/correlated column names) and report `requiresMetadata` when disconnected or unindexed.
 
 #### Formatter Studio, Workbench Commands, Detect Style & `.varia-format.json` Folder Trust

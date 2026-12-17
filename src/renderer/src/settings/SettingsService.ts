@@ -1,6 +1,6 @@
 import type { VariaApi } from '../../../shared/contracts'
 import { defaultSettings, settingDefs, type BooleanSettingKey, type SettingKey, type SettingsValues, type SettingValue } from '../../../shared/settings/catalog'
-import { settingsPatchSchema, settingsStateSchema, type SettingsPatch, type SettingsState } from '../../../shared/settings/schema'
+import { guardedSettingsPatchSchema, SettingsConflictError, settingsPatchSchema, settingsStateSchema, type SettingsExpected, type SettingsPatch, type SettingsState } from '../../../shared/settings/schema'
 import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
@@ -47,7 +47,7 @@ export class SettingsService extends SnapshotStore<SettingsSnapshot> implements 
 
   constructor(private readonly api: SettingsApi, initial: SettingsValues = defaultSettings) {
     super({ values: initial, revision: 0, loaded: false })
-    this.stored = initial
+    this.stored = Object.isFrozen(initial) ? initial : Object.freeze({ ...initial })
     let unsubscribe = () => {}
     try { unsubscribe = api.onSettingsChanged(state => this.accept(state)) } catch (error) { onUnexpectedError(error) }
     this.unsubscribe = unsubscribe
@@ -74,6 +74,8 @@ export class SettingsService extends SnapshotStore<SettingsSnapshot> implements 
   }
 
   get<K extends SettingKey>(key: K): SettingValue<K> { return this.getSnapshot().values[key] }
+  /** Main's last validated values without unsaved session toggles. Revision zero still holds the initial values. */
+  getStoredSnapshot(): SettingsValues { return this.stored }
   /**
    * Reads main's settings; later calls share a read that succeeded or is in flight, and the next call after a failure
    * reads again. Resolves to whether main's values are in: a failure keeps the defaults and is reported.
@@ -109,7 +111,7 @@ export class SettingsService extends SnapshotStore<SettingsSnapshot> implements 
     const current = this.getSnapshot()
     const parsed = value === undefined ? undefined : settingsStateSchema.safeParse(value)
     const state = parsed?.success && parsed.data.revision > current.revision ? parsed.data : undefined
-    if (state) this.stored = state.values
+    if (state) this.stored = Object.freeze(state.values)
     const values = this.session.size ? { ...this.stored, ...Object.fromEntries(this.session) } as SettingsValues : this.stored
     const next = { ...current, ...extra, values, revision: state?.revision ?? current.revision }
     const changed = next.revision !== current.revision || next.loaded !== current.loaded || next.warning !== current.warning
@@ -117,14 +119,21 @@ export class SettingsService extends SnapshotStore<SettingsSnapshot> implements 
     if (changed) this.publish(next)
   }
   /** Saves a patch through main and publishes main's answer; throws main's error, leaving the snapshot as it was. */
-  async update(patch: SettingsPatch): Promise<void> {
-    const parsed = settingsPatchSchema.safeParse(patch)
+  async update(patch: SettingsPatch, expected?: SettingsExpected): Promise<void> {
+    const parsed = expected === undefined ? settingsPatchSchema.safeParse(patch) : guardedSettingsPatchSchema.safeParse({ patch, expected })
     if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? 'The settings are not valid.')
-    const result = await this.api.updateSettings(parsed.data)
-    if (!result.ok) throw new Error(result.error)
+    const update = parsed.data
+    const keys = new Set(Object.keys('patch' in update ? update.patch : update) as SettingKey[])
+    const result = 'patch' in update ? await this.api.updateSettings(update.patch, update.expected) : await this.api.updateSettings(update)
+    if (!result.ok) {
+      if (expected && result.code === 'STALE' && 'conflicts' in result && Array.isArray(result.conflicts)
+        && result.conflicts.length > 0 && result.conflicts.length <= keys.size && result.conflicts.every(key => keys.has(key))
+        && new Set(result.conflicts).size === result.conflicts.length) throw new SettingsConflictError(result.conflicts)
+      throw new Error(result.error)
+    }
     const state = settingsStateSchema.safeParse(result.value)
     if (!state.success) throw new Error('Main sent settings this version does not support.')
-    for (const key of Object.keys(parsed.data)) this.session.delete(key as SettingKey)
+    for (const key of keys) this.session.delete(key)
     this.accept(state.data)
   }
   /**

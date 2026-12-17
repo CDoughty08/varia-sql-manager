@@ -82,6 +82,7 @@ internal static partial class BigQueryChecks
             var heldSession = harness.Service.BigQuery.Session(expiredTabId, bqConn);
             heldSession.Id = "sess-expired-eu";
             heldSession.Location = "US";
+            heldSession.SetDefaults(null, null, false);
             var expiredAttempts = new List<JsonNode>();
             harness.Fake.On("POST", BigQueryFake.Jobs, req =>
             {
@@ -118,9 +119,13 @@ internal static partial class BigQueryChecks
 
             // Repeat with already-cached dataset location: hits DatasetLocations cache with 0 extra GET /datasets calls.
             expiredAttempts.Clear();
+            expiredArgs["sql"] = "SELECT * FROM orders";
+            expiredArgs["hintEvidence"] = "schema";
             var expCached = await harness.Call("bigquery.dryRun", expiredArgs);
             var getsAfterCached = harness.Fake.To(BigQueryFake.Datasets).Count();
             check(expCached.Code == "ok" && expiredAttempts.Count == 2
+                && expCached.Result.GetProperty("sessionFallback").GetBoolean() && !expCached.Result.TryGetProperty("fallback", out _)
+                && !expCached.Result.TryGetProperty("contextEpoch", out _) && !expCached.Result.TryGetProperty("schema", out _)
                 && expiredAttempts[1]["jobReference"]?["location"]?.GetValue<string>() == "EU"
                 && getsAfterCached == getsAfterUncached,
                 $"bigquery.dryRun expired-session retry reuses cached cross-region dataset location with 0 extra GETs: {expCached.Code} loc1={expiredAttempts.LastOrDefault()?["jobReference"]?["location"]} extraGets={getsAfterCached - getsAfterUncached}");
@@ -229,5 +234,6 @@ internal static partial class BigQueryChecks
         check(sqlServer.Code == "UNSUPPORTED_PROVIDER" && closed.Code is "UNSUPPORTED_PROVIDER" or "NOT_CONNECTED" && harness.Fake.To(BigQueryFake.Jobs).Count() == jobs,
             $"bigquery.dryRun on a handle that is not BigQuery's, or one closed, dry-runs nothing: {sqlServer.Code} {closed.Code}");
         Clean(check, harness.Fake, "bigquery.dryRun");
+        await EstimateEvidenceAsync(check, key);
     }
 }

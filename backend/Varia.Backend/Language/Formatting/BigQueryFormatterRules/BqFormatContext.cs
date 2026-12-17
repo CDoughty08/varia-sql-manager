@@ -193,13 +193,18 @@ internal sealed class BqFormatContext
     /// <summary>True when <paramref name="text"/> is a <c>-- fmt: skip</c>, <c>-- fmt: off</c>, or template block (<c>{% %}</c>, <c>{# #}</c>, Dataform block) sentinel.</summary>
     public bool IsProtectedSpanSentinel(string text) => IsProtectedSpanSentinelText(text, SentinelPrefix);
 
-    /// <summary>True when <paramref name="text"/> is a block-comment template/directive sentinel (<c>_JB_</c>, <c>_JC_</c>, <c>_DFB_</c>, <c>_OFF_</c>, <c>_SKIP_</c>) that commas and boolean operators must never cross.</summary>
+    /// <summary>
+    /// True when <paramref name="text"/> is a block-comment template/directive sentinel (<c>_JB_</c>, <c>_JC_</c>, <c>_DFB_</c>,
+    /// <c>_OFF_</c>, <c>_SKIP_</c>, and a Dataform <c>${...}</c> after a complete expression, <c>_DFE_</c>) that commas and boolean
+    /// operators must never cross.
+    /// </summary>
     public bool IsTemplateBlockSentinel(string text) =>
         !string.IsNullOrEmpty(SentinelPrefix)
         && text.Contains(SentinelPrefix, StringComparison.Ordinal)
         && (text.Contains("_JB_", StringComparison.Ordinal)
             || text.Contains("_JC_", StringComparison.Ordinal)
             || text.Contains("_DFB_", StringComparison.Ordinal)
+            || text.Contains("_DFE_", StringComparison.Ordinal)
             || text.Contains("_OFF_", StringComparison.Ordinal)
             || text.Contains("_SKIP_", StringComparison.Ordinal));
 
@@ -211,7 +216,8 @@ internal sealed class BqFormatContext
             || text.Contains("_JB_", StringComparison.Ordinal)
             || text.Contains("_JC_", StringComparison.Ordinal)
             || text.Contains("_JE_", StringComparison.Ordinal)
-            || text.Contains("_DFB_", StringComparison.Ordinal));
+            || text.Contains("_DFB_", StringComparison.Ordinal)
+            || text.Contains("_DFE_", StringComparison.Ordinal));
 
     private static bool IsTemplateSentinelText(string text, string sentinelPrefix) =>
         !string.IsNullOrEmpty(sentinelPrefix)

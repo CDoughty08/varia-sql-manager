@@ -52,6 +52,8 @@ export interface QuickInputAnchor {
   getBoundingClientRect(): { readonly left: number; readonly right: number; readonly bottom: number }
 }
 export interface QuickPickOptions<T extends QuickPickItem> {
+  /** Allows the editor that opened a picker to retain a temporary reveal while focus is inside it. */
+  readonly purpose?: 'commands' | 'queryHints'
   readonly ariaLabel: string
   readonly placeholder: string
   readonly title?: string
@@ -179,6 +181,7 @@ export class QuickInputService extends SnapshotStore<QuickInputView> implements 
     super({ visible: false, session: 0, ariaLabel: '', placeholder: '', noun: '', prefix: '', rows: [], activeIndex: -1, busy: false, loading: false, input: { value: '', selection: 'end', version: 0 } })
   }
   get visible(): boolean { return !!this.current }
+  get purpose() { return this.current?.options.purpose }
   /** The text in the input, prefix included. */
   get value(): string { return this.current?.value ?? '' }
 

@@ -39,7 +39,13 @@ describe('native context menu template', () => {
       'Insert Snippet… (click)', 'Surround With… (click)', 'Quick Fix… (click, Cmd+.)', '---',
       'Connection >', '  Connect… (click)', '  Disconnect (click)', '  Disconnect All Queries (click)', '  Reconnect… (click)', '  ---', '  Change Connection… (click)', '  Environment… (click)', '---',
       'Go To Definition (click, F12)', 'Peek Definition (click, Alt+F12)', 'Open Definition in Peek Tab (click)', '---',
-      'Execute (click, F5, disabled)', 'Execute Current Statement (click, Cmd+Shift+Enter)', 'Cancel Executing Query (click)', 'Parse (click, Cmd+Alt+F5)', 'Display Estimated Execution Plan (click, Cmd+L)', 'Display Estimated Plan in Query Session (click)', '---', 'Cut (role cut, Cmd+X, disabled)', 'Copy (role copy, Cmd+C)', 'Paste (role paste, Cmd+V)', '---', 'Toggle Brackets (click, Cmd+[)', 'Move Commas to Front (click)', 'Move Commas to End (click)', 'Format Document (click, Ctrl+Shift+F)', 'Format With Profile… (click)', '---',
+      'Execute (click, F5, disabled)', 'Execute Current Statement (click, Cmd+Shift+Enter)', 'Cancel Executing Query (click)', 'Parse (click, Cmd+Alt+F5)', 'Display Estimated Execution Plan (click, Cmd+L)', 'Display Estimated Plan in Query Session (click)', '---',
+      'Query Hints >', '  Inspect Query Hints (click)', '  Show Hints Now (click)', '  Preview CTE at Caret (click)', '  ---',
+      '  Trace Query Column (click)', '  Inspect Column Trace… (click)', '  Next Trace Hop (click)',
+      '  Previous Trace Hop (click)', '  Return to Trace Origin (click)', '  Clear Column Trace (click)', '  ---',
+      '  Toggle Hints for This Tab (click)', '  Set Visibility for This Tab… (click)', '  Hide This Kind… (click)',
+      '  Restore Inherited Visibility (click)', '  ---', '  Configure This Hint… (click)', '---',
+      'Cut (role cut, Cmd+X, disabled)', 'Copy (role copy, Cmd+C)', 'Paste (role paste, Cmd+V)', '---', 'Toggle Brackets (click, Cmd+[)', 'Move Commas to Front (click)', 'Move Commas to End (click)', 'Format Document (click, Ctrl+Shift+F)', 'Format With Profile… (click)', '---',
       'Command Palette… (click, Cmd+Shift+P)'
     ])
     const all = (items: readonly MenuItemConstructorOptions[]): MenuItemConstructorOptions[] => items.flatMap(item => [item, ...Array.isArray(item.submenu) ? all(item.submenu) : []])

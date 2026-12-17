@@ -36,9 +36,10 @@ import {
   wireBigQueryParameterBlockHandler
 } from '../src/renderer/src/bigquery/BigQueryParameterService'
 import { NotificationService } from '../src/renderer/src/core/notifications'
-import { BigQueryCostHygieneService } from '../src/renderer/src/bigquery/BigQueryCostHygieneService'
+import { BigQueryCostHygieneService, type BigQueryCostHygieneDeps } from '../src/renderer/src/bigquery/BigQueryCostHygieneService'
+import { SqlQuickFixService } from '../src/renderer/src/editor/sql-quick-fixes'
 import { BigQueryCostService, costOptOut } from '../src/renderer/src/services/bigquery-cost'
-import { QueryService } from '../src/renderer/src/services/queries'
+import { QueryService, type QueryState } from '../src/renderer/src/services/queries'
 import { RemoteViews } from '../src/renderer/src/results/remote-views'
 import { defaultSettings } from '../src/shared/settings/catalog'
 
@@ -314,6 +315,57 @@ describe('BigQuery free Cost-Hygiene analyzer (Section 6.3)', () => {
 
     const filtered = await analyzeBigQueryCostHygiene('SELECT id FROM analytics.big_part WHERE _PARTITIONDATE = "2026-01-01"', { project: 'proj', dataset: 'analytics' }, lookup)
     expect(filtered).toEqual([])
+  })
+
+  it('keeps wide-table warnings but only offers edits for supported star shapes', async () => {
+    const catalog = makeLookup({
+      'proj.ds.a': { object: { name: 'a', kind: 'bqTable', detailed: true, bytes: 100 * MiB }, columns: wideColumns },
+      'proj.ds.b': { object: { name: 'b', kind: 'bqTable', detailed: true }, columns: ['event_date', 'k'] },
+      'proj.ds.c': { object: { name: 'c', kind: 'bqTable', detailed: true }, columns: ['k'] },
+      'proj.other.a': { object: { name: 'a', kind: 'bqTable', detailed: true }, columns: ['other_id'] }
+    })
+    const nested = ' FROM proj.ds.a CROSS JOIN (proj.ds.b JOIN proj.ds.c USING (k))'
+    for (const [sql, editable] of [
+      ['SELECT *' + nested, false],
+      ['SELECT a.*' + nested, true],
+      ['SELECT * FROM proj.ds.a JOIN proj.ds.b USING (event_date)', true],
+      ['SELECT * REPLACE () FROM proj.ds.a', false],
+      ['SELECT * REPLACE (1 AS tenant_id) FROM proj.ds.a', true],
+      ['SELECT * FROM proj.ds.a CROSS JOIN proj.other.a', false],
+      ['SELECT * FROM proj.ds.a AS x CROSS JOIN proj.other.a AS y', true]
+    ] as const) {
+      const hints = await analyzeBigQueryCostHygiene(sql, {}, catalog)
+      expect(hints.map(h => [h.code, !!h.starSite]), sql).toEqual([['select-star-wide', editable]])
+    }
+  })
+
+  it('distinguishes implicit UNNEST from a same-named wide catalog table', async () => {
+    const catalog = makeLookup({
+      'proj.ds.sales': { object: { name: 'sales', kind: 'bqTable', detailed: true }, columns: ['items', 'items.id', 'items.price'] },
+      'proj.sales.items': { object: { name: 'items', kind: 'bqTable', detailed: true, bytes: 100 * MiB }, columns: wideColumns }
+    })
+    for (const [source, editable] of [
+      ['proj.ds.sales', false], ['proj.ds.sales AS SaLeS', false],
+      ['proj.ds.sales AS `sal\\x65s`', false], ['proj.ds.sales AS orders', true]
+    ] as const) {
+      for (const sql of [
+        `SELECT i.* FROM ${source}, sales.items AS i`,
+        `SELECT ARRAY(SELECT AS STRUCT i.* FROM sales.items AS i) FROM ${source}`
+      ]) {
+        const hints = await analyzeBigQueryCostHygiene(sql, { project: 'proj' }, catalog)
+        expect(hints.map(h => [h.code, !!h.starSite]), sql).toEqual(editable ? [['select-star-wide', true]] : [])
+      }
+    }
+  })
+
+  it('limits the wide advisory to the unambiguous statement after an escaped identifier', async () => {
+    const catalog = makeLookup({
+      'proj.ds.orx64ers': { object: { name: 'orx64ers', kind: 'bqTable', detailed: true, bytes: 100 * MiB }, columns: wideColumns }
+    })
+    const sql = 'SELECT * FROM `proj.ds.or\\x64ers`; SELECT * FROM `proj.ds.orx64ers`'
+    const hints = await analyzeBigQueryCostHygiene(sql, { project: 'proj' }, catalog)
+    expect(hints.map(h => [h.code, !!h.starSite])).toEqual([['select-star-wide', true]])
+    expect(hints[0].span.start).toBe(sql.lastIndexOf('*'))
   })
 
   it('skips struct wildcards (payload.*) and small tables below byte thresholds', async () => {
@@ -681,16 +733,18 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     expect(await analyzeBigQueryCostHygiene(fourPart, { project: 'proj', dataset: 'analytics' }, lookup)).toEqual([])
   })
 
-  it('routes Expand SELECT * on >200-column tables through confirmation and notifies on failure', async () => {
+  function wideTableAdvisory(sql: string) {
     const wide210 = Array.from({ length: 210 }, (_, i) => ({ name: `col_${i}`, kind: 'bqColumn' as const, type: 'STRING', nullable: true }))
-    const sql = 'SELECT * FROM analytics.huge_table'
-    let modelText = sql
-    const confirmExpandStar = vi.fn(async () => 'cancelled')
+    let modelText = sql, execution = 0, state: QueryState = {}
+    let changed!: () => void
+    let approve: (() => void) | undefined
     const notify = vi.fn()
     const applyEdits = vi.fn()
     const model = {
       uri: { toString: () => 'file:///tab-1.sql' },
       getValue: () => modelText,
+      getLanguageId: () => 'googlesql',
+      getValueLength: () => modelText.length,
       getVersionId: () => 1,
       isDisposed: () => false,
       onDidChangeContent: () => ({ dispose: () => {} }),
@@ -704,7 +758,10 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
       providerId: 'bigquery',
       options: { provider: 'bigquery', project: 'proj' }
     }
-    const service = new BigQueryCostHygieneService({
+    const editor = { getModel: () => model, pushUndoStop: vi.fn(), executeEdits: applyEdits }
+    const deps: BigQueryCostHygieneDeps = {
+      queries: { getSnapshot: () => ({ 'tab-1': state }), executionVersion: () => execution, sessionLocation: () => undefined,
+        subscribe: fn => { changed = fn; return () => {} } },
       api: {
         languageLookup: async () => ({
           ok: true,
@@ -741,16 +798,33 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
         MarkerSeverity: { Hint: 1, Info: 2, Warning: 4, Error: 8 } as never,
         editor: {
           setModelMarkers: () => {},
-          getEditors: () => []
+          getEditors: () => [editor]
         } as never
       } as never,
-      confirmExpandStar,
       notify
+    }
+    const quick = new SqlQuickFixService({
+      api: deps.api, documents: deps.documents, connections: deps.connections, monaco: deps.monaco,
+      notify: toast => { approve = toast.actions?.[0].run }
     })
+    const confirmExpandStar = vi.fn((args: object) => quick.runExpandStarConfirm(args))
+    const service = new BigQueryCostHygieneService({ ...deps, confirmExpandStar })
+    return {
+      service, confirmExpandStar, notify, applyEdits,
+      replace(text: string) { modelText = text },
+      approve() { expect(approve).toBeDefined(); approve!() },
+      execute(next: QueryState) { execution++; state = next; changed() },
+      dispose() { service.dispose(); quick.dispose() }
+    }
+  }
 
+  it('routes Expand SELECT * on >200-column tables through confirmation and notifies on failure', async () => {
+    const { service, confirmExpandStar, notify, applyEdits, replace, dispose } = wideTableAdvisory('SELECT * FROM analytics.huge_table')
+    const first = await service.refreshTab('tab-1')
     const hints = await service.refreshTab('tab-1')
     const starHint = hints.find(h => h.code === 'select-star-wide')!
     expect(starHint).toBeDefined()
+    expect(starHint).toBe(first.find(h => h.code === 'select-star-wide'))
 
     // >200 columns MUST go through confirmExpandStar, NOT blindly splice!
     const expanded = await service.expandStarHint('tab-1', starHint)
@@ -759,11 +833,28 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     expect(applyEdits).not.toHaveBeenCalled()
 
     // Changed SQL with no star notifies user instead of failing silently
-    modelText = 'SELECT 1'
+    replace('SELECT 1')
     const failed = await service.expandStarHint('tab-1', starHint)
     expect(failed).toBe(false)
     expect(notify).toHaveBeenCalledTimes(1)
-    service.dispose()
+    dispose()
+  })
+
+  it.each(['huge_table', 'analytics.huge_table'])('retires the wide-table action and pending toast after a session change for %s', async table => {
+    const fx = wideTableAdvisory(`SELECT * FROM ${table}; SET @@dataset_id = 'other'`)
+    const first = await fx.service.refreshTab('tab-1')
+    const hint = first.find(h => h.code === 'select-star-wide')!
+    expect(hint).toBeDefined()
+    await fx.service.expandStarHint('tab-1', hint)
+    fx.execute({ bigQuerySession: { connectionId: 'conn-1',
+      info: { defaultDataset: 'other', tempTableCount: 0, tempTables: [], transaction: 'none' } } })
+    fx.approve()
+    expect(fx.applyEdits).not.toHaveBeenCalled()
+    expect(fx.service.getSnapshot().has('tab-1')).toBe(false)
+    expect(await fx.service.expandStarHint('tab-1', hint)).toBe(false)
+    expect(await fx.service.refreshTab('tab-1')).toEqual([])
+    expect(fx.confirmExpandStar).toHaveBeenCalledOnce()
+    fx.dispose()
   })
 
   it('invalidates cached dry-run estimate bytes when parameter values change', async () => {
@@ -1605,6 +1696,20 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
     params.dispose()
     notifications.dispose()
     events.dispose()
+  })
+
+  it('bounds the source scans of repeated qualified wildcards without dropping other statements', async () => {
+    const lookup = makeLookup({
+      'proj.ds.t0': {
+        object: { name: 't0', kind: 'bqTable', detailed: true, bytes: 200 * MiB },
+        columns: Array.from({ length: 16 }, (_, i) => 'c' + i)
+      }
+    })
+    const stars = Array.from({ length: 300 }, () => 'a0.*').join(', ')
+    const sources = Array.from({ length: 300 }, (_, i) => 'ds.t0 a' + i).join(', ')
+    const script = 'SELECT ' + stars + ' FROM ' + sources + '; SELECT * FROM ds.t0'
+    const result = await analyzeBigQueryCostHygieneResult(script, { project: 'proj', dataset: 'ds' }, lookup)
+    expect(result.hints.filter(h => h.code === 'select-star-wide').map(h => h.span.start)).toEqual([script.lastIndexOf('*')])
   })
 
   it('caps cost-hygiene hints at 200 on a 4,000-statement script and preserves exact totalHints', async () => {
