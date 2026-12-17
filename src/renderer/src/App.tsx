@@ -626,8 +626,8 @@ export default function App() {
     modalGuardRef.current = guard
     return () => { modalGuardRef.current = null; guard.dispose() }
   }, [])
-  // Dialogs over the main window (MultiExecuteDialog, a cost prompt that belongs to no tab, Disconnect, Recovery, etc.; a
-  // query's own cost prompt shows over its editor, in its window, instead): one opened while
+  // Dialogs over the main window (a safety, Run Mode or cost prompt that belongs to no tab, Disconnect, Recovery, etc.; a
+  // query's own prompts show over its editor, in its window, instead): one opened while
   // working in any popout (panel or OS query window) brings the main window to the front so the popout never looks frozen.
   // Watch direct modal containers (subtree: false) in SQL Workbench so grid scroll & editor DOM churn never sweeps the DOM.
   useEffect(() => {

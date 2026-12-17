@@ -6,7 +6,7 @@ import BigQueryCostPrompt, { QueryCostPrompt, useTabCostPrompt } from '../src/re
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { CostPromptService } from '../src/renderer/src/services/bigquery-cost-prompt'
-import { focusQueryCostPrompt } from '../src/renderer/src/cost-prompt-focus'
+import { focusQueryPrompt } from '../src/renderer/src/query-prompt-focus'
 import type { CostPromptAnswer, CostPromptRequest } from '../src/renderer/src/services/bigquery-cost'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -347,12 +347,12 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
     expect(document.activeElement).toBe(elsewhere)
     expect(status.textContent).toBe('Query t1: Run this query? Waiting for cost confirmation.')
     // Ctrl+Tab or Go to Query focuses the query: its editor is inert, so the prompt takes focus (SqlEditorHost.focusText).
-    expect(focusQueryCostPrompt(view.host())).toBe(true)
+    expect(focusQueryPrompt(view.host())).toBe(true)
     expect(document.activeElement).toBe(button(view.form()!, 'Cancel'))
     await act(async () => { button(view.form()!, 'Cancel').click() })
     await expect(answer).resolves.toEqual({ run: false })
     expect(status.textContent).toBe('')
-    expect(focusQueryCostPrompt(view.host())).toBe(false)
+    expect(focusQueryPrompt(view.host())).toBe(false)
   })
 
   it('takes focus from a popover its output opened (a column filter), which carries the query as its owner', async () => {

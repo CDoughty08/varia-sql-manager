@@ -330,7 +330,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   `BEGIN ... END`, `WHILE`, `TRY ... CATCH`, labeled BigQuery blocks, tautological `WHERE` predicates, `OUTPUT INTO`, and
   `SELECT ... INTO`) with `#temp` / `@table` exemptions (`##globalTemp` stays guarded) and fail-closed `unparsed` results.
   `SafetyGuardService` and `multiExecute` evaluate per-target connection environments before dispatching `query.execute` or
-  `query.executeMulti` (via `SafetyGuardDialog`, focusing `Cancel` on `Production`). When a tab is locked Read-Only
+  `query.executeMulti`, asking through `SafetyPromptService`: a query tab's confirmation shows over its own editor
+  (`QuerySafetyPrompt`), focusing `Cancel` on `Production`, and keeps the typed-name confirmation when the query moves to
+  another window (`SafetyGuardDialog` is the main-window modal for a tab that cannot show it). When a tab is locked Read-Only
   (`ReadOnlyLockChip` or connection `readOnly` default), `query.execute` and `query.executeMulti` also enforce
   `readOnly?: boolean` inside the backend (`READ_ONLY_VIOLATION` via `StatementSafetyClassifier` on SQL Server and
   `GoogleSqlScanner.InspectReadOnlyScript` + free `dryRun` + child-job audit on BigQuery), while `QueryBar` surfaces
@@ -1347,12 +1349,14 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
     presses, modals, menus, and `CloseWatcher`.
   - **Tier 3 (Empty or unusable surfaces):** Render centered `InlineError` inside the empty surface until it recovers.
-  - **A question one document must answer before its work goes on** (a query's BigQuery cost prompt, `QueryCostPrompt`):
-    draw it in that document, absolutely over its editor and output (`SubDialog` `inline`, `.document-prompt-layer` in
-    `.query-split-host`), and make what it covers `inert`. It goes with the document into any window and shifts nothing.
-    It is never `aria-modal`, which would hold every window's keys (`modalOpen`), make the whole window inert
-    (`guardModals`) and raise the main window (`watchModals` in `App.tsx`); it takes focus only when focus is with its
-    document.
+  - **A question one document must answer before its work goes on** (a query's safety confirmation, Run Mode prompt or
+    BigQuery cost prompt: `QueryPrompts` in `query-prompts.tsx`): draw it in that document, absolutely over its editor and
+    output (`SubDialog` `inline` or `MultiExecuteDialogModal` `inline`, `.document-prompt-layer` in `.query-split-host`),
+    and make what it covers `inert`. Queue it per tab (`TabPromptQueue`, `CostPromptService`), so a run in one query
+    never waits unseen behind another's prompt. It goes with the document into any window and shifts nothing. It is never
+    `aria-modal`, which would hold every window's keys (`modalOpen`), make the whole window inert (`guardModals`) and
+    raise the main window (`watchModals` in `App.tsx`); it takes focus only when focus is with its document
+    (`useQueryPromptFocus`).
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
     `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.

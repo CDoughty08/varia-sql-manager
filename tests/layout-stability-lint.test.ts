@@ -59,15 +59,24 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toMatch(/^\.query-bar \{[^}]*\bheight: var\(--varia-bar\);[^}]*\bflex-shrink: 0;/m)
   })
 
-  it("draws a query's BigQuery cost prompt over its own editor and output, never in flow or over the whole window", () => {
+  it("draws a query's own prompts (BigQuery cost, safety, Run Mode) over its editor and output, never in flow or over the whole window", () => {
     // In the query's .query-split-host, after .query-split (which waits inert behind it), so it shifts no layout, goes
-    // with its query into an OS query window, and leaves the Query Bar's Cancel usable (docs/bigquery.md, Cost).
+    // with its query into an OS query window, and leaves the Query Bar's Cancel usable (docs/popout-windows.md).
     const split = read('src', 'renderer', 'src', 'results', 'QuerySplit.tsx')
     expect(split).toMatch(/<div className="query-split" data-position=\{preferred\} inert=\{visible && asking \? true : undefined\}/)
-    expect(split).toMatch(/\{visible && <QueryCostPrompt tabId=\{tabId\} name=\{name\} host=\{host\} \/>\}\s*<\/div>\s*\}\s*$/)
+    expect(split).toMatch(/\{visible && <QueryPrompts tabId=\{tabId\} name=\{name\} host=\{host\} \/>\}\s*<\/div>\s*\}\s*$/)
+    const prompts = read('src', 'renderer', 'src', 'query-prompts.tsx')
+    for (const each of ['QuerySafetyPrompt', 'QueryRunModePrompt', 'QueryCostPrompt']) expect(prompts).toContain(`<${each} tabId={tabId} name={name} host={host} />`)
     // Inline: not a portal, not aria-modal (which would hold every window's keys and inert the whole window).
     const prompt = read('src', 'renderer', 'src', 'BigQueryCostPrompt.tsx')
     expect(prompt).toMatch(/<ActivePrompt active=\{activeOf\(shown\)\} inline /)
+    const safety = read('src', 'renderer', 'src', 'safety', 'SafetyGuardDialog.tsx')
+    expect(safety).toMatch(/<ActiveSafetyPrompt key=\{shown\.id\} [^>]*\binline \/>/)
+    const runMode = read('src', 'renderer', 'src', 'dialogs', 'MultiExecuteDialog.tsx')
+    expect(runMode).toMatch(/<MultiExecuteDialogModal key=\{shown\.id\} [^>]*\binline\b/)
+    expect(runMode).toContain("aria-modal={inline ? undefined : 'true'}")
+    expect(runMode).toContain("<div className={inline ? 'document-prompt-layer' : 'modal-backdrop'}>")
+    expect(runMode).toContain('return inline ? dialog : createPortal(dialog, ownerDocument.body)')
     const dialog = read('src', 'renderer', 'src', 'dialogs', 'SubDialog.tsx')
     expect(dialog).toContain("aria-modal={inline ? undefined : 'true'}")
     expect(dialog).toMatch(/if \(inline\) return <div className="document-prompt-layer"/)
@@ -78,7 +87,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toMatch(/^\.query-split \{[^}]*\bisolation: isolate;/m)
     // Coming back to a waiting query focuses its prompt, not the inert editor behind it.
     const host = read('src', 'renderer', 'src', 'editor-groups', 'SqlEditorHost.ts')
-    expect(host).toMatch(/if \(focusQueryCostPrompt\(element\.closest\('\.query-split-host'\)\)\) return true\s*focusWindowOf\(element\)\s*editor\.focus\(\)/)
+    expect(host).toMatch(/if \(focusQueryPrompt\(element\.closest\('\.query-split-host'\)\)\) return true\s*focusWindowOf\(element\)\s*editor\.focus\(\)/)
   })
 
   it('clips the dock shells and the editor\'s slot, which never scroll, in styles.css', () => {

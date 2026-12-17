@@ -4,7 +4,7 @@ import { observeResize, windowOf } from '../core/windows'
 import { focusOutput } from '../contributions/output-focus'
 import Icon from '../Icon'
 import OutputPane, { OutputAnnouncer } from './OutputPane'
-import { QueryCostPrompt, useTabCostPrompt } from '../BigQueryCostPrompt'
+import { QueryPrompts, useQueryPromptWaiting } from '../query-prompts'
 import type { OutputPosition } from './output-split'
 
 /** The same constraints as .query-split. A short editor yields only after the output has shrunk to its toolbar. */
@@ -61,8 +61,8 @@ interface SplitProps {
 export default function QuerySplit({ tabId, visible, cross, activate, children }: SplitProps) {
   const { output } = useWorkbench()
   const state = useServiceSelector(output, () => output.get(tabId))
-  // A BigQuery cost prompt for this query covers its editor and output, which wait behind it (docs/bigquery.md, Cost).
-  const asking = !!useTabCostPrompt(tabId)
+  // This query's own prompt (safety, Run Mode or BigQuery cost) covers its editor and output, which wait behind it.
+  const asking = !!useQueryPromptWaiting(tabId)
   const name = useOutputName(tabId)
   const host = useRef<HTMLDivElement>(null), sash = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -152,6 +152,6 @@ export default function QuerySplit({ tabId, visible, cross, activate, children }
       </div>}
     </div>
     {visible && state.visible && <OutputAnnouncer tabId={tabId} name={name} />}
-    {visible && <QueryCostPrompt tabId={tabId} name={name} host={host} />}
+    {visible && <QueryPrompts tabId={tabId} name={name} host={host} />}
   </div>
 }

@@ -3,15 +3,15 @@
 // TabShelves pinned shelf + F2 rename + window-scoped Join All Editor Groups, multi-popout tear-off & cross-popout
 // move, per-tab dirty prompt vs OS × dock-back, Cross-Engine Dual-Dialect Split + <= 680 px responsive auto-stack +
 // MultiTargetPopover + Messages Go to line inside an OS query popout, Results-in-popout coordination (F5/F6/F8), and
-// per-query BigQuery cost prompts shown in the query's own window.
+// per-query BigQuery cost, safety guardrail and Run Mode prompts shown in the query's own window.
 import { electron, expect, within } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { explorerStatics } from './fixtures/explorer-tree.mjs'
+import { explorerRow, explorerStatics } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, activeGroupEditorText, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, crossEngineGuardStrip, crossEnginePane, dockQueryPopoutBack,
-  documentTab, documentTabId, editorGroupForDocument, editorGroups, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
-  multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus,
+  documentTab, documentTabId, editorGroupForDocument, editorGroups, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerMultiBar, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
+  multiExecuteDialog, multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus,
   pinDocumentButton, pressToClose, queryBarButton, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
   submitConnect, tabNameBox, toolbarButton
 } from './fixtures/ui.mjs'
@@ -140,8 +140,12 @@ try {
           const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
           const sql = String(params?.sql ?? '').trim()
           const line = Math.max(1, Number(params?.startLine) || 1)
-          const statements = sql ? [{ category: 'readOnly', kind: 'SELECT', startLine: line, startColumn: 1, endLine: line, endColumn: Math.max(1, sql.length), batchNumber: 1, tempOnly: false, readOnlyAllowed: true, summary: 'SELECT query' }] : []
-          return ok({ dialect, statements, hasSyntaxErrors: false, readOnlySafe: true })
+          // A DELETE with no WHERE is unscoped DML, which Production's guardrails confirm (section 7).
+          const unscoped = /^DELETE\b(?![\s\S]*\bWHERE\b)/i.test(sql)
+          const statements = !sql ? [] : unscoped
+            ? [{ category: 'dmlUnscoped', kind: 'DELETE', startLine: line, startColumn: 1, endLine: line, endColumn: Math.max(1, sql.length), batchNumber: 1, tempOnly: false, readOnlyAllowed: false, summary: 'DELETE without WHERE' }]
+            : [{ category: 'readOnly', kind: 'SELECT', startLine: line, startColumn: 1, endLine: line, endColumn: Math.max(1, sql.length), batchNumber: 1, tempOnly: false, readOnlyAllowed: true, summary: 'SELECT query' }]
+          return ok({ dialect, statements, hasSyntaxErrors: false, readOnlySafe: !unscoped })
         }
         case 'language.complete':
           return ok({ items: [], isIncomplete: false })
@@ -634,6 +638,94 @@ try {
   await dockQueryPopoutBack(bqPop)
   await expect.poll(windowCount).toBe(1)
   console.log('Query popout checks: each BigQuery query asks its cost prompt in its own window, side by side, and Cancel leaves both idle.')
+
+  // 7. Production's safety confirmation and the Run Mode prompt show over their own query in the window that holds it,
+  // never as a main-window modal behind an OS query window, and a second query's confirmation shows beside the first.
+  const safetyPrompt = target => target.getByRole('alertdialog', { name: 'Confirm Production Execution', exact: true })
+  const safetyMark = (target, name) => documentTab(target, name).getByRole('img', { name: 'Waiting for safety confirmation', exact: true })
+  const executesBeforeSafety = await application.evaluate(() => globalThis.__qpState.executeCalls)
+  const newSqlQuery = async sql => {
+    await toolbarButton(page, 'New query').click()
+    const id = await documentTabId(activeDocument(page))
+    const name = await activeDocumentName(page)
+    const group = editorGroupForDocument(page, { id })
+    await queryServer(group).selectOption({ label: 'prod-sql-01' })
+    await editorTextbox(group).focus()
+    await page.keyboard.press(`${mod}+a`)
+    await page.keyboard.insertText(sql)
+    return { id, name }
+  }
+  const guarded = await newSqlQuery('DELETE FROM dbo.Orders')
+  const safetyPop = await moveQueryToWindow(application, documentTab(page, guarded.name))
+  safetyPop.on('pageerror', error => failures.push(error.message))
+  const guardedGroup = editorGroupForDocument(safetyPop, { id: guarded.id })
+  await editorTextbox(guardedGroup).focus()
+  await safetyPop.keyboard.press('F5')
+  await expect(safetyPrompt(safetyPop)).toBeVisible()
+  await expect(safetyPrompt(safetyPop)).toContainText('DELETE without WHERE')
+  await expect(safetyPrompt(page)).toHaveCount(0)
+  await expect(page.locator('[aria-modal="true"]')).toHaveCount(0)
+  await expect(safetyPop.locator('[aria-modal="true"]')).toHaveCount(0)
+  await expect(safetyMark(safetyPop, guarded.name)).toBeVisible()
+  // Production opens on Cancel, so a stray Enter never runs the statement.
+  await expect(safetyPrompt(safetyPop).getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+
+  // A second guarded query, run in main while the popout's confirmation waits, asks in main at once.
+  const guardedLocal = await newSqlQuery('DELETE FROM dbo.Customers')
+  const guardedLocalGroup = editorGroupForDocument(page, { id: guardedLocal.id })
+  await page.keyboard.press('F5')
+  await expect(safetyPrompt(page)).toHaveCount(1)
+  await expect(safetyPrompt(page)).toBeVisible()
+  await expect(safetyPrompt(safetyPop)).toBeVisible()
+  await expect(safetyMark(page, guardedLocal.name)).toBeVisible()
+  await expect(page.locator('[aria-modal="true"]')).toHaveCount(0)
+
+  await safetyPrompt(safetyPop).getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(safetyPrompt(safetyPop)).toHaveCount(0)
+  await expect(safetyPrompt(page)).toBeVisible()
+  await safetyPrompt(page).getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(safetyPrompt(page)).toHaveCount(0)
+  for (const [target, group, name] of [[safetyPop, guardedGroup, guarded.name], [page, guardedLocalGroup, guardedLocal.name]]) {
+    await expect(safetyMark(target, name)).toHaveCount(0)
+    await expect(executingMark(documentTab(target, name))).toHaveCount(0)
+    await expect(queryBarButton(group, 'Execute')).toBeEnabled()
+  }
+  expect(await application.evaluate(() => globalThis.__qpState.executeCalls)).toBe(executesBeforeSafety)
+  await dockQueryPopoutBack(safetyPop)
+  await expect.poll(windowCount).toBe(1)
+
+  // A Multi-Server query's Run Mode prompt shows in its OS query window too.
+  await toolbarButton(page, 'Connect').click()
+  const { window: connectStageWin, dialog: connectStage } = await connectDialogWindow(application)
+  await connectStage.getByLabel('Server Name', { exact: true }).fill('prod-sql-02')
+  await connectStage.getByLabel('Authentication', { exact: true }).selectOption('windows')
+  await submitConnect(connectStageWin, connectStage)
+  await (await explorerRow(page, 'prod-sql-01')).click()
+  await (await explorerRow(page, 'prod-sql-02')).click({ modifiers: [mod] })
+  await explorerMultiBar(page).getByRole('button', { name: 'New Query', exact: true }).click()
+  await expect(multiTargetTrigger(page)).toContainText('2 SQL Servers')
+  const multiName = await activeDocumentName(page)
+  const multiId = await documentTabId(activeDocument(page))
+  const multiPop = await moveQueryToWindow(application, documentTab(page, multiName))
+  multiPop.on('pageerror', error => failures.push(error.message))
+  const multiGroup = editorGroupForDocument(multiPop, { id: multiId })
+  await editorTextbox(multiGroup).focus()
+  await multiPop.keyboard.press(`${mod}+a`)
+  await multiPop.keyboard.insertText('SELECT 1 AS fleet_check')
+  const multiCallsBefore = await application.evaluate(() => globalThis.__qpState.multiCalls)
+  await multiPop.keyboard.press('F5')
+  await expect(multiExecuteDialog(multiPop)).toBeVisible()
+  await expect(multiExecuteDialog(page)).toHaveCount(0)
+  await expect(page.locator('[aria-modal="true"]')).toHaveCount(0)
+  await expect(multiPop.locator('[aria-modal="true"]')).toHaveCount(0)
+  await expect(documentTab(multiPop, multiName).getByRole('img', { name: 'Waiting for Run Mode choice', exact: true })).toBeVisible()
+  await multiExecuteDialog(multiPop).getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(multiExecuteDialog(multiPop)).toHaveCount(0)
+  await expect(queryBarButton(multiGroup, 'Execute')).toBeEnabled()
+  expect(await application.evaluate(() => globalThis.__qpState.multiCalls)).toBe(multiCallsBefore)
+  await dockQueryPopoutBack(multiPop)
+  await expect.poll(windowCount).toBe(1)
+  console.log('Query popout checks: safety confirmations and the Run Mode prompt ask over their own query, in its window, side by side.')
 
   expect(await application.evaluate(() => globalThis.__qpState.unhandled)).toEqual([])
   expect(failures).toEqual([])

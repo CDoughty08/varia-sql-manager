@@ -12,6 +12,7 @@
 #### Queries and results
 
 - **BigQuery cost prompt stays with its query:** The cost prompt now opens over the query it is for, in that query's own window, so it no longer opens behind a separate query window. Each query asks on its own: a query run in another editor or window shows its own prompt at once instead of waiting unseen behind the first. A tab waiting for an answer shows a warning mark.
+- **Safety and Run Mode prompts stay with their query:** Confirm Production Execution, Confirm Guarded Execution and a Multi-Server query's Run Mode prompt now open over the query they are for, in that query's own window, so they no longer open behind a separate query window. A query run in another editor or window asks at once instead of waiting unseen behind the first, and its tab shows a warning mark while it waits. Production confirmations still open on Cancel, and a typed database name is kept when the query moves to another window.
 
 ## [0.12.0] - 2026-12-15
 

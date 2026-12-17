@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { formatBytes, formatDollars } from '../../../shared/bigquery/cost'
 import { dryRunLimits, gibibytes, incompleteText, pricedBytes, type BigQueryDryRunResult } from '../../../shared/bigquery/dry-run'
@@ -6,12 +6,13 @@ import { environmentPreset } from '../../../shared/environments'
 import { classifyStatements, type StatementClassification } from '../../../shared/multi-query'
 import type { ProviderId } from '../../../shared/providers'
 import { focusToReturn, isElement, returnFocusTo } from '../core/focus'
-import { useOptionalWorkbench } from '../core/WorkbenchContext'
+import { useOptionalWorkbench, useServiceSelector } from '../core/WorkbenchContext'
 import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
 import StatusPill from '../kit/StatusPill'
 import { useDialogWindow } from '../popouts/DialogWindow'
+import { useQueryPromptFocus } from '../query-prompt-focus'
 import { isIncompleteWarningEnabled, promptTurnLockFor } from '../services/bigquery-cost-prompt'
 import {
   runBoundedPool,
@@ -19,7 +20,8 @@ import {
   type MultiExecuteChoice,
   type MultiExecuteDialogRequest,
   type MultiExecutePromptService,
-  type MultiExecuteTargetItem
+  type MultiExecuteTargetItem,
+  type PendingMultiExecutePrompt
 } from '../services/multi-execute'
 import { trapFocus } from '../trap-focus'
 
@@ -42,6 +44,9 @@ export interface MultiExecuteDialogModalProps {
   readonly manageReturnFocus?: boolean
   /** Invoked on mount right before initial focus is placed (after any closing modal's cleanup has restored focus). */
   readonly onBeforeInitialFocus?: () => void
+  /** Drawn over its query's editor and output (`.document-prompt-layer`, `QueryRunModePrompt`) rather than over the whole
+   *  window: not `aria-modal`, Tab is not held, and it takes no focus as it opens (its caller places focus). */
+  readonly inline?: boolean
 }
 
 type TargetEstimateState =
@@ -109,9 +114,38 @@ function focusCandidate(): HTMLElement | null {
   return candidate && candidate !== candidate.ownerDocument.body && !candidate.closest('[aria-modal="true"]') ? candidate : null
 }
 
+const noPrompts = { subscribe: noopSubscribe, getSnapshot: noopSnapshot }
+
+/** The Run Mode prompt shown for this query tab, if any (`QueryRunModePrompt` draws it; the editor waits behind it). */
+export function useTabRunModePrompt(tabId: string): PendingMultiExecutePrompt | undefined {
+  const service = useOptionalWorkbench()?.multiExecutePrompts
+  return useServiceSelector<ReturnType<MultiExecutePromptService['getSnapshot']> | undefined, PendingMultiExecutePrompt | undefined>(service ?? noPrompts, snapshot => snapshot?.tabs?.get(tabId))
+}
+
 /**
- * Connected Run Mode Prompt modal mounted once in App.tsx's modal layer. Subscribes to `MultiExecutePromptService`
- * and renders `MultiExecuteDialogModal` whenever a same-engine multi-target execution (`>= 2` targets) awaits confirmation.
+ * A query tab's Run Mode prompt (docs/multi-server-query.md), drawn over that query's editor and output in whichever
+ * window holds it (main, or an OS query window), so it always shows with its query and each query asks on its own. It is
+ * not a modal; its focus follows `useQueryPromptFocus`. `host` is the query's `.query-split-host`, whose `.query-split`
+ * the caller makes inert while a prompt shows.
+ */
+export function QueryRunModePrompt({ tabId, name, host, estimateBigQuery }: { readonly tabId: string; readonly name: string; readonly host: RefObject<HTMLElement | null>; readonly estimateBigQuery?: BigQueryDryRunEstimator }) {
+  const service = useOptionalWorkbench()?.multiExecutePrompts
+  const shown = useTabRunModePrompt(tabId)
+  const spoken = useQueryPromptFocus({
+    tabId, host, shownId: shown?.id, memory: service,
+    announce: () => shown ? `${name}: Execute across ${shown.request.targets.length} targets? Waiting for Run Mode choice.` : ''
+  })
+  return <>
+    <div className="visually-hidden" role="status" aria-live="polite">{spoken}</div>
+    {shown && service && <MultiExecuteDialogModal key={shown.id} request={shown.request} estimateBigQuery={estimateBigQuery} manageReturnFocus={false} inline
+      onConfirm={choice => service.answer(shown.id, choice)} onCancel={() => service.cancel(shown.id)} />}
+  </>
+}
+
+/**
+ * Connected Run Mode Prompt modal mounted once in App.tsx's modal layer, for a run whose tab cannot show it over its own
+ * editor (`QueryRunModePrompt` shows a query tab's). Subscribes to `MultiExecutePromptService` and renders
+ * `MultiExecuteDialogModal` whenever such a same-engine multi-target execution (`>= 2` targets) awaits confirmation.
  */
 export default function MultiExecuteDialog({ service, estimateBigQuery }: MultiExecuteDialogProps) {
   const { pending } = useSyncExternalStore(service.subscribe, service.getSnapshot, service.getSnapshot)
@@ -191,7 +225,8 @@ export function MultiExecuteDialogModal({
   onCancel,
   estimateBigQuery = defaultEstimator,
   manageReturnFocus = true,
-  onBeforeInitialFocus
+  onBeforeInitialFocus,
+  inline
 }: MultiExecuteDialogModalProps) {
   const { ownerDocument } = useDialogWindow()
   const workbench = useOptionalWorkbench()
@@ -273,14 +308,18 @@ export function MultiExecuteDialogModal({
   // When Coordinated Transaction or Pre-flight Dry Run becomes disabled while focused, move focus to Fire and Forget so Escape/Tab never break.
   useEffect(() => {
     if (!txDisabled && !hasEmulator) return
-    const active = ownerDocument.activeElement
-    if (!active || active === ownerDocument.body || (txDisabled && active === txRadioRef.current) || (hasEmulator && active === preflightCheckboxRef.current)) {
+    const doc = formRef.current?.ownerDocument ?? ownerDocument
+    const active = doc.activeElement
+    // An inline prompt never takes focus from other work: only from its own controls.
+    if (inline && !formRef.current?.contains(active)) return
+    if (!active || active === doc.body || (txDisabled && active === txRadioRef.current) || (hasEmulator && active === preflightCheckboxRef.current)) {
       fafRadioRef.current?.focus()
     }
-  }, [txDisabled, hasEmulator, ownerDocument])
+  }, [txDisabled, hasEmulator, ownerDocument, inline])
 
   // Initial focus lands on the active radio input (never on Execute); focus returns on unmount when managed locally.
   useEffect(() => {
+    if (inline) return
     onBeforeInitialFocus?.()
     const initialRadio = mode === 'transaction' && !txDisabled ? txRadioRef.current : fafRadioRef.current
     initialRadio?.focus()
@@ -412,7 +451,8 @@ export function MultiExecuteDialogModal({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     event.stopPropagation()
-    trapFocus(event)
+    // An inline prompt is not modal: Tab moves on to the rest of the window, as from any panel.
+    if (!inline) trapFocus(event)
     if (event.key === 'Escape') {
       event.preventDefault()
       onCancel()
@@ -447,12 +487,12 @@ export function MultiExecuteDialogModal({
     : 'Best-effort commit barrier (not atomic 2PC / no MSDTC): runs all targets in parallel and holds locks until the slowest peer finishes. A commit-time conflict or refusal on one server cannot undo peers that already committed and is reported as Partial failure (a drop during final COMMIT is reported as Commit in doubt).'
 
   const dialog = (
-    <div className="modal-backdrop">
+    <div className={inline ? 'document-prompt-layer' : 'modal-backdrop'}>
       <form
         ref={formRef}
         className="connection-modal multi-execute-dialog"
         role="dialog"
-        aria-modal="true"
+        aria-modal={inline ? undefined : 'true'}
         aria-labelledby={titleId}
         aria-describedby={descId}
         noValidate
@@ -666,7 +706,8 @@ export function MultiExecuteDialogModal({
     </div>
   )
 
-  return createPortal(dialog, ownerDocument.body)
+  // A modal goes in a portal of the active window's document; an inline prompt stays where its query draws it.
+  return inline ? dialog : createPortal(dialog, ownerDocument.body)
 }
 
 function TargetChip({ target }: { readonly target: MultiExecuteTargetItem }) {

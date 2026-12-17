@@ -1,8 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { gibibytes } from '../../shared/bigquery/dry-run'
-import { focusToReturn, isElement, returnFocusTo } from './core/focus'
-import { focusQueryCostPrompt, promptLayerOf } from './cost-prompt-focus'
+import { focusToReturn, returnFocusTo } from './core/focus'
+import { useQueryPromptFocus } from './query-prompt-focus'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import SubDialog from './dialogs/SubDialog'
 import EnvironmentTag from './EnvironmentTag'
@@ -121,89 +121,20 @@ export default function BigQueryCostPrompt() {
   )
 }
 
-/** Whether focus is with this query (its editor group: the editor, its output, its tab, or a popover its output opened,
- *  such as a column's filter) in a window the user is in. */
-function focusIsWith(host: HTMLElement | null, tabId: string): boolean {
-  const doc = host?.ownerDocument
-  if (!host || !doc || !doc.hasFocus()) return false
-  const active = doc.activeElement
-  if (!isElement(active) || active === doc.body) return true
-  if (active.closest('[data-output-owner]')?.getAttribute('data-output-owner') === tabId) return true
-  return !!(host.closest('.dv-groupview') ?? host.closest('.query-document') ?? host).contains(active)
-}
-
 /**
  * A query tab's cost prompt (docs/bigquery.md, Cost), drawn over that query's editor and output in whichever window holds
  * it (main, or an OS query window), so it always shows with its query and each query asks on its own. It is not a modal:
- * the rest of the window, other queries and other windows stay usable, and the Query Bar's Cancel stops the run. It takes
- * focus when focus is with this query (or was in this prompt before the query moved to another window); otherwise it waits
- * on screen, is announced, and takes focus when the user comes back to the query (`SqlEditorHost.focusText`). `host` is
- * the query's `.query-split-host`, whose `.query-split` the caller makes inert while a prompt shows.
+ * the rest of the window, other queries and other windows stay usable, and the Query Bar's Cancel stops the run. Its focus
+ * follows `useQueryPromptFocus`. `host` is the query's `.query-split-host`, whose `.query-split` the caller makes inert
+ * while a prompt shows.
  */
 export function QueryCostPrompt({ tabId, name, host }: { readonly tabId: string; readonly name: string; readonly host: RefObject<HTMLElement | null> }) {
-  const { documents, costPrompts } = useWorkbench()
+  const { costPrompts } = useWorkbench()
   const shown = useTabCostPrompt(tabId)
-  const returnFocus = useRef<HTMLElement | null>(null)
-  // The prompt whose focus is decided, and whether it takes focus.
-  const decided = useRef<number | undefined>(undefined)
-  const takes = useRef(false)
-  const [spoken, setSpoken] = useState('')
-  if (!shown) decided.current = undefined
-  const decide = () => {
-    if (!shown || decided.current === shown.id) return
-    const element = host.current
-    if (!element) return
-    const first = decided.current === undefined
-    decided.current = shown.id
-    const doc = element.ownerDocument, active = doc.activeElement
-    const inPrompt = isElement(active) && !!promptLayerOf(element)?.contains(active)
-    // The first prompt: focus is with this query, or was in this prompt before the query moved to another window. The next
-    // one in this query's queue: focus is still in the prompt, or nowhere.
-    takes.current = first
-      ? focusIsWith(element, tabId) || (!!costPrompts.hadFocus?.(shown.id) && doc.hasFocus())
-      : doc.hasFocus() && (inPrompt || !isElement(active) || active === doc.body)
-    if (first) returnFocus.current = takes.current && isElement(active) && active !== doc.body && !inPrompt ? active : null
-    if (first && !takes.current) setSpoken(`${name}: ${shown.kind === 'single' ? costPromptText(shown.request).title : multiCostPromptText(shown.request).title} Waiting for cost confirmation.`)
-  }
-  // Read while rendering, before the inert editor gives focus up. A query drawn again (in another window) decides once
-  // its host is there: the caller's ref is set only after this component's layout effects, so in a passive effect.
-  decide()
-  useEffect(decide)
-  const shownId = shown?.id
-  // Remember whether focus is in the prompt, so a query moved to another window while it asks keeps it there.
-  useEffect(() => {
-    const element = host.current
-    if (shownId === undefined || !element) return
-    const into = (event: FocusEvent) => { if (promptLayerOf(element)?.contains(event.target as Node)) costPrompts.noteFocus?.(shownId, true) }
-    const out = (event: FocusEvent) => {
-      const next = event.relatedTarget as Node | null
-      if (next && promptLayerOf(element)?.contains(event.target as Node) && !promptLayerOf(element)?.contains(next)) costPrompts.noteFocus?.(shownId, false)
-    }
-    element.addEventListener('focusin', into)
-    element.addEventListener('focusout', out)
-    return () => { element.removeEventListener('focusin', into); element.removeEventListener('focusout', out) }
-  }, [shownId, host, costPrompts])
-  useEffect(() => {
-    if (shownId === undefined || !takes.current) return
-    if (focusQueryCostPrompt(host.current)) costPrompts.noteFocus?.(shownId, true)
-  }, [shownId, host, costPrompts])
-  const open = shownId !== undefined
-  useEffect(() => {
-    if (!open) return
-    const element = host.current
-    return () => {
-      setSpoken('')
-      // Back to where the user was, only when focus went with the prompt (it was answered, not left for other work).
-      const target = returnFocus.current
-      returnFocus.current = null
-      const doc = element?.ownerDocument
-      if (!element?.isConnected || !doc?.hasFocus()) return
-      const active = doc.activeElement
-      if (isElement(active) && active !== doc.body && !active.closest('.document-prompt-layer')) return
-      if (target?.isConnected) returnFocusTo(target)
-      else documents?.editorOf?.(tabId)?.focus()
-    }
-  }, [open, host, documents, tabId])
+  const spoken = useQueryPromptFocus({
+    tabId, host, shownId: shown?.id, memory: costPrompts,
+    announce: () => !shown ? '' : `${name}: ${shown.kind === 'single' ? costPromptText(shown.request).title : multiCostPromptText(shown.request).title} Waiting for cost confirmation.`
+  })
   return <>
     <div className="visually-hidden" role="status" aria-live="polite">{spoken}</div>
     {shown && <ActivePrompt active={activeOf(shown)} inline takeFocus={false} onBeforeInitialFocus={() => {}} />}
