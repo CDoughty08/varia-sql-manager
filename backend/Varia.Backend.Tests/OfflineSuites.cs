@@ -79,14 +79,9 @@ static class OfflineSuites
         ["AgentProxy"] = 0.3, ["Securables"] = 0.3, ["SsisSolutionSearch"] = 0.3
     };
 
-    // Suites that slow sharply beside the other CPU-heavy ones weigh these seconds in both scopes, not their measured times
-    // (Weights and OsScopeWeights leave them out), so they queue behind the lanes' first suites; none may start a lane.
-    // Weighed as measured, IndexFile (18 to 60 s on Linux CI, about 67 s of CPU alone, the most of the 34 heaviest suites)
-    // started beside SearchNarrowing, Text and View, and on the 3-CPU macOS runner its budget sweep took over 3 minutes;
-    // queued it takes 54 to 95 s there. At their measured 97.5 and 33.5, TsqlFormatter started a lane and IndexStore came
-    // second in one, and offline-stress.mjs's watchdog stopped 5 of 10 copies with one or both still running; at these
-    // weights it stopped none of 10, run beside 10 of main's. Second and third in an OS-scope lane at 24 and 16.1,
-    // TsqlCompletion went from 3 to 82 s on Windows and IndexStore from 23 to 79.
+    // Suites that slow sharply beside the other CPU-heavy ones weigh these seconds in both scopes instead of their measured
+    // times (Weights and OsScopeWeights leave them out), so they queue behind the lanes' first suites; none may start a
+    // lane. Started early, each took minutes on CI or under offline-stress.mjs (docs/ci.md has the numbers).
     public static readonly Dictionary<string, double> HeldBack = new() { ["TsqlFormatter"] = 17.0, ["IndexFile"] = 8.0, ["TsqlCompletion"] = 4.5, ["IndexStore"] = 0.1 };
 
     // macOS and Windows Check run only the OS scope (OsScope), where the .NET checks are the longest chain, and some suites

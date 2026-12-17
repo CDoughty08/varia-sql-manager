@@ -861,7 +861,7 @@ internal static class SsisDtsFacadeChecks
             workspaceTrusted: true,
             timeoutMs: ExternalToolProber.MaxTimeoutMs);
         check(realProbe.Available && realProbe.Status == "available" && !string.IsNullOrEmpty(realProbe.DetectedVersion),
-            $"real safe ExternalToolProber succeeded for 'dotnet --version' (detected v{realProbe.DetectedVersion})");
+            $"real safe ExternalToolProber succeeded for 'dotnet --version' (status {realProbe.Status}, detected v{realProbe.DetectedVersion})");
     }
 
     private static async Task CheckPortabilityIntegrationAndBackendRpcAsync(
@@ -951,7 +951,7 @@ internal static class SsisDtsFacadeChecks
         check(
             probeObj.Results.Count == 1
             && probeObj.Results[0].Tools.Any(t => t.Name == "dotnet" && t.Available),
-            "RPC ssisStudio.plugins.probeTools probes externalTools safely");
+            $"RPC ssisStudio.plugins.probeTools probes externalTools safely ({string.Join(", ", probeObj.Results.SelectMany(group => group.Tools).Select(tool => $"{tool.Name}: {tool.Status}"))})");
 
         // SsisPortabilityAnalyzer integration: package referencing plugin CreationName + missing externalTool!
         var store = new PluginBundleStore(storeDir);
