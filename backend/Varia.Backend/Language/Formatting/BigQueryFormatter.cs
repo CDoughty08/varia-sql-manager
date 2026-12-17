@@ -727,6 +727,15 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     continue;
                 }
 
+                // A graph query's names are graph elements and pattern variables: nothing in it is qualified.
+                if (node is GoogleSqlGraphTableExpression graphNode)
+                {
+                    RecordAliasEdit(graphNode.Alias, tblAsMode, "tableAliasAs");
+                    if (graphNode.Alias is not null)
+                        stack.Push(new LayoutOffWorkItem(LayoutOffWorkKind.VisitNode, graphNode.Alias, Scope: null, AllowQualify: false));
+                    continue;
+                }
+
                 if (node is GoogleSqlPivotTableExpression or GoogleSqlUnpivotTableExpression or GoogleSqlMatchRecognizeTableExpression)
                 {
                     GoogleSqlTableExpression pivotSource;
@@ -1379,6 +1388,9 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
                     if (match.Alias is not null)
                         qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(match.Alias.Alias.Text));
                     stack.Push(match.Source);
+                    break;
+                case GoogleSqlGraphTableExpression graph when graph.Alias is not null:
+                    qualifiers.Add(BqTokenRules.UnquoteBacktickSingle(graph.Alias.Alias.Text));
                     break;
             }
         }

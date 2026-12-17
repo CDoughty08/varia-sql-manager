@@ -212,12 +212,17 @@ internal sealed record LineSuffixDoc(string Value, int MinGap, bool IsLineCommen
     public override bool HasForcedBreak { get; } = IsLineComment || Value.Contains('\n');
 }
 
+/// <summary>
+/// One line of a river block. A standalone comment prints at the block's indent, or, with
+/// <paramref name="AlignsWithNextKeyword"/>, where the next entry's keyword starts (a comment above <c>AND</c>).
+/// </summary>
 internal sealed record RiverEntry(
     string Keyword,
     Doc Body,
     bool IsJoin = false,
     bool IsStandaloneComment = false,
-    bool IsBlankLine = false);
+    bool IsBlankLine = false,
+    bool AlignsWithNextKeyword = false);
 
 internal sealed record RiverBlockDoc(
     IReadOnlyList<RiverEntry> Entries,
@@ -847,6 +852,8 @@ internal static class SqlFormatCore
             else if (entry.IsStandaloneComment)
             {
                 stack.Add(new Command(baseIndent, Mode.Break, entry.Body));
+                if (entry.AlignsWithNextKeyword && RiverKeywordPad(river, i + 1, gutterWidth, config) is > 0 and var commentPad)
+                    stack.Add(new Command(baseIndent, Mode.Break, Doc.Text(new string(' ', commentPad))));
             }
             else
             {
@@ -878,6 +885,18 @@ internal static class SqlFormatCore
                 stack.Add(new Command(baseIndent, Mode.Break, Doc.HardLine));
             }
         }
+    }
+
+    /// <summary>The padding before the keyword of the first keyword entry from <paramref name="start"/> on, as that entry prints it.</summary>
+    private static int RiverKeywordPad(RiverBlockDoc river, int start, int gutterWidth, DocPrintConfig config)
+    {
+        for (var j = start; j < river.Entries.Count; j++)
+        {
+            var next = river.Entries[j];
+            if (next.IsBlankLine || next.IsStandaloneComment) continue;
+            return !next.IsJoin || river.IncludeJoins ? Math.Max(0, gutterWidth - VisualWidthOf(next.Keyword, config.TabWidth)) : 0;
+        }
+        return 0;
     }
 
     private static void RenderAlignTable(

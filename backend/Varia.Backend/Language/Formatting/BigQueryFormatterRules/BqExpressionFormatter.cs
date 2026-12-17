@@ -110,8 +110,9 @@ internal static class BqExpressionFormatter
             BqLayoutHelpers.EmitToken(ctx, st.LessThan, "<"));
         var close = BqLayoutHelpers.EmitToken(ctx, st.GreaterThan, ">");
 
+        // `STRUCT< >` keeps its space: without it the two brackets read back as one `<>` token.
         if (st.Fields.Count == 0)
-            return Doc.Concat(head, close);
+            return Doc.Concat(head, st.LessThan.End < st.GreaterThan.Start ? Doc.Text(" ") : Doc.Empty, close);
 
         var items = new List<BqLayoutHelpers.ListItemSpec>(st.Fields.Count);
         foreach (var f in st.Fields)

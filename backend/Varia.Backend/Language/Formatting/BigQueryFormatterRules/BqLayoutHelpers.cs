@@ -408,7 +408,17 @@ internal static class BqLayoutHelpers
             var ownLine = emittedAny ? pendingNewlines > 0 || previousEndedLine : pendingNewlines > 0 || tok.LeadingTrivia[0].Column == 1;
             previousEndedLine = convertsOnSharedLine && nowLine;
 
-            if (isSentinel)
+            if (isSentinel && tok.Kind == GoogleSqlTokenKind.Semicolon && !isLine)
+            {
+                // A template block above a statement's `;` (`{% endif %}`, a Dataform `${when(...)}`) keeps the line it began
+                // and its place beside the `;`: printed against the code before it and a space before the `;`, the next pass
+                // read it as that code's trailing comment, and the statement fell back.
+                if (!emittedAny || pendingNewlines > 0)
+                    parts.Add(ownLine ? OwnLineBreak : Doc.CommentGap);
+                parts.Add(Doc.Verbatim(formatted));
+                if (hasNewlineAfter) parts.Add(Doc.HardLine);
+            }
+            else if (isSentinel)
             {
                 parts.Add(Doc.Verbatim(formatted));
                 parts.Add(hasNewlineAfter || isLine ? Doc.HardLine : Doc.Text(" "));
@@ -726,6 +736,36 @@ internal static class BqLayoutHelpers
                 return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// Whether a comma that leading commas move to the next line ends the line of the item before it with a line comment
+    /// (<c>b, -- PII</c>): the comment is that item's, so it prints after the item (<c>, b  -- PII</c>) and the comma before the
+    /// next item prints bare (<see cref="EmitItemLineBreak"/> without the comma). Printed beside the moved comma, it took a
+    /// line of its own with the comma and the next item followed it with no comma before it. A comma that starts its own
+    /// line, or has comments above it, keeps its comments (<see cref="EmitLeadingComma"/>).
+    /// </summary>
+    public static bool CommaLineCommentMovesToItem(BqFormatContext ctx, GoogleSqlToken? comma)
+    {
+        // Trailing trivia ends at the first line break, so a comma starts its line exactly when what leads it, or the comma
+        // itself, is at column 1.
+        if (comma is null || HasLeadingComment(comma) || HasNewline(comma.LeadingTrivia)
+            || (comma.LeadingTrivia.Count > 0 ? comma.LeadingTrivia[0].Column : comma.Column) == 1)
+            return false;
+        GoogleSqlTrivia? comment = null;
+        foreach (var tr in comma.TrailingTrivia)
+        {
+            if (!IsCommentTrivia(tr)) continue;
+            if (comment is not null || tr.Kind is not (GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment) || ctx.IsSentinelText(tr.Text))
+                return false;
+            comment = tr;
+        }
+        if (comment is null) return false;
+        // Only a preview: the comment's normalization is declared once, where it prints.
+        var cp = ctx.Checkpoint();
+        var formatted = BqTokenRules.FormatComment(ctx, comment, canConvertToLineComment: true);
+        ctx.Rollback(cp);
+        return formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#');
     }
 
     private static bool TryGetSoleOwnLineTrailingComment(GoogleSqlToken tok, out GoogleSqlTrivia comment)
@@ -1944,7 +1984,8 @@ internal static class BqLayoutHelpers
             {
                 var prev = items[i - 1];
                 var useLeading = ResolveEffectiveCommaPosForPair(ctx, commaPos, prev.LastToken, prev.SourceComma, item.FirstToken);
-                parts.Add(EmitItemLineBreak(ctx, prev.SourceComma, item.FirstToken, useLeading, item.HasLeadingBlankLine, preserveBlankLines));
+                var prevComma = useLeading && CommaLineCommentMovesToItem(ctx, prev.SourceComma) ? null : prev.SourceComma;
+                parts.Add(EmitItemLineBreak(ctx, prevComma, item.FirstToken, useLeading, item.HasLeadingBlankLine, preserveBlankLines));
             }
 
             parts.Add(item.Content);
@@ -1953,9 +1994,9 @@ internal static class BqLayoutHelpers
             {
                 var useLeading = ResolveEffectiveCommaPosForPair(ctx, commaPos, item.LastToken, item.SourceComma, items[i + 1].FirstToken);
                 if (!useLeading)
-                {
                     EmitTrailingCommaWithComments(ctx, item.SourceComma, parts);
-                }
+                else if (CommaLineCommentMovesToItem(ctx, item.SourceComma))
+                    parts.Add(EmitTrailingComments(ctx, item.SourceComma!));
             }
             else
             {

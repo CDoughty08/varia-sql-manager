@@ -860,8 +860,16 @@ internal sealed class SqlFormatService
                 ambiguous.AddRange(astResult.AmbiguousColumns);
 
                 formattedMasked = astResult.FormattedSql;
-                var leadingNl = preserveLeadingSliceNewlines ? ExtractBoundaryNewlines(slice, leading: true, forcedLineEnding) : "";
-                var trailingNl = preserveTrailingSliceNewlines ? ExtractBoundaryNewlines(slice, leading: false, forcedLineEnding) : "";
+                // Layout OFF keeps every line break in place, so the range's boundary line breaks are already there: added
+                // again, a casing-only range ending on the indentation before the next statement broke its line, and aborted.
+                // A range that starts at the start of a line, below other text, keeps the blank lines it starts on (as many as
+                // maxBlankLines keeps) rather than the layout dropping them as a document's leading blank lines.
+                var leadingNl = !classes.Layout ? ""
+                    : preserveLeadingSliceNewlines ? ExtractBoundaryNewlines(slice, leading: true, forcedLineEnding)
+                    : isRange && boundary.SliceStartsAtLineStart && boundary.LineOffset > 0
+                        ? LimitLineBreaks(ExtractBoundaryNewlines(slice, leading: true, forcedLineEnding), options.MaxBlankLines)
+                        : "";
+                var trailingNl = classes.Layout && preserveTrailingSliceNewlines ? ExtractBoundaryNewlines(slice, leading: false, forcedLineEnding) : "";
 
                 // When range starts partially or completely past line 1's leading indent, strip only the
                 // portion already present in `prefix` so line 1 gets exact `baseIndent` total (unless a
@@ -1640,6 +1648,19 @@ internal sealed class SqlFormatService
 
     private static IReadOnlyList<T> CapList<T>(IReadOnlyList<T> items, int max) =>
         items.Count <= max ? items : items.Take(max).ToArray();
+
+    /// <summary>The first <paramref name="max"/> line breaks of <paramref name="lineBreaks"/> (a run of <c>\n</c>, <c>\r\n</c> or <c>\r</c>).</summary>
+    private static string LimitLineBreaks(string lineBreaks, int max)
+    {
+        var count = 0;
+        for (var i = 0; i < lineBreaks.Length; i++)
+        {
+            if (count == max) return lineBreaks[..i];
+            if (lineBreaks[i] == '\r' && i + 1 < lineBreaks.Length && lineBreaks[i + 1] == '\n') i++;
+            count++;
+        }
+        return lineBreaks;
+    }
 
     private static string ExtractBoundaryNewlines(string text, bool leading, string? forcedLineEnding)
     {
@@ -2927,7 +2948,7 @@ internal sealed class SqlFormatService
                         lastIdentEnd = -1;
                         lastIdentWasInlineSentinel = false;
                         leadingAtLineStart = false;
-                        if (entry.Kind is "CMD" or "DFB" or "JC" or "JB" or "JE")
+                        if (entry.Kind is "CMD" or "DFB" or "JC" or "JB" or "JE" or "DFE")
                             startsAfterCode = true;
                     }
                     continue;
@@ -3041,7 +3062,7 @@ internal sealed class SqlFormatService
                             1);
                         break;
                     }
-                    if (entry.Kind is "OFF" or "SKIP" or "JB" or "JC" or "DFB" or "JE")
+                    if (entry.Kind is "OFF" or "SKIP" or "JB" or "JC" or "DFB" or "JE" or "DFE")
                     {
                         suffixHasProtectedSpan = true;
                     }

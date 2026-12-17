@@ -715,9 +715,11 @@ internal static class BqDmlDdlScriptFormatter
             }
             else
             {
+                // The line break after VALUES is the formatter's own, so insertValuesLayout 'respectFirstBreak' reads only the
+                // break between the first two rows: counted, the next pass broke every row list this pass kept inline.
                 var rowsDoc = BqLayoutHelpers.FormatDelimitedList(
                     ctx, rowDocs, ctx.Options.InsertValuesLayout, breakOverN: 1, commaContext: "values",
-                    openContainerToken: ins.ValuesKeyword, allowAddTrailingComma: false, estimatedPrefixWidth: 8,
+                    openContainerToken: null, allowAddTrailingComma: false, estimatedPrefixWidth: 8,
                     isOpenEnded: true);
                 parts.Add(Doc.Indent(Doc.Concat(Doc.HardLine, rowsDoc)));
             }
@@ -944,7 +946,7 @@ internal static class BqDmlDdlScriptFormatter
             var isLast = i == built.Count - 1;
             var allowConvertEnd = !isLast || ctx.PrintConfig.AllowEofLineComment;
             if (BqLayoutHelpers.HasAnyComment(b.Item.EqualsToken)
-                || (commaPos != "trailing" && b.Item.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead))
+                || (commaPos != "trailing" && b.Item.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead) && !CommaCommentMovesToRow(ctx, commaPos, tcLead, i == built.Count - 1))
                 || (commaPos == "leading" && i > 0 && BqLayoutHelpers.FirstToken(b.Item.Target) is { } targetFirst && BqLayoutHelpers.HasLeadingComment(targetFirst)))
             {
                 ctx.Rollback(cp);
@@ -957,7 +959,7 @@ internal static class BqDmlDdlScriptFormatter
                 return false;
             }
             // H4: Pick up single trailing line/convertible comment on the trailing comma
-            if (commaPos == "trailing" && b.Item.TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc))
+            if ((commaPos == "trailing" || CommaCommentMovesToRow(ctx, commaPos, b.Item.TrailingComma, i == built.Count - 1)) && b.Item.TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc))
             {
                 if (trail is not null || !BqLayoutHelpers.TryExtractAlignableCommaTrailingComment(ctx, tc, out trail, allowConvertEndBlock: allowConvertEnd))
                 {
@@ -976,6 +978,14 @@ internal static class BqDmlDdlScriptFormatter
         result = Doc.AlignTable(rows, ctx.Options.MaxAlignmentPadding, ctx.Options.AlignOutlierPolicy);
         return true;
     }
+
+    /// <summary>
+    /// Under leading commas, whether a row's comma ends its line with a line comment that prints after the row, as the
+    /// list that is not aligned prints it (<see cref="BqLayoutHelpers.CommaLineCommentMovesToItem"/>): the next pass reads it
+    /// as the row's trailing comment and aligns, so this pass aligns it too.
+    /// </summary>
+    private static bool CommaCommentMovesToRow(BqFormatContext ctx, string commaPos, GoogleSqlToken? comma, bool isLast) =>
+        commaPos == "leading" && !isLast && BqLayoutHelpers.CommaLineCommentMovesToItem(ctx, comma);
 
     private static Doc FormatDelete(BqFormatContext ctx, GoogleSqlDeleteStatement del)
     {
@@ -1446,7 +1456,7 @@ internal static class BqDmlDdlScriptFormatter
             // A comment before a later element (`/* c */ PRIMARY KEY (a)`) prints after its leading comma, where the next
             // pass reads it as the comma's comment and does not align: it does not align here either.
             if (b.HasNameComments
-                || (commaPos != "trailing" && b.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead))
+                || (commaPos != "trailing" && b.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead) && !CommaCommentMovesToRow(ctx, commaPos, tcLead, i == built.Count - 1))
                 || (commaPos == "leading" && i > 0 && BqLayoutHelpers.FirstToken(b.Element) is { } elementFirst && BqLayoutHelpers.HasLeadingComment(elementFirst)))
             {
                 ctx.Rollback(cp);
@@ -1477,7 +1487,7 @@ internal static class BqDmlDdlScriptFormatter
                     ctx.Rollback(cp);
                     return false;
                 }
-                if (commaPos == "trailing" && b.TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc))
+                if ((commaPos == "trailing" || CommaCommentMovesToRow(ctx, commaPos, b.TrailingComma, i == built.Count - 1)) && b.TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc))
                 {
                     if (trail is not null || !BqLayoutHelpers.TryExtractAlignableCommaTrailingComment(ctx, tc, out trail))
                     {
@@ -1495,7 +1505,7 @@ internal static class BqDmlDdlScriptFormatter
                     ctx.Rollback(cp);
                     return false;
                 }
-                if (commaPos == "trailing" && b.TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc))
+                if ((commaPos == "trailing" || CommaCommentMovesToRow(ctx, commaPos, b.TrailingComma, i == built.Count - 1)) && b.TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc))
                 {
                     if (trail is not null || !BqLayoutHelpers.TryExtractAlignableCommaTrailingComment(ctx, tc, out trail))
                     {
@@ -1729,7 +1739,7 @@ internal static class BqDmlDdlScriptFormatter
         {
             var b = built[i];
             if (BqLayoutHelpers.HasAnyComment(b.Item.EqualsToken)
-                || (commaPos != "trailing" && b.Item.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead))
+                || (commaPos != "trailing" && b.Item.TrailingComma is { } tcLead && BqLayoutHelpers.HasAnyComment(tcLead) && !CommaCommentMovesToRow(ctx, commaPos, tcLead, i == built.Count - 1))
                 || (commaPos == "leading" && i > 0 && BqLayoutHelpers.HasLeadingComment(b.Item.Name)))
             {
                 ctx.Rollback(cp);
@@ -1742,7 +1752,7 @@ internal static class BqDmlDdlScriptFormatter
                 return false;
             }
             // H4: Pick up single trailing line/convertible comment on the trailing comma
-            if (commaPos == "trailing" && b.Item.TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc))
+            if ((commaPos == "trailing" || CommaCommentMovesToRow(ctx, commaPos, b.Item.TrailingComma, i == built.Count - 1)) && b.Item.TrailingComma is { } tc && BqLayoutHelpers.HasAnyComment(tc))
             {
                 if (trail is not null || !BqLayoutHelpers.TryExtractAlignableCommaTrailingComment(ctx, tc, out trail))
                 {

@@ -1101,7 +1101,7 @@ internal static class GoogleSqlParserChecks
             // Pinned fail-closed out-of-scope forms (documented on GoogleSqlParser; exact round-trip + valid sibling survival)
             foreach (var (sql, label) in new[]
             {
-                ("SELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id); SELECT 1 AS sibling;", "GRAPH_TABLE"),
+                ("SELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id) item FROM t; SELECT 1 AS sibling;", "SELECT WITH DIFFERENTIAL_PRIVACY"),
                 ("SELECT * FROM d.t WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1); SELECT 1 AS sibling;", "WITH DIFFERENTIAL_PRIVACY")
             })
             {
@@ -1109,6 +1109,26 @@ internal static class GoogleSqlParserChecks
                 check(pinned.HasErrors
                     && pinned.Statements is [GoogleSqlUnparsedStatement, GoogleSqlQueryStatement],
                     $"SF6: known out-of-scope form fails closed with exact round-trip and sibling survival: {label}");
+            }
+
+            // GRAPH_TABLE, an empty STRUCT<> and pipe set operations with a mode or column matching used to fail closed.
+            var graph = ParseAndAssertRoundTrip("SELECT * FROM GRAPH_TABLE(g MATCH (a:Account)-[t:Transfers]->{1,3}(b) WHERE a.id = 1 COLUMNS (a.id, b.id AS b_id)) AS gt", "GRAPH_TABLE");
+            check(graph.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression { FromClause.Source: GoogleSqlGraphTableExpression { Alias: not null, BodyTokens.Count: > 10 } } }],
+                "GRAPH_TABLE parses as a table expression that keeps its graph query as tokens");
+            var emptyStruct = ParseAndAssertRoundTrip("SELECT STRUCT<>() AS a, STRUCT< >() AS b, x <> y AS c", "empty STRUCT<>");
+            check(emptyStruct.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression { Items: [GoogleSqlExpressionSelectItem { Expression: GoogleSqlStructConstructorExpression { ExplicitType.Fields.Count: 0 } }, GoogleSqlExpressionSelectItem { Expression: GoogleSqlStructConstructorExpression { ExplicitType.Fields.Count: 0 } }, _] } }],
+                "An empty STRUCT<> constructor parses with and without a space between its brackets, and `<>` stays an operator elsewhere");
+            foreach (var pipeSql in new[]
+            {
+                "FROM t |> LEFT UNION ALL CORRESPONDING (FROM u)",
+                "FROM t |> FULL OUTER UNION ALL BY NAME ON (a, b) (FROM u), (FROM v)",
+                "FROM t |> INNER INTERSECT DISTINCT STRICT CORRESPONDING BY (a, b) (SELECT a, b FROM u)",
+                "FROM t |> UNION ALL CORRESPONDING (FROM u) |> EXCEPT DISTINCT BY NAME (FROM w)"
+            })
+            {
+                var pipe = ParseAndAssertRoundTrip(pipeSql, $"pipe set operation: {pipeSql}");
+                check(pipe.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlPipeQueryExpression { Stages: var stages } }] && stages.All(s => s.Kind == GoogleSqlPipeOperatorKind.SetOperation),
+                    $"A pipe set operation with a mode or column matching parses as a set-operation stage: {pipeSql}");
             }
 
             // PIVOT/UNPIVOT operators and MODEL/TABLE descriptor arguments parse (they used to fail closed as parse errors).

@@ -618,16 +618,16 @@ internal static class BigQueryFormatterLargeScriptChecks
         }
 
         // Under leading commas a comment that ends a comma's line keeps the trailCommentGap it had before own-line comments
-        // were placed beside the comma (`,  -- note`), whether it trailed the comma or sat on its own line after it; a
-        // block comment keeps one space. Previewing the comment's normalization must not declare it twice, or the
+        // were placed beside the comma (`,  -- note`); a line comment that trailed the comma keeps it beside the item it
+        // followed (`a  -- first`, marked `~` below); a block comment keeps one space. Previewing the comment's normalization must not declare it twice, or the
         // statement fails verification and falls back.
         foreach (var gap in new[] { 1, 2, 4 })
         {
             var pad = "," + new string(' ', gap);
             foreach (var (sql, expected, extra) in new (string, string, object?)[]
             {
-                ("SELECT COALESCE(\n  a, -- first\n  b, -- second\n  0\n) AS v FROM ds.t;", pad + "-- first\n", null),
-                ("SELECT\n  a, -- first\n  b\nFROM ds.t;", pad + "-- first\n", null),
+                ("SELECT COALESCE(\n  a, -- first\n  b, -- second\n  0\n) AS v FROM ds.t;", "~-- first", null),
+                ("SELECT\n  a, -- first\n  b\nFROM ds.t;", "~-- first", null),
                 ("SELECT\n  a,\n  -- note\n  b\nFROM ds.t;", pad + "-- note\n", null),
                 ("SELECT a FROM ds.t ORDER BY a,\n  # note\n  b;", pad + "# note\n", null),
                 ("SELECT a FROM ds.t ORDER BY a,\n  # note\n  b;", pad + "-- note\n", new { bqHashComments = "toDash" }),
@@ -635,7 +635,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 ("SELECT\n  a,\n  /* note */\n  b\nFROM ds.t;", pad + "-- note\n", new { commentStyle = "line" }),
                 ("SELECT\n  a,\n  -- note\n  b\nFROM ds.t;", ", /* note */\n", new { commentStyle = "block" }),
                 ("SELECT\n  a, /* first */\n  b\nFROM ds.t;", ", /* first */\n", null),
-                ("CREATE TABLE ds.t (\n  a INT64, -- first\n  b STRING\n);", pad + "-- first\n", null),
+                ("CREATE TABLE ds.t (\n  a INT64, -- first\n  b STRING\n);", "~-- first", null),
                 ("SELECT * FROM ds.a,\n-- note\nds.b;", pad + "-- note\n", new { clauseAlign = "river" })
             })
             {
@@ -647,7 +647,11 @@ internal static class BigQueryFormatterLargeScriptChecks
                             merged[key] = value;
                     merged["trailCommentGap"] = gap;
                     var r = Fmt(sql, merged);
-                    check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
+                    var placed = expected.StartsWith('~')
+                        ? r.FormattedSql.Split('\n').Any(l => l.EndsWith(new string(' ', gap) + expected[1..], StringComparison.Ordinal)
+                            && l.Length >= gap + expected.Length && l.TrimStart()[0] != ',' && l[^(gap + expected.Length)] != ' ')
+                        : r.FormattedSql.Contains(expected, StringComparison.Ordinal);
+                    check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && placed,
                         $"A comment ending a leading comma's line is spaced as {expected.TrimEnd()} under trailCommentGap {gap}: {sql} {JsonSerializer.Serialize(merged)} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
                 }
             }
@@ -1569,7 +1573,7 @@ internal static class BigQueryFormatterLargeScriptChecks
         }
 
         // 4. A genuine skipped span names the statement's own document lines.
-        const string unsupported = "SELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);";
+        const string unsupported = "SELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id) item FROM t;";
         {
             var script = RollupScript + ";\n\n" + WarehouseScript + ";\n" + unsupported + "\nSELECT 1;";
             var line = LineOf(script, unsupported);
@@ -1746,12 +1750,12 @@ internal static class BigQueryFormatterLargeScriptChecks
         }
         // A selection over part of a statement the formatter cannot parse took the script's first parse error, which can be
         // another statement's above it, in masked lines (a fmt: off region above shifted it up).
-        const string brokenTail = "select a,b from GRAPH_TABLE(g MATCH (x) COLUMNS (x.id));";
+        const string brokenTail = "select with differential_privacy options (epsilon = 1, privacy_unit_column = id) a, b from t;";
         foreach (var (label, prefix) in new[]
         {
-            ("below another unparsable statement", "SELECT 1;\nSELECT * FROM GRAPH_TABLE(g MATCH (a) COLUMNS (a.id));\n\n\n\n"),
+            ("below another unparsable statement", "SELECT 1;\nSELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id) a FROM u;\n\n\n\n"),
             ("below a fmt: off region", "-- fmt: off\nSELECT   1,\n   2,\n   3;\n-- fmt: on\n"),
-            ("below both", "-- fmt: off\nSELECT   1,\n   2;\n-- fmt: on\nSELECT * FROM GRAPH_TABLE(g MATCH (a) COLUMNS (a.id));\n\n")
+            ("below both", "-- fmt: off\nSELECT   1,\n   2;\n-- fmt: on\nSELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id) a FROM u;\n\n")
         })
         {
             var script = prefix + brokenTail + "\nSELECT 2;";
@@ -1762,16 +1766,16 @@ internal static class BigQueryFormatterLargeScriptChecks
                 $"A selection in a statement the formatter cannot parse reports that statement's line {line} {label} (spans={Fallbacks(r)})");
         }
         // Inside a multi-line statement the formatter cannot parse, a selection that does not parse on its own reported its
-        // own error at its own line (`line 6: Unsupported or unrecognized statement starter`), not the statement's. That
+        // own error at its own line (`line 7: Unsupported or unrecognized statement starter`), not the statement's. That
         // statement stays as written, and the complete statements after it in the selection still lay out.
         {
-            const string script = "SELECT 1;\nSELECT *\nFROM GRAPH_TABLE(\n  g\n  MATCH (n:Person)\n  WHERE n.age > 1\n  COLUMNS (n.x AS y)\n) AS gt;\nSELECT 2;";
+            const string script = "SELECT 1;\nSELECT WITH DIFFERENTIAL_PRIVACY\n  OPTIONS (epsilon = 1, privacy_unit_column = id)\n  item,\n  COUNT(*) AS n\nFROM t\nWHERE x > 1\nGROUP BY item;\nSELECT 2;";
             var whole = Fmt(script).Report.SkippedSpans.Single(s => s.Kind == "parseError");
             foreach (var (label, range) in new[]
             {
-                ("its WHERE line", new FormatSqlRange(6, 3, 6, 10)),
+                ("its WHERE line", new FormatSqlRange(7, 1, 7, 8)),
                 ("its first lines", new FormatSqlRange(2, 1, 6, 5)),
-                ("its tail and the statement after it", new FormatSqlRange(6, 3, 9, 10))
+                ("its tail and the statement after it", new FormatSqlRange(7, 1, 9, 10))
             })
             {
                 var r = Fmt(script, range: range);
@@ -1783,20 +1787,20 @@ internal static class BigQueryFormatterLargeScriptChecks
             // A selection that covers the statement whole keeps laying out the statements beside it.
             var all = Fmt("select 1;\n" + script[10..], range: new FormatSqlRange(1, 1, 9, 10));
             var allSpans = all.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
-            check(!all.Aborted && allSpans.Count == 1 && allSpans[0].StartLine == 2 && allSpans[0].EndLine == 8 && all.FormattedSql.StartsWith("SELECT 1;\n\nSELECT *", StringComparison.Ordinal),
+            check(!all.Aborted && allSpans.Count == 1 && allSpans[0].StartLine == 2 && allSpans[0].EndLine == 8 && all.FormattedSql.StartsWith("SELECT 1;\n\nSELECT WITH DIFFERENTIAL_PRIVACY", StringComparison.Ordinal),
                 $"A selection over the whole statement the formatter cannot parse still lays out the statements beside it (spans={Fallbacks(all)}, got:\n{all.FormattedSql})");
         }
         // The cut part of a statement the formatter cannot parse was given the token pass with the rest of the selection: it
         // re-cased that statement under skipStatement, edited it under abort, and left the valid statements after it unlaid.
         {
-            const string script = "select 0;\nSELECT *\nFROM GRAPH_TABLE(g MATCH (n) COLUMNS (n.x AS y)) AS gt;\nselect a, b, c, d from t join u on t.id = u.id where a = 1 and b = 2;\nselect x, y from v where z = 3;";
+            const string script = "select 0;\nSELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id)\n  item, COUNT(*) AS n FROM t GROUP BY item;\nselect a, b, c, d from t join u on t.id = u.id where a = 1 and b = 2;\nselect x, y from v where z = 3;";
             var r = Fmt(script, range: new FormatSqlRange(3, 1, 5, 32));
             var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
-            const string expected = "select 0;\nSELECT *\nFROM GRAPH_TABLE(g MATCH (n) COLUMNS (n.x AS y)) AS gt;\nSELECT\n    a,\n    b,\n    c,\n    d\nFROM t\nINNER JOIN u ON t.id = u.id\nWHERE a = 1\n    AND b = 2;\n\nSELECT\n    x,\n    y\nFROM v\nWHERE z = 3;";
+            const string expected = "select 0;\nSELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id)\n  item, COUNT(*) AS n FROM t GROUP BY item;\nSELECT\n    a,\n    b,\n    c,\n    d\nFROM t\nINNER JOIN u ON t.id = u.id\nWHERE a = 1\n    AND b = 2;\n\nSELECT\n    x,\n    y\nFROM v\nWHERE z = 3;";
             check(!r.Aborted && r.FormattedSql == expected && spans.Count == 1 && spans[0].StartLine == 2 && spans[0].EndLine == 3,
                 $"A selection from inside a statement the formatter cannot parse lays out the statements after it (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
 
-            const string tail = "select 1;\nselect *\nfrom graph_table(g match (n) columns (n.x as y))\nwhere   x=1;\nselect 2;";
+            const string tail = "select 1;\nselect with differential_privacy\n  options (epsilon = 1, privacy_unit_column = id) a from t\nwhere   x=1;\nselect 2;";
             foreach (var policy in new[] { "skipStatement", "abort" })
             {
                 var kept = service.Format(new FormatSqlArgs(tail, Dialect: Providers.BigQuery, Range: new FormatSqlRange(3, 1, 4, 13),
@@ -1814,7 +1818,7 @@ internal static class BigQueryFormatterLargeScriptChecks
         // or ends inside a statement: each statement it cannot parse that the selection touches stays exactly as written
         // and is reported under its whole-document lines and error, nothing valid is reported, and only abort aborts.
         {
-            const string script = "begin\n  select a, b from t;\n  select * from graph_table(g match (n) columns (n.x as y)) as gt;\n  select c,\n         d\n  from u;\nend;\n-- fmt: off\nSELECT   1,\n   2;\n-- fmt: on\nselect *\nfrom graph_table(\n  g\n  match (n)\n  columns (n.id)\n);\nselect e from v where f = 1\n  and g = 2;\nselect *\nfrom graph_table(g match (x) columns (x.id)) where 1=1;\nselect 9;";
+            const string script = "begin\n  select a, b from t;\n  select with differential_privacy options (epsilon = 1, privacy_unit_column = id) a from t;\n  select c,\n         d\n  from u;\nend;\n-- fmt: off\nSELECT   1,\n   2;\n-- fmt: on\nselect with differential_privacy\n  options (\n    epsilon = 1,\n    privacy_unit_column = id\n  ) a\nfrom t;\nselect e from v where f = 1\n  and g = 2;\nselect with differential_privacy\noptions (epsilon = 1, privacy_unit_column = id) a from t where 1=1;\nselect 9;";
             const string valid = "select a,\n  b from t;\nwith c as (select 1 as x)\nselect x from c where x > 0;\nif true then\n  select 2;\n  update t set a = 1 where b = 2;\nend if;\nselect y,\n  z from w;";
             foreach (var crlf in new[] { false, true })
             foreach (var (label, source) in new[] { ("mixed", script), ("valid", valid) })
@@ -1946,7 +1950,7 @@ internal static class BigQueryFormatterLargeScriptChecks
             // and is reported there.
             foreach (var eol in new[] { "\n", "\r\n" })
             {
-                const string kept = "SELECT * FROM GRAPH_TABLE(g MATCH (n) COLUMNS (n.x AS y)) AS gt;";
+                const string kept = "SELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id) item FROM t;";
                 var r = Fmt(("SELECT 1;\nSELECT 2 --x\n; " + kept + "\nSELECT 3;\n").Replace("\n", eol, StringComparison.Ordinal), range: new FormatSqlRange(2, 1, 3, 30));
                 var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
                 check(!r.Aborted && r.Report.Verified && spans.Count == 1 && spans[0].StartLine == 3 && spans[0].FormattedStartLine == 3
@@ -1964,9 +1968,9 @@ internal static class BigQueryFormatterLargeScriptChecks
         // landed on a valid one.
         foreach (var (sql, range) in new (string, FormatSqlRange)[]
         {
-            ("SELECT a,\n  b FROM t;\nSELECT x FROM y WHERE z = 1;\nSELECT * FROM GRAPH_TABLE(\n  g MATCH (n) COLUMNS (n.x AS y)\n) AS gt;\nSELECT 3;\n", new FormatSqlRange(2, 3, 6, 8)),
-            ("SELECT a,\n  b FROM t;\nSELECT x FROM y WHERE z = 1;\nSELECT * FROM GRAPH_TABLE(\n  g MATCH (n) COLUMNS (n.x AS y)\n) AS gt;\nSELECT 3;\n", new FormatSqlRange(2, 3, 6, 7)),
-            ("SELECT a,\n  b FROM t;\nSELECT x FROM y WHERE z = 1;\nSELECT * FROM GRAPH_TABLE(g MATCH (n) COLUMNS (n.x AS y)) AS gt;\nSELECT 3;\n", new FormatSqlRange(2, 3, 4, 64))
+            ("SELECT a,\n  b FROM t;\nSELECT x FROM y WHERE z = 1;\nSELECT WITH DIFFERENTIAL_PRIVACY\n  OPTIONS (epsilon = 1, privacy_unit_column = id) item\nFROM gt;\nSELECT 3;\n", new FormatSqlRange(2, 3, 6, 8)),
+            ("SELECT a,\n  b FROM t;\nSELECT x FROM y WHERE z = 1;\nSELECT WITH DIFFERENTIAL_PRIVACY\n  OPTIONS (epsilon = 1, privacy_unit_column = id) item\nFROM gt;\nSELECT 3;\n", new FormatSqlRange(2, 3, 6, 7)),
+            ("SELECT a,\n  b FROM t;\nSELECT x FROM y WHERE z = 1;\nSELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id) item FROM gt;\nSELECT 3;\n", new FormatSqlRange(2, 3, 4, 94))
         })
         {
             foreach (var eol in new[] { "\n", "\r\n" })
@@ -1975,7 +1979,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
                 var outLines = r.FormattedSql.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
                 check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 4 && spans[0].FormattedStartLine is int fl && fl <= outLines.Length
-                    && outLines[fl - 1].StartsWith("SELECT * FROM GRAPH_TABLE(", StringComparison.Ordinal),
+                    && outLines[fl - 1].StartsWith("SELECT WITH DIFFERENTIAL_PRIVACY", StringComparison.Ordinal),
                     $"A selection that stops inside an unparsed statement's end reports it once, where it was printed ({range.StartLine}:{range.StartColumn}-{range.EndLine}:{range.EndColumn}, {JsonSerializer.Serialize(eol)}, spans={string.Join(",", spans.Select(s => $"{s.StartLine}@{s.FormattedStartLine}"))}, got:\n{r.FormattedSql})");
             }
         }
@@ -2019,6 +2023,114 @@ internal static class BigQueryFormatterLargeScriptChecks
             var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
             check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 12 && spans[0].Reason.StartsWith("Line 12, column ", StringComparison.Ordinal),
                 $"A T-SQL selection's parse error below a fmt: off region names document line 12 (spans={Fallbacks(r)})");
+        }
+
+        // 6. Formatting options and constructs that made valid statements fall back, abort, or lose their layout.
+        bool Clean(FormatSqlResult r) => !r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0;
+
+        // respectFirstBreak read the line break the formatter itself put after SELECT or VALUES as the source's first break,
+        // so the next pass broke every list this pass kept on one line and the statement fell back.
+        var firstBreak = new { colLayout = "respectFirstBreak", insertValuesLayout = "respectFirstBreak" };
+        foreach (var (sql, expected) in new[]
+        {
+            ("SELECT a, b, c FROM t;", "SELECT\n    a, b, c\nFROM t;"),
+            ("SELECT\n  a,\n  b, c\nFROM t;", "SELECT\n    a,\n    b,\n    c\nFROM t;"),
+            ("INSERT INTO t (a, b) VALUES (1, 2), (3, 4);", "INSERT INTO t (a, b)\nVALUES\n    (1, 2), (3, 4);"),
+            ("INSERT INTO t (a, b) VALUES (1, 2),\n  (3, 4);", "INSERT INTO t (a, b)\nVALUES\n    (1, 2),\n    (3, 4);")
+        })
+        {
+            var r = Fmt(sql, firstBreak);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"respectFirstBreak lays out a SELECT or VALUES list by its source's first break with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // Casing Only: a selection that ends on the indentation before the next line got a line break added and aborted.
+        foreach (var doc in new[] { "SELECT\n  t.*\nFROM t;\n", "select\n  t.*\nfrom t;\nselect 1;\n" })
+        {
+            var r = Fmt(doc, classes: new { layout = false, casing = true, normalize = false, rewrite = false }, range: new FormatSqlRange(1, 7, 2, 3));
+            check(!r.Aborted && r.FormattedSql == doc,
+                $"Casing Only over a selection that ends on the next line's indentation changes nothing and does not abort (abort={r.AbortReason}, got:\n{r.FormattedSql})");
+        }
+
+        // A selection that starts on an empty line deleted that line.
+        foreach (var (sql, range, options, dialect) in new (string, FormatSqlRange, object?, string)[]
+        {
+            ("select 0;\n\nselect a, b from t;\nselect 1;\n", new FormatSqlRange(2, 1, 3, 20), null, Providers.BigQuery),
+            ("select 0;\n\nselect a, b from t;\nselect 1;\n", new FormatSqlRange(2, 1, 3, 20), null, Providers.SqlServer),
+            ("select 0;\n\n\n\nselect a, b from t;\nselect 1;\n", new FormatSqlRange(2, 1, 5, 20), new { maxBlankLines = 1 }, Providers.BigQuery)
+        })
+        {
+            var r = Fmt(sql, options, range: range, dialect: dialect);
+            check(!r.Aborted && r.FormattedSql == "select 0;\n\nSELECT\n    a,\n    b\nFROM t;\nselect 1;\n",
+                $"A {dialect} selection that starts on an empty line keeps one blank line (got:\n{r.FormattedSql})");
+        }
+
+        // Under River, an own-line comment before AND or OR printed at column 0; it lines up with the keyword after it.
+        foreach (var (sql, options, expected) in new (string, object, string)[]
+        {
+            ("SELECT a\nFROM t\nWHERE x = 1\n  -- exclude internal\n  AND y = 2;", new { clauseAlign = "river", commaPos = "leading" }, "SELECT a\n  FROM t\n WHERE x = 1\n   -- exclude internal\n   AND y = 2;"),
+            ("SELECT a\nFROM t\nWHERE x = 1\n  -- one\n  OR y = 2;", new { clauseAlign = "river" }, "SELECT a\n  FROM t\n WHERE x = 1\n    -- one\n    OR y = 2;"),
+            ("SELECT a, COUNT(*) AS n\nFROM t\nGROUP BY a\nHAVING n > 1\n  -- big\n  AND a > 0;", new { clauseAlign = "river", commaPos = "leading" }, "  SELECT a\n         , COUNT(*) AS n\n    FROM t\nGROUP BY a\n  HAVING n > 1\n     -- big\n     AND a > 0;"),
+            ("SELECT a\nFROM t\nWHERE x = 1\n  -- exclude internal\n  AND y = 2;", new { clauseAlign = "riverIndent" }, "SELECT a\n  FROM t\n WHERE x = 1\n   -- exclude internal\n   AND y = 2;")
+        })
+        {
+            var r = Fmt(sql, options);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"Under {JsonSerializer.Serialize(options)} a comment before AND or OR lines up with it: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // With leading commas, a line comment after an item's comma put the comma and the comment on a line of their own and
+        // left the next item with no comma; the comment now stays beside the item it followed.
+        foreach (var (sql, options, expected) in new (string, object, string)[]
+        {
+            ("SELECT\n  a,\n  b, -- PII\n  c AS d\nFROM t;", new { commaPos = "leading" }, "SELECT\n    a\n    , b  -- PII\n    , c AS d\nFROM t;"),
+            ("SELECT\n  a, # hash\n  b\nFROM t;", new { commaPos = "leading" }, "SELECT\n    a  # hash\n    , b\nFROM t;"),
+            ("SELECT a, b FROM t\nGROUP BY\n  a, -- g\n  b;", new { commaPos = "leading" }, "SELECT\n    a\n    , b\nFROM t\nGROUP BY\n    a  -- g\n    , b;"),
+            ("CREATE TABLE t (\n  a INT64, -- first\n  b STRING\n);", new { commaPos = "leading" }, "CREATE TABLE t (\n    a   INT64  -- first\n    , b STRING\n);"),
+            ("UPDATE t SET a = 1, -- e\n  b = 2 WHERE TRUE;", new { commaPos = "leading" }, "UPDATE t\nSET\n    a = 1  -- e\n    , b = 2\nWHERE TRUE;"),
+            ("INSERT INTO t (a, -- c\n  b) VALUES (1, 2);", new { commaPos = "leading" }, "INSERT INTO t (\n    a  -- c\n    , b\n)\nVALUES (1, 2);"),
+            ("SELECT\n  a AS x, -- one\n  b AS yy, -- two\n  c\nFROM t;", new { commaPos = "leading", alignAs = true }, "SELECT\n    a   AS x  -- one\n    , b AS yy  -- two\n    , c\nFROM t;"),
+            ("SELECT\n  a, -- one\n  bb, -- two\n  c\nFROM t;", new { commaPos = "leading", alignTrailComments = true }, "SELECT\n    a     -- one\n    , bb  -- two\n    , c\nFROM t;"),
+            ("SELECT * FROM a, -- note\nb;", new { clauseAlign = "river", commaPos = "leading" }, "SELECT *\n  FROM a  -- note\n       , b;")
+        })
+        {
+            var r = Fmt(sql, options);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"Under {JsonSerializer.Serialize(options)} a comment after a comma stays beside its item: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // GRAPH_TABLE, an empty STRUCT<>, pipe set operations with a mode or column matching, and Dataform templates after
+        // WHERE or on their own line before the `;` did not parse, or fell back.
+        foreach (var (sql, expected) in new[]
+        {
+            ("SELECT * FROM GRAPH_TABLE(my_graph MATCH (n:Person) COLUMNS (n.name));", "SELECT\n    *\nFROM GRAPH_TABLE(my_graph MATCH (n:Person) COLUMNS (n.name));"),
+            ("SELECT gt.name, gt.id\nFROM GRAPH_TABLE(\n  FinGraph\n  MATCH (p:Person)-[o:Owns]->(a:Account)\n  WHERE p.age > 30\n  COLUMNS (p.name AS name, a.id AS id)\n) AS gt\nJOIN t ON t.id = gt.id;",
+                "SELECT\n    gt.name,\n    gt.id\nFROM GRAPH_TABLE(\n    FinGraph\n    MATCH (p:Person)-[o:Owns]->(a:Account)\n    WHERE p.age > 30\n    COLUMNS (p.name AS name, a.id AS id)\n) AS gt\nINNER JOIN t ON t.id = gt.id;"),
+            ("select * from graph_table(g match (a)-[e]->{1,3}(b) return a.id, b.id) g2 where g2.x = 1;", "SELECT\n    *\nFROM GRAPH_TABLE(g match (a)-[e]->{1,3}(b) return a.id, b.id) g2\nWHERE g2.x = 1;"),
+            ("SELECT STRUCT<>() AS s;", "SELECT STRUCT<>() AS s;"),
+            ("SELECT STRUCT< >() AS s;", "SELECT STRUCT< >() AS s;"),
+            ("SELECT a <> b, a<>b FROM t WHERE STRUCT<>() IS NOT NULL;", "SELECT\n    a <> b,\n    a <> b\nFROM t\nWHERE STRUCT<>() IS NOT NULL;"),
+            ("FROM t\n|> LEFT UNION ALL CORRESPONDING (FROM u);", "FROM t\n|> LEFT UNION ALL CORRESPONDING (\n    FROM u\n);"),
+            ("FROM t\n|> FULL OUTER UNION ALL BY NAME ON (a, b) (FROM u), (FROM v);", "FROM t\n|> FULL OUTER UNION ALL BY NAME ON (a, b) (\n    FROM u\n), (\n    FROM v\n);"),
+            ("FROM t\n|> INNER INTERSECT DISTINCT STRICT CORRESPONDING BY (a, b) (SELECT a, b FROM u);", "FROM t\n|> INNER INTERSECT DISTINCT STRICT CORRESPONDING BY (a, b) (\n    SELECT\n        a,\n        b\n    FROM u\n);"),
+            ("FROM t |> UNION ALL CORRESPONDING (FROM u) |> EXCEPT DISTINCT BY NAME (FROM w);", "FROM t\n|> UNION ALL CORRESPONDING (\n    FROM u\n)\n|> EXCEPT DISTINCT BY NAME (\n    FROM w\n);"),
+            ("SELECT * FROM t\nWHERE x = 1 ${when(incremental(), `AND ts > (SELECT MAX(ts) FROM ${self()})`)}\nGROUP BY 1;", "SELECT\n    *\nFROM t\nWHERE x = 1 ${when(incremental(), `AND ts > (SELECT MAX(ts) FROM ${self()})`)}\nGROUP BY 1;"),
+            ("SELECT * FROM t\nWHERE TRUE\n  ${when(incremental(), `AND ts > 1`)};", "SELECT\n    *\nFROM t\nWHERE TRUE\n${when(incremental(), `AND ts > 1`)};"),
+            ("SELECT * FROM t\n${when(incremental(), `WHERE ts > 1`)};", "SELECT\n    *\nFROM t\n${when(incremental(), `WHERE ts > 1`)};"),
+            ("SELECT * FROM t ${when(incremental(), `WHERE ts > 1`)};", "SELECT\n    *\nFROM t ${when(incremental(), `WHERE ts > 1`)};"),
+            ("SELECT * FROM t WHERE a = ${when(incremental(), `1`, `2`)};", "SELECT\n    *\nFROM t\nWHERE a = ${when(incremental(), `1`, `2`)};"),
+            ("SELECT * FROM t\n{% if x %}\nWHERE y\n{% endif %};", "SELECT\n    *\nFROM t\n{% if x %}\nWHERE y\n{% endif %};"),
+            ("SELECT * FROM t\n{# note #};", "SELECT\n    *\nFROM t\n{# note #};")
+        })
+        {
+            var r = Fmt(sql);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"A GoogleSQL construct that used to fall back formats with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            foreach (var (name, options, classes) in TrailingCommentProfiles)
+            {
+                var p = Fmt("SELECT 1;\n" + sql + "\nSELECT 2;", options, classes);
+                check(Clean(p), $"A GoogleSQL construct that used to fall back formats under '{name}' with no skipped span: {sql} (spans={Fallbacks(p)}, got:\n{p.FormattedSql})");
+            }
         }
     }
 }

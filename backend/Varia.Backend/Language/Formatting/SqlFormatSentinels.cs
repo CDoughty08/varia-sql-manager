@@ -144,6 +144,11 @@ internal static class SqlFormatSentinels
         var seenCode = startsAfterCode;
         var seenSqlCode = startsAfterCode;
         var iter = 0;
+        // The last code character copied, and where the word it ends starts in the output, so a Dataform `${...}` can tell
+        // whether it follows a complete expression.
+        var lastCodeChar = '\0';
+        var lastWordStart = -1;
+        var lastWordEnd = -1;
 
         string AddEntry(string kind, string original, int startLine, int endLine, int origStart, int origEnd, bool isCommentWrapped, bool isBlockWrapped, bool isProtected)
         {
@@ -235,12 +240,19 @@ internal static class SqlFormatSentinels
                         && !seenSqlCode
                         && IsFollowedOnlyByRestOfLineTrivia(sql, end, dialect);
                     var isBlock = kindChar is '#' or '%' || isStandalonePreamble;
+                    var tokenStart = sb.Length;
                     sb.Append(AddEntry(kind, original, line, line + spanLines, i, end, isCommentWrapped: false, isBlockWrapped: isBlock, isProtected: true));
                     line += spanLines;
                     i = end;
                     atLineStart = false;
                     seenCode = true;
-                    if (!isBlock) seenSqlCode = true;
+                    if (!isBlock)
+                    {
+                        seenSqlCode = true;
+                        lastCodeChar = '_';
+                        lastWordStart = tokenStart;
+                        lastWordEnd = sb.Length;
+                    }
                     continue;
                 }
             }
@@ -271,12 +283,23 @@ internal static class SqlFormatSentinels
                     var end = closeIdx + 1;
                     var original = sql[i..end];
                     var spanLines = CountNewlines(original);
-                    sb.Append(AddEntry("DFE", original, line, line + spanLines, i, end, isCommentWrapped: false, isBlockWrapped: false, isProtected: true));
+                    // After a complete expression (`WHERE TRUE ${when(incremental(), \`AND ...\`)}`) the interpolation adds SQL of its
+                    // own, as a template block does: masked as an identifier there, it ended the statement's parse.
+                    var isBlock = dialect == SqlFormatDialect.BigQuery && seenSqlCode
+                        && CompletesExpression(lastCodeChar, lastWordStart >= 0 ? sb.ToString(lastWordStart, lastWordEnd - lastWordStart) : null);
+                    var tokenStart = sb.Length;
+                    sb.Append(AddEntry("DFE", original, line, line + spanLines, i, end, isCommentWrapped: false, isBlockWrapped: isBlock, isProtected: true));
                     line += spanLines;
                     i = end;
                     atLineStart = false;
                     seenCode = true;
                     seenSqlCode = true;
+                    if (!isBlock)
+                    {
+                        lastCodeChar = '_';
+                        lastWordStart = tokenStart;
+                        lastWordEnd = sb.Length;
+                    }
                     continue;
                 }
             }
@@ -386,6 +409,8 @@ internal static class SqlFormatSentinels
             {
                 var literal = sql[i..literalEnd];
                 sb.Append(literal);
+                lastCodeChar = literal[^1];
+                lastWordStart = -1;
                 line += CountNewlines(literal);
                 i = literalEnd;
                 atLineStart = false;
@@ -394,7 +419,14 @@ internal static class SqlFormatSentinels
                 continue;
             }
 
+            var continuesWord = IsWordChar(ch) && lastWordStart >= 0 && lastWordEnd == sb.Length;
+            if (IsWordChar(ch) && !continuesWord)
+                lastWordStart = sb.Length;
+            else if (!IsWordChar(ch))
+                lastWordStart = -1;
             sb.Append(ch);
+            lastCodeChar = ch;
+            if (IsWordChar(ch)) lastWordEnd = sb.Length;
             i++;
             atLineStart = false;
             seenCode = true;
@@ -414,6 +446,25 @@ internal static class SqlFormatSentinels
             profileOverride,
             protectedSpans);
     }
+
+    private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c is '_' or '@';
+
+    // Words after which GoogleSQL expects an expression, a table or a name: what follows them is not after a complete
+    // expression.
+    private static readonly HashSet<string> OperandKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ALL", "AND", "ANY", "AS", "ASSERT", "BEGIN", "BETWEEN", "BY", "CALL", "CASE", "CLONE", "CLUSTER", "COPY", "CREATE",
+        "DATA", "DECLARE", "DEFAULT", "DELETE", "DISTINCT", "DO", "ELSE", "ELSEIF", "ESCAPE", "EXCEPT", "EXISTS", "FOR",
+        "FROM", "FUNCTION", "HAVING", "IF", "IMMEDIATE", "IN", "INSERT", "INTERSECT", "INTERVAL", "INTO", "IS", "JOIN",
+        "LIKE", "LIMIT", "MERGE", "MODEL", "NOT", "OF", "OFFSET", "ON", "OR", "OVER", "PARTITION", "PROCEDURE", "QUALIFY",
+        "REPLACE", "RETURN", "RETURNS", "SCHEMA", "SELECT", "SET", "SNAPSHOT", "SOME", "TABLE", "THEN", "TO", "TRUNCATE",
+        "UNION", "UNTIL", "UPDATE", "USING", "VALUES", "VIEW", "WHEN", "WHERE", "WHILE", "WINDOW", "WITH"
+    };
+
+    /// <summary>Whether code ending in <paramref name="last"/> (the word it ends, when it ends one) is a complete expression.</summary>
+    private static bool CompletesExpression(char last, string? word) =>
+        last is ')' or ']' or '\'' or '"' or '`'
+        || (IsWordChar(last) && word is not null && !OperandKeywords.Contains(word));
 
     public static SentinelRestoreResult Restore(string formattedSql, SentinelMaskResult mask, CancellationToken cancellationToken = default)
     {
