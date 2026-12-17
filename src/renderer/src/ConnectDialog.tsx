@@ -10,7 +10,7 @@ import { isLiveConnection } from './services/connection-availability'
 import { advancedDefaults, advancedToStore, canRememberPassword, connectionDefaults, credentialBinding, rememberedProfile, type ConnectionLibrary, type ConnectionLibraryView, type ConnectionProfile, type ConnectionProfileInput, type ConnectionSaveView, type SecretStorageState } from '../../shared/connections'
 import { bigQueryTargetOptions, connectionTargetOptions, isBigQueryTarget } from '../../shared/connection-targets'
 import { connectionKey } from '../../shared/connections'
-import { connectionFolderMemberKey, groupConnectionsByFolder } from '../../shared/connection-folders'
+import { connectionDropSlot, connectionFolderMemberKey, groupConnectionsByFolder, type DropEdge } from '../../shared/connection-folders'
 import type { BigQueryConnectionProfile, BigQueryLibraryView, PickedKeyFile } from '../../shared/bigquery-connections'
 import type { ProviderId } from '../../shared/providers'
 import type { BigQueryAuthenticationMode } from '../../shared/auth'
@@ -60,6 +60,16 @@ const settingsKey = (from: ConnectionOptions) => entryKey({ ...from, displayName
 const shape = (from: ConnectionOptions, autoReconnect: ConnectionDetails['autoReconnect']) => JSON.stringify([settingsKey(from) ?? null, labels(from, autoReconnect)])
 function unwrap<T>(result: ApiResult<T>): T { if (!result.ok) throw new Error(result.error); return result.value }
 function message(error: unknown) { return error instanceof Error ? error.message : 'The operation failed.' }
+/** Whether a drag over the rail is in the empty space under its last list, not a gap between lists. */
+function belowRail(event: DragEvent<HTMLElement>): boolean {
+  const last = event.currentTarget.lastElementChild
+  return event.target === event.currentTarget && !!last && event.clientY >= last.getBoundingClientRect().bottom
+}
+/** A dragged connection drops before a folder row over its upper half and after it over its lower half, so the last row has a slot below it. */
+function rowDropEdge(event: DragEvent<HTMLElement>): DropEdge {
+  const box = event.currentTarget.getBoundingClientRect()
+  return event.clientY < box.top + box.height / 2 ? 'before' : 'after'
+}
 /** What the connection filter matches for a SQL Server entry (including environment label/badge and engine). */
 export function sqlRowText(profile: Pick<ConnectionProfile, 'options'>): string {
   return [profile.options.displayName, profile.options.server, profile.options.database, profile.options.username, profile.options.environment, environmentTag(profile.options.environment)?.text, 'SQL Server'].filter(Boolean).join(' ')
@@ -1700,6 +1710,39 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     const outcome = connectionFolders.assignConnectionOutcome(memberKey, folderId, atIndex, { silent: true, ...(visibleKeys ? { visibleKeys } : {}) })
     setFolderError(outcome.warning ?? '')
   }
+  /** Drops `memberKey` into `folderId` before or after `target`'s row, or last without a target; `keys` are the folder's members, unfiltered. */
+  function dropMemberInFolder(memberKey: string, folderId: string, keys: readonly string[], target?: { readonly key: string; readonly edge: DropEdge }) {
+    const slot = connectionDropSlot(keys, memberKey, target)
+    if (slot === undefined) return
+    // Both pass the shown keys, so members the saved order has not recorded yet keep their place around the drop.
+    if (connectionFolders.folderIdOf(memberKey) === folderId) connectionFolders.reorderConnection(folderId, memberKey, slot, keys)
+    else assignToFolder(memberKey, folderId, slot, keys)
+  }
+  /** Below the folders (the ungrouped lists and the empty space under them) a connection leaves its folder and a folder goes last. */
+  function belowFoldersAllowed() {
+    // The last folder already is last: no line may promise a move that does nothing.
+    return draggingMemberKey ? !!connectionFolders.folderIdOf(draggingMemberKey) : !!draggingFolderId && draggingFolderId !== foldersState.folders.at(-1)?.id
+  }
+  function belowFoldersDragOver(event: DragEvent<HTMLElement>) {
+    if (!belowFoldersAllowed()) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    setFolderDropTarget(draggingMemberKey ? 'ungrouped' : 'folders-end')
+  }
+  function belowFoldersDrop(event: DragEvent<HTMLElement>) {
+    if (!belowFoldersAllowed()) {
+      clearFolderDrag()
+      return
+    }
+    if (draggingMemberKey) {
+      event.preventDefault()
+      assignToFolder(draggingMemberKey, undefined)
+    } else if (draggingFolderId) {
+      event.preventDefault()
+      connectionFolders.reorderFolder(draggingFolderId, foldersState.folders.length - 1)
+    }
+    clearFolderDrag()
+  }
   function clearFolderDrag() {
     setDraggingFolderId(undefined)
     setDraggingMemberKey(undefined)
@@ -1755,6 +1798,12 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     }
     return entries.length ? entries.map((row, index) => 'bigQuery' in row ? bigQueryRow(row.bigQuery, keyDown, folderContext, index) : sqlRow(row.sql, keyDown, folderContext, index)) : <p className="connection-empty">{empty}</p>
   }
+  /** The line a folder row shows while a connection is dragged over its upper (before) or lower (after) half. */
+  function rowDropClass(folderContext: { readonly folderId: string } | undefined, index: number) {
+    if (!folderContext) return ''
+    const prefix = `row:${folderContext.folderId}:${index}:`
+    return folderDropTarget === prefix + 'before' ? ' connect-folder-drop-before' : folderDropTarget === prefix + 'after' ? ' connect-folder-drop-after' : ''
+  }
   function rowDragHandlers(memberKey: string, folderContext?: { readonly folderId: string; readonly keys: readonly string[] }, index = 0) {
     return {
       draggable: !locked && foldersState.folders.length > 0 && !!memberKey,
@@ -1766,24 +1815,20 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         event.dataTransfer.effectAllowed = 'move'
       },
       onDragOver: (event: DragEvent<HTMLDivElement>) => {
-        if (!draggingMemberKey || draggingMemberKey === memberKey || !folderContext) return
-        event.preventDefault()
+        if (!draggingMemberKey || !folderContext) return
         event.stopPropagation()
+        // Over its own row the drag moves nothing (the row's drop keeps it in place), so it must not reach the folder, whose
+        // outline would promise a move last in it.
+        if (draggingMemberKey === memberKey) { setFolderDropTarget(undefined); return }
+        event.preventDefault()
         event.dataTransfer.dropEffect = 'move'
-        setFolderDropTarget(`row:${folderContext.folderId}:${index}`)
+        setFolderDropTarget(`row:${folderContext.folderId}:${index}:${rowDropEdge(event)}`)
       },
       onDrop: (event: DragEvent<HTMLDivElement>) => {
         if (!draggingMemberKey || !folderContext) return
         event.preventDefault()
         event.stopPropagation()
-        if (connectionFolders.folderIdOf(draggingMemberKey) === folderContext.folderId) {
-          const others = folderContext.keys.filter(key => key !== draggingMemberKey)
-          const dest = others.indexOf(memberKey)
-          if (dest >= 0) connectionFolders.reorderConnection(folderContext.folderId, draggingMemberKey, dest, folderContext.keys)
-        } else {
-          const dest = folderContext.keys.indexOf(memberKey)
-          assignToFolder(draggingMemberKey, folderContext.folderId, dest >= 0 ? dest : undefined, folderContext.keys)
-        }
+        dropMemberInFolder(draggingMemberKey, folderContext.folderId, folderContext.keys, { key: memberKey, edge: rowDropEdge(event) })
         clearFolderDrag()
       },
       onDragEnd: clearFolderDrag
@@ -1794,7 +1839,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     const memberKey = connectionFolderMemberKey({ options: profile.options })
     const connectedLive = liveTargets.profileIds.has(profile.id) || (() => { try { return liveTargets.bqKeys.has(connectionKey(profile.options)) } catch { return false } })()
     const drag = rowDragHandlers(memberKey, folderContext, index)
-    return <div key={profile.id} className={'connection-list-row' + (bigQuerySelectedId === profile.id && isBigQuery ? ' selected' : '') + (folderContext && folderDropTarget === `row:${folderContext.folderId}:${index}` ? ' connect-folder-drop-before' : '')} {...drag}>
+    return <div key={profile.id} className={'connection-list-row' + (bigQuerySelectedId === profile.id && isBigQuery ? ' selected' : '') + rowDropClass(folderContext, index)} {...drag}>
       <button type="button" className="connection-choice" disabled={locked} onClick={() => chooseBigQuery(profile)} onKeyDown={event => keyDown(event, { bigQuery: profile })} onDoubleClick={event => { if (gestures.matches('connections.connect', event)) connectButton.current?.click() }} title={[profile.options.displayName, `${profile.options.project} · ${profile.options.dataset || '<no default dataset>'}`].filter(Boolean).join('\n')}>
         <span className="connection-swatch" style={{ backgroundColor: theme.accent(profile.options.color) ?? 'var(--varia-connection-default)' }} />
         <Icon name="bigquery" />
@@ -1816,7 +1861,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     const name = profile.options.displayName || profile.options.server
     const detail = [profile.options.displayName ? profile.options.server : '', profile.options.database || '', showsIdentity(profile.options.authentication) ? identityOf(profile.options.authentication) : profile.options.username ?? ''].filter(Boolean).join(' · ')
     const drag = rowDragHandlers(memberKey, folderContext, index)
-    return <div key={profile.id} className={'connection-list-row' + (selectedId === profile.id && !isBigQuery ? ' selected' : '') + (folderContext && folderDropTarget === `row:${folderContext.folderId}:${index}` ? ' connect-folder-drop-before' : '')} {...drag}>
+    return <div key={profile.id} className={'connection-list-row' + (selectedId === profile.id && !isBigQuery ? ' selected' : '') + rowDropClass(folderContext, index)} {...drag}>
       <button type="button" className="connection-choice" disabled={locked} onClick={() => choose(profile)} onKeyDown={event => keyDown(event, { sql: profile })} onDoubleClick={event => { if (gestures.matches('connections.connect', event)) connectButton.current?.click() }} title={rowTitle(profile.options)}>
         <span className="connection-swatch" style={{ backgroundColor: theme.accent(profile.options.color) ?? 'var(--varia-connection-default)' }} />
         <Icon name="server" />
@@ -1925,6 +1970,14 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
             {filter && <button type="button" className="ui-button icon-button connection-filter-clear" aria-label="Clear filter" onClick={() => { setFilter(''); filterInput.current?.focus() }}><Icon name="close" /></button>}
           </div>
           <div id="connection-sources" className="connection-sources" role="tabpanel" aria-label={tab === 'history' ? 'History' : 'Browse'}
+            // The empty space under the last list drops as the ungrouped lists do. Anything else no list took (a gap between the
+            // lists, the folder bar) drops nothing, so no line or outline may stay from the list the drag left.
+            onDragOver={event => {
+              if (tab !== 'history' || event.defaultPrevented) return
+              if (belowRail(event)) belowFoldersDragOver(event)
+              if (!event.defaultPrevented && folderDropTarget) setFolderDropTarget(undefined)
+            }}
+            onDrop={event => { if (tab === 'history' && belowRail(event)) belowFoldersDrop(event) }}
             onDragLeave={event => { if (folderDropTarget && !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setFolderDropTarget(undefined) }}>
             {!loaded && <p className="connection-empty">Loading saved connections…</p>}
             {tab === 'browse' && isBigQuery ? <>
@@ -1964,7 +2017,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                     {!folder.collapsed && profileRows(items, filterQuery ? 'No matching connections in this folder' : 'Drag a connection here or assign it in Labels & Custom Properties.', { folderId: folder.id, keys: folderKeys })}
                   </div>
                 }
-                return <details key={folder.id} className={'connect-folder-section' + (isDropTarget ? ' connect-folder-drop-active' : '')} open={!folder.collapsed}
+                const isLastDrop = folderDropTarget === 'folders-end' && folderIndex === groupedHistory.groups.length - 1
+                return <details key={folder.id} className={'connect-folder-section' + (isDropTarget ? ' connect-folder-drop-active' : '') + (isLastDrop ? ' connect-folder-drop-after' : '')} open={!folder.collapsed}
                   onToggle={event => {
                     const nextCollapsed = !event.currentTarget.open
                     if (nextCollapsed !== !!folder.collapsed) connectionFolders.setCollapsed(folder.id, nextCollapsed)
@@ -1984,7 +2038,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                     }
                     if (draggingMemberKey) {
                       event.preventDefault()
-                      assignToFolder(draggingMemberKey, folder.id)
+                      // Off the rows (the header, the space under the last row) a connection goes last in the folder.
+                      dropMemberInFolder(draggingMemberKey, folder.id, folderKeys)
                       clearFolderDrag()
                     }
                   }}>
@@ -2006,18 +2061,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                 </details>
               })}
               <div className={'connect-ungrouped-drop' + (folderDropTarget === 'ungrouped' ? ' connect-folder-drop-active' : '')}
-                onDragOver={event => {
-                  if (!draggingMemberKey || !connectionFolders.folderIdOf(draggingMemberKey)) return
-                  event.preventDefault()
-                  event.dataTransfer.dropEffect = 'move'
-                  setFolderDropTarget('ungrouped')
-                }}
-                onDrop={event => {
-                  if (!draggingMemberKey) return
-                  event.preventDefault()
-                  assignToFolder(draggingMemberKey, undefined)
-                  clearFolderDrag()
-                }}>
+                onDragOver={belowFoldersDragOver} onDrop={belowFoldersDrop}>
                 <details open><summary>Favorites ({favorite.length})</summary>{profileRows(favorite, filterQuery && hasFavorites ? 'No matching favorite connections' : 'No favorite connections')}</details>
                 {savedOnly.length > 0 && <details open><summary>Saved ({savedOnly.length})</summary>{profileRows(savedOnly, '')}</details>}
                 <details open><summary>Recent Connections ({recent.length})</summary>{profileRows(recent, filterQuery && hasRecent ? 'No matching recent connections' : 'No recent connections')}</details>
