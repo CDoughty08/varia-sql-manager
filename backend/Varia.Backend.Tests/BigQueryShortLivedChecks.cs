@@ -452,16 +452,29 @@ internal static class BigQueryShortLivedChecks
         search.Forget(id);
         check(Overlaid(search, id) == "" && search.ClaimsOf(id).Count == 0, "a connection that closes drops its overlay and claims");
 
-        // At most 256 overlay tables a connection, however many its listings leave out and its tabs claimed.
+        // The claim cap bounds the overlay, across datasets too: claims made after one dataset's listing evict the oldest, which
+        // leave that dataset's overlay when the next listing sets another's.
         var many = new Source();
-        many.Add(Billing, "bulk", [.. Enumerable.Range(0, ObjectSearchService.MaxShortLivedOverlay + 10).Select(at => new Item("TABLE", "tmp_" + at, Created, Expires: Created + Hour))]);
+        const int Each = 200;
+        many.Add(Billing, "bulk", [.. Enumerable.Range(0, Each).Select(at => new Item("TABLE", "tmp_" + at, Created, Expires: Created + Hour))]);
+        many.Add(Billing, "more", [.. Enumerable.Range(0, Each).Select(at => new Item("TABLE", "tmp_" + at, Created, Expires: Created + Hour))]);
         var full = Guid.NewGuid().ToString();
-        for (var at = 0; at < ObjectSearchService.MaxShortLivedOverlay + 10; at++) search.ClaimTable(full, Billing, "bulk", "tmp_" + at, dropped: false);
         now = At(Created + 10 * 60_000);
+        for (var at = 0; at < Each; at++) search.ClaimTable(full, Billing, "bulk", "tmp_" + at, dropped: false);
         await Build(search, many, full);
         await search.Store.Idle();
-        var held = search.ShortLivedOverlayOf(full).Values.Sum(tables => tables.Count);
-        check(held == ObjectSearchService.MaxShortLivedOverlay, $"a connection's overlay holds at most {ObjectSearchService.MaxShortLivedOverlay} tables ({held})");
+        var first = search.ShortLivedOverlayOf(full).Values.Sum(tables => tables.Count);
+        for (var at = 0; at < Each; at++) search.ClaimTable(full, Billing, "more", "tmp_" + at, dropped: false);
+        search.MarkStale(full, Billing, "more");
+        await search.IndexBigQueryAsync(new ObjectIndexArgs(full, Guid.NewGuid().ToString(), Stale: true), many, CancellationToken.None);
+        await search.Store.Idle();
+        var stored = search.ShortLivedOverlayHeldForTests(full);
+        var overlay = search.ShortLivedOverlayOf(full);
+        var held = overlay.SelectMany(pair => pair.Value.Select(table => (pair.Key.Project, pair.Key.Dataset, table.Name))).ToHashSet();
+        var bulk = overlay.TryGetValue((Billing, "bulk"), out var kept) ? kept.Count : 0;
+        check(first == Each && stored == ObjectSearchService.MaxShortLivedClaims && held.Count == ObjectSearchService.MaxShortLivedClaims && held.SetEquals(search.ClaimsOf(full))
+            && bulk == ObjectSearchService.MaxShortLivedClaims - Each,
+            $"a connection's overlay holds only its claims, at most {ObjectSearchService.MaxShortLivedClaims} tables across datasets ({first}, {stored}, {held.Count}, {bulk})");
         search.Forget(full);
     }
 }

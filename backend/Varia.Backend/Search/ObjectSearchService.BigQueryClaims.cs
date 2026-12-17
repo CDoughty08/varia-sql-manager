@@ -14,9 +14,9 @@ internal sealed record BigQueryShortLivedTable(string Kind, string? Subtype, str
 /// </summary>
 internal sealed partial class ObjectSearchService
 {
-    /// <summary>The most claims and overlay tables a connection keeps; past it the oldest claim goes first.</summary>
+    /// <summary>The most claims a connection keeps; past it the oldest claim goes first. It bounds the overlay too, which holds only
+    /// claimed tables.</summary>
     internal const int MaxShortLivedClaims = 256;
-    internal const int MaxShortLivedOverlay = 256;
     /// <summary>A claim's life: longer than any short-lived table's, so one made just under 24 hours to live still completes.</summary>
     internal static readonly TimeSpan ShortLivedClaimLifetime = TimeSpan.FromHours(24) + TimeSpan.FromMinutes(5);
 
@@ -66,7 +66,8 @@ internal sealed partial class ObjectSearchService
     }
 
     /// <summary>Sets a dataset's overlay from its listing's left-out tables: the claimed ones. A listing cut short keeps what the
-    /// overlay had, as it may not have reached those tables.</summary>
+    /// overlay had, as it may not have reached those tables. Every dataset's overlay is first trimmed to the same claims, so the whole
+    /// overlay never holds more than <see cref="MaxShortLivedClaims"/>.</summary>
     private void SetShortLivedLocked(State state, string project, string dataset, HashSet<(string, string, string)> claimed, List<BigQueryShortLivedTable> leftOut, bool cut)
     {
         LiveShortLivedLocked(state, claimed);
@@ -76,9 +77,8 @@ internal sealed partial class ObjectSearchService
             foreach (var table in earlier) kept[table.Name] = table;
         foreach (var table in leftOut)
             if (claimed.Contains((project, dataset, table.Name))) kept[table.Name] = table;
-        var room = MaxShortLivedOverlay - state.ShortLivedOverlay.Where(pair => pair.Key != key).Sum(pair => pair.Value.Count);
-        if (kept.Count == 0 || room <= 0) state.ShortLivedOverlay.Remove(key);
-        else state.ShortLivedOverlay[key] = [.. kept.Values.OrderByDescending(table => table.Created).Take(room)];
+        if (kept.Count == 0) state.ShortLivedOverlay.Remove(key);
+        else state.ShortLivedOverlay[key] = [.. kept.Values.OrderByDescending(table => table.Created)];
     }
 
     /// <summary>The overlay as the editor's lookup reads it: tables not yet expired and still claimed; the others leave it.</summary>
@@ -94,6 +94,13 @@ internal sealed partial class ObjectSearchService
             else (live ??= [])[(project, dataset)] = [.. tables];
         }
         return live;
+    }
+
+    /// <summary>How many tables a connection's overlay holds as stored, before a read trims it (the checks read it).</summary>
+    internal int ShortLivedOverlayHeldForTests(string connectionId)
+    {
+        if (!states.TryGetValue(connectionId, out var state)) return 0;
+        lock (state.Gate) return state.ShortLivedOverlay.Values.Sum(tables => tables.Count);
     }
 
     /// <summary>The live overlay of a connection (the checks read it).</summary>
