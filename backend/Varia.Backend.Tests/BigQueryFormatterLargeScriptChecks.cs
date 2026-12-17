@@ -2132,5 +2132,146 @@ internal static class BigQueryFormatterLargeScriptChecks
                 check(Clean(p), $"A GoogleSQL construct that used to fall back formats under '{name}' with no skipped span: {sql} (spans={Fallbacks(p)}, got:\n{p.FormattedSql})");
             }
         }
+
+        // With leading commas and commentStyle 'line', a block comment before a comma that carries a line comment made the
+        // aligned layouts fall back; a block comment alone after a comma now moves beside its item as the line comment does.
+        foreach (var (sql, options, expected) in new (string, object, string)[]
+        {
+            ("CREATE TABLE t (a INT64 /* x */, -- one\n  b STRING);", new { commaPos = "leading", commentStyle = "line" }, "CREATE TABLE t (\n    a   INT64 /* x */  -- one\n    , b STRING\n);"),
+            ("SELECT a AS x /* q */, -- one\n  b AS y\nFROM t;", new { commaPos = "leading", commentStyle = "line", alignAs = true }, "SELECT\n    a   AS x /* q */  -- one\n    , b AS y\nFROM t;"),
+            ("SELECT a, -- one\n  b /* x */, -- two\n  c\nFROM t;", new { commaPos = "leading", commentStyle = "line", alignTrailComments = true }, "SELECT\n    a            -- one\n    , b /* x */  -- two\n    , c\nFROM t;"),
+            ("UPDATE t SET a = 1 /* x */, -- one\n  b = 2 WHERE TRUE;", new { commaPos = "leading", commentStyle = "line", alignEquals = true }, "UPDATE t\nSET\n    a   = 1 /* x */  -- one\n    , b = 2\nWHERE TRUE;"),
+            ("CREATE TABLE t (a INT64) OPTIONS (description = 'x' /* x */, -- one\n  labels = []);", new { commaPos = "leading", commentStyle = "line", alignEquals = true }, "CREATE TABLE t (\n    a INT64\n)\nOPTIONS (\n    description = 'x' /* x */  -- one\n    , labels    = []\n);"),
+            ("SELECT a, /* blk */\n  b, -- PII\n  c\nFROM t;", new { commaPos = "leading", commentStyle = "line" }, "SELECT\n    a  -- blk\n    , b  -- PII\n    , c\nFROM t;"),
+            ("SELECT a, /* blk */\n  b\nFROM t;", new { commaPos = "leading" }, "SELECT\n    a\n    , /* blk */\n    b\nFROM t;")
+        })
+        {
+            var r = Fmt(sql, options);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"Under {JsonSerializer.Serialize(options)} a block comment beside a comma keeps the layout: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // A selection's blank lines count those just above and below it toward maxBlankLines, a blank line of spaces or tabs
+        // included; one that starts on a blank line takes the indent of its first line of code, not of that blank line.
+        foreach (var (sql, range, options, dialect, expected) in new (string, FormatSqlRange, object?, string, string)[]
+        {
+            ("select 0;\n\n\nselect a, b from t;\n", new FormatSqlRange(3, 1, 4, 20), new { maxBlankLines = 1 }, Providers.BigQuery, "select 0;\n\nSELECT\n    a,\n    b\nFROM t;\n"),
+            ("select a, b from t;\n\n\nselect 1;\n", new FormatSqlRange(1, 1, 3, 1), new { maxBlankLines = 1 }, Providers.BigQuery, "SELECT\n    a,\n    b\nFROM t;\n\nselect 1;\n"),
+            ("select a, b from t;\n\n\t\n\nselect a, b from t;\n", new FormatSqlRange(2, 1, 5, 20), new { maxBlankLines = 2 }, Providers.BigQuery, "select a, b from t;\n\n\nSELECT\n    a,\n    b\nFROM t;\n"),
+            ("\n\nselect a, b from t;\nselect 1;\n", new FormatSqlRange(2, 1, 3, 20), null, Providers.BigQuery, "\nSELECT\n    a,\n    b\nFROM t;\nselect 1;\n"),
+            ("select 0;\n\n\nselect 1;\n", new FormatSqlRange(2, 1, 4, 1), new { maxBlankLines = 0 }, Providers.BigQuery, "select 0;\nselect 1;\n"),
+            ("select 0;\n\n\nselect 1;\n", new FormatSqlRange(2, 1, 3, 1), new { maxBlankLines = 1 }, Providers.BigQuery, "select 0;\n\nselect 1;\n"),
+            ("insert into t (a) values (1);\n\n\nselect a from t;\n\n\n\n", new FormatSqlRange(6, 1, 8, 1), new { maxBlankLines = 1 }, Providers.BigQuery, "insert into t (a) values (1);\n\n\nselect a from t;\n\n"),
+            ("BEGIN\n  select 0;\n\n  select a, b from t;\nEND;\n", new FormatSqlRange(3, 1, 4, 22), null, Providers.BigQuery, "BEGIN\n  select 0;\n\n  SELECT\n      a,\n      b\n  FROM t;\nEND;\n"),
+            ("create procedure p as\nbegin\n  select 0;\n\n  select a, b from t;\nend\n", new FormatSqlRange(4, 1, 5, 22), null, Providers.SqlServer, "create procedure p as\nbegin\n  select 0;\n\n  SELECT\n      a,\n      b\n  FROM t;\nend\n"),
+            ("select 0;\n\t\nselect a, b from t;\nselect 1;\n", new FormatSqlRange(2, 1, 3, 20), null, Providers.BigQuery, "select 0;\n\nSELECT\n    a,\n    b\nFROM t;\nselect 1;\n")
+        })
+        {
+            var r = Fmt(sql, options, range: range, dialect: dialect);
+            check(!r.Aborted && r.FormattedSql == expected,
+                $"A {dialect} selection at {range.StartLine}:{range.StartColumn}-{range.EndLine}:{range.EndColumn} keeps the blank lines and indent around it: {JsonSerializer.Serialize(sql)} (got {JsonSerializer.Serialize(r.FormattedSql)})");
+        }
+
+        // A Dataform template glued to a name stays part of it, one between an expression and its operand stays an
+        // operand, templates beside one another keep the space between them or its absence, and one after a keyword that
+        // still needs its operand (AT TIME ZONE, ROWS, INTERVAL 1, ADD COLUMN) is that operand.
+        foreach (var (sql, expected) in new[]
+        {
+            ("SELECT revenue_${currency} AS rev FROM t;", "SELECT\n    revenue_${currency} AS rev\nFROM t;"),
+            ("SELECT * FROM ds.events_${env} e;", "SELECT\n    *\nFROM ds.events_${env} e;"),
+            ("SELECT * FROM ${a}_${b};", "SELECT\n    *\nFROM ${a}_${b};"),
+            ("SELECT * FROM ${ref('a')}${suffix};", "SELECT\n    *\nFROM ${ref('a')}${suffix};"),
+            ("SELECT {{ a }}${b} FROM t;", "SELECT\n    {{ a }}${b}\nFROM t;"),
+            ("SELECT 1 FROM t WHERE x = 1\n${when(a, `AND b = 1`)} ${when(c, `OR d = 2`)}\n;", "SELECT\n    1\nFROM t\nWHERE x = 1\n${when(a, `AND b = 1`)} ${when(c, `OR d = 2`)}\n;"),
+            ("SELECT 1 FROM t\n{% if a %}{% endif %} {% if b %}{% endif %}\n;", "SELECT\n    1\nFROM t\n{% if a %}{% endif %} {% if b %}{% endif %}\n;"),
+            ("SELECT * FROM t WHERE x = 1 ${a}${b} AND y = 2;", "SELECT\n    *\nFROM t\nWHERE x = 1 ${a}${b} AND\n    y = 2;"),
+            ("SELECT * FROM t WHERE x = 1 {% if a %}${b}{% endif %}\nGROUP BY 1;", "SELECT\n    *\nFROM t\nWHERE x = 1 {% if a %}${b}{% endif %}\nGROUP BY 1;"),
+            ("SELECT * FROM t WHERE x = 1 ${m} OR y = 2;", "SELECT\n    *\nFROM t\nWHERE x = 1 ${m} OR\n    y = 2;"),
+            ("SELECT EXTRACT(HOUR FROM ts AT TIME ZONE ${tz}) FROM t;", "SELECT\n    EXTRACT(HOUR FROM ts AT TIME ZONE ${tz})\nFROM t;"),
+            ("SELECT SUM(x) OVER (ORDER BY d ROWS ${n} PRECEDING) FROM t;", "SELECT\n    SUM(x) OVER (ORDER BY d ROWS ${n} PRECEDING)\nFROM t;"),
+            ("WITH RECURSIVE ${name} AS (SELECT 1) SELECT * FROM ${name};", "WITH RECURSIVE ${name} AS (\n    SELECT\n        1\n)\nSELECT\n    *\nFROM ${name};"),
+            ("SELECT AS STRUCT ${cols} FROM t;", "SELECT AS STRUCT\n    ${cols}\nFROM t;"),
+            ("SELECT DATE_ADD(d, INTERVAL 1 ${unit}) FROM t;", "SELECT\n    DATE_ADD(d, INTERVAL 1 ${unit})\nFROM t;"),
+            ("alter table t add column ${col} string;", "ALTER TABLE t ADD COLUMN ${col} STRING;")
+        })
+        {
+            var r = Fmt(sql);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"A Dataform template keeps its place in the SQL: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+        {
+            var r = Fmt("SELECT a ${op} b FROM t;");
+            check(!r.Aborted && !r.FormattedSql.Contains(" AS b", StringComparison.Ordinal),
+                $"A Dataform template between an expression and its operand does not turn the operand into an alias (got:\n{r.FormattedSql})");
+            r = Fmt("SELECT a, b ${extra}, c FROM t;", new { commaPos = "leading" });
+            check(Clean(r) && r.FormattedSql == "SELECT\n    a\n    , b ${extra}\n    , c\nFROM t;",
+                $"With leading commas a Dataform template before a comma stays with its item (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            r = Fmt("SELECT * FROM t WHERE x = 1 AND y = 2 AND zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz = 3;", new { boolPos = "after" });
+            check(Clean(r) && r.FormattedSql == "SELECT\n    *\nFROM t\nWHERE x = 1 AND\n    y = 2 AND\n    zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz = 3;",
+                $"Under boolPos 'after' the operand after an operator that ends its line is indented (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // A clause word after a `.` in GRAPH_TABLE (a.filter, a.next) is a property, not a clause; a comment before a
+        // GRAPH_TABLE or UNNEST `(` keeps its space; a comment between a pipe set operation's words keeps the rest
+        // indented; a set operation's column list breaks one column per line when a comment ends a line in it or it is long.
+        foreach (var (sql, expected) in new[]
+        {
+            ("select * from graph_table(g match (a) where a.filter = 1 and a.next > 2 return a.offset as o, a.limit order by a.order limit 5);",
+                "SELECT\n    *\nFROM GRAPH_TABLE(\n    g\n    match (a)\n    where a.filter = 1 and a.next > 2\n    return a.offset as o, a.limit\n    order by a.order\n    limit 5\n);"),
+            ("SELECT * FROM GRAPH_TABLE /* c */ (g MATCH (n) COLUMNS (n.id));", "SELECT\n    *\nFROM GRAPH_TABLE /* c */ (g MATCH (n) COLUMNS (n.id));"),
+            ("SELECT * FROM UNNEST /* c */ ([1, 2]);", "SELECT\n    *\nFROM UNNEST /* c */ ([1, 2]);"),
+            ("FROM t\n|> LEFT -- x\n UNION ALL CORRESPONDING (FROM u);", "FROM t\n|> LEFT  -- x\n    UNION ALL CORRESPONDING (\n    FROM u\n);"),
+            ("FROM t\n|> UNION ALL BY NAME ON (a, -- c\n b) (FROM u);", "FROM t\n|> UNION ALL BY NAME ON (\n    a,  -- c\n    b\n) (\n    FROM u\n);"),
+            ("FROM t\n|> UNION ALL BY NAME ON (aaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbb, cccccccccccccccccccccc, ddddddddddddddddddd, eeeeeeeeeeeeee) (FROM u);",
+                "FROM t\n|> UNION ALL BY NAME ON (\n    aaaaaaaaaaaaaaaa,\n    bbbbbbbbbbbbbbbbbbbbbb,\n    cccccccccccccccccccccc,\n    ddddddddddddddddddd,\n    eeeeeeeeeeeeee\n) (\n    FROM u\n);"),
+            ("SELECT a FROM t1 UNION ALL CORRESPONDING BY (a,b) SELECT a FROM t2;", "SELECT\n    a\nFROM t1\n\nUNION ALL CORRESPONDING BY (a, b)\n\nSELECT\n    a\nFROM t2;")
+        })
+        {
+            var r = Fmt(sql);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"A GRAPH_TABLE, UNNEST or set operation keeps its layout: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // Round-two cases: glued templates stay glued wherever they print, a template block glued to an expression template
+        // stays part of the expression, an INTERVAL count of any form keeps its date-part template, a keyword used as a
+        // name (`value`, `s.struct`) completes an expression, and a comment glued to a template keeps it a block.
+        foreach (var (sql, options, expected) in new (string, object?, string)[]
+        {
+            ("SELECT a\nFROM t\nWHERE b = 1\n${a}${b}\nGROUP BY a", null, "SELECT\n    a\nFROM t\nWHERE b = 1\n${a}${b}\nGROUP BY a"),
+            ("SELECT a\nFROM t\nWHERE b = 1\n${a}${b}", null, "SELECT\n    a\nFROM t\nWHERE b = 1\n${a}${b}"),
+            ("SELECT a\nFROM t\nWHERE b = 1\n${a}${b}\nGROUP BY a", new { clauseAlign = "river" }, "  SELECT a\n    FROM t\n   WHERE b = 1\n${a}${b}\nGROUP BY a"),
+            ("SELECT a ${x}${y} FROM t", null, "SELECT\n    a ${x}${y}\nFROM t"),
+            ("SELECT a ${x}{{ y }} FROM t", null, "SELECT\n    a ${x}{{ y }}\nFROM t"),
+            ("SELECT TIMESTAMP_ADD(ts, INTERVAL lookback_days ${unit}) FROM t", null, "SELECT\n    TIMESTAMP_ADD(ts, INTERVAL lookback_days ${unit})\nFROM t"),
+            ("SELECT TIMESTAMP_ADD(ts, INTERVAL (1 + 2) ${unit}) FROM t", null, "SELECT\n    TIMESTAMP_ADD(ts, INTERVAL (1 + 2) ${unit})\nFROM t"),
+            ("SELECT DATE_SUB(a, INTERVAL /* n */ 1 ${x}) FROM t", null, "SELECT\n    DATE_SUB(a, INTERVAL /* n */ 1 ${x})\nFROM t"),
+            ("SELECT a FROM t WHERE value ${y}", null, "SELECT\n    a\nFROM t\nWHERE value ${y}"),
+            ("SELECT a FROM t WHERE s.struct ${y}", null, "SELECT\n    a\nFROM t\nWHERE s.struct ${y}"),
+            ("SELECT a FROM t WHERE b = 1 /* c */${b};", null, "SELECT\n    a\nFROM t\nWHERE b = 1 /* c */ ${b};"),
+            ("SELECT f{# c #}(1) FROM t;", new { fnParenSpace = "none" }, "SELECT\n    f {# c #}(1)\nFROM t;"),
+            ("SELECT * FROM GRAPH_TABLE(g MATCH (a) WHERE a./* c */filter = 1 COLUMNS (a.id));", null, "SELECT\n    *\nFROM GRAPH_TABLE(g MATCH (a) WHERE a. /* c */ filter = 1 COLUMNS (a.id));"),
+            ("SELECT * FROM t WHERE a = 1 AND\n  b = 2 -- x\n  AND c = 3;", new { boolPos = "after" }, "SELECT\n    *\nFROM t\nWHERE a = 1 AND\n    b = 2  -- x\n    AND c = 3;"),
+            ("SELECT * FROM t WHERE a = 1\n  -- x\n  AND b = 2;", new { boolPos = "after" }, "SELECT\n    *\nFROM t\nWHERE a = 1\n    -- x\n    AND b = 2;"),
+            ("FROM t\n|> UNION ALL BY NAME ON (a, b\n  -- c\n) (FROM u);", null, "FROM t\n|> UNION ALL BY NAME ON (\n    a,\n    b\n    -- c\n) (\n    FROM u\n);")
+        })
+        {
+            var r = Fmt(sql, options);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"Under {JsonSerializer.Serialize(options)} a template, comment or condition keeps its place: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // A selection of blank lines that ends inside the next line's indent keeps that indent, one that starts on a blank
+        // line below a comment line takes the code's indent, and one that starts inside a line of spaces counts that line.
+        foreach (var (sql, range, options, expected) in new (string, FormatSqlRange, object?, string)[]
+        {
+            ("BEGIN\n    SELECT 1;\n\n\n    select a from t;\nEND;", new FormatSqlRange(3, 1, 5, 3), new { maxBlankLines = 0 }, "BEGIN\n    SELECT 1;\n    select a from t;\nEND;"),
+            ("BEGIN\n    SELECT 1;\n\n        -- odd comment indent\n    select a from t;\nEND;", new FormatSqlRange(3, 1, 6, 1), new { maxBlankLines = 1 }, "BEGIN\n    SELECT 1;\n\n    -- odd comment indent\n    SELECT\n        a\n    FROM t;\nEND;"),
+            ("SELECT 1;\n  \n\n\n\nselect a from t;", new FormatSqlRange(2, 2, 6, 1), new { maxBlankLines = 1 }, "SELECT 1;\n \nselect a from t;")
+        })
+        {
+            var r = Fmt(sql, options, range: range);
+            check(!r.Aborted && r.Report.Verified && r.FormattedSql == expected,
+                $"A selection at {range.StartLine}:{range.StartColumn}-{range.EndLine}:{range.EndColumn} keeps the indent and blank lines around it: {JsonSerializer.Serialize(sql)} (abort={r.AbortReason}, got {JsonSerializer.Serialize(r.FormattedSql)})");
+        }
     }
 }

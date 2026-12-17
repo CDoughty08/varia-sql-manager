@@ -336,9 +336,12 @@ internal sealed class BigQueryFormatter : ISqlDialectFormatter
             {
                 // Comments that shared a line keep sharing it, as they do before any other token, unless the earlier one
                 // became a line comment (commentStyle 'line'), which ends its line.
+                // Templates glued together (`${a}${b}`) stay glued: a space would change what they expand to.
+                var gluedTemplates = ctx.IsSentinelText(tr.Text) && BqLayoutHelpers.IsCommentTrivia(eof.LeadingTrivia[i - 1])
+                    && ctx.IsSentinelText(eof.LeadingTrivia[i - 1].Text);
                 parts.Add(pendingNewlines >= 2 && ctx.Options.MaxBlankLines > 0
                     ? Doc.BlankLines(Math.Min(pendingNewlines - 1, ctx.Options.MaxBlankLines))
-                    : pendingNewlines >= 1 || previousIsLine ? Doc.HardLine : Doc.CommentGap);
+                    : pendingNewlines >= 1 || previousIsLine ? Doc.HardLine : gluedTemplates ? Doc.Empty : Doc.CommentGap);
             }
 
             var isSentinel = ctx.IsSentinelText(tr.Text);

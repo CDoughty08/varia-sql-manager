@@ -1736,24 +1736,29 @@ internal static class BqExpressionFormatter
                 && BqLayoutHelpers.HasTemplateBlockSentinelInGap(ctx, segments[i - 1].LastToken, s.LeadingOp, s.FirstToken);
             // Under preserve an operator stays after its operand when the source had it there, unless a multi-line block
             // comment leads it: that comment ends its line, so the operator starts the next one, where the next pass reads it.
+            // Under 'after', an operator that a comment already puts on a line of its own (`b = 2 -- x` above `AND c = 3`)
+            // starts that line with its operand, indented like the operands after it.
+            var commentStartsOpLine = s.LeadingOp is not null && segments[i - 1].LastToken is { } lastTok
+                && BqLayoutHelpers.HasNewlineBetween(lastTok, s.LeadingOp)
+                && (BqLayoutHelpers.HasTrailingComment(lastTok) || BqLayoutHelpers.HasAnyComment(s.LeadingOp));
             var useAfter = hasSentinelInGap
                 ? (segments[i - 1].LastToken is { } prevTok && !BqLayoutHelpers.HasNewlineBetween(prevTok, s.LeadingOp!))
-                : boolPos == "after"
+                : (boolPos == "after" && !commentStartsOpLine)
                     || (boolPos == "preserve" && s.LeadingOp is not null && segments[i - 1].LastToken is { } pl
                         && !BqLayoutHelpers.HasNewlineBetween(pl, s.LeadingOp) && !BqLayoutHelpers.HasLeadingMultiLineComment(s.LeadingOp));
 
+            // H2: `indentBool` applies whenever NOT anchored (`anchor is not { ForceLeadingBool: true }`)! The operand after
+            // an operator that ends its line is indented as an operator that starts one.
+            var shouldIndent = !isInsideParens && !ctx.IsRiver && ctx.Options.IndentBool && !isAnchored;
             if (useAfter)
             {
                 parts.Add(Doc.Text(" "));
                 parts.Add(EmitBoolOp(ctx, s));
-                parts.Add(Doc.HardLine);
-                parts.Add(s.OperandDoc);
+                parts.Add(shouldIndent ? Doc.Indent(Doc.Concat(Doc.HardLine, s.OperandDoc)) : Doc.Concat(Doc.HardLine, s.OperandDoc));
             }
             else
             {
                 var lineDoc = Doc.Concat(EmitBoolOp(ctx, s), Doc.Text(" "), s.OperandDoc);
-                // H2: `indentBool` applies whenever NOT anchored (`anchor is not { ForceLeadingBool: true }`)!
-                var shouldIndent = !isInsideParens && !ctx.IsRiver && ctx.Options.IndentBool && !isAnchored;
                 parts.Add(shouldIndent ? Doc.Indent(Doc.Concat(Doc.HardLine, lineDoc)) : Doc.Concat(Doc.HardLine, lineDoc));
             }
         }

@@ -840,7 +840,9 @@ internal static class SqlFormatCore
 
         var extraBodyIndent = river.IndentBody ? config.IndentSize : 0;
 
-        // Push entries in reverse onto the LIFO stack so they execute in forward order 0..Count-1.
+        // Push entries in reverse onto the LIFO stack so they execute in forward order 0..Count-1. Walking backwards also
+        // carries the padding of the next keyword entry to the comments above it, so a run of comments costs no rescans.
+        var nextKeywordPad = 0;
         for (var i = river.Entries.Count - 1; i >= 0; i--)
         {
             var entry = river.Entries[i];
@@ -852,8 +854,8 @@ internal static class SqlFormatCore
             else if (entry.IsStandaloneComment)
             {
                 stack.Add(new Command(baseIndent, Mode.Break, entry.Body));
-                if (entry.AlignsWithNextKeyword && RiverKeywordPad(river, i + 1, gutterWidth, config) is > 0 and var commentPad)
-                    stack.Add(new Command(baseIndent, Mode.Break, Doc.Text(new string(' ', commentPad))));
+                if (entry.AlignsWithNextKeyword && nextKeywordPad > 0)
+                    stack.Add(new Command(baseIndent, Mode.Break, Doc.Text(new string(' ', nextKeywordPad))));
             }
             else
             {
@@ -862,6 +864,7 @@ internal static class SqlFormatCore
                 var leftPad = (!entry.IsJoin || river.IncludeJoins)
                     ? Math.Max(0, gutterWidth - kwWidth)
                     : 0;
+                nextKeywordPad = leftPad;
 
                 if (entry.Body is not EmptyDoc)
                 {
@@ -885,18 +888,6 @@ internal static class SqlFormatCore
                 stack.Add(new Command(baseIndent, Mode.Break, Doc.HardLine));
             }
         }
-    }
-
-    /// <summary>The padding before the keyword of the first keyword entry from <paramref name="start"/> on, as that entry prints it.</summary>
-    private static int RiverKeywordPad(RiverBlockDoc river, int start, int gutterWidth, DocPrintConfig config)
-    {
-        for (var j = start; j < river.Entries.Count; j++)
-        {
-            var next = river.Entries[j];
-            if (next.IsBlankLine || next.IsStandaloneComment) continue;
-            return !next.IsJoin || river.IncludeJoins ? Math.Max(0, gutterWidth - VisualWidthOf(next.Keyword, config.TabWidth)) : 0;
-        }
-        return 0;
     }
 
     private static void RenderAlignTable(

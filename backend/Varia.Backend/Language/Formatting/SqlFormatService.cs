@@ -862,14 +862,30 @@ internal sealed class SqlFormatService
                 formattedMasked = astResult.FormattedSql;
                 // Layout OFF keeps every line break in place, so the range's boundary line breaks are already there: added
                 // again, a casing-only range ending on the indentation before the next statement broke its line, and aborted.
-                // A range that starts at the start of a line, below other text, keeps the blank lines it starts on (as many as
-                // maxBlankLines keeps) rather than the layout dropping them as a document's leading blank lines.
+                // A range that starts at the start of a line, below code, keeps the blank lines it starts on (as many as
+                // maxBlankLines keeps, counting those above it, and below it too when the range holds only blank lines) rather
+                // than the layout dropping them as a document's leading blank lines.
+                var blankOnlySlice = isRange && classes.Layout && string.IsNullOrWhiteSpace(slice);
+                // A range that starts within the spaces of a line holding nothing else counts that line among its blank lines.
+                var capsLeadingBlankLines = isRange && boundary.SliceStartsAtLineStart && boundary.BlankLinesBefore >= 0
+                    && (!preserveLeadingSliceNewlines || StartsWithBlankLine(slice));
                 var leadingNl = !classes.Layout ? ""
+                    : capsLeadingBlankLines
+                        ? LimitLineBreaks(
+                            ExtractBoundaryNewlines(slice, leading: true, forcedLineEnding, acrossBlankLines: true),
+                            options.MaxBlankLines - boundary.BlankLinesBefore - (blankOnlySlice ? boundary.BlankLinesAfter : 0))
                     : preserveLeadingSliceNewlines ? ExtractBoundaryNewlines(slice, leading: true, forcedLineEnding)
-                    : isRange && boundary.SliceStartsAtLineStart && boundary.LineOffset > 0
-                        ? LimitLineBreaks(ExtractBoundaryNewlines(slice, leading: true, forcedLineEnding), options.MaxBlankLines)
-                        : "";
+                    : "";
                 var trailingNl = classes.Layout && preserveTrailingSliceNewlines ? ExtractBoundaryNewlines(slice, leading: false, forcedLineEnding) : "";
+                // A range of only blank lines that starts a line becomes just the line breaks it keeps, then the part of the
+                // next line's indent it holds.
+                if (blankOnlySlice && capsLeadingBlankLines)
+                {
+                    var blankOnlyIndent = slice[(slice.LastIndexOfAny(['\r', '\n']) + 1)..];
+                    formattedMasked = leadingNl + blankOnlyIndent;
+                    linesBeforeOutput = CountLineBreaks(leadingNl);
+                    leadingNl = "";
+                }
 
                 // When range starts partially or completely past line 1's leading indent, strip only the
                 // portion already present in `prefix` so line 1 gets exact `baseIndent` total (unless a
@@ -900,16 +916,17 @@ internal sealed class SqlFormatService
                 // Preserve whole-line (or partial-indent trailing-line) range trailing newline(s) so selecting
                 // lines (2,1)-(3,1) or (2,1)-(3,3) keeps its line break (and any partial line-3 indent) and
                 // never merges line 3 onto the end of line 2 (or into a trailing `-- note` comment!).
-                if (trailingSliceLineBreaks > 0 && !formattedMasked.EndsWith('\n') && !formattedMasked.EndsWith('\r'))
+                // The blank lines kept count those right below the range toward maxBlankLines.
+                if (trailingSliceLineBreaks > 0 && !blankOnlySlice && !formattedMasked.EndsWith('\n') && !formattedMasked.EndsWith('\r'))
                 {
-                    var keepBreaks = Math.Min(trailingSliceLineBreaks, options.MaxBlankLines + 1);
+                    var keepBreaks = Math.Min(trailingSliceLineBreaks, Math.Max(1, options.MaxBlankLines + 1 - boundary.BlankLinesAfter));
                     var nlBuilder = new StringBuilder(formattedMasked.Length + keepBreaks * defaultLineEnding.Length + trailingSliceIndent.Length);
                     nlBuilder.Append(formattedMasked);
                     for (var b = 0; b < keepBreaks; b++) nlBuilder.Append(defaultLineEnding);
                     if (trailingSliceIndent.Length > 0) nlBuilder.Append(trailingSliceIndent);
                     formattedMasked = nlBuilder.ToString();
                 }
-                else if (trailingNl.Length > 0 && !formattedMasked.EndsWith('\n') && !formattedMasked.EndsWith('\r'))
+                else if (trailingNl.Length > 0 && !blankOnlySlice && !formattedMasked.EndsWith('\n') && !formattedMasked.EndsWith('\r'))
                 {
                     formattedMasked += trailingNl;
                 }
@@ -1650,8 +1667,17 @@ internal sealed class SqlFormatService
         items.Count <= max ? items : items.Take(max).ToArray();
 
     /// <summary>The first <paramref name="max"/> line breaks of <paramref name="lineBreaks"/> (a run of <c>\n</c>, <c>\r\n</c> or <c>\r</c>).</summary>
+    /// <summary>Whether <paramref name="text"/> starts with spaces and tabs up to a line break.</summary>
+    private static bool StartsWithBlankLine(string text)
+    {
+        var i = 0;
+        while (i < text.Length && text[i] is ' ' or '\t') i++;
+        return i < text.Length && text[i] is '\r' or '\n';
+    }
+
     private static string LimitLineBreaks(string lineBreaks, int max)
     {
+        if (max <= 0) return "";
         var count = 0;
         for (var i = 0; i < lineBreaks.Length; i++)
         {
@@ -1662,7 +1688,11 @@ internal sealed class SqlFormatService
         return lineBreaks;
     }
 
-    private static string ExtractBoundaryNewlines(string text, bool leading, string? forcedLineEnding)
+    /// <summary>
+    /// The line breaks at the start or end of <paramref name="text"/>; with <paramref name="acrossBlankLines"/>, at its start,
+    /// also those after lines that hold only spaces and tabs (which are dropped).
+    /// </summary>
+    private static string ExtractBoundaryNewlines(string text, bool leading, string? forcedLineEnding, bool acrossBlankLines = false)
     {
         string raw;
         if (leading)
@@ -1672,6 +1702,21 @@ internal sealed class SqlFormatService
             var nlStart = i;
             while (i < text.Length && text[i] is '\r' or '\n') i++;
             raw = i > nlStart ? text[nlStart..i] : "";
+            if (acrossBlankLines && raw.Length > 0)
+            {
+                var breaks = new StringBuilder(raw);
+                while (true)
+                {
+                    var j = i;
+                    while (j < text.Length && text[j] is ' ' or '\t') j++;
+                    var runStart = j;
+                    while (j < text.Length && text[j] is '\r' or '\n') j++;
+                    if (j == runStart) break;
+                    breaks.Append(text, runStart, j - runStart);
+                    i = j;
+                }
+                raw = breaks.ToString();
+            }
         }
         else
         {
@@ -2723,7 +2768,9 @@ internal sealed class SqlFormatService
         bool SuffixHasProtectedSpan = false,
         bool DocumentHasTemplateSentinels = false,
         QuotedIdentifierState InitialQuotedIdentifiers = QuotedIdentifierState.On,
-        string? InitialUseDatabase = null)
+        string? InitialUseDatabase = null,
+        int BlankLinesBefore = -1,
+        int BlankLinesAfter = 0)
     {
         public static RangeBoundaryContext FullDocument => new(
             LineOffset: 0,
@@ -3094,10 +3141,60 @@ internal sealed class SqlFormatService
         var indentEnd = lineStart;
         while (indentEnd < sql.Length && sql[indentEnd] is ' ' or '\t') indentEnd++;
         var baseIndent = sql[lineStart..indentEnd];
+        // A range that starts on a blank line lays out at the indent of its first line of code, not the blank line's (nor
+        // of a comment line above that code, whose indent may be its own).
+        if (indentEnd == sql.Length || sql[indentEnd] is '\r' or '\n')
+        {
+            string? commentIndent = null;
+            var codeLine = indentEnd;
+            while (codeLine < endOffset)
+            {
+                while (codeLine < endOffset && sql[codeLine] is '\r' or '\n') codeLine++;
+                var codeIndentEnd = codeLine;
+                while (codeIndentEnd < endOffset && sql[codeIndentEnd] is ' ' or '\t') codeIndentEnd++;
+                if (codeIndentEnd < endOffset && sql[codeIndentEnd] is not ('\r' or '\n'))
+                {
+                    if (!StartsLineComment(sql, codeIndentEnd, dialect))
+                    {
+                        commentIndent = null;
+                        baseIndent = sql[codeLine..codeIndentEnd];
+                        break;
+                    }
+                    commentIndent ??= sql[codeLine..codeIndentEnd];
+                    while (codeIndentEnd < endOffset && sql[codeIndentEnd] is not ('\r' or '\n')) codeIndentEnd++;
+                }
+                codeLine = codeIndentEnd;
+            }
+            if (commentIndent is not null) baseIndent = commentIndent;
+        }
+        // The blank lines right above the range's first line, or -1 when only blank lines are above it.
+        var blankLinesBefore = -1;
+        {
+            var back = lineStart;
+            var breaksAbove = 0;
+            while (back > 0 && sql[back - 1] is ' ' or '\t' or '\r' or '\n')
+            {
+                if (sql[back - 1] == '\n' || (sql[back - 1] == '\r' && (back == sql.Length || sql[back] != '\n'))) breaksAbove++;
+                back--;
+            }
+            if (back > 0) blankLinesBefore = Math.Max(0, breaksAbove - 1);
+        }
+        // The blank lines right below a range whose last line holds only spaces and tabs up to its end.
+        var blankLinesAfter = 0;
+        var endLineStart = endOffset;
+        while (endLineStart > 0 && sql[endLineStart - 1] is ' ' or '\t') endLineStart--;
+        if (endLineStart > startOffset && sql[endLineStart - 1] is '\r' or '\n')
+        {
+            for (var j = endOffset; j < sql.Length && sql[j] is ' ' or '\t' or '\r' or '\n'; j++)
+            {
+                if (sql[j] == '\n' || (sql[j] == '\r' && (j + 1 == sql.Length || sql[j + 1] != '\n'))) blankLinesAfter++;
+            }
+        }
         // How many characters of line 1's leading indent are already in `prefix` (0 if startColumn == 1,
         // partial if startOffset falls inside `[lineStart, indentEnd]`, or full `baseIndent.Length` if past indentEnd).
         var existingLine1IndentLen = Math.Clamp(startOffset - lineStart, 0, baseIndent.Length);
-        var sliceStartsAtLineStart = (startOffset - lineStart) == existingLine1IndentLen;
+        // Only spaces and tabs before the range on its first line.
+        var sliceStartsAtLineStart = startOffset <= indentEnd;
 
         var documentHasTemplateSentinels = false;
         for (var eIdx = 0; eIdx < entries.Count; eIdx++)
@@ -3138,6 +3235,8 @@ internal sealed class SqlFormatService
 
         var boundary = new RangeBoundaryContext(
             LineOffset: sliceStartLine - 1,
+            BlankLinesBefore: blankLinesBefore,
+            BlankLinesAfter: blankLinesAfter,
             SliceEndLine: sliceEndLine,
             StartsAfterCode: startsAfterCode,
             SliceStartsAtLineStart: sliceStartsAtLineStart,
@@ -3196,6 +3295,10 @@ internal sealed class SqlFormatService
         while (i > 0 && text[i - 1] is ' ' or '\t') i--;
         return i < text.Length ? text[i..] : "";
     }
+
+    /// <summary>Whether a line comment starts at <paramref name="i"/> (<c>--</c>, or <c>#</c> in GoogleSQL).</summary>
+    private static bool StartsLineComment(string sql, int i, SqlFormatDialect dialect) =>
+        (sql[i] == '-' && i + 1 < sql.Length && sql[i + 1] == '-') || (dialect == SqlFormatDialect.BigQuery && sql[i] == '#');
 
     private static int CountTrailingLineBreaks(string text, out string trailingHorizontalWhitespace)
     {

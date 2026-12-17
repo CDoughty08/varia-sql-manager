@@ -175,18 +175,32 @@ internal static class BqQueryFormatter
 
     private static Doc FormatSetOperationColumnList(BqFormatContext ctx, GoogleSqlSetOperationColumnList list)
     {
-        var parts = new List<Doc>(list.Columns.Count * 2 + 2) { BqLayoutHelpers.EmitToken(ctx, list.OpenParen, "(") };
+        // Inline when it fits; otherwise, or when a line comment ends a line in it, one indented column per line.
+        var items = new List<Doc>(list.Columns.Count * 2);
         for (var i = 0; i < list.Columns.Count; i++)
         {
             var col = list.Columns[i];
-            parts.Add(BqLayoutHelpers.EmitToken(ctx, col.Identifier, BqTokenRules.FormatIdentifierToken(ctx, col.Identifier, allowIdentCase: false)));
+            items.Add(BqLayoutHelpers.EmitToken(ctx, col.Identifier, BqTokenRules.FormatIdentifierToken(ctx, col.Identifier, allowIdentCase: false)));
             if (i < list.Columns.Count - 1)
-                parts.Add(BqLayoutHelpers.EmitInlineComma(ctx, col.TrailingComma, list.Columns[i + 1].Identifier));
+            {
+                var next = list.Columns[i + 1].Identifier;
+                items.Add(col.TrailingComma is { } comma && !BqLayoutHelpers.HasAnyComment(comma) && !BqLayoutHelpers.StartsWithLineComment(ctx, next)
+                    ? Doc.Concat(Doc.Text(","), BqLayoutHelpers.InlineCommaSuffix(ctx, comma, next).Length > 1 ? Doc.Line : Doc.SoftLine)
+                    : BqLayoutHelpers.EmitInlineComma(ctx, col.TrailingComma, next));
+            }
             else if (col.TrailingComma is not null)
-                parts.Add(BqLayoutHelpers.EmitFinalTrailingComma(ctx, col.TrailingComma, isMultiLine: false, "trailing", allowAdd: false));
+                items.Add(BqLayoutHelpers.EmitFinalTrailingComma(ctx, col.TrailingComma, isMultiLine: false, "trailing", allowAdd: false));
         }
-        parts.Add(BqLayoutHelpers.EmitToken(ctx, list.CloseParen, ")"));
-        return Doc.Concat(parts);
+        // A comment above the `)` stays with the columns, at their indent; the line break that ends it is the list's own.
+        var closeComments = BqLayoutHelpers.EmitLeadingComments(ctx, list.CloseParen);
+        if (closeComments is ConcatDoc { Parts: [.., LineDoc { Hard: true }] } concat)
+            closeComments = Doc.Concat(concat.Parts.Take(concat.Parts.Count - 1).ToList());
+        return Doc.Group(Doc.Concat(
+            BqLayoutHelpers.EmitToken(ctx, list.OpenParen, "("),
+            Doc.Indent(Doc.Concat(Doc.SoftLine, Doc.Concat(items), closeComments)),
+            Doc.SoftLine,
+            Doc.Text(")"),
+            BqLayoutHelpers.EmitTrailingComments(ctx, list.CloseParen)));
     }
 
     private static Doc FormatParenthesizedQuery(BqFormatContext ctx, GoogleSqlParenthesizedQueryExpression pq, bool isCteOrSubquery)
@@ -936,6 +950,13 @@ internal static class BqQueryFormatter
             var doc = (isSentinel || formatted.Contains('\n'))
                 ? Doc.Verbatim(formatted)
                 : Doc.Text(formatted, isLineComment: isLine);
+            // A template glued to the template before it (`${a}${b}`) shares its line, still glued.
+            if (isSentinel && i > 0 && BqLayoutHelpers.IsCommentTrivia(trivia[i - 1]) && ctx.IsSentinelText(trivia[i - 1].Text)
+                && entries.Count > 0 && entries[^1].IsStandaloneComment)
+            {
+                entries[^1] = entries[^1] with { Body = Doc.Concat(entries[^1].Body, doc) };
+                continue;
+            }
             entries.Add(new RiverEntry("", doc, IsStandaloneComment: true, AlignsWithNextKeyword: alignWithKeyword));
         }
     }
@@ -1340,7 +1361,7 @@ internal static class BqQueryFormatter
 
             if (it.AliasDoc is null)
             {
-                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.FullDoc, out var flat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx, ownLine: prefix.Length > 0 ? BqLayoutHelpers.OwnLineComments.Reject : BqLayoutHelpers.OwnLineComments.AtRowStart))
+                if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.FullDoc, out var flat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd && !commaCommentMovesToItem, allowFill: false, ctx: ctx, ownLine: prefix.Length > 0 ? BqLayoutHelpers.OwnLineComments.Reject : BqLayoutHelpers.OwnLineComments.AtRowStart))
                 {
                     ctx.Rollback(cp);
                     return false;
@@ -1364,7 +1385,7 @@ internal static class BqQueryFormatter
             else
             {
                 if (!BqLayoutHelpers.TryRenderDocFlat(it.ExprDoc, out var exprFlat, pendingBlockEdits, allowFill: false, ctx: ctx)
-                    || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.AliasDoc, out var aliasFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx, ownLine: BqLayoutHelpers.OwnLineComments.Reject))
+                    || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.AliasDoc, out var aliasFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd && !commaCommentMovesToItem, allowFill: false, ctx: ctx, ownLine: BqLayoutHelpers.OwnLineComments.Reject))
                 {
                     ctx.Rollback(cp);
                     return false;
@@ -1459,8 +1480,11 @@ internal static class BqQueryFormatter
                 && !BqLayoutHelpers.CommaLineCommentMovesToItem(ctx, curTc))
                 continue;
             var allowConvertEnd = i < items.Count - 1 || ctx.PrintConfig.AllowEofLineComment;
+            // A comma comment that moves beside the item ends its line, so a block comment before that comma does not: it
+            // stays a block comment, as the next pass reads it.
+            var commaCommentMovesToItem = commaPos == "leading" && i < items.Count - 1 && BqLayoutHelpers.CommaLineCommentMovesToItem(ctx, it.TrailingComma);
             var localEdits = new List<(string Rule, string Before, string After)>();
-            if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.FullDoc, out var flat, out var trail, out _, localEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ctx: ctx, ownLine: BqLayoutHelpers.OwnLineComments.AtRowStart))
+            if (!BqLayoutHelpers.TryRenderDocFlatWithSuffix(it.FullDoc, out var flat, out var trail, out _, localEdits, allowConvertEndBlock: allowConvertEnd && !commaCommentMovesToItem, allowFill: false, ctx: ctx, ownLine: BqLayoutHelpers.OwnLineComments.AtRowStart))
                 continue;
 
             var commaHasTrail = it.TrailingComma is { } tc2 && BqLayoutHelpers.HasTrailingComment(tc2);
@@ -2296,10 +2320,11 @@ internal static class BqQueryFormatter
             {
                 // OPTIONAL MATCH and ORDER BY start their line once, at their first word.
                 var prev = graph.BodyTokens[i - 1];
-                if (depth == 0 && GraphTableClauseWords.Contains(tok.Text)
+                if (depth == 0 && GraphTableClauseWords.Contains(tok.Text) && prev.Kind != GoogleSqlTokenKind.Dot
                     && !(tok.IsKeyword("MATCH") && prev.IsKeyword("OPTIONAL")))
                     body.Add(Doc.Line);
-                else if (BqLayoutHelpers.HasHorizontalSpaceBetween(prev, tok))
+                // A comment after the previous token prints a space before it, so one follows it too (`a. /* c */ filter`).
+                else if (BqLayoutHelpers.HasHorizontalSpaceBetween(prev, tok) || BqLayoutHelpers.HasTrailingComment(prev))
                     body.Add(Doc.Text(" "));
             }
             if (tok.Kind is GoogleSqlTokenKind.OpenParen or GoogleSqlTokenKind.OpenBracket) depth++;
@@ -3002,7 +3027,8 @@ internal static class BqQueryFormatter
             case GoogleSqlPipeOperatorKind.SetOperation:
             {
                 var kws = FormatKeywordList(ctx, stage.OperatorKeywords);
-                var parts = new List<Doc>(stage.PayloadNodes.Count * 2 + 4) { pipeDoc, Doc.Text(" "), kws };
+                // A line comment between its words leaves the rest of them indented under the pipe.
+                var parts = new List<Doc>(stage.PayloadNodes.Count * 2 + 4) { pipeDoc, Doc.Text(" "), Doc.Indent(kws) };
                 foreach (var payload in stage.PayloadNodes)
                 {
                     if (payload is GoogleSqlSetOperationColumnList columns)

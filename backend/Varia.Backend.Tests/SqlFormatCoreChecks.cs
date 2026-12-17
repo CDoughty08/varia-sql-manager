@@ -252,6 +252,19 @@ internal static class SqlFormatCoreChecks
         check(bigGroupRes.Text.StartsWith("a b\na b\n", StringComparison.Ordinal),
             "C2: 5,000 sequential Groups render cleanly in linear time");
 
+        // Each River comment that lines up with the next keyword looked that keyword up past every comment after it, so a
+        // run of comments before one AND printed in quadratic time (100,000 took tens of seconds).
+        var riverComments = new List<RiverEntry>(100_002) { new("WHERE", Doc.Text("x = 1")) };
+        for (var i = 0; i < 100_000; i++)
+            riverComments.Add(new RiverEntry("", Doc.Text("--"), IsStandaloneComment: true, AlignsWithNextKeyword: true));
+        riverComments.Add(new RiverEntry("AND", Doc.Text("y = 2")));
+        var riverSw = System.Diagnostics.Stopwatch.StartNew();
+        var riverRes = SqlFormatCore.Print(Doc.RiverBlock(riverComments), new DocPrintConfig(MaxLineWidth: 80));
+        riverSw.Stop();
+        check(riverRes.Text.StartsWith("WHERE x = 1\n  --\n  --\n", StringComparison.Ordinal) && riverRes.Text.EndsWith("  --\n  AND y = 2", StringComparison.Ordinal)
+            && riverSw.ElapsedMilliseconds < 2000,
+            $"C2: a run of 100,000 River comments lines up with the AND after it in linear time ({riverSw.ElapsedMilliseconds} ms)");
+
         Doc nestedRiver = Doc.Text("1");
         for (var depth = 0; depth < 500; depth++)
         {
