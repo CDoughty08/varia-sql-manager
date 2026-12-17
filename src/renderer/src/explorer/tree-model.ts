@@ -348,6 +348,22 @@ export function lastDescendant(rows: VisibleRows, index: number): number {
   return last
 }
 
+/**
+ * The Connection Folder row whose shown rows end at row `index` (its header when collapsed or empty, else its last
+ * server or that server's last open row), or −1. A server dropped below that row goes last in the folder; a folder, after it.
+ */
+export function connectionFolderEndingAt(rows: VisibleRows, index: number): number {
+  if (index < 0 || index >= rows.count) return -1
+  let top = index
+  while (top > 0 && rows.levels[top] > 1) top--
+  return rows.nodes[top]?.syntheticKind === 'connectionFolder' && lastDescendant(rows, top) === index ? top : -1
+}
+/** The last Connection Folder row, or −1: the ungrouped servers follow the folders, so a folder dropped among them goes after it. */
+export function lastConnectionFolderRow(rows: VisibleRows): number {
+  for (let index = rows.count - 1; index >= 0; index--) if (rows.levels[index] <= 1 && rows.nodes[index]?.syntheticKind === 'connectionFolder') return index
+  return -1
+}
+
 /** Row `index` shows what its expand listed below it: a child or its error row, not the Loading row (or nothing) of rows rendered before its page. */
 export function childrenShown(rows: VisibleRows, index: number): boolean {
   return index >= 0 && index + 1 < rows.count && rows.levels[index + 1] > rows.levels[index] && rows.kinds[index + 1] !== RowKind.Loading
