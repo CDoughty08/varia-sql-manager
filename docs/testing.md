@@ -135,7 +135,9 @@ Required WSL checks and CI still apply.
    clone’s `HEAD^{tree}` matches the recorded ID and `git status --porcelain` is empty there. From the
    worker’s Windows worktree run
    `node scripts/machine-lock.mjs shared wsl.exe -e bash scripts/smoke-wsl.sh exec npm run check`
-   to use that clone and its Linux toolchain under the Windows machine lock.
+   to use that clone and its Linux toolchain under the Windows machine lock. If the smoke runner used
+   `--distro` or `VARIA_WSL_DISTRO`, add `-d <name>` immediately after `wsl.exe` for both the Git
+   verification and the direct check so they use the same distribution.
 5. Never stop or retry a queued run. If disconnected, check its status before starting another.
    Accept a pass only after a successful exit and repeating the Git checks in each worktree.
 
