@@ -1628,6 +1628,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .rg[data-held] .rg-cs, .rg[data-held] .rg-cf { color: GrayText; opacity: 1; }
 }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* A window's query-prompt live region (promptStatusOf) is the body's last child: placed at its static position, below the
+   app, it would make the page 1px taller than the window and scroll it. */
+[data-query-prompt-status] { top: 0; left: 0; }
 /* Stacked result sets: absolutely placed grids and splitters in a scrolling stack (ResultsStack). */
 .rs-stack { position: relative; flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; }
 /* The results view's body: the stacked grids and, when it is open, the column profile panel beside them. */
