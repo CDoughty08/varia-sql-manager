@@ -40,7 +40,9 @@ async function pasteScript(page, mod, sql) {
     data.setData('text/plain', text)
     input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }))
   }, sql)
-  await expect.poll(async () => (await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(sql)
+  // A busy renderer can take longer than the Linux poll default to answer the
+  // first snapshot after opening a query. Wait for the exact edit, never paste twice.
+  await expect.poll(async () => (await snapshot(page)).text.replaceAll('\r\n', '\n'), { timeout: 15000 }).toBe(sql)
 }
 
 export async function checkQueryHintEditor(page, mod) {
@@ -882,8 +884,12 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     await openPlan('actual')
     await palette(page, 'Include Actual Execution Plan')
   }
+  // On return, run links can precede the new language graph. Inspect only once
+  // the projection is back so its arrival cannot retire an action-only picker.
+  const observedType = big ? 'STRING' : 'varchar(96)'
+  await expect(labels(page).filter({ hasText: observedType })).toBeVisible()
   await palette(page, 'Inspect Query Hints')
-  await expect(option(page, big ? 'STRING' : 'varchar(96)')).toContainText('Execution result')
+  await expect(option(page, observedType)).toContainText('Execution result')
   await quickInput(page).screenshot({ path: imagePath(provider + '-observed') })
   await page.keyboard.press('Escape')
   await expect(quickInput(page)).toBeHidden()
@@ -1933,7 +1939,8 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await pasteScript(page, mod, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.bigquery)
-  await settings(page, { 'trace.mode': 'off' })
+  // Isolate the grouping ordinals and name-based mappings from the saved type override.
+  await settings(page, { 'trace.mode': 'off', 'outputType.bigquery.mode': 'off' })
   await pasteScript(page, mod, groupedSample)
   await expect(labels(page)).toHaveText(['id', 'customer'])
   await captureEditor(page, 'group-by')
@@ -1941,8 +1948,7 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await expect(labels(page)).toHaveCount(0)
   await pasteScript(page, mod, namedSample)
   await page.keyboard.press('Escape')
-  // Isolate name-based mappings from the saved literal type override.
-  await settings(page, { enabled: true, 'outputType.bigquery.mode': 'off', 'setMapping.mode': 'always',
+  await settings(page, { enabled: true, 'setMapping.mode': 'always',
     'setMapping.positions': false, 'setMapping.typeDetail': false })
   await expect(labels(page)).toHaveText(['→ #2 amount', '→ #1 id'])
   await captureEditor(page, 'set-by-name')

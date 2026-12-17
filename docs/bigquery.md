@@ -1092,8 +1092,9 @@ In the editor, choose **Check plan** beside a completed single statement to open
 another run hint kept the verified job, you can enable **View execution plan** in
 [Query Hints](language-services.md#query-hints) after the run without repeating the query.
 The link uses the live connection that ran the job and reads metadata only when you choose it. Varia
-checks the returned project, location, job ID and statement type. It keeps My jobs and All users tabs
-separate. Known cache hits, attached jobs and scripts have no statement plan link. For scripts, use
+checks the returned project, location, job ID and statement type. It can reuse a plan tab for your own
+job, even if you opened it from **All users**. Known cache hits, attached jobs and scripts have no
+statement plan link. For scripts, use
 **View Query Plan** in Job History and select a child. The editor link opens a snapshot. To refresh
 it or recover a plan that has left the cache, choose **Check plan** again on the unchanged query.
 Moving the caret, switching tabs, closing the plan tab or disconnecting while the plan loads cancels navigation.
