@@ -1391,14 +1391,20 @@ async function checkMappings(page, mod) {
   await settings(page, { 'insertTarget.rows': null })
   await pasteScript(page, mod, importSample)
   await page.keyboard.press('Escape')
-  await expect(editorLines(page).filter({ hasText: 'account' }).first()).toBeVisible()
-  const word = await editorWordPoint(page, 'account')
-  await page.mouse.click(word.x, word.y)
+  await expect(labels(page)).toHaveText([...row, ...row])
+  // A click during layout can leave the caret at the end of Subscribers, which
+  // traces both columns. Move from the end of SELECT into account instead.
+  await editorTextbox(page).focus()
+  await page.keyboard.press(`${mod}+Home`)
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('End')
+  await page.keyboard.press('ArrowDown')
+  const origin = (await snapshot(page)).selections
+  expect(origin).toMatchObject([{ positionLineNumber: 3, positionColumn: 7 }])
   const capture = async name => {
     const box = await editorSurface(page).boundingBox()
     await page.screenshot({ path: imagePath(name), clip: { ...box, width: Math.min(box.width, 670), height: Math.min(box.height, 280) } })
   }
-  await expect(labels(page)).toHaveText([...row, ...row])
   await capture('insert-target')
   // The INSERT column list wraps at 40. Labels on the SELECT lines still
   // correspond to the same four slots after the editor recomputes line offsets.
@@ -1429,7 +1435,7 @@ async function checkMappings(page, mod) {
   await settings(page, { 'setMapping.typeDetail': null, 'setMapping.mode': null, 'insertTarget.mode': null, 'trace.mode': 'onDemand', 'trace.trigger': 'caret' })
   await expect(labels(page)).toHaveCount(0)
   await editorTextbox(page).focus()
-  const origin = (await snapshot(page)).selections
+  expect((await snapshot(page)).selections).toEqual(origin)
   await palette(page, 'Show Query Hints Now')
   const revealed = queryTraceHighlights(page, 'background')
   await expect(revealed).toHaveCount(5)
@@ -1450,6 +1456,7 @@ async function checkMappings(page, mod) {
     await expect(marks).toHaveCount(5)
     await capture('trace-' + style)
     await palette(page, 'Inspect Column Trace…')
+    await expect(option(page, 'Output 1 · id')).toContainText('Line 3, column 5 · Origin')
     await expect(option(page, 'Destination 1')).toBeVisible()
     await expect(option(page, 'Source · Customers')).toBeVisible()
     await expect(option(page, 'Source · Subscribers')).toBeVisible()
