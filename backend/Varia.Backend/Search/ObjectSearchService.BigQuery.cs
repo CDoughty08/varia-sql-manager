@@ -200,8 +200,9 @@ internal sealed partial class ObjectSearchService
     private sealed partial class State
     {
         /// <summary>Short-lived tables each dataset's last listing left out (under Gate): kept per dataset, so a build that lists only
-        /// some datasets leaves the others' counts, and dropped only when the dataset or its project goes (NOT_FOUND, no longer listed,
-        /// pruned), not when its skip is cleared, so the total stays stable; the status sums those the index holds.</summary>
+        /// some datasets leaves the others' counts, and dropped only when the dataset goes (NOT_FOUND, no longer listed) or a full
+        /// build ends no longer tracking its project, not when its skip is cleared, so the total stays stable; the status sums those
+        /// the index holds.</summary>
         public readonly Dictionary<(string Project, string Dataset), int> ShortLivedLeftOut = [];
         /// <summary>Recently queried projects on this connection (project → monotonic sequence, capped at <see cref="MaxRecentProjects"/>; under Gate).</summary>
         public readonly Dictionary<string, long> RecentProjects = new(StringComparer.Ordinal);
@@ -646,8 +647,6 @@ internal sealed partial class ObjectSearchService
                     state.ProjectListingSkips.Remove(gone);
                 foreach (var gone in state.DatasetSkips.Keys.Where(key => !allowed.Contains(key.Project)).ToList())
                     state.DatasetSkips.Remove(gone);
-                foreach (var gone in state.ShortLivedLeftOut.Keys.Where(key => !allowed.Contains(key.Project)).ToList())
-                    state.ShortLivedLeftOut.Remove(gone);
                 if (state.NamesOnly is { Count: > 0 } currentNamesOnly)
                 {
                     var remaining = currentNamesOnly.Where(allowed.Contains).ToList();
@@ -1708,8 +1707,6 @@ internal sealed partial class ObjectSearchService
                         state.ProjectListingSkips.Remove(project);
                         foreach (var gone in state.DatasetSkips.Keys.Where(key => key.Project == project).ToList())
                             state.DatasetSkips.Remove(gone);
-                        foreach (var gone in state.ShortLivedLeftOut.Keys.Where(key => key.Project == project).ToList())
-                            state.ShortLivedLeftOut.Remove(gone);
                         state.InFlightProjects.Remove(project);
                         state.DiscoveredProjects = [.. state.DiscoveredProjects.Where(item => item != project)];
                         if (state.NamesOnly is { Count: > 0 } currentNamesOnly && currentNamesOnly.Contains(project, StringComparer.Ordinal))
@@ -2773,6 +2770,7 @@ internal sealed partial class ObjectSearchService
             || (probe is null && tracked && Store.Saves && scopeProbe is not null && Store.Find(scopeProbe, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background) is not null);
         if (inIndex)
         {
+            var held = false;
             if (probe is not null && !probe.StubOnly && !probe.ChildrenLeftOut && freshEntry.Detail is { } fDetail
                 && Store.GetEffectiveDroppedAt(scopeProbe, IndexUnitKind.Dataset, probe) == 0)
             {
@@ -2780,6 +2778,7 @@ internal sealed partial class ObjectSearchService
                 if ((lease.Hot & IndexLedgerTier.Names) != 0 && lease.Facts is { } facts)
                 {
                     var foundAt = FindTopLevelEntry(lease.Table, freshEntry.Name, isFreshRoutine);
+                    held = foundAt >= 0;
                     if (foundAt >= 0 && facts.Of(foundAt) is { } fact)
                     {
                         var digest = BigQueryEntries.DetailsDigest(fDetail, definitionsProbe, Limits.DefinitionChars);
@@ -2789,8 +2788,10 @@ internal sealed partial class ObjectSearchService
                     }
                 }
             }
-            // A short-lived table is answered but never queued: Apply would add it to the dataset, which its listing leaves out.
+            // A short-lived table is answered but never queued: Apply would add it to the dataset, which its listing leaves out. One
+            // the dataset holds by that name was re-created (or altered) since it was listed, so the dataset is listed again.
             if (!LeftOutShortLived(freshEntry.Detail)) EnqueuePendingDetail(state, project, dataset, freshEntry, isHydrate: true, hydrateConnectionId: state.Connection);
+            else if (held) MarkRelist(state, project, dataset);
             lock (state.Gate)
             {
                 if (!state.Closed)

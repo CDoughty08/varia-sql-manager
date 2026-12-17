@@ -173,6 +173,17 @@ internal static class BigQueryShortLivedChecks
         await search.Store.Idle();
         check(back && unlisted.ShortLivedLeftOut == 2 && !search.ShortLivedLeftOutOf(id).Contains(scratch),
             $"a dataset its project no longer lists drops its short-lived count ({back}, {unlisted.ShortLivedLeftOut}, {string.Join(",", search.ShortLivedLeftOutOf(id))})");
+
+        // A project the index stops tracking (here no longer discovered) drops its datasets' counts at the end of the full build.
+        var other = ("varia-beta", "temp");
+        source.Add(other.Item1, other.Item2, new Item("TABLE", "kept", Created), new Item("TABLE", "tmp_o", Created, Expires: Created + Hour));
+        var discovered = (await Build(search, source, id)).Status;
+        await search.Store.Idle();
+        var counted = search.ShortLivedLeftOutOf(id).Contains(other);
+        var untracked = (await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), AllProjects: false), source, CancellationToken.None)).Status;
+        await search.Store.Idle();
+        check(counted && discovered.ShortLivedLeftOut == 3 && untracked.ShortLivedLeftOut == 2 && !search.ShortLivedLeftOutOf(id).Contains(other),
+            $"a project no longer tracked drops its datasets' short-lived counts ({counted}, {discovered.ShortLivedLeftOut}, {untracked.ShortLivedLeftOut}, {string.Join(",", search.ShortLivedLeftOutOf(id))})");
         search.Forget(id);
     }
 
@@ -210,6 +221,40 @@ internal static class BigQueryShortLivedChecks
         check(queuedOff == 1 && Hits(search, id, "tmp_q") == 0 && search.Store.Counts.Saved == saved,
             $"Apply never adds an unlisted short-lived table to its dataset ({queuedOff}, {search.Store.Counts.Saved - saved})");
         search.Forget(id);
+
+        // A held table re-created as a short-lived one, hydrated while its details are not read yet (a build stopped in pass 2;
+        // one with details answers from the index): nothing is queued, but its dataset is marked to be listed again, which then
+        // leaves it out.
+        using var heldFolder = new Folder();
+        var heldSource = new Source();
+        heldSource.Add(Billing, "sales", new Item("TABLE", "orders", Created), new Item("TABLE", "customers", Created));
+        using var held = Session(heldFolder);
+        var heldId = Guid.NewGuid().ToString();
+        using (var stop = new CancellationTokenSource())
+        {
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            heldSource.OnTable = async (_, _, _, token) =>
+            {
+                entered.TrySetResult();
+                await Task.Delay(Timeout.Infinite, token);
+            };
+            var build = Build(held, heldSource, heldId, stop.Token);
+            await entered.Task;
+            stop.Cancel();
+            try { await build; } catch (Exception error) when (error is OperationCanceledException or RequestException) { }
+            heldSource.OnTable = null;
+        }
+        heldSource.Projects[Billing]["sales"] = [new Item("TABLE", "customers", Created), new Item("TABLE", "orders", Created + Hour, Expires: Created + 2 * Hour)];
+        var listedBefore = Hits(held, heldId, "orders");
+        var replaced = await held.HydrateBigQueryAsync(new LanguageHydrateArgs(heldId, [new(Billing, "sales", "orders", "table")]), heldSource, CancellationToken.None);
+        var marked = held.RelistOf(heldId).Contains((Billing, "sales"));
+        var queuedReplaced = held.PendingDetailsCount;
+        var relisted = (await held.IndexBigQueryAsync(new ObjectIndexArgs(heldId, Guid.NewGuid().ToString(), Stale: true), heldSource, CancellationToken.None)).Status;
+        await held.Store.Idle();
+        check(listedBefore == 1 && replaced.Outcomes is [{ Status: "hydrated" }] && marked && queuedReplaced == 0 && Hits(held, heldId, "orders") == 0
+            && Hits(held, heldId, "customers") == 1 && held.RelistOf(heldId).Count == 0 && relisted.ShortLivedLeftOut == 1,
+            $"a hydrate of a held table re-created short-lived marks its dataset, and the next stale-only build leaves it out ({listedBefore}, {replaced.Outcomes[0].Status}, {marked}, {queuedReplaced}, {relisted.ShortLivedLeftOut})");
+        held.Forget(heldId);
     }
 
     /// <summary>A dataset saved before the setting existed, with no short-lived table, keeps its digest: the next build gets nothing,

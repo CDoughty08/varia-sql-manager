@@ -995,7 +995,8 @@ dropped the same way, from BigQuery's free metadata calls only: no job runs and 
   (`objectExplorer.search.bigQuerySkipShortLived`) is on, as it is by default. The rule reads only the listing's creation and
   expiration times, never the clock and never partition expiration, so such tables coming and going leave their dataset's
   listing unchanged and it is not read again. Object Explorer still lists them, Refresh does not bring them back while the
-  setting is on, and their details read by Properties or a completion's fetch are not added to an indexed dataset either. The index
+  setting is on, and their details read by Properties or a completion's fetch are not added to an indexed dataset either (a
+  completion's fetch that finds one replacing a table the index holds marks the dataset to be listed again). The index
   line counts them ("N short-lived tables left out", per dataset as each was last listed), and an empty search says such
   tables are left out. The setting is one value for the whole backend, sent with each build: a change applies to each
   dataset at its next listing.
