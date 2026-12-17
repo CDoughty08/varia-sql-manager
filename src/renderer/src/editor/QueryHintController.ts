@@ -31,6 +31,8 @@ import { WildcardHints } from './query-hint-wildcards'
 import { hasWideStarAction, wideStarActions } from './query-hint-wide-stars'
 import { QueryHintTrace } from './query-hint-trace-view'
 import { renderQueryHints, type QueryHintView } from './query-hint-renderer'
+import { parameterOverlay } from './query-hint-parameters'
+import type { ParameterProof } from '../bigquery/parameter-proof'
 
 type Dependencies = Pick<Workbench, 'monaco' | 'documents' | 'connections' | 'backend' | 'sqlLanguage' | 'objectSearch'
   | 'settings' | 'quickInput' | 'editorPeek' | 'editorGroups' | 'panes' | 'workspace' | 'queries' | 'events' | 'notifications'>
@@ -42,6 +44,7 @@ type Dependencies = Pick<Workbench, 'monaco' | 'documents' | 'connections' | 'ba
     execution?: RunTools
     bigQueryCost?: Workbench['bigQueryCost']
     hygiene?: Workbench['bigQueryCostHygiene']
+    parameters?: Pick<Workbench['bigQueryParameters'], 'parameterRevision' | 'describeHintParameters' | 'onDidChangeParameters'>
   }
 type Editor = editor.IStandaloneCodeEditor
 type Model = editor.ITextModel
@@ -78,6 +81,7 @@ interface Slot {
   tracePolicy?: string
   view?: QueryHintView
   facts?: QueryHintsResult
+  parameters?: { version: number; executions: QueryHintsResult['executions']; proof?: ParameterProof; verified: ReadonlySet<number> }
   run?: QueryRunEvidence
   canRun?: boolean
   clock?: Timer
@@ -173,11 +177,23 @@ export class QueryHintController implements Disposable {
       } else return
       this.sync()
     })
+    const params = deps.parameters?.onDidChangeParameters(id => {
+      // A parameter edit retires the binding without a Monaco content event. Record the
+      // pause before sync reacquires the shared watch as if it were an idle editor.
+      const models = new Set<Model>()
+      for (const { binding } of this.slots.values()) {
+        if (binding?.id === id && binding.provider === 'bigquery') models.add(binding.model)
+      }
+      for (const model of models) this.service.noteEdit(model)
+      deps.runs?.invalidate(id)
+      this.sync(id)
+    })
     let previous = settings.getSnapshot()
     const hygiene = deps.hygiene
     let advisory = hygiene?.getSnapshot()
     let session = 0
     this.stops = [
+      () => params?.dispose(),
       deps.runs?.subscribe(id => {
         for (const slot of this.slots.values()) {
           if (slot.binding?.id !== id) continue
@@ -379,7 +395,8 @@ export class QueryHintController implements Disposable {
     const key = JSON.stringify([id, group.id, doc.targetId, binding.key, binding.epoch, state.generation,
       this.sessions.get(id), query?.session?.spid, doc.sessionNotice, execution ?? queries.executionVersion(id),
       provider === 'bigquery' && [doc.bigQueryMode ?? prefs.values['queryExecution.bigQuery.queryMode'], queries.sessionLocation(id),
-        bq?.defaultProject, bq?.defaultProjectSet, bq?.defaultDataset, bq?.tempTableCount, bq?.transaction, unverifiedDefaults]])
+        bq?.defaultProject, bq?.defaultProjectSet, bq?.defaultDataset, bq?.tempTableCount, bq?.transaction, unverifiedDefaults,
+        this.deps.parameters?.parameterRevision(id)]])
     return { id, model, provider, connected: !!binding.context.connectionId, key, unverifiedDefaults }
   }
 
@@ -576,16 +593,27 @@ export class QueryHintController implements Disposable {
     if (this.runIntent?.slot === slot) this.runIntent.stop.abort()
     const model = slot.editor.getModel()
     if (model) this.service.noteEdit(model)
-    if (!slot.binding) { this.sync(); return }
-    this.release(slot)
-    slot.trace.reset()
-    slot.reveal = false
-    this.closePicker(slot)
-    this.clearView(slot)
+    if (slot.binding) {
+      this.release(slot)
+      slot.trace.reset()
+      slot.reveal = false
+      this.closePicker(slot)
+      this.clearView(slot)
+    }
     this.sync()
+    // Direct model edits (including undo/redo) can notify the editor before the parameter
+    // owner advances its revision. Reconcile only a still-mounted, newly stale binding.
+    const { binding } = slot, params = this.deps.parameters
+    if (binding?.provider === 'bigquery' && params) {
+      const revision = params.parameterRevision(binding.id)
+      queueMicrotask(() => {
+        if (slot.binding === binding && params.parameterRevision(binding.id) !== revision) this.sync()
+      })
+    }
   }
 
   private clearView(slot: Slot) {
+    slot.parameters = undefined
     slot.wideApproval = undefined
     slot.stars?.dispose()
     slot.stars = undefined
@@ -681,9 +709,18 @@ export class QueryHintController implements Disposable {
     const schema = facts && binding.provider === 'sqlserver' && values['textEditor.queryHints.describedSchema'] &&
       values['textEditor.queryHints.describeSchema.inline'] && describe.evidence(owner)
     const observed = facts && facts.items.length <= limit && run && values['textEditor.queryHints.resultSchema'] ? runOverlay(facts, run) : undefined
-    const overlay = withObservedSchema(facts && schema ? mergeOutputSchema(facts, { ...schema, provider: 'sqlserver', evidence: 'described' })
+    const verified = withObservedSchema(facts && schema ? mergeOutputSchema(facts, { ...schema, provider: 'sqlserver', evidence: 'described' })
       : facts && estimate && root && values['textEditor.queryHints.estimatedSchema']
         ? estimateOverlay(facts, root.id, estimate) : undefined, observed)
+    const params = binding.provider === 'bigquery' && facts && facts.items.length <= limit &&
+      (facts.executions?.length || slot.demand?.families.includes('outputType') && facts.items.some(item => item.kind === 'output')) &&
+      /[@?]/.test(text) ? this.deps.parameters : undefined
+    if (!params || !facts) slot.parameters = undefined
+    else if (slot.parameters?.version !== version || slot.parameters.executions !== facts.executions) {
+      const executions = facts.executions
+      slot.parameters = { version, executions, ...params.describeHintParameters(id, text, executions?.map(item => item.span) ?? []) }
+    }
+    const overlay = params && facts ? parameterOverlay(facts, slot.parameters?.proof, verified) : verified
     const context = { text, caret, selections, settings: values, view, overlay }
     const items: QueryHintLabel[] = graph ? projectionLabels(graph, context).map(({ anchor, label, evidence, projection, priority }) => {
       const { lineNumber, column } = model.getPositionAt(anchor)
@@ -827,6 +864,9 @@ export class QueryHintController implements Disposable {
           !showsHint(values, 'run', view, { smart: true, current: active === anchor,
             hasSelection: false, selected: false })) continue
         const { lineNumber: line, column } = model.getPositionAt(start)
+        // Prove just the selected statement when an unrelated statement has unset bindings or
+        // the whole script exceeds the wire limit. Never renumber a partial selection.
+        if (params && slot.parameters && !slot.parameters.proof && !slot.parameters.verified.has(start)) continue
         const mode = values['textEditor.queryHints.run.label']
         const kind = anchor.kind.toUpperCase()
         const label = mode === 'short' ? 'Run' : mode === 'statement' ? 'Run this statement' : 'Run ' + kind

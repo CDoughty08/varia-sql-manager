@@ -396,6 +396,7 @@ internal static partial class BigQueryExecutionChecks
         Trace("PollAndPageAsync");
         await PollAndPageAsync(check);
         await RunEvidenceAsync(check);
+        await ParameterRunEvidenceAsync(check);
         Trace("TruncationAsync");
         await TruncationAsync(check);
         Trace("FailuresAsync");
@@ -777,6 +778,48 @@ internal static partial class BigQueryExecutionChecks
             && Says(result, "(0 rows affected)"),
             $"a page with a schema and no rows is one empty result set: {code} {message} {Texts(result?.Messages ?? [])}");
         check(harness.Fake.Unmatched.IsEmpty, "execution sends nothing the scripted BigQuery does not answer: " + string.Join(", ", harness.Fake.Unmatched.Select(request => request.Method + " " + request.Url)));
+    }
+
+    static async Task ParameterRunEvidenceAsync(Action<bool, string> check)
+    {
+        const string value = "private-binding";
+        foreach (var (sql, mode) in new[] { ("SELECT @input AS s", "NAMED"), ("SELECT ? AS s", "POSITIONAL") })
+        {
+            var jobs = new Jobs { Schema = Schema(Field("s", "STRING")), Rows = [Row(value)], Location = "US" };
+            using var harness = new Harness(jobs);
+            await harness.ConnectAsync();
+            // This jobs harness uses emulator mode. The dry-run checks cover obtaining this same epoch
+            // from a typed request. Here it must survive validation at the execution queue.
+            var service = harness.Service.BigQuery;
+            var epoch = service.HintEpoch(service.Find(harness.ConnectionId)!, null);
+            void Request(JsonObject args)
+            {
+                var binding = new JsonObject { ["type"] = "STRING", ["value"] = value };
+                if (mode == "NAMED") binding["name"] = "input";
+                args["parameters"] = new JsonArray(binding);
+                args["noSession"] = true;
+                args["noDefaultDataset"] = true;
+                args["runHints"] = new JsonObject
+                {
+                    ["session"] = "fresh", ["guarded"] = true, ["schema"] = true, ["estimateEpoch"] = epoch
+                };
+            }
+            var stale = await harness.Execute(sql, args =>
+            {
+                Request(args);
+                args["runHints"]!["estimateEpoch"] = new string('0', 32);
+            });
+            check(stale.Result is { Status: "failed", Error.Code: "INVALID_PARAMS", RunProof: null } && jobs.InsertBodies.Count == 0,
+                $"a stale estimate refuses a {mode} parameter before job submission: {stale.Code} {stale.Result?.Error?.Code}");
+            var (code, result, message) = await harness.Execute(sql, Request);
+            var sent = jobs.InsertBodies.LastOrDefault()?["configuration"]?["query"];
+            check(code == "ok" && result is { Status: "completed", RunProof: { Kind: "select", Session: "fresh", JobVerified: true,
+                Schema: [{ Name: "s", Type: "STRING", Ordinal: 1 }] } proof } && proof.ResultId == result.ResultSets.Single().ResultId
+                && !JsonSerializer.Serialize(proof, Wire).Contains(value, StringComparison.Ordinal) && jobs.Created.Count == 1
+                && sent?["parameterMode"]?.GetValue<string>() == mode
+                && sent["queryParameters"]?[0]?["parameterValue"]?["value"]?.GetValue<string>() == value,
+                $"one guarded {mode} job sends the value to BigQuery and returns only schema and execution evidence: {code} {message}");
+        }
     }
 
     static async Task RunEvidenceAsync(Action<bool, string> check)

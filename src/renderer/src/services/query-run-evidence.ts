@@ -62,11 +62,13 @@ interface Dependencies {
   revealPlan?(snapshot: string, current: () => boolean): boolean
   revealHistory?(entryId: string, current: () => boolean): Promise<boolean>
   hintBudget?: HintCacheBudget
+  parameterRevision?(id: string): number | undefined
   revealGrid?(tabId: string, entryKey: string, current: () => boolean): boolean
   openJob?(job: QueryRunJob, current: () => boolean): Promise<boolean>
 }
 
 interface Origin {
+  parameterRevision?: number
   tabId: string; queryId: string; provider: Provider; connectionId: string; generation: number
   project?: string; location?: string; mode: boolean; database: string; targetId?: string; connectionTarget?: string
   region?: string; backendRevision?: number
@@ -226,6 +228,7 @@ function observable(provider: Provider, source: string, sql: string, start: numb
       if (first && (token.kind !== 'word' || word.toUpperCase() !== 'SELECT')) return
       first = false
       if (token.kind === 'word' && /^(?:SET|DECLARE|USE|GO|INTO|EXEC(?:UTE)?|BEGIN|END|CALL|CREATE|DROP|INSERT|UPDATE|DELETE|MERGE|ALTER)$/i.test(word)) return
+      if (provider === 'bigquery' && token.kind === 'parameter') continue
       if (/^(?:variable|temp|parameter|systemVariable|special|sqlcmd|lineComment|comment|blockComment)$/.test(token.kind)) return
     }
     if (!first) return
@@ -460,6 +463,7 @@ export class QueryRunEvidenceService implements Disposable {
       : { session: fresh ? 'fresh' : 'initial', schema: false }
     const revision = connections.bindingRevision(connection)
     const { generation, bindingRevision, targetId, environment } = connection
+    const params = provider === 'bigquery' ? this.deps.parameterRevision?.(id) : undefined
     const current = () => {
       const now = queries.getSnapshot()[id], selected = documents.get(id), live = connections.get(connection.id)
       return !!selected && isQueryDocument(selected) && !selected.multiMode && (selected.provider ?? 'sqlserver') === provider && selected.database === doc.database &&
@@ -468,13 +472,14 @@ export class QueryRunEvidenceService implements Disposable {
         live.environment === environment && (live.providerId ?? 'sqlserver') === provider && connections.isLive(connection.id) &&
         connections.bindingRevision(connection) === revision && knownSession(now) && !now?.jobs?.length &&
         activeSession(now, provider) === session && (!session || session.connectionId === live.id && this.epochs.get(session) === epoch) &&
-        (provider !== 'bigquery' || runsFresh(selected, settings.get('queryExecution.bigQuery.queryMode')) === fresh)
+        (provider !== 'bigquery' || params === this.deps.parameterRevision?.(id) &&
+          runsFresh(selected, settings.get('queryExecution.bigQuery.queryMode')) === fresh)
     }
     return { current, request }
   }
 
   capture(tabId: string, queryId: string, sql: string, line: number, column: number, map?: readonly LineMapSegment[],
-    { guarded, estimate }: { guarded?: QueryRunHints; estimate?: EstimatedPlanMode } = {}) {
+    { guarded, estimate, parameterRevision }: { guarded?: QueryRunHints; estimate?: EstimatedPlanMode; parameterRevision?: number } = {}) {
     this.invalidate(tabId)
     const { documents, connections, queries, settings } = this.deps
     const options = this.deps.hintOptions(tabId)
@@ -485,6 +490,8 @@ export class QueryRunEvidenceService implements Disposable {
     if (!connection || connection.id !== doc.connectionId || (doc.targetId && doc.targetId !== connection.targetId)
       || (connection.providerId ?? 'sqlserver') !== provider) return
     const big = provider === 'bigquery'
+    const revision = big ? this.deps.parameterRevision?.(tabId) : undefined
+    if (parameterRevision !== undefined && parameterRevision !== revision) return
     const project = 'project' in connection.options ? connection.options.project : undefined
     if (big && (!project || (doc.database && !/^\w{1,1024}$/.test(doc.database)))) return
     const state = queries.getSnapshot()[tabId], session = activeSession(state, provider)
@@ -509,7 +516,7 @@ export class QueryRunEvidenceService implements Disposable {
     const origin: Origin = {
       tabId, queryId, model, source, sessionOnly, length: sql.length, version: model.getVersionId(), execution: queries.executionVersion(tabId),
       estimate, unverifiedSession: !!session && !epoch, history: !sessionOnly && !estimate && options.history, historyBatch: options.historyBatch,
-      actual: !sessionOnly && actual,
+      actual: !sessionOnly && actual, parameterRevision: revision,
       provider, connectionId: connection.id, project, mode, database: doc.database, targetId: doc.targetId,
       binding: connections.bindingRevision(connection), connectionTarget: connection.targetId, generation: connection.generation,
       backendRevision: connection.bindingRevision, region: 'project' in connection.options ? connection.options.location : undefined,
@@ -535,7 +542,8 @@ export class QueryRunEvidenceService implements Disposable {
       || (connection.providerId ?? 'sqlserver') !== provider || model.isDisposed() || documents.getModel(id) !== model
       || model.getVersionId() !== o.version || queries.executionVersion(id) !== o.execution || !knownSession(state)
       || (o.estimate ? !options.estimated : !o.sessionOnly && !options.enabled && !(o.actual && options.actual))) return false
-    if (provider === 'bigquery' && (runsFresh(doc, settings.get('queryExecution.bigQuery.queryMode')) !== o.mode
+    if (provider === 'bigquery' && (o.parameterRevision !== this.deps.parameterRevision?.(id)
+      || runsFresh(doc, settings.get('queryExecution.bigQuery.queryMode')) !== o.mode
       || !('project' in connection.options) || connection.options.project !== o.project
       || connection.options.location !== o.region
       || (o.location !== undefined && queries.sessionLocation(id) !== o.location))) return false

@@ -5,6 +5,8 @@ export const hintSamples = {
   bigquery: 'SELECT\n    id,\n    customer\nFROM `varia-fake.sales.orders`\nORDER BY 2'
 }
 
+export const hintParameter = 'SELECT @input AS example'
+export const hintPositional = 'SELECT ? AS example'
 export const hintBatch = {
   sqlserver: 'SET NOCOUNT ON;\nSELECT 10 AS orders;\nSELECT 20 AS returns;',
   bigquery: 'DECLARE n INT64;\nSELECT 10 AS orders;\nSELECT 20 AS returns;'
@@ -500,6 +502,14 @@ export function queryHintReply({ context, version, text, families }) {
       { span: { start: text.indexOf('SELECT'), end: text.length }, kind: 'select', verifiedRead: !sample.endsWith(hintRead.bigquery) }
     ]
     return result
+  }
+  if (provider === 'bigquery' && context.connectionId && (text === hintParameter || text === hintPositional)) {
+    // Like the syntax binder, return only the expression and alias spans. The live popover supplies the type.
+    const token = text === hintParameter ? '@input' : '?', start = text.indexOf(token)
+    items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true },
+      { id: 1, kind: 'output', scope: 0, ordinal: 1, form: 'expression', span: { start, end: start + token.length },
+        aliasEnd: text.length, name: { value: 'example', evidence: 'syntax' } })
+    return { ...result, isIncomplete: true, reasons: ['unsupported'] }
   }
   if (context.connectionId && provider === 'sqlserver' && sample === hintSamples.describe) {
     const { statement, columns: [first, second] } = describeFixture(text)

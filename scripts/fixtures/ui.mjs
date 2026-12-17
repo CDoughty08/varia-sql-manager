@@ -637,6 +637,18 @@ export const queryHintLabels = scope => editorViewLines(scope).locator('.query-h
 const traceStyles = { background: '.query-hint-trace-background', outline: '.query-hint-trace-outline', underline: '.query-hint-trace-underline' }
 export const queryTraceHighlights = (scope, style) => editorSurface(scope).locator(traceStyles[style])
 export const queryHintActions = scope => editorSurface(scope).locator('.query-hint-action')
+export function queryHintParameter(page) {
+  const dialog = page.getByRole('dialog', { name: 'BigQuery Query Parameters', exact: true })
+  return {
+    chip: queryBar(page).getByRole('button', { name: /^Parameters \(1\)/ }),
+    dialog, type: dialog.getByLabel('Type for @input', { exact: true }),
+    value: dialog.getByLabel('Value for @input', { exact: true }),
+    array: dialog.getByLabel('ARRAY for @input', { exact: true }),
+    positionalType: dialog.getByLabel('Type for ?1', { exact: true }),
+    positionalValue: dialog.getByLabel('Value for ?1', { exact: true }),
+    close: dialog.getByRole('button', { name: 'Close', exact: true })
+  }
+}
 export const queryHintPlanHistory = page => page.getByRole('region', { name: 'Retained plans', exact: true })
 export const queryHintHistory = page => page.getByRole('region', { name: 'Local Query History', exact: true })
 export function starExpansionNotice(page, count) {

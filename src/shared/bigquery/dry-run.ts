@@ -49,7 +49,7 @@ export interface BigQueryDryRunResult {
 
 export const bigQueryDryRunRequestSchema = z.union([
   z.object({ connectionId: z.uuid(), sql: z.string().min(1).max(dryRunLimits.characters), dataset: bigQueryDatasetSchema.optional(), noDefaultDataset: z.literal(true).optional(), sessionId: z.uuid().optional(), lineMap: lineMapSchema.optional(), startColumn: z.number().int().min(1).max(maxStatementLineNumber).optional(), parameters: bigQueryQueryParametersSchema.optional(), hintEvidence: z.enum(['estimate', 'schema', 'execute']).optional() }).strict()
-    .refine(p => !p.hintEvidence || p.sql.length <= dryRunLimits.hintCharacters && !p.parameters && (p.lineMap?.length ?? 0) <= 1)
+    .refine(p => !p.hintEvidence || p.sql.length <= dryRunLimits.hintCharacters && (p.lineMap?.length ?? 0) <= 1)
     .refine(params => !(params.dataset !== undefined && params.noDefaultDataset), 'A dry run cannot name both a dataset and no default dataset.'),
   z.object({ connectionId: z.uuid(), remote: remoteDryRunSchema }).strict()
 ])

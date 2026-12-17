@@ -422,7 +422,8 @@ internal sealed partial class SqlService
             if (attach is null && args.RunHints is not null && !defaultsUse.Mentions && KnownDefaults()
                 && (observedSession is null || session.HasKnownDefaults)
                 && dataset == args.Dataset && (dataset is not null || args.NoDefaultDataset))
-                observedEpoch = QueryRunEvidence.Begin(args, observedSession is not null, session.ObservedEpoch);
+                observedEpoch = QueryRunEvidence.Begin(args, observedSession is not null, session.ObservedEpoch,
+                    parametersValidated: queryParameters is { Count: > 0 });
             if (guarded && (observedEpoch is null || executionEpoch is null || estimateEpoch is null ||
                 args.RunHints?.EstimateEpoch != estimateEpoch || !CurrentBinding() ||
                 !estimateEpoch.StartsWith(bound.Epoch, StringComparison.Ordinal) ||

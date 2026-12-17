@@ -1,8 +1,8 @@
 import { expect } from './smoke.mjs'
-import { conversionSql, cteInput, cteOutput, fullKeySample, googleStarSample, groupedSample, hintBatch, hintInsert, hintJob, hintRead, hintSamples, hintWrite, implicitSample, keySample, importSample, inferenceSample, inspectionSample, namedSample, nestedSample, scopeSample, scriptJob, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
+import { conversionSql, cteInput, cteOutput, fullKeySample, googleStarSample, groupedSample, hintBatch, hintInsert, hintJob, hintParameter, hintPositional, hintRead, hintSamples, hintWrite, implicitSample, keySample, importSample, inferenceSample, inspectionSample, namedSample, nestedSample, scopeSample, scriptJob, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus, peekCard,
-  gridCell, hideOutput, liveGrid, messages, movePane, outputPane, pane, queryHintHistory, queryHintPlanHistory, queryHintJobDetails, queryHintJobStatements, resultGrid, resultTab, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
+  gridCell, hideOutput, liveGrid, messages, movePane, outputPane, pane, queryHintHistory, queryHintPlanHistory, queryHintJobDetails, queryHintJobStatements, resultGrid, resultTab, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryHintParameter, queryTraceHighlights,
   queryRunCost, queryRunReview,
   quickFixMenu, quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice
 } from './ui.mjs'
@@ -1462,6 +1462,67 @@ async function checkDescribeHints(page, mod, languageCalls, connectionId) {
   console.log('Describe output schema required consent, matched one SQL Server result and left the editor and execution state intact.')
 }
 
+async function checkParameterHint(page, mod, languageCalls) {
+  const ui = queryHintParameter(page)
+  const bind = async change => {
+    await ui.chip.click()
+    await expect(ui.dialog).toBeVisible()
+    await change()
+    await ui.close.click()
+    await expect(ui.dialog).toBeHidden()
+  }
+  await pasteScript(page, mod, hintParameter)
+  await page.keyboard.press('Escape')
+  await expect(ui.chip).toHaveAccessibleName('Parameters (1) (1 issue)')
+  await expect.poll(async () => (await languageCalls('language.queryHints')).at(-1)?.params.text).toBe(hintParameter)
+  await expect(labels(page)).toHaveCount(0)
+  await bind(async () => {
+    await expect(ui.value).toHaveAttribute('aria-invalid', 'true')
+    await ui.value.fill('42')
+  })
+  await expect(labels(page)).toHaveText('[STRING]')
+  await bind(async () => {
+    await ui.type.selectOption('INT64')
+    await expect(ui.value).toHaveValue('42')
+    await ui.dialog.screenshot({ path: imagePath('bigquery-parameter-binding') })
+  })
+  await expect(labels(page)).toHaveText('[INT64]')
+  await captureEditor(page, 'bigquery-parameter')
+  await palette(page, 'Inspect Query Hints')
+  await expect(option(page, 'INT64')).toContainText('BigQuery parameter type')
+  await expect(quickInput(page)).not.toContainText('42')
+  await quickInput(page).screenshot({ path: imagePath('bigquery-parameter-inspect') })
+  await page.keyboard.press('Escape')
+  await expect(quickInput(page)).toBeHidden()
+  // Keep both the SQL and type constant. An invalid value alone must revoke the hint.
+  await bind(async () => {
+    await ui.value.fill('sample')
+    await expect(ui.value).toHaveAttribute('aria-invalid', 'true')
+    await ui.dialog.screenshot({ path: imagePath('bigquery-parameter-invalid') })
+  })
+  await expect(labels(page)).toHaveCount(0)
+  await bind(() => ui.value.fill('7'))
+  await expect(labels(page)).toHaveText('[INT64]')
+  // Change only the binding shape. The array inherits the valid scalar as its first item.
+  await bind(() => ui.array.check())
+  await expect(labels(page)).toHaveText('[ARRAY<INT64>]')
+  await captureEditor(page, 'bigquery-parameter-array')
+  expect((await snapshot(page)).text).toBe(hintParameter)
+
+  await pasteScript(page, mod, hintPositional)
+  await page.keyboard.press('Escape')
+  await expect(ui.chip).toHaveAccessibleName('Parameters (1) (1 issue)')
+  await bind(async () => {
+    await ui.positionalType.selectOption('DATE')
+    await ui.positionalValue.fill('2025-06-01')
+  })
+  await expect(labels(page)).toHaveText('[DATE]')
+  await captureEditor(page, 'bigquery-parameter-positional')
+  await pasteScript(page, mod, hintSamples.bigquery)
+  await page.keyboard.press('Escape')
+  await expect(labels(page)).toHaveText(['[INT64]', '[STRING]', '[customer]'])
+}
+
 export async function checkBigQueryHints(page, mod, languageCalls, connectionId) {
   // Isolate hint activity before the first edit. Cost hygiene debounces its own
   // language.lookup and could otherwise run between the two wildcard checks.
@@ -1479,6 +1540,7 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   const calls = (await languageCalls('language.queryHints')).slice(disabled)
   expect(calls.at(-1).params).toMatchObject({ families: ['argument', 'implicitConversion', 'insertTarget', 'lineage', 'narrowing', 'ordinal', 'outputType', 'partialKey', 'relationship', 'setMapping', 'starAction', 'starCount', 'starPreview', 'trace'], context: { providerId: 'bigquery', connectionId } })
   expect(calls.every(call => call.params.context.providerId === 'bigquery')).toBe(true)
+  await checkParameterHint(page, mod, languageCalls)
   const wide = 'SELECT *\nFROM `varia-fake.sales.daily_metrics`'
   const saved = (await page.evaluate(() => window.varia.getSettings())).value.values
   await settings(page, { 'starAction.mode': 'always', 'starAction.detail': 'detailed' })

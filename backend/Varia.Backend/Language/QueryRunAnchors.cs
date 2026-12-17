@@ -94,6 +94,7 @@ internal static class QueryRunAnchors
     private static bool Scalar(GoogleSqlExpressionNode node, int depth) => depth < 32 && node switch
     {
         GoogleSqlLiteralExpression => true,
+        GoogleSqlIdentifierExpression { Identifier.Kind: GoogleSqlTokenKind.Parameter or GoogleSqlTokenKind.PositionalParameter } => true,
         GoogleSqlBinaryExpression binary => Scalar(binary.Left, depth + 1) && Scalar(binary.Right, depth + 1),
         GoogleSqlUnaryExpression unary => Scalar(unary.Operand, depth + 1),
         GoogleSqlParenthesizedExpression inner => Scalar(inner.Inner, depth + 1),

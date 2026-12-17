@@ -59,6 +59,7 @@ function signal() {
 
 function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: {
   text: string; graph: typeof graph; connected?: boolean; limit?: number; hygiene?: unknown
+  parameters?: ConstructorParameters<typeof QueryHintController>[0]['parameters']
 } = { text, graph }, fixedId?: string) {
   const root = document.createElement('div')
   document.body.append(root)
@@ -127,7 +128,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: {
   const notify = vi.fn()
   const openRun = async (_id: string, _query: string, allowed: () => boolean, _index?: number) => allowed()
   const runs = {
-    evidence: () => run, optionsChanged: vi.fn(),
+    evidence: () => run, optionsChanged: vi.fn(), invalidate: vi.fn(),
     openHistory: vi.fn(async (_tab: string, _queryId: string, allowed: () => boolean) => allowed()),
     executionContext: () => connectionId && { current: () => true, request: { session: 'initial', schema: false } },
     current: (id: string, query: string) => id === tab && query === run?.queryId,
@@ -182,7 +183,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: {
     eligible: (star: QueryHintStar['star']) => boolean) =>
     resolveHotStars(graph, findStarsInQuery(source.getValue(), graph.provider), {}, source.getValueLength(), 200, current, undefined, eligible))
   const controller = new QueryHintController({
-    hygiene: sample.hygiene,
+    hygiene: sample.hygiene, parameters: sample.parameters,
     execution,
     sqlQuickFixes: { resolveQueryHintStars: resolveStars },
     bigQueryCost, describeOutput, runs, notifications: { notify }, commands: () => ({ execute }),
@@ -1783,6 +1784,82 @@ describe('editor query hints', () => {
     expect(controller.runReview.getSnapshot()).toBeUndefined()
     expect(send).not.toHaveBeenCalled()
     expect(queries.execute).not.toHaveBeenCalled()
+  })
+
+  it('repaints GoogleSQL after direct edits, undo and redo advance the parameter revision on the model', async () => {
+    let revision = 1
+    const parameters = {
+      parameterRevision: () => revision,
+      onDidChangeParameters: () => ({ dispose() {} }),
+      describeHintParameters: () => ({ verified: new Set<number>() })
+    }
+    const { slot, model, doc, queryHints, editor } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
+      'textEditor.googleSql.dryRunDiagnostics': false
+    }, 1, { text, graph, parameters })
+    doc.provider = 'bigquery'
+    // The owner changes the revision on the model event. Only value edits emit a separate notification.
+    const owner = model.onDidChangeContent(() => { revision++ })
+    onTestFinished(() => owner.dispose())
+    slot.setVisible(true)
+    await tick()
+    expect(queryHintViews.has(editor)).toBe(true)
+    const refreshed = async (expected: string) => {
+      expect(model.getValue()).toBe(expected)
+      expect(queryHintViews.has(editor)).toBe(false)
+      await tick()
+      expect(queryHintViews.has(editor)).toBe(true)
+      expect(queryHints).toHaveBeenCalledTimes(revision)
+    }
+    model.pushEditOperations([], [{ range: model.getFullModelRange(), text: text + ' ' }], () => null)
+    model.pushStackElement()
+    await refreshed(text + ' ')
+    await model.undo()
+    await refreshed(text)
+    await model.redo()
+    await refreshed(text + ' ')
+  })
+
+  it('retires both BigQuery views immediately and waits one typing pause after the last parameter edit', async () => {
+    const changed = new Emitter<string>()
+    let revision = 1
+    const parameters = {
+      parameterRevision: () => revision,
+      onDidChangeParameters: (listener: (id: string) => void) => changed.subscribe(listener),
+      describeHintParameters: () => ({ verified: new Set<number>() })
+    }
+    const sql = text + ' WHERE a = @p'
+    const filtered = { ...graph, items: graph.items.map(item =>
+      item.kind === 'scope' ? { ...item, span: { start: 0, end: sql.length } } : item) }
+    const { slot, controller, doc, queryHints, editor, other, runs } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
+      'textEditor.queryHints.typingPause': 3000
+    }, 1, { text: sql, graph: filtered, connected: true, parameters })
+    doc.provider = 'bigquery'
+    const sibling = controller.bindEditor(other)
+    slot.setVisible(true)
+    sibling.setVisible(true)
+    await tick()
+    expect(queryHints).toHaveBeenCalledOnce()
+    expect(queryHintViews.has(editor)).toBe(true)
+    expect(queryHintViews.has(other)).toBe(true)
+    revision++
+    changed.emit(tab)
+    expect(runs.invalidate).toHaveBeenCalledWith(tab)
+    expect(queryHintViews.has(editor)).toBe(false)
+    expect(queryHintViews.has(other)).toBe(false)
+    await tick(200)
+    revision++
+    changed.emit(tab)
+    await tick(2999)
+    expect(queryHints).toHaveBeenCalledOnce()
+    await tick(1)
+    expect(queryHints).toHaveBeenCalledTimes(2)
+    await tick()
+    expect(queryHintViews.has(editor)).toBe(true)
+    expect(queryHintViews.has(other)).toBe(true)
+    sibling.dispose()
+    changed.dispose()
   })
 
   it('skips cost-only analysis while disconnected and keeps explicitly enabled offline ordinals', async () => {

@@ -527,7 +527,9 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
         var (parameterMode, queryParameters) = BigQueryParameters.Build(args.Parameters);
         var connection = Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
         if (args.HintEvidence is not (null or "estimate" or "schema" or "execute")) throw new RequestException("INVALID_PARAMS", "Invalid estimate options.");
-        var hints = args.HintEvidence is not null && args.Parameters is null && args.LineMap is not { Count: > 1 } &&
+        // Build validated the typed parameters above. The same job supplies both cost and optional
+        // evidence. Its result carries no parameter bindings, fingerprints or caller revisions.
+        var hints = args.HintEvidence is not null && args.LineMap is not { Count: > 1 } &&
             args.Sql.Length <= Language.TsqlLanguageService.MaxTextCharacters && (args.HintEvidence == "execute" || GoogleSqlScanner.IsSingleQuery(args.Sql));
         var epoch = hints ? HintEpoch(connection, args.SessionId) : null;
         // The tab's session when it already has one on this handle: read, never created (an estimate starts no session). A dry

@@ -39,6 +39,11 @@ to move to the expression, or select an action to invoke it.
 | Nullability | Show nullable expressions, changes caused by joins or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
 | Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
 
+In GoogleSQL, try `SELECT @input AS example`. Open **Parameters**, choose `INT64` and enter `42`.
+The output type hint shows `[INT64]`. It can also show a bound array type or a positional parameter's
+type. The label never includes the value. A missing or invalid binding can leave it blank.
+[BigQuery parameter settings](bigquery.md#cost) also apply to estimates and execution.
+
 ### SQL Server expression types
 
 Try `DECLARE @price decimal(12,2), @rate decimal(10,4)` followed by `SELECT @price * @rate AS total`.
@@ -314,7 +319,8 @@ either hint for details. A grid with missing columns cannot supply types or null
 
 Run hints last only in memory. Editing the text, changing targets or sessions, or starting another run can
 clear them. Undoing an edit cannot restore them. A selection must contain complete statements in the editor.
-Parameterized BigQuery jobs, previews and sessions with uncertain defaults can have no run hints.
+Changing a BigQuery parameter clears the previous run hints, even when the SQL stays the same.
+Previews and sessions with uncertain defaults can have no run hints.
 If an earlier run changed the session in ways Varia cannot verify, use a new query tab for your next run.
 
 ### Preview one common table expression

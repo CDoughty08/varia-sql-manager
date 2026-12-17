@@ -23,9 +23,10 @@ internal static partial class QueryRunEvidence
     // plus a bounded envelope fits the 256 KiB metadata allowance. No composite or arbitrary type strings.
     internal const int MaxColumns = 256;
 
-    internal static string? Begin(QueryArgs args, bool established, string? epoch)
+    internal static string? Begin(QueryArgs args, bool established, string? epoch, bool parametersValidated = false)
     {
-        if (args.RunHints is not { Session.Length: > 0 and <= 7 } hints || hints.ContextEpoch is { Length: not 36 } || args.Parameters is not null || args.Preview is not null
+        if (args.RunHints is not { Session.Length: > 0 and <= 7 } hints || hints.ContextEpoch is { Length: not 36 }
+            || (args.Parameters is not null && !parametersValidated) || args.Preview is not null
             || args.Sql.Length > ResultNames.MaxParseChars || args.LineMap is { Count: > QueryMessages.MaxLineMapSegments }) return null;
         return hints.Session switch
         {

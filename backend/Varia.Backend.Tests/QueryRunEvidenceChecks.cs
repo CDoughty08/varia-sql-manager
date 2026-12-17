@@ -47,7 +47,14 @@ internal static class QueryRunEvidenceChecks
             && QueryRunEvidence.Begin(reuse, true, Guid.NewGuid().ToString()) is null && QueryRunEvidence.Begin(args, true, null) is null
             && QueryRunEvidence.Begin(args with { Parameters = [] }, false, null) is null
             && QueryRunEvidence.Begin(args with { RunHints = new("reuse", true, new('x', 500)) }, true, new('x', 500)) is null,
-            "session continuity requires an unbroken epoch, no fallback to fresh and no parameters");
+            "session continuity requires an unbroken epoch, no fallback to fresh and validated parameters");
+        var parameterized = args with { Sql = "SELECT ? AS a;\nSELECT 1 AS b;", Database = null, NoDefaultDataset = true,
+            Parameters = [new(Type: "INT64", Value: "1")], LineMap = [new(1, 1, 1), new(2, 2, 1)] };
+        var validated = BigQueryParameters.Build(parameterized.Parameters).QueryParameters is { Count: > 0 };
+        check(QueryRunEvidence.Begin(parameterized, false, null) is null
+            && QueryRunEvidence.Begin(parameterized, false, null, parametersValidated: validated) is not null
+            && QueryRunEvidence.Begin(parameterized, true, null, parametersValidated: validated) is null,
+            "a parameterized script needs a validated BigQuery payload and the same session proof as any other script");
         var first = QueryRunEvidence.SqlColumn(1, "a", "decimal", null, false, 38, 12, null);
         var second = QueryRunEvidence.SqlColumn(2, "a", "varchar", 20, false, null, null, true);
         check(first is { Type: "decimal(38,12)", Nullable: null } && second is { Type: "varchar(20)", Nullable: true }
