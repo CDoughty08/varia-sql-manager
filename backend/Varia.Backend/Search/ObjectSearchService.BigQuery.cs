@@ -431,6 +431,13 @@ internal sealed partial class ObjectSearchService
         lock (state.Gate) return [.. state.Relist.Keys];
     }
 
+    /// <summary>The datasets with a short-lived count on a connection, held or not (the checks read it).</summary>
+    internal IReadOnlyCollection<(string Project, string Dataset)> ShortLivedLeftOutOf(string connectionId)
+    {
+        if (!states.TryGetValue(connectionId, out var state)) return [];
+        lock (state.Gate) return [.. state.ShortLivedLeftOut.Keys];
+    }
+
     /// <summary>Whether a BigQuery index request is a refresh the user asked for (Ctrl+Shift+R's scoped read, Object Explorer's
     /// Refresh on a project or dataset): only that, or a DDL mark's read, writes again a dataset flagged too large to save. An
     /// automatic scoped read (a project just starred, an open tab's scope, <c>missingOnly</c>) is not one.</summary>

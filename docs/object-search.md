@@ -964,8 +964,8 @@ dropped the same way, from BigQuery's free metadata calls only: no job runs and 
      (`tables.list`, `routines.list`, `models.list`, 32 datasets at a time), then reads details (`tables.get` for
      columns, nested STRUCT fields by path such as `address.city`, descriptions, partitioning, clustering, rows, size and
      view text, and `routines.get` for routine bodies and signatures, 64 at a time; or the opt-in billed bulk path).
-  2. **Starred and discovered projects (names).** When Options › Object Explorer › Commands › Index all accessible
-     BigQuery projects (`objectExplorer.search.bigQueryAccessibleProjects`, on by default) is on, a full build calls
+  2. **Starred and discovered projects (names).** When Options › SQL Server Object Explorer › Commands › Index all
+     accessible BigQuery projects (`objectExplorer.search.bigQueryAccessibleProjects`, on by default) is on, a full build calls
      `projects.list` (up to `objectExplorer.search.bigQueryMaxProjects`, default 500, configurable 1–5,000, sorted
      deterministically) and combines the user's starred projects with all
      discovered accessible projects. It lists their datasets (16 projects at a time) and objects (32 datasets at a

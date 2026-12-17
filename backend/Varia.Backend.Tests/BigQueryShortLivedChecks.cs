@@ -152,6 +152,22 @@ internal static class BigQueryShortLivedChecks
         var rereadDigest = again is null ? null : BigQuerySync.From(again.Sync.Span)?.Listing;
         check(reread == PartLoadOutcome.Reloaded && source.ObjectCalls == 1 && digest is not null && rereadDigest == digest && Hits(search, id, "tmp_b") == 0 && search.IndexStatus(new ObjectIndexStatusArgs(id), bigQuery: true).Status is { ShortLivedLeftOut: 3 },
             $"the single-unit re-read leaves out what pass 1 did, with the same listing digest, and records the dataset's count ({reread}, {source.ObjectCalls}, {digest}, {rereadDigest})");
+
+        // A dataset that goes drops its count with it, whether its listing says NOT_FOUND or the project no longer lists it.
+        var scratch = (Billing, "scratch");
+        source.FailObjects = (_, dataset) => dataset == "scratch" ? new RequestException("NOT_FOUND", "Not found.") : null;
+        var notFound = (await Build(search, source, id)).Status;
+        await search.Store.Idle();
+        check(notFound.ShortLivedLeftOut == 2 && !search.ShortLivedLeftOutOf(id).Contains(scratch),
+            $"a dataset whose listing says NOT_FOUND drops its short-lived count ({notFound.ShortLivedLeftOut}, {string.Join(",", search.ShortLivedLeftOutOf(id))})");
+        source.FailObjects = null;
+        await Build(search, source, id);
+        var back = search.ShortLivedLeftOutOf(id).Contains(scratch);
+        source.Projects[Billing].TryRemove("scratch", out _);
+        var unlisted = (await Build(search, source, id)).Status;
+        await search.Store.Idle();
+        check(back && unlisted.ShortLivedLeftOut == 2 && !search.ShortLivedLeftOutOf(id).Contains(scratch),
+            $"a dataset its project no longer lists drops its short-lived count ({back}, {unlisted.ShortLivedLeftOut}, {string.Join(",", search.ShortLivedLeftOutOf(id))})");
         search.Forget(id);
     }
 
