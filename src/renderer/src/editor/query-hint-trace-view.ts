@@ -12,6 +12,7 @@ const sameSpan = (a: Span, b: Span) => a.start === b.start && a.end === b.end
 interface TraceRequest {
   origin: Selection
   inspect: boolean
+  feedbackSession?: number
   focus?: 'recover' | 'pending'
   onMissing?: () => void
 }
@@ -68,8 +69,14 @@ export class QueryHintTrace {
     if (!origin || this.editor.getSelections()?.length !== 1) return
     this.reset()
     this.requested = true
-    this.pending = { origin, inspect }
+    this.pending = { origin, inspect, feedbackSession: this.quickInput.getSnapshot().session }
     return this.pending
+  }
+
+  // A newer picker supersedes this command's UI even when Escape has already
+  // restored editor focus. The analysis can still supply highlights.
+  feedbackCurrent(command: TraceRequest) {
+    return command.feedbackSession === this.quickInput.getSnapshot().session && !this.quickInput.visible
   }
 
   // An intermediate move can disappear before the next animation frame or analysis result.
@@ -142,7 +149,7 @@ export class QueryHintTrace {
       selection: { start: model.getOffsetAt(origin.getStartPosition()), end: model.getOffsetAt(origin.getEndPosition()) }
     })
     if (!trace) {
-      if (command?.onMissing && this.editor.hasTextFocus() && !this.quickInput.visible) command.onMissing()
+      if (command?.onMissing && this.feedbackCurrent(command) && this.editor.hasTextFocus()) command.onMissing()
       return
     }
     if (pin && !sameSpan(trace.hops[0].span, pin.root)) return
@@ -161,7 +168,7 @@ export class QueryHintTrace {
     this.decorations = this.editor.createDecorationsCollection(ranges.map((range, index) => ({
       range, options: { className: 'query-hint-trace-' + style + (index ? '' : ' query-hint-trace-origin') }
     })))
-    if (command?.inspect && this.editor.hasTextFocus() && !this.quickInput.visible) this.inspect()
+    if (command?.inspect && this.feedbackCurrent(command)) this.inspect()
   }
 
   step(delta: 1 | -1) {
@@ -192,9 +199,7 @@ export class QueryHintTrace {
 
   inspect() {
     const trace = this.active
-    if (!this.valid(trace)) return false
-    this.editor.focus()
-    if (!this.valid(trace)) return false
+    if (!this.editor.hasTextFocus() || this.quickInput.visible || !this.valid(trace)) return false
     const title = trace.truncated ? 'Inspect column trace (limited)' : 'Inspect column trace'
     this.quickInput.show({
       purpose: 'queryHints', ariaLabel: title, title, placeholder: 'Filter by source or destination', noun: 'locations',

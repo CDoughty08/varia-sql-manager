@@ -1,7 +1,7 @@
 import { expect } from './smoke.mjs'
 import { conversionSql, cteInput, cteOutput, fullKeySample, googleStarSample, groupedSample, hintBatch, hintInsert, hintJob, hintParameter, hintPositional, hintRead, hintSamples, hintWrite, implicitSample, keySample, importSample, inferenceSample, inspectionSample, namedSample, nestedSample, scopeSample, scriptJob, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
-  clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus, peekCard,
+  clickToClose, dialogClosed, dialogWindow, editorDocumentKeys, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus, peekCard,
   gridCell, hideOutput, liveGrid, messages, movePane, outputPane, pane, planCanvas, queryHintHistory, queryHintPlanHistory, queryHintPlan, queryHintJobDetails, queryHintJobStatements, resultGrid, resultTab, queryHintActions, queryHintLabels, queryHintSeams, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryHintParameter, queryTraceHighlights,
   queryRunCost, queryRunReview,
   quickFixMenu, quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice, toasts
@@ -619,7 +619,7 @@ async function checkCtePreview(page, mod, languageCalls, provider, connectionId)
     'ctePreview.review': 'compact' })
   await pasteScript(page, mod, source)
   await page.keyboard.press('Escape')
-  await page.keyboard.press(`${mod}+Home`)
+  await page.keyboard.press(editorDocumentKeys.top)
   const actions = queryHintActions(page)
   const chosen = actions.filter({ hasText: 'Preview CTE prices' })
   for (const name of ['basis', 'remote_prices', 'prices']) {
@@ -644,7 +644,7 @@ async function checkCtePreview(page, mod, languageCalls, provider, connectionId)
   await expect(dialog).toBeHidden()
   await settings(page, { 'ctePreview.review': 'detailed', 'ctePreview.detail': 'brief', 'ctePreview.mode': 'smart' })
   await editorTextbox(page).focus()
-  await page.keyboard.press(`${mod}+Home`)
+  await page.keyboard.press(editorDocumentKeys.top)
   // Inside the SELECT, away from the clickable hint.
   const line = source.split('\n').findIndex(value => value.includes('FROM basis'))
   for (let i = 0; i < line; i++) await page.keyboard.press('ArrowDown')
@@ -732,7 +732,7 @@ async function checkRunReview(page, mod, languageCalls, provider, connectionId) 
   await settings(page, { enabled: true, 'ctePreview.mode': 'off', 'run.mode': 'always', 'run.label': 'kind', 'run.readsOnly': true })
   await pasteScript(page, mod, script)
   await page.keyboard.press('Escape')
-  await page.keyboard.press(`${mod}+Home`)
+  await page.keyboard.press(editorDocumentKeys.top)
   const actions = queryHintActions(page)
   await expect(actions).toHaveText(['Run SELECT'])
   await settings(page, { 'run.readsOnly': false })
@@ -768,7 +768,7 @@ async function checkApprovedRun(page, mod, languageCalls, provider, connectionId
   await pasteScript(page, mod, hintWrite + '\n' + sql)
   await page.keyboard.press('Escape')
   // Leave the caret on the write. Dispatch must use the clicked read on line two.
-  await page.keyboard.press(mod + '+Home')
+  await page.keyboard.press(editorDocumentKeys.top)
   const action = queryHintActions(page).filter({ hasText: 'Run SELECT' })
   const review = queryRunReview(page, 'SELECT')
   const { text, version } = await snapshot(page)
@@ -1146,7 +1146,7 @@ async function checkInspection(page, mod, languageCalls, provider) {
   const script = inspectionSample(provider)
   await pasteScript(page, mod, script)
   await page.keyboard.press('Escape')
-  await page.keyboard.press(`${mod}+Home`)
+  await page.keyboard.press(editorDocumentKeys.top)
   const stage = sql ? '#stage' : 'stage', table = (sql ? 'Orders' : 'orders') + ' AS o'
   const atLine = async (button, keyword) => {
     const line = script.split('\n').findIndex(row => row.startsWith(keyword + ' ')) + 1
@@ -1276,7 +1276,7 @@ async function checkConversions(page, mod, provider, languageCalls) {
 async function checkFocusedInspection(page, mod, languageCalls) {
   await pasteScript(page, mod, hintSamples.capped)
   await page.keyboard.press('Escape')
-  await page.keyboard.press(`${mod}+Home`)
+  await page.keyboard.press(editorDocumentKeys.top)
   const { text, version } = await snapshot(page)
   const requests = async () => (await languageCalls('language.queryHints')).map(call => call.params).filter(params => params.text === text)
   const firstHint = () => expect.poll(async () => (await labels(page).allTextContents()).join('')).toContain('tinyint')
@@ -1304,7 +1304,7 @@ async function checkFocusedInspection(page, mod, languageCalls) {
   await quickInput(page).screenshot({ path: imagePath('inspect-focused') })
   await page.keyboard.press('Escape')
   await expect(editorTextbox(page)).toBeFocused()
-  await page.keyboard.press(`${mod}+Home`)
+  await page.keyboard.press(editorDocumentKeys.top)
   await firstHint()
   expect(await requests()).toEqual(focused)
   await settings(page, { 'outputType.mode': null })
@@ -1391,14 +1391,20 @@ async function checkMappings(page, mod) {
   await settings(page, { 'insertTarget.rows': null })
   await pasteScript(page, mod, importSample)
   await page.keyboard.press('Escape')
-  await expect(editorLines(page).filter({ hasText: 'account' }).first()).toBeVisible()
-  const word = await editorWordPoint(page, 'account')
-  await page.mouse.click(word.x, word.y)
+  await expect(labels(page)).toHaveText([...row, ...row])
+  // A click during layout can leave the caret at the end of Subscribers, which
+  // traces both columns. Move from the end of SELECT into account instead.
+  await editorTextbox(page).focus()
+  await page.keyboard.press(editorDocumentKeys.top)
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('End')
+  await page.keyboard.press('ArrowDown')
+  const origin = (await snapshot(page)).selections
+  expect(origin).toMatchObject([{ positionLineNumber: 3, positionColumn: 7 }])
   const capture = async name => {
     const box = await editorSurface(page).boundingBox()
     await page.screenshot({ path: imagePath(name), clip: { ...box, width: Math.min(box.width, 670), height: Math.min(box.height, 280) } })
   }
-  await expect(labels(page)).toHaveText([...row, ...row])
   await capture('insert-target')
   // The INSERT column list wraps at 40. Labels on the SELECT lines still
   // correspond to the same four slots after the editor recomputes line offsets.
@@ -1429,7 +1435,7 @@ async function checkMappings(page, mod) {
   await settings(page, { 'setMapping.typeDetail': null, 'setMapping.mode': null, 'insertTarget.mode': null, 'trace.mode': 'onDemand', 'trace.trigger': 'caret' })
   await expect(labels(page)).toHaveCount(0)
   await editorTextbox(page).focus()
-  const origin = (await snapshot(page)).selections
+  expect((await snapshot(page)).selections).toEqual(origin)
   await palette(page, 'Show Query Hints Now')
   const revealed = queryTraceHighlights(page, 'background')
   await expect(revealed).toHaveCount(5)
@@ -1450,6 +1456,7 @@ async function checkMappings(page, mod) {
     await expect(marks).toHaveCount(5)
     await capture('trace-' + style)
     await palette(page, 'Inspect Column Trace…')
+    await expect(option(page, 'Output 1 · id')).toContainText('Line 3, column 5 · Origin')
     await expect(option(page, 'Destination 1')).toBeVisible()
     await expect(option(page, 'Source · Customers')).toBeVisible()
     await expect(option(page, 'Source · Subscribers')).toBeVisible()
@@ -1746,7 +1753,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   const complete = ['tinyint', 'varchar(64)', 'nullable', 'b']
   await expect(labels(page)).toHaveText(complete)
   await editorTextbox(page).focus()
-  await page.keyboard.press(`${mod}+Home`)
+  await page.keyboard.press(editorDocumentKeys.top)
   await expect.poll(async () => {
     const [a, b, nullable, ordinal] = await positions(labels(page))
     return linedUp(a, b, ordinal) && nullable > b
@@ -1771,7 +1778,7 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await expect(labels(page)).toHaveText(complete)
   // Smart tracks the column at the caret. A selection filter applies even during temporary reveal.
   await editorTextbox(page).focus()
-  await page.keyboard.press(`${mod}+Home`)
+  await page.keyboard.press(editorDocumentKeys.top)
   await settings(page, { defaultMode: 'smart' })
   await expect(labels(page)).toHaveText(['b'])
   await page.keyboard.press('ArrowDown')
@@ -1996,13 +2003,13 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await action.click()
   await expect.poll(async () => (await snapshot(page)).text).toContain('measure_18')
   await editorTextbox(page).focus()
-  await page.keyboard.press(mod + '+Home')
+  await page.keyboard.press(editorDocumentKeys.top)
   await expect(editorLines(page).first()).toContainText('measure_1')
   await captureEditor(page, 'bigquery-wide-expanded')
   await page.keyboard.press(`${mod}+Z`)
   await expect.poll(async () => (await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(wide)
   // The original Quick Fix remains available beside the one advisory action.
-  await page.keyboard.press(mod + '+Home')
+  await page.keyboard.press(editorDocumentKeys.top)
   await page.keyboard.press('End')
   await page.keyboard.press('ArrowLeft')
   await expect(action).toHaveText(['Expand * · wide table'])
@@ -2133,7 +2140,7 @@ async function checkEstimateHints(page, mod, languageCalls) {
   expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.googleSql.dryRunDiagnostics': true }))).toMatchObject({ ok: true })
   await expect(actions).toHaveCount(0)
   await editorTextbox(page).focus()
-  await page.keyboard.press(`${mod}+End`)
+  await page.keyboard.press(editorDocumentKeys.bottom)
   await page.keyboard.type(' ')
   await page.keyboard.press('Backspace')
   await expect(actions).toHaveText(['Estimated 5.00 GiB scanned', 'Estimated $0.03 on demand', 'View estimate'])

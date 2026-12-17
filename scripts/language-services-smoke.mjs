@@ -1,5 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
-import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, openMenus, outputPane, paneMenuButton, part, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, quickInputBox, quickInputRows, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, connectDialogWindow, documentTab, errorBanner, statusSegment, editorDocumentKeys, editorGroupForDocument, editorGroups, editorHover, editorLines, editorOverflowHosts, editorSurface, editorText, editorTextbox, focusQueryWindow, editorWordPoint, movePane, openMenus, outputPane, paneMenuButton, part, peekCard, peekCardInEditor, dockPopoutBack, popoutDockButton, popoutTab, queryDatabase, queryServer, quickFixMenu, quickInputBox, quickInputRows, submitConnect, suggestionItems, suggestionOption, suggestionWidget, toasts, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
 import { checkBigQueryHints, checkBigQueryRunHints, checkQueryHintEditor, checkQueryHintHover, checkQueryHintIsolation, checkSqlServerHints } from './fixtures/query-hints.mjs'
 import { checkResultsPopout, resizeOutputBy } from './fixtures/results-pane.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -91,7 +91,7 @@ async function ownContext(documentId, connectionId, database) {
 }
 /** Puts the caret after the first `count` characters of the editor's first line. */
 async function caretAt(count) {
-  await page.keyboard.press(`${mod}+Home`)
+  await page.keyboard.press(editorDocumentKeys.top)
   for (let index = 0; index < count; index++) await page.keyboard.press('ArrowRight')
 }
 /** A BigQuery connection through the Connect dialog in emulator mode, which the fake backend answers (project varia-fake). */
@@ -494,7 +494,7 @@ try {
   // T-SQL Lightbulb Quick Fix menu (Ctrl+. / ⌘.): verifies Expand SELECT *, Normalize AS Aliases, Qualify Unqualified Columns,
   // and Format Statement at Caret rewrite the editor text cleanly with zero error/warning notifications.
   await setText(page, bottomB, 'SELECT *\nFROM dbo.Orders o')
-  await page.keyboard.press(`${mod}+Home`)
+  await page.keyboard.press(editorDocumentKeys.top)
   await page.keyboard.press(`${mod}+K`)
   await page.keyboard.press(`${mod}+K`)
   await expect(editorSurface(bottomB).locator(part.bookmarkGlyph)).toBeVisible()
