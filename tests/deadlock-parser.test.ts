@@ -747,6 +747,7 @@ describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
     expect(clamped.graph.processes[0].spid).toBe(103)
   })
 
+  // Mounting and removing all 2,048 rows in happy-dom can take over 20 seconds on a busy macOS runner.
   it('renders the 2,048-edge Lock Matrix at the caps cleanly and records React render time', async () => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     const processes = Array.from({ length: deadlockLimits.maxProcesses }, (_, i) => ({
@@ -815,7 +816,7 @@ describe('Round 1 review regressions (H3, H4, M2, M5)', () => {
       container.remove()
       fixture.dispose()
     }
-  })
+  }, 60_000)
 
   it('updates the zoom indicator through its subscriber on wheel zoom and reset without tearing down LockMatrix', async () => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
