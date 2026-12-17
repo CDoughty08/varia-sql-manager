@@ -15,6 +15,10 @@ import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { executeMultiTab, MultiExecutePromptService } from '../src/renderer/src/services/multi-execute'
 import { documentFixture, TestModel } from './fixtures/documents'
 
+/** The prompt on screen longest (each query tab shows its own; one that belongs to no tab shows over the main window). */
+const shownSingle = (prompts: CostPromptService) => { const item = prompts.shown()[0]; return item?.kind === 'single' ? item : undefined }
+const shownMulti = (prompts: CostPromptService) => { const item = prompts.shown()[0]; return item?.kind === 'multi' ? item : undefined }
+
 // The backend's BigQueryCost reads the same file (BigQueryExecutionChecks), so both write the same text.
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/bigquery/cost.json', import.meta.url), 'utf8')) as { cases: { bytes: number; text: string; dollars: string }[] }
 
@@ -272,29 +276,30 @@ describe('BigQueryCostService: multi-server and Cross-Engine live diagnostics (F
       disableIncompleteWarning: () => settings.choose('queryExecution.bigQuery.incompleteEstimateWarning', false)
     }
 
-    // Direction A: BigQueryCostService opts out while settings.choose is in flight -> queued executeMultiTab prompt is synchronously mooted!
+    // Direction A: BigQueryCostService opts out while settings.choose is in flight -> the executeMultiTab tab's prompt on screen beside it closes as moot synchronously.
     const singleRun = costService.beforeExecute(singleDoc.id, 'SELECT 1')
     const multiRun = executeMultiTab(multiDoc.id, multiDeps)
     await new Promise(resolve => { setTimeout(resolve, 0) })
-    const first = costPrompts.getSnapshot().pending!
+    expect(costPrompts.shown()).toHaveLength(2)
+    const first = shownSingle(costPrompts)!
     expect(first.request.prompt.kind).toBe('incomplete')
     costPrompts.answer(first.id, { run: true, dontAskAgain: true })
-    expect(costPrompts.getSnapshot().pending).toBeUndefined()
+    expect(shownSingle(costPrompts)).toBeUndefined()
     releaseSave()
     await expect(singleRun).resolves.toBe(true)
     await expect(multiRun).resolves.toMatchObject({ status: 'executed' })
 
-    // Direction B: executeMultiTab opts out while disableIncompleteWarning is in flight -> queued BigQueryCostService prompt is synchronously mooted!
+    // Direction B: executeMultiTab opts out while disableIncompleteWarning is in flight -> the BigQueryCostService tab's prompt on screen beside it closes as moot synchronously.
     settingValues = { ...defaultSettings, 'queryExecution.bigQuery.incompleteEstimateWarning': true }
     saveGate = new Promise<void>(resolve => { releaseSave = resolve })
     const singleDoc2 = f.documents.create('single2.sql', 'SELECT 3', 'ds_one', bq1.id)
     const multiRun2 = executeMultiTab(multiDoc.id, multiDeps)
     const singleRun2 = costService.beforeExecute(singleDoc2.id, 'SELECT 3')
     await new Promise(resolve => { setTimeout(resolve, 0) })
-    const second = costPrompts.getSnapshot().pending!
+    const second = shownSingle(costPrompts)!
     expect(second.request.prompt.kind).toBe('incomplete')
     costPrompts.answer(second.id, { run: true, dontAskAgain: true })
-    expect(costPrompts.getSnapshot().pending).toBeUndefined()
+    expect(shownSingle(costPrompts)).toBeUndefined()
     releaseSave()
     await expect(multiRun2).resolves.toMatchObject({ status: 'executed' })
     await expect(singleRun2).resolves.toBe(true)
@@ -371,7 +376,7 @@ describe('BigQueryCostService: multi-server and Cross-Engine live diagnostics (F
     })
     expect(afterSingle).toEqual({ run: false })
     expect(afterMulti).toEqual({ run: false })
-    expect(prompts.getSnapshot()).toEqual({})
+    expect(prompts.getSnapshot()).toEqual({ tabs: new Map() })
   })
 })
 
@@ -404,10 +409,10 @@ describe("BigQuery cost prompt: Don't ask again in this tab", () => {
       connectionForResult: (_tabId, resultId) => resultOwners.get(resultId)
     })
     const answerNext = async (answer: Parameters<CostPromptService['answer']>[1]) => {
-      await vi.waitFor(() => expect(costPrompts.getSnapshot().pending ?? costPrompts.getSnapshot().pendingMulti).toBeDefined())
-      const { pending, pendingMulti } = costPrompts.getSnapshot()
-      costPrompts.answer((pending ?? pendingMulti)!.id, answer)
-      return pending ? pending.request : pendingMulti!.request
+      await vi.waitFor(() => expect(costPrompts.shown()[0]).toBeDefined())
+      const shown = costPrompts.shown()[0]!
+      costPrompts.answer(shown.id, answer)
+      return shown.request
     }
     const multiDeps = (tabId: string, executeMulti = vi.fn(async () => {})) => ({
       documents: f.documents,
@@ -442,7 +447,7 @@ describe("BigQuery cost prompt: Don't ask again in this tab", () => {
 
     // The same tab runs without a prompt; the other tab on the same connection still asks.
     await expect(h.service.beforeExecute(first.id, 'SELECT 1 + 1')).resolves.toBe(true)
-    expect(h.costPrompts.getSnapshot().pending).toBeUndefined()
+    expect(shownSingle(h.costPrompts)).toBeUndefined()
     const other = h.service.beforeExecute(second.id, 'SELECT 2')
     await h.answerNext({ run: false })
     await expect(other).resolves.toBe(false)
@@ -556,7 +561,7 @@ describe("BigQuery cost prompt: Don't ask again in this tab", () => {
     // The target that was under the threshold goes over; the tab still does not ask.
     h.bytesFor.set(under.id, 30 * GiB)
     await expect(executeMultiTab(doc.id, deps)).resolves.toMatchObject({ status: 'executed' })
-    expect(h.costPrompts.getSnapshot().pendingMulti).toBeUndefined()
+    expect(shownMulti(h.costPrompts)).toBeUndefined()
     expect(executeMulti).toHaveBeenCalledTimes(2)
     h.service.dispose()
   })
@@ -627,7 +632,7 @@ describe("BigQuery cost prompt: Don't ask again in this tab", () => {
     h.f.documents.updateMultiTarget(doc.id, 0, { enabled: false })
     h.resultOwners.set(7, one.id)
     await expect(h.service.beforeRemote(doc.id, { resultId: 7, generation: 1, kind: 'view', sort: [] })).resolves.toEqual({ bytesProcessed: 20 * GiB })
-    expect(h.costPrompts.getSnapshot().pending).toBeUndefined()
+    expect(shownSingle(h.costPrompts)).toBeUndefined()
     h.service.dispose()
   })
 

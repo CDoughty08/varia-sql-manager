@@ -1443,6 +1443,19 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
     presses, modals, menus, and `CloseWatcher`.
   - **Tier 3 (Empty or unusable surfaces):** Render centered `InlineError` inside the empty surface until it recovers.
+  - **A question one document must answer before its work goes on** (a query's BigQuery cost prompt, `QueryCostPrompt`):
+    draw it in that document, absolutely over its editor and output (`SubDialog` `inline`, `.document-prompt-layer` in
+    `.query-split-host`), and make what it covers `inert`. It goes with the document into any window and shifts nothing.
+    It is never `aria-modal`, which would hold every window's keys (`modalOpen`), make the whole window inert
+    (`guardModals`) and raise the main window (`watchModals` in `App.tsx`); it takes focus only when focus is with its
+    document (not its tab strip) or nowhere in its window (in a window the user is not in, only focus that was with its
+    document, without raising the window). Focus returns (`returnFocusTo`, after a closing modal's `inert` lifts; a dismissed toast's), output
+    focus (`focusOutput`), editor commands (`focusedEditor`, `promptHolds`), Query Output, pane and run commands (`outputHeld`, the
+    `CommandService`'s `held`), bookmarks (`BookmarkService`'s `waiting`) and the Query Bar's cost-hint actions
+    (`promptHoldsTab`) aimed at what it covers go to it; its words
+    go into its window's one live region (`promptStatusOf`); popovers
+    the document opened outside it and its editor's overflow widgets (`overflowWidgetsWithin`) are set aside
+    (`data-prompt-aside`) until it is answered, and an editor Peek card closes (set aside instead while its own Load definition asks, `PeekView.asking`); one that opens out of sight is told as a toast in the window the user is in (`watchCostPromptNotices`).
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
     `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.

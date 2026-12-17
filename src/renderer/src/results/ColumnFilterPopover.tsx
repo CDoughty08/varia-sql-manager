@@ -11,6 +11,7 @@ import { addRange, blocksToDrop, checklistActions, checklistCondition, clampPopo
 import type { DistinctList } from './ResultClient'
 import type { EntryKey, ResultsService } from './ResultsService'
 import { formatCount, plural } from './status'
+import { waitingQueryOf } from '../core/focus'
 
 /** The column the popover filters, and its band (`GridView.filterAnchor`): the popover opens beside it, never over it. */
 export interface ColumnFilterTarget { readonly column: number; readonly anchor: DOMRect }
@@ -448,6 +449,9 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     const press = (event: PointerEvent) => {
       const at = event.target as Element | null
       if (card.current?.contains(at) || (grid.contains(at) && at?.closest('.rg-cf'))) return
+      // Set aside while its query's BigQuery cost prompt asks (maybe about this very value list): a press anywhere, answering
+      // it or working elsewhere meanwhile, keeps the popover for when it comes back.
+      if (waitingQueryOf(grid) || at?.closest('.document-prompt-layer')?.parentElement?.contains(grid)) return
       onClose(false)
     }
     const dismiss = () => onClose(false)

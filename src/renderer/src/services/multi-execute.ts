@@ -809,13 +809,15 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
             ...ownThreshold ? { ownThreshold: true as const } : {},
             prices: showPrices,
             ...cap !== undefined ? { cap } : {},
-            ...deps.optOut.dontAskInTab ? { tabScope: true as const } : {}
-          }, signal, () => isStillValid()
+            ...deps.optOut.dontAskInTab ? { tabScope: true as const } : {},
+            tabId
+          }, signal, onScreen => isStillValid()
             && currentPrompt()?.kind === kind
-            && thresholdBytes() === threshold
+            // On screen it draws the live threshold, cap and prices: only whether it still asks matters.
+            && (onScreen || thresholdBytes() === threshold
             && (deps.optOut.threshold(only.connection) !== undefined) === ownThreshold
             && liveBigQueryCap(only.connection, deps.settings) === cap
-            && (deps.settings.get('queryExecution.bigQuery.showCost') !== 'bytes') === showPrices,
+            && (deps.settings.get('queryExecution.bigQuery.showCost') !== 'bytes') === showPrices),
           given => {
             if (signal?.aborted || !given.run || !given.dontAskAgain || !isStillValid()) return
             if (kind === 'threshold') {
@@ -1026,17 +1028,18 @@ async function executeCrossEngine(tabId: string, deps: MultiExecuteDeps, signal?
       prices: showPrices,
       totalBytes,
       totalProjectCount: bqTargets.length,
-      ...deps.optOut.dontAskInTab ? { tabScope: true as const } : {}
-    }, signal, () => {
+      ...deps.optOut.dontAskInTab ? { tabScope: true as const } : {},
+      tabId
+    }, signal, onScreen => {
       if (!isCrossStillValid()) return false
-      if ((deps.settings.get('queryExecution.bigQuery.showCost') !== 'bytes') !== showPrices) return false
+      // On screen it draws the live thresholds, caps and prices: only which projects it asks about, and why, matter.
+      if (!onScreen && (deps.settings.get('queryExecution.bigQuery.showCost') !== 'bytes') !== showPrices) return false
       const latest = buildFlagged()
       return latest.length === snapshotFlagged.length && latest.every((item, index) => {
         const snapshot = snapshotFlagged[index]!
         return item.entry.connectionId === snapshot.entry.connectionId
           && item.entry.prompt.kind === snapshot.entry.prompt.kind
-          && item.entry.thresholdBytes === snapshot.entry.thresholdBytes
-          && item.entry.cap === snapshot.entry.cap
+          && (onScreen || (item.entry.thresholdBytes === snapshot.entry.thresholdBytes && item.entry.cap === snapshot.entry.cap))
       })
     },
     given => {

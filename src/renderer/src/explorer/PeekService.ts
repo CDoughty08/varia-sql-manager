@@ -83,6 +83,8 @@ export interface OpenPeek {
  */
 export interface PeekAnchor {
   readonly document: Document
+  /** The element it is in (a query's editor), for what covers that element to close the card. */
+  readonly element?: Element
   rect(): { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number } | undefined
   watch(moved: () => void, gone: () => void): () => void
   focus(): void
@@ -454,6 +456,9 @@ export class PeekView extends SnapshotStore<PeekSnapshot> {
       if (open && !this.reads.isLive(open.node.connectionId)) this.lost(open)
     })
   }
+
+  /** Whether its Load definition asks its BigQuery cost question now (a modal over the main window, waiting on the user). */
+  get asking(): boolean { return !!this.bqDdlFlight?.prompt }
 
   /** Whether the view's server is live, so Refresh can read it again. */
   get connected(): boolean { const open = this.getSnapshot().open; return !this.detached && !!open && this.reads.isLive(open.node.connectionId) }

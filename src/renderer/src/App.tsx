@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { focusInPlace } from './core/focus'
 import { createPortal } from 'react-dom'
 import type { BackendHealth, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ProviderId } from '../../shared/providers'
@@ -444,7 +445,8 @@ export default function App() {
     if (current instanceof HTMLElement && activeLayer.contains(current)) return
     const remembered = lastFocusByWorkspaceRef.current[activeWorkspace]
     if (remembered && remembered.isConnected && activeLayer.contains(remembered)) {
-      remembered.focus()
+      // A query waiting at its cost prompt gives focus to the prompt; its editor is inert.
+      focusInPlace(remembered)
       return
     }
     if (activeWorkspace === 'sql') {
@@ -627,7 +629,8 @@ export default function App() {
     modalGuardRef.current = guard
     return () => { modalGuardRef.current = null; guard.dispose() }
   }, [])
-  // Dialogs over the main window (MultiExecuteDialog, BigQueryCostPrompt, Disconnect, Recovery, etc.): one opened while
+  // Dialogs over the main window (MultiExecuteDialog, a cost prompt that belongs to no tab, Disconnect, Recovery, etc.; a
+  // query's own cost prompt shows over its editor, in its window, instead): one opened while
   // working in any popout (panel or OS query window) brings the main window to the front so the popout never looks frozen.
   // Watch direct modal containers (subtree: false) in SQL Workbench so grid scroll & editor DOM churn never sweeps the DOM.
   useEffect(() => {

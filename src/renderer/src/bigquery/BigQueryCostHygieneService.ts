@@ -38,6 +38,9 @@ export interface BigQueryCostHygieneDeps {
   readonly confirmExpandStar?: (args: ExpandStarConfirmArgs) => Promise<unknown> | void
   readonly notify?: (message: string, severity?: 'info' | 'warning' | 'error') => void
   readonly schedule?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
+  /** Whether the query waits at its BigQuery cost prompt (taking the focus to it): its text and caret stay as they are,
+   *  for the run it asks about sends the text it had. */
+  readonly holds?: (tabId: string) => boolean
 }
 
 interface Entry {
@@ -325,6 +328,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
 
   /** Jumps the editor cursor to `hint`'s location in `tabId`. */
   revealHint(tabId: string, hint: CostHygieneHint): void {
+    if (this.deps.holds?.(tabId)) return
     const entry = this.entries.get(tabId)
     if (!entry || entry.model.isDisposed()) return
     const pos = entry.model.getPositionAt(hint.span.start)
@@ -364,7 +368,8 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     const sameEditor = captureStarEditor(editor)
     const { published, attachment } = entry
     const current = () => {
-      if (this.disposed || !published || !sameEditor() || !this.enabled() || model.isDisposed() ||
+      // A prompt can open while the columns are looked up or the confirmation awaits a reply.
+      if (this.disposed || this.deps.holds?.(tabId) || !published || !sameEditor() || !this.enabled() || model.isDisposed() ||
         owner && (!owner() || entry.published !== published) ||
         this.entries.get(tabId) !== entry || entry.attachment !== attachment ||
         entry.revision !== published.revision || model.getVersionId() !== published.version ||

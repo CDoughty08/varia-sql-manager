@@ -740,6 +740,8 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     let approve: (() => void) | undefined
     const notify = vi.fn()
     const applyEdits = vi.fn()
+    const revealLine = vi.fn(() => true)
+    let waiting: string | undefined
     const model = {
       uri: { toString: () => 'file:///tab-1.sql' },
       getValue: () => modelText,
@@ -782,7 +784,7 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
         getModel: () => model as never,
         getSnapshot: () => ({ documents: [{ id: 'tab-1', kind: 'sql', provider: 'bigquery', connectionId: 'conn-1', database: 'analytics' }] }) as never,
         subscribe: () => () => {},
-        revealLine: () => true,
+        revealLine,
         revision: () => 1
       },
       connections: {
@@ -801,7 +803,8 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
           getEditors: () => [editor]
         } as never
       } as never,
-      notify
+      notify,
+      holds: tabId => waiting === tabId
     }
     const quick = new SqlQuickFixService({
       api: deps.api, documents: deps.documents, connections: deps.connections, monaco: deps.monaco,
@@ -810,7 +813,8 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     const confirmExpandStar = vi.fn((args: object) => quick.runExpandStarConfirm(args))
     const service = new BigQueryCostHygieneService({ ...deps, confirmExpandStar })
     return {
-      service, confirmExpandStar, notify, applyEdits,
+      service, confirmExpandStar, notify, applyEdits, revealLine,
+      setWaiting(tabId?: string) { waiting = tabId },
       replace(text: string) { modelText = text },
       approve() { expect(approve).toBeDefined(); approve!() },
       execute(next: QueryState) { execution++; state = next; changed() },
@@ -819,18 +823,41 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
   }
 
   it('routes Expand SELECT * on >200-column tables through confirmation and notifies on failure', async () => {
-    const { service, confirmExpandStar, notify, applyEdits, replace, dispose } = wideTableAdvisory('SELECT * FROM analytics.huge_table')
+    const { service, confirmExpandStar, notify, applyEdits, replace, revealLine, setWaiting, approve, dispose } = wideTableAdvisory('SELECT * FROM analytics.huge_table')
     const first = await service.refreshTab('tab-1')
     const hints = await service.refreshTab('tab-1')
     const starHint = hints.find(h => h.code === 'select-star-wide')!
     expect(starHint).toBeDefined()
     expect(starHint).toBe(first.find(h => h.code === 'select-star-wide'))
 
+    // Its query waits at its cost prompt: the Query Bar's Show in editor and Expand SELECT * leave its text and caret be.
+    setWaiting('tab-1')
+    service.revealHint('tab-1', starHint)
+    expect(revealLine).not.toHaveBeenCalled()
+    expect(await service.expandStarHint('tab-1', starHint)).toBe(false)
+    expect(confirmExpandStar).not.toHaveBeenCalled()
+    // A prompt that opens while the columns are looked up holds it too.
+    setWaiting()
+    const racing = service.expandStarHint('tab-1', starHint)
+    setWaiting('tab-1')
+    expect(await racing).toBe(false)
+    expect(confirmExpandStar).not.toHaveBeenCalled()
+    expect(applyEdits).not.toHaveBeenCalled()
+    setWaiting()
+    service.revealHint('tab-1', starHint)
+    expect(revealLine).toHaveBeenCalledOnce()
+
     // >200 columns MUST go through confirmExpandStar, NOT blindly splice!
     const expanded = await service.expandStarHint('tab-1', starHint)
     expect(expanded).toBe(false)
     expect(confirmExpandStar).toHaveBeenCalledTimes(1)
     expect(applyEdits).not.toHaveBeenCalled()
+
+    // A confirmation offered before the prompt opened cannot edit behind it either.
+    setWaiting('tab-1')
+    approve()
+    expect(applyEdits).not.toHaveBeenCalled()
+    setWaiting()
 
     // Changed SQL with no star notifies user instead of failing silently
     replace('SELECT 1')

@@ -1,7 +1,7 @@
 import { createContext } from 'react'
 import type { DockviewApi } from 'dockview-react'
 import { windowGroupId } from '../../../shared/editor-groups'
-import { focusWindowOf } from '../core/focus'
+import { focusQueryCostPrompt, focusWindowOf } from '../core/focus'
 import type { Disposable } from '../core/types'
 import { isQueryDocument } from '../documents'
 import type { Workbench } from '../core/workbench'
@@ -214,6 +214,10 @@ export class SqlEditorHost {
     const graph = isQueryDocument(this.workbench.documents.get(id)) ? undefined : element?.closest('.document-view')?.querySelector<HTMLElement>('.plan-canvas')
     if (graph?.checkVisibility()) { focusWindowOf(graph); graph.focus(); return true }
     if (!editor || !element?.checkVisibility()) return false
+    // A query waiting at its BigQuery cost prompt: the editor behind it is inert, so the prompt takes focus instead.
+    if (focusQueryCostPrompt(element.closest('.query-split-host'))) return true
+    // One that asks but is not drawn yet (its tab just came into view) takes focus as it is drawn.
+    this.workbench.costPrompts.requestFocus?.(id)
     focusWindowOf(element)
     editor.focus()
     return true

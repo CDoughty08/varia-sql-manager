@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { EventBus } from '../src/renderer/src/core/events'
 import { computeContextKeys } from '../src/renderer/src/core/contextkeys'
 import { BookmarkService, maxBookmarksPerDocument, type BookmarkEditor, type BookmarkModel } from '../src/renderer/src/editor/bookmarks'
@@ -17,7 +17,7 @@ class FakeModel implements BookmarkModel {
   getLineCount(): number { return this.lineCount }
   collapse(from: number, to: number): void { for (const [id, range] of this.decorations) if (range.startLineNumber === from) this.decorations.set(id, { ...range, startLineNumber: to, endLineNumber: to }) }
 }
-function setup(names = ['a', 'b', 'c']) {
+function setup(names = ['a', 'b', 'c'], waiting: (tabId: string) => boolean = () => false) {
   const models = new Map(names.map(name => [name, new FakeModel(name)]))
   const events = new EventBus()
   let activeId = names[0], tabs = [...names], focused = 0
@@ -33,9 +33,10 @@ function setup(names = ['a', 'b', 'c']) {
     getSnapshot: () => ({ documents: tabs.map(id => ({ id })), activeId }),
     getModel: (id: string) => models.get(id),
     activate: (id: string) => { activeId = id },
+    focusActive: vi.fn(),
     boundEditor: editor as BookmarkEditor | undefined
   }
-  const service = new BookmarkService(documents, events)
+  const service = new BookmarkService(documents, events, waiting)
   const at = (tab: string, line: number) => { activeId = tab; editor.line = line }
   const where = () => `${activeId}:${editor.line}`
   const close = (tab: string) => { tabs = tabs.filter(id => id !== tab); models.delete(tab); events.emit({ type: 'documents.closed', tabId: tab }) }
@@ -43,6 +44,23 @@ function setup(names = ['a', 'b', 'c']) {
 }
 
 describe('bookmarks', () => {
+  it("go to a query waiting at its BigQuery cost prompt without moving its caret: to the query, whose prompt takes the focus", () => {
+    let waits = false
+    const { service, documents, at, where } = setup(['a', 'b'], tabId => waits && tabId === 'b')
+    at('b', 7); service.toggle()
+    at('a', 2)
+    waits = true
+    service.go(1, 'all')
+    // b is shown and focused (its prompt takes the focus); its caret stays where it was, not on the bookmark.
+    expect(documents.getSnapshot().activeId).toBe('b')
+    expect(documents.focusActive).toHaveBeenCalledOnce()
+    expect(where()).toBe('b:2')
+    waits = false
+    at('a', 2)
+    service.go(1, 'all')
+    expect(where()).toBe('b:7')
+  })
+
   it('toggle a whole-line glyph decoration on the caret line, and off again', () => {
     const { service, models, at, focused } = setup()
     at('a', 4)

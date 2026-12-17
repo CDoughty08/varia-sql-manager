@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { editor, IRange } from 'monaco-editor'
 import { TestEditor, type TestModel } from './fixtures/documents'
@@ -251,6 +252,32 @@ describe('editing commands', () => {
     expect(target.inserted).toHaveLength(1)
     expect(target.inserted[0].startsWith('CREATE TABLE ${1:dbo}.${2:TableName}')).toBe(true)
     expect(target.calls.at(-1)).toBe('insert {"undoStopBefore":true,"undoStopAfter":true}')
+  })
+  it("insert nothing into a query that began waiting at its BigQuery cost prompt while the picker was open: its prompt takes the focus", async () => {
+    const { commands, quickInput, target, text } = setup()
+    // The editor as QuerySplit draws it: .query-split-host > .query-split > editor, + the prompt's layer once it asks.
+    const host = document.body.appendChild(document.createElement('div'))
+    host.className = 'query-split-host'
+    const split = host.appendChild(document.createElement('div'))
+    split.className = 'query-split'
+    const node = split.appendChild(document.createElement('div'))
+    ;(target as unknown as { getContainerDomNode(): HTMLElement }).getContainerDomNode = () => node
+    cleanups.push(() => host.remove())
+    await commands.execute('edit.insertSnippet', undefined, 'keybinding')
+    quickInput.filter('create table')
+    // The dry run comes back over the threshold while the picker is open.
+    split.inert = true
+    const layer = host.appendChild(document.createElement('div'))
+    layer.className = 'document-prompt-layer'
+    const cancel = layer.appendChild(document.createElement('div')).appendChild(document.createElement('div'))
+    cancel.className = 'dialog-footer'
+    const cancelButton = cancel.appendChild(document.createElement('button'))
+    cancelButton.type = 'button'
+    const before = text()
+    quickInput.accept()
+    expect(target.inserted).toEqual([])
+    expect(text()).toBe(before)
+    expect(document.activeElement).toBe(cancelButton)
   })
   it('insert nothing when another query became active, and fail without the snippet controller', async () => {
     const { commands, quickInput, target, documents, tab } = setup()

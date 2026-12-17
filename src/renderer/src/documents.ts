@@ -77,6 +77,12 @@ export type SessionNotice = 'restarted' | 'lost'
 export const documentKind = (document: Pick<QueryDocument, 'kind'> | undefined): WorkbenchDocumentKind => document?.kind ?? 'sql'
 /** A query tab, as opposed to a value opened from the results: only queries connect, execute, and have results. */
 export const isQueryDocument = (document: Pick<QueryDocument, 'kind'> | undefined): boolean => !!document && documentKind(document) === 'sql'
+/** A query's name as its tab and output show it: its tab's name, numbered when another open document has the same name. */
+export function queryDisplayName(documents: readonly Pick<QueryDocument, 'id' | 'name'>[], tabId: string): string {
+  const name = documents.find(tab => tab.id === tabId)?.name ?? 'Query'
+  const matches = documents.filter(tab => tab.name === name)
+  return matches.length < 2 ? name : name + ' (' + (matches.findIndex(tab => tab.id === tabId) + 1) + ')'
+}
 /** A query tab targeting multiple servers (Same-Engine Multi-Server or Cross-Engine SELECT). */
 export const isMultiServerDocument = (document: Pick<QueryDocument, 'kind' | 'multiMode'> | undefined): boolean => isQueryDocument(document) && document?.multiMode !== undefined
 /** A Cross-Engine SELECT query tab (SQL Server + BigQuery). */

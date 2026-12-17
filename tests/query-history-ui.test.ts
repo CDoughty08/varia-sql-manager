@@ -163,8 +163,8 @@ async function mountPanel(fixture: ReturnType<typeof workbenchFixture>): Promise
   return { container, root }
 }
 
-async function delayedHistoryInsert() {
-  const fixture = workbenchFixture()
+async function delayedHistoryInsert(holds?: (tabId: string) => boolean) {
+  const fixture = workbenchFixture(holds ? { holds } : {})
   cleanups.push(fixture.dispose)
   const { api } = createFakeHistoryApi()
   Object.assign(fixture.api, { queryHistory: api })
@@ -494,6 +494,26 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(documents.getSnapshot().activeId).toBe(unchanged ? target.id : active)
     expect(await result).toBe(unchanged)
     if (!unchanged) expect(fixture.notifications.getSnapshot().visible.at(-1)?.message).toContain('Insert at Caret')
+  })
+
+  it('leaves a query waiting at its BigQuery cost prompt as it is: Insert at Caret goes to the prompt', async () => {
+    let waiting: string | undefined
+    const holds = vi.fn((tabId: string) => tabId === waiting)
+    const { fixture, entryId, finish } = await delayedHistoryInsert(holds)
+    const { documents, queryHistory } = fixture
+    const target = documents.create('Target.sql', 'SELECT 1;', 'master')
+    await mountPanel(fixture)
+    // The prompt opens while the entry is read.
+    const inserting = queryHistory.insertAtCaret(entryId)
+    waiting = target.id
+    finish()
+    expect(await inserting).toBe(false)
+    expect(holds).toHaveBeenCalledWith(target.id)
+    expect(documents.getText(target.id)).toBe('SELECT 1;')
+    // Answered: it inserts.
+    waiting = undefined
+    expect(await queryHistory.insertAtCaret(entryId)).toBe(true)
+    expect(documents.getText(target.id)).toContain('SELECT 42;')
   })
 
   it.each([true, false])('opens a new query only if Insert at Caret still has no target (a query appeared: %s)', async appeared => {

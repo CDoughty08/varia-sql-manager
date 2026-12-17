@@ -124,7 +124,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     </div>
     if (sql) return <div className="document-view query-document">
       {bar}
-      <QuerySplit tabId={api.id} visible={visible} cross={multiMode === 'cross'} activate={activatePanel}>
+      <QuerySplit tabId={api.id} visible={visible} place={group} cross={multiMode === 'cross'} activate={activatePanel}>
         {multiMode === 'cross' ? <CrossEngineEditor tabId={api.id} visible={visible} primarySlotRef={slot} onActivate={activatePanel} /> : editor}
       </QuerySplit>
     </div>

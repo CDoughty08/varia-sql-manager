@@ -228,8 +228,9 @@ describe('Go To Definition', () => {
     const listeners: Record<string, () => void> = {}
     const on = (name: string) => (listener: () => void) => { listeners[name] = listener; return { dispose: () => { delete listeners[name] } } }
     const visible = { at: { top: 20, left: 60, height: 18 } }
+    const dom = { ownerDocument: 'doc', getBoundingClientRect: () => ({ left: 100, top: 50, right: 900, bottom: 650 }) }
     const editor = {
-      getDomNode: () => ({ ownerDocument: 'doc', getBoundingClientRect: () => ({ left: 100, top: 50, right: 900, bottom: 650 }) }),
+      getDomNode: () => dom,
       getScrolledVisiblePosition: (position: { column: number }) => ({ ...visible.at, left: visible.at.left + (position.column - 15) * 8 }),
       getLayoutInfo: () => ({ contentLeft: 40, width: 800 }),
       onDidScrollChange: on('scroll'), onDidLayoutChange: on('layout'), onDidChangeModelContent: on('content'), onDidChangeModel: on('model'), onDidDispose: on('dispose'), focus: vi.fn()
@@ -237,6 +238,8 @@ describe('Go To Definition', () => {
     const model = { getWordAtPosition: () => ({ word: 'Customer', startColumn: 15, endColumn: 23 }) }
     const anchor = editorPeekAnchor({ editor, model, position: { lineNumber: 1, column: 20 } } as never)!
     expect(anchor.document).toBe('doc')
+    // The editor it is in: what covers the editor (its query's cost prompt) closes the card.
+    expect(anchor.element).toBe(dom)
     expect(anchor.rect()).toEqual({ left: 160, top: 70, right: 224, bottom: 88 })
     // Scrolled above the editor's top: the card keeps its place.
     visible.at = { top: -40, left: 60, height: 18 }

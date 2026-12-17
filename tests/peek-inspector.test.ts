@@ -773,6 +773,49 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
     }
   })
 
+  it("says it asks while Load definition's BigQuery cost question waits on the user, and not before or after", async () => {
+    const tableProps: BigQueryProperties = { name: 'orders', type: 'table', elapsedMs: 8, fullName: 'varia-alpha.sales.orders', location: 'US', schema: [{ name: 'id', type: 'INT64', mode: 'REQUIRED' }], groups: [] }
+    const api = {
+      explorerCancel: vi.fn(async () => ok({ cancelled: 0 })),
+      cancelScripting: vi.fn(async () => ok({ cancelled: 0 })),
+      scriptObjects: vi.fn(async (params: { estimateOnly?: boolean }) => ok(params.estimateOnly
+        ? { warnings: [], text: '', estimate: { totalBytesProcessed: 20 * 1024 ** 3 } }
+        : { warnings: [], text: 'CREATE TABLE `varia-alpha.sales.orders` (id INT64);' })),
+      bigQueryProperties: vi.fn(async () => ok(tableProps))
+    }
+    let answer!: (value: { run: boolean }) => void
+    const billedGate = vi.fn((_connection: string, _estimate: unknown, _signal: AbortSignal) => new Promise<{ run: boolean }>(resolve => { answer = resolve }))
+    const connectionList = [{ id: connectionId, server: 'varia-alpha', displayName: 'Analytics', providerId: 'bigquery' as const }]
+    const peek = new PeekService({
+      api: api as never,
+      connections: { getSnapshot: () => connectionList, subscribe: () => () => {} },
+      scriptingOptions: { getSnapshot: () => ({ options: {} as ScriptingOptions }), subscribe: () => () => {} },
+      results: { begin: vi.fn(), finish: vi.fn(() => Promise.resolve()), release: vi.fn() },
+      billedGate: billedGate as never,
+      timers: { setTimeout: () => 1, clearTimeout: () => {} },
+      newId: () => 'bq-id'
+    })
+    const node: ExplorerMenuNode = {
+      id: 20, connectionId, kind: 'bqTable', provider: 'bigquery', label: 'orders', lost: false,
+      ref: { type: 'object', object: { kind: 'bqTable', project: 'varia-alpha', dataset: 'sales', name: 'orders' } }
+    }
+    const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve() }
+    try {
+      peek.peek(node, 'keyboard')
+      await settle()
+      expect(peek.canLoadBigQueryDdl()).toBe(true)
+      expect(peek.asking).toBe(false)
+      const loading = peek.loadBigQueryDdl()
+      await vi.waitFor(() => expect(billedGate).toHaveBeenCalledOnce())
+      expect(peek.asking).toBe(true)
+      answer({ run: true })
+      await loading
+      expect(peek.asking).toBe(false)
+      // Answered Run: it goes on to read the definition.
+      expect(api.scriptObjects).toHaveBeenLastCalledWith(expect.not.objectContaining({ estimateOnly: true }))
+    } finally { peek.dispose() }
+  })
+
   it('says why BigQuery Peek cannot read a table: a refused Preview Rows read, and a Definition whose metadata is refused, fail at once with the access error', async () => {
     const fixture = workbenchFixture({ platform: 'win32', activeElement: () => document.activeElement })
     const denied = 'Preview Rows cannot read varia-alpha.sales.orders: the account lacks the bigquery.tables.getData permission on it. Ask for a role that grants it (BigQuery Data Viewer).'
