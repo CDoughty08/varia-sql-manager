@@ -67,6 +67,8 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(split).toMatch(/\{visible && <QueryCostPrompt tabId=\{tabId\} name=\{name\} host=\{host\} place=\{place\} \/>\}\s*<\/div>\s*\}\s*$/)
     // The window's live region is drawn with its queries, before any prompt speaks into it.
     expect(split).toMatch(/useLayoutEffect\(\(\) => \{ if \(visible && host\.current\) promptStatusOf\(host\.current\.ownerDocument\) \}, \[visible\]\)/)
+    // Drawn after the app at the body's end, it is pinned to the top so it never makes the page taller than the window.
+    expect(read('src', 'renderer', 'src', 'styles.css')).toMatch(/\n\[data-cost-prompt-status\] \{ top: 0; left: 0; \}/)
     // The workbench holds Query Output commands and bookmarks for a query that waits (its prompt takes the focus).
     const workbench = read('src', 'renderer', 'src', 'core', 'workbench.ts')
     expect(workbench).toMatch(/held: \(id, args\) => outputHeld\(\{ documents, menuTargets \}, id, args\)/)
