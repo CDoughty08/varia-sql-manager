@@ -239,7 +239,7 @@ internal sealed partial class ObjectSearchService
             Store.RaiseAppliedInMemory(scope, IndexUnitKind.Dataset, project, dataset, detailFetch);
     }
 
-    /// <summary>Looks up a pending detail for a specific object (Properties / checks).</summary>
+    /// <summary>Looks up a pending detail for a specific object (checks only: Properties always gets the object).</summary>
     internal BigQueryDetail? TryGetPendingDetail(string connectionId, string project, string dataset, string kind, string name)
     {
         if (!states.TryGetValue(connectionId, out var state)) return null;

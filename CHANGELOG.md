@@ -11,7 +11,7 @@
 
 #### Google BigQuery
 
-- **Search Objects background re-check:** Tables and routines that expire or are dropped no longer make the background re-check of their dataset stop early; the dataset is listed again at its next search\.
+- **Search Objects background re-check:** A table or routine that expired or was dropped no longer counts as a failed call in the background re-check of its dataset, so the re-check goes on past it \(only 3 gone in a row stop it\); the dataset is listed again at its next search\.
 
 ## [0.12.0] - 2026-12-15
 
