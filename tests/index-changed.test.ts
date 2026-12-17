@@ -134,6 +134,7 @@ describe('explorer.index.changed in the renderer', () => {
       completion: { forgetHydrated: vi.fn(), indexInvalidated: vi.fn(), indexAttached: vi.fn() },
       sqlLanguage: { indexInvalidated: vi.fn(), indexAttached: vi.fn() },
       sqlDiagnostics: { indexAttached: vi.fn() },
+      queryHints: { indexChanged: vi.fn() },
       search: { rebuildInvalidated: vi.fn(() => true) }
     }
     const subscription = listenIndexChanged(o as unknown as IndexChangedListeners)
@@ -145,6 +146,7 @@ describe('explorer.index.changed in the renderer', () => {
     f.emit({ connectionId: id, generation: 2, sequence: 1, reason: 'evicted', targets })
     f.emit({ connectionId: id, generation: 2, sequence: 1, reason: 'evicted', targets, truncated: true })
     expect(f.completion.forgetHydrated.mock.calls).toEqual([[id, 2, targets], [id, 2, 'all']])
+    expect(f.queryHints.indexChanged).toHaveBeenCalledTimes(2)
     expect(f.completion.indexInvalidated).not.toHaveBeenCalled()
     expect(f.search.rebuildInvalidated).not.toHaveBeenCalled()
   })
@@ -153,6 +155,7 @@ describe('explorer.index.changed in the renderer', () => {
     f.emit({ connectionId: id, generation: 2, sequence: 0, reason: 'invalidated' })
     expect(f.completion.indexInvalidated).toHaveBeenCalledWith(id, 2)
     expect(f.sqlLanguage.indexInvalidated).toHaveBeenCalledWith(id)
+    expect(f.queryHints.indexChanged).toHaveBeenCalledWith({ connectionId: id, generation: 2, sequence: 0, reason: 'invalidated' })
     expect(f.search.rebuildInvalidated).toHaveBeenCalledWith(id)
     expect(f.search.rebuildInvalidated).toHaveBeenCalledTimes(1)
   })
@@ -168,6 +171,7 @@ describe('explorer.index.changed in the renderer', () => {
     f.emit({ connectionId: id, generation: 1, sequence: 0, reason: 'invalidated' })
     f.emit({ connectionId: lost, generation: 1, sequence: 0, reason: 'invalidated' })
     f.emit({ connectionId: gone, generation: 2, sequence: 0, reason: 'evicted', targets: [], truncated: true })
+    expect(f.queryHints.indexChanged.mock.calls).toEqual([[{ connectionId: id, generation: 2, sequence: 4, reason: 'attached', databases: ['Sales'] }]])
     for (const fn of [f.completion.forgetHydrated, f.completion.indexInvalidated, f.sqlLanguage.indexInvalidated, f.search.rebuildInvalidated]) expect(fn).not.toHaveBeenCalled()
     f.subscription.dispose()
     expect(f.listening()).toBe(false)

@@ -1046,6 +1046,85 @@ export const commandCatalog = {
     title: 'Move Editor Back into Main Window', category: 'View', keywords: ['popout', 'window', 'dock', 'return', 'tab'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'documentTab.context', group: '5_groups', order: 6, title: 'Move Back into Main Window', mnemonic: 'k', when: 'documentTabPopout' }]
   },
+  'editor.activateQueryHint': {
+    title: 'Activate Query Hint', category: 'View', palette: false, providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer'
+  },
+  'editor.describeOutputSchema': {
+    title: 'Describe Output Schema…', category: 'Query', keywords: ['codelens', 'query', 'hints', 'types', 'metadata'],
+    providers: ['sqlserver'], precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer',
+    unavailableHint: 'Connect a single SQL Server query, clear the selection and enable Describe output schema under Query Hints.'
+  },
+  'editor.inspectQueryHints': {
+    title: 'Inspect Query Hints', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
+    menus: [{ menu: 'editor.queryHints', group: '1_inspect', order: 1, title: 'Inspect Query Hints', mnemonic: 'i' }]
+  },
+  'editor.showQueryHints': {
+    title: 'Show Query Hints Now', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
+    menus: [{ menu: 'editor.queryHints', group: '1_inspect', order: 2, title: 'Show Hints Now', mnemonic: 's' }]
+  },
+  'editor.previewQueryCte': {
+    title: 'Preview CTE at Caret', category: 'View', keywords: ['query', 'hints', 'common', 'table', 'expression', 'review'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Show query hints and place the caret in a supported CTE definition.',
+    menus: [{ menu: 'editor.queryHints', group: '1_inspect', order: 3, title: 'Preview CTE at Caret', mnemonic: 'e' }]
+  },
+  'editor.traceQueryColumn': {
+    title: 'Trace Query Column', category: 'View', keywords: ['codelens', 'query', 'hints', 'lineage', 'insert', 'union'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Select a column in a single-target query and enable tracing in Query Hints.',
+    menus: [{ menu: 'editor.queryHints', group: '1_trace', order: 1, title: 'Trace Query Column', mnemonic: 'a' }]
+  },
+  'editor.inspectQueryTrace': {
+    title: 'Inspect Column Trace…', category: 'View', keywords: ['codelens', 'query', 'hints', 'lineage', 'insert', 'union'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Select a column in a single-target query and enable tracing in Query Hints.',
+    menus: [{ menu: 'editor.queryHints', group: '1_trace', order: 2, title: 'Inspect Column Trace…', mnemonic: 'o' }]
+  },
+  'editor.nextQueryTrace': {
+    title: 'Next Trace Hop', category: 'View', keywords: ['codelens', 'query', 'hints', 'lineage', 'insert', 'union'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Trace a query column first.',
+    menus: [{ menu: 'editor.queryHints', group: '1_trace', order: 3, title: 'Next Trace Hop', mnemonic: 'n' }]
+  },
+  'editor.previousQueryTrace': {
+    title: 'Previous Trace Hop', category: 'View', keywords: ['codelens', 'query', 'hints', 'lineage', 'insert', 'union'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Trace a query column first.',
+    menus: [{ menu: 'editor.queryHints', group: '1_trace', order: 4, title: 'Previous Trace Hop', mnemonic: 'p' }]
+  },
+  'editor.returnQueryTrace': {
+    title: 'Return to Trace Origin', category: 'View', keywords: ['codelens', 'query', 'hints', 'lineage', 'insert', 'union'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Trace a query column first.',
+    menus: [{ menu: 'editor.queryHints', group: '1_trace', order: 5, title: 'Return to Trace Origin', mnemonic: 'g' }]
+  },
+  'editor.clearQueryTrace': {
+    title: 'Clear Column Trace', category: 'View', keywords: ['codelens', 'query', 'hints', 'lineage', 'insert', 'union'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Trace a query column first.',
+    menus: [{ menu: 'editor.queryHints', group: '1_trace', order: 6, title: 'Clear Column Trace', mnemonic: 'l' }]
+  },
+  'editor.toggleQueryHints': {
+    title: 'Toggle Query Hints for This Tab', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
+    menus: [{ menu: 'editor.queryHints', group: '2_tab', order: 3, title: 'Toggle Hints for This Tab', mnemonic: 't' }]
+  },
+  'editor.setQueryHintMode': {
+    title: 'Set Query Hint Visibility for This Tab…', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
+    menus: [{ menu: 'editor.queryHints', group: '2_tab', order: 4, title: 'Set Visibility for This Tab…', mnemonic: 'v' }]
+  },
+  'editor.hideQueryHint': {
+    title: 'Hide This Kind of Query Hint…', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
+    menus: [{ menu: 'editor.queryHints', group: '2_tab', order: 5, title: 'Hide This Kind…', mnemonic: 'h' }]
+  },
+  'editor.resetQueryHints': {
+    title: 'Restore Query Hint Defaults for This Tab', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
+    menus: [{ menu: 'editor.queryHints', group: '2_tab', order: 6, title: 'Restore Inherited Visibility', mnemonic: 'r' }]
+  },
+  'editor.configureQueryHint': {
+    title: 'Configure Query Hint…', category: 'View', keywords: ['codelens', 'inlay', 'inline', 'types'], providers: both,
+    precondition: 'activeDocumentIsQuery && !activeDocumentIsMultiServer', unavailableHint: 'Open a single-target query and enable Query Hints in Options.',
+    menus: [{ menu: 'editor.queryHints', group: '3_options', order: 7, title: 'Configure This Hint…', mnemonic: 'c' }]
+  },
   // Edit › Advanced › Word Wrap, where SSMS has it.
   'editor.toggleWordWrap': {
     title: 'Toggle Word Wrap', category: 'View', icon: 'word-wrap', toggled: 'editorWordWrap', providers: both,

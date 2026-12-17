@@ -661,8 +661,9 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
   const planHistory = new PlanHistoryService(documents, retainedPlans, planPreparation, vi.fn())
   const releaseNotes = new ReleaseNotesService(documents, () => updates.getSnapshot().currentVersion, vi.fn())
   const help = new HelpService(documents, options.helpFocus ?? vi.fn()), gestures = new GestureService(platform)
-  const queryHistory = new QueryHistoryService({ api, documents, connections, settings, notifications, focus: vi.fn() })
-  queries.onQueryRecorded = record => { void queryHistory.recordExecution(record) }
+  const releaseHistoryReceipt = vi.fn()
+  const queryHistory = new QueryHistoryService({ api, documents, connections, settings, notifications, focus: vi.fn(), releaseReceipt: releaseHistoryReceipt })
+  queries.onQueryRecorded = (record, stored) => { void queryHistory.recordExecution(record, stored) }
   const databaseGone = databaseGoneHandler({ documents, properties, notify: toast => { notifications.notify(toast) }, copy: text => { void api.writeClipboardText(text) } })
   const output = new QueryOutputService()
   const bigQueryPlans = new BigQueryPlanService(documents)
@@ -1139,6 +1140,7 @@ export function workbenchFixture(options: { launchCapacity?: LaunchCapacity; pla
     gestures,
     queries,
     queryHistory,
+    releaseHistoryReceipt,
     files,
     recentFiles,
     recovery,

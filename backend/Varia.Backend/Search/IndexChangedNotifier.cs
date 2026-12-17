@@ -76,6 +76,11 @@ internal sealed class IndexChangedNotifier : IDisposable
         lock (gate) return states.TryGetValue(connectionId, out var state) ? state.Sequence : 0;
     }
 
+    internal long InvalidationGeneration(string connectionId)
+    {
+        lock (gate) return states.TryGetValue(connectionId, out var state) ? state.InvalidationGen : 0;
+    }
+
     /// <summary>Tiers attached: SQL Server <paramref name="databases"/>, or BigQuery <paramref name="datasets"/> with their projects.</summary>
     public void Attached(string connectionId, IEnumerable<string>? databases, IEnumerable<(string Project, string Dataset)>? datasets)
     {

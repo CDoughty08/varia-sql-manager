@@ -158,7 +158,7 @@ internal sealed class IndexLedger
         unit.AttachRecency(stamp);
         var hot = unit.HotTiers;
         var present = (hot & IndexLedgerTier.Names)
-            | ((hot & IndexLedgerTier.Children) != 0 && !unit.ChildrenLeftOut && (unit.Table.Count > unit.Table.NamesCount || unit.Table.Details is not null || unit.Facts is { Descriptions.Count: > 0 }) ? IndexLedgerTier.Children : IndexLedgerTier.None)
+            | ((hot & IndexLedgerTier.Children) != 0 && !unit.ChildrenLeftOut && (unit.Table.Count > unit.Table.NamesCount || unit.Table.Details is not null || unit.Facts is { Descriptions.Count: > 0 } or { Metadata.Count: > 0 }) ? IndexLedgerTier.Children : IndexLedgerTier.None)
             | ((hot & IndexLedgerTier.Definitions) != 0 && !unit.DefinitionsLeftOut && unit.Modules > 0 ? IndexLedgerTier.Definitions : IndexLedgerTier.None)
             | ((hot & IndexLedgerTier.Listing) != 0 && !unit.Extra.IsEmpty ? IndexLedgerTier.Listing : IndexLedgerTier.None);
         if (present != IndexLedgerTier.None) stamp.Touch(present, NextTick());

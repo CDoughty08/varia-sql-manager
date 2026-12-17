@@ -9,6 +9,8 @@ import { FrameKind, encodeFrame } from '../src/shared/ipc/wire/frames'
 import { encodeControl } from '../src/shared/ipc/wire/msgpack'
 import { BackendSupervisor, type SupervisorDeps, firstLaunchWaitMs } from '../src/main/backend/supervisor'
 import { BackendError, sentences } from '../src/main/backend/errors'
+import { queryHintLimits } from '../src/shared/query-hints/facts'
+import { describeLimits } from '../src/shared/query-hints/describe'
 import type { LiveEvent } from '../src/shared/live/schema'
 import { backendSpawnSpec, resultMemoryEnvironment } from '../src/main/backend/spawn-spec'
 import { fakeSpawn, manualClock, settle, type FakeBackend } from './fixtures/fake-process'
@@ -440,6 +442,56 @@ describe('BackendSupervisor restarts', () => {
 })
 
 describe('BackendSupervisor providers', () => {
+  it('scopes Describe to a live generation, caps pending requests and rejects oversized frames', async () => {
+    const { value, backends } = simulated({ configure: backend => backend.held.add('language.describeOutput') })
+    const send = (connectionId: string, generation: number) => value.request('language.describeOutput', {
+      connectionId, generation, requestId: crypto.randomUUID(), sessionId: crypto.randomUUID(), bindingRevision: 0,
+      database: 'master', text: 'SELECT 1', version: 1
+    })
+    expect(await failure(send('old', 1))).toMatchObject({ code: 'CONNECTION_LOST' })
+    expect(backends).toHaveLength(0)
+    const connection = await value.request('connections.connect', { ...options, provider: 'sqlserver' })
+    const generation = value.readyGeneration!
+    expect(await failure(send('forged', generation))).toMatchObject({ code: 'UNSUPPORTED_PROVIDER' })
+    expect(await failure(send(connection.id, generation + 1))).toMatchObject({ code: 'CONNECTION_LOST' })
+    const one = failure(send(connection.id, generation)), two = failure(send(connection.id, generation))
+    expect(await failure(send(connection.id, generation))).toMatchObject({ code: 'TOO_MANY_REQUESTS' })
+    await settle()
+    const backend = backends[0], requests = backend.requests.filter(call => call.method === 'language.describeOutput')
+    expect(requests).toHaveLength(2)
+    for (const call of requests) backend.send(FrameKind.RESPONSE, call.id, 0, { result: 'x'.repeat(describeLimits.responseBytes - 16) })
+    expect(await one).toMatchObject({ code: 'STREAM_PROTOCOL' })
+    expect(await two).toMatchObject({ code: 'STREAM_PROTOCOL' })
+  })
+  it('keeps the global queryHints cap through cancellation, bounds the whole frame and releases on generation loss', async () => {
+    const { value, backends } = simulated({ configure: backend => backend.held.add('language.queryHints') })
+    const send = () => value.request('language.queryHints', {
+      documentId: crypto.randomUUID(), requestId: crypto.randomUUID(), version: 1, text: 'SELECT 1',
+      context: { providerId: 'bigquery' }, families: ['outputType']
+    })
+    const first = failure(send()), second = failure(send())
+    expect(await failure(send())).toMatchObject({ code: 'TOO_MANY_REQUESTS' })
+    await value.current!.ready
+    await settle()
+    const backend = backends[0]
+    const [request] = backend.requests
+    value.cancel(1, request.id, 1)
+    expect(await failure(send())).toMatchObject({ code: 'TOO_MANY_REQUESTS' })
+    expect(backend.requests).toHaveLength(2)
+    // An otherwise decodable answer fits the body budget, but exceeds it with the 16-byte frame header.
+    const envelope = { result: 'x'.repeat(queryHintLimits.responseBytes - 16) }
+    expect(encodeControl(envelope).length).toBeLessThan(queryHintLimits.responseBytes)
+    backend.send(FrameKind.RESPONSE, request.id, 0, envelope)
+    expect(await first).toMatchObject({ code: 'STREAM_PROTOCOL' })
+    const third = failure(send())
+    await settle()
+    expect(backend.requests).toHaveLength(3)
+    await value.restart('manual')
+    expect(await second).toMatchObject({ code: 'BACKEND_LOST' })
+    expect(await third).toMatchObject({ code: 'BACKEND_LOST' })
+    backends[1].held.clear()
+    await expect(send()).resolves.toMatchObject({ method: 'language.queryHints' })
+  })
   it('refuses a method for another engine before sending it or starting a backend, and forgets a handle\'s engine on disconnect', async () => {
     const { value, backends } = simulated()
     const refused = await failure(value.request('connections.preview', { ...options, provider: 'bigquery' } as never))
@@ -735,6 +787,20 @@ describe('smoke-test backends', () => {
 })
 
 describe('BackendSupervisor results', () => {
+  it('preserves checked optional run metadata through the strict execution reply validator', async () => {
+    const value = supervisor('workbench')
+    const info = await value.request('connections.connect', options)
+    const request = {
+      ...query('tab-1'), connectionId: info.id, sql: 'SELECT\n    a,\n    b\nFROM dbo.SampleColumns\nORDER BY 2',
+      runHints: { session: 'initial' as const, schema: true }
+    }
+    const result = await value.request('query.execute', request)
+    expect(result.runProof).toMatchObject({
+      queryId: request.queryId, session: 'initial', kind: 'select', start: 0, end: request.sql.length, resultId: result.resultSets[0].resultId,
+      schema: [{ ordinal: 1, name: 'a', type: 'int' }, { ordinal: 2, name: 'b', type: 'varchar(96)' }]
+    })
+  })
+
   it('stamps the generation on a script\'s results and events, and reads them only from that generation', async () => {
     const value = supervisor('workbench')
     const info = await value.request('connections.connect', options)

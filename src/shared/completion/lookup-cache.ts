@@ -12,6 +12,8 @@ export interface LookupCancellationToken {
 export interface LookupAskOptions {
   readonly wait?: boolean
   readonly token?: LookupCancellationToken
+  /** A dependent editor affordance may consume an existing answer, never refresh it. */
+  readonly cacheOnly?: boolean
 }
 export const lookupCacheLimits = { entries: 256, ttlMs: 15_000 } as const
 
@@ -51,6 +53,7 @@ export class LookupCache {
     const answers: (LanguageLookupAnswer | undefined)[] = requests.map(request => this.find(request, now))
     const missing = requests.filter((_, index) => !answers[index])
     if (!missing.length) return answers as LanguageLookupAnswer[]
+    if (options?.cacheOnly) return undefined
     const generation = this.generation
     const result = await this.ask(missing, caller, options)
     if (!result) return undefined
@@ -70,6 +73,12 @@ export class LookupCache {
   }
 
   clear(): void { this.entries.clear(); this.count = 0; this.index = undefined; this.generation++ }
+
+  /** Check an already prepared edit for eviction or replacement without extending lookup TTL. */
+  retainsLatest(path: readonly string[], answers: WeakSet<LanguageLookupAnswer>): boolean {
+    const entry = this.entries.get(pathKey(path))?.[0]
+    return !!entry && answers.has(entry.answer)
+  }
 
   private find(request: LanguageLookupPath, now: number): LanguageLookupAnswer | undefined {
     const kept = this.entries.get(pathKey(request.path))

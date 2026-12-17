@@ -61,21 +61,22 @@ internal sealed partial class ObjectSearchService
 
     /// <summary>A table-like object's details read by bigquery.properties: queued off the request path for coalesced <c>Apply</c>
     /// when its digest differs (or <c>droppedAt</c> is set).</summary>
-    public void TableRead(string connectionId, string project, string dataset, string name, Table table, long detailFetch = 0)
+    public BigQueryDetail? TableRead(string connectionId, string project, string dataset, string name, Table table, long detailFetch = 0)
     {
         Interlocked.Increment(ref tableReadCalls);
         var kindInfo = BigQueryEntries.TableKind(table.Type);
-        if (kindInfo is null) return;
+        if (kindInfo is null) return null;
         var detail = BigQueryEntries.FromTable(table);
         var fetch = detailFetch > 0 ? detailFetch : Store.NextFetchNumber();
         var stamped = detail with { DetailFetch = fetch, Unconfirmed = false, PutBack = false };
         var entry = new BigQueryEntry(kindInfo.Value.Kind, kindInfo.Value.Folder, stamped.Subtype ?? kindInfo.Value.Subtype, name,
             table.CreationTime ?? 0, stamped.Modified, Detail: stamped);
         ObjectRead(connectionId, project, dataset, entry);
+        return detail;
     }
 
     /// <summary>A routine's details read by bigquery.properties: queued off the request path for coalesced <c>Apply</c>.</summary>
-    public void RoutineRead(string connectionId, string project, string dataset, string name, Routine routine, long detailFetch = 0)
+    public BigQueryDetail RoutineRead(string connectionId, string project, string dataset, string name, Routine routine, long detailFetch = 0)
     {
         var detail = BigQueryEntries.FromRoutine(routine);
         var fetch = detailFetch > 0 ? detailFetch : Store.NextFetchNumber();
@@ -83,6 +84,7 @@ internal sealed partial class ObjectSearchService
         var entry = new BigQueryEntry("bqRoutine", "bqRoutines", stamped.Subtype ?? BigQueryEntries.RoutineSubtype(routine.RoutineType), name,
             routine.CreationTime ?? 0, routine.LastModifiedTime, Detail: stamped);
         ObjectRead(connectionId, project, dataset, entry);
+        return detail;
     }
 
     private void ObjectRead(string connectionId, string project, string dataset, BigQueryEntry entry)
@@ -146,7 +148,8 @@ internal sealed partial class ObjectSearchService
     /// subtype only whether it is a clone counts: that is all a held read keeps of it (a routine's kind is its listing's).</summary>
     internal static bool SameDetails(BigQueryDetail had, BigQueryDetail now, bool definitions) =>
         (had.Subtype == "clone") == (now.Subtype == "clone") && (!definitions || had.Definition == now.Definition) && had.Partitioning == now.Partitioning && had.Clustering == now.Clustering
-        && had.Signature == now.Signature && had.ColumnsCut == now.ColumnsCut && had.RequirePartitionFilter == now.RequirePartitionFilter && had.Columns.SequenceEqual(now.Columns);
+        && had.Signature == now.Signature && had.ColumnsCut == now.ColumnsCut && had.RequirePartitionFilter == now.RequirePartitionFilter && Equals(had.Metadata, now.Metadata)
+        && had.Columns.SequenceEqual(now.Columns);
 
     /// <summary>Starts a BigQuery connection's background re-read once, after a full build ran its course.</summary>
     private void StartSweep(string connectionId, State state, IBigQueryIndexSource source)
