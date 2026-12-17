@@ -953,6 +953,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const bigQueryPlans = new BigQueryPlanService(documents, {
     api,
+    revealDocument: id => editorGroups.revealDocument(id),
     unavailable: () => notifications.notify({ severity: 'info', message: 'No execution plan is available for this BigQuery job.' }),
     focus: (id, current) => focusLater(() => {
       if (!current()) return

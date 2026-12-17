@@ -37,6 +37,7 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
   constructor(
     private readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'activate' | 'subscribe'> & { getSnapshot(): { activeId: string } },
     private readonly options?: {
+      readonly revealDocument?: (id: string) => void
       readonly focus?: (id: string, current: () => boolean) => void
       readonly api?: Pick<VariaApi, 'bigQueryJobPlan'>
       readonly unavailable?: () => void
@@ -101,6 +102,8 @@ export class BigQueryPlanService extends SnapshotStore<BigQueryPlanSnapshot> imp
     this.pending = { connectionId, revision, plan }
     const id = this.show({ connectionId, jobId, location, reveal: { key, revision } })
     if (this.get(id)?.reveal?.revision !== revision || this.documents.getSnapshot().activeId !== id) return false
+    // Activation alone leaves a reused tab behind a popout or another maximized group.
+    this.options.revealDocument?.(id)
     this.focus(id)
     return true
   }
