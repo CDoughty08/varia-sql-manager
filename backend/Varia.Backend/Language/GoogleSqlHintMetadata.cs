@@ -22,8 +22,7 @@ internal sealed partial class GoogleSqlHintCatalog
         if (lookup is null || Path(name) is not { } parts ||
             kind != "table" && (parts.Length < 2 || !BqNames.IsRoutine(parts[^1]))) return null;
         if (kind == "scalar" && BuiltInPath(parts)) return null;
-        context ??= readContext();
-        if (context.Resolve(parts) is not { } path) return null;
+        if (Defaults.Resolve(parts) is not { } path) return null;
         var (relation, fallback) = FindOwner(path, kind);
         if (relation is null)
         {

@@ -132,7 +132,7 @@ export function hintColumn(text: string, item: QueryHintLabel) {
 function trailing(text: string, column: number, hashComments: boolean) {
   let offset = column - 1
   for (;;) {
-    while (text[offset] === ' ') offset++
+    while (text[offset] === ' ' || text[offset] === '\t') offset++
     if (offset === text.length || text.startsWith('--', offset) || hashComments && text[offset] === '#') return true
     if (!text.startsWith('/*', offset)) return false
     const end = text.indexOf('*/', offset + 2)
@@ -166,12 +166,15 @@ interface Viewport {
   readonly offset: (line: number, column: number, visible: boolean) => number
   readonly labelWidth: (item: QueryHintLabel) => number
   readonly leadingWidth: (item: QueryHintLabel) => number
+  /** Remaining padding in pixels after all the labels and the rest of the line fit before the wrap column. */
+  readonly wrapRoom: (text: string, column: number, labels: readonly QueryHintLabel[]) => number
   readonly hashComments: boolean
 }
 
 interface AlignmentSite {
   row: HintRow
   x: number
+  column: number
   visible: boolean
 }
 
@@ -182,7 +185,7 @@ function alignGroup(group: AlignmentSite[], appearance: QueryHintAppearance, vie
   const right = view.width - spaceScale[2]
   // Align the first glyph. The injected leading space is wider in a larger label font.
   // The label cap has already been applied. Each width includes the label's own padding.
-  const sites = group.map(({ row, x }) => {
+  const candidates = group.map(({ row, x, column }) => {
     const widths = row.labels.map(view.labelWidth)
     // A style too wide for even an ellipsis goes to overflow and occupies no column.
     for (let i = widths.indexOf(0); i !== -1; i = widths.indexOf(0, i)) {
@@ -191,16 +194,27 @@ function alignGroup(group: AlignmentSite[], appearance: QueryHintAppearance, vie
     }
     if (!widths.length) return
     const leading = row.labels.map(view.leadingWidth)
-    return { row, x: x + leading[0], widths, leading, extra: 0, total: widths.reduce((a, b) => a + b, 0), position: 0 }
+    const total = widths.reduce((a, b) => a + b, 0)
+    const room = view.wrappingColumn < 0 ? Infinity : view.wrapRoom(view.text(row.line), column, row.labels)
+    const padding = Math.min(gapLimit, right - x - total, room)
+    if (padding < 0) return
+    return { row, x: x + leading[0], widths, leading, extra: 0, padding, position: 0 }
   }).filter(site => site !== undefined)
-  if (sites.length < 2) return
-  const left = Math.min(...sites.map(site => site.x))
-  const end = Math.max(...sites.map(site => site.x))
-  // Align the first glyph using the space its own row needs after it. A larger label
-  // limit must not move short labels out of alignment in a narrow editor.
-  const occupied = Math.max(...sites.map(site => site.total - site.leading[0]))
-  const target = Math.min(end + view.spaceWidth, left + gapLimit, right - occupied)
-  if (target < end) return
+  if (candidates.length < 2) return
+  // Each row can reach [x, x + padding]. Choose the largest overlap so one long
+  // expression cannot cancel alignment throughout a statement or the editor.
+  const ends = candidates.map(site => site.x + site.padding).sort((a, b) => a - b)
+  candidates.sort((a, b) => a.x - b.x)
+  let expired = 0, best = 1, start = 0
+  for (let i = 0; i < candidates.length; i++) {
+    const { x } = candidates[i]
+    while (ends[expired] < x) expired++
+    const count = i + 1 - expired
+    if (count > best) { best = count; start = x }
+  }
+  if (best < 2) return
+  const sites = candidates.filter(site => site.x <= start && start <= site.x + site.padding)
+  const target = Math.min(start + view.spaceWidth, ...sites.map(site => site.x + site.padding))
   for (const site of sites) site.row.gap = target - site.x
 
   // Keep a secondary column such as nullability aligned across differently sized types.
@@ -222,10 +236,9 @@ function alignGroup(group: AlignmentSite[], appearance: QueryHintAppearance, vie
       const start = Math.max(...column.map(site => site.position))
       for (const site of column) {
         const extra = start - site.position
-        if (extra <= 0 || target - site.leading[0] + site.total + extra > right || site.row.gap + site.extra + extra > gapLimit) continue
+        if (extra <= 0 || site.row.gap + site.extra + extra > site.padding) continue
         site.row.spaces[i] = extra
         site.extra += extra
-        site.total += extra
         site.position = start
       }
     }
@@ -236,7 +249,7 @@ function alignGroup(group: AlignmentSite[], appearance: QueryHintAppearance, vie
 export function hintRows(sorted: readonly QueryHintLabel[], appearance: QueryHintAppearance, view: Viewport): HintRow[] {
   const rows: HintRow[] = []
   const groups = new Map<number, AlignmentSite[]>()
-  const scope = view.wrappingColumn < 0 ? appearance.align : 'off'
+  const scope = appearance.align
   const shared = scope === 'editor' || scope === 'statement'
   let range = 0
   for (let i = 0; i < sorted.length;) {
@@ -264,7 +277,7 @@ export function hintRows(sorted: readonly QueryHintLabel[], appearance: QueryHin
     row.labels.sort(byPosition)
     if (!eligible || !anchor || owner === undefined) continue
     const text = view.text(line)
-    if (text.includes('\t')) continue
+    if (view.wrappingColumn >= 0 && text.length > view.wrappingColumn) continue
     const column = hintColumn(text, anchor)
     if (!trailing(text, column, view.hashComments)) continue
     const x = Math.round(view.offset(line, column, visible))
@@ -279,7 +292,7 @@ export function hintRows(sorted: readonly QueryHintLabel[], appearance: QueryHin
       group = []
       groups.set(key, group)
     }
-    group.push({ row, x, visible })
+    group.push({ row, x, column, visible })
   }
   for (const group of groups.values()) alignGroup(group, appearance, view)
   return rows

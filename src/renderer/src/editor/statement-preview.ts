@@ -122,8 +122,8 @@ function toMonacoRange(range: StatementRange, model: Monaco.editor.ITextModel): 
   const endMax = model.getLineMaxColumn(endLineNumber)
   const startColumn = Math.max(1, Math.min(range.startColumn, startMax))
   const endColumn = Math.max(startLineNumber === endLineNumber ? startColumn : 1, Math.min(range.endColumn, endMax))
-  const singleLinePartial = startLineNumber === endLineNumber && (startColumn > 1 || endColumn < endMax)
-  return { startLineNumber, startColumn, endLineNumber, endColumn, isWholeLine: !singleLinePartial }
+  // A multiline declaration or query can share either boundary line with a different statement.
+  return { startLineNumber, startColumn, endLineNumber, endColumn, isWholeLine: startColumn === 1 && endColumn === endMax }
 }
 
 function applyDecorations(editor: PreviewEditor, items: Monaco.editor.IModelDeltaDecoration[]): DecorationHandle {

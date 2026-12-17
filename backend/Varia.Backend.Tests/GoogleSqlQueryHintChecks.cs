@@ -38,6 +38,7 @@ internal static partial class GoogleSqlQueryHintChecks
         ScopedMappings(check);
         Scopes(check);
         Stars(check);
+        InlineJoins(check);
         NestedShapes(check);
         OpaqueTables(check);
         PersistentStars(check, connection);
@@ -117,8 +118,28 @@ internal static partial class GoogleSqlQueryHintChecks
             "SELECT STRUCT(7 AS x, 'a' AS X)", "SELECT 1 + TRUE", "SELECT CAST([1] AS ARRAY<STRING>)" })
             check(Bind(query) is { IsIncomplete: true } partial && partial.Items.All(i => i.Type is null && i.Nullable is null),
                 "GoogleSQL avoids guessing unsupported expression types for " + query);
+        const string settings = "SET @@dataset_project_id='other-project';\r\nSET @@dataset_id='other';\r\nSET @@time_zone='UTC';\r\n";
+        var afterSet = Bind(settings + "SELECT 1 AS x", ["outputType", "run"]);
+        check(afterSet is { IsIncomplete: false, Executions: null, Items: [var scope, { Type.Value.Base: "INT64" }] } &&
+            scope.Span.Start == settings.Length, "GoogleSQL SET preserves the exact following SELECT without isolating it for Run");
+        check(Bind("DECLARE x INT64; SET x = (SELECT Id FROM Orders); SELECT x, 1", ["outputType", "lineage"]).Items is
+            [_, { Type.Value.Base: "INT64", SourceFree: null }, { Type.Value.Base: "INT64", SourceFree: true }],
+            "a reassigned script variable keeps its declared type without stale source-free lineage");
+        const string escaped = "SET `\\x78` = (SELECT MAX(Id) FROM Orders); ";
+        var assigned = Bind("DECLARE x INT64 DEFAULT 1; " + escaped + "SELECT x; SET x = 2; SELECT x; " +
+            escaped + "SELECT x, 3", ["outputType", "lineage"]);
+        check(assigned.IsIncomplete && assigned.Items.Where(i => i.Kind == "output").ToArray() is
+            [{ Type.Value.Base: "INT64", SourceFree: null }, { SourceFree: true }, { SourceFree: null }, { SourceFree: true }],
+            "escaped SET targets invalidate lineage again after a direct literal assignment without hiding other outputs");
+        check(Bind("DECLARE a DEFAULT [STRUCT(1 AS x)]; SET a = [STRUCT(CAST(NULL AS INT64) AS x)]; " +
+            "SELECT s.x FROM UNNEST(a) s").Items.Single(i => i.Kind == "output") is { Type.Value.Base: "INT64", Nullable: null },
+            "SET cannot retain the initializer's nested nullability after replacing an array");
+        check(Bind("DECLARE a DEFAULT [STRUCT(1 AS x)]; DECLARE b INT64; " +
+            "SET (`\\x61`, b) = ([STRUCT(CAST(NULL AS INT64) AS x)], 2); SELECT s.x FROM UNNEST(a) s")
+            .Items.Single(i => i.Kind == "output") is { Type.Value.Base: "INT64", Nullable: null },
+            "an escaped tuple target also retires nested nullability without losing the declared field type");
         foreach (var query in new[] { "SELECT 1 UNION ALL BY NAME SELECT 2", "WITH RECURSIVE c AS (SELECT 1) SELECT 1 FROM c",
-            "SET @@dataset_id='other'; SELECT 1", "SELECT AS STRUCT 1 AS x",
+            "IF TRUE THEN SET @@dataset_id='other'; END IF; SELECT 1", "SELECT AS STRUCT 1 AS x",
             "SELECT CAST(7 AS", "SELECT 'open" })
             check(Bind(query) is { IsIncomplete: true, Items.Count: 0 }, "GoogleSQL suppresses unproven scope " + query);
     }
@@ -275,13 +296,45 @@ internal static partial class GoogleSqlQueryHintChecks
             "WITH `x+y` AS (SELECT 1 AS v) SELECT * FROM `X+y`",
             "WITH `x\\x2by` AS (SELECT 1 AS v) SELECT * FROM `x\\x2by`",
             "WITH src AS (SELECT 1 AS x) SELECT * FROM src a CROSS JOIN src A",
-            "SET @@dataset_id = 'other'; SELECT * FROM (SELECT 1 AS x) s",
             "SELECT * FROM " + string.Join(',', Enumerable.Range(0, QueryHintBuilder.MaxStarSources + 1)
                 .Select(n => "(SELECT 1 AS id) x" + n))
         })
             check(Bind(text, ["starCount", "starPreview", "starAction"]) is { Projections: null } result &&
                 result.Items.All(i => i.Source is null && i.Sources is null),
                 "no local GoogleSQL projection proof for an unsupported wildcard: " + text);
+        check(Bind("SET @@dataset_id = 'other'; SELECT * FROM (SELECT 1 AS x) s", ["starCount"])
+            .Items.Any(i => i is { Kind: "star", Source: not null }), "local wildcards remain visible after a dataset change");
+    }
+
+    private static void InlineJoins(Action<bool, string> check)
+    {
+        const string join = " FROM (SELECT 1 AS id) l LEFT JOIN ";
+        foreach (var right in new[]
+        {
+            "(SELECT 1 AS id, 'a' AS note)",
+            "UNNEST([STRUCT(1 AS id, 'a' AS note), STRUCT(2 AS id, 'b' AS note)])"
+        })
+        {
+            var result = Bind("SELECT l.id, r.note" + join + right + " r ON r.id = l.id");
+            check(result.Items.Where(i => i.Kind == "output" && i.Scope == 0).ToArray() is
+                [{ Type.Value.Base: "INT64", Nullable.Value: false }, { Type.Value.Base: "STRING", Nullable.Value: true, NullExtended: true }],
+                "an inline LEFT JOIN extends only the right-hand column with nulls: " + right);
+        }
+
+        foreach (var inner in new[]
+        {
+            "SELECT COUNT(*) AS n FROM ds.T HAVING COUNT(*) > 0",
+            "SELECT id AS n FROM ds.T QUALIFY ROW_NUMBER() OVER (ORDER BY id) = 1"
+        })
+        {
+            var sql = "SELECT 7 AS independent, l.id, r.n" + join + "(" + inner + ") r ON TRUE ORDER BY 1";
+            var result = Bind(sql, ["outputType", "nullability", "ordinal"]);
+            check(result.IsIncomplete && result.Items.Where(i => i.Kind == "output" && i.Scope == 0).ToArray() is
+                [{ Type.Value.Base: "INT64", Nullable.Value: false } first, { Type.Value.Base: "INT64" }, { Type: null, Nullable: null }] &&
+                result.Items.Any(i => i.Kind == "ordinal" && i.Output == first.Id) &&
+                result.Items.All(i => i.Declaration != "r") && result.Edges.Count == 0,
+                "an opaque named join input preserves independent outer hints without claiming its column type: " + inner);
+        }
     }
 
     private static void NestedShapes(Action<bool, string> check)
@@ -1363,7 +1416,10 @@ internal static partial class GoogleSqlQueryHintChecks
         ], children: true, definitions: true)!;
         index.Put(read);
         read.MarkStored(1);
-        var lookup = new BigQueryLookup(Project, [], [read], null, [], false, true, search.Budget,
+        var alternate = new BigQueryReader(search.Limits, search.Pool, null).Read("report-project", Dataset,
+            [Entry("Orders", other)], children: true, definitions: true)!;
+        index.Put(alternate);
+        var lookup = new BigQueryLookup(Project, [], [read, alternate], null, [], false, true, search.Budget,
             arraysBuilt: () => throw new Exception("star requests must not build lookup arrays"),
             onUsed: _ => throw new Exception("star requests must not touch recency"), ledger: search.Ledger);
         bool Current(DatabaseIndex held) => search.BigQueryHintsCurrent(connection.Id, held);
@@ -1371,6 +1427,12 @@ internal static partial class GoogleSqlQueryHintChecks
         QueryHintResult Stars(string sql, params string[] families) =>
             Bind(sql, families.Length == 0 ? ["starCount"] : families, lookup, connection.Id, _ => session, current: Current);
 
+        var switchProject = Stars("SELECT * FROM Sales.Orders; SET @@dataset_project_id = 'report-project'; " +
+            "SET @@dataset_id = 'Sales'; SELECT * FROM Orders; SET @@dataset_project_id = NULL; SELECT * FROM Sales.Orders");
+        check(switchProject.Projections is [{ Path: [Project, Dataset, "Orders"], Columns.Length: 4 },
+                { Path: ["report-project", Dataset, "Orders"], Columns: ["Id", "number"] }] &&
+            switchProject.Items.Where(i => i.Kind == "source").Select(i => i.Path?[0]).SequenceEqual([Project, "report-project", Project]),
+            "the same table name resolves to different schemas across a project assignment and reset");
         PersistentStarConversions(check, Stars);
         var inspected = Stars("SELECT o.Id, o.* REPLACE (o.Id + 1 AS Id) FROM Sales.Orders AS o",
             "objectColumns", "starPreview", "implicitConversion", "trace");
@@ -1554,10 +1616,13 @@ internal static partial class GoogleSqlQueryHintChecks
             "WITH `Sales.Orders` AS (SELECT 1 AS x) SELECT * FROM `Sales.orders`",
             "SELECT * FROM _SESSION.Orders", "SELECT * FROM sales.Orders", "SELECT * FROM `varia-emulator.Sales.Orders*`",
             "SELECT items.* FROM Sales.Orders items", "SELECT * EXCEPT (missing) FROM Sales.Orders",
-            "SELECT * FROM Sales.Orders; SET @@dataset_id = 'other'", "CREATE TEMP TABLE Orders AS SELECT 1 AS x; SELECT * FROM Orders"
+            "SET @@dataset_id = 'other'; SELECT * FROM Orders", "CREATE TEMP TABLE Orders AS SELECT 1 AS x; SELECT * FROM Orders"
         })
             check(Stars(sql) is { Projections: null } rejected && rejected.Items.All(i => i.Source is null && i.Sources is null),
                 "no catalog fallback for an ambiguous source or unsupported syntax in " + sql);
+        check(Stars("SELECT * FROM Sales.Orders; SET @@dataset_id = 'other'").Projections is [{ Path: [Project, Dataset, "Orders"] }] &&
+            Stars("SET @@dataset_project_id = 'varia-emulator'; SET @@dataset_id = 'Sales'; SELECT * FROM Orders")
+                .Projections is [{ Path: [Project, Dataset, "Orders"] }], "wildcards bind only to proven script defaults at their statement");
         var overflow = Stars("SELECT * FROM Sales.Orders; SELECT " +
             string.Join(',', Enumerable.Repeat("1", QueryHintBuilder.MaxItems)), "starPreview", "outputType");
         check(overflow is { Reasons: ["budget"], Items.Count: 0, Edges.Count: 0, Projections: null },
@@ -1857,6 +1922,28 @@ internal static partial class GoogleSqlQueryHintChecks
         }
         bool Known(string sql) => Local(sql) is { IsIncomplete: false, Items: [_, { Type.Value.Base: "INT64", Type.Evidence: "index" }] };
         bool Unknown(string sql) => Local(sql) is { IsIncomplete: true } result && result.Items.All(i => i.Type is null && i.Nullable is null);
+        const string setProject = "sEt /* project */ @@DATASET_PROJECT_ID = \"varia-emulator\"; ";
+        const string setBoth = setProject + "SET @@dataset_id = 'Sales'; ";
+        check(Known(setProject + "SELECT Id FROM Sales.Orders") && Unknown(setProject + "SELECT Id FROM Orders") &&
+            Known(setBoth + "SELECT Id FROM Orders") && Unknown(setBoth + "SET @@dataset_id = 'sales'; SELECT Id FROM Orders") &&
+            Known("SET @@query_label = 'report'; SET @@time_zone = 'UTC'; SELECT Id FROM Orders"),
+            "SET changes the project and case-sensitive dataset independently of unrelated script settings");
+        check(Unknown("SET @@dataset_project_id = 'other-project'; SELECT Id FROM Sales.Orders") &&
+            Unknown("SET @@dataset_id = @p; SELECT Id FROM Orders") && Known("SET @@dataset_id = @p; SELECT Id FROM Sales.Orders") &&
+            Unknown("SET (@@dataset_id, @@dataset_project_id) = (@d, @p); SELECT Id FROM Sales.Orders") &&
+            Known("SET @@dataset_project_id = @p; SELECT Id FROM `varia-emulator.Sales.Orders`"),
+            "dynamic defaults withhold only facts that rely on them");
+        var successive = Local("SELECT Id FROM Orders; SET @@dataset_id = 'Other'; SELECT Id FROM Orders; " +
+            "SET @@dataset_id = 'Sales'; SELECT Id FROM Orders");
+        check(successive.Items.Where(i => i.Kind == "output").ToArray() is
+            [{ Type.Evidence: "index" }, { Type: null }, { Type.Evidence: "index" }], "default changes apply in statement order");
+        var focusedSet = setBoth + "SELECT Id FROM Orders";
+        check(Bind(focusedSet, ["objectPeek", "outputType"], lookup, connection.Id, dataset: null, current: Current,
+            focus: new(setBoth.Length, focusedSet.Length)).Items.Any(i => i.Object?.Path is [Project, Dataset, "Orders"]),
+            "focused object hints see earlier SET statements even without a tab dataset");
+        check(Local("SET @@dataset_project_id = 'other-project'; SELECT Sales.asFloat(1)",
+            families: ["argument", "objectPeek", "outputType"]).Items.All(i => i.Argument is null && i.Type is null && i.Object is null),
+            "a routine in the tab project cannot lend its signature to a different script project");
         foreach (var path in new[] { "Orders", "Sales.Orders", "`varia-emulator.Sales.Orders`", "`varia-emulator`.Sales.Orders",
             "varia-emulator.Sales.Orders" })
             check(Known($"SELECT S.iD FROM {path} AS s"), "exact GoogleSQL table and case-insensitive alias/column for " + path);
@@ -1914,6 +2001,8 @@ internal static partial class GoogleSqlQueryHintChecks
         check(Unknown("SELECT Id FROM Orders") && Unknown("SELECT Id FROM Sales.Orders") &&
             Known("SELECT Id FROM `varia-emulator.Sales.Orders`"), "an adopted session has no proven defaults or temp history");
         session.SetDefaults(Project, Dataset, true);
+        check(Unknown(setBoth + "SELECT Id FROM Orders") && Known(setBoth + "SELECT Id FROM Sales.Orders"),
+            "setting a dataset cannot rule out a session temporary table");
         check(Unknown("SELECT Id FROM Orders") && Known("SELECT Id FROM Sales.Orders"),
             "a defaults read proves the project but cannot recover missing temp history");
         session.TrackTempTable("orders", "CREATE");

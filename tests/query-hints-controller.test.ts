@@ -3636,6 +3636,39 @@ describe('editor query hints', () => {
     await open()
     expect(controller.isRevealed(tab)).toBe(false)
   })
+  it('keeps injected labels in place when caret movement renews the Run action and clears them on edit', async () => {
+    const { slot, editor, queryHints, execute } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
+      'textEditor.queryHints.run.mode': 'always', 'textEditor.queryHints.run.readsOnly': false
+    }, 1, { text, graph, connected: true })
+    slot.setVisible(true)
+    await tick()
+    const host = editor.getContainerDomNode(), model = editor.getModel()!
+    const run = () => host.querySelector<HTMLButtonElement>('.query-hint-action')
+    const original = run(), actions = host.querySelector('.query-hint-actions')
+    const inline = () => model.getAllDecorations().filter(d => d.options.after?.inlineClassName?.includes('query-hint-inline'))
+    expect(original?.textContent).toContain('Run')
+    expect(inline()).toHaveLength(1)
+    const before = inline()[0].id
+    const paints: string[][] = []
+    const listener = model.onDidChangeDecorations(() => paints.push(inline().map(d => d.id)))
+    for (const column of [5, 12, 14, 4]) {
+      editor.setPosition({ lineNumber: 1, column })
+      await tick(32)
+      expect(host.querySelector('.query-hint-actions')).toBe(actions)
+      expect(inline().map(d => d.id)).toEqual([before])
+    }
+    listener.dispose()
+    expect(paints.every(ids => ids.length === 1 && ids[0] === before)).toBe(true)
+    expect(queryHints).toHaveBeenCalledOnce()
+    expect(run()).not.toBe(original)
+    original!.click()
+    expect(execute).not.toHaveBeenCalled()
+    model.setValue(text + ' ')
+    expect(inline()).toHaveLength(0)
+    expect(run()).toBeNull()
+  })
+
   it('preserves the same inspector and decorations when a caret move does not change any labels', async () => {
     const { controller, slot, editor, queryHints, quickInput } = fixture({ 'textEditor.queryHints.defaultMode': 'always' })
     slot.setVisible(true)

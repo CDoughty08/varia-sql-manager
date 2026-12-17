@@ -995,12 +995,15 @@ export class QueryHintController implements Disposable {
     }
     limitHintLabels(items, actions, limit)
     const same = !actions.length && slot.facts === facts && slot.run === run && sameLabels(items, slot.labels)
+    // Retire callbacks with the old selection immediately, but swap the visible labels in place.
+    const retained = !same && items.length && slot.facts === facts && slot.run === run ? slot.view?.retainSurface() : undefined
     if (!same) {
       this.clearLabels(slot, unchanged ? 'localInspection' : undefined)
       slot.facts = facts
       slot.run = run
       // The array is unique to this paint, even for split editors on the same model.
       if (items.length && !describe.hintBudget.reserveLayout(items, hintLayoutBytes(items), () => this.refreshLabels(slot, true))) {
+        retained?.discard()
         slot.wideApproval = undefined
         slot.layoutLimited = true
         return
@@ -1035,12 +1038,15 @@ export class QueryHintController implements Disposable {
         }
       },
       cancelHover: () => editorPeek.cancelHover()
-    }, items, appearance(values))
+    }, items, appearance(values), retained?.surface)
+    let adopted = false
     try {
       const view = render()
+      adopted = !!view
       if (slot.labels === items) slot.view = view
       else view?.dispose()
     } finally {
+      if (!adopted) retained?.discard()
       // A detached, composing or invalid editor may have refused the view before subscribing.
       if (!slot.view || slot.labels !== items) describe.hintBudget.release(items)
       if (!slot.view && slot.labels === items) {

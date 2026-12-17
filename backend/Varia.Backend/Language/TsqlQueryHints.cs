@@ -111,8 +111,18 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                 var first = slots.Count;
                 switch (statement)
                 {
-                    case PredicateSetStatement set when (set.Options & ~(SetOptions.QuotedIdentifier | SetOptions.NoCount)) == 0:
+                    case PredicateSetStatement set when PreservesBindings(set):
                         if ((set.Options & SetOptions.QuotedIdentifier) != 0) quotedIdentifiers = set.IsOn;
+                        break;
+                    // These statements do not change name resolution or projection types.
+                    // Mapping result grids after execution has stricter rules for extra result sets.
+                    case SetStatisticsStatement:
+                    case SetTransactionIsolationLevelStatement:
+                    case SetRowCountStatement { NumberRows: IntegerLiteral }:
+                    case SetTextSizeStatement { TextSize: IntegerLiteral or UnaryExpression { Expression: IntegerLiteral } }:
+                    case SetCommandStatement commands when commands.Commands.All(c => c is GeneralSetCommand
+                        { CommandType: GeneralSetCommandType.LockTimeout or GeneralSetCommandType.DeadlockPriority,
+                            Parameter: IntegerLiteral or IdentifierLiteral or UnaryExpression { Expression: IntegerLiteral } }):
                         break;
                     case UseStatement use:
                         database = use.DatabaseName.Value;
@@ -188,6 +198,17 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             }
         }
         traversed = request.Focus is null;
+    }
+
+    private static bool PreservesBindings(PredicateSetStatement set)
+    {
+        // Beyond explicit identifier mode and execution-only options, accept the session
+        // defaults we already infer under. A combined SET must qualify in its entirety.
+        const SetOptions either = SetOptions.QuotedIdentifier | SetOptions.NoCount | SetOptions.XactAbort;
+        const SetOptions on = SetOptions.ArithAbort | SetOptions.AnsiNulls | SetOptions.AnsiPadding |
+            SetOptions.AnsiWarnings | SetOptions.AnsiNullDfltOn | SetOptions.ConcatNullYieldsNull;
+        var allowed = either | (set.IsOn ? on : SetOptions.NumericRoundAbort);
+        return set.Options != SetOptions.None && (set.Options & ~allowed) == 0;
     }
 
     private bool InFocus(TSqlStatement statement) => request.Focus is not { } focus ||

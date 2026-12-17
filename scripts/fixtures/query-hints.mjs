@@ -113,7 +113,59 @@ export async function checkQueryHintEditor(page, mod) {
   await pasteScript(page, mod, copied)
   await dispose(page)
   await checkAlignedMultiple(page, mod)
+  await checkWrappedHintAlignment(page, mod)
+  if (process.platform !== 'linux') {
+    await checkHintColumnSelection(page, mod, false)
+    await checkHintColumnSelection(page, mod, true)
+  }
   console.log('Query hints preserve SQL, selection and scroll and support aligned and compact layouts, inspection and overflow.')
+}
+
+async function checkHintColumnSelection(page, mod, backwards) {
+  const sql = 'SELECT 1, abcdef;\nSELECT 2, abcdef;\nSELECT 3, abcdef;'
+  await pasteScript(page, mod, sql)
+  await page.keyboard.press('Escape')
+  await page.keyboard.press(editorDocumentKeys.top)
+  await page.keyboard.press('End')
+  for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowLeft')
+  expect((await snapshot(page)).selections[0]).toMatchObject({ positionLineNumber: 1, positionColumn: 14 })
+  if (backwards) for (let i = 0; i < 7; i++) await page.keyboard.press('Shift+ArrowLeft')
+  expect(await mount(page, [anchor(1, 9, 'int')])).toBe(true)
+  await expect(queryHintLabels(page)).toHaveCount(1)
+  await page.keyboard.press(`${mod}+Shift+Alt+ArrowDown`)
+  if (!backwards) await page.keyboard.press(`${mod}+Shift+Alt+ArrowRight`)
+  await page.keyboard.insertText('X')
+  const expected = backwards ? 'SELECTXdef;\nSELECTXdef;\nSELECT 3, abcdef;' : 'SELECT 1, abcXef;\nSELECT 2, abcXef;\nSELECT 3, abcdef;'
+  expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(expected)
+  await dispose(page)
+}
+
+async function checkWrappedHintAlignment(page, mod) {
+  const sql = 'SELECT\n\ta,\n\tinvoice_total,\n\tvery_long_column_name_outside_the_gap_limit\nFROM dbo.Invoices'
+  const labels = queryHintLabels(page)
+  const wrap = enabled => page.evaluate(on => window.varia.updateSettings({
+    'textEditor.sql.wordWrap': on ? true : null,
+    'textEditor.monaco.wordWrapMode': on ? 'wordWrapColumn' : null,
+    'textEditor.monaco.wordWrapColumn': on ? 40 : null
+  }), enabled)
+  try {
+    expect(await wrap(true)).toMatchObject({ ok: true })
+    await pasteScript(page, mod, sql)
+    await page.keyboard.press('Escape')
+    await expect.poll(() => editorLines(page).count()).toBeGreaterThan(5)
+    const before = await editorLines(page).count()
+    const sites = sql.split('\n').slice(1, 4).map((line, i) => anchor(i + 2, line.replace(/,$/, '').length + 1, 'int'))
+    expect(await mount(page, sites, { align: 'statement' })).toBe(true)
+    await expect.poll(async () => {
+      const xs = await positions(labels)
+      return xs.length >= 2 && linedUp(xs[0], xs[1])
+    }).toBe(true)
+    expect(await editorLines(page).count()).toBe(before)
+    await captureEditor(page, 'aligned-tabs-wrap')
+  } finally {
+    await dispose(page)
+    expect(await wrap(false)).toMatchObject({ ok: true })
+  }
 }
 
 async function checkAlignedMultiple(page, mod) {
@@ -143,7 +195,7 @@ async function checkAlignedMultiple(page, mod) {
     // Measure the visible gap between tints independently of the two columns of text.
     const pairs = await labels.evaluateAll(nodes => [1, 3].map(i => {
       const type = nodes[i].getBoundingClientRect(), nullable = nodes[i + 1].getBoundingClientRect()
-      const inset = node => Number(/^inset\(0px ([\d.]+)px(?: round .+)?\)$/.exec(getComputedStyle(node).clipPath)?.[1])
+      const inset = node => Number(/^inset\(0px ([\d.]+)px(?: round .+)?\)$/.exec(getComputedStyle(node, '::after').clipPath)?.[1])
       return { gap: nullable.left - type.right + inset(nodes[i]) + inset(nodes[i + 1]), dy: nullable.top - type.top }
     }))
     for (const { gap, dy } of pairs) {
@@ -155,6 +207,26 @@ async function checkAlignedMultiple(page, mod) {
   }
   await show(items)
   await captureEditor(page, 'aligned-multiple')
+  // Every projected column is inside the selection. Include the independent spacer
+  // before the first label and the margin that lines up the two nullable labels.
+  const xs = await positions(labels)
+  await page.keyboard.press(`${mod}+A`)
+  await expect.poll(() => labels.evaluateAll(nodes => {
+    const first = nodes[0]?.previousElementSibling
+    if (first?.textContent !== '\u00a0' || !nodes.some(node => parseFloat(getComputedStyle(node).marginInlineStart) > 0)) return false
+    return [first, ...nodes.slice(0, 5)].every(node => {
+      const mask = getComputedStyle(node, '::before'), box = node.getBoundingClientRect()
+      const row = node.parentElement.getBoundingClientRect()
+      const margin = parseFloat(getComputedStyle(node).marginInlineStart)
+      return mask.content === '""' && mask.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
+        Math.abs(box.top - row.top) < 1 && Math.abs(parseFloat(mask.height) - row.height) < 1 &&
+        Math.abs(parseFloat(mask.marginInlineStart) + margin) < 1 && Math.abs(parseFloat(mask.width) - box.width - margin) < 1
+    })
+  })).toBe(true)
+  expect(await positions(labels)).toEqual(xs)
+  await captureEditor(page, 'selected-labels')
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(() => labels.evaluateAll(nodes => nodes.every(node => getComputedStyle(node, '::before').content === 'none'))).toBe(true)
   await show(items, 'projection')
   await captureEditor(page, 'aligned-group')
   await dispose(page)
@@ -274,7 +346,8 @@ const painted = locator => locator.evaluateAll(nodes => {
     // The editor composites the 9% tint over its own background, keeping contrast
     // stable across selected text. Allow rounding when reading a canvas pixel.
     const surface = rgba(css.getPropertyValue('--varia-editor-background'))
-    const fill = rgba(css.backgroundColor)
+    const tint = getComputedStyle(node, '::after')
+    const fill = rgba(tint.clipPath !== 'none' ? tint.backgroundColor : css.backgroundColor)
     const soft = fill[3] === 255 && [r, g, b].every((channel, i) =>
       Math.abs(fill[i] - (surface[i] * 0.91 + channel * 0.09)) <= 1)
     return {

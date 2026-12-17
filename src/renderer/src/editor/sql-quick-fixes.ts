@@ -6,6 +6,7 @@ import {
   findStarsInQuery,
   hasBigQueryPivotOperator,
   matchStarAtRange,
+  type BigQueryHintOverrides,
   type ExpandStarDefaults,
   type ExpandStarDialect,
   type ExpandStarIndexState,
@@ -1428,7 +1429,9 @@ export class SqlQuickFixService implements Disposable {
     const valid = () => bound() && current()
     const text = model.getValue()
     // Passive work may reuse an existing Quick Fix parse. Only the budgeted visible sites can outlive this call.
-    const targets = this.starsForModel(model, text, graph.version, graph.provider, false)
+    const overrides = graph.provider === 'bigquery' && graph.projections && text.includes('@@')
+      ? ctx.starSession?.implicit === false ? 'project' : 'both' : undefined
+    const targets = this.starsForModel(model, text, graph.version, graph.provider, { overrides })
     const invoke = isModelReadOnly(this.deps.monaco, model) ? undefined : async (target: StarTarget, result: ExpandStarResult) => {
       if (!valid()) return
       await this.runExpandStarConfirm(prepareStarEdit(this.deps.monaco, model, editor, target, text.slice(target.span.start, target.span.end), result, valid))
@@ -1445,17 +1448,17 @@ export class SqlQuickFixService implements Disposable {
     text: string,
     version: number,
     dialect: ExpandStarDialect,
-    retain = true
+    hints?: { overrides?: BigQueryHintOverrides }
   ): readonly StarTarget[] {
     const cached = this.starCache.get(model)
-    if (cached && cached.version === version && cached.dialect === dialect) return cached.stars
+    if (!hints?.overrides && cached && cached.version === version && cached.dialect === dialect) return cached.stars
     let stars: readonly StarTarget[]
     try {
-      stars = findStarsInQuery(text, dialect)
+      stars = findStarsInQuery(text, dialect, hints?.overrides)
     } catch {
       stars = []
     }
-    if (retain) this.starCache.set(model, { version, dialect, stars })
+    if (!hints) this.starCache.set(model, { version, dialect, stars })
     return stars
   }
 

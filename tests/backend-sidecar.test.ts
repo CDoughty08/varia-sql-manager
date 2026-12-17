@@ -22,6 +22,11 @@ import { liveEndSchema, liveEventSchema, liveUpdateResultSchema, type BackendLiv
 import { languageStatusSchema } from '../src/shared/language-service'
 import { validateRequest, validateResult } from '../src/main/validation'
 import { buildCtePreview } from '../src/shared/query-hints/cte-preview'
+import { activeHintSettings } from '../src/shared/settings/query-hints'
+import { inspectionLabels } from '../src/renderer/src/editor/query-hint-inspection'
+import { projectionLabels } from '../src/renderer/src/editor/query-hint-projections'
+import { findStarsInQuery } from '../src/shared/completion/expand-star'
+import { resolveHotStars } from '../src/renderer/src/editor/query-hint-stars'
 
 // The Release build, as CI checks it: npm run check builds it before vitest runs.
 const dll = resolve('backend/Varia.Backend/bin/Release/net11.0/Varia.Backend.dll')
@@ -215,6 +220,24 @@ describe('real .NET sidecar over protocol v2', () => {
       expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
     }
   })
+  it('matches SQL Server inline row names and wildcard spans from the real binder to the editor', async () => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    const text = "SELECT d.n, v.label, v.* FROM (SELECT 1 AS n) d\r\nCROSS JOIN (VALUES (1, N'A'), (2, N'Long')) AS v(id, label)"
+    const request: BackendMethods['language.queryHints']['params'] = {
+      documentId, requestId: crypto.randomUUID(), version: 1, context: { providerId: 'sqlserver' }, text,
+      families: ['outputType', 'ordinal', 'nullability', 'starPreview', 'trace', 'lineage', 'implicitConversion']
+    }
+    try {
+      const result = await call(connection, 'language.queryHints', request)
+      expect(validateResult('language.queryHints', result, request)).toEqual(result)
+      expect(result.items.find(item => item.kind === 'output' && item.span.start === text.indexOf('v.label')))
+        .toMatchObject({ type: { value: { base: 'nvarchar', capacity: { size: 4 } } }, origin: ['v', 'label'] })
+      const stars = await resolveHotStars(result, findStarsInQuery(text, 'sqlserver'), {}, text.length, 100, () => true)
+      expect(stars.map(site => site.columns.map(column => column.sql))).toEqual([['v.id', 'v.label']])
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
   it('validates SQL Server expression, null extension and mapping evidence over the wire', async () => {
     const connection = sharedBackend(), documentId = crypto.randomUUID()
     let version = 0
@@ -300,6 +323,12 @@ describe('real .NET sidecar over protocol v2', () => {
       expect(local.items).toContainEqual(expect.objectContaining({ kind: 'scope', declaration: 'sales', declarationKind: 'cte' }))
       expect(local.edges.some(edge => edge.kind === 'contributes' && local.items.some(node => node.id === edge.from && node.kind === 'output'))).toBe(true)
       if (providerId === 'bigquery') {
+        const script = "SET @@dataset_project_id = 'report-project';\r\nSET @@dataset_id = 'Sales';\r\n" +
+          "WITH totals AS (SELECT 42 AS n) SELECT n FROM totals"
+        const result = await run(script)
+        expect(result.items).toContainEqual(expect.objectContaining({ kind: 'scope', declaration: 'totals' }))
+        expect(result.items.find(item => item.kind === 'output' && item.span.start === script.lastIndexOf('n FROM')))
+          .toMatchObject({ type: { value: { base: 'INT64' } } })
         const names = await run('SELECT 1 AS id, 2 AS amount UNION ALL BY NAME SELECT 3 AS amount, 4 AS id')
         expect(names.edges.filter(edge => edge.kind === 'branchByName')).toHaveLength(2)
       }
@@ -332,6 +361,23 @@ describe('real .NET sidecar over protocol v2', () => {
       }
     } finally {
       expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
+  it('shows Smart CTE and output hints after SET STATISTICS TIME, IO', async () => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    const text = 'set statistics time,io on;\r\nWITH prices AS (SELECT 5 AS price)\r\nSELECT price FROM prices;'
+    const request: BackendMethods['language.queryHints']['params'] = {
+      documentId, requestId: crypto.randomUUID(), context: { providerId: 'sqlserver' }, version: 1, text,
+      families: ['outputType', 'cteColumns', 'cteReferences', 'cteSchema']
+    }
+    try {
+      const facts = await call(connection, 'language.queryHints', request)
+      expect(validateResult('language.queryHints', facts, request)).toEqual(facts)
+      const context = { text, caret: text.indexOf('5'), settings: activeHintSettings.defaults, selections: [], view: { provider: facts.provider } }
+      expect(inspectionLabels(facts, context)).toContainEqual(expect.objectContaining({ id: 'cteColumns', anchor: text.indexOf('prices') }))
+      expect(projectionLabels(facts, context)).toContainEqual(expect.objectContaining({ id: 'outputType', label: 'int' }))
+    } finally {
+      await call(connection, 'language.close', { documentId })
     }
   })
   it.each(['sqlserver', 'bigquery'] as const)('binds disconnected %s projections and validates exact offsets through the real query hint wire', async providerId => {

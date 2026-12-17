@@ -122,6 +122,8 @@ function sameTokens(provider: Provider, left: string, right: string) {
  * attaching it to the editor. Nested SELECTs, including CTE bodies, never own result grids. */
 function resultAnchors(provider: Provider, sql: string, spans: readonly { start: number; end: number }[]) {
   let depth = 0, next = 0, projected = false, previous = ''
+  let finalBatchEnded = false
+  const reset: string[] = []
   for (const token of tokenize(provider, sql)) {
     if (/^(?:space|newline|whitespace|lineComment|blockComment|comment)$/.test(token.kind)) continue
     const raw = sql.slice(token.start, token.end)
@@ -134,7 +136,14 @@ function resultAnchors(provider: Provider, sql: string, spans: readonly { start:
     const current = spans[next - 1]
     if (current && token.start >= current.end) {
       // Only terminators and an unrepeated SQL Server batch separator can be between results.
-      if (word !== ';' && !(provider === 'sqlserver' && (word === 'GO' || previous === 'GO' && /^0*1$/.test(word)))) return false
+      // After the last SELECT, check any statistics reset against the actual tokens in the editor.
+      if (word === 'GO' && next === spans.length) finalBatchEnded = true
+      if (provider === 'sqlserver' && next === spans.length && !finalBatchEnded && (word === 'SET' || reset.length)) {
+        if (word === 'OFF') {
+          if (!/^SET STATISTICS (?:TIME|IO|TIME , IO|IO , TIME)$/.test(reset.join(' '))) return false
+          reset.length = 0
+        } else if (reset.push(word) > 5) return false
+      } else if (word !== ';' && !(provider === 'sqlserver' && (word === 'GO' || previous === 'GO' && /^0*1$/.test(word)))) return false
     } else if (current && token.end > current.end) return false
     else if (word === '(') depth++
     else if (word === ')') { if (--depth < 0) return false }
@@ -144,7 +153,7 @@ function resultAnchors(provider: Provider, sql: string, spans: readonly { start:
     }
     previous = word
   }
-  return !depth && next === spans.length && projected
+  return !depth && !reset.length && next === spans.length && projected
 }
 
 interface SourceOffsets {

@@ -15,6 +15,10 @@ internal static class QueryRunEvidenceChecks
             "execution proof maps the only SELECT from UTF-16 source offsets, including its terminator");
         foreach (var invalid in new[] { "EXEC p", "SELECT 1; EXEC p; SELECT 2", "SELECT 1; UPDATE t SET x = 3; SELECT 2",
             "SELECT 1; IF 1=1 SELECT 2;", "SELECT * FROM t; SELECT 2;", "SELECT 1; SET NOEXEC ON; SELECT 2", "SET STATISTICS XML ON; SELECT 2",
+            "SET STATISTICS IO, PROFILE ON; SELECT 2", "SET STATISTICS TIME, XML ON; SELECT 2",
+            "SET STATISTICS TIME ON; SET NOEXEC ON; SELECT 2", "SELECT 1; SET STATISTICS IO ON; SELECT 2",
+            "SELECT 1; SET STATISTICS TIME OFF; SELECT 2", "SELECT 1; SET STATISTICS IO, XML OFF;",
+            "SELECT 1; SET STATISTICS IO OFF; EXEC p", "SELECT 1;\nGO\nSET STATISTICS TIME OFF;",
             "USE b\nGO\nDELETE FROM t", "USE b; DELETE FROM t", "SELECT 1\nGO 2", "SELECT 1 INTO #t",
             "BEGIN SELECT 1 END", "SELECT @n = 1", "SELECT 1 AS x FOR XML AUTO", "SELECT FROM" })
             check(await Parse(invalid) is null, "no observation for an ambiguous execution: " + invalid);
@@ -92,6 +96,22 @@ internal static class QueryRunEvidenceChecks
         var seen = new RunObservations();
         seen.Add(0, [first]);
         seen.Add(2, [first]);
+        foreach (var (prefix, suffix) in new[]
+        {
+            ("set statistics time,io on;", ""),
+            ("SET STATISTICS TIME OFF; SET NOCOUNT ON; SET STATISTICS IO ON;", ""),
+            ("SET STATISTICS TIME, IO ON;", "\r\nSET STATISTICS IO,TIME OFF;"),
+            ("SET STATISTICS IO ON; SET STATISTICS TIME ON;", "\nSET STATISTICS IO OFF; SET STATISTICS TIME OFF;")
+        })
+        {
+            var source = prefix + "\r\nSELECT 1 AS a;" + suffix;
+            var statement = await Parse(source);
+            check(QueryRunEvidence.Finish(args with { Sql = source }, epoch, statement, [one], 0, null, observations: seen)
+                is { Kind: "batch", Parts: [{ ResultId: 19, Schema.Length: 1 } part] } proofWithOptions && proofWithOptions.End == part.End &&
+                source[part.Start..part.End] == "SELECT 1 AS a;" &&
+                QueryRunEvidence.Finish(args with { Sql = source }, epoch, statement, [one, two], 0, null)?.Parts is null,
+                "message-only statistics preserve the exact SELECT and schema only for a matching grid: " + prefix);
+        }
         QueryRunProof? Batch(List<ResultDescriptor> results, int discarded = 0) =>
             QueryRunEvidence.Finish(args with { Sql = many }, epoch, plan, results, discarded, null, observations: seen);
         check(Batch([one, two, three]) is { Kind: "batch", Batches: 2, Parts: [

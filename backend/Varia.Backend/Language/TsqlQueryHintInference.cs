@@ -251,6 +251,15 @@ internal sealed partial class TsqlQueryHints
         _ => false
     };
 
+    private static Value InlineColumn(Func<Value>[] reads)
+    {
+        var cells = Array.ConvertAll(reads, read => read());
+        var common = Merge(cells);
+        if (common.Type is null) return default;
+        return common with { Nullable = cells.Any(v => v.Nullable == true) ? true :
+            cells.All(v => v.Nullable == false) ? false : null };
+    }
+
     private static Value Merge(Value[] choices)
     {
         Value? result = null;

@@ -98,6 +98,10 @@ export const settingGridRow = (row: SettingRow): GridRow => ({
   key: row.key, label: row.def.label, description: row.def.description, control: row.def.type === 'integer' ? 'integer' : row.def.type === 'boolean' ? 'boolean' : row.def.type === 'text' ? 'text' : 'choice', value: row.value,
   ...row.choices ? { choices: row.choices } : {}, ...row.def.type === 'integer' ? { min: row.def.min, max: row.def.max } : {}, changed: row.changed, disabled: row.disabled
 })
+// Share the same draft and reset behavior on General. Search and Modified still list each setting once under Appearance.
+const onOptionsPage = (def: SettingDef, pageId: string) => def.page === pageId || (pageId === 'textEditor.queryHints.general'
+  && (def.key === 'textEditor.queryHints.appearance.align' || def.key === 'textEditor.queryHints.appearance.maxGap'))
+
 /**
  * The page's rows on `platform`, grouped: in the page's `sections` order with their descriptions when it declares them,
  * else in catalogue order. Rows keep catalogue order inside a group; hidden settings, other platforms' and sections left
@@ -106,7 +110,7 @@ export const settingGridRow = (row: SettingRow): GridRow => ({
 export function pageForm(pageId: string, draft: OptionsDraft, platform: Platform, defs: readonly SettingDef[] = settingDefs): PageForm {
   const page = pageById(pageId) ?? pageById('environment.general')!, groups: { label?: string; description?: string; rows: SettingRow[] }[] = []
   for (const section of page.sections ?? []) groups.push({ label: section.label, ...section.description ? { description: section.description } : {}, rows: [] })
-  for (const def of visibleSettings(platform, defs).filter(item => item.page === page.id)) {
+  for (const def of visibleSettings(platform, defs).filter(item => onOptionsPage(item, page.id))) {
     const group = groups.find(item => item.label === def.group) ?? groups[groups.push({ ...def.group ? { label: def.group } : {}, rows: [] }) - 1]
     group.rows.push(settingRow(def, draft))
   }
@@ -128,7 +132,7 @@ export function setDraftValue(draft: OptionsDraft, key: SettingKey, text: string
 /** Reset Page: the page's visible rows take their defaults, in the draft only. */
 export function resetPage(draft: OptionsDraft, pageId: string, platform: Platform, defs: readonly SettingDef[] = settingDefs): OptionsDraft {
   const next: Record<string, boolean | number | string> = { ...draft }
-  for (const def of visibleSettings(platform, defs)) if (def.page === pageId) next[def.key] = def.default
+  for (const def of visibleSettings(platform, defs)) if (onOptionsPage(def, pageId)) next[def.key] = def.default
   return next as OptionsDraft
 }
 /** Resets one setting in `draft` back to its catalogue default. */

@@ -1,3 +1,4 @@
+import { isBigQueryName } from '../bigquery/names'
 import { googleSqlNiladicFunctions, googleSqlReservedKeywords } from '../googlesql/catalog'
 import { quoteGoogleSqlName } from '../googlesql/dialect'
 import { scanGoogleSql } from '../googlesql/lexer'
@@ -70,6 +71,7 @@ export type StarFromSource = { readonly span?: TextSpan } & (
     readonly refName?: string
     readonly explicitColumns?: readonly string[]
     readonly selectBlock?: ParsedSelectBlock
+    readonly values?: true
   }
   | {
     readonly kind: 'other'
@@ -92,7 +94,12 @@ interface CteScope {
   readonly parent?: CteScope
   readonly entries?: ReadonlyMap<string, { readonly cte: ParsedCte; readonly order: number }>
   readonly visibleUpTo: number
-  readonly google?: { rangeBudget: number, joinBudget: number, unverifiedTable(parts: readonly string[], start: number): boolean }
+  readonly google?: {
+    rangeBudget: number
+    joinBudget: number
+    beginStatement(start: number): void
+    tableParts(parts: readonly string[], start: number): readonly string[] | undefined
+  }
   readonly hasRange?: (lower: string) => boolean
 }
 
@@ -584,21 +591,34 @@ function buildParenMap(tokens: readonly NormToken[]): Int32Array {
   return match
 }
 
-// Only names that could use a changed default or be shadowed by an earlier temporary table
-// lose their catalog binding. Record the first mutation once, including SET's tuple form.
-function googleScriptScope(tokens: readonly NormToken[], sql: string): CteScope {
+// Only the hint path has an independent backend proof of the exact catalog path. Ordinary
+// Quick Fix and cost checks continue to treat changed defaults as unknown.
+export type BigQueryHintOverrides = 'project' | 'both'
+
+function googleScriptScope(tokens: readonly NormToken[], sql: string, hints?: BigQueryHintOverrides): CteScope {
   const temporary = new Map<string, number>()
+  // Undefined uses the tab default. Null means a SET left the value unknown until the next assignment.
+  const assignments = new Map<number, { kind: 'project' | 'dataset', value: string | null | undefined }>()
+  let scriptProject: string | null | undefined, scriptDataset: string | null | undefined
   let dataset = Infinity, project = Infinity
-  let targets = false, dynamic = false
+  let targets = false, dynamic = false, omitDataset = false
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]
     if (isWord(token, 'SET')) targets = true
     else if (isPunct(token, ';', '=') || isWord(token, 'OPTIONS')) targets = false
-    else if (targets && token.upper === '@@DATASET_ID') dataset = Math.min(dataset, token.start)
-    else if (targets && token.upper === '@@DATASET_PROJECT_ID') {
+    else if (targets && (token.upper === '@@DATASET_ID' || token.upper === '@@DATASET_PROJECT_ID')) {
+      const kind = token.upper === '@@DATASET_ID' ? 'dataset' : 'project'
       // As in GoogleSqlScanner, the job omits its default dataset even before this statement.
-      dataset = 0
-      project = Math.min(project, token.start)
+      if (kind === 'project') omitDataset = true
+      if (hints && (kind === 'project' || hints === 'both') && (i === 1 || isPunct(tokens[i - 2], ';')) &&
+        isWord(tokens[i - 1], 'SET') && isPunct(tokens[i + 1], '=')) {
+        const rhs = isPunct(tokens[i + 3], ';') ? tokens[i + 2] : undefined
+        const literal = rhs?.kind === 'string' && (rhs.text[0] === "'" || rhs.text[0] === '"') ? rhs.text.slice(1, -1) : ''
+        const reset = kind === 'project' && isWord(rhs, 'NULL')
+        const value = reset ? undefined : isBigQueryName(kind, literal) ? literal : null
+        assignments.set(tokens[i - 1].start, { kind, value })
+      } else if (kind === 'dataset') dataset = Math.min(dataset, token.start)
+      else project = Math.min(project, token.start)
     }
     if (isWord(token, 'CALL') && isIdent(tokens[i + 1]) || isWord(token, 'EXECUTE') && isWord(tokens[i + 1], 'IMMEDIATE')) {
       dynamic ||= isWord(token, 'EXECUTE')
@@ -622,9 +642,21 @@ function googleScriptScope(tokens: readonly NormToken[], sql: string): CteScope 
     google: {
       rangeBudget: sql.length * 4,
       joinBudget: 0,
-      unverifiedTable: (parts, start) => parts.length < 3 && (start >= project ||
-        (parts.length === 2 ? parts[0].toUpperCase() === '_SESSION'
-          : start >= dataset || start >= (temporary.get(parts[0].toLowerCase()) ?? Infinity)))
+      beginStatement(start) {
+        const assignment = assignments.get(start)
+        if (assignment?.kind === 'project') scriptProject = assignment.value
+        else if (assignment) scriptDataset = assignment.value
+      },
+      tableParts(parts, start) {
+        if (parts.length >= 3) return parts
+        if (start >= project || scriptProject === null || parts.length === 2 && parts[0].toUpperCase() === '_SESSION') return
+        if (parts.length === 1) {
+          if (start >= dataset || scriptDataset === null || start >= (temporary.get(parts[0].toLowerCase()) ?? Infinity)) return
+          if (scriptDataset) parts = [scriptDataset, ...parts]
+          else if (omitDataset) return
+        }
+        return scriptProject ? [scriptProject, ...parts] : parts
+      }
     }
   }
 }
@@ -1399,7 +1431,11 @@ function parseFromClause(
           if (pivotAlias) i = pivotAlias.next
           collapsePivotedSources(pivotAlias?.alias ?? aliasRead?.alias)
         } else if (explicitColumns?.length) {
-          sources.push({ kind: 'derived', alias: aliasRead?.alias, refName: aliasRead?.alias, explicitColumns })
+          sources.push({
+            kind: 'derived', span: { start: tokens[open].start, end: tokens[i - 1].end },
+            alias: aliasRead?.alias, refName: aliasRead?.alias, explicitColumns,
+            ...dialect === 'sqlserver' && { values: true as const }
+          })
         } else {
           sources.push({
             kind: 'other',
@@ -1531,6 +1567,7 @@ function parseFromClause(
     }
 
     const leaf = nameRead.parts[nameRead.parts.length - 1]
+    const parts = ctes.google ? ctes.google.tableParts(nameRead.parts, nameToken.start) : nameRead.parts
     if (suf1.pivoted || suf2.pivoted) {
       collapsePivotedSources(aliasRead?.alias, leaf)
     } else if (dialect === 'sqlserver' && nameRead.parts.length === 1 && leaf.startsWith('#')) {
@@ -1547,7 +1584,7 @@ function parseFromClause(
         alias: aliasRead?.alias,
         refName: aliasRead?.alias ?? leaf
       })
-    } else if (implicit || dottedCte || ctes.google?.unverifiedTable(nameRead.parts, nameToken.start)) {
+    } else if (implicit || dottedCte || !parts) {
       sources.push({
         kind: 'other', span,
         alias: aliasRead?.alias,
@@ -1557,7 +1594,7 @@ function parseFromClause(
     } else {
       sources.push({
         kind: 'object', span,
-        parts: nameRead.parts,
+        parts,
         alias: aliasRead?.alias,
         refName: aliasRead?.alias ?? leaf,
         ...databaseOverride ? { databaseOverride } : {}
@@ -1922,14 +1959,15 @@ function parseQueryRange(
 }
 
 /** Finds every `SELECT *` / `SELECT qualifier.*` target in `sql` (reused by QOL-23 BigQuery cost-hygiene). */
-export function findStarsInQuery(sql: string, dialect: ExpandStarDialect): StarTarget[] {
+export function findStarsInQuery(sql: string, dialect: ExpandStarDialect, hints?: BigQueryHintOverrides): StarTarget[] {
   if (!sql || !sql.includes('*')) return []
   const tokens = tokenizeForDialect(sql, dialect)
   if (!tokens.length) return []
   const statements = splitStatements(tokens, dialect)
-  const scope = dialect === 'bigquery' ? googleScriptScope(tokens, sql) : EMPTY_CTE_SCOPE
+  const scope = dialect === 'bigquery' ? googleScriptScope(tokens, sql, hints) : EMPTY_CTE_SCOPE
   const stars: StarTarget[] = []
   for (const stmt of statements) {
+    scope.google?.beginStatement(stmt.tokens[0].start)
     // An unsupported escape can spell an otherwise unrelated CTE or alias. Never strip it.
     if (!stmt.tokens.some(t => t.text === '*') || stmt.tokens.some(t => t.unknownName)) continue
     const match = buildParenMap(stmt.tokens)
@@ -2815,6 +2853,8 @@ export function supportsBigQueryStarShape(target: StarTarget, selected: readonly
 
 /** Only a named, directly enumerated local shape is safe to join to backend syntax evidence. */
 export function isDirectStarSource(target: StarTarget, source: StarFromSource): boolean {
+  // ScriptDom checks each VALUES row against this column list. An unsupported SELECT can also lack a block.
+  if (source.kind === 'derived' && source.values) return !!source.alias && !!source.explicitColumns?.length
   const cte = source.kind === 'cte' ? lookupCte(target.block.cteScope, source.cteName) : undefined
   const block = source.kind === 'derived' ? source.selectBlock : cte?.bodyBlock
   const names = source.kind === 'derived' ? source.explicitColumns : cte?.explicitColumns

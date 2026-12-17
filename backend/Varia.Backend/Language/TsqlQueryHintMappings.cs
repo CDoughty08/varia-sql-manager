@@ -199,7 +199,7 @@ internal sealed partial class TsqlQueryHints
     }
 
     private bool MappingInput(QuerySpecification query) => query.FromClause is null ||
-        query.FromClause.TableReferences is [NamedTableReference or QueryDerivedTable or VariableTableReference] ||
+        query.FromClause.TableReferences is [NamedTableReference or QueryDerivedTable or InlineDerivedTable or VariableTableReference] ||
         stars && HasStar(query);
 
     // ScriptDom's guarded parse bounds both parenthesis depth and SELECT count. Walk in source order
@@ -210,7 +210,7 @@ internal sealed partial class TsqlQueryHints
         if (expression.ForClause is not null) return false;
         if (expression is QuerySpecification query)
         {
-            if (!SimpleProjection(query) || !inspect && !MappingInput(query)) return false;
+            if (!SimpleProjection(query) || !inspect && !Projections && !MappingInput(query)) return false;
             branches.Add((query, operation));
             return true;
         }
@@ -244,6 +244,7 @@ internal sealed partial class TsqlQueryHints
         foreach (var input in inputs)
         {
             if (OverBudget) return;
+            if (input.Opaque) continue;
             input.Source = slots.Count;
             if (objects && input.Table is not null)
                 AddInspection(scope, input.Span, input.Path, input.Alias, "read", "relation");

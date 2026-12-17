@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { bindDefinitionPointer } from '../src/renderer/src/editor/create-editor'
-import { hintColumn, hintOpacity, hintRows, inlineLabel, limitHintLabels, prepareHints, type QueryHintAppearance, type QueryHintLabel } from '../src/renderer/src/editor/query-hint-layout'
+import { hintColumn, hintOpacity, hintRows, inlineLabel, limitHintLabels, prepareHints, wrappedCells, type QueryHintAppearance, type QueryHintLabel } from '../src/renderer/src/editor/query-hint-layout'
 import { queryHintTag, queryHintViews } from '../src/renderer/src/editor/query-hint-target'
 import { renderQueryHints } from '../src/renderer/src/editor/query-hint-renderer'
 import { queryHintTestHook } from '../src/renderer/src/editor/query-hint-test'
@@ -23,7 +23,7 @@ const viewport = {
   text: (line: number) => ['a,', 'b AS [字], -- output', ', c'][line - 1] ?? 'x',
   offset: (_: number, column: number) => (column - 1) * 8,
   labelWidth: (item: QueryHintLabel) => (item.label.length + 2) * 7,
-  leadingWidth: (_: QueryHintLabel) => 7, hashComments: false
+  leadingWidth: (_: QueryHintLabel) => 7, wrapRoom: () => Infinity, hashComments: false
 }
 
 describe('query hint layout', () => {
@@ -75,12 +75,41 @@ describe('query hint layout', () => {
     const view = { ...viewport, offset: (line: number, column: number) => viewport.offset(line, column) + (line === 2 ? 8 : 0) }
     expect(hintRows(items, appearance, view).map(row => row.gap)).toEqual([72, 8, 64])
     expect(hintRows(items, { ...appearance, maxGap: 8 }, view).map(row => row.gap)).toEqual([64, 0, 56])
-    for (const override of [{ width: 110 }, { wrappingColumn: 60 }, { text: () => '\titem' }]) {
+    for (const override of [{ width: 54 }, { wrappingColumn: 60, wrapRoom: () => 0 }]) {
       expect(hintRows(items, appearance, { ...view, ...override }).map(row => row.gap)).toEqual([0, 0, 0])
     }
-    expect(hintRows(items, { ...appearance, maxGap: 3 }, view).map(row => row.gap)).toEqual([0, 0, 0])
+    expect(hintRows(items, appearance, { ...view, width: 110 }).map(row => row.gap)).toEqual([16, 0, 8])
+    expect(hintRows(items, { ...appearance, maxGap: 3 }, view).map(row => row.gap)).toEqual([16, 0, 8])
     expect(hintRows([items[0], { ...items[1], projection: 2 }, items[2]], appearance, view).map(row => row.gap)).toEqual([0, 0, 0])
     expect(hintRows([items[0], label(2), ...items.slice(1)], appearance, view).map(row => row.gap)).toEqual([0, 0, 0])
+  })
+
+  it.each(['statement', 'editor'] as const)('keeps the largest fitting %s column despite short, long and offscreen outliers', align => {
+    const lengths = [2, 6, 21, 25, 23, 50, 100]
+    const items = lengths.map((column, i) => ({ ...label(i + 1, column), statementScope: 0, projection: 0 }))
+    const view = { ...viewport, text: (line: number) => 'x'.repeat(lengths[line - 1] - 1) + ',' }
+    const settings = { ...appearance, align, maxGap: 6 }
+    const all = hintRows(items, settings, view)
+    expect(all.map(row => row.gap)).toEqual([0, 0, 40, 8, 24, 0, 0])
+    expect(hintRows(items, settings, { ...view, ranges: [{ startLineNumber: 3, endLineNumber: 4 }] })).toEqual(all.slice(2, 4))
+  })
+
+  it('uses visual tab stops and caps both label columns at the space left before wrapping', () => {
+    const lines = ['\ta,\t-- id', '    amount,', '\tz -- long comment']
+    const items = [3, 11, 3].flatMap((column, i): QueryHintLabel[] => [
+      { ...label(i + 1, column, i === 1 ? 'bigint' : 'int'), kind: 'outputType', statementScope: 0 },
+      { ...label(i + 1, column, 'nullable'), kind: 'nullability', statementScope: 0 }
+    ])
+    const view = {
+      ...viewport, text: (line: number) => lines[line - 1],
+      offset: (line: number, column: number) => wrappedCells(lines[line - 1].slice(0, column - 1), 4, 2) * 8,
+      wrappingColumn: 40, wrapRoom: (text: string) => text === lines[2] ? 0 : 48
+    }
+    const settings = { ...appearance, align: 'statement' } as const
+    const rows = hintRows(items, settings, view)
+    expect(rows.map(row => row.gap)).toEqual([48, 8, 0])
+    expect(rows[0].spaces[1]).toBeUndefined()
+    expect(hintRows(items, settings, { ...view, wrappingColumn: -1 })[0].spaces[1]).toBe(21)
   })
 
   it('aligns consecutive outputs that share an anchor with nullability, never the separate ORDER BY', () => {
@@ -322,6 +351,38 @@ function fixture() {
 }
 
 describe('pinned Monaco hint rendering', () => {
+  it('excludes an earlier retiring label when aligning a new anchor on the same line', () => {
+    const { editor, model, input, owner } = fixture()
+    model.setValue('SELECT id, 1,\n       22\nFROM t')
+    const literals = [label(1, 13), label(2, 10)]
+    const previous = renderQueryHints(monaco, editor, input, owner, [label(1, 10), ...literals], appearance)!
+    const retained = previous.retainSurface()!
+    previous.dispose()
+    vi.spyOn(editor, 'getOffsetForColumn').mockImplementation((line, column) => line === 1 ? 550 : (column - 1) * 8)
+    renderQueryHints(monaco, editor, input, owner, literals, appearance, retained.surface)
+    const padded = model.getAllDecorations().filter(d => d.options.before?.attachedData === queryHintTag)
+    expect(padded.map(d => d.range.startLineNumber)).toEqual([1, 2])
+  })
+
+  it.each([false, true])('aligns short tab-indented outputs without changing line heights (wrap %s)', wrap => {
+    const { editor, model, input, owner } = fixture()
+    const text = 'SELECT\n\ta,\n    amount,\n\tb --' + 'x'.repeat(27) + '\nFROM t'
+    model.setValue(text)
+    model.updateOptions({ tabSize: 4 })
+    editor.updateOptions({ wordWrap: wrap ? 'wordWrapColumn' : 'off', wordWrapColumn: 40, fontSize: 16 })
+    editor.render(true)
+    const top = editor.getTopForLineNumber(5)
+    const items = [3, 11, 3].map((column, index): QueryHintLabel => ({
+      ...label(index + 2, column), kind: 'outputType', projection: 0, statementScope: 0
+    }))
+    renderQueryHints(monaco, editor, input, owner, items, { ...appearance, align: 'statement', style: 'softFill', fontSize: 12 })
+    editor.render(true)
+    const padded = model.getAllDecorations().filter(d => d.options.before?.attachedData === queryHintTag)
+    expect(padded.map(d => d.range.startLineNumber)).toEqual(wrap ? [2, 3] : [2, 3, 4])
+    expect(editor.getTopForLineNumber(5)).toBe(top)
+    expect(model.getValue()).toBe(text)
+  })
+
   it('separates open labels from compact SQL without doubling spaces at a shared anchor', () => {
     const { editor, model, input, owner, root } = fixture()
     const show = (text: string, first: HintStyle, second?: HintStyle, column = 9) => {
@@ -410,12 +471,41 @@ describe('pinned Monaco hint rendering', () => {
     expect(action.style.fontSize).toBe('13px')
     expect(model.getValue()).toBe(text)
     const rules = () => editor.getContainerDomNode().querySelector('style')?.textContent
-    expect(rules()).toContain('background-color: transparent')
+    expect(rules()).not.toContain('::before')
     editor.setSelection(model.getFullModelRange())
-    await vi.waitFor(() => expect(rules()).toContain('background-color: var(--varia-editor-background)'))
+    await vi.waitFor(() => expect(rules()).toContain('::before'))
     expect(editor.getSelection()?.equalsRange(model.getFullModelRange())).toBe(true)
     editor.setPosition({ lineNumber: 1, column: 1 })
-    await vi.waitFor(() => expect(rules()).toContain('background-color: transparent'))
+    await vi.waitFor(() => expect(rules()).not.toContain('::before'))
+  })
+
+  it('masks only selected anchors and their spacers across reversed and secondary selections', () => {
+    const { editor, model, input, owner, sibling } = fixture()
+    model.setValue('a,\nlongName,\nc\nFROM sample')
+    editor.setSelections([new monaco.Selection(4, 1, 3, 2), new monaco.Selection(1, 2, 2, 1)])
+    const items = [label(1, 2), label(2, 9), label(3, 2)]
+    renderQueryHints(monaco, editor, input, owner, items, { ...appearance, style: 'softFill' })
+    const injected = () => model.getAllDecorations().filter(d => d.options.after?.attachedData === queryHintTag)
+    const ids = injected().map(d => d.id)
+    const masked = () => {
+      const rules = editor.getContainerDomNode().querySelector('style')!.textContent
+      return injected().map(({ options }) => {
+        const key = options.after!.inlineClassName!.match(/query-hint-\d+-\d+/)![0]
+        if (options.before) expect(options.before.inlineClassName).toContain(key)
+        return rules.includes('.' + key + '::before')
+      })
+    }
+    expect(injected().some(d => d.options.before)).toBe(true)
+    expect(masked()).toEqual([true, false, true])
+    sibling.setSelection(model.getFullModelRange())
+    expect(masked()).toEqual([true, false, true])
+    editor.setSelection(new monaco.Selection(2, 1, 2, 10))
+    expect(masked()).toEqual([false, false, false])
+    editor.setSelection(new monaco.Selection(2, 1, 3, 1))
+    expect(masked()).toEqual([false, true, false])
+    editor.setPosition({ lineNumber: 3, column: 1 })
+    expect(masked()).toEqual([false, false, false])
+    expect(injected().map(d => d.id)).toEqual(ids)
   })
 
   it.each([
@@ -519,6 +609,61 @@ describe('pinned Monaco hint rendering', () => {
     expect(view.rendered).toBe(0)
     expect(input.getSnapshot()).toMatchObject({ visible: true, ariaLabel: 'Other' })
     expect(view.inspect()).toBe(false)
+  })
+
+  it('keeps keyboard column selection growing across hint updates in every view of the model', () => {
+    const { editor, sibling, model, input, owner } = fixture()
+    model.setValue('SELECT 1;\nSELECT 2;\nSELECT 3;\nSELECT 4;')
+    editor.setPosition({ lineNumber: 1, column: 2 })
+    sibling.setPosition({ lineNumber: 4, column: 3 })
+    const extend = (count: number) => {
+      editor.trigger('keyboard', 'cursorColumnSelectDown', {})
+      sibling.trigger('keyboard', 'cursorColumnSelectUp', {})
+      expect(editor.getSelections()).toHaveLength(count)
+      expect(sibling.getSelections()).toHaveLength(count)
+    }
+    extend(2)
+    const view = renderQueryHints(monaco, editor, input, owner, [label(2, 9)], appearance)!
+    expect(view.rendered).toBe(1)
+    extend(3)
+    view.dispose()
+    extend(4)
+    editor.trigger('keyboard', 'cursorColumnSelectUp', {})
+    editor.trigger('keyboard', 'cursorColumnSelectRight', {})
+    expect(editor.getSelections()?.map(range => model.getValueInRange(range))).toEqual(['E', 'E', 'E'])
+    renderQueryHints(monaco, editor, input, owner, [label(3, 9)], appearance)
+    editor.trigger('keyboard', 'cursorColumnSelectDown', {})
+    editor.trigger('keyboard', 'type', { text: 'X' })
+    expect(model.getValue()).toBe('SXLECT 1;\nSXLECT 2;\nSXLECT 3;\nSXLECT 4;')
+  })
+
+  it.each(['add', 'clear'])('preserves the SQL column when hints to the left of a rectangle change (%s)', change => {
+    const { editor, model, input, owner } = fixture()
+    const lines = ['SELECT 1, abcdef;', 'SELECT 2, abcdef;', 'SELECT 3, abcdef;']
+    model.setValue(lines.join('\n'))
+    const show = () => renderQueryHints(monaco, editor, input, owner, lines.map((_, i) => label(i + 1, 9)), appearance)!
+    const before = change === 'clear' ? show() : undefined
+    if (before) expect(before.rendered).toBe(3)
+    editor.setPosition({ lineNumber: 1, column: 14 })
+    editor.trigger('keyboard', 'cursorColumnSelectDown', {})
+    editor.trigger('keyboard', 'cursorColumnSelectRight', {})
+    if (before) before.dispose()
+    else show()
+    editor.trigger('keyboard', 'cursorColumnSelectDown', {})
+    expect(editor.getSelections()?.map(range => model.getValueInRange(range))).toEqual(['d', 'd', 'd'])
+    editor.trigger('keyboard', 'type', { text: 'X' })
+    expect(model.getValue()).toBe(lines.map(line => line.replace('d', 'X')).join('\n'))
+  })
+
+  it('restores deferred hints when the column selection ends', async () => {
+    const { editor, model, input, owner } = fixture()
+    model.setValue('SELECT 1, abcdef;\nSELECT 2, abcdef;')
+    editor.setPosition({ lineNumber: 2, column: 14 })
+    editor.trigger('keyboard', 'cursorColumnSelectUp', {})
+    const view = renderQueryHints(monaco, editor, input, owner, [label(1, 9)], appearance)!
+    expect(view.rendered).toBe(0)
+    editor.setPosition({ lineNumber: 1, column: 1 })
+    await vi.waitFor(() => expect(view.rendered).toBe(1))
   })
 
   it('protects the original multi-cursor edit and leaves composition alone', () => {

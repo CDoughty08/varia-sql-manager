@@ -12,7 +12,7 @@ namespace Varia.Backend.Language;
 /// QOL-06 statement &amp; scope resolver (<c>language.resolveStatement</c>) for both T-SQL (<see cref="SqlScript.Parse"/> +
 /// <see cref="TSql180Parser"/>) and GoogleSQL (<see cref="GoogleSqlScanner.ResolveStatement"/>).
 /// Isolates the enclosing statement at the 1-based caret, includes only pure, top-level, unconditional in-scope preambles
-/// (never crossing a <c>GO</c> boundary, never stripping control-flow/routine guards, and never replaying temp-table creation or DML),
+/// (never crossing a <c>GO</c> boundary, stripping control-flow guards or replaying writes outside a local table variable),
 /// and emits a compact bounded <see cref="LineMapSegment"/> list (max 256 segments).
 /// </summary>
 internal static class StatementScopeResolver
@@ -209,13 +209,16 @@ internal static class StatementScopeResolver
         var initialSpan = spans[primaryIndex];
         var caretOutsideInitial = ComparePos(docLine, docColumn, initialSpan.StartLine, initialSpan.StartColumn) < 0
             || ComparePos(docLine, docColumn, initialSpan.EndLine, initialSpan.EndColumn) > 0;
-        if (formatMode && caretOutsideInitial && onlyWsBeforeCaret)
+        if (caretOutsideInitial && (!formatMode || onlyWsBeforeCaret))
         {
             for (var i = 0; i < spans.Count; i++)
             {
                 if (spans[i].StartLine == docLine && spans[i].StartColumn >= docColumn)
                 {
-                    primaryIndex = i;
+                    // A leading semicolon in ;WITH is outside the span. A comment or
+                    // another statement on this line still belongs to the preceding gap.
+                    if (formatMode || IsStatementLinePrefix(batchSql, spans[i].StartOffset))
+                        primaryIndex = i;
                     break;
                 }
             }
@@ -281,28 +284,36 @@ internal static class StatementScopeResolver
         var tempTableDeclLines = new Dictionary<string, int>(earlierBatchTemps, StringComparer.OrdinalIgnoreCase);
         var tableVarDmlLines = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var unreplayableVarAssignLines = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var omitted = new OmittedStatementVisitor(batch.StartLine, unreplayableVarAssignLines);
         var impureDeclareLines = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var preambleInfos = new TsqlPreambleInfo[primaryIndex];
-        var latestUseIndex = -1;
+        var localTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // GOTO can skip a top-level INSERT or jump back and repeat it.
+        var allowLocalRows = primaryIndex > 0 && parseErrors.Count == 0 && primaryStmt is SelectStatement { Into: null }
+            && !primaryStmt.ScriptTokenStream.Any(t => t.TokenType == TSqlTokenType.GoTo)
+            && ReadOnlySqlValidator.InspectSubtree(primaryStmt, batch.StartLine).Count == 0;
 
         for (var i = 0; i < primaryIndex; i++)
         {
             if ((i & 0xFF) == 0) cancellationToken.ThrowIfCancellationRequested();
             var stmt = statements[i];
             RecordTempTableCreations(stmt, batch.StartLine, tempTableDeclLines);
-            RecordTableVarDml(stmt, batch.StartLine, tableVarDmlLines);
-
             var info = AnalyzePrecedingTsqlStatement(stmt, batch.StartLine);
+            if (allowLocalRows && stmt is DeclareTableVariableStatement table &&
+                IsPureFragment(table) && ReadOnlySqlValidator.InspectSubtree(table, batch.StartLine).Count == 0)
+                localTables.UnionWith(info.DeclaredOrAssignedVars);
+            if (localTables.Count > 0 && LocalTableInsert(stmt, localTables, batch.StartLine) is { } insert)
+                info = insert;
+            else
+                RecordTableVarDml(stmt, batch.StartLine, tableVarDmlLines);
             preambleInfos[i] = info;
 
-            if (info.Kind == TsqlPreambleKind.Use)
-                latestUseIndex = i;
-            else if (info.Kind == TsqlPreambleKind.None)
+            if (info.Kind == TsqlPreambleKind.None)
             {
                 if (stmt is DeclareVariableStatement declStmt)
                     RecordImpureDeclare(declStmt, batch.StartLine, impureDeclareLines);
                 else
-                    RecordUnreplayableVarAssignments(stmt, batch.StartLine, unreplayableVarAssignLines);
+                    stmt.Accept(omitted);
             }
         }
 
@@ -313,7 +324,6 @@ internal static class StatementScopeResolver
 
         if (includeBatchSetPreamble)
         {
-            if (latestUseIndex >= 0) included.Add(latestUseIndex);
             for (var i = 0; i < primaryIndex; i++)
             {
                 if (preambleInfos[i].Kind == TsqlPreambleKind.SessionSet)
@@ -330,7 +340,7 @@ internal static class StatementScopeResolver
         for (var i = 0; i < primaryIndex; i++)
         {
             var info = preambleInfos[i];
-            if (info.Kind is not (TsqlPreambleKind.DeclareVar or TsqlPreambleKind.DeclareTableVar or TsqlPreambleKind.PureSetVar))
+            if (info.Kind is not (TsqlPreambleKind.DeclareVar or TsqlPreambleKind.DeclareTableVar or TsqlPreambleKind.PureSetVar or TsqlPreambleKind.LocalInsert))
                 continue;
             foreach (var varName in info.DeclaredOrAssignedVars)
             {
@@ -366,6 +376,19 @@ internal static class StatementScopeResolver
             }
         }
 
+        // A declaration or fill may depend on the database in effect at that point,
+        // even when another USE precedes the read. Skip superseded, unused switches.
+        if (includeBatchSetPreamble)
+        {
+            var use = -1;
+            for (var i = 0; i < primaryIndex; i++)
+            {
+                if (preambleInfos[i].Kind == TsqlPreambleKind.Use) use = i;
+                else if (use >= 0 && included.Contains(i)) included.Add(use);
+            }
+            if (use >= 0) included.Add(use);
+        }
+
         // If a parse error sits before primarySpan and broke a preceding DECLARE/SET for any needed variable, fail closed.
         if (parseErrors.Count > 0 && parseErrors.Any(e => (batch.StartLine + Math.Max(1, e.Line) - 1) < primarySpan.StartLine))
         {
@@ -374,7 +397,7 @@ internal static class StatementScopeResolver
                 return FallbackBatch(batch, batchRange, batchLineCount, "Syntax error earlier in batch may affect variable declarations. Fix the syntax error, select text, or run the full batch.");
         }
 
-        // Fail closed whenever any needed variable or table variable has an impure DECLARE, unreplayable assignment, or DML population before the primary
+        // Fail closed whenever any needed variable or table variable has an impure DECLARE, unreplayable assignment, or other DML before the primary
         // so DML/queries never execute with stale, default, or empty variable state.
         var refusalReasons = new List<string>();
         foreach (var varName in neededVars.OrderBy(v => v, StringComparer.OrdinalIgnoreCase))
@@ -386,6 +409,10 @@ internal static class StatementScopeResolver
             else if (unreplayableVarAssignLines.TryGetValue(varName, out var assignLine))
                 AddNote(refusalReasons, $"Cannot isolate statement: {varName} is assigned dynamically at line {assignLine} (not replayed). Run the full batch or select the statements to execute.");
         }
+        // An omitted conditional SET can change even a literal fill, e.g. DATEFORMAT for a date column.
+        if (omitted.SessionChangeLine is { } changeLine && included.Any(i => preambleInfos[i].Kind == TsqlPreambleKind.LocalInsert))
+            AddNote(refusalReasons, $"Cannot isolate statement: a session change at line {changeLine} can affect the table variable. Run the full batch or select the statements to execute.");
+
         // Fail closed when a batch-level runtime session SET (e.g. SET ROWCOUNT @@ROWCOUNT, SET DATEFIRST @@ROWCOUNT)
         // depends on a query or stateful session value and cannot be safely replayed or omitted.
         if (includeBatchSetPreamble)
@@ -427,7 +454,7 @@ internal static class StatementScopeResolver
 
         var sortedIncluded = included.OrderBy(idx => idx).ToList();
         var preambleRanges = new List<StatementRange>(sortedIncluded.Count);
-        int declareCount = 0, setCount = 0, useCount = 0;
+        int declareCount = 0, setCount = 0, useCount = 0, insertCount = 0;
         foreach (var idx in sortedIncluded)
         {
             var span = spans[idx];
@@ -436,11 +463,13 @@ internal static class StatementScopeResolver
                 TsqlPreambleKind.DeclareVar or TsqlPreambleKind.DeclareTableVar => "DECLARE",
                 TsqlPreambleKind.PureSetVar or TsqlPreambleKind.SessionSet => "SET",
                 TsqlPreambleKind.Use => "USE",
+                TsqlPreambleKind.LocalInsert => "INSERT",
                 _ => "PREAMBLE"
             };
             if (preambleInfos[idx].Kind is TsqlPreambleKind.DeclareVar or TsqlPreambleKind.DeclareTableVar) declareCount++;
             else if (preambleInfos[idx].Kind is TsqlPreambleKind.PureSetVar or TsqlPreambleKind.SessionSet) setCount++;
             else if (preambleInfos[idx].Kind == TsqlPreambleKind.Use) useCount++;
+            else if (preambleInfos[idx].Kind == TsqlPreambleKind.LocalInsert) insertCount++;
             preambleRanges.Add(new StatementRange(span.StartLine, span.StartColumn, span.EndLine, span.EndColumn, kind));
         }
 
@@ -470,7 +499,7 @@ internal static class StatementScopeResolver
                 [$"Cannot isolate statement: preamble exceeded {QueryMessages.MaxLineMapSegments} segments. Select the statements to execute or run the full batch."]);
 
         var primaryRange = new StatementRange(primarySpan.StartLine, primarySpan.StartColumn, primarySpan.EndLine, primarySpan.EndColumn, StatementKindLabel(primaryStmt));
-        var summary = FormatSummary(primaryRange, declareCount, setCount, useCount, 0, 0);
+        var summary = FormatSummary(primaryRange, declareCount, setCount, useCount, 0, 0, insertCount);
 
         return new ResolveStatementResult(
             Providers.SqlServer,
@@ -534,7 +563,8 @@ internal static class StatementScopeResolver
         int setCount,
         int useCount,
         int tempFuncCount,
-        int tempTableCount)
+        int tempTableCount,
+        int insertCount = 0)
     {
         var lines = primaryRange.StartLine == primaryRange.EndLine
             ? $"Line {primaryRange.StartLine.ToString(CultureInfo.InvariantCulture)}"
@@ -544,6 +574,7 @@ internal static class StatementScopeResolver
         if (declareCount > 0) extras.Add($"+{declareCount.ToString(CultureInfo.InvariantCulture)} DECLARE");
         if (setCount > 0) extras.Add($"+{setCount.ToString(CultureInfo.InvariantCulture)} SET");
         if (useCount > 0) extras.Add($"+{useCount.ToString(CultureInfo.InvariantCulture)} USE");
+        if (insertCount > 0) extras.Add($"+{insertCount.ToString(CultureInfo.InvariantCulture)} INSERT");
         if (tempFuncCount > 0) extras.Add($"+{tempFuncCount.ToString(CultureInfo.InvariantCulture)} TEMP FUNCTION");
         if (tempTableCount > 0) extras.Add($"+{tempTableCount.ToString(CultureInfo.InvariantCulture)} TEMP TABLE");
 
@@ -973,6 +1004,13 @@ internal static class StatementScopeResolver
         }, cancellationToken).ConfigureAwait(false);
     }
 
+    private static bool IsStatementLinePrefix(string text, int startOffset)
+    {
+        for (var i = startOffset - 1; i >= 0 && text[i] is not ('\r' or '\n'); i--)
+            if (text[i] != ';' && !char.IsWhiteSpace(text[i])) return false;
+        return true;
+    }
+
     private static bool IsOnlyWhitespaceBeforeColumn(string text, int relLine, int column)
     {
         if (column <= 1) return true;
@@ -1001,7 +1039,7 @@ internal static class StatementScopeResolver
         {
             var s = spans[i];
             if (ComparePos(docLine, column, s.StartLine, s.StartColumn) >= 0
-                && ComparePos(docLine, column, s.EndLine, s.EndColumn) <= 0)
+                && ComparePos(docLine, column, s.EndLine, s.EndColumn) < 0)
                 return i;
             if (ComparePos(s.StartLine, s.StartColumn, docLine, column) <= 0)
                 preceding = i;
@@ -1050,12 +1088,24 @@ internal static class StatementScopeResolver
         return idx <= stmt.LastTokenIndex && string.Equals(tokens[idx].Text, keyword, StringComparison.OrdinalIgnoreCase);
     }
 
-    private enum TsqlPreambleKind : byte { None, DeclareVar, DeclareTableVar, PureSetVar, SessionSet, ImpureSessionSet, Use }
+    private enum TsqlPreambleKind : byte { None, DeclareVar, DeclareTableVar, LocalInsert, PureSetVar, SessionSet, ImpureSessionSet, Use }
 
     private sealed record TsqlPreambleInfo(
         TsqlPreambleKind Kind,
         HashSet<string> DeclaredOrAssignedVars,
         HashSet<string> ReferencedVars);
+
+    // Only rebuild rows in a newly declared table variable for a read. Every other write
+    // still reaches RecordTableVarDml, even when the same table also has a safe insert.
+    private static TsqlPreambleInfo? LocalTableInsert(TSqlStatement stmt, HashSet<string> tables, int batchStartLine)
+    {
+        if (stmt is not InsertStatement { WithCtesAndXmlNamespaces: null, OptimizerHints.Count: 0, InsertSpecification:
+            { Target: VariableTableReference { Variable.Name: { } name }, OutputClause: null, OutputIntoClause: null,
+                TopRowFilter: null, InsertSource: ValuesInsertSource { IsDefaultValues: false } rows } }
+            || !tables.Contains(name) || !IsPureFragment(rows)
+            || ReadOnlySqlValidator.InspectSubtree(rows, batchStartLine).Count != 0) return null;
+        return new(TsqlPreambleKind.LocalInsert, new(StringComparer.OrdinalIgnoreCase) { name }, CollectReferencedVariables(rows));
+    }
 
     private static TsqlPreambleInfo AnalyzePrecedingTsqlStatement(TSqlStatement stmt, int batchStartLine)
     {
@@ -1170,7 +1220,7 @@ internal static class StatementScopeResolver
 
     private static readonly HashSet<string> StatefulSessionFunctions = new(StringComparer.OrdinalIgnoreCase)
     {
-        "SCOPE_IDENTITY", "IDENT_CURRENT", "ROWCOUNT_BIG",
+        "SCOPE_IDENTITY", "IDENT_CURRENT", "ROWCOUNT_BIG", "RAND",
         "ERROR_NUMBER", "ERROR_MESSAGE", "ERROR_STATE", "ERROR_SEVERITY", "ERROR_LINE", "ERROR_PROCEDURE",
         "XACT_STATE", "SESSION_CONTEXT", "CONTEXT_INFO", "CURSOR_STATUS", "CURRENT_TRANSACTION_ID"
     };
@@ -1338,10 +1388,27 @@ internal static class StatementScopeResolver
     {
         var visitor = new TableVarDmlVisitor(batchStartLine, dmlLines);
         stmt.Accept(visitor);
+        // A writable CTE or derived table can hide the target behind more than one alias.
+        // Do not rebuild a table from just its earlier inserts when it could be that target.
+        if (visitor.HasIndirectTarget && visitor.HasDerivedSource && visitor.Tables is { } tables)
+            foreach (var name in tables)
+                dmlLines.TryAdd(name, batchStartLine + Math.Max(1, stmt.StartLine) - 1);
     }
 
     private sealed class TableVarDmlVisitor(int batchStartLine, Dictionary<string, int> dmlLines) : TSqlFragmentVisitor
     {
+        public bool HasIndirectTarget { get; private set; }
+        public bool HasDerivedSource { get; private set; }
+        public HashSet<string>? Tables { get; private set; }
+
+        public override void Visit(CommonTableExpression node) => HasDerivedSource = true;
+        public override void Visit(QueryDerivedTable node) => HasDerivedSource = true;
+        public override void Visit(VariableTableReference node)
+        {
+            if (node.Variable?.Name is { Length: > 0 } name)
+                (Tables ??= new(StringComparer.OrdinalIgnoreCase)).Add(name);
+        }
+
         private void RecordTarget(TableReference? target, FromClause? fromClause, int startLine)
         {
             var docLine = batchStartLine + Math.Max(1, startLine) - 1;
@@ -1350,13 +1417,11 @@ internal static class StatementScopeResolver
                 dmlLines.TryAdd(v.Variable.Name, docLine);
                 return;
             }
+            if (target is NamedTableReference { SchemaObject.Identifiers.Count: 1 }) HasIndirectTarget = true;
             if (target is NamedTableReference named && fromClause is not null
                 && named.SchemaObject?.BaseIdentifier?.Value is { Length: > 0 } targetAlias)
             {
-                var resolver = new AliasedTableVarFinder(targetAlias);
-                fromClause.Accept(resolver);
-                if (resolver.VariableName is { Length: > 0 } resolvedName)
-                    dmlLines.TryAdd(resolvedName, docLine);
+                fromClause.Accept(new AliasedTableVarFinder(targetAlias, docLine, dmlLines));
             }
         }
 
@@ -1365,20 +1430,21 @@ internal static class StatementScopeResolver
         public override void Visit(DeleteSpecification node) => RecordTarget(node.Target, node.FromClause, node.StartLine);
         public override void Visit(MergeSpecification node) => RecordTarget(node.Target, null, node.StartLine);
         public override void Visit(OutputIntoClause node) => RecordTarget(node.IntoTable, null, node.StartLine);
+        public override void Visit(ReceiveStatement node) => RecordTarget(node.Into, null, node.StartLine);
     }
 
-    private sealed class AliasedTableVarFinder(string targetAlias) : TSqlFragmentVisitor
+    private sealed class AliasedTableVarFinder(string targetAlias, int docLine, Dictionary<string, int> dmlLines) : TSqlFragmentVisitor
     {
-        public string? VariableName { get; private set; }
+        // An alias in an EXISTS predicate can shadow a later target in the outer FROM.
+        public override void ExplicitVisit(QuerySpecification node) { }
 
         public override void Visit(VariableTableReference node)
         {
-            if (VariableName is null
-                && node.Alias?.Value is { Length: > 0 } alias
+            if (node.Alias?.Value is { Length: > 0 } alias
                 && string.Equals(alias, targetAlias, StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrEmpty(node.Variable?.Name))
             {
-                VariableName = node.Variable.Name;
+                dmlLines.TryAdd(node.Variable.Name, docLine);
             }
         }
     }
@@ -1392,14 +1458,18 @@ internal static class StatementScopeResolver
         }
     }
 
-    private static void RecordUnreplayableVarAssignments(TSqlStatement stmt, int batchStartLine, Dictionary<string, int> assignLines)
+    private sealed class OmittedStatementVisitor(int batchStartLine, Dictionary<string, int> assignLines) : TSqlFragmentVisitor
     {
-        var visitor = new UnreplayableVarAssignVisitor(batchStartLine, assignLines);
-        stmt.Accept(visitor);
-    }
+        public int? SessionChangeLine { get; private set; }
 
-    private sealed class UnreplayableVarAssignVisitor(int batchStartLine, Dictionary<string, int> assignLines) : TSqlFragmentVisitor
-    {
+        public override void Visit(TSqlStatement node)
+        {
+            if (SessionChangeLine is null && node is not SetVariableStatement &&
+                (node is UseStatement or ExecuteAsStatement or RevertStatement ||
+                    StartsWithKeyword(node, "SET") || StartsWithKeyword(node, "SETUSER")))
+                SessionChangeLine = batchStartLine + Math.Max(1, node.StartLine) - 1;
+        }
+
         public override void Visit(DeclareVariableElement node)
         {
             if (!string.IsNullOrEmpty(node.VariableName?.Value))

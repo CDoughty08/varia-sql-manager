@@ -262,6 +262,28 @@ describe('Query Hints in Tools › Options', () => {
     expect(update).not.toHaveBeenCalled()
   })
 
+  it('shares alignment and its gap across General and Appearance, with one saved change per setting', async () => {
+    const { update } = await mount('general', { [align]: 'off' })
+    expect(field(align)?.value).toBe('off')
+    expect(field(gap)).toBeNull()
+    await enter(field(align)!, 'editor')
+    await enter(field(gap)!, '12')
+    await page('appearance')
+    expect(field(align)?.value).toBe('editor')
+    expect(field(gap)?.value).toBe('12')
+    await enter(field(align)!, 'projection')
+    await page('general')
+    expect(field(align)?.value).toBe('projection')
+    await click(button('Reset Page'))
+    expect(field(align)?.value).toBe('statement')
+    expect(field(gap)?.value).toBe('20')
+    await enter(field(gap)!, '15')
+    await click(button('Modified (2)'))
+    for (const key of [align, gap]) expect(host.querySelectorAll(`[data-setting="${key}"]`)).toHaveLength(1)
+    await click(button('Apply'))
+    expect(update).toHaveBeenCalledExactlyOnceWith({ [align]: null, [gap]: 15 }, { [align]: 'off', [gap]: 20 })
+  })
+
   it('uses the same dependent rows in Search, Modified and Appearance and never blocks Apply on a hidden number', async () => {
     const { update } = await mount('appearance', { [align]: 'off' })
     expect([...field(align)!.querySelectorAll('option')].map(option => [option.value, option.textContent])).toEqual([

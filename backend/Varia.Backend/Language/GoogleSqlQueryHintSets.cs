@@ -50,7 +50,8 @@ internal sealed partial class GoogleSqlQueryHints
     {
         // The outer projection may still use a direct, named list even when this body
         // has no bindable inputs. Do not open a partial scope or give it a declaration ID.
-        if (request.WantsStars && definition is { Kind: "cte" or "derived" or null } &&
+        if ((request.WantsStars || Projects && definition?.Kind == "derived") &&
+            definition is { Kind: "cte" or "derived" or null } &&
             query is GoogleSqlSelectExpression local && NeedsShapeOnly(local) && Shape(local) is { } columns)
         {
             definition.Unknown = true;
