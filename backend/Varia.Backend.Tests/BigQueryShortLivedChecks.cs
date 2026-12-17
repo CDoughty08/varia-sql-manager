@@ -255,10 +255,11 @@ internal static class BigQueryShortLivedChecks
             && Hits(held, heldId, "customers") == 1 && held.RelistOf(heldId).Count == 0 && relisted.ShortLivedLeftOut == 1,
             $"a hydrate of a held table re-created short-lived marks its dataset, and the next stale-only build leaves it out ({listedBefore}, {replaced.Outcomes[0].Status}, {marked}, {queuedReplaced}, {relisted.ShortLivedLeftOut})");
 
-        // A held table altered to expire within a day of its creation, read by Properties: nothing is queued, but its dataset is
-        // marked to be listed again, as a hydrate's is.
+        // A held table altered to expire within a day of its creation, read by Properties: its schema and creation are as indexed
+        // and expiration is in no digest, so its details match the held ones. Nothing is queued, but its dataset is marked to be
+        // listed again, as a hydrate's is.
         heldSource.Projects[Billing]["sales"] = [new Item("TABLE", "customers", Created, Expires: Created + Hour), new Item("TABLE", "orders", Created + Hour, Expires: Created + 2 * Hour)];
-        held.TableRead(heldId, Billing, "sales", "customers", Temporary());
+        held.TableRead(heldId, Billing, "sales", "customers", await heldSource.TableAsync(heldId, Billing, "sales", "customers", CancellationToken.None));
         var propertiesMarked = held.RelistOf(heldId).Contains((Billing, "sales"));
         var propertiesQueued = held.PendingDetailsCount;
         var listedAgain = (await held.IndexBigQueryAsync(new ObjectIndexArgs(heldId, Guid.NewGuid().ToString(), Stale: true), heldSource, CancellationToken.None)).Status;
