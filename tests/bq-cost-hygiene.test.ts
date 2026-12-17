@@ -317,6 +317,57 @@ describe('BigQuery free Cost-Hygiene analyzer (Section 6.3)', () => {
     expect(filtered).toEqual([])
   })
 
+  it('keeps wide-table warnings but only offers edits for supported star shapes', async () => {
+    const catalog = makeLookup({
+      'proj.ds.a': { object: { name: 'a', kind: 'bqTable', detailed: true, bytes: 100 * MiB }, columns: wideColumns },
+      'proj.ds.b': { object: { name: 'b', kind: 'bqTable', detailed: true }, columns: ['event_date', 'k'] },
+      'proj.ds.c': { object: { name: 'c', kind: 'bqTable', detailed: true }, columns: ['k'] },
+      'proj.other.a': { object: { name: 'a', kind: 'bqTable', detailed: true }, columns: ['other_id'] }
+    })
+    const nested = ' FROM proj.ds.a CROSS JOIN (proj.ds.b JOIN proj.ds.c USING (k))'
+    for (const [sql, editable] of [
+      ['SELECT *' + nested, false],
+      ['SELECT a.*' + nested, true],
+      ['SELECT * FROM proj.ds.a JOIN proj.ds.b USING (event_date)', true],
+      ['SELECT * REPLACE () FROM proj.ds.a', false],
+      ['SELECT * REPLACE (1 AS tenant_id) FROM proj.ds.a', true],
+      ['SELECT * FROM proj.ds.a CROSS JOIN proj.other.a', false],
+      ['SELECT * FROM proj.ds.a AS x CROSS JOIN proj.other.a AS y', true]
+    ] as const) {
+      const hints = await analyzeBigQueryCostHygiene(sql, {}, catalog)
+      expect(hints.map(h => [h.code, !!h.starSite]), sql).toEqual([['select-star-wide', editable]])
+    }
+  })
+
+  it('distinguishes implicit UNNEST from a same-named wide catalog table', async () => {
+    const catalog = makeLookup({
+      'proj.ds.sales': { object: { name: 'sales', kind: 'bqTable', detailed: true }, columns: ['items', 'items.id', 'items.price'] },
+      'proj.sales.items': { object: { name: 'items', kind: 'bqTable', detailed: true, bytes: 100 * MiB }, columns: wideColumns }
+    })
+    for (const [source, editable] of [
+      ['proj.ds.sales', false], ['proj.ds.sales AS SaLeS', false],
+      ['proj.ds.sales AS `sal\\x65s`', false], ['proj.ds.sales AS orders', true]
+    ] as const) {
+      for (const sql of [
+        `SELECT i.* FROM ${source}, sales.items AS i`,
+        `SELECT ARRAY(SELECT AS STRUCT i.* FROM sales.items AS i) FROM ${source}`
+      ]) {
+        const hints = await analyzeBigQueryCostHygiene(sql, { project: 'proj' }, catalog)
+        expect(hints.map(h => [h.code, !!h.starSite]), sql).toEqual(editable ? [['select-star-wide', true]] : [])
+      }
+    }
+  })
+
+  it('limits the wide advisory to the unambiguous statement after an escaped identifier', async () => {
+    const catalog = makeLookup({
+      'proj.ds.orx64ers': { object: { name: 'orx64ers', kind: 'bqTable', detailed: true, bytes: 100 * MiB }, columns: wideColumns }
+    })
+    const sql = 'SELECT * FROM `proj.ds.or\\x64ers`; SELECT * FROM `proj.ds.orx64ers`'
+    const hints = await analyzeBigQueryCostHygiene(sql, { project: 'proj' }, catalog)
+    expect(hints.map(h => [h.code, !!h.starSite])).toEqual([['select-star-wide', true]])
+    expect(hints[0].span.start).toBe(sql.lastIndexOf('*'))
+  })
+
   it('skips struct wildcards (payload.*) and small tables below byte thresholds', async () => {
     const structSql = 'SELECT payload.* FROM analytics.events WHERE event_date = "2026-01-01"'
     const structHints = await analyzeBigQueryCostHygiene(structSql, { project: 'proj', dataset: 'analytics' }, lookup)

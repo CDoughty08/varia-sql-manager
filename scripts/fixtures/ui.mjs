@@ -634,9 +634,31 @@ export const editorSurface = scope => scope.locator('.monaco-editor[role="code"]
 export const editorTextbox = scope => editorSurface(scope).locator('[role="textbox"]')
 export const editorViewLines = scope => editorSurface(scope).locator('.view-lines')
 export const queryHintLabels = scope => editorViewLines(scope).locator('.query-hint-inline')
+export const queryHintSeams = scope => queryHintLabels(scope).evaluateAll(parts => parts.slice(1).map((span, index) => {
+  const before = parts[index]
+  return {
+    gap: span.getBoundingClientRect().left - before.getBoundingClientRect().right,
+    radius: [getComputedStyle(before).getPropertyValue('--hint-right-radius').trim(),
+      getComputedStyle(span).getPropertyValue('--hint-left-radius').trim()],
+    margin: getComputedStyle(span).marginInlineStart
+  }
+}))
 const traceStyles = { background: '.query-hint-trace-background', outline: '.query-hint-trace-outline', underline: '.query-hint-trace-underline' }
 export const queryTraceHighlights = (scope, style) => editorSurface(scope).locator(traceStyles[style])
 export const queryHintActions = scope => editorSurface(scope).locator('.query-hint-action')
+export const queryHintPlan = page => page.locator('[data-bq-plan-tab]').getByTestId('bq-plan-viewer')
+export function queryHintParameter(page) {
+  const dialog = page.getByRole('dialog', { name: 'BigQuery Query Parameters', exact: true })
+  return {
+    chip: queryBar(page).getByRole('button', { name: /^Parameters \(1\)/ }),
+    dialog, type: dialog.getByLabel('Type for @input', { exact: true }),
+    value: dialog.getByLabel('Value for @input', { exact: true }),
+    array: dialog.getByLabel('ARRAY for @input', { exact: true }),
+    positionalType: dialog.getByLabel('Type for ?1', { exact: true }),
+    positionalValue: dialog.getByLabel('Value for ?1', { exact: true }),
+    close: dialog.getByRole('button', { name: 'Close', exact: true })
+  }
+}
 export const queryHintPlanHistory = page => page.getByRole('region', { name: 'Retained plans', exact: true })
 export const queryHintHistory = page => page.getByRole('region', { name: 'Local Query History', exact: true })
 export function starExpansionNotice(page, count) {
@@ -654,6 +676,7 @@ export function queryRunCost(page) {
   return { dialog, approve: dialog.getByRole('button', { name: 'Run', exact: true }) }
 }
 export const queryHintJobDetails = page => page.getByRole('region', { name: 'Job details', exact: true })
+export const queryHintJobStatements = (page, verb) => queryHintJobDetails(page).getByRole('button', named(verb + ' statements in grid'))
 export const queryHintOverflow = scope => editorSurface(scope).locator('.query-hint-overflow')
 export const queryHintMenuItem = (page, name) => openMenus(page).getByRole('menuitem', { name, exact: true })
 /** Options may open in a separate OS window. Scope tree pages and settings by their stable IDs, including Search. */
@@ -663,6 +686,10 @@ export function queryHintOptions(window) {
     dialog, heading: optionsHeading(dialog),
     page: id => dialog.locator(`[data-page="textEditor.queryHints.${id}"]`),
     control: id => dialog.locator(`[data-setting="textEditor.queryHints.${id}"]`),
+    hintKind: dialog.getByRole('combobox', { name: 'Hint to customize', exact: true }),
+    appearance: dialog.getByRole('group', { name: 'Customize a hint', exact: true }),
+    hintPreview: type => dialog.locator(`[data-hint-preview="${type}"]`),
+    themePreview: name => dialog.getByRole('group', { name: name + ' preview', exact: true }),
     button: name => dialog.getByRole('button', { name, exact: true }),
     preset: dialog.getByRole('combobox', { name: 'Visibility preset', exact: true }),
     preview: dialog.getByRole('table', { name: 'Preset preview', exact: true }),

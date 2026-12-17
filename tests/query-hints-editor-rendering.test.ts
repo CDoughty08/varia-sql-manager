@@ -8,10 +8,12 @@ import { queryHintTestHook } from '../src/renderer/src/editor/query-hint-test'
 import { QuickInputService } from '../src/renderer/src/quickinput/QuickInputService'
 import { alpha, composite, contrast, hexColor } from '../src/shared/theme/color'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
+import { editorHintAppearance, formatHint, queryHintColors, resolveHintAppearance } from '../src/shared/theme/query-hints'
+import { hintStyles, type HintAppearanceId, type HintStyle } from '../src/shared/settings/query-hint-appearance'
 import { loadMonaco, type LoadedMonaco } from './fixtures/monaco-runtime'
 
 const appearance: QueryHintAppearance = {
-  align: true, maxGap: 20, brackets: true, labels: 3, actionCap: 2, maxWidth: 280, hideCaret: false,
+  align: 'projection', maxGap: 20, style: 'brackets', labels: 3, actionCap: 2, maxWidth: 280, hideCaret: false,
   fontSize: 11, opacity: 85, hover: true
 }
 const label = (line: number, column = 2, name = 'int'): QueryHintLabel =>
@@ -19,10 +21,51 @@ const label = (line: number, column = 2, name = 'int'): QueryHintLabel =>
 const viewport = {
   ranges: [{ startLineNumber: 1, endLineNumber: 101 }], width: 780, spaceWidth: 8, wrappingColumn: -1,
   text: (line: number) => ['a,', 'b AS [字], -- output', ', c'][line - 1] ?? 'x',
-  offset: (_: number, column: number) => (column - 1) * 8
+  offset: (_: number, column: number) => (column - 1) * 8,
+  labelWidth: (item: QueryHintLabel) => (item.label.length + 2) * 7,
+  leadingWidth: (_: QueryHintLabel) => 7, hashComments: false
 }
 
 describe('query hint layout', () => {
+  it.each(['light', 'dark'] as const)('keeps all default %s labels readable over their Soft fill', type => {
+    const { colors } = resolveBuiltin(type)
+    const canvas = hexColor(colors['editor.background'])
+    for (const kind of Object.keys(queryHintColors) as HintAppearanceId[]) {
+      const defaults = resolveHintAppearance(kind, {})
+      expect(defaults).toMatchObject({ style: 'softFill', fontSize: 12, opacity: 85 })
+      const ink = hexColor(colors[`editorHint.${kind}`])
+      expect(ink).toEqual(hexColor(queryHintColors[kind][type]))
+      const fill = composite(alpha(ink, 9), canvas)
+      expect(contrast(alpha(ink, defaults.opacity), fill), kind).toBeGreaterThanOrEqual(4.5)
+      for (const key of ['editor.background', 'editor.lineHighlightBackground'] as const) {
+        const surface = composite(hexColor(colors[key]), canvas)
+        expect(contrast(alpha(ink, defaults.opacity), surface), kind).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+  })
+
+  it('inherits size, opacity and style independently and rejects CSS in a colour slot', () => {
+    const values = {
+      'textEditor.queryHints.appearance.style': 'middleDot',
+      'textEditor.queryHints.appearance.fontSize': 16,
+      'textEditor.queryHints.appearance.opacity': 91,
+      'textEditor.queryHints.outputType.appearance.style': 'angleMarks',
+      'textEditor.queryHints.outputType.appearance.fontSize': '13',
+      'textEditor.queryHints.outputType.appearance.darkColor': '#aedce8',
+      'textEditor.queryHints.outputType.appearance.lightColor': '#ecdded}body{display:none}'
+    } as const
+    expect(resolveHintAppearance('outputType', values)).toMatchObject({
+      fontSize: 13, opacity: 91, style: 'angleMarks', darkColor: '#aedce8', lightColor: queryHintColors.outputType.light
+    })
+    const ink = editorHintAppearance('outputType', values).color
+    expect(ink).not.toContain('body')
+    expect(ink).toContain('#aedce8')
+    expect(ink).toContain('var(--varia-editorHint-outputType')
+    expect(resolveHintAppearance('ordinal', values)).toMatchObject({ style: 'middleDot', opacity: 91, fontSize: 16 })
+    expect((Object.keys(hintStyles) as HintStyle[]).map(style => formatHint('int', style)))
+      .toEqual(['int', '· int', '⟨int⟩', 'int', '[int]'])
+  })
+
   it('uses measured positions after a trailing comma, stays before comments and keeps leading commas with their own expression', () => {
     const items = [label(1), label(2, 9), label(3, 4)]
     expect(items.map(item => hintColumn(viewport.text(item.line), item))).toEqual([3, 10, 4])
@@ -30,13 +73,146 @@ describe('query hint layout', () => {
     expect(hintColumn('a -- ,', items[0])).toBe(2)
     expect(hintColumn('a /* , */', items[0])).toBe(2)
     const view = { ...viewport, offset: (line: number, column: number) => viewport.offset(line, column) + (line === 2 ? 8 : 0) }
-    expect(hintRows(items, appearance, view).map(row => row.gap)).toEqual([64, 0, 56])
+    expect(hintRows(items, appearance, view).map(row => row.gap)).toEqual([72, 8, 64])
+    expect(hintRows(items, { ...appearance, maxGap: 8 }, view).map(row => row.gap)).toEqual([64, 0, 56])
     for (const override of [{ width: 160 }, { wrappingColumn: 60 }, { text: () => '\titem' }]) {
       expect(hintRows(items, appearance, { ...view, ...override }).map(row => row.gap)).toEqual([0, 0, 0])
     }
     expect(hintRows(items, { ...appearance, maxGap: 3 }, view).map(row => row.gap)).toEqual([0, 0, 0])
     expect(hintRows([items[0], { ...items[1], projection: 2 }, items[2]], appearance, view).map(row => row.gap)).toEqual([0, 0, 0])
     expect(hintRows([items[0], label(2), ...items.slice(1)], appearance, view).map(row => row.gap)).toEqual([0, 0, 0])
+  })
+
+  it('aligns consecutive outputs that share an anchor with nullability, never the separate ORDER BY', () => {
+    const items = [
+      label(1, 2, 'tinyint'), label(2, 2, 'varchar(64)'), label(2, 2, 'nullable'),
+      label(3, 4, 'decimal(12,2)'), label(3, 4, 'nullable'), { ...label(4, 11, 'b'), projection: undefined }
+    ]
+    const view = { ...viewport, text: (line: number) => ['a,', 'b,', 'cde', 'ORDER BY 2'][line - 1] }
+    const rows = hintRows(items, appearance, view)
+    expect(rows.map(row => row.gap)).toEqual([16, 16, 8, 0])
+    expect(rows.map(row => row.labels.length)).toEqual([1, 2, 2, 1])
+    expect(hintRows(items, { ...appearance, align: 'off' }, view).map(row => row.gap)).toEqual([0, 0, 0, 0])
+    const mixed = items.map((item, i) => i === 2 ? { ...item, projection: 2 } : item)
+    expect(hintRows(mixed, appearance, view).map(row => row.gap)).toEqual([0, 0, 0, 0])
+  })
+
+  it.each(['projection', 'statement', 'editor'] as const)('checks every inline owner before the %s label cap', align => {
+    const settings = { ...appearance, align, labels: 1 }
+    const view = { ...viewport, text: (line: number) => line === 1 ? 'amount,' : 'a;' }
+    const first: QueryHintLabel = { ...label(1, 7), kind: 'outputType', statementScope: 0 }
+    const second: QueryHintLabel = { ...label(2), kind: 'outputType', statementScope: 0, priority: 90 }
+    const operand: QueryHintLabel = { ...label(2), kind: 'implicitConversion', projection: undefined, priority: 10 }
+    expect(hintColumn('a;', operand)).toBe(2)
+    expect(hintColumn('a;', second)).toBe(3)
+    expect(hintRows([first, second], settings, view).map(row => row.gap)).toEqual([8, 48])
+    for (const peer of [operand, { ...operand, projection: 1 }, { ...operand, statementScope: 0 }]) {
+      const rows = hintRows([first, second, peer], settings, view)
+      expect(rows.map(row => row.gap)).toEqual([0, 0])
+      expect(rows[1].labels).toEqual([second])
+      expect(rows[1].overflow).toEqual([peer])
+    }
+    const argument: QueryHintLabel = { ...operand, kind: 'argument', column: 6 }
+    const call = { ...second, column: 7 }
+    const rows = hintRows([first, argument, call], settings, { ...view, text: line => line === 1 ? 'amount,' : 'ABS(1)' })
+    expect(rows.map(row => row.gap)).toEqual([0, 0])
+    expect(rows[1].overflow).toEqual([argument])
+  })
+
+  it('keeps a pair of hints compact when alignment would push the second one offscreen', () => {
+    const items = [label(1, 31, 'varchar(64)'), label(1, 31, 'nullable'), label(2, 41)]
+    const settings = { ...appearance, maxWidth: 100 }
+    const narrow = { ...viewport, width: 440, text: (line: number) => 'a'.repeat(line === 1 ? 30 : 40) }
+    expect(hintRows(items, settings, narrow).map(row => row.gap)).toEqual([0, 0])
+    expect(hintRows(items, { ...settings, labels: 1 }, narrow).map(row => row.gap)).toEqual([88, 8])
+    expect(hintRows(items, settings, { ...narrow, width: 510 }).map(row => row.gap)).toEqual([88, 8])
+  })
+
+  it('aligns the first drawable label and ignores sites whose labels all overflow', () => {
+    const settings = { ...appearance, align: 'statement', style: 'softFill', maxWidth: 40 } as const
+    const items: QueryHintLabel[] = [
+      { ...label(1, 31), kind: 'outputType', statementScope: 0 },
+      { ...label(2), kind: 'outputType', statementScope: 0 },
+      { ...label(2, 2, '?'), kind: 'nullability', statementScope: 0 },
+      { ...label(3, 11, 'b'), kind: 'ordinal', projection: undefined, statementScope: 0 }
+    ]
+    const leadingWidth = (item: QueryHintLabel) => item.kind === 'outputType' ? 18 : 6
+    const view = {
+      ...viewport, text: (line: number) => ['a'.repeat(30) + ',', 'b', 'ORDER BY 2'][line - 1], leadingWidth,
+      labelWidth: (item: QueryHintLabel) => {
+        const width = leadingWidth(item)
+        const text = inlineLabel(item.label, settings, value => value.length * width)
+        return text ? (text.length + 2) * width : 0
+      }
+    }
+    const rows = hintRows(items, settings, view)
+    expect(rows.map(row => row.labels)).toEqual([[], [items[2]], [items[3]]])
+    expect(rows.map(row => row.overflow)).toEqual([[items[0]], [items[1]], []])
+    expect(rows.map(row => row.gap)).toEqual([0, 80, 8])
+    expect(hintRows(items.slice(0, 3), settings, view).every(row => !row.gap)).toBe(true)
+  })
+
+  it('keeps a statement at the gap threshold stable when a fractional cell scrolls out of view', () => {
+    const items = [label(1, 4), label(2, 6), label(3, 8)].map(item => ({ ...item, statementScope: 0 }))
+    const settings = { ...appearance, align: 'statement', maxGap: 4 } as const
+    const view = {
+      ...viewport, text: (line: number) => 'a'.repeat(2 * line + 1), spaceWidth: 7.5,
+      offset: (_: number, column: number, visible: boolean) =>
+        visible ? Math.round((column - 1) * 7.5) : (column - 1) * 7.5
+    }
+    const before = hintRows(items, settings, view)
+    const after = hintRows(items, settings, { ...view, ranges: [{ startLineNumber: 2, endLineNumber: 3 }] })
+    expect(before[1].gap).toBe(15)
+    expect(after).toEqual(before.slice(1))
+  })
+
+  it('never shifts a following expression with no hint, and keeps punctuation next to SQL', () => {
+    const items: QueryHintLabel[] = [
+      { ...label(1, 2), statementScope: 0 }, { ...label(2, 5), statementScope: 0 },
+      { ...label(3, 11), kind: 'ordinal', projection: undefined, statementScope: 0 }
+    ]
+    const settings = { ...appearance, align: 'statement' } as const
+    const gaps = (lines: string[]) => hintRows(items, settings, { ...viewport, text: line => lines[line - 1] }).map(row => row.gap)
+    expect(gaps(['a, 2,', 'cost', 'ORDER BY 1, x'])).toEqual([0, 0, 0])
+    expect(gaps(['a, /* note */ 2,', 'cost', 'ORDER BY 1 DESC'])).toEqual([0, 0, 0])
+    expect(gaps(['a, /* note */', 'cost -- note', 'ORDER BY 1;'])).toEqual([80, 64, 8])
+    expect(hintColumn('ORDER BY 1;', items[2])).toBe(12)
+  })
+
+  it('allows hash comments only in GoogleSQL and accounts for the font of each leading space', () => {
+    const items = [label(1, 2), label(2, 7)].map(item => ({ ...item, statementScope: 0 }))
+    const settings = { ...appearance, align: 'statement' } as const
+    const view = { ...viewport, text: (line: number) => line === 1 ? '1, # id' : '123456',
+      leadingWidth: (item: QueryHintLabel) => item.line === 1 ? 6 : 11 }
+    expect(hintRows(items, settings, view).map(row => row.gap)).toEqual([0, 0])
+    const [first, second] = hintRows(items, settings, { ...view, hashComments: true })
+    expect(first.gap + 16 + 6).toBe(second.gap + 48 + 11)
+  })
+
+  it('aligns two columns across one statement or the editor without painting offscreen rows', () => {
+    const type = (line: number, column: number, text: string, statementScope = 0): QueryHintLabel =>
+      ({ ...label(line, column, text), statementScope, kind: 'outputType' })
+    const nullable = (line: number, column: number): QueryHintLabel =>
+      ({ ...type(line, column, 'nullable'), kind: 'nullability' })
+    const items: QueryHintLabel[] = [
+      type(1, 2, 'tinyint'), type(2, 2, 'varchar(64)'), nullable(2, 2),
+      type(3, 4, 'decimal(12,2)'), nullable(3, 4),
+      { ...label(5, 11, 'b'), kind: 'ordinal', projection: undefined, statementScope: 0 },
+      type(7, 15, 'money', 12)
+    ]
+    const view = { ...viewport, text: (line: number) => ['a,', 'b,', 'cde', 'FROM dbo.SampleOrders', 'ORDER BY 2', '', 'SELECT balance'][line - 1] }
+    const statement = hintRows(items, { ...appearance, align: 'statement' }, view)
+    expect(statement.map(row => row.gap)).toEqual([72, 72, 64, 8, 0])
+    expect(statement[1].spaces[1]).toBe(14)
+    expect(statement[2].spaces[1]).toBeUndefined()
+    const all = hintRows(items, { ...appearance, align: 'editor' }, view)
+    expect(all.map(row => row.gap)).toEqual([104, 104, 96, 40, 8])
+    const scrolled = { ...view, ranges: [{ startLineNumber: 1, endLineNumber: 2 }] }
+    expect(hintRows(items, { ...appearance, align: 'editor' }, scrolled)).toEqual(all.slice(0, 2))
+    expect(hintRows(items, { ...appearance, align: 'statement' }, scrolled)).toEqual(statement.slice(0, 2))
+    const capped = hintRows(items, { ...appearance, align: 'statement', maxGap: 9 }, view)
+    expect(capped[1].spaces[1]).toBeUndefined()
+    expect(hintRows(items, { ...appearance, align: 'off' }, view).every(row => !row.gap && !row.spaces.length)).toBe(true)
   })
 
   it.each(['light', 'dark'] as const)('keeps muted text readable over the %s editor, current line and selection', type => {
@@ -106,6 +282,8 @@ describe('query hint layout', () => {
     expect(prepareHints(model, Array(600).fill(label(1, 1, '列'.repeat(200))))).toEqual([])
     expect(inlineLabel('A😀BCDE', { ...appearance, maxWidth: 40 }, text => Array.from(text).length * 8)).toBe('[A😀…]')
     expect(inlineLabel('smallint', { ...appearance, maxWidth: 40 }, text => text.length * 19)).toBe('')
+    expect(inlineLabel('tinyint', { ...appearance, maxWidth: 60 }, text => text.length * 7, 'softFill')).toBe('tinyi…')
+    expect(inlineLabel('tinyint', { ...appearance, maxWidth: 60 }, text => text.length * 7, 'plain')).toBe('tinyint')
   })
 })
 
@@ -141,6 +319,102 @@ function fixture() {
 }
 
 describe('pinned Monaco hint rendering', () => {
+  it('separates open labels from compact SQL without doubling spaces at a shared anchor', () => {
+    const { editor, model, input, owner, root } = fixture()
+    const show = (text: string, first: HintStyle, second?: HintStyle, column = 9) => {
+      model.setValue(text)
+      const items: QueryHintLabel[] = [{ ...label(1, column), kind: 'outputType' }]
+      if (second) items.push({ ...label(1, column, 'nullable'), kind: 'nullability' })
+      renderQueryHints(monaco, editor, input, owner, items, { ...appearance, overrides: {
+        'textEditor.queryHints.outputType.appearance.style': first,
+        'textEditor.queryHints.nullability.appearance.style': second ?? 'inherit'
+      } })
+      editor.render(true)
+      expect(model.getValue()).toBe(text)
+      return Array.from(root.querySelectorAll('.query-hint-inline'), node => node.textContent).join('').replaceAll('\u00a0', ' ')
+    }
+    for (const prefix of ['SELECT CAST(1 AS int)', 'SELECT 1 AS [n]']) {
+      const sql = prefix + 'UNION ALL SELECT 2'
+      expect(show(sql, 'plain', undefined, prefix.length + 1)).toBe(' int ')
+      expect(show(sql, 'middleDot', 'plain', prefix.length + 1)).toBe(' · int nullable ')
+      expect(show(prefix + ' UNION ALL SELECT 2', 'plain', undefined, prefix.length + 1)).toBe(' int')
+    }
+    expect(show('SELECT 1,2', 'middleDot')).toBe(' · int ')
+    expect(show('SELECT 1;SELECT 2', 'plain')).toBe(' int ')
+    expect(show('SELECT 1, 2', 'plain')).toBe(' int')
+    expect(show('SELECT 1;', 'middleDot')).toBe(' · int')
+    expect(show('SELECT 1,2', 'plain', 'middleDot')).toBe(' int · nullable ')
+    expect(show('SELECT 1,2', 'middleDot', 'brackets')).toBe(' · int [nullable]')
+    expect(show('SELECT 1,2', 'plain', 'softFill')).toBe(' int nullable ')
+  })
+
+  it('reserves the final separator when a peer overflows and reuses it when both hints fit', () => {
+    const { editor, model, input, owner } = fixture()
+    editor.updateOptions({ wordWrap: 'wordWrapColumn', wordWrapColumn: 40, fontSize: 16 })
+    const show = (room: number, items: QueryHintLabel[]) => {
+      const line = 'SELECT 1,'.padEnd(40 - room, '2')
+      model.setValue(line + '\nFROM t')
+      editor.render(true)
+      const top = editor.getTopForLineNumber(2)
+      renderQueryHints(monaco, editor, input, owner, items, { ...appearance, style: 'plain' })
+      editor.render(true)
+      expect(editor.getTopForLineNumber(2)).toBe(top)
+      return model.getAllDecorations().flatMap(({ options }) =>
+        options.after?.attachedData === queryHintTag ? [options.after.content.replaceAll('\u00a0', ' ')] : [])
+    }
+    const type = label(1, 9), nullable = label(1, 9, '?')
+    expect(show(4, [type])).toEqual([])
+    expect(show(5, [type, nullable])).toEqual([' int '])
+    expect(show(7, [type, nullable])).toEqual([' int', ' ? '])
+  })
+
+  it('preserves both ends of adjacent labels when Monaco splits a long secondary hint', () => {
+    const { editor, input, owner, root } = fixture()
+    const long = 'c'.repeat(55)
+    const items: QueryHintLabel[] = ['a', long, 'b'].map(text => ({ ...label(1, 19, text), kind: 'lineage' }))
+    renderQueryHints(monaco, editor, input, owner, items, { ...appearance, style: 'softFill', maxWidth: 800 })
+    editor.render(true)
+    const pieces = [...root.querySelectorAll<HTMLElement>('.query-hint-inline')]
+    expect(pieces.map(node => node.textContent).join('').replaceAll('\u00a0', ' ')).toBe(` a  ${long}  b `)
+    // On an ASCII model Monaco splits a token at 50 characters. No margin or clip belongs at that boundary.
+    expect(pieces).toHaveLength(4)
+    const values = (key: string) => pieces.map(node => getComputedStyle(node).getPropertyValue(key))
+    expect(values('--hint-left-inset')).toEqual(['', '', '0px', ''])
+    expect(values('--hint-right-inset')).toEqual(['', '0px', '', ''])
+    expect(values('--hint-left-radius')[2]).toBe('0px')
+    expect(values('--hint-right-radius')[1]).toBe('0px')
+  })
+
+  it('applies independent text styles to adjacent labels and actions without changing model text', async () => {
+    const { editor, input, owner, root, model } = fixture()
+    const text = model.getValue()
+    const items: QueryHintLabel[] = [
+      { ...label(1, 9, 'int'), kind: 'outputType' },
+      { ...label(1, 19, 'nullable'), kind: 'nullability' },
+      { ...label(1, 1, 'View results'), kind: 'viewResults', statement: true }
+    ]
+    renderQueryHints(monaco, editor, input, owner, items, { ...appearance, overrides: {
+      'textEditor.queryHints.outputType.appearance.style': 'angleMarks',
+      'textEditor.queryHints.nullability.appearance.style': 'middleDot',
+      'textEditor.queryHints.viewResults.appearance.style': 'brackets',
+      'textEditor.queryHints.viewResults.appearance.fontSize': '13'
+    } })
+    await vi.waitFor(() => expect(Array.from(root.querySelectorAll('.query-hint-inline'), node =>
+      node.textContent?.trim().replaceAll('\u00a0', ' '))).toEqual(['⟨int⟩', '· nullable']))
+    const action = root.querySelector<HTMLButtonElement>('.query-hint-action')!
+    expect(action.textContent).toBe('[View results]')
+    expect(action.getAttribute('aria-label')).toBe('View results')
+    expect(action.style.fontSize).toBe('13px')
+    expect(model.getValue()).toBe(text)
+    const rules = () => editor.getContainerDomNode().querySelector('style')?.textContent
+    expect(rules()).toContain('background-color: transparent')
+    editor.setSelection(model.getFullModelRange())
+    await vi.waitFor(() => expect(rules()).toContain('background-color: var(--varia-editor-background)'))
+    expect(editor.getSelection()?.equalsRange(model.getFullModelRange())).toBe(true)
+    editor.setPosition({ lineNumber: 1, column: 1 })
+    await vi.waitFor(() => expect(rules()).toContain('background-color: transparent'))
+  })
+
   it.each([
     ["SELECT abc, N'" + 'e\u0301'.repeat(12) + "'", 'int'],
     ['SELECT abc,\t123456789012345678901', 'int'],
@@ -265,12 +539,13 @@ describe('pinned Monaco hint rendering', () => {
   it('uses only registered action icons and keeps the action name accessible', () => {
     const { editor, input, owner, root } = fixture()
     const items: QueryHintLabel[] = [
-      { ...label(1, 1, 'Describe'), statement: true, icon: 'symbol-structure' },
-      { ...label(1, 11, 'Result'), statement: true, icon: 'icon onclick' as never }
+      { ...label(1, 1, 'Describe'), kind: 'describeSchema', statement: true, icon: 'symbol-structure' },
+      { ...label(1, 11, 'Result'), kind: 'viewResults', statement: true, icon: 'icon onclick' as never }
     ]
     const view = renderQueryHints(monaco, editor, input, owner, items, appearance)!
     const buttons = root.querySelectorAll<HTMLButtonElement>('.query-hint-action')
-    expect(buttons[0].textContent).toBe('Describe')
+    expect(buttons[0].textContent).toBe('[Describe]')
+    expect(buttons[0].getAttribute('aria-label')).toBe('Describe')
     expect(buttons[0].querySelector('[data-icon="symbol-structure"]')?.getAttribute('aria-hidden')).toBe('true')
     expect(buttons[1].childElementCount).toBe(0)
     view.dispose()
@@ -299,7 +574,8 @@ describe('pinned Monaco hint rendering', () => {
     const view = renderQueryHints(monaco, editor, input, owner, items, { ...appearance, actionCap: 1 })!
     const action = root.querySelector<HTMLButtonElement>('.query-hint-action')!
     const more = root.querySelector<HTMLButtonElement>('.query-hint-overflow')!
-    expect(action.textContent).toBe('<b>Results</b>')
+    expect(action.textContent).toBe('[<b>Results</b>]')
+    expect(action.getAttribute('aria-label')).toBe('<b>Results</b>')
     expect(action.childElementCount).toBe(0)
     expect(more.textContent).toBe('+1')
     more.click()

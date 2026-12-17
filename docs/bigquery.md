@@ -25,6 +25,14 @@ not submit a job, run a dry run or request additional schema data. A complete ca
 count top-level fields, including one for each record regardless of how many members it contains.
 Choose **Peek** on a table, view or routine to open its metadata.
 
+After a script with several SELECTs, **Script · View job** opens the parent in My jobs. Enable
+**Include verified child jobs** under **View BigQuery job** to see a link for each matching SELECT.
+If BigQuery returns only the final page or omits a child or its source position, Varia skips the
+per-statement links and combined row count. A script total **in BigQuery** requires a reported total
+for every SELECT. If one is missing, Varia can still sum rows returned or retained locally when every
+grid supplies the same kind of count. Other verified counts and grid links remain available.
+See [query hints](language-services.md#query-hints) for result navigation and whole-run options.
+
 ## Connect dialog
 
 **Server type** (SQL Server or BigQuery) sits above the details tabs on the right pane. A new dialog opens on the type connected to
@@ -769,6 +777,13 @@ Messages).
   parameterized runs also omit raw BigQuery error text from Query History), or disk. Both free dry-run estimates and
   query execution send your typed parameters, and re-running a re-attached parameterized result preserves its original
   parameters. SQL Server tabs reject BigQuery query parameters.
+  With [Output type hints](language-services.md#query-hints) enabled, a direct parameter such as
+  `SELECT @input AS example` can show its bound type. Changing a parameter’s type or value clears the cost
+  chip, cached statement estimate and inline run links, even if you restore the original value. With dry runs enabled
+  while editing, Varia checks the document after a pause once all required parameters are set.
+  **Run this statement** requires a fresh estimate using the same bindings as execution.
+  If a binding changes during review, start again. Parameter-dependent hints cover up to 256 occurrences
+  per query, counting repeated names. The usual execution limits still apply when hints are unavailable.
 - **Free cost-hygiene hints.** With **Tools › Options › Text Editor › GoogleSQL › Show free cost-hygiene hints**
   (`textEditor.googleSql.costHygieneHints`, on by default), Varia checks your query against the cached Search Objects
   table metadata (partitioning, `require_partition_filter`, clustering, column count, and table size) at 0 bytes billed.
@@ -1073,10 +1088,20 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 
 ## Query Plan Stages & Slot Timeline
 
-- **On-demand plan fetch (`bigquery.jobs.plan`, metadata lane, free):** Reads a completed query job's `queryPlan` stages and `timeline` samples via `jobs.get` routed through `SendRawAsync` under the 8 MiB `BigQueryJobHistory.JobBytes` cap using the non-duplicated partial response mask `jobReference,status(state,errorResult),statistics(numChildJobs,query(statementType,queryPlan,timeline,totalSlotMs,totalBytesProcessed,totalBytesBilled,cacheHit))`. Enforces strict bounds (`maxStages: 1000`, `maxStepsPerStage: 64`, `maxSubstepsPerStep: 64`, `maxTimelineSamples: 2000`, `maxChildJobs: 200`). For multi-statement `SCRIPT` jobs whose top-level `queryPlan` is empty, lists bounded child jobs via `parentJobId` so you can pick any child statement's execution plan.
+In the editor, choose **Check plan** beside a completed single statement to open its stages. If
+another run hint kept the verified job, you can enable **View execution plan** in
+[Query Hints](language-services.md#query-hints) after the run without repeating the query.
+The link uses the live connection that ran the job and reads metadata only when you choose it. Varia
+checks the returned project, location, job ID and statement type. It keeps My jobs and All users tabs
+separate. Known cache hits, attached jobs and scripts have no statement plan link. For scripts, use
+**View Query Plan** in Job History and select a child. The editor link opens a snapshot. To refresh
+it or recover a plan that has left the cache, choose **Check plan** again on the unchanged query.
+Moving the caret, switching tabs, closing the plan tab or disconnecting while the plan loads cancels navigation.
+
+- **On-demand plan fetch (`bigquery.jobs.plan`, metadata lane, free):** Reads a completed query job's `queryPlan` stages and `timeline` samples via `jobs.get` routed through `SendRawAsync` under the 8 MiB `BigQueryJobHistory.JobBytes` cap using the non-duplicated partial response mask `jobReference,status(state,errorResult),statistics(parentJobId,numChildJobs,query(statementType,queryPlan,timeline,totalSlotMs,totalBytesProcessed,totalBytesBilled,cacheHit))`. Enforces strict bounds (`maxStages: 1000`, `maxStepsPerStage: 64`, `maxSubstepsPerStep: 64`, `maxTimelineSamples: 2000`, `maxChildJobs: 200`). For multi-statement `SCRIPT` jobs whose top-level `queryPlan` is empty, lists bounded child jobs via `parentJobId` so you can pick any child statement's execution plan.
 - **Pixi Stage DAG & Inspector:** Renders each stage left-to-right on Varia's shared `PixiCanvasHost` with stacked **Wait / Read / Compute / Write** phase bars, slot time, input/output row counts, shuffle bytes, and automatic **Skew** (`max/avg > 4×`), **Shuffle Spill** (`shuffleOutputBytesSpilled > 0`), and **Wait Contention** badges. A docked `ChartView` **Slot Timeline** plots active, pending, and completed units over elapsed time alongside a right-hand `steps[]` inspector showing each step's `kind`, `substeps[]`, phase timings, and clickable `inputStages` links.
 - **Slot timeline.** Short panes start with the timeline collapsed. Expand it to see the chart and sample statistics. Tab into the chart and use Left and Right to step through samples, Home and End to jump to the first or last, and Escape to hide the crosshair. **Last sample** is the time of the last reported point, even when the chart axis extends farther. The graph fits available space until you zoom or pan. After that, resizing keeps the same zoom level and center point. Use **Fit to view** to resume automatic fitting.
-- **Entry points:** Available on the **Execution plan** output tab of any completed BigQuery query and via **View Query Plan** in BigQuery Job History (which opens a dedicated `bigQueryPlan` document tab).
+- **Entry points:** Use the **Execution plan** output tab of a completed query, **View Query Plan** in BigQuery Job History or **Check plan** in the editor.
 
 ## Save Results to BigQuery Table (Zero-Requery Copy)
 

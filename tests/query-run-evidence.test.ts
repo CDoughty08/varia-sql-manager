@@ -34,9 +34,11 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget, maxRow
   let query = '', released = false
   const handle = { subscribe, getSnapshot: () => ({ state: released ? 'released' : 'complete' }) }
   let entry = { handle, key: 'e1', number: 1, descriptor: set } as unknown as ResultSetEntry
+  const extra: ResultSetEntry[] = []
   const results = {
     begin: vi.fn((_tabId: string, queryId: string) => { query = queryId }), finish: vi.fn(), subscribe,
-    getSnapshot: () => ({ [id]: { queryId: query, sets: [entry] } }), currentEntry: () => entry
+    getSnapshot: () => ({ [id]: { queryId: query, sets: [entry, ...extra] } }),
+    currentEntry: (_id: string, key: string) => [entry, ...extra].find(item => item.key === key)
   }
   const options = { enabled: true, schema: true, includeTruncated: true, history: false, historyBatch: false, actual: false, estimated: false }
   function reply(request: QueryOptions, patch: Partial<QueryResult> = {}): QueryResult {
@@ -66,17 +68,23 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget, maxRow
   if (big) documents.update(id, { bigQueryMode: 'fresh' })
   const revealGrid = vi.fn((_id: string, _key: string, current: () => boolean) => current())
   const openJob = vi.fn(async () => true)
+  const openJobPlan = vi.fn(async (_job: unknown, _statement: string, current: () => boolean) => current())
+  const params = { revision: 1 }
   const service = new QueryRunEvidenceService({
+    parameterRevision: () => params.revision,
     documents, events, queries,
     connections: { get: () => connection, isLive: () => true, subscribe, bindingRevision: () => 1 },
     results: results as never, settings: {
       get: ((key: string) => key === 'textEditor.queryHints.viewResults.truncated' ? options.includeTruncated : 'fresh') as never, subscribe
     },
-    hintOptions: () => options, hintBudget, revealGrid, openJob, retainedPlans, revealHistory, revealPlan
+    hintOptions: () => options, hintBudget, revealGrid, openJob, openJobPlan, retainedPlans, revealHistory, revealPlan
   })
   const evidence = () => service.evidence(id, model(id).asModel())
   onTestFinished(() => { service.dispose(); queries.dispose(); retainedPlans.dispose(); documents.dispose() })
-  return { id, documents, retainedPlans, revealHistory, revealPlan, revealGrid, openJob, events, queries, api, service, options, publish, evidence, results, reply, connection, model: model(id),
+  return { id, documents, retainedPlans, revealHistory, revealPlan, revealGrid, openJob, openJobPlan, events, queries, api, service, options, publish, evidence, results, reply, connection, params, model: model(id),
+    add: (descriptor: ResultDescriptor, key = 'e2') => extra.push({ ...entry, key, descriptor,
+      handle: { ...handle } as unknown as ResultSetEntry['handle'] }),
+    update: (descriptor: ResultDescriptor) => { entry = { ...entry, descriptor }; publish() },
     release: () => { released = true; publish() },
     replace: () => { entry = { ...entry, handle: { ...handle } as unknown as ResultSetEntry['handle'] }; publish() } }
 }
@@ -208,6 +216,55 @@ describe('independent retained execution links', () => {
     expect(f.evidence()?.elapsedMs).toBe(95)
   })
 
+  it.each(['GO', 'preamble'])('keeps plans and history for a whole run without attaching plan rows to SELECTs, %s', async mode => {
+    const declare = 'SET NOCOUNT ON;'
+    const mapped = mode === 'preamble', batches = mapped ? 1 : 2
+    const sql = mapped ? declare + '   ' + select : select + '\nGO\n' + select
+    const budget = new HintCacheBudget(2048), f = fixture(sql, false, budget)
+    const historyId = crypto.randomUUID()
+    f.documents.update(f.id, { includeActualPlan: true })
+    f.options.actual = f.options.history = f.options.historyBatch = true
+    f.queries.onQueryRecorded = (_, receipt) => receipt?.(historyId)
+    f.api.execute.mockImplementationOnce(async req => {
+      const value = f.reply(req, {
+        completedBatches: batches, totalBatches: batches,
+        runProof: { queryId: req.queryId, session: 'initial', contextEpoch: epoch, kind: 'batch', start: 0, end: req.sql.length, batches },
+        planSets: [{ ...set, kind: 'executionPlan', resultId: 25, rowsRead: 1, rowsStored: 1, rowsAvailable: 1,
+          batchNumber: batches, truncated: undefined, columns: [{ ...set.columns[0], role: 'plan' }] }]
+      })
+      await f.retainedPlans.capture({
+        executionId: req.queryId, tabId: f.id, name: 'query', connectionId: f.connection.id, database: 'master',
+        sql: req.sql, sqlScope: 'document', startLine: 1, startedAt: 1, includeActualPlan: true, includeLivePlan: false
+      }, { status: 'completed', endedAt: 2, spid: 42, database: 'master', completedAt: value.completedAt }, [{
+        key: '1:25:0', label: 'Actual', captureType: 'actual', generation: 1, resultId: 25, row: 0,
+        batchNumber: batches, iteration: 1, read: async () => ({ text: '<secret/>' })
+      }])
+      return { ok: true, value }
+    })
+    const startColumn = declare.length + 4
+    await f.queries.execute(f.id, undefined, undefined, mapped ? {
+      sql: declare + '\n' + select, startLine: 1, startColumn, lineMap: [
+        { effectiveStartLine: 1, sourceStartLine: 1, lineCount: 1 },
+        { effectiveStartLine: 2, sourceStartLine: 1, sourceStartColumn: startColumn, lineCount: 1 }
+      ]
+    } : undefined)
+    const run = f.evidence()!, id = f.retainedPlans.getSnapshot().entries[0].id
+    expect(run).toMatchObject({ kind: 'batch', historyId, elapsedMs: 95, span: { start: 0, end: sql.length },
+      plans: [{ id, kind: 'actual', batch: batches, wholeRun: true }] })
+    expect(run.parts).toBeUndefined()
+    expect(run.returnedRows).toBeUndefined()
+    expect(await f.service.openGrid(f.id, run.queryId, undefined, 0)).toBe(false)
+    expect(f.service.openPlan(f.id, run.queryId, id, () => true)).toBe(true)
+    f.retainedPlans.remove(id)
+    expect(f.service.openPlan(f.id, run.queryId, id, () => true)).toBe(false)
+    const bytes = new TextEncoder().encode(JSON.stringify(f.evidence())).length
+    expect(budget.retain({}, { v: 'x'.repeat(2048 - bytes - 8) }, () => {})).toBe(true)
+    expect(await f.service.openHistory(f.id, run.queryId, () => true)).toBe(true)
+    budget.retain({}, { v: 'x'.repeat(2000) }, () => {})
+    expect(f.evidence()).toBeUndefined()
+    expect(await f.service.openHistory(f.id, run.queryId, () => true)).toBe(false)
+  })
+
   it('does not request run facts just to present SQL Server estimates or inactive actual captures', async () => {
     const f = fixture()
     f.options.enabled = false
@@ -215,6 +272,18 @@ describe('independent retained execution links', () => {
     await f.queries.execute(f.id)
     expect(f.api.execute.mock.calls[0][0].runHints).toBeUndefined()
     expect(f.evidence()).toBeUndefined()
+  })
+
+  it('rejects estimated plan anchors inside a UTF-16 surrogate or line separator', async () => {
+    for (const prefix of ['-- 😀', '-- line\r\n']) {
+      const f = fixture(prefix + '\n' + select)
+      f.options.estimated = true
+      f.api.estimatePlan = async req => ({ ok: true, value: { database: 'master',
+        plans: [{ xml: '<secret/>', batchNumber: 1, iteration: 1 }],
+        scope: { requestId: req.requestId, start: prefix.length - 1, end: req.sql.length, wholeRun: false } } })
+      await f.queries.estimate(f.id)
+      expect(f.evidence()).toBeUndefined()
+    }
   })
 
   it.each(['isolated', 'session', 'whole', 'late', 'wrong request', 'generation', 'off', 'missing', 'mismatched batch'])('anchors an estimate independently, %s', async mode => {
@@ -306,6 +375,45 @@ describe('independent retained execution links', () => {
 })
 
 describe('guarded statement dispatch', () => {
+  it.each(['verified', 'missing', 'changed'])('uses one exact wire for approval and execution (%s)', async state => {
+    const sql = 'SELECT ? AS a'
+    const f = fixture(sql, true)
+    const session = f.service.executionContext(f.id)!
+    const lens = { kind: 'select' as const, current: session.current, request: session.request }
+    const parameters = [{ type: 'STRING' as const, value: 'internal-only' }]
+    const proof = { revision: 1, origin: { line: 1, column: 1 }, slots: [{ start: 7, end: 8, ordinal: 0, type: 'STRING' as const, array: false }] }
+    const build = vi.fn(() => ({ ok: true as const, parameters, signature: JSON.stringify(parameters),
+      proof: state === 'missing' ? undefined : proof }))
+    f.queries.bigQueryParametersForSql = build
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    f.queries.setCostGate(async () => true)
+    let approved: unknown, observedBytes: number | undefined
+    const cached = vi.fn(() => 1234)
+    f.queries.estimateOf = cached
+    f.api.execute.mockImplementationOnce(async request => {
+      observedBytes = f.queries.getSnapshot()[f.id]?.running?.estimateBytes
+      return { ok: true, value: f.reply(request) }
+    })
+    f.queries.statementEstimate = async (...args) => {
+      approved = args[8]?.parameters
+      if (state === 'changed') f.params.revision++
+      return { epoch: 'a'.repeat(32), bytes: 5678, current: () => true }
+    }
+    await f.queries.execute(f.id, undefined, undefined, { sql, startLine: 1, startColumn: 1, lens })
+    expect(build).toHaveBeenCalledExactlyOnceWith(f.id, sql, { startLine: 1, startColumn: 1 }, true)
+    expect(f.api.execute).toHaveBeenCalledTimes(state === 'verified' ? 1 : 0)
+    if (state === 'verified') {
+      expect(approved).toBe(parameters)
+      expect(observedBytes).toBe(5678)
+      expect(cached).not.toHaveBeenCalled()
+      expect(f.api.execute.mock.calls[0][0].parameters).toBe(approved)
+      expect(f.evidence()?.job?.jobId).toBe('job_1')
+      expect(JSON.stringify(f.evidence())).not.toContain('internal-only')
+      f.params.revision++
+      expect(f.evidence()).toBeUndefined()
+    }
+  })
+
   function positioned(big = false) {
     const f = fixture(select, big)
     const proof = f.service.executionContext(f.id)!
@@ -459,7 +567,7 @@ describe('guarded statement dispatch', () => {
     await f.queries.execute(f.id, undefined, undefined, {
       sql, startLine: 1, startColumn: 1, lens: { kind: 'select', ...f.service.executionContext(f.id)! }
     })
-    expect(notify).toHaveBeenCalledWith('Use Execute to run a statement with BigQuery parameters.')
+    expect(notify).toHaveBeenCalledWith('Use Execute to run a statement with unverified BigQuery parameters.')
     expect(f.queries.statementEstimate).not.toHaveBeenCalled()
     expect(f.api.execute).not.toHaveBeenCalled()
   })
@@ -603,7 +711,7 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
       cte: { anchor, rows: 7, provider, target: expect.any(String) }
     })
     expect(f.estimate).toHaveBeenCalledTimes(big ? 1 : 0)
-    if (big) expect(f.estimate).toHaveBeenCalledWith(f.id, sql, 'select', true, false, expect.any(AbortSignal), expect.any(Function), undefined, true)
+    if (big) expect(f.estimate).toHaveBeenCalledWith(f.id, sql, 'select', true, false, expect.any(AbortSignal), expect.any(Function), undefined, { generated: true })
     expect(f.changed.size).toBe(0)
     expect(f.dispose).toHaveBeenCalledTimes(big ? 3 : 2)
     expect(f.api.execute).toHaveBeenCalledOnce()
@@ -818,6 +926,469 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
 })
 
 describe('exact run evidence', () => {
+  const other = { ...set, resultId: 15, index: 1, rowsRead: 14, rowsStored: 14, truncated: undefined }
+  const pair = select + '; ' + select + ';'
+  const parts = [
+    { start: 0, end: select.length + 1, batchNumber: 1, index: 0, width: 1, resultId: 12, schema: [{ ordinal: 1, name: 'a', type: 'int' }] },
+    { start: select.length + 2, end: pair.length, batchNumber: 1, index: 1, width: 1, resultId: 15 }
+  ]
+  const batch = (request: QueryOptions) => ({
+    queryId: request.queryId, session: request.runHints!.session, contextEpoch: epoch, kind: 'batch' as const,
+    start: 0, end: pair.length, batches: 1, parts
+  })
+  const scriptParts = parts.map(p => ({ ...p, jobId: 'child' + p.index,
+    schema: p.schema?.map(column => ({ ...column, type: 'INT64' })) }))
+
+  it.each(['before dispatch', 'after completion'])('ties script history, child jobs and results to the submitted parameter revision (%s)', async edit => {
+    const f = fixture(pair.replace('1', '?'), true)
+    f.add(other)
+    f.options.history = f.options.historyBatch = true
+    const id = crypto.randomUUID()
+    f.queries.onQueryRecorded = (_record, receipt) => receipt?.(id)
+    const parameters = [{ type: 'INT64' as const, value: '126387412345' }]
+    f.queries.bigQueryParametersForSql = () => ({
+      ok: true, parameters, signature: JSON.stringify(parameters),
+      proof: { revision: f.params.revision, origin: { line: 1, column: 1 }, slots: [{ start: 7, end: 8, ordinal: 0, type: 'INT64', array: false }] }
+    })
+    f.queries.setCostGate(async () => {
+      if (edit === 'before dispatch') f.params.revision++
+      return true
+    })
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+      resultSets: [set, other], job: { project: 'varia-alpha', jobId: 'parent', location: 'US', statementType: 'SCRIPT' },
+      runProof: request.runHints ? { ...batch(request), jobVerified: true,
+        parts: scriptParts } : undefined
+    }) }))
+    await f.queries.execute(f.id)
+    expect(f.api.execute).toHaveBeenCalledOnce()
+    expect(f.api.execute.mock.calls[0][0].parameters).toBe(parameters)
+    if (edit === 'before dispatch') {
+      expect(f.api.execute.mock.calls[0][0].runHints).toBeUndefined()
+      expect(f.evidence()).toBeUndefined()
+      return
+    }
+    const value = f.evidence()!
+    expect(value.historyId).toBe(id)
+    expect(value.parts?.[1]).toMatchObject({ grid: { entryKey: 'e2' }, job: { jobId: 'child1' } })
+    expect(JSON.stringify(value)).not.toContain(parameters[0].value)
+    f.params.revision++
+    expect(f.evidence()).toBeUndefined()
+    expect(await f.service.openJob(f.id, value.queryId, undefined, 1)).toBe(false)
+    expect(await f.service.openGrid(f.id, value.queryId, undefined, 1)).toBe(false)
+    expect(await f.service.openHistory(f.id, value.queryId, () => true)).toBe(false)
+  })
+
+  it('does not pick a duplicate result, share an entry key, or follow a reassigned descriptor', async () => {
+    for (const mode of ['duplicate id', 'duplicate key', 'late duplicate', 'changed index', 'incomplete']) {
+      const f = fixture(pair)
+      f.add(other, mode === 'duplicate key' ? 'e1' : 'e2')
+      if (mode === 'duplicate id') f.add(set, 'copy')
+      f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+        resultSets: [set, other], runProof: batch(request)
+      }) }))
+      await f.queries.execute(f.id)
+      if (mode === 'late duplicate') f.add(set, 'copy')
+      if (mode === 'changed index') f.update({ ...set, index: 1 })
+      if (mode === 'incomplete') f.update({ ...set, incomplete: true })
+      const value = f.evidence()!
+      expect(value.returnedRows).toBe(26)
+      expect(value.parts?.[0].grid, mode).toBeUndefined()
+      expect(await f.service.openGrid(f.id, value.queryId, undefined, 0)).toBe(false)
+      expect(await f.service.openGrid(f.id, value.queryId, undefined, 1)).toBe(mode !== 'duplicate key')
+    }
+  })
+
+  it('keeps batch receipt permission separate from results, even across delayed history writes', async () => {
+    for (const mode of ['disabled', 'revoked', 'saved']) {
+      const f = fixture(pair)
+      f.add(other)
+      f.options.history = true
+      f.options.historyBatch = mode !== 'disabled'
+      const record = vi.fn<NonNullable<QueryService['onQueryRecorded']>>()
+      f.queries.onQueryRecorded = record
+      f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+        resultSets: [set, other], runProof: batch(request)
+      }) }))
+      await f.queries.execute(f.id)
+      const receipt = record.mock.calls[0][1], id = crypto.randomUUID()
+      expect(!!receipt).toBe(mode !== 'disabled')
+      if (mode === 'revoked') { f.options.historyBatch = false; f.publish() }
+      f.options.historyBatch = true
+      f.publish()
+      receipt?.(id)
+      const run = f.evidence()!
+      expect(run.historyId).toBe(mode === 'saved' ? id : undefined)
+      expect(await f.service.openHistory(f.id, run.queryId, () => true)).toBe(mode === 'saved')
+      f.options.historyBatch = false
+      f.publish()
+      expect(f.evidence()?.historyId).toBeUndefined()
+      expect(await f.service.openGrid(f.id, run.queryId, undefined, 1)).toBe(true)
+    }
+  })
+
+  it('reclaims shared observation space as batch schema and grid permissions retire', async () => {
+    const limit = 2048, budget = new HintCacheBudget(limit)
+    const f = fixture(pair, false, budget)
+    const historyId = crypto.randomUUID()
+    f.options.history = f.options.historyBatch = true
+    f.queries.onQueryRecorded = (_, receipt) => receipt?.(historyId)
+    f.add(other)
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+      resultSets: [set, other], runProof: batch(request)
+    }) }))
+    await f.queries.execute(f.id)
+    for (const drop of [() => f.service.releaseHistory(historyId), () => { f.options.schema = false; f.publish() }, f.replace]) {
+      const previous = f.evidence()!
+      drop()
+      const current = f.evidence()!
+      expect(current).not.toBe(previous)
+      const bytes = new TextEncoder().encode(JSON.stringify(current)).length
+      const sibling = {}
+      expect(budget.retain(sibling, { v: 'x'.repeat(limit - bytes - 8) }, () => {})).toBe(true)
+      expect(f.evidence()).toBe(current)
+      budget.release(sibling)
+    }
+  })
+
+  it('binds same-line duplicate shapes by exact span and grid and retires each independently', async () => {
+    const prefix = "SELECT N'😀';  "
+    const f = fixture(prefix + pair)
+    f.add(other)
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+      resultSets: [set, other], runProof: batch(request)
+    }) }))
+    await f.queries.execute(f.id, undefined, undefined, { sql: pair, startLine: 1, startColumn: prefix.length + 1 })
+    const value = f.evidence()!
+    expect(value).toMatchObject({ kind: 'batch', returnedRows: 26, retainedRows: 19, truncated: true,
+      parts: [{ grid: { entryKey: 'e1' }, span: { start: prefix.length }, schema: [{ type: 'int' }] },
+        { grid: { entryKey: 'e2' }, span: { start: prefix.length + select.length + 2 }, truncated: false }] })
+    expect(value.parts![0]).not.toHaveProperty('elapsedMs')
+    expect(await f.service.openGrid(f.id, value.queryId)).toBe(false)
+    expect(await f.service.openGrid(f.id, value.queryId, undefined, 1)).toBe(true)
+    expect(f.revealGrid).toHaveBeenLastCalledWith(f.id, 'e2', expect.any(Function))
+    f.replace()
+    expect(f.evidence()?.parts?.[0].grid).toBeUndefined()
+    expect(await f.service.openGrid(f.id, value.queryId, undefined, 0)).toBe(false)
+    expect(await f.service.openGrid(f.id, value.queryId, undefined, 1)).toBe(true)
+    f.options.schema = false
+    f.publish()
+    expect(f.evidence()?.parts?.[0].schema).toBeUndefined()
+    expect(f.evidence()?.parts?.[1].grid?.entryKey).toBe('e2')
+    f.model.edit('SELECT 1')
+    expect(await f.service.openGrid(f.id, value.queryId, undefined, 1)).toBe(false)
+    expect(f.api.execute).toHaveBeenCalledOnce()
+  })
+
+  it.each([false, true])('matches each mapped result terminator only while its schema is retained, BigQuery=%s', async big => {
+    const prefix = 'SELECT 0; ', f = fixture(prefix + pair, big)
+    f.add(other)
+    const job = { project: 'varia-alpha', jobId: 'parent', location: 'US', statementType: 'SCRIPT' }
+    const rows = big ? scriptParts : parts
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+      resultSets: [set, other], ...big ? { job } : {},
+      runProof: { ...batch(request), end: pair.length - 1, ...big ? { jobVerified: true } : {},
+        parts: rows.map(part => ({ ...part, schema: rows[0].schema, end: part.end - 1 })) }
+    }) }))
+    await f.queries.execute(f.id, undefined, undefined, { sql: pair, startLine: 1, startColumn: prefix.length + 1 })
+    const ends = parts.map(part => prefix.length + part.end)
+    expect(f.evidence()?.parts?.map(part => part.span.end)).toEqual(ends.map(end => end - 1))
+    expect(f.evidence()?.parts?.map(part => part.schemaEnd)).toEqual(ends)
+    f.options.schema = false
+    f.publish()
+    expect(f.evidence()?.parts?.map(part => part.schemaEnd)).toEqual([undefined, undefined])
+    expect(f.evidence()?.parts?.map(part => part.schema)).toEqual([undefined, undefined])
+  })
+
+  it.each(["DECLARE @x nvarchar(2) = N'😀';", 'DECLARE @x int = 1'])('maps an exact preamble including a same-line primary after %s', async declare => {
+    const primary = 'SELECT @x AS a'
+    const effective = declare + '\n' + primary
+    for (const gap of ['  ', '\t', '\n', ' SELECT 0; ', ' -- comment\n', ' DELETE FROM t; ']) {
+      const raw = declare + gap + primary
+      const column = raw.lastIndexOf(primary) - raw.lastIndexOf('\n'), line = raw.split('\n').length
+      const f = fixture(raw)
+      f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+        runProof: { ...batch(request), end: effective.length,
+          parts: [{ ...parts[0], start: declare.length + 1, end: effective.length }] }
+      }) }))
+      await f.queries.execute(f.id, undefined, undefined, { sql: effective, startLine: line, startColumn: column,
+        lineMap: gap === '\n' ? [{ effectiveStartLine: 1, sourceStartLine: 1, lineCount: 2 }] :
+          [{ effectiveStartLine: 1, sourceStartLine: 1, lineCount: 1 }, { effectiveStartLine: 2, sourceStartLine: line, sourceStartColumn: column, lineCount: 1 }] })
+      if (gap.trim()) {
+        expect(f.api.execute.mock.calls[0][0].runHints).toBeUndefined()
+        expect(f.evidence()).toBeUndefined()
+      } else expect(f.evidence()?.parts?.[0].span).toEqual({ start: raw.lastIndexOf(primary), end: raw.length })
+    }
+  })
+
+  it.each([
+    "DECLARE @v varchar(8) = '|SELECT 1'; SELECT @v;",
+    'DECLARE @v int; SELECT (|SELECT 1) AS a;',
+    'DECLARE @v int; |SELECT 1; SELECT 2;',
+    'DECLARE @v int; SELECT 1; |SELECT 2;'
+  ])('rejects a false primary even without individual SELECT receipts, %s', async marked => {
+    const sql = marked.replace('|', '')
+    const f = fixture(sql)
+    f.options.history = f.options.historyBatch = true
+    f.queries.onQueryRecorded = (_, receipt) => receipt?.(crypto.randomUUID())
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+      runProof: request.runHints ? { ...batch(request), end: sql.length, parts: undefined } : undefined
+    }) }))
+    await f.queries.execute(f.id, undefined, undefined, { sql, startLine: 1, startColumn: marked.indexOf('|') + 1,
+      lineMap: [{ effectiveStartLine: 1, sourceStartLine: 1, lineCount: 1 }] })
+    expect(f.api.execute.mock.calls[0][0].runHints).toBeUndefined()
+    expect(f.evidence()).toBeUndefined()
+  })
+
+  it.each([false, true])('requires complete top-level result offsets for a split batch, BigQuery=%s', async big => {
+    const first = 'SELECT (SELECT 1) AS a;'
+    const sql = first + ' ' + select + ';'
+    for (const [start, end] of [[0, first.length], [1, first.length], [first.lastIndexOf('SELECT'), first.length], [0, first.length - 3]]) {
+      const f = fixture(sql, big)
+      f.add(other)
+      const job = { project: 'varia-alpha', jobId: 'parent', location: 'US', statementType: 'SCRIPT' }
+      f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+        resultSets: [set, other], ...big ? { job } : {},
+        runProof: { ...batch(request), end: sql.length, ...big ? { jobVerified: true } : {},
+          parts: [{ ...parts[0], start, end }, { ...parts[1], start: first.length + 1, end: sql.length }]
+            .map(part => big ? { ...part, jobId: 'child' + part.index, schema: scriptParts[part.index].schema } : part) }
+      }) }))
+      await f.queries.execute(f.id)
+      const run = f.evidence()
+      if (start === 0 && end === first.length) expect(run?.parts).toHaveLength(2)
+      else {
+        expect(run?.parts).toBeUndefined()
+        expect(run?.returnedRows).toBeUndefined()
+        expect(await f.service.openGrid(f.id, f.api.execute.mock.calls[0][0].queryId, undefined, 0)).toBe(false)
+      }
+    }
+  })
+
+  it('keeps an exact CTE result followed by an unrepeated GO batch', async () => {
+    const first = 'WITH source AS (' + select + ') SELECT a FROM source;'
+    const sql = first + '\r\nGO\r\n' + select
+    const f = fixture(sql)
+    const second = { ...other, batchNumber: 2 }
+    f.add(second)
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+      completedBatches: 2, totalBatches: 2, resultSets: [set, second],
+      runProof: { ...batch(request), batches: 2, end: sql.length, parts: [
+        { ...parts[0], end: first.length }, { ...parts[1], start: sql.lastIndexOf(select), end: sql.length, batchNumber: 2 }
+      ] }
+    }) }))
+    await f.queries.execute(f.id)
+    expect(f.evidence()?.parts?.map(part => part.span)).toEqual([
+      { start: 0, end: first.length }, { start: sql.lastIndexOf(select), end: sql.length }
+    ])
+  })
+
+  it('requires a whole set of matching descriptors before offering any aggregate, links or schemas', async () => {
+    for (const patch of [{ resultSets: [set] }, { resultSets: [set, { ...other, batchNumber: 2 }] },
+      { resultSets: [set, { ...other, generation: 2 }] }, { resultSets: [set, { ...other, columns: [] }] },
+      { resultSets: [set, { ...other, incomplete: true }] }, { resultSets: [set, { ...other, resultId: 18 }] },
+      { planSets: [other] }, { discardedResultSets: 1 }]) {
+      const f = fixture(pair)
+      f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+        resultSets: [set, other], runProof: batch(request), ...patch
+      }) }))
+      await f.queries.execute(f.id)
+      expect(f.evidence()?.kind).toBe('batch')
+      for (const field of ['parts', 'grid', 'returnedRows', 'schema']) expect(f.evidence()).not.toHaveProperty(field)
+    }
+  })
+
+  it.each([['DECLARE @x int', '', false], ['DECLARE @x int -- hidden', '  ', false], ['DECLARE x INT64', ' ', true]] as const)(
+    'rejects unsafe same-line preambles after %s', async (prefix, gap, big) => {
+      const raw = prefix + gap + select, column = prefix.length + gap.length + 1
+      const f = fixture(raw, big)
+      await f.queries.execute(f.id, undefined, undefined, { sql: prefix + '\n' + select, startLine: 1, startColumn: column,
+        lineMap: [{ effectiveStartLine: 1, sourceStartLine: 1, lineCount: 1 },
+          { effectiveStartLine: 2, sourceStartLine: 1, sourceStartColumn: column, lineCount: 1 }] })
+      expect(f.api.execute.mock.calls[0][0].runHints).toBeUndefined()
+      expect(f.evidence()).toBeUndefined()
+    })
+
+  it('rejects whitespace maps that change a quoted value or expose commented SQL', async () => {
+    for (const [prefix, suffix] of [["DECLARE @x nvarchar(9) = N'abc;", "d'; SELECT @x;"], ['SELECT 1; -- ;', 'SELECT 2;']]) {
+      const f = fixture(prefix + suffix)
+      await f.queries.execute(f.id, undefined, undefined, { sql: prefix + '\n' + suffix, startLine: 1, startColumn: prefix.length + 1,
+        lineMap: [{ effectiveStartLine: 1, sourceStartLine: 1, lineCount: 1 },
+          { effectiveStartLine: 2, sourceStartLine: 1, sourceStartColumn: prefix.length + 1, lineCount: 1 }] })
+      expect(f.api.execute.mock.calls[0][0].runHints).toBeUndefined()
+      expect(f.evidence()).toBeUndefined()
+    }
+  })
+
+  it('does not retain batch summaries starting inside a surrogate pair or CRLF', async () => {
+    for (const prefix of ['-- 😀', '-- line\r\n']) {
+      const f = fixture(prefix + pair)
+      f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+        runProof: { ...batch(request), start: prefix.length - 1, end: request.sql.length, parts: undefined }
+      }) }))
+      await f.queries.execute(f.id)
+      expect(f.evidence()).toBeUndefined()
+    }
+  })
+
+  it('validates all nested bounds, identities, position permutations and schema budgets before delivery', async () => {
+    const f = fixture(pair)
+    await f.queries.execute(f.id)
+    const req = f.api.execute.mock.calls[0][0]
+    const valid = batch(req)
+    const check = (patch: object) => validateResult('query.execute', { ...f.reply(req), runProof: { ...valid, ...patch } }, req)
+    expect(check({})).toHaveProperty('runProof', valid)
+    const [a, b] = parts
+    for (const patch of [{ batches: 2 }, { batches: 0 }, { resultId: 12 }, { parts: Array(17).fill(a) },
+      { parts: [{ ...a, schema: scriptParts[0].schema }, b] },
+      { totalVerified: true }, { parts: [{ ...a, totalVerified: true }, b] },
+      { jobVerified: true, parts: scriptParts.map(p => ({ ...p, totalVerified: true })) },
+      { jobVerified: true }, { parts: [{ ...a, jobId: 'child' }, b] }, { parts: [{ ...a, schema: Array(257).fill({ ordinal: 1 }) }, b] },
+      { parts: [{ ...a, width: 2 }, b] }, { parts: [a, { ...b, index: 0 }] }, { parts: [a, { ...b, resultId: 12 }] },
+      { parts: [a, { ...b, start: 1 }] }, { parts: [a, { ...b, end: pair.length + 1 }] },
+      { jobVerified: true, parts: parts.map(p => ({ ...p, jobId: 'same' })) }]) {
+      expect(check(patch)).not.toHaveProperty('runProof')
+      expect(check(patch)).toHaveProperty('resultSets')
+    }
+  })
+
+  it('requires a verified BigQuery parent even when a script omits all child metadata', async () => {
+    const f = fixture(pair, true)
+    await f.queries.execute(f.id)
+    const req = f.api.execute.mock.calls[0][0]
+    const summary = f.reply(req, { job: { project: 'varia-alpha', jobId: 'parent', location: 'US', statementType: 'SCRIPT' } })
+    const check = (patch: object) => validateResult('query.execute', { ...summary, runProof: { ...batch(req), ...patch } }, req)
+    const parent = { jobVerified: true, parts: undefined }
+    expect(check(parent)).toHaveProperty('runProof', { ...batch(req), ...parent })
+    for (const patch of [{ parts }, { parts: undefined }, { ...parent, batches: 2 }]) {
+      const result = check(patch)
+      expect(result).not.toHaveProperty('runProof')
+      expect(result).toHaveProperty('resultSets', summary.resultSets)
+    }
+  })
+
+  it('allows a BigQuery total only on a verified SELECT with its own result ID', async () => {
+    const f = fixture(pair, true)
+    await f.queries.execute(f.id)
+    const req = f.api.execute.mock.calls[0][0]
+    const [a, b] = scriptParts.map(part => ({ ...part, totalVerified: true }))
+    const valid = { ...batch(req), jobVerified: true, parts: [a, b] }
+    const check = (patch: object) => validateResult('query.execute', { ...f.reply(req), runProof: { ...valid, ...patch } }, req)
+    expect(check({})).toHaveProperty('runProof', valid)
+    for (const patch of [{ totalVerified: true }, { jobVerified: undefined }, { parts: [{ ...a, jobId: undefined }, b] },
+      { parts: [{ ...a, schema: parts[0].schema }, b] },
+      { parts: [{ ...a, resultId: undefined }, b] }, { parts: [{ ...a, totalVerified: false }, b] }]) {
+      expect(check(patch)).not.toHaveProperty('runProof')
+      expect(check(patch)).toHaveProperty('resultSets')
+    }
+    const single = f.reply(req)
+    for (const patch of [{ resultId: undefined, schema: undefined }, { kind: 'dml', resultId: undefined, schema: undefined }]) {
+      expect(validateResult('query.execute', { ...single, runProof: { ...single.runProof, totalVerified: true, ...patch } }, req))
+        .not.toHaveProperty('runProof')
+    }
+  })
+
+  it('aggregates only comparable verified script totals, independent of schema and retained grids', async () => {
+    for (const [mode, reported] of [['both', 100], ['missing', 5], ['contradiction', 99],
+      ['unavailable', 100], ['unstored', 100], ['overflow', Number.MAX_SAFE_INTEGER]] as const) {
+      const f = fixture(pair, true)
+      f.options.schema = false
+      const first: ResultDescriptor = { ...set, residence: 'memory', rowsTotal: reported,
+        rowsRead: mode === 'contradiction' ? 100 : reported,
+        rowsAvailable: mode === 'unavailable' ? 101 : 5, rowsStored: mode === 'unstored' ? 101 : 5 }
+      const second: ResultDescriptor = { ...other, residence: 'remote', rowsStored: 0, rowsRead: 42, rowsAvailable: 42, rowsTotal: 42 }
+      f.update(first)
+      f.add(second)
+      const job = { project: 'varia-alpha', jobId: 'parent', location: 'US', statementType: 'SCRIPT' }
+      f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+        resultSets: [first, second], job,
+        runProof: { ...batch(request), jobVerified: true, parts: [
+          { ...scriptParts[0], schema: undefined, totalVerified: mode === 'missing' ? undefined : true },
+          { ...scriptParts[1], schema: undefined, totalVerified: true }
+        ] }
+      }) }))
+      await f.queries.execute(f.id)
+      const run = f.evidence()!
+      expect(run.remoteRows, mode).toBe(mode === 'both' ? 142 : undefined)
+      expect(run.parts?.[0].remoteRows, mode).toBe(mode === 'both' || mode === 'overflow' ? reported : undefined)
+      expect(run.parts?.[0].returnedRows).toBeUndefined()
+      expect(run.parts?.[1]).toMatchObject({ remoteRows: 42, grid: { resultId: 15 }, job: { jobId: 'child1' } })
+      expect(run.parts?.[1].schema).toBeUndefined()
+      f.release()
+      expect(f.evidence()?.parts?.[1].grid).toBeUndefined()
+      expect(f.evidence()?.parts?.[1].remoteRows).toBe(42)
+    }
+  })
+
+  it('keeps comparable local counts without substituting them for a missing BigQuery child total', async () => {
+    const f = fixture(pair, true)
+    const first: ResultDescriptor = { ...set, residence: 'memory', rowsRead: 5, rowsTotal: 5, truncated: undefined }
+    const second: ResultDescriptor = { ...other, residence: 'memory', rowsAvailable: 14, rowsTotal: 14 }
+    f.update(first)
+    f.add(second)
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+      resultSets: [first, second], job: { project: 'varia-alpha', jobId: 'parent', location: 'US', statementType: 'SCRIPT' },
+      runProof: { ...batch(request), jobVerified: true, parts: [scriptParts[0], { ...scriptParts[1], totalVerified: true }] }
+    }) }))
+    await f.queries.execute(f.id)
+    const run = f.evidence()!
+    expect(run).toMatchObject({ returnedRows: 19, retainedRows: 19, truncated: false })
+    expect(run.remoteRows).toBeUndefined()
+    expect(run.parts?.[0].remoteRows).toBeUndefined()
+    expect(run.parts?.[1].remoteRows).toBe(14)
+  })
+
+  it('matches a child to the verified parent and actual result ID even when source order differs', async () => {
+    const f = fixture(pair, true)
+    f.add(other)
+    const job = { project: 'varia-alpha', jobId: 'parent', location: 'US', statementType: 'SCRIPT' }
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+      resultSets: [{ ...set, rowsTotal: 12 }, { ...other, residence: 'remote', rowsTotal: 555, rowsRead: 555, rowsStored: 0 }], job,
+      runProof: { ...batch(request), jobVerified: true, parts: [
+        { ...scriptParts[0], index: 1, resultId: 15, jobId: 'child_A', totalVerified: true },
+        { ...scriptParts[1], index: 0, resultId: 12, jobId: 'child_B' }
+      ] }
+    }) }))
+    await f.queries.execute(f.id)
+    const value = f.evidence()!
+    expect(value.job).toMatchObject({ script: true, jobId: 'parent' })
+    expect(value.parts?.[0]).toMatchObject({ index: 1, grid: { entryKey: 'e2' }, remoteRows: 555 })
+    expect(value.parts?.[1]).toMatchObject({ index: 0, grid: { entryKey: 'e1' }, retainedRows: 5 })
+    expect(value.parts?.[1].remoteRows).toBeUndefined()
+    expect(value).not.toHaveProperty('planStatement')
+    for (const part of value.parts!) expect(part).not.toHaveProperty('planStatement')
+    expect(await f.service.openJobPlan(f.id, value.queryId)).toBe(false)
+    expect(f.openJobPlan).not.toHaveBeenCalled()
+    expect(value.returnedRows).toBeUndefined()
+    expect(value.remoteRows).toBeUndefined()
+    expect(await f.service.openJob(f.id, value.queryId, undefined, 1)).toBe(true)
+    expect(f.openJob).toHaveBeenCalledWith(expect.objectContaining({ jobId: 'child_A', parentJobId: 'parent', location: 'US' }), expect.any(Function))
+    expect(await f.service.openJob(f.id, value.queryId, undefined, 9)).toBe(false)
+    f.openJob.mockImplementationOnce(async () => { f.connection.generation++; f.publish(); return true })
+    expect(await f.service.openJob(f.id, value.queryId, undefined, 0)).toBe(false)
+    expect(f.api.execute).toHaveBeenCalledOnce()
+  })
+
+  it('checks sparse destination metadata against the child grid and rejects child-as-parent scripts', async () => {
+    for (const mode of ['matching', 'wrong job', 'wrong location', 'nested', 'legacy']) {
+      const f = fixture(pair, true)
+      f.add(other)
+      const job = { project: 'varia-alpha', jobId: 'parent', location: 'US', statementType: 'SCRIPT',
+        parentJobId: mode === 'nested' ? 'other_parent' : undefined, useLegacySql: mode === 'legacy',
+        childTables: [{ resultIndex: 2, jobId: mode === 'wrong job' ? 'child0' : 'child1', location: mode === 'wrong location' ? 'EU' : 'US',
+          destination: { project: 'varia-alpha', dataset: 'ds', table: 't', temporary: true } }] }
+      f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+        resultSets: [set, other], job, runProof: { ...batch(request), jobVerified: true,
+          parts: scriptParts }
+      }) }))
+      await f.queries.execute(f.id)
+      const value = f.evidence()
+      if (mode === 'nested' || mode === 'legacy') expect(value, mode).toBeUndefined()
+      else {
+        expect(value?.job?.jobId).toBe('parent')
+        expect(value?.parts?.length, mode).toBe(mode === 'matching' ? 2 : undefined)
+      }
+    }
+  })
+
   it('records a bounded typed observation, independently retires the grid and proves session continuity', async () => {
     const f = fixture()
     const changed = vi.fn()
@@ -1011,6 +1582,85 @@ describe('exact run evidence', () => {
     f.openJob.mockImplementationOnce(async () => { f.model.edit('SELECT 2'); return true })
     expect(await f.service.openJob(f.id, queryId)).toBe(false)
     expect(f.api.execute).toHaveBeenCalledOnce()
+  })
+
+  it('retains only a verified candidate and rechecks it after a click, independently of the grid and job history', async () => {
+    const f = fixture(select, true)
+    await f.queries.execute(f.id)
+    const queryId = f.evidence()!.queryId
+    expect(f.evidence()?.planStatement).toBe('SELECT')
+    f.release()
+    expect(await f.service.openJobPlan(f.id, queryId, () => false)).toBe(false)
+    expect(await f.service.openJobPlan(f.id, 'wrong')).toBe(false)
+    expect(f.openJobPlan).not.toHaveBeenCalled()
+    expect(await f.service.openJobPlan(f.id, queryId)).toBe(true)
+    expect(f.openJobPlan).toHaveBeenCalledWith({ connectionId: f.connection.id, project: 'varia-alpha', jobId: 'job_1', location: 'US', statement: 'SELECT' },
+      'SELECT', expect.any(Function))
+    f.openJobPlan.mockImplementationOnce(async () => { f.connection.generation++; return true })
+    expect(await f.service.openJobPlan(f.id, queryId)).toBe(false)
+    expect(f.api.execute).toHaveBeenCalledOnce()
+    expect(f.openJob).not.toHaveBeenCalled()
+  })
+
+  it('revokes an in-flight BigQuery plan lookup when a parameter changes without editing the SQL', async () => {
+    const f = fixture('SELECT ? AS a', true)
+    const parameters = [{ type: 'INT64' as const, value: '126387412345' }]
+    f.queries.bigQueryParametersForSql = () => ({
+      ok: true, parameters, signature: JSON.stringify(parameters),
+      proof: { revision: f.params.revision, origin: { line: 1, column: 1 }, slots: [{ start: 7, end: 8, ordinal: 0, type: 'INT64', array: false }] }
+    })
+    await f.queries.execute(f.id)
+    const value = f.evidence()!
+    expect(value.planStatement).toBe('SELECT')
+    expect(f.api.execute.mock.calls[0][0].parameters).toBe(parameters)
+    expect(JSON.stringify(value)).not.toContain(parameters[0].value)
+    const gate = deferred<boolean>()
+    f.openJobPlan.mockReturnValueOnce(gate.promise)
+    const opening = f.service.openJobPlan(f.id, value.queryId)
+    const current = f.openJobPlan.mock.calls[0][2]
+    expect(current()).toBe(true)
+    f.params.revision++
+    expect(current()).toBe(false)
+    gate.resolve(true)
+    expect(await opening).toBe(false)
+    expect(await f.service.openJobPlan(f.id, value.queryId)).toBe(false)
+    expect(f.openJobPlan).toHaveBeenCalledOnce()
+    expect(f.api.execute).toHaveBeenCalledOnce()
+  })
+
+  it('checks a verified DML job by its exact kind even when it returned no grid', async () => {
+    const f = fixture('DELETE FROM t WHERE flag', true)
+    f.api.execute.mockImplementationOnce(async request => ({ ok: true, value: f.reply(request, {
+      resultSets: [], recordsAffected: 1,
+      job: { project: 'varia-alpha', jobId: 'job_delete', location: 'EU', statementType: 'DELETE' },
+      runProof: { queryId: request.queryId, contextEpoch: epoch, session: request.runHints!.session,
+        kind: 'dml', jobVerified: true, start: 0, end: request.sql.length }
+    }) }))
+    await f.queries.execute(f.id)
+    expect(f.evidence()?.grid).toBeUndefined()
+    expect(await f.service.openJobPlan(f.id, f.evidence()!.queryId)).toBe(true)
+    expect(f.openJobPlan).toHaveBeenCalledWith({ connectionId: f.connection.id, project: 'varia-alpha', jobId: 'job_delete', location: 'EU', statement: 'DELETE' },
+      'DELETE', expect.any(Function))
+  })
+
+  it('withholds plan candidates for cache hits, script parents and jobs with no reference proof', async () => {
+    for (const reason of ['cache', 'script', 'unverified', 'unknown location', 'wrong project']) {
+      const f = fixture(select, true)
+      f.api.execute.mockImplementationOnce(async request => {
+        const value = f.reply(request)
+        if (reason === 'cache') value.job!.cacheHit = true
+        if (reason === 'script') value.job!.statementType = 'SCRIPT'
+        if (reason === 'unverified') delete value.runProof!.jobVerified
+        if (reason === 'unknown location') delete value.job!.location
+        if (reason === 'wrong project') value.job!.project = 'varia-other'
+        return { ok: true, value }
+      })
+      await f.queries.execute(f.id)
+      if (reason === 'cache') expect(f.evidence()?.job?.jobId).toBe('job_1')
+      expect(f.evidence()?.planStatement, reason).toBeUndefined()
+      expect(await f.service.openJobPlan(f.id, f.api.execute.mock.calls[0][0].queryId)).toBe(false)
+      expect(f.openJobPlan).not.toHaveBeenCalled()
+    }
   })
 
   it('keeps BigQuery job and windowed counts independent from output disposal and from cost approval', async () => {

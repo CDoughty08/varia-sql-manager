@@ -2,12 +2,14 @@ import { describe, expect, it, vi } from 'vitest'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import * as expandStar from '../src/shared/completion/expand-star'
 import { expandStarTarget, findStarsInQuery } from '../src/shared/completion/expand-star'
+import { lookupCacheLimits } from '../src/shared/completion/lookup-cache'
 import type { LanguageLookupAnswer, LanguageLookupPath } from '../src/shared/language-lookup'
 import { analyzeBigQueryCostHygiene } from '../src/shared/googlesql/cost-hygiene'
 import { queryHintLimits } from '../src/shared/query-hints/facts'
 import { matchesQueryHintsRequest, queryHintsResultSchema, type QueryHintsRequest, type QueryHintsResult } from '../src/shared/query-hints/ipc'
 import { SqlQuickFixService, quickFixExpandStarConfirmCommand, starEditLifetimeMs } from '../src/renderer/src/editor/sql-quick-fixes'
 import { BigQueryCostHygieneService } from '../src/renderer/src/bigquery/BigQueryCostHygieneService'
+import { wideStarActions } from '../src/renderer/src/editor/query-hint-wide-stars'
 import { defaultSettings } from '../src/shared/settings/catalog'
 
 const sql = 'SELECT * FROM dbo.T'
@@ -41,7 +43,7 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
   const tab = { id: 'q', targetId: 'a', database: 'db', connectionId, kind: 'sql', provider: big ? 'bigquery' : 'sqlserver' }
   const conn = { id: connectionId, providerId: tab.provider, generation: 1, server: 'proj', database: 'db',
     options: { provider: tab.provider, project: 'proj' }, defaultSchema: 'dbo' }
-  const state = { text: initial, version: 1, readOnly: false, current: true, binding: 0, present: true, staleMark: 0 }
+  const state = { text: initial, version: 1, readOnly: false, current: true, binding: 0, present: true }
   const noop = () => ({ dispose() {} })
   const attached = new Set<() => void>()
   const model = {
@@ -49,6 +51,7 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
     getLanguageId: () => big ? 'googlesql' : 'sql', isDisposed: () => false, getVersionId: () => state.version,
     onDidChangeAttached: (fn: () => void) => { attached.add(fn); return { dispose: () => attached.delete(fn) } },
     getLineContent: () => state.text, getLineCount: () => 1, onDidChangeContent: noop, onWillDispose: noop,
+    getLineMaxColumn: (line: number) => state.text.split(/\r?\n/)[line - 1].length + 1,
     getOffsetAt: (pos: Monaco.IPosition) => pos.column - 1,
     getPositionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 })
   } as unknown as Monaco.editor.ITextModel
@@ -66,6 +69,7 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
     let mounted = true
     const editor = {
       getModel: () => mounted ? active : null, hasTextFocus: () => split.focused === index,
+      getPosition: () => model.getPositionAt(0), getSelections: () => [],
       onWillChangeModel: (fn: () => void) => { changing.add(fn); return { dispose: () => changing.delete(fn) } },
       getOption: () => state.readOnly, pushUndoStop: undo, executeEdits: edit
     } as unknown as Monaco.editor.ICodeEditor
@@ -92,11 +96,10 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
   const lookup = vi.fn(async ({ requests }: {requests: LanguageLookupPath[]}) => ({
     ok: true, value: { index: 'ready', answers: requests.map(r => answer(r.path, columns, big)) }
   }))
+  const index: { status?: { state: string; stale?: number; staleMark?: number }; requestId?: string; error?: string } = { status: { state: 'ready' } }
   const api = { languageLookup: lookup }
   const notify = vi.fn()
-  const indexState = {
-    subscribe, getSnapshot: () => ({ indexes: { [connectionId]: { status: { state: 'ready', staleMark: state.staleMark } } } })
-  }
+  const indexState = { subscribe, getSnapshot: () => ({ indexes: { [connectionId]: index } }) }
   const fixes = new SqlQuickFixService({ monaco, documents, connections, indexState, api, notify, confirmOverCap } as never)
   const hints = (value = graph(columns)) => fixes.resolveQueryHintStars(model, value, editor, () => state.current)
   const actions = () => {
@@ -113,10 +116,10 @@ function setup(columns = names, initial = sql, big = false, confirmOverCap?: () 
     return () => fixes.runExpandStarConfirm(action.command!.arguments![0] as object)
   }
   const advisory = () => new BigQueryCostHygieneService({
-    monaco, documents, connections, indexState, api, settings: { get: (key: keyof typeof defaultSettings) => defaultSettings[key], subscribe },
+    monaco, documents, connections, indexState, api, notify, settings: { get: (key: keyof typeof defaultSettings) => defaultSettings[key], subscribe },
     confirmExpandStar: (args: object) => fixes.runExpandStarConfirm(args)
   } as never)
-  return { fixes, hints, actions, quick, advisory, notify, model, editor, conn, state, tab, lookup, undo, edit, changed, split, first,
+  return { fixes, hints, actions, quick, advisory, notify, model, editor, conn, state, tab, lookup, undo, edit, changed, split, first, index,
     detach: () => { for (const fn of attached) fn() },
     replace: () => { active = { ...model } as Monaco.editor.ITextModel } }
 }
@@ -315,7 +318,7 @@ describe('query hint wildcard contract', () => {
     const fx = setup(columns, text, true)
     const [entry] = await fx.hints(site)
     expect(entry.columns.map(col => col.name)).toEqual(columns)
-    fx.state.staleMark++
+    fx.index.status!.staleMark = 1
     fx.changed()
     await entry.invoke!()
     expect(fx.edit).not.toHaveBeenCalled()
@@ -704,11 +707,12 @@ describe('passive stars and Quick Fix parity', () => {
     }
   })
 
-  it.each(['quick', 'advisory'])('drops an in-flight %s expansion if its editor leaves and returns to a shared model', async caller => {
+  it.each(['quick', 'advisory', 'shortcut'])('drops an in-flight %s expansion if its editor leaves and returns to a shared model', async caller => {
     const fx = setup(Array.from({ length: 201 }, (_, i) => 'c' + i), 'SELECT * FROM ds.Orders', true)
     fx.split.enabled = true
-    const advisory = caller === 'advisory' ? fx.advisory() : undefined
-    const pending = advisory ? advisory.expandStarHint('q', (await advisory.refreshTab('q'))[0]) : fx.actions().then(result => result.actions.length > 0)
+    const advisory = caller === 'quick' ? undefined : fx.advisory()
+    const pending = advisory ? advisory.expandStarHint('q', (await advisory.refreshTab('q'))[0], caller === 'shortcut' ? () => true : undefined)
+      : fx.actions().then(result => result.actions.length > 0)
     fx.first.rebind()
     expect(await pending).toBe(false)
     expect(fx.notify).not.toHaveBeenCalled()
@@ -742,15 +746,15 @@ describe('passive stars and Quick Fix parity', () => {
     fx.fixes.dispose()
   })
 
-  it.each(['quick', 'hint', 'advisory'])('invalidates a pending %s confirmation on a new stale mark alone', async caller => {
-    const big = caller === 'advisory'
+  it.each(['quick', 'hint', 'advisory', 'shortcut'])('invalidates a pending %s confirmation on a new stale mark alone', async caller => {
+    const big = caller === 'advisory' || caller === 'shortcut'
     const fx = setup(Array.from({ length: 201 }, (_, i) => 'c' + i), big ? 'SELECT * FROM ds.Orders' : sql, big)
     const advisory = big ? fx.advisory() : undefined
-    if (advisory) await advisory.expandStarHint('q', (await advisory.refreshTab('q'))[0])
+    if (advisory) await advisory.expandStarHint('q', (await advisory.refreshTab('q'))[0], caller === 'shortcut' ? () => true : undefined)
     else if (caller === 'quick') await (await fx.quick())()
     else await (await fx.hints())[0].invoke!()
     const confirm = fx.notify.mock.calls[0][0].actions[0]
-    fx.state.staleMark++
+    fx.index.status!.staleMark = 1
     fx.changed()
     confirm.run()
     expect(fx.edit).not.toHaveBeenCalled()
@@ -784,6 +788,256 @@ describe('passive stars and Quick Fix parity', () => {
     expect(fx.edit).not.toHaveBeenCalled()
     fx.fixes.dispose()
   })
+
+  it.each(['\n', '\r\n', ' ', '\t', ''])('keeps End in a wide statement unless it starts the next statement (separator %j)', async separator => {
+    const first = 'SELECT * FROM ds.Orders;'
+    const fx = setup(Array.from({ length: 20 }, (_, i) => 'c' + i), first + separator + 'SELECT 1', true)
+    const hygiene = fx.advisory()
+    await hygiene.refreshTab('q')
+    const context = { id: 'q', model: fx.model, editor: fx.editor, actions: [], current: () => true,
+      view: { provider: 'bigquery' as const }, caret: first.length, selections: [], existing: () => false }
+    for (const mode of ['always', 'statement'] as const) {
+      const settings = { ...defaultSettings, 'textEditor.queryHints.starAction.mode': mode,
+        'textEditor.queryHints.starAction.scope': mode === 'always' ? 'statement' as const : 'all' as const }
+      expect(wideStarActions(hygiene, { ...context, settings, caret: first.length - 1 })).toHaveLength(1)
+      expect(wideStarActions(hygiene, { ...context, settings })).toHaveLength(separator ? 1 : 0)
+    }
+    hygiene.dispose()
+    fx.fixes.dispose()
+  })
+
+  it.each([200, 201])('shares an existing wide-table advisory at %i columns without another lookup', async count => {
+    const fx = setup(Array.from({ length: count }, (_, i) => 'c' + i), 'SELECT * FROM ds.Orders', true)
+    const hygiene = fx.advisory()
+    const [hint] = await hygiene.refreshTab('q')
+    const lookups = fx.lookup.mock.calls.length
+    const actions: (() => void | Promise<void>)[] = []
+    const settings = { ...defaultSettings, 'textEditor.queryHints.starAction.mode': 'always' as const }
+    let owned = true
+    const context = { id: 'q', model: fx.model, editor: fx.editor, actions, settings,
+      view: { provider: 'bigquery' as const }, caret: 0, selections: [], existing: () => false, current: () => owned }
+    expect(wideStarActions(hygiene, { ...context, existing: () => true })).toEqual([])
+    expect(wideStarActions(hygiene, { ...context, settings: { ...settings, 'textEditor.googleSql.costHygieneHints': false } })).toEqual([])
+    expect(wideStarActions(hygiene, { ...context, settings: { ...settings, 'textEditor.queryHints.starAction.bare': false } })).toEqual([])
+    expect(wideStarActions(hygiene, { ...context, settings: { ...settings, 'textEditor.queryHints.starAction.mode': 'off' } })).toEqual([])
+    expect(hygiene.getSnapshot().get('q')?.hints).toContain(hint)
+    expect(hygiene.editableStars('q', fx.model, fx.editor)).toEqual([hint])
+    expect(actions).toHaveLength(0)
+    const duplicate = { editableStars: () => [hint, hint], expandStarHint: hygiene.expandStarHint.bind(hygiene) }
+    expect(wideStarActions(duplicate, context)).toMatchObject([{ line: 1, column: 9, action: 0, icon: 'replace' }])
+    const [plain] = wideStarActions(duplicate, { ...context, actions: [],
+      settings: { ...settings, 'textEditor.queryHints.appearance.icons': false } })
+    expect(plain.icon).toBeUndefined()
+    expect(plain.action).toBe(0)
+    expect(actions).toHaveLength(1)
+    expect(fx.lookup).toHaveBeenCalledTimes(lookups)
+    await actions[0]()
+    expect(fx.lookup).toHaveBeenCalledTimes(lookups)
+    if (count === 201) {
+      expect(fx.edit).not.toHaveBeenCalled()
+      owned = false
+      await fx.notify.mock.calls[0][0].actions[0].run()
+      expect(fx.edit).not.toHaveBeenCalled()
+    } else {
+      expect(fx.edit).toHaveBeenCalledOnce()
+      expect(fx.undo).toHaveBeenCalledTimes(2)
+    }
+    hygiene.dispose()
+    fx.fixes.dispose()
+  })
+
+  it('explains a replaced alias disambiguator without attempting a second edit or a lookup', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10)
+    const confirm = vi.fn(async () => false)
+    const fx = setup(Array.from({ length: 201 }, (_, i) => 'c' + i), 'SELECT * FROM ds.Other', true, confirm)
+    const hygiene = fx.advisory()
+    try {
+      await hygiene.refreshTab('q')
+      clock.mockReturnValue(10 + lookupCacheLimits.ttlMs / 2)
+      fx.state.text = 'SELECT a.* FROM ds.Wide a CROSS JOIN ds.Other b;\nSELECT * FROM ds.Other'
+      fx.state.version++
+      const [qualified, other] = await hygiene.refreshTab('q')
+      expect(qualified.starSite?.qualified).toBe(true)
+      // The regular menu refreshes Other after it expires. Wide is still fresh.
+      clock.mockReturnValue(11 + lookupCacheLimits.ttlMs)
+      expect(await hygiene.expandStarHint('q', other)).toBe(false)
+      expect(confirm).toHaveBeenCalledOnce()
+      fx.notify.mockClear()
+      fx.lookup.mockClear()
+      expect(await hygiene.expandStarHint('q', qualified, () => true)).toBe(false)
+      expect(fx.notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Quick Fix'), 'info')
+      expect(fx.lookup).not.toHaveBeenCalled()
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(fx.edit).not.toHaveBeenCalled()
+    } finally { clock.mockRestore(); hygiene.dispose(); fx.fixes.dispose() }
+  })
+
+  it('keeps an expired advisory shortcut cache-only and lets the ordinary cost menu refresh it', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10)
+    const fx = setup(Array.from({ length: 16 }, (_, i) => 'c' + i), 'SELECT * FROM ds.Orders', true)
+    const hygiene = fx.advisory()
+    try {
+      const [hint] = await hygiene.refreshTab('q')
+      expect((await hygiene.refreshTab('q'))[0]).toBe(hint)
+      clock.mockReturnValue(11 + lookupCacheLimits.ttlMs)
+      expect(await hygiene.expandStarHint('q', hint, () => true)).toBe(false)
+      expect(fx.lookup).toHaveBeenCalledOnce()
+      expect(fx.notify).toHaveBeenCalledWith(expect.stringContaining('Quick Fix'), 'info')
+      expect(fx.edit).not.toHaveBeenCalled()
+      expect(await hygiene.expandStarHint('q', hint)).toBe(true)
+      expect(fx.lookup).toHaveBeenCalledTimes(2)
+      expect(fx.edit).toHaveBeenCalledOnce()
+    } finally { clock.mockRestore(); hygiene.dispose(); fx.fixes.dispose() }
+  })
+
+  it.each([
+    { status: { state: 'ready', stale: 1 } }, { status: { state: 'ready', staleMark: 42 } },
+    { status: { state: 'building' } }, { status: undefined }, { requestId: 'refresh' }, { error: 'failed' }
+  ])('keeps the advisory but withholds its editor shortcut on an unsettled index %j', async index => {
+    const fx = setup(Array.from({ length: 16 }, (_, i) => 'c' + i), 'SELECT * FROM proj.ds.Orders', true)
+    const hygiene = fx.advisory()
+    try {
+      await hygiene.refreshTab('q')
+      Object.assign(fx.index, index)
+      fx.changed()
+      const [hint] = await hygiene.refreshTab('q')
+      expect(hint.code).toBe('select-star-wide')
+      expect(hygiene.editableStars('q', fx.model, fx.editor)).toEqual([])
+      const lookups = fx.lookup.mock.calls.length
+      expect(await hygiene.expandStarHint('q', hint, () => true)).toBe(false)
+      expect(fx.lookup).toHaveBeenCalledTimes(lookups)
+      expect(fx.edit).not.toHaveBeenCalled()
+      expect(await hygiene.expandStarHint('q', hint)).toBe(true)
+    } finally { hygiene.dispose(); fx.fixes.dispose() }
+  })
+
+  it.each(['elapsed', 'stale', 'replaced'] as const)('checks pending wide approval after the lookup TTL (%s)', async change => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10)
+    let reviewing!: () => void, finish!: (answer: boolean) => void
+    const started = new Promise<void>(resolve => { reviewing = resolve })
+    const confirm = vi.fn(async () => false).mockImplementationOnce(() => new Promise<boolean>(resolve => {
+      finish = resolve
+      reviewing()
+    }))
+    const fx = setup(Array.from({ length: 201 }, (_, i) => 'c' + i), 'SELECT * FROM proj.ds.Orders', true, confirm)
+    const hygiene = fx.advisory()
+    try {
+      const [hint] = await hygiene.refreshTab('q')
+      const pending = hygiene.expandStarHint('q', hint, () => true)
+      await started
+      clock.mockReturnValue(11 + lookupCacheLimits.ttlMs)
+      if (change === 'stale') fx.index.status!.stale = 1
+      if (change === 'replaced') expect(await hygiene.expandStarHint('q', hint)).toBe(false)
+      finish(true)
+      expect(await pending).toBe(change === 'elapsed')
+      expect(fx.lookup).toHaveBeenCalledTimes(change === 'replaced' ? 2 : 1)
+      expect(fx.edit).toHaveBeenCalledTimes(change === 'elapsed' ? 1 : 0)
+    } finally { clock.mockRestore(); hygiene.dispose(); fx.fixes.dispose() }
+  })
+
+  it('requires the published column list and the existing confirmation before expanding 201 columns', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10)
+    const confirm = vi.fn(async () => true).mockResolvedValueOnce(false)
+    const fx = setup(Array.from({ length: 201 }, (_, i) => 'c' + i), 'SELECT * FROM ds.Orders', true, confirm)
+    const hygiene = fx.advisory()
+    try {
+      const [hint] = await hygiene.refreshTab('q')
+      clock.mockReturnValue(11 + lookupCacheLimits.ttlMs)
+      // The menu refreshes the same cache path. The previous publication cannot borrow its answer.
+      expect(await hygiene.expandStarHint('q', hint)).toBe(false)
+      expect(await hygiene.expandStarHint('q', hint, () => true)).toBe(false)
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(fx.edit).not.toHaveBeenCalled()
+      const [current] = await hygiene.refreshTab('q')
+      expect(await hygiene.expandStarHint('q', current, () => true)).toBe(true)
+      expect(confirm).toHaveBeenCalledTimes(2)
+      expect(fx.lookup).toHaveBeenCalledTimes(2)
+      expect(fx.edit).toHaveBeenCalledOnce()
+      expect(fx.undo).toHaveBeenCalledTimes(2)
+    } finally { clock.mockRestore(); hygiene.dispose(); fx.fixes.dispose() }
+  })
+
+  it('offers one action for a wide join and checks the current selection even before the next paint', async () => {
+    const fx = setup(Array.from({ length: 16 }, (_, i) => 'c' + i), 'SELECT * FROM ds.A a JOIN ds.B b ON 1=1;', true)
+    const hygiene = fx.advisory()
+    const hints = await hygiene.refreshTab('q')
+    expect(hints).toHaveLength(2)
+    const actions: (() => void | Promise<void>)[] = []
+    const settings = { ...defaultSettings, 'textEditor.queryHints.starAction.mode': 'statement' as const }
+    const context = { id: 'q', model: fx.model, editor: fx.editor, actions, settings, current: () => true,
+      view: { provider: 'bigquery' as const }, caret: fx.state.text.length, selections: [], existing: () => false }
+    expect(wideStarActions(hygiene, { ...context, unverifiedDefaults: true })).toEqual([])
+    expect(wideStarActions(hygiene, { ...context, selections: [hints[0].span],
+      settings: { ...settings, 'textEditor.queryHints.starAction.scope': 'selection' } })).toHaveLength(1)
+    await actions[0]()
+    expect(fx.edit).not.toHaveBeenCalled()
+    expect(wideStarActions(hygiene, context)).toHaveLength(1)
+    await actions[1]()
+    expect(fx.lookup).toHaveBeenCalledOnce()
+    expect(fx.edit).toHaveBeenCalledOnce()
+    expect(fx.state.text).toContain('a.c15, b.c0')
+    hygiene.dispose()
+    fx.fixes.dispose()
+  })
+
+  it.each([
+    'CREATE TEMP TABLE A AS SELECT 1; SELECT * FROM A',
+    'SELECT * FROM _SESSION.A'
+  ])('does not infer the width of a temporary table from a permanent one in %s', async query => {
+    const wide = Array.from({ length: 16 }, (_, i) => 'c' + i)
+    const hints = await analyzeBigQueryCostHygiene(query, { project: 'proj', dataset: 'ds' }, async requests =>
+      requests.map(({ path }) => answer(path, wide, true)))
+    expect(hints).toEqual([])
+  })
+
+  it('keeps wide warnings but withholds editor edits on incomplete or default-changing sources', async () => {
+    const wide = Array.from({ length: 16 }, (_, i) => 'c' + i)
+    for (const query of [
+      'SELECT * FROM ds.A a JOIN ds.incomplete b ON 1=1',
+      'SELECT * FROM ds.A a JOIN ds.partial b ON 1=1',
+      'SELECT * FROM ds.A a JOIN ds.missing b ON 1=1',
+      'SELECT c0.* FROM ds.A c0',
+      'SELECT * FROM ds.A a JOIN ds.nested b ON 1=1',
+      'SELECT * FROM ds.A; SET @@dataset_project_id = "another";'
+    ]) {
+      const hints = await analyzeBigQueryCostHygiene(query, { project: 'proj', dataset: 'ds' }, async requests =>
+        requests.map(({ path }) => ({ ...answer(path, path[2] === 'missing' ? [] : path[2] === 'nested' ? ['field.child'] : wide, true),
+          state: path[2] === 'partial' ? 'partial' : 'ready', truncated: path[2] === 'incomplete' })))
+      expect(hints.length, query).toBeGreaterThan(0)
+      expect(hints.every(hint => !hint.starSite), query).toBe(true)
+    }
+  })
+
+  it('keeps fully qualified sources available in sessions and respects qualified and bare switches separately', async () => {
+    const fx = setup(Array.from({ length: 16 }, (_, i) => 'c' + i), 'SELECT a.* FROM proj.ds.A a', true)
+    const hygiene = fx.advisory()
+    await hygiene.refreshTab('q')
+    const settings = { ...defaultSettings, 'textEditor.queryHints.starAction.mode': 'always' as const,
+      'textEditor.queryHints.starAction.bare': false }
+    const context = { id: 'q', model: fx.model, editor: fx.editor, actions: [], settings, current: () => true,
+      view: { provider: 'bigquery' as const }, unverifiedDefaults: true, caret: 0, selections: [], existing: () => false }
+    expect(wideStarActions(hygiene, { ...context,
+      settings: { ...settings, 'textEditor.queryHints.starAction.qualified': false } })).toEqual([])
+    expect(wideStarActions(hygiene, context)).toHaveLength(1)
+    hygiene.dispose()
+    fx.fixes.dispose()
+  })
+
+  it.each(['CREATE OR REPLACE TABLE proj.ds.A AS SELECT 1 AS replacement', 'CALL proj.ds.change_schema()', 'EXECUTE IMMEDIATE @sql'])(
+    'keeps the warning without using a pre-script schema after %s', async statement => {
+      const read = 'SELECT * FROM proj.ds.A'
+      const fx = setup(Array.from({ length: 16 }, (_, i) => 'c' + i), read + '; ' + statement + '; ' + read, true)
+      const hygiene = fx.advisory()
+      try {
+        const [before, after] = await hygiene.refreshTab('q')
+        expect(before.code).toBe('select-star-wide')
+        expect(after.code).toBe('select-star-wide')
+        expect(hygiene.editableStars('q', fx.model, fx.editor)).toEqual([before])
+        expect(await hygiene.expandStarHint('q', after, () => true)).toBe(false)
+        expect(fx.lookup).toHaveBeenCalledOnce()
+        expect(fx.edit).not.toHaveBeenCalled()
+      } finally { hygiene.dispose(); fx.fixes.dispose() }
+    })
 
   it.each([200, 201])('guards the existing BigQuery wide-table advisory at %i columns', async count => {
     const fx = setup(Array.from({ length: count }, (_, i) => 'c' + i), 'SELECT * FROM ds.Orders', true)

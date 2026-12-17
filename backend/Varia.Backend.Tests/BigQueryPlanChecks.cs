@@ -25,7 +25,7 @@ internal static class BigQueryPlanChecks
     static void ParserBoundsAndMetrics(Action<bool, string> check)
     {
         // Verify exact non-duplicated fields mask
-        var expectedMask = "jobReference,status(state,errorResult),statistics(numChildJobs,query(statementType,queryPlan,timeline,totalSlotMs,totalBytesProcessed,totalBytesBilled,cacheHit))";
+        var expectedMask = "jobReference,status(state,errorResult),statistics(parentJobId,numChildJobs,query(statementType,queryPlan,timeline,totalSlotMs,totalBytesProcessed,totalBytesBilled,cacheHit))";
         check(BigQueryJobPlanLimits.FieldsMask == expectedMask,
             "bigquery.jobs.plan uses the exact non-duplicated partial response fields mask");
 
@@ -152,6 +152,19 @@ internal static class BigQueryPlanChecks
     {
         var fake = new BigQueryFake();
         var seenFields = new List<string>();
+        var childListings = 0;
+        var strictJob = new JsonObject
+        {
+            ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = "q_exact", ["location"] = "US" },
+            ["status"] = new JsonObject { ["state"] = "DONE" },
+            ["statistics"] = new JsonObject { ["query"] = new JsonObject { ["statementType"] = "SELECT" } }
+        };
+        var strictResponse = strictJob;
+        fake.On("GET", Base + "/jobs/q_exact", req =>
+        {
+            check(HttpUtility.ParseQueryString(req.Uri.Query)["location"] == "US", "statement plan requests the exact job location");
+            return new(200, strictResponse.ToJsonString());
+        });
 
         fake.On("GET", Base + "/jobs/q_single", req =>
         {
@@ -211,6 +224,7 @@ internal static class BigQueryPlanChecks
 
         fake.On("GET", Base + "/jobs", req =>
         {
+            childListings++;
             var parent = HttpUtility.ParseQueryString(req.Uri.Query)["parentJobId"];
             if (parent != "q_script") return new(200, "{\"kind\":\"bigquery#jobList\"}");
             return new(200, """
@@ -261,6 +275,40 @@ internal static class BigQueryPlanChecks
             "bigquery.jobs.plan returns stage DAG, inputStages, steps, and timeline for single query job");
         check(seenFields.Count >= 1 && seenFields[0] == BigQueryJobPlanLimits.FieldsMask,
             "bigquery.jobs.plan sends the non-duplicated fields mask on the HTTP jobs.get query string");
+
+        async Task<bool> Refused(BigQueryJobPlanArgs args, string code = "BACKEND_ERROR")
+        {
+            try { await service.JobPlanAsync(args, CancellationToken.None); }
+            catch (RequestException e) when (e.Code == code) { return true; }
+            return false;
+        }
+        var exact = new BigQueryJobPlanArgs(conn.Id, "q_exact", "US", false, "SELECT");
+        check((await service.JobPlanAsync(exact with { JobId = "q_single" }, CancellationToken.None)).Stages.Count == 2,
+            "own statement plan allows exact single jobs");
+        check(await Refused(exact with { AllUsers = true }, "INVALID_PARAMS")
+            && await Refused(exact with { Location = null }, "INVALID_PARAMS")
+            && await Refused(exact with { Statement = "SCRIPT" }, "INVALID_PARAMS"), "statement plans require own scope, location and supported kind");
+        check(await Refused(exact with { JobId = "q_script" }) && childListings == 0, "no child listing on a statement plan mismatch");
+        foreach (var field in new[] { "projectId", "jobId", "location" })
+        {
+            strictResponse = strictJob.DeepClone().AsObject();
+            strictResponse["jobReference"]!.AsObject().Remove(field);
+            check(await Refused(exact), $"no fallback for missing {field} on a statement plan");
+            strictResponse["jobReference"]![field] = "different";
+            check(await Refused(exact), $"no substitution for mismatched {field} on a statement plan");
+        }
+        strictResponse = strictJob.DeepClone().AsObject();
+        strictResponse["statistics"]!["parentJobId"] = "q_script";
+        check(await Refused(exact), "statement plan refuses a child with an otherwise matching reference");
+        strictResponse = strictJob.DeepClone().AsObject();
+        strictResponse["statistics"]!["numChildJobs"] = "1";
+        check(await Refused(exact) && childListings == 0, "statement plan refuses a parent with SELECT metadata");
+        strictResponse = strictJob.DeepClone().AsObject();
+        strictResponse["status"] = new JsonObject();
+        check(await Refused(exact), "statement plan requires an explicit DONE state");
+        strictResponse = strictJob;
+        check(await Refused(exact with { Statement = "INSERT" }), "statement plan checks the exact statement type");
+        check((await service.JobPlanAsync(exact, CancellationToken.None)).Stages.Count == 0, "an exact job may have no plan");
 
         var script = await service.JobPlanAsync(new(conn.Id, "q_script", "US"), CancellationToken.None);
         check(script.Stages.Count == 0 && script.StatementType == "SCRIPT" && script.ChildJobs is { Count: 2 } && script.ChildJobs[1].JobId == "q_script_c2",

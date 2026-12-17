@@ -396,6 +396,7 @@ internal static partial class BigQueryExecutionChecks
         Trace("PollAndPageAsync");
         await PollAndPageAsync(check);
         await RunEvidenceAsync(check);
+        await ParameterRunEvidenceAsync(check);
         Trace("TruncationAsync");
         await TruncationAsync(check);
         Trace("FailuresAsync");
@@ -779,6 +780,48 @@ internal static partial class BigQueryExecutionChecks
         check(harness.Fake.Unmatched.IsEmpty, "execution sends nothing the scripted BigQuery does not answer: " + string.Join(", ", harness.Fake.Unmatched.Select(request => request.Method + " " + request.Url)));
     }
 
+    static async Task ParameterRunEvidenceAsync(Action<bool, string> check)
+    {
+        const string value = "private-binding";
+        foreach (var (sql, mode) in new[] { ("SELECT @input AS s", "NAMED"), ("SELECT ? AS s", "POSITIONAL") })
+        {
+            var jobs = new Jobs { Schema = Schema(Field("s", "STRING")), Rows = [Row(value)], Location = "US" };
+            using var harness = new Harness(jobs);
+            await harness.ConnectAsync();
+            // This jobs harness uses emulator mode. The dry-run checks cover obtaining this same epoch
+            // from a typed request. Here it must survive validation at the execution queue.
+            var service = harness.Service.BigQuery;
+            var epoch = service.HintEpoch(service.Find(harness.ConnectionId)!, null);
+            void Request(JsonObject args)
+            {
+                var binding = new JsonObject { ["type"] = "STRING", ["value"] = value };
+                if (mode == "NAMED") binding["name"] = "input";
+                args["parameters"] = new JsonArray(binding);
+                args["noSession"] = true;
+                args["noDefaultDataset"] = true;
+                args["runHints"] = new JsonObject
+                {
+                    ["session"] = "fresh", ["guarded"] = true, ["schema"] = true, ["estimateEpoch"] = epoch
+                };
+            }
+            var stale = await harness.Execute(sql, args =>
+            {
+                Request(args);
+                args["runHints"]!["estimateEpoch"] = new string('0', 32);
+            });
+            check(stale.Result is { Status: "failed", Error.Code: "INVALID_PARAMS", RunProof: null } && jobs.InsertBodies.Count == 0,
+                $"a stale estimate refuses a {mode} parameter before job submission: {stale.Code} {stale.Result?.Error?.Code}");
+            var (code, result, message) = await harness.Execute(sql, Request);
+            var sent = jobs.InsertBodies.LastOrDefault()?["configuration"]?["query"];
+            check(code == "ok" && result is { Status: "completed", RunProof: { Kind: "select", Session: "fresh", JobVerified: true,
+                Schema: [{ Name: "s", Type: "STRING", Ordinal: 1 }] } proof } && proof.ResultId == result.ResultSets.Single().ResultId
+                && !JsonSerializer.Serialize(proof, Wire).Contains(value, StringComparison.Ordinal) && jobs.Created.Count == 1
+                && sent?["parameterMode"]?.GetValue<string>() == mode
+                && sent["queryParameters"]?[0]?["parameterValue"]?["value"]?.GetValue<string>() == value,
+                $"one guarded {mode} job sends the value to BigQuery and returns only schema and execution evidence: {code} {message}");
+        }
+    }
+
     static async Task RunEvidenceAsync(Action<bool, string> check)
     {
         var jobs = new Jobs { Schema = Schema(Field("n", "INTEGER")), Rows = [Row("1")], Location = "US" };
@@ -820,6 +863,55 @@ internal static partial class BigQueryExecutionChecks
         var ordinary = await harness.Execute("SELECT 1 AS n");
         check(ordinary.Result is { Status: "completed", RunProof: null }, "normal execution does not opt into any result observations");
 
+        // Grid order is the reverse of source order. The parent and child_2 each report one row.
+        // Only child_1 varies, independently of whether the caller requested any column facts.
+        jobs.ScriptChild = true;
+        jobs.ScriptChildren = 2;
+        jobs.StatementType = "SCRIPT";
+        jobs.Statistics = new JsonObject { ["numChildJobs"] = "2" };
+        harness.Fake.On("GET", Base + "/jobs", request =>
+        {
+            var parent = HttpUtility.ParseQueryString(request.Uri.Query)["parentJobId"];
+            JsonNode Child(int n) => new JsonObject
+            {
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = "child_" + n, ["location"] = "US" },
+                ["state"] = "DONE", ["statistics"] = new JsonObject
+                {
+                    ["parentJobId"] = parent, ["creationTime"] = n, ["query"] = new JsonObject { ["statementType"] = "SELECT" },
+                    ["scriptStatistics"] = new JsonObject
+                    {
+                        ["evaluationKind"] = "STATEMENT", ["stackFrames"] = new JsonArray(new JsonObject { ["startLine"] = 3 - n, ["startColumn"] = 1 })
+                    }
+                }
+            };
+            return new(200, new JsonObject { ["kind"] = "bigquery#jobList", ["jobs"] = new JsonArray(Child(1), Child(2)) }.ToJsonString());
+        });
+        foreach (var report in new string?[] { null, "0", "1" })
+        {
+            var page = new JsonObject
+            {
+                ["kind"] = "bigquery#getQueryResultsResponse", ["jobComplete"] = true,
+                ["jobReference"] = new JsonObject { ["projectId"] = "varia-emulator", ["jobId"] = "child_1", ["location"] = "US" },
+                ["schema"] = Schema(Field("n", "INTEGER")), ["rows"] = new JsonArray(Row("2"))
+            };
+            if (report is not null) page["totalRows"] = report;
+            harness.Fake.On("GET", Base + "/queries/child_1", new BigQueryFake.Reply(200, page.ToJsonString()));
+            var run = await harness.Execute("SELECT 1 AS n;\nSELECT 2 AS n;", args =>
+            {
+                Request(args);
+                args["runHints"]!["schema"] = false;
+            });
+            check(run.Result?.RunProof is { Kind: "batch", TotalVerified: null, Parts: [
+                    { Index: 1, JobId: "child_2", TotalVerified: true, Schema: null },
+                    { Index: 0, JobId: "child_1", Schema: null } part] }
+                && (part.TotalVerified == true) == (report == "1"),
+                $"a child needs its own total covering its first page, even with schema disabled (report {report ?? "missing"})");
+        }
+
+        jobs.ScriptChild = false;
+        jobs.ScriptChildren = 1;
+        jobs.StatementType = "SELECT";
+        jobs.Statistics = null;
         jobs.Rows = [Row("1"), Row("2"), Row("3")];
         jobs.PageCap = 1;
         jobs.Destination = Destination;

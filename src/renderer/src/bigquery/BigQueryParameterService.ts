@@ -5,6 +5,7 @@ import {
   type BigQueryQueryParameter
 } from '../../../shared/bigquery/parameters'
 import { extractGoogleSqlParameters, type ExtractedGoogleSqlParameters } from '../../../shared/googlesql/parameters'
+import { mappedParameters, parameterMapper, parameterOrigin, type ParameterProof, type ParameterSlot } from './parameter-proof'
 import { languageLimits } from '../../../shared/language-service'
 import type { LineMapSegment } from '../../../shared/statement-scope'
 import type { EventBus } from '../core/events'
@@ -76,8 +77,10 @@ export interface TabBigQueryParametersState {
 export type TabParametersSnapshot = ReadonlyMap<string, TabBigQueryParametersState>
 
 export type BuiltParametersResult =
-  | { readonly ok: true; readonly parameters?: BigQueryQueryParameter[]; readonly signature: string }
+  | { readonly ok: true; readonly parameters?: BigQueryQueryParameter[]; readonly signature: string; readonly proof?: ParameterProof; readonly bindingRevision?: number }
   | { readonly ok: false; readonly error: string; readonly reason?: 'unset' | 'invalid'; readonly parameterKey?: string }
+
+type BindingChecks = Map<string, { error: string | undefined; chars: number }>
 
 export interface BigQueryParameterSliceContext {
   readonly startLine?: number
@@ -101,6 +104,7 @@ interface TabModel {
 }
 
 interface TabEntry {
+  revision: number
   readonly id: string
   connectionId?: string
   /** Durable target/project key for the tab's connection so reconnects to the same project preserve typed bindings. */
@@ -346,6 +350,7 @@ function buildState(entry: TabEntry): TabBigQueryParametersState {
  * Parameter values are NEVER persisted to Hot Exit, AutoRecover, Query History, or disk, and are discarded when the tab closes.
  */
 export class BigQueryParameterService extends SnapshotStore<TabParametersSnapshot> implements Disposable {
+  private sequence = 0
   private readonly entries = new Map<string, TabEntry>()
   private readonly stopSubscriptions: (() => void)[] = []
   private readonly changeListeners = new Set<(tabId: string) => void>()
@@ -486,6 +491,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
         const live = extractLive(model, this.extract)
         const extracted = live ?? EMPTY_EXTRACTED
         entry = {
+          revision: ++this.sequence,
           id: doc.id,
           connectionId: doc.connectionId,
           targetKey: nextTargetKey,
@@ -501,6 +507,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
         this.entries.set(doc.id, entry)
         changed = true
       } else if (entry.connectionId !== doc.connectionId || (nextTargetKey !== undefined && entry.targetKey !== nextTargetKey)) {
+        entry.revision = ++this.sequence
         // Clear bindings ONLY when the tab's connection target/project actually changes.
         // Preserve bindings across offline-to-first-connect and across reconnect / backend recovery to the same project
         // (where `connectionId` handle GUID changes while target/project stays identical).
@@ -526,10 +533,12 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
         }
         entry.openRequestError = undefined
         entry.model = model
+        entry.revision = ++this.sequence
         const id = doc.id
         entry.content = model.onDidChangeContent(() => {
           const cur = this.entries.get(id)
           if (!cur || cur.model !== model || model.isDisposed()) return
+          cur.revision = ++this.sequence
           this.scheduleExtraction(cur)
         })
         const live = extractLive(model, this.extract)
@@ -610,6 +619,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     }
     entry.openRequestError = undefined
     entry.bindings.set(key, next)
+    entry.revision = ++this.sequence
     this.publishEntry(entry)
     this.emitChange(tabId)
   }
@@ -620,6 +630,7 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     if (!entry) return
     entry.openRequestError = undefined
     entry.bindings.clear()
+    entry.revision = ++this.sequence
     this.publishEntry(entry)
     this.emitChange(tabId)
   }
@@ -685,10 +696,26 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
    * debounces. Rejects unset parameters, mixed `NAMED` + `POSITIONAL` mode, bound violations, or invalid scalar/array
    * values before any dry-run or execution leaves the renderer.
    */
-  buildForSql(tabId: string, sql: string, slice?: BigQueryParameterSliceContext): BuiltParametersResult {
+  buildForSql(tabId: string, sql: string, slice?: BigQueryParameterSliceContext, exact: boolean | 'describe' | 'observe' = false): BuiltParametersResult {
     const extracted = this.extract(sql)
+    if (extracted.mode === 'none' && (!exact || exact === 'observe')) return { ok: true, signature: '' }
+    const owner = exact ? this.entries.get(tabId) : undefined
+    const source = owner?.model && !owner.model.isDisposed() && (owner.model.getValueLength?.() ?? 0) <= languageLimits.documentCharacters
+      ? owner.model.getValue() : undefined
+    const full = source === undefined || source.length > languageLimits.documentCharacters ? undefined : source === sql ? extracted
+      : owner && !owner.dirty && !owner.stale ? owner.extracted : this.extract(source)
+    const mapping = source !== undefined && full ? mappedParameters(source, sql, full, extracted, slice) : undefined
+    return this.bind(tabId, sql, slice, exact, extracted, mapping)
+  }
+
+  private bind(tabId: string, sql: string, slice: BigQueryParameterSliceContext | undefined, exact: boolean | 'describe' | 'observe',
+    extracted: ExtractedGoogleSqlParameters, mapping?: Map<number, number>, checks?: BindingChecks): BuiltParametersResult {
+    const owner = exact ? this.entries.get(tabId) : undefined
+    if (exact && exact !== 'observe' && (!owner || !mapping)) return { ok: false, reason: 'invalid', error: 'Cannot verify the query parameter positions.' }
+    const slots: ParameterSlot[] = []
+    const proof = owner && mapping ? { revision: owner.revision, slots, origin: parameterOrigin(slice) } : undefined
     if (extracted.mode === 'none') {
-      return { ok: true, signature: '' }
+      return { ok: true, signature: '', ...proof && { proof } }
     }
     if (extracted.mode === 'mixed') {
       return { ok: false, error: extracted.error ?? 'Cannot mix named (@param) and positional (?) parameters.', reason: 'invalid' }
@@ -702,30 +729,37 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
     const wire: BigQueryQueryParameter[] = []
     let totalValueChars = 0
     let overLimitKey: string | undefined
-    const append = (key: string, param: BigQueryQueryParameter) => {
-      totalValueChars += wireValueChars(param)
+    const append = (key: string, binding: BigQueryParameterBinding, name?: string) => {
+      let check = checks?.get(key)
+      if (!check) {
+        const param = toWireParameter({ name, binding })
+        const error = validateRowParameter(param)?.error
+        check = { error, chars: error ? 0 : wireValueChars(param) }
+        if (checks) checks.set(key, check)
+        else wire.push(param)
+      }
+      totalValueChars += check.chars
       if (totalValueChars > bigQueryParameterLimits.maxTotalValueChars) overLimitKey ??= key
-      wire.push(param)
+      return check.error
     }
     if (extracted.mode === 'named') {
-      for (const item of extracted.named) {
+      for (const [ordinal, item] of extracted.named.entries()) {
         const key = `named:${item.key}`
         if (item.name.length > bigQueryParameterLimits.maxNameChars) {
           return { ok: false, error: `Parameter @${item.name.slice(0, 32)}…: name exceeds ${bigQueryParameterLimits.maxNameChars} characters.`, reason: 'invalid', parameterKey: key }
         }
         const binding = bindings?.get(key)
-        if (!isBigQueryBindingSet(binding)) {
+        if (!binding || !isBigQueryBindingSet(binding)) {
           return { ok: false, error: `Parameter @${item.name} has no value`, reason: 'unset', parameterKey: key }
         }
-        const param = toWireParameter({ name: item.name, binding: binding! })
-        const err = validateRowParameter(param)?.error
+        const err = append(key, binding, item.name)
         if (err) return { ok: false, error: `Parameter @${item.name}: ${err}`, reason: 'invalid', parameterKey: key }
-        append(key, param)
+        if (proof) for (const span of item.spans) slots.push({ ...span, ordinal, type: binding.type, array: binding.isArray })
       }
     } else {
-      const fullSql = entry?.model && !entry.model.isDisposed() ? entry.model.getValue() : undefined
+      const fullSql = !mapping && entry?.model && !entry.model.isDisposed() ? entry.model.getValue() : undefined
       const hasLineMap = Boolean(slice?.lineMap?.length)
-      const wantLineMap = slice?.positionalOffset === undefined && hasLineMap
+      const wantLineMap = !mapping && slice?.positionalOffset === undefined && hasLineMap
       let docExtracted = wantLineMap ? entry?.extracted : undefined
       if (wantLineMap && fullSql !== undefined && (entry?.dirty || docExtracted?.mode === 'none')) {
         docExtracted = this.extract(fullSql)
@@ -757,20 +791,58 @@ export class BigQueryParameterService extends SnapshotStore<TabParametersSnapsho
             docIndex = docPosByStart!.get(mappedStart)!
           }
         }
+        if (mapping) docIndex = mapping.get(item.index)!
         const key = `pos:${docIndex}`
         const label = `?${docIndex + 1}`
         const binding = bindings?.get(key)
-        if (!isBigQueryBindingSet(binding)) {
+        if (!binding || !isBigQueryBindingSet(binding)) {
           return { ok: false, error: `Positional parameter #${docIndex + 1} has no value`, reason: 'unset', parameterKey: key }
         }
-        const param = toWireParameter({ binding: binding! })
-        const err = validateRowParameter(param)?.error
+        const err = append(key, binding)
         if (err) return { ok: false, error: `Parameter ${label}: ${err}`, reason: 'invalid', parameterKey: key }
-        append(key, param)
+        if (proof) slots.push({ ...item.span, ordinal: docIndex, type: binding.type, array: binding.isArray })
       }
     }
     if (overLimitKey) return { ok: false, error: totalValueError(), reason: 'invalid', parameterKey: overLimitKey }
-    return { ok: true, parameters: wire, signature: JSON.stringify(wire) }
+    if (checks) return { ok: true, signature: '', proof }
+    // Ordinary Execute can outlive a binding even when its occurrences cannot be mapped.
+    // Keep only the revision for detached pricing. It never authorizes hints or Run.
+    return { ok: true, parameters: wire, signature: exact === 'describe' ? '' : JSON.stringify(wire), ...proof && { proof },
+      ...!proof && exact === 'observe' && owner && { bindingRevision: owner.revision } }
+  }
+
+  /** A renderer-only epoch. A recreated tab or binding always gets a new identity. */
+  parameterRevision(id: string) { return this.entries.get(id)?.revision }
+
+  /** The binder has already checked the statement spans are ordered and disjoint. Extract
+   * pending edits once. Even with an unrelated unset binding, a selected statement may be
+   * independently provable, including a positional parameter beyond the popover's first page. */
+  describeHintParameters(id: string, source: string, statements: readonly { start: number; end: number }[]):
+    { proof?: ParameterProof; verified: ReadonlySet<number> } {
+    const owner = this.entries.get(id), verified = new Set<number>()
+    if (!owner?.model || owner.model.isDisposed() || source.length > languageLimits.documentCharacters ||
+      owner.model.getValue() !== source) return { verified }
+    const all = owner.dirty || owner.stale ? this.extract(source) : owner.extracted
+    const map = parameterMapper(all)
+    // A partially bound script can reuse the same large JSON or array in every statement.
+    // Validate once per key in this synchronous pass, counting its size afresh per statement.
+    const checks: BindingChecks = new Map()
+    const whole = this.bind(id, source, undefined, 'describe', all, map(all, offset => offset), checks)
+    if (whole.ok && whole.proof) return { proof: whole.proof, verified }
+    if (all.mode === 'mixed') return { verified }
+    for (const { start, end } of statements) {
+      const sql = source.slice(start, end)
+      if (sql === source) continue
+      if (!/[@?]/.test(sql)) { verified.add(start); continue }
+      const used = this.extract(sql)
+      if (this.bind(id, sql, undefined, 'describe', used, map(used, offset => start + offset), checks).ok) verified.add(start)
+    }
+    return { verified }
+  }
+
+  describeParameters(id: string, sql: string, slice?: BigQueryParameterSliceContext) {
+    const result = this.buildForSql(id, sql, slice, 'describe')
+    return result.ok ? result.proof : undefined
   }
 
   dispose(): void {

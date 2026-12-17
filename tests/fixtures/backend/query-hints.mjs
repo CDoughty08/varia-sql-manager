@@ -1,11 +1,51 @@
 // The smoke test exercises IPC and the real editor. Only these exact, fictional snapshots have indexed facts.
 export const hintSamples = {
+  clipped: 'SELECT *\nFROM `varia-fake.sales.wide_orders`',
   sqlserver: 'SELECT\n    a,\n    b\nFROM dbo.SampleColumns\nORDER BY 2',
   capped: 'SELECT a\nFROM dbo.SampleColumns;\nSELECT b\nFROM dbo.SampleColumns',
   describe: 'SELECT\n    a,\n    UPPER(b) AS customer\nFROM dbo.SampleColumns',
   bigquery: 'SELECT\n    id,\n    customer\nFROM `varia-fake.sales.orders`\nORDER BY 2'
 }
 
+// Retained-plan links in the hint scenario refer to the same single SELECT and one returned row.
+function hintPlan(actual) {
+  const text = hintSamples.sqlserver
+  const runtime = actual ? '<RunTimeInformation><RunTimeCountersPerThread Thread="0" ActualRows="1" ActualExecutions="1" ActualElapsedms="42" ActualCPUms="1" /></RunTimeInformation>' : ''
+  const xml = '<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.6" Build="16.0.1000.6"><BatchSequence><Batch><Statements>' +
+    '<StmtSimple StatementId="1" StatementType="SELECT" StatementText="' + text.replaceAll('\n', '&#10;') + '" StatementSubTreeCost="0.04"><QueryPlan>' +
+    '<RelOp NodeId="0" PhysicalOp="Sort" LogicalOp="Sort" EstimateRows="1" EstimatedTotalSubtreeCost="0.04">' + runtime +
+    '<Sort Distinct="false"><OrderBy><OrderByColumn Ascending="true"><ColumnReference Column="[b]" /></OrderByColumn></OrderBy>' +
+    '<RelOp NodeId="1" PhysicalOp="Table Scan" LogicalOp="Table Scan" EstimateRows="1" EstimatedTotalSubtreeCost="0.03">' + runtime +
+    '<TableScan Ordered="false"><Object Database="[AppData]" Schema="[dbo]" Table="[SampleColumns]" /></TableScan></RelOp></Sort></RelOp>' +
+    '</QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>'
+  const node = (id, op, estimatedCost, object = '') => ({
+    id, nodeId: id, parentId: id === '0' ? null : '0', physicalOp: op, logicalOp: op, object, estimatedRows: 1, estimatedCost,
+    actualRows: actual ? 1 : null, executions: actual ? 1 : null, elapsedMs: actual ? 42 : null, cpuMs: actual ? 1 : null, warnings: [], properties: []
+  })
+  const nodes = [node('0', 'Sort', 0.04), node('1', 'Table Scan', 0.03, '[AppData].[dbo].[SampleColumns]')]
+  return { xml, model: { version: '1.6', build: '16.0.1000.6', notices: [], statements: [
+    { id: 's0', text, type: 'SELECT', estimatedCost: 0.04, warnings: [], nodes }
+  ] } }
+}
+export const hintActualPlan = hintPlan(true), hintEstimatedPlan = hintPlan(false)
+
+export const hintParameter = 'SELECT @input AS example'
+export const hintPositional = 'SELECT ? AS example'
+export const hintBatch = {
+  sqlserver: 'SET NOCOUNT ON;\nSELECT 10 AS orders;\nSELECT 20 AS returns;',
+  bigquery: 'DECLARE n INT64;\nSELECT 10 AS orders;\nSELECT 20 AS returns;'
+}
+export const scriptJob = { project: 'varia-fake', jobId: 'varia_smoke_batch', location: 'US' }
+export function batchJobDetails(id) {
+  const index = [scriptJob.jobId + '_1', scriptJob.jobId + '_2'].indexOf(id)
+  if (index < 0 && id !== scriptJob.jobId) return
+  return {
+    job: { ...hintJobDetails.job, jobId: id, ...index < 0 ? { statement: 'SCRIPT', sql: hintBatch.bigquery }
+      : { parentJobId: scriptJob.jobId, sql: hintBatch.bigquery.split('\n')[index + 1] } },
+    // BigQuery may list statements without returning numChildJobs on the parent.
+    children: index < 0 ? [1, 2].map(n => ({ jobId: scriptJob.jobId + '_' + n, state: 'done', statement: 'SELECT', hidden: false })) : []
+  }
+}
 const basis = 'basis AS (\n    SELECT 24 AS price\n)'
 const prices = 'prices AS (\n    SELECT price FROM basis\n)'
 const remote = 'remote_prices AS (\n    SELECT * FROM store_prices\n)'
@@ -36,6 +76,22 @@ export const hintRead = {
   bigquery: 'SELECT COUNT(customer) AS matched FROM `varia-fake.sales.orders`'
 }
 export const hintJob = { project: 'varia-fake', jobId: 'varia_smoke_query_hint', location: 'US' }
+export const hintJobPlan = {
+  ...hintJob, state: 'done', statementType: 'SELECT', totalSlotMs: 42, totalBytesProcessed: 1024, cacheHit: false,
+  stages: [
+    { id: '0', name: 'S00: Input', status: 'COMPLETE', slotMs: 18, recordsRead: 1, recordsWritten: 1,
+      readRatioAvg: 0.7, computeRatioAvg: 0.2, writeRatioAvg: 0.1, inputStages: [],
+      steps: [{ kind: 'READ', substeps: ['$1:id, $2:customer', 'FROM varia-fake.sales.orders'] }] },
+    { id: '1', name: 'S01: Sort', status: 'COMPLETE', slotMs: 24, recordsRead: 1, recordsWritten: 1,
+      waitRatioAvg: 0.1, readRatioAvg: 0.2, computeRatioAvg: 0.4, writeRatioAvg: 0.3, inputStages: ['0'],
+      steps: [{ kind: 'SORT', substeps: ['ORDER BY $2 ASC'] }, { kind: 'WRITE', substeps: ['$1, $2'] }] }
+  ],
+  timeline: [
+    { elapsedMs: 10, totalSlotMs: 10, activeUnits: 1, pendingUnits: 1, completedUnits: 0 },
+    { elapsedMs: 18, totalSlotMs: 18, activeUnits: 1, pendingUnits: 0, completedUnits: 1 },
+    { elapsedMs: 42, totalSlotMs: 42, activeUnits: 0, pendingUnits: 0, completedUnits: 2 }
+  ]
+}
 export const hintJobDetails = {
   job: { ...hintJob, referenceVerified: true, state: 'done', type: 'query', statement: 'SELECT', labels: [],
     varia: true, hidden: false, sql: hintSamples.bigquery, processed: 1024, billed: 1024 },
@@ -46,7 +102,25 @@ export const hintJobDetails = {
 export function runHintFixture(params, big, column) {
   if (!params.runHints) return
   const sql = params.sql.replaceAll('\r\n', '\n')
+  if (sql === (big ? hintBatch.bigquery : hintBatch.sqlserver)) {
+    const type = big ? 'INT64' : 'int', names = ['orders', 'returns']
+    const sets = names.map((name, index) => ({ columns: [column(name, type)], rows: [[String((index + 1) * 10)]],
+      ...big ? { rowsTotal: 1 } : {} }))
+    const parts = names.map((name, index) => {
+      const start = index === 0 ? params.sql.indexOf('SELECT') : params.sql.lastIndexOf('SELECT')
+      return { start, end: params.sql.indexOf(';', start) + 1, index, batchNumber: 1, width: 1,
+        ...big ? { jobId: scriptJob.jobId + '_' + (index + 1), totalVerified: true } : {},
+        ...params.runHints.schema ? { schema: [{ ordinal: 1, name, type, nullable: false }] } : {} }
+    })
+    return {
+      sets, patch: { elapsedMs: 63, ...big ? { job: { ...scriptJob, statementType: 'SCRIPT' } } : {},
+        ...big && !params.noSession ? { bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'none' } } : {} },
+      proof: { queryId: params.queryId, session: params.runHints.session, contextEpoch: params.runHints.contextEpoch ?? crypto.randomUUID(),
+        kind: 'batch', start: 0, end: params.sql.length, batches: 1, parts, ...big ? { jobVerified: true } : {} }
+    }
+  }
   const insert = !big && sql === hintInsert
+  const clipped = big && sql === hintSamples.clipped
   const provider = big ? 'bigquery' : 'sqlserver'
   if (params.runHints.guarded && params.readOnly && sql === cteOutput(provider, 'basis')) {
     // Located error in the generated SELECT, with no result or proof of a successful run.
@@ -55,13 +129,13 @@ export function runHintFixture(params, big, column) {
   }
   const cte = params.runHints.guarded && params.readOnly && sql === cteOutput(provider)
   const reviewed = params.runHints.guarded && sql === hintRead[provider]
-  if (!reviewed && !cte && !insert && sql !== hintSamples[provider]) return
+  if (!reviewed && !cte && !insert && !clipped && sql !== hintSamples[provider]) return
   const shape = cte ? [['price', big ? 'INT64' : 'int']]
     : reviewed ? [big ? ['matched', 'INT64'] : ['answer', 'int']]
     : big ? [['id', 'INT64'], ['customer', 'STRING']] : [['a', 'int'], ['b', 'varchar(96)']]
   const row = cte ? ['24'] : reviewed ? [big ? '17' : '42'] : ['1', 'Example']
-  const sets = insert ? [] : [{ columns: shape.map(([name, type]) => column(name, type)), rows: [row] }]
-  const jobId = cte ? 'varia_smoke_cte_prices' : reviewed ? 'varia_smoke_run_statement' : hintJob.jobId
+  const sets = insert ? [] : [{ columns: shape.map(([name, type]) => column(name, type)), rows: [row], ...big ? { rowsTotal: 1 } : {} }]
+  const jobId = clipped ? 'varia_smoke_wide_orders' : cte ? 'varia_smoke_cte_prices' : reviewed ? 'varia_smoke_run_statement' : hintJob.jobId
   const patch = {
     elapsedMs: 42, recordsAffected: insert ? 1 : -1,
     ...big ? { job: { ...hintJob, jobId, statementType: 'SELECT' } } : {},
@@ -69,8 +143,9 @@ export function runHintFixture(params, big, column) {
   }
   const proof = {
     queryId: params.queryId, session: params.runHints.session, contextEpoch: params.runHints.contextEpoch ?? crypto.randomUUID(),
-    kind: insert ? 'dml' : 'select', start: 0, end: params.sql.length, ...big ? { jobVerified: true } : {},
-    ...!insert && params.runHints.schema ? { schema: shape.map(([name, type], i) => ({ ordinal: i + 1, name, type, nullable: true })) } : {}
+    kind: insert ? 'dml' : 'select', start: 0, end: params.sql.length, ...big ? { jobVerified: true, totalVerified: true } : {},
+    ...clipped ? { columnsTruncated: true }
+      : !insert && params.runHints.schema ? { schema: shape.map(([name, type], i) => ({ ordinal: i + 1, name, type, nullable: true })) } : {}
   }
   return { sets, patch, proof }
 }
@@ -485,6 +560,14 @@ export function queryHintReply({ context, version, text, families, focus }) {
       { span: { start: text.indexOf('SELECT'), end: text.length }, kind: 'select', verifiedRead: !sample.endsWith(hintRead.bigquery) }
     ]
     return result
+  }
+  if (provider === 'bigquery' && context.connectionId && (text === hintParameter || text === hintPositional)) {
+    // Like the syntax binder, return only the expression and alias spans. The live popover supplies the type.
+    const token = text === hintParameter ? '@input' : '?', start = text.indexOf(token)
+    items.push({ id: 0, kind: 'scope', span: { start: 0, end: text.length }, returnsRows: true },
+      { id: 1, kind: 'output', scope: 0, ordinal: 1, form: 'expression', span: { start, end: start + token.length },
+        aliasEnd: text.length, name: { value: 'example', evidence: 'syntax' } })
+    return { ...result, isIncomplete: true, reasons: ['unsupported'] }
   }
   if (context.connectionId && provider === 'sqlserver' && sample === hintSamples.describe) {
     const { statement, columns: [first, second] } = describeFixture(text)

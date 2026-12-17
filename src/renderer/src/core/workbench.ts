@@ -185,7 +185,6 @@ import { CredentialDocumentService } from '../agent/CredentialDocumentService'
 import { bigQueryJobsContribution } from '../contributions/bigquery-jobs'
 import { JobHistoryService } from '../bigquery/JobHistoryService'
 import { BigQueryPlanService } from '../bigquery/BigQueryPlanService'
-import { clearBigQueryPlanCacheForConnection } from '../bigquery/BigQueryPlanCache'
 import { clearWindowedProfileCache, releaseWindowedProfiles } from '../bigquery/WindowedProfileCache'
 import { SaveToTableService } from '../bigquery/SaveToTableService'
 import { TimeTravelService } from '../bigquery/TimeTravelService'
@@ -696,7 +695,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   costChoiceChanged = () => bigQueryCost.optOutChanged()
   queries.estimateOf = (id, sql, slice, prebuiltParams) => bigQueryCost.estimateFor(id, sql, slice, prebuiltParams)
-  queries.bigQueryParametersForSql = (tabId, sql, slice) => bigQueryParameters.buildForSql(tabId, sql, slice)
+  queries.bigQueryParametersForSql = (tabId, sql, slice, exact) => bigQueryParameters.buildForSql(tabId, sql, slice, exact ?? 'observe')
   const bigQueryParamBlockSub = wireBigQueryParameterBlockHandler({ queries, parameters: bigQueryParameters, notifications, events })
   queries.setCostGate((tabId, sql, origin, signal, rerunOf, lineMap, prebuiltParams) => bigQueryCost.beforeExecute(tabId, sql, origin, signal, rerunOf, lineMap, prebuiltParams))
   queries.statementEstimate = bigQueryCost.approveStatement.bind(bigQueryCost)
@@ -953,7 +952,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     })
   })
   const bigQueryPlans = new BigQueryPlanService(documents, {
-    focus: id => focusLater(() => {
+    api,
+    revealDocument: id => editorGroups.revealDocument(id),
+    unavailable: () => notifications.notify({ severity: 'info', message: 'No execution plan is available for this BigQuery job.' }),
+    focus: (id, current) => focusLater(() => {
+      if (!current()) return
       const root = findInWindows(`[data-bq-plan-tab="${CSS.escape(id)}"]`)
       const target = root?.querySelector<HTMLElement>('.bq-plan-canvas-host, .bq-plan-script-chooser button, .bq-plan-fallback-card')
         ?? root?.querySelector<HTMLElement>('.bq-plan-viewer')
@@ -966,7 +969,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     for (const id of [...liveBigQueryPlanConnections]) {
       if (!current.has(id)) {
         liveBigQueryPlanConnections.delete(id)
-        clearBigQueryPlanCacheForConnection(id)
+        bigQueryPlans.disconnected(id)
       }
     }
     for (const id of current) liveBigQueryPlanConnections.add(id)
@@ -1153,15 +1156,19 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const hintBudget = bigQueryCost.hintBudget
   const runs: QueryRunEvidenceService = new QueryRunEvidenceService({
+    parameterRevision: id => bigQueryParameters.parameterRevision(id),
     documents, connections, queries, results, settings, events, hintBudget,
     retainedPlans,
     hintOptions: id => ({ ...queryHints.runOptions(id), ...queryHints.runLinks(id) }),
     revealHistory: (entryId, current) => queryHistory.openRecorded(entryId, current),
     revealPlan: (id, current) => planHistory.openSnapshot(id, current),
     revealGrid: (tabId, entryKey, current) => revealRunGrid({ output, results, settings, documents, queries, editorGroups }, tabId, entryKey, current),
-    openJob: (job, current) => jobHistory.openOwnJob(job, current)
+    openJob: (job, current) => jobHistory.openOwnJob(job, current),
+    openJobPlan: (job, statement, current) => bigQueryPlans.openOwnPlan(job, statement, current)
   })
   const queryHints = new QueryHintController({
+    parameters: bigQueryParameters,
+    hygiene: bigQueryCostHygiene,
     execution: { api, sqlFormatting, parameters: bigQueryParameters, statementPreview: () => statementPreview },
     bigQueryCost, sqlQuickFixes,
     commands: () => commands, runs, notifications,

@@ -49,9 +49,9 @@ describe('actions from a query hint', () => {
   })
 })
 
-function fixture(budget = new HintCacheBudget(), provider: 'sqlserver' | 'bigquery' = 'sqlserver') {
+function fixture(budget = new HintCacheBudget(), provider: 'sqlserver' | 'bigquery' = 'sqlserver', nested = false) {
   type Context = ConstructorParameters<typeof WildcardHints>[0]
-  const star: QueryHintStar['star'] = { id: 1, scope: 0, kind: 'star', source: 2, span: { start: 7, end: 8 } }
+  const star: QueryHintStar['star'] = { id: nested ? 2 : 1, scope: nested ? 1 : 0, kind: 'star', source: nested ? 3 : 2, span: { start: 7, end: 8 } }
   const invoke = vi.fn(async () => {})
   const site = { star, qualified: false, columns: [{ name: 'a', sql: 't.a', type: 'int' }, { name: 'a', sql: 'u.a' }], invoke }
   const resolve = vi.fn(async () => [site])
@@ -64,8 +64,9 @@ function fixture(budget = new HintCacheBudget(), provider: 'sqlserver' | 'bigque
     model: { getPositionAt: (offset: number) => ({ column: offset + 1, lineNumber: offset > 9 ? 2 : 1 }), getValueLength: () => 16 } as Context['model'],
     facts: {
       version: 1, provider, isIncomplete: true, reasons: ['unknownWidth'], edges: [],
-      items: [{ kind: 'scope', id: 0, span: { start: 0, end: 15 } }, star,
-        { kind: 'source', id: 2, scope: 0, span: { start: 14, end: 15 }, local: true }]
+      items: [{ kind: 'scope', id: 0, span: { start: 0, end: 15 } },
+        ...(nested ? [{ kind: 'scope' as const, id: 1, parent: 0, span: { start: 2, end: 10 } }] : []), star,
+        { kind: 'source', id: nested ? 3 : 2, scope: star.scope, span: nested ? { start: 9, end: 10 } : { start: 14, end: 15 }, local: true }]
     },
     resolver: { resolveQueryHintStars: resolve }, quickInput, current: () => live, repaint
   })
@@ -81,6 +82,31 @@ function fixture(budget = new HintCacheBudget(), provider: 'sqlserver' | 'bigque
 }
 
 describe('wildcard hint lifetimes', () => {
+  it.each(['sqlserver', 'bigquery'] as const)('shows optional action icons without decorating the %s wildcard count', async provider => {
+    const f = fixture(undefined, provider)
+    f.owner.refresh()
+    await Promise.resolve()
+    expect(f.labels().map(({ kind, icon }) => [kind, icon])).toEqual([
+      ['starCount', undefined], ['starPreview', 'eye'], ['starAction', 'replace']
+    ])
+    const plain = f.labels({ 'textEditor.queryHints.appearance.icons': false })
+    expect(plain.map(label => label.icon)).toEqual([undefined, undefined, undefined])
+    expect(plain.filter(label => label.action !== undefined).map(label => label.kind)).toEqual(['starPreview', 'starAction'])
+    f.owner.dispose()
+  })
+
+  it('groups a nested count with its output list and statement while leaving both actions unaligned', async () => {
+    const f = fixture(undefined, 'sqlserver', true)
+    f.owner.refresh()
+    await Promise.resolve()
+    const labels = f.labels({ 'textEditor.queryHints.starCount.mode': 'statement' }, 14)
+    expect(labels.map(({ kind, projection, statementScope, action }) => [kind, projection, statementScope, action])).toEqual([
+      ['starCount', 1, 0, undefined], ['starPreview', undefined, undefined, 0], ['starAction', undefined, undefined, 1]
+    ])
+    expect(f.resolve).toHaveBeenCalledTimes(1)
+    f.owner.dispose()
+  })
+
   it('does not suspend a trace for a wildcard without a source binding', () => {
     const f = fixture()
     delete f.site.star.source

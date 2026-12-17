@@ -31,6 +31,7 @@ export class QueryHintTrace {
   private decorations?: editor.IEditorDecorationsCollection
   private picker?: number
   private active?: Active
+  private moving?: Active
   private pending?: TraceRequest
   private pin?: { version: number; origin: Selection; root: Span; hop: Span; refresh?: WeakRef<QueryHintsResult>; cursor?: Selection }
   private dismissed?: Selection
@@ -43,6 +44,16 @@ export class QueryHintTrace {
   get visible() { return this.valid(this.active) }
   get canClear() { return this.visible || this.explicit || !!this.pin }
   get navigable() { return this.visible && !!this.active?.navigation }
+
+  // Monaco reports the selection synchronously, before go can finish revealing an
+  // offscreen hop. Exempt only that exact movement from ordinary focus retirement.
+  movingTo(selection: Selection) {
+    const trace = this.moving
+    if (!trace || trace !== this.active) return false
+    if (!trace.index) return trace.origin.equalsSelection(selection)
+    const range = trace.ranges[trace.index]
+    return selection.isEmpty() && selection.startLineNumber === range.startLineNumber && selection.startColumn === range.startColumn
+  }
 
   private valid(trace?: Active): trace is Active {
     const selections = this.editor.getSelections()
@@ -164,8 +175,11 @@ export class QueryHintTrace {
     if (!this.valid(trace)) return false
     const range = index ? trace.ranges[index] : trace.origin
     trace.index = index
-    if (!index) this.editor.setSelection(trace.origin)
-    else this.editor.setPosition({ lineNumber: range.startLineNumber, column: range.startColumn })
+    this.moving = trace
+    try {
+      if (!index) this.editor.setSelection(trace.origin)
+      else this.editor.setPosition({ lineNumber: range.startLineNumber, column: range.startColumn })
+    } finally { this.moving = undefined }
     const cursor = this.editor.getSelection()
     if (!cursor || this.active !== trace || !this.current(trace.graph)) return false
     trace.cursor = cursor

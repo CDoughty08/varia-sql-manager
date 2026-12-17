@@ -16,16 +16,23 @@ Pause after typing a SELECT to see muted labels beside the expressions. The labe
 Copying, saving or running the SQL leaves them out. The analysis runs locally. It never executes a statement,
 requests a BigQuery estimate or loads a table on your behalf.
 
-For example, suppose SQL Server has indexed the columns `a tinyint` and `b varchar(64)` in `dbo.Sample`.
-In **Options › Text Editor › Query Hints › Inline**, set Output type visibility to **Always**. With brackets
-on and other hints off the editor can show
+Suppose the SQL Server schema index shows that `dbo.Sample` has a `tinyint` column named `a` and a
+nullable `varchar(64)` column named `b`. Under **Options › Text Editor › Query Hints › Inline**,
+set visibility to **Always** for **Output type**, **Nullability** and **Ordinal column references**.
+Try this query in the editor.
 
-```text
+```sql
 SELECT
-    a,  [tinyint]
-    b   [varchar(64)]
+    a,
+    b
 FROM dbo.Sample
+ORDER BY 2
 ```
+
+The editor places `tinyint` after the comma and `varchar(64)` beside `b`. The sort position points
+to `b`. By default, all three labels share a column and `nullable` sits in the next column. Each
+label has a soft background in its theme color. [Appearance](#style-the-labels) controls the style
+and alignment.
 
 Use a single-target SQL Server or GoogleSQL query. A supported literal or cast can have a type even when
 disconnected. A column needs current, unambiguous metadata. A missing hint means the editor could not prove
@@ -36,7 +43,9 @@ to move to the expression, or select an action to invoke it.
 If a long script reaches the analysis limit, put the caret on a statement that has no hints and choose
 **Inspect Query Hints**. The editor can make one more local analysis request for that statement. It uses
 the current text and the same metadata, without running SQL. Moving outside the statement restores the
-original hints. Moving the caret alone never requests another part of the script. The **Maximum items to
+original hints. Following a column trace to an earlier definition keeps the trace available so you can
+return to its origin. Clear the trace there or move away manually to restore the original hints.
+Moving the caret alone never requests another part of the script. The **Maximum items to
 display** setting still applies. If the inspector names that limit, raise it in Query Hints options or
 work with a shorter script.
 
@@ -45,6 +54,11 @@ work with a shorter script.
 | Output type | Smart highlights the current column, renamed outputs and supported expressions. Choose whether to include literals, casts, direct columns, length, precision and scale. |
 | Nullability | Show nullable expressions, changes caused by joins or both known states. Compact symbols use `?` for nullable and `!` for non-nullable. An absent label never guarantees a value. |
 | Ordinal | See which output `ORDER BY 2` refers to. GoogleSQL can also label numeric `GROUP BY` positions. Choose the alias or the source expression. A wildcard of unknown width stops positional matching. |
+
+In GoogleSQL, try `SELECT @input AS example`. Open **Parameters**, choose `INT64` and enter `42`.
+The output type hint shows `INT64`. It can also show a bound array type or a positional parameter's
+type. The label never includes the value. A missing or invalid binding can leave it blank.
+[BigQuery parameter settings](bigquery.md#cost) also apply to estimates and execution.
 
 ### SQL Server expression types
 
@@ -64,7 +78,7 @@ In a `LEFT JOIN` or `OUTER APPLY`, a column on the right can be null even when d
 A `RIGHT JOIN` can extend the left side with nulls and a `FULL JOIN` can extend both. The editor marks
 a change only when it knows the source was non-nullable. Choose **Changed only** to focus on those columns.
 Turn on **Include source nullability** to see
-`[nullable · source not null]` in the default style. Qualify columns in joins to make their source clear.
+`nullable · source not null` in the default style. Qualify columns in joins to make their source clear.
 
 ### GoogleSQL expression types
 
@@ -115,10 +129,10 @@ Turn on **Use local type inference** and choose **Implicit conversion** and **Na
 independently under **Query Hints › Inline**. Both work with output types and destination names hidden.
 
 - **Implicit conversion** marks the operand that changes type. In SQL Server, compare a `smallint`
-  column with an `int` column to see `[smallint → int]` beside the first column. Filter widening and
+  column with an `int` column to see `smallint → int` beside the first column. Filter widening and
   potentially lossy changes separately. A conversion alone cannot tell you whether a query uses an index.
 - **Narrowing risk** compares ranges and capacities. For example, assigning `varchar(128)` to
-  `varchar(64)` can show `[Risk · varchar(128) → varchar(64) · bytes]`. The actual value might fit.
+  `varchar(64)` can show `Risk · varchar(128) → varchar(64) · bytes`. The actual value might fit.
   Choose width, encoding, precision and scale changes separately. Include explicit casts to review
   expressions such as `CAST('west' AS varchar(2))`. Turn off **Include possible loss** to keep only
   literals known to exceed a width. Different SQL Server collations on `char` or `varchar` can mean
@@ -167,11 +181,18 @@ independently. Each has separate switches for qualified and unqualified stars. *
 list you can filter without editing the query. Choose the maximum preview length and whether to show available types
 and warn about repeated names. The total always describes the entire expansion.
 
-Only a complete list from the local editor and available index can produce a hint. In BigQuery the count
+Only a complete list from the local editor and available index can produce a count or preview. In BigQuery the count
 includes each top-level field once, including a repeated field. A partial schema, a sample shard or a list
 of nested paths alone cannot establish that order. A missing hint leaves the
 existing Quick Fix available under its usual conditions. **Expand \*** invokes the same edit with the same
 formatting and confirmation limit. Cancel leaves the text untouched. Undo restores the original star.
+
+BigQuery can also offer **Expand \*** beside a star already flagged by its wide-table advisory.
+The shortcut reuses the advisory’s cached columns and confirmation. It requires a current index and
+stops after a statement that could change the schema. If the list expires, use the ordinary Quick Fix.
+In a session, use a fully qualified table name so the shortcut can identify the source.
+Turning off **Expand wildcard** leaves the cost marker and cost menu available. The table width alone
+cannot predict the number of output columns.
 
 An INSERT or set mapping can cross a visible wildcard when every branch has a complete, matching shape.
 Start a trace at the destination to follow one particular column through a multi-column star.
@@ -257,6 +278,8 @@ intended tab. The action also stops if a safety check fails or the SQL contains 
 controls that could rearrange the preview.
 
 In **Options › Text Editor › Query Hints › Statements**, **Run statement** starts on demand.
+Choose **Smart** to see Run on the statement at the caret or **Always** to see it on every eligible statement.
+With **Limit to** set to **Current statement**, even **Show Query Hints Now** keeps Run on the statement at the caret.
 Change the label to **Run** or include the statement kind. Compact and expanded previews both
 show all the SQL. **Only verified reads** limits the action to simple expressions without table or
 function dependencies. Turning it off also allows supported top-level reads and writes. Always
@@ -271,7 +294,7 @@ If format on execute changes the text, choose the action again to review the new
 ### Revisit a completed statement
 
 In **Options › Text Editor › Query Hints › Statements**, enable the hints you want before running SQL.
-After a successful single statement on one connection, look beside its first line. For example, after a
+After a successful run on one connection, look beside each supported statement. For example, after a
 SELECT you might see `Ran just now`, `42 ms`, `1 row returned` and **View results**. Choose each hint's
 visibility, level of detail and priority separately. The **Appearance** page limits how many fit on one line.
 
@@ -281,9 +304,27 @@ visibility, level of detail and priority separately. The **Appearance** page lim
 | Duration | Show elapsed time in milliseconds or seconds, or let Varia choose the unit. |
 | Row count | Choose returned rows, affected rows or both. For truncated results, the detailed label shows how many rows Varia kept in memory. It can also show rows read from SQL Server or the total BigQuery reported. Windowed results use the BigQuery total without fetching pages. On SQL Server, the affected count can include changes made by triggers. An unknown count stays blank. |
 | View results | Return to the [retained grid](results-tools.md#output-travels-with-the-query), even after hiding output. Closing the grid removes the link. Timing and counts can remain. Choose separately whether to include truncated grids and counts. |
-| View query history | With [Query History](query-history.md#opening-query-history) recording on, **View in history** opens just this entry. Choose **Show all entries** to clear that filter. **Include whole-run summaries** also allows a link labelled **Run** for the entire submission. |
-| View execution plan | Choose actual plans, estimates or both for SQL Server. Each link opens its retained snapshot in [Plan History](execution-plans.md#plan-history). A **Run** or **Estimate** prefix marks a whole submission. Detailed labels include the batch and iteration. |
+| View query history | With [Query History](query-history.md#opening-query-history) recording on, **View in history** opens just this entry. Choose **Show all entries** to clear that filter. **Include whole-run summaries** also allows a link to the saved entry for an entire batch or script. |
+| View execution plan | Choose actual plans, estimates or both for SQL Server. Each link opens its retained snapshot in [Plan History](execution-plans.md#plan-history). A **Batch**, **Run** or **Estimate** prefix marks a whole submission. Detailed labels include the batch and iteration. For BigQuery, choose **Check plan** to look for [execution stages](bigquery.md#query-plan-stages--slot-timeline). The job ID option is independent of View BigQuery job. A job may have no stages. |
 | View BigQuery job | Choose **View job** to fetch that job's details and open [Job History](bigquery.md#job-history) in My jobs. You can include the job ID in the label. |
+
+For several SELECTs, use the result number beside each statement. **Result 2 · View results** opens the
+second retained grid even if the two SELECTs have identical columns. The number refers to the grid in
+Results. BigQuery can deliver those grids in a different order from the statements. Use **Inspect Query
+Hints** to see all the links when several statements share a line.
+
+Turn on **Include whole-run summaries** separately for Last run, Duration, Row count, View results or View query history.
+Look for **Batch** on SQL Server or **Script** on BigQuery. Time belongs to the entire execution.
+The result picker lists each available grid with its line and column. A total requires complete coverage
+and comparable counts across the run. **Include verified child jobs** controls the BigQuery job links
+beside individual SELECTs. The script's own job link stays independent.
+
+Varia checks up to 16 SELECTs with explicit output lists, including SQL Server batches separated by
+unrepeated `GO`. Simple leading scalar declarations and SQL Server `SET NOCOUNT` are supported.
+Writes mixed with reads, branches, dynamic SQL, repeated batches and procedures prevent this mapping.
+Missing results, uncertain shapes or an incomplete BigQuery child listing can leave only a run summary.
+With actual or live plan collection on, a SQL Server batch can show a saved plan or history link without
+assigning result grids to individual statements.
 
 These links never run the query again or start recording history. An INSERT, UPDATE, DELETE or MERGE can show its time and affected rows
 without a grid link. When the editor can match every output of one SELECT to the result in order,
@@ -295,8 +336,9 @@ the grid omits BigQuery columns or shortens individual cell values, even if it k
 either hint for details. A grid with missing columns cannot supply types or nullability to the editor.
 
 Run hints last only in memory. Editing the text, changing targets or sessions, or starting another run can
-clear them. Undoing an edit cannot restore them. A selection must match a complete statement in the editor.
-Scripts, parameterized BigQuery jobs, previews and sessions with uncertain defaults can have no run hints.
+clear them. Undoing an edit cannot restore them. A selection must contain complete statements in the editor.
+Changing a BigQuery parameter clears the previous run hints, even when the SQL stays the same.
+Previews and sessions with uncertain defaults can have no run hints.
 If an earlier run changed the session in ways Varia cannot verify, use a new query tab for your next run.
 
 ### Preview one common table expression
@@ -336,12 +378,41 @@ Off stays off during reveal. On demand waits for reveal or a configured modifier
 follows the caret. Always includes every eligible site within the configured limits. Selection and statement
 filters apply even during reveal. Turning off the master switch stops hint analysis and clears visible labels.
 
+Each edit clears the old hints immediately. With **Appearance › Wait for typing pause** on, set
+**General › Typing pause** to choose how long to wait after the last edit before checking for new hints.
+Turn it off to use the 100 ms minimum. Turning it back on restores your saved delay.
+
 Choose **Per-hint settings** to apply a preset across both providers, or target the overrides
 for one provider. Preview the changes and include existing customizations only when you want to change them.
 Undo a preset in the draft, or cancel to discard pending changes. If another option hides an edited field,
-**Modified** still lists its pending value and lets you revert it. **Appearance** controls alignment,
-spacing, font size, opacity and label limits. See [the settings reference](settings.md) for individual controls.
+**Modified** still lists its pending value and lets you revert it.
 The existing **Expand `*`** Quick Fix remains available independently.
+
+### Style the labels
+
+Open **Options › Text Editor › Query Hints › Appearance**. Under **Label defaults**, choose a style,
+font size and text opacity for inline hints and statement actions. **Soft fill** adds a faint tint
+behind the text by default. Other styles show **Middle dot** (`· tinyint`), **Angle marks** (`⟨tinyint⟩`),
+**Plain text** (`tinyint`) or **Brackets** (`[tinyint]`).
+
+**Show action icons** includes **Preview columns** and **Expand \***. Turning the icons off keeps
+the same actions available. If the inspector reports a full hint cache, close an editor you no longer
+need and choose **Inspect Query Hints** again.
+
+Under **Customize a hint**, select one kind to override any of those choices. **Inherit** follows the
+shared setting. Pick separate dark and light colors or enter a six-digit hex value such as `#265584`.
+Clear either field to follow that theme again. The previews show the requested font size and contrast
+against the built-in themes. The editor reduces oversized labels to fit the SQL line height.
+Aim for at least 4.5:1 and check the editor if you use a custom theme.
+
+**Reset appearance** clears just that hint's overrides and keeps its visibility.
+
+Under **Layout and visibility**, **Alignment** defaults to **Statement**. This lines up trailing output
+labels with position hints in `ORDER BY` and, in GoogleSQL, `GROUP BY` within each statement. Choose
+**Projection group** to align only consecutive outputs within each projection, **Editor** to align across
+queries in the editor, or **Off** to keep hints beside their expressions. Additional columns of labels
+line up where space allows. When alignment is on, **Maximum alignment gap** limits the space between SQL and labels.
+See [the settings reference](settings.md) for individual controls.
 
 ### Check arguments and joins
 

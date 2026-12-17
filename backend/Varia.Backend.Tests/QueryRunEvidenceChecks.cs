@@ -13,7 +13,8 @@ internal static class QueryRunEvidenceChecks
         var parsed = await Parse(sql);
         check(parsed is { Kind: "select", Width: 2 } && parsed.Start == sql.IndexOf("SELECT", StringComparison.Ordinal) && parsed.End == sql.Length,
             "execution proof maps the only SELECT from UTF-16 source offsets, including its terminator");
-        foreach (var invalid in new[] { "EXEC p", "SELECT 1; SELECT 2", "SET STATISTICS XML ON; SELECT 2",
+        foreach (var invalid in new[] { "EXEC p", "SELECT 1; EXEC p; SELECT 2", "SELECT 1; UPDATE t SET x = 3; SELECT 2",
+            "SELECT 1; IF 1=1 SELECT 2;", "SELECT * FROM t; SELECT 2;", "SELECT 1; SET NOEXEC ON; SELECT 2", "SET STATISTICS XML ON; SELECT 2",
             "USE b\nGO\nDELETE FROM t", "USE b; DELETE FROM t", "SELECT 1\nGO 2", "SELECT 1 INTO #t",
             "BEGIN SELECT 1 END", "SELECT @n = 1", "SELECT 1 AS x FOR XML AUTO", "SELECT FROM" })
             check(await Parse(invalid) is null, "no observation for an ambiguous execution: " + invalid);
@@ -46,7 +47,14 @@ internal static class QueryRunEvidenceChecks
             && QueryRunEvidence.Begin(reuse, true, Guid.NewGuid().ToString()) is null && QueryRunEvidence.Begin(args, true, null) is null
             && QueryRunEvidence.Begin(args with { Parameters = [] }, false, null) is null
             && QueryRunEvidence.Begin(args with { RunHints = new("reuse", true, new('x', 500)) }, true, new('x', 500)) is null,
-            "session continuity requires an unbroken epoch, no fallback to fresh and no parameters");
+            "session continuity requires an unbroken epoch, no fallback to fresh and validated parameters");
+        var parameterized = args with { Sql = "SELECT ? AS a;\nSELECT 1 AS b;", Database = null, NoDefaultDataset = true,
+            Parameters = [new(Type: "INT64", Value: "1")], LineMap = [new(1, 1, 1), new(2, 2, 1)] };
+        var validated = BigQueryParameters.Build(parameterized.Parameters).QueryParameters is { Count: > 0 };
+        check(QueryRunEvidence.Begin(parameterized, false, null) is null
+            && QueryRunEvidence.Begin(parameterized, false, null, parametersValidated: validated) is not null
+            && QueryRunEvidence.Begin(parameterized, true, null, parametersValidated: validated) is null,
+            "a parameterized script needs a validated BigQuery payload and the same session proof as any other script");
         var first = QueryRunEvidence.SqlColumn(1, "a", "decimal", null, false, 38, 12, null);
         var second = QueryRunEvidence.SqlColumn(2, "a", "varchar", 20, false, null, null, true);
         check(first is { Type: "decimal(38,12)", Nullable: null } && second is { Type: "varchar(20)", Nullable: true }
@@ -74,6 +82,100 @@ internal static class QueryRunEvidenceChecks
             && QueryRunEvidence.Finish(args, epoch, parsed, [set, set], 0, [first, second]) is { ResultId: null, Schema: null }
             && QueryRunEvidence.Finish(args, epoch, new("dml", 0, 4), [set], 0, [first, second]) is { ResultId: null, Schema: null },
             "a clipped or reordered schema, incomplete set, extra set or trigger cannot prove additional facts");
+        const string many = "/*😀*/ DECLARE @x int = 2; SET NOCOUNT ON; SELECT @x AS a; SELECT @x AS a;\r\nGO\r\nSELECT 3 AS a;";
+        check(QueryRunEvidence.Begin(args with { Sql = many, LineMap = [new(1, 1, 1), new(2, 2, 1)] }, false, null) is not null,
+            "an exact segmented preamble remains eligible for source validation by the renderer");
+        var plan = await Parse(many);
+        var one = set with { Columns = [set.Columns[0]] };
+        var two = one with { Index = 1, ResultId = 20 };
+        var three = one with { Index = 2, ResultId = 21, BatchNumber = 2 };
+        var seen = new RunObservations();
+        seen.Add(0, [first]);
+        seen.Add(2, [first]);
+        QueryRunProof? Batch(List<ResultDescriptor> results, int discarded = 0) =>
+            QueryRunEvidence.Finish(args with { Sql = many }, epoch, plan, results, discarded, null, observations: seen);
+        check(Batch([one, two, three]) is { Kind: "batch", Batches: 2, Parts: [
+                { ResultId: 19, BatchNumber: 1, Schema.Length: 1 } a, { ResultId: 20, Schema: null } b, { ResultId: 21, BatchNumber: 2 } c] }
+            && many[a.Start..a.End] == "SELECT @x AS a;" && many[b.Start..b.End] == "SELECT @x AS a;"
+            && b.Start > a.End && many[c.Start..c.End] == "SELECT 3 AS a;",
+            "safe preambles, GO and identical same-line projections keep distinct UTF-16 source offsets and schemas");
+        check(Batch([one, three])?.Parts is null && Batch([one, two, three], 1)?.Parts is null
+            && Batch([one, two, three, three])?.Parts is null
+            && Batch([one, two with { ResultId = 19 }, three])?.Parts is null
+            && Batch([one, two with { BatchNumber = 2 }, three])?.Parts is null
+            && Batch([one, two with { Kind = "executionPlan" }, three])?.Parts is null
+            && Batch([one, two with { Columns = set.Columns }, three])?.Parts is null
+            && Batch([one, two with { Columns = [new("wrong", "int", "text")] }, three])?.Parts is null
+            && Batch([one, two with { Incomplete = true }, three])?.Parts is null,
+            "a skipped, injected, repeated, partial, plan, misplaced or misshapen set vetoes all positional links");
+        const string implicitSql = "SELECT t.a FROM t; SELECT t.b FROM t;";
+        var implicitPlan = await Parse(implicitSql);
+        check(QueryRunEvidence.Finish(args with { Sql = implicitSql }, epoch, implicitPlan, [one, two], 0, null) is { Parts: null },
+            "an implicit source column with the wrong name vetoes a shape match");
+        check(await Parse(string.Concat(Enumerable.Repeat("SELECT 1;", QueryRunEvidence.MaxParts + 1))) is null,
+            "parts are bounded before collecting any links");
+        const string script = "-- 😀\r\nSELECT 1 AS a; SELECT 2 AS a;";
+        var child = new BigQueryChild("child_1", "US", 1, true, "SELECT", null, null, null, ScriptStartLine: 2,
+            ScriptStartColumn: 1, ScriptFrameCount: 1, ScriptEvaluationKind: "STATEMENT", Project: "varia-a");
+        var other = child with { Id = "child_2", ScriptStartColumn = 16 };
+        QueryRunProof? Children(BigQueryChild firstChild, bool complete = true, long? count = 2, bool paired = true,
+            bool schema = true, long? firstTotal = 300, ResultDescriptor? firstGrid = null)
+        {
+            var observed = new RunObservations();
+            observed.Add(0, schema ? [first] : null, other, 200);
+            if (paired) observed.Add(1, schema ? [first] : null, firstChild, firstTotal);
+            var statement = QueryRunEvidence.GoogleScript(script, "varia-a", "US", "parent", count, [other, firstChild], complete, observed);
+            return QueryRunEvidence.Finish(args with { Sql = script, RunHints = new("initial", schema) }, epoch, statement,
+                [one with { RowsTotal = 200 }, firstGrid ?? (two with { RowsRead = 300, RowsTotal = 300 })], 0, null, true, observed);
+        }
+        check(Children(child) is { JobVerified: true, TotalVerified: null, Parts: [
+                { ResultId: 20, JobId: "child_1", TotalVerified: true } left, { ResultId: 19, JobId: "child_2", TotalVerified: true } right] }
+            && script[left.Start..left.End] == "SELECT 1 AS a;" && script[right.Start..right.End] == "SELECT 2 AS a;",
+            "BigQuery matches exact frames to independently verified child pages even when listing order differs");
+        check(Children(child, schema: false, firstTotal: null) is { Parts: [
+                { Index: 1, Schema: null, TotalVerified: null }, { Index: 0, Schema: null, TotalVerified: true }] }
+            && Children(child, firstTotal: 299) is { Parts: [{ Schema.Length: 1, TotalVerified: null }, { TotalVerified: true }] },
+            "absent or conflicting child totals leave sibling counts and independent schemas intact");
+        var matched = two with { RowsRead = 300, RowsTotal = 300 };
+        foreach (var inconsistent in new[] { matched with { RowsRead = 299 }, matched with { RowsTotal = 301 },
+            matched with { RowsStored = 301 }, matched with { RowsAvailable = 301 } })
+            check(Children(child, firstGrid: inconsistent) is { Parts: [{ TotalVerified: null }, { TotalVerified: true }] },
+                "the original grid descriptor must agree with its own reported total");
+        const long unsafeTotal = BigQueryLimits.MaxSafeInteger + 1;
+        check(Children(child, firstTotal: unsafeTotal, firstGrid: two with { RowsRead = unsafeTotal, RowsTotal = unsafeTotal })
+                is { Parts: [{ TotalVerified: null }, { TotalVerified: true }] }
+            && Children(child, firstTotal: 0, firstGrid: two with { RowsRead = 0, RowsTotal = 0, RowsAvailable = 0, RowsStored = 0 })
+                is { Parts: [{ TotalVerified: true }, { TotalVerified: true }] },
+            "a reported zero is distinct from an unknown or unsafe total");
+        foreach (var bad in new[] { child with { ScriptStartColumn = 16 }, child with { ScriptStartLine = 1 },
+            child with { ScriptEvaluationKind = "EXPRESSION" }, child with { ScriptFrameCount = 2 }, child with { InProcedure = true },
+            child with { Project = "other" }, child with { Location = "EU" }, child with { Id = "parent" }, child with { Id = other.Id },
+            child with { Done = false }, child with { StatementType = "INSERT" } })
+            check(Children(bad) is { Parts: null }, "no links or totals from an ambiguous script frame or job");
+        check(Children(child, false) is { Parts: null } && Children(child, count: 3) is { Parts: null }
+            && Children(child, count: null) is { Parts: null } && Children(child, paired: false) is { Parts: null },
+            "a missing page, incomplete or unknown listing permits only a whole-run summary");
+        foreach (var unsupported in new[] { "SELECT 1; CALL p();", "EXECUTE IMMEDIATE 'SELECT 1'; SELECT 1;",
+            "SELECT 1; INSERT t SELECT 2;", "SELECT * FROM t; SELECT 1;", "IF true THEN SELECT 1; END IF; SELECT 2;" })
+            check(QueryRunEvidence.GoogleScript(unsupported, "varia-a", "US", "p", null, null, false, null) is null,
+                "no positional mapping for unproved scripts: " + unsupported);
+        var wideScript = new RunObservations();
+        var escaped = Enumerable.Range(1, 16).Select(i => first with { Ordinal = i, Name = new('列', 128) }).ToArray();
+        var repeated = Enumerable.Range(0, 16).Select(i => one with { ResultId = (uint)i + 1, Index = i, RowsTotal = 200,
+            Columns = [.. Enumerable.Repeat(one.Columns[0], 16)] }).ToList();
+        foreach (var s in repeated) wideScript.Add(s.Index, escaped, child with { Id = new((char)('a' + s.Index), 1024) }, 200);
+        var maximumScript = new RunStatement("batch", 0, 32, Projections: [.. repeated.Select(s =>
+            new RunProjection(2 * s.Index, 2 * s.Index + 2, 1, new string?[16], s.Index, new string((char)('a' + s.Index), 1024)))]);
+        var maximumProof = QueryRunEvidence.Finish(args, epoch, maximumScript, repeated, 0, null, true, wideScript);
+        check(wideScript.Remaining == 0 && maximumProof?.Parts is { } all && all.Sum(p => p.Schema?.Length) == QueryRunEvidence.MaxColumns
+            && all.All(p => p.TotalVerified == true)
+            && JsonSerializer.SerializeToUtf8Bytes(maximumProof).Length < 256 * 1024,
+            "even 16 maximum child IDs and escaped names share the envelope and column allowance");
+        var full = new RunObservations();
+        full.Add(0, [.. Enumerable.Repeat(first, QueryRunEvidence.MaxColumns)], other, 200);
+        full.Add(1, [first], child, 300);
+        check(full.Remaining == 0 && !full.Columns.ContainsKey(1) && full.Children[child.Id].ReportedTotal == 300,
+            "the column allowance never suppresses the independent child total");
         using var raw = JsonDocument.Parse("""{"fields":[{"name":"a","type":"STRING","mode":"REQUIRED"},{"name":"b","type":"INT64","mode":"REPEATED"},{"name":"c","type":"BYTES"},{"name":"d","type":"NUMERIC","precision":"9","mode":"NULLABLE"}]}""");
         check(QueryRunEvidence.GoogleColumns(raw.RootElement) is [{ Ordinal: 1, Name: "a", Type: "STRING", Nullable: false },
             { Type: null, Nullable: null }, { Type: null, Nullable: null }, { Type: null, Nullable: true }],

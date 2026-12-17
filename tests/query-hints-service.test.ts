@@ -86,6 +86,7 @@ describe('QueryHintsService', () => {
     budget.retain(graph, sample, () => {
       evicted.push('graph')
       // A renderer repaints on graph eviction while more space is still needed.
+      expect(budget.reserveLayout({}, 1, vi.fn())).toBe(false)
       budget.touch(description)
       budget.touch(estimate)
     })

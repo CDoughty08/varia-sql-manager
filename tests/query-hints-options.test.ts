@@ -9,9 +9,12 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import OptionsDialog from '../src/renderer/src/settings/OptionsDialog'
 import { SettingsService } from '../src/renderer/src/settings/SettingsService'
 import { editOptions, followOptions, optionsWrite, startOptionsEdit } from '../src/renderer/src/settings/options-edit'
+import { queryHintSample } from '../src/shared/query-hints/catalog'
 import { defaultSettings, settingKeys, type SettingKey, type SettingsValues } from '../src/shared/settings/catalog'
-import { activeHintIds, activeHintSettings, type ActiveHintKey } from '../src/shared/settings/query-hints'
+import { activeHintIds, activeHintSettings, hintAppearanceKey, type ActiveHintKey } from '../src/shared/settings/query-hints'
 import { guardedSettingsPatchSchema, SettingsConflictError, settingsPatchSchema, type SettingsExpected, type SettingsPatch, type SettingsState } from '../src/shared/settings/schema'
+import { queryHintColors } from '../src/shared/theme/query-hints'
+import { resolveBuiltin } from '../src/shared/theme/resolve'
 
 const output = 'textEditor.queryHints.outputType.mode'
 const engine = 'textEditor.queryHints.outputType.bigquery.mode'
@@ -25,7 +28,7 @@ const size = 'textEditor.sql.tabSize'
 it('registers the working projection and inspection controls and no future settings', () => {
   expectTypeOf<Extract<SettingKey, `textEditor.queryHints.${string}`>>().toEqualTypeOf<ActiveHintKey>()
   expectTypeOf<SettingsValues[typeof output]>().toEqualTypeOf<'inherit' | 'off' | 'smart' | 'onDemand' | 'statement' | 'always'>()
-  expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.viewPlan.bigquery.mode' | 'textEditor.queryHints.viewPlan.children'>>().toBeNever()
+  expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.viewPlan.children'>>().toBeNever()
   expect(settingsPatchSchema.safeParse({ 'textEditor.queryHints.nullability.states': 'changed' }).success).toBe(true)
   expect(defaultSettings['textEditor.queryHints.nullability.states']).toBe('nullable')
   expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage', 'starCount', 'starPreview', 'starAction', 'argument', 'relationship', 'partialKey', 'implicitConversion', 'narrowing',
@@ -43,34 +46,58 @@ it('registers the working projection and inspection controls and no future setti
   for (const value of [-1, 0, 1, 8, 9, 1.5]) {
     expect(settingsPatchSchema.safeParse({ [depth]: value }).success).toBe(Number.isInteger(value) && value >= 0 && value <= 8)
   }
-  for (const key of ['viewPlan.bigquery.mode', 'viewPlan.children', 'viewPlan.showJobId', 'objectIndexes.bigquery.mode']) {
+  for (const key of ['viewPlan.children', 'objectIndexes.bigquery.mode']) {
     expect(settingsPatchSchema.safeParse({ ['textEditor.queryHints.' + key]: true }).success).toBe(false)
     expect(Object.hasOwn(defaultSettings, 'textEditor.queryHints.' + key)).toBe(false)
   }
+  for (const id of ['lastRun', 'duration', 'rowCount', 'viewResults'] as const)
+    expect(defaultSettings[`textEditor.queryHints.${id}.includeBatch`]).toBe(false)
+  expect(defaultSettings['textEditor.queryHints.viewJob.children']).toBe(true)
   expect(defaultSettings['textEditor.queryHints.appearance.statementDensity']).toBe('compact')
   expect(defaultSettings['textEditor.queryHints.appearance.actionCap']).toBe(4)
   expect(defaultSettings['textEditor.queryHints.appearance.objectSite']).toBe('statement')
   expect(defaultSettings['textEditor.queryHints.enabled']).toBe(true)
+  expect(defaultSettings['textEditor.queryHints.appearance.hideEditing']).toBe(true)
   expect(defaultSettings['textEditor.queryHints.defaultMode']).toBe('smart')
+  expectTypeOf<SettingsValues[typeof align]>().toEqualTypeOf<'off' | 'projection' | 'statement' | 'editor'>()
+  expect(defaultSettings[align]).toBe('statement')
+  expect(settingsPatchSchema.safeParse({ [align]: true }).success).toBe(false)
   expect(defaultSettings['textEditor.queryHints.viewHistory.includeBatch']).toBe(false)
   expect(defaultSettings['textEditor.queryHints.viewPlan.kind']).toBe('both')
+  expect(defaultSettings['textEditor.queryHints.viewPlan.bigquery.mode']).toBe('inherit')
+  expect(defaultSettings['textEditor.queryHints.viewPlan.showJobId']).toBe(false)
+  expect(queryHintSample('outputType', 'bigquery')).toBe('INT64')
+  expect(queryHintSample('implicitConversion')).toBe('varchar(12) → int')
+  expect(queryHintSample('narrowing')).toBe('Risk · varchar(128) → varchar(64) · bytes')
+  for (const [id, sample] of [['implicitConversion', 'INT64 → NUMERIC'], ['narrowing', 'Risk · STRING → STRING(3) · characters']] as const) {
+    expect(queryHintSample(id, 'sqlserver')).toBe(queryHintSample(id))
+    expect(queryHintSample(id, 'bigquery')).toBe(sample)
+    expect(activeHintSettings.definitions.find(def => def.key === `textEditor.queryHints.${id}.bigquery.mode`)?.description)
+      .toContain('The editor can show ' + sample + '.')
+  }
+  expect(queryHintSample('starPreview')).toBe('Preview columns')
+  expect(queryHintSample('viewPlan', 'sqlserver')).toBe('View actual plan')
+  expect(queryHintSample('viewPlan', 'bigquery')).toBe('Check plan')
+  expect(activeHintSettings.definitions.find(def => def.key === 'textEditor.queryHints.viewPlan.showJobId')?.description)
+    .toContain('Check plan · job_123')
 })
 
 it('guards all keys in a mixed save from first touch, including unfinished numbers, and skips session fallbacks', () => {
-  const session = { ...defaultSettings, [output]: 'off' as const, [size]: 8 }
-  const start = startOptionsEdit(session, defaultSettings)
+  const stored = { ...defaultSettings, [align]: 'off' as const }
+  const session = { ...stored, [output]: 'off' as const, [size]: 8 }
+  const start = startOptionsEdit(session, stored)
   expect(start.draft[output]).toBe('inherit')
   expect(start.draft[size]).toBe(8)
-  const first = editOptions(start, draft => ({ ...draft, [gap]: '', [align]: true, [size]: 3 }))
-  const saved = { ...defaultSettings, [gap]: 21, [size]: 6, [width]: 180 }
+  const first = editOptions(start, draft => ({ ...draft, [gap]: '', [align]: 'statement', [size]: 3 }))
+  const saved = { ...stored, [gap]: 21, [size]: 6, [width]: 180 }
   const second = followOptions(first, saved, saved)
   expect(second.draft[width]).toBe(180)
   expect(second.draft[gap]).toBe('')
   const done = editOptions(second, draft => ({ ...draft, [gap]: 16 }))
   const write = optionsWrite(done, done.draft as SettingsValues)
   expect(write).toEqual({
-    patch: { [align]: true, [gap]: 16, [size]: 3 },
-    expected: { [align]: false, [gap]: 20, [size]: defaultSettings[size] }
+    patch: { [align]: null, [gap]: 16, [size]: 3 },
+    expected: { [align]: 'off', [gap]: 20, [size]: defaultSettings[size] }
   })
   expect(guardedSettingsPatchSchema.safeParse(write).success).toBe(true)
 })
@@ -97,6 +124,14 @@ describe('Query Hints in Tools › Options', () => {
     })
   }
   const search = (value: string) => enter(host.querySelector<HTMLInputElement>('[data-options-search]')!, value)
+  const picker = () => host.querySelector<HTMLInputElement>('[aria-label="Hint to customize"]')!
+  const sample = (type: 'dark' | 'light') => host.querySelector<HTMLElement>(`[data-hint-preview="${type}"]`)!
+  const style = hintAppearanceKey('outputType', 'style')
+  const font = hintAppearanceKey('outputType', 'fontSize')
+  const opacity = hintAppearanceKey('outputType', 'opacity')
+  const dark = hintAppearanceKey('outputType', 'darkColor')
+  const light = hintAppearanceKey('outputType', 'lightColor')
+  const resultsLight = hintAppearanceKey('viewResults', 'lightColor')
   async function mount(name: string, initial: Partial<SettingsValues> = {}, setting?: SettingKey) {
     let values = { ...defaultSettings, ...initial }, revision = 1, notify: (state: SettingsState) => void
     const update = vi.fn(async (patch: SettingsPatch, expected?: SettingsExpected) => {
@@ -176,7 +211,7 @@ describe('Query Hints in Tools › Options', () => {
     await click(button('Apply'))
     expect(update).toHaveBeenCalledExactlyOnceWith({ [output]: null, [engine]: null }, { [output]: 'always', [engine]: 'off' })
     await page('bigquery')
-    expect(field(engine)?.getAttribute('aria-description')).toContain('[INT64]')
+    expect(field(engine)?.getAttribute('aria-description')).toContain('The editor can show INT64.')
     await enter(field(engine)!, 'off')
     await click(button('Reset Page'))
     expect(button('Apply').disabled).toBe(true)
@@ -208,17 +243,20 @@ describe('Query Hints in Tools › Options', () => {
   })
 
   it('uses the same dependent rows in Search, Modified and Appearance and never blocks Apply on a hidden number', async () => {
-    const { update } = await mount('appearance')
+    const { update } = await mount('appearance', { [align]: 'off' })
+    expect([...field(align)!.querySelectorAll('option')].map(option => [option.value, option.textContent])).toEqual([
+      ['off', 'Off'], ['projection', 'Projection group'], ['statement', 'Statement'], ['editor', 'Editor']
+    ])
     expect(field(gap)).toBeNull()
     await search('Maximum alignment gap')
     expect(field(gap)).toBeNull()
     await search('')
-    await click(field(align)!)
+    await enter(field(align)!, 'editor')
     await enter(field(gap)!, '12')
     await click(button('Modified (2)'))
     expect(field(gap)?.value).toBe('12')
     await enter(field(gap)!, '')
-    await click(field(align)!)
+    await enter(field(align)!, 'off')
     expect(field(gap)).toBeNull()
     expect(button('Modified (1)')).toBeDefined()
     expect(host.textContent).toContain('Maximum alignment gap · 12 (pending while hidden)')
@@ -226,16 +264,177 @@ describe('Query Hints in Tools › Options', () => {
     expect(update).toHaveBeenCalledExactlyOnceWith({ [gap]: 12 }, { [gap]: 20 })
   })
 
+  it('mounts one label at a time, previewing all five styles and shared size and opacity in both themes', async () => {
+    const { update } = await mount('appearance')
+    const labels = new Set<string>(activeHintIds)
+    labels.delete('trace')
+    expect(new Set([...picker().querySelectorAll('option')].map(option => option.value))).toEqual(labels)
+    expect(host.querySelectorAll('[aria-label="Customize a hint"] [data-setting]')).toHaveLength(5)
+    expect(field(resultsLight)).toBeNull()
+    expect(field(dark)?.placeholder).toBe(queryHintColors.outputType.dark)
+    expect(field(light)?.placeholder).toBe(queryHintColors.outputType.light)
+    expect(sample('dark').style.fontSize).toBe('12px')
+    expect(sample('light').dataset.style).toBe('softFill')
+    await enter(field('textEditor.queryHints.appearance.style')!, 'middleDot')
+    await enter(field('textEditor.queryHints.appearance.fontSize')!, '17')
+    expect(field(font)?.textContent).toContain('Inherit (17 px)')
+    expect(sample('light').textContent).toBe('· tinyint')
+    const before = sample('dark').style.color
+    await enter(field(font)!, '32')
+    await enter(field(opacity)!, '70')
+    expect(sample('dark').style.color).not.toBe(before)
+    for (const [value, label] of Object.entries({ brackets: '[tinyint]', plain: 'tinyint', angleMarks: '⟨tinyint⟩', middleDot: '· tinyint', softFill: 'tinyint' })) {
+      await enter(field(style)!, value)
+      for (const scheme of ['dark', 'light'] as const) {
+        expect(sample(scheme).dataset.style).toBe(value)
+        expect(sample(scheme).textContent).toBe(label)
+        expect(sample(scheme).style.fontSize).toBe('32px')
+        expect(Boolean(sample(scheme).style.backgroundColor)).toBe(value === 'softFill')
+      }
+    }
+    await enter(picker(), 'viewResults')
+    expect(field(style)).toBeNull()
+    expect(sample('dark').textContent).toBe('· View results')
+    expect(sample('light').style.fontSize).toBe('17px')
+    await enter(picker(), 'outputType')
+    expect(field(opacity)?.value).toBe('70')
+    expect(button('Reset Output type appearance').disabled).toBe(false)
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it('previews named actions and metadata with the same wording as the editor', async () => {
+    await mount('appearance')
+    for (const [id, label] of Object.entries({
+      describeSchema: 'Describe schema…', ctePreview: 'Preview CTE sales', cteSchema: 'sales · View schema',
+      tempSchema: '#stage · View schema', tempWrites: '#stage · 1 write statement', objectKind: 'Orders · table',
+      objectPeek: 'Peek Orders', scanBytes: 'Estimated 5.00 GiB'
+    })) {
+      await enter(picker(), id)
+      expect(sample('dark').textContent).toBe(label)
+      expect(sample('light').textContent).toBe(label)
+    }
+    expect(queryHintSample('tempSchema', 'bigquery')).toBe('stage · View schema')
+    expect(queryHintSample('relationship', 'bigquery')).toBe('Unenforced FK · FK_Sales · o → c')
+    expect(queryHintSample('partialKey', 'bigquery')).toBe('Unenforced FK also uses TenantId')
+  })
+
+  it('preserves unfinished colors and the original guard across hint switches, validation and external updates', async () => {
+    const { update, push } = await mount('appearance', { [dark]: '#aabbcc' })
+    const ink = sample('dark').style.color
+    await enter(field(dark)!, '#12')
+    expect(field(dark)?.getAttribute('aria-invalid')).toBe('true')
+    expect(sample('dark').style.color).toBe(ink)
+    await enter(picker(), 'viewResults')
+    await enter(field(resultsLight)!, '#123456')
+    await push({ [dark]: '#8899aa' })
+    await page('general')
+    await click(button('Apply'))
+    expect(update).not.toHaveBeenCalled()
+    expect(picker().value).toBe('outputType')
+    expect(document.activeElement).toBe(field(dark))
+    expect(field(dark)?.value).toBe('#12')
+    expect(document.getElementById(field(dark)!.getAttribute('aria-errormessage')!)?.textContent).toContain('six-digit')
+    await enter(field(dark)!, '#123456')
+    await click(button('Apply'))
+    expect(update).toHaveBeenCalledExactlyOnceWith({ [dark]: '#123456', [resultsLight]: '#123456' }, { [dark]: '#aabbcc', [resultsLight]: '' })
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Output type · Dark theme color')
+    await click(button('Keep my changes'))
+    await click(button('Apply'))
+    expect(update).toHaveBeenLastCalledWith({ [dark]: '#123456', [resultsLight]: '#123456' }, { [dark]: '#8899aa', [resultsLight]: '' })
+  })
+
+  it('warns on low contrast without blocking save, supports keyboard swatches and resets only the chosen appearance', async () => {
+    const { update, settings } = await mount('appearance', { [output]: 'off', [font]: '22', [resultsLight]: '#334455' })
+    const swatch = host.querySelector<HTMLInputElement>('[aria-label="Pick Dark theme color"]')!
+    await act(async () => { swatch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    expect(settings.dialog.getSnapshot().open).toBe(true)
+    const background = resolveBuiltin('dark').colors['editor.background']
+    await enter(swatch, background)
+    expect(field(dark)?.value).toBe(background)
+    expect(host.querySelector('[aria-label="Dark preview"]')?.textContent).toContain('Low contrast 1.00:1')
+    expect(field(light)?.value).toBe('')
+    await click(button('Apply'))
+    expect(update).toHaveBeenCalledExactlyOnceWith({ [dark]: background }, { [dark]: '' })
+    await click(button('Reset Dark theme color'))
+    expect(swatch.value).toBe(queryHintColors.outputType.dark.toLowerCase())
+    expect(field(font)?.value).toBe('22')
+    await click(button('Reset Output type appearance'))
+    expect(field(font)?.value).toBe('inherit')
+    await click(button('Apply'))
+    expect(update).toHaveBeenLastCalledWith({ [dark]: null, [font]: null }, { [dark]: background, [font]: '22' })
+    await click(button('Reset Page'))
+    await click(button('Apply'))
+    expect(update).toHaveBeenLastCalledWith({ [resultsLight]: null }, { [resultsLight]: '#334455' })
+    expect(settings.get(output)).toBe('off')
+  })
+
+  it('finds the shared style, individual hint styles and alignment by their visible choices', async () => {
+    await mount('appearance')
+    for (const query of ['brackets', 'soft fill', 'middle dot', 'angle marks', 'plain text']) {
+      await search(query)
+      expect(field('textEditor.queryHints.appearance.style')).toBeTruthy()
+      expect(host.querySelectorAll('[data-setting$=".appearance.style"]')).toHaveLength(2)
+    }
+    await search('projection group')
+    expect(field('textEditor.queryHints.appearance.align')).toBeTruthy()
+  })
+
+  it('targets the right hint through links, exact search and Modified, even when the dialog is already open', async () => {
+    const { settings, update } = await mount('appearance', {}, resultsLight)
+    expect(picker().value).toBe('viewResults')
+    expect(document.activeElement).toBe(field(resultsLight))
+    await act(async () => { settings.openDialog('textEditor.queryHints.appearance', font) })
+    expect(document.activeElement).toBe(field(font))
+    await search('Dark theme color')
+    const matches = host.querySelector<HTMLInputElement>('.options-search-group .options-hint-selector select')!
+    expect(matches.value).toBe('outputType')
+    expect(host.querySelectorAll('[data-setting$=".appearance.darkColor"]')).toHaveLength(1)
+    await enter(matches, 'nullability')
+    expect(field(hintAppearanceKey('nullability', 'darkColor'))).not.toBeNull()
+    expect(field(dark)).toBeNull()
+    await search(resultsLight)
+    expect(host.querySelectorAll('[data-setting]')).toHaveLength(1)
+    await enter(field(resultsLight)!, '#abc123')
+    await click(host.querySelector<HTMLElement>('.options-search-crumb')!)
+    expect(picker().value).toBe('viewResults')
+    expect(field(resultsLight)?.value).toBe('#abc123')
+    await search('')
+    await click(button('Modified (1)'))
+    await click(button('Revert View results · Light theme color'))
+    expect(button('Apply').disabled).toBe(true)
+    expect(update).not.toHaveBeenCalled()
+  })
+
   it('lets Modified revert a page reset on a hidden field without exposing an inapplicable control', async () => {
-    const { update } = await mount('appearance', { [gap]: 12 })
+    const length = 'textEditor.queryHints.ordinal.maxLength'
+    const { update } = await mount('inline', { [length]: 32 })
+    expect(field('textEditor.queryHints.ordinal.expression')?.value).toBe('alias')
+    expect(field(length)).toBeNull()
     await click(button('Reset Page'))
     await click(button('Modified (1)'))
-    expect(field(gap)).toBeNull()
-    expect(host.textContent).toContain('Maximum alignment gap · 20 (pending while hidden)')
-    await click(button('Revert Maximum alignment gap'))
+    expect(field(length)).toBeNull()
+    expect(host.textContent).toContain('Ordinal column references · Maximum expression length · 48 (pending while hidden)')
+    await click(button('Revert Ordinal column references · Maximum expression length'))
     expect(button('Modified (0)')).toBeDefined()
     expect(button('Apply').disabled).toBe(true)
     expect(update).not.toHaveBeenCalled()
+  })
+
+  it('keeps the saved typing pause while the faster refresh option hides it in General and Search', async () => {
+    const wait = 'textEditor.queryHints.appearance.hideEditing', pause = 'textEditor.queryHints.typingPause'
+    const { update } = await mount('appearance', { [pause]: 750 })
+    await click(field(wait)!)
+    await page('general')
+    expect(field(pause)).toBeNull()
+    await search('typing pause')
+    expect(field(pause)).toBeNull()
+    expect(field(wait)).not.toBeNull()
+    await click(button('Apply'))
+    expect(update).toHaveBeenCalledExactlyOnceWith({ [wait]: false }, { [wait]: true })
+    await click(field(wait)!)
+    await search('')
+    await page('general')
+    expect(field(pause)?.value).toBe('750')
   })
 
   it('protects the draft through a pending keyboard save and restores editing and focus on failure', async () => {

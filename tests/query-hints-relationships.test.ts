@@ -26,8 +26,8 @@ const labels = (graph: QueryHintGraph, patch: Partial<SettingsValues> = {}, sql 
 
 describe('argument and declared-key hints', () => {
   it('shows the correct enforcement status in provider settings examples', () => {
-    expect(queryHintSample('relationship', 'sqlserver')).toContain('Enforced FK · o → c')
-    expect(queryHintSample('relationship', 'bigquery')).toContain('Unenforced FK · o → c')
+    expect(queryHintSample('relationship', 'sqlserver')).toContain('Enforced FK · FK_Sales · o → c')
+    expect(queryHintSample('relationship', 'bigquery')).toContain('Unenforced FK · FK_Sales · o → c')
     expect(queryHintSample('partialKey', 'sqlserver')).toContain('FK also uses TenantId')
     expect(queryHintSample('partialKey', 'bigquery')).toContain('Unenforced FK also uses TenantId')
   })

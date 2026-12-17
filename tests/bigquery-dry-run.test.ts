@@ -1,10 +1,11 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ApiResult, VariaApi } from '../src/shared/contracts'
 import { costPrompt, errorPosition, gibibytes, pricedBytes, type BigQueryDryRunResult } from '../src/shared/bigquery/dry-run'
 import * as dryRun from '../src/shared/bigquery/dry-run'
 import { methodAllows, optionsAllow } from '../src/shared/ipc/methods'
 import { validateRequest, validateResult } from '../src/main/validation'
 import { defaultSettings, type SettingKey, type SettingsValues } from '../src/shared/settings/catalog'
+import { BigQueryParameterService } from '../src/renderer/src/bigquery/BigQueryParameterService'
 import { BigQueryCostService, costOptOut, dryRunDebounceMs, dryRunMarkerOwner, type BigQueryCostDeps, type CostPromptAnswer, type CostPromptRequest } from '../src/renderer/src/services/bigquery-cost'
 import { CostPromptService, costPromptText } from '../src/renderer/src/services/bigquery-cost-prompt'
 import { costChip } from '../src/renderer/src/BigQueryCostChip'
@@ -88,8 +89,8 @@ describe('cost rules', () => {
   })
 })
 
-function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { enabled: boolean; schema: boolean }, withRuns = false,
-  parameters?: BigQueryCostDeps['parameters']) {
+function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { enabled: boolean; schema: boolean },
+  integration?: 'parameters' | 'queries' | BigQueryCostDeps['parameters']) {
   const docs = documentFixture({ provider: () => 'bigquery' })
   const values: Record<string, unknown> = { ...defaultSettings, ...settings }
   const listeners = new Set<() => void>()
@@ -112,12 +113,13 @@ function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { e
   let queries: Record<string, QueryState> = {}
   const notify = () => listeners.forEach(listener => listener())
   const warning = vi.fn()
+  const parameters = integration === 'parameters' ? new BigQueryParameterService(docs.documents, { connections }) : undefined
   const execute = vi.fn<QueryApi['execute']>()
-  const runs = withRuns ? new QueryService(docs.documents, {
+  const runs = integration === 'queries' ? new QueryService(docs.documents, {
     execute, cancel: vi.fn(), confirmSessions: vi.fn(), querySessionState: vi.fn()
   }, connections.get, docs.events, { begin: vi.fn(), finish: vi.fn() }) : undefined
   const service = new BigQueryCostService({
-    hintOptions, parameters, queries: runs ?? {
+    hintOptions, parameters: typeof integration === 'object' ? integration : parameters, queries: runs ?? {
       executionVersion: () => 0, sessionLocation: () => undefined, notify: warning,
       getSnapshot: () => queries, subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) }
     },
@@ -134,7 +136,8 @@ function fixture(settings: Partial<SettingsValues> = {}, hintOptions?: () => { e
   const settle = () => new Promise(resolve => { setTimeout(resolve, 0) })
   const evidence = () => service.hintEvidence(tab.id, docs.documents.getModel(tab.id)!)
   const queryState = (state: QueryState) => { queries = { [tab.id]: state }; notify() }
-  return { connection, connections, queryState, runs, execute, notify, warning, evidence, docs, service, api, markers, timers, tick, settle, tab, model, replies, pending, asked, signals, values, declined, thresholds, setAnswer: (value: CostPromptAnswer | Promise<CostPromptAnswer>) => { answer = value }, setLive: (value: boolean) => { live = value } }
+  if (parameters) onTestFinished(() => { service.dispose(); parameters.dispose(); docs.documents.dispose() })
+  return { parameters, connection, connections, queryState, runs, execute, notify, warning, evidence, docs, service, api, markers, timers, tick, settle, tab, model, replies, pending, asked, signals, values, declined, thresholds, setAnswer: (value: CostPromptAnswer | Promise<CostPromptAnswer>) => { answer = value }, setLive: (value: boolean) => { live = value } }
 }
 const estimate = (bytesProcessed: number, extra: Partial<BigQueryDryRunResult> = {}): ApiResult<BigQueryDryRunResult> => ({ ok: true, value: { bytesProcessed, ...extra } })
 
@@ -190,7 +193,8 @@ describe('matching BigQuery query hint evidence', () => {
   })
 
   it.each(['parameters', 'unavailable'] as const)('keeps the document diagnostic after a partial run (%s)', async phase => {
-    const f = fixture({}, undefined, false, {
+    const f = fixture({}, undefined, {
+      parameterRevision: () => 0,
       buildForSql: (_id, sql) => phase === 'parameters' && sql.includes('@missing')
         ? { ok: false, reason: 'unset', error: 'Missing query parameter' }
         : { ok: true, signature: '' },
@@ -251,11 +255,11 @@ describe('matching BigQuery query hint evidence', () => {
     const f = fixture()
     const sql = 'WITH c AS (SELECT 1 AS n) SELECT * FROM c LIMIT 7'
     f.replies.push(ok())
-    const receipt = await f.service.approveStatement(f.tab.id, sql, 'select', true, false, new AbortController().signal, () => true, undefined, true)
+    const receipt = await f.service.approveStatement(f.tab.id, sql, 'select', true, false, new AbortController().signal, () => true, undefined, { generated: true })
     expect(receipt?.bytes).toBe(GiB)
     expect(f.service.estimateFor(f.tab.id, sql)).toBeUndefined()
     f.replies.push(ok({ incomplete: 'lowerBound', bytesPresent: false, bytesProcessed: 0 }))
-    const incomplete = await f.service.approveStatement(f.tab.id, sql, 'select', true, false, new AbortController().signal, () => true, undefined, true)
+    const incomplete = await f.service.approveStatement(f.tab.id, sql, 'select', true, false, new AbortController().signal, () => true, undefined, { generated: true })
     expect(f.asked).toHaveLength(1)
     expect(receipt?.current()).toBe(false)
     expect(incomplete?.current()).toBe(true)
@@ -279,7 +283,7 @@ describe('matching BigQuery query hint evidence', () => {
     const prior = state(), markers = f.markers.mock.calls.length
     expect(prior?.phase).toBe(phase === 'scheduled' ? undefined : phase)
     f.replies.push(ok())
-    const receipt = await f.service.approveStatement(f.tab.id, generated, 'select', true, false, new AbortController().signal, () => true, undefined, true)
+    const receipt = await f.service.approveStatement(f.tab.id, generated, 'select', true, false, new AbortController().signal, () => true, undefined, { generated: true })
     expect(receipt?.current()).toBe(true)
     expect(state()).toBe(prior)
     f.docs.events.emit({ type: 'query.finished', tabId: f.tab.id, queryId: 'preview',
@@ -381,6 +385,215 @@ describe('matching BigQuery query hint evidence', () => {
     }
   })
 
+  it('attests a repeated named parameter and drops evidence immediately after value-only changes, even when undone', async () => {
+    const f = fixture({}, enabled, 'parameters'), owner = f.parameters!
+    const sql = 'SELECT @label AS first, @LABEL AS second'
+    f.model.edit(sql)
+    owner.updateBinding(f.tab.id, 'named:label', { value: 'private-value' })
+    f.replies.push(ok())
+    f.tick()
+    await f.settle()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(1)
+    const request = f.api.bigQueryDryRun.mock.calls[0][0]
+    expect(request).toMatchObject({ sql, hintEvidence: 'schema', parameters: [{ name: 'label', type: 'STRING', value: 'private-value' }] })
+    expect(validateRequest('bigquery.dryRun', request)).toEqual(request)
+    expect(request).not.toHaveProperty('proof')
+    expect(f.evidence()).toEqual({ id: 1, kind: 'document', contextEpoch: epoch, bytesProcessed: GiB,
+      schema, span: { start: 0, end: sql.length } })
+    const revision = owner.parameterRevision(f.tab.id)!
+    vi.spyOn(owner, 'parameterRevision').mockReturnValueOnce(revision + 1)
+    expect(f.evidence()).toBeUndefined()
+    owner.updateBinding(f.tab.id, 'named:label', { value: 'changed' })
+    expect(f.evidence()).toBeUndefined()
+    f.tick()
+    owner.updateBinding(f.tab.id, 'named:label', { value: 'private-value' })
+    f.pending[0].resolve(ok())
+    await f.settle()
+    expect(f.evidence()).toBeUndefined()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    { phase: 'scheduled', count: 1 }, { phase: 'estimate', count: 1 }, { phase: 'error', count: 1 },
+    { phase: 'scheduled', count: 257 }, { phase: 'estimate', count: 257 }
+  ])('keeps the new parameter diagnostic ($phase, $count occurrences) while Execute prices the original payload', async ({ phase, count }) => {
+    const f = fixture({}, enabled, 'parameters'), owner = f.parameters!, sql = 'SELECT ' + Array(count).fill('@p').join(', ')
+    const id = f.tab.id, chip = () => f.service.getSnapshot().get(id)
+    f.model.edit(sql)
+    owner.updateBinding(id, 'named:p', { value: 'original' })
+    const sent = owner.buildForSql(id, sql, undefined, 'observe')
+    if (!sent.ok) throw new Error('Expected bound parameters')
+    if (count === 1) expect(sent.proof?.slots).toHaveLength(1)
+    else {
+      expect(sent.proof).toBeUndefined()
+      expect(sent.bindingRevision).toBe(owner.parameterRevision(id))
+    }
+    // Execute has captured its wire, but the asynchronous safety check has not yet released it to the cost gate.
+    owner.updateBinding(id, 'named:p', { value: 'current' })
+    const refresh = async () => {
+      f.replies.push(phase === 'error' ? { ok: false, code: 'SQL_ERROR', error: 'Invalid expression at [1:8]' } : ok({ bytesProcessed: 17 }))
+      f.tick()
+      await f.settle()
+      expect(chip()?.phase).toBe(phase === 'error' ? 'refused' : 'estimate')
+    }
+    if (phase !== 'scheduled') await refresh()
+    const prior = chip(), markers = f.markers.mock.calls.length, evidence = f.evidence()
+    f.setAnswer({ run: phase !== 'scheduled' })
+    const decision = f.service.beforeExecute(id, sql, undefined, undefined, undefined, undefined, sent)
+    const request = f.api.bigQueryDryRun.mock.calls.at(-1)![0]
+    expect(request).toMatchObject({ sql, parameters: [{ name: 'p', type: 'STRING', value: 'original' }] })
+    expect(request).not.toHaveProperty('hintEvidence')
+    expect(request).not.toHaveProperty('bindingRevision')
+    f.pending[0].resolve(estimate(15 * GiB))
+    expect(await decision).toBe(phase !== 'scheduled')
+    expect(f.asked).toHaveLength(1)
+    expect(f.evidence()).toBe(evidence)
+    if (phase !== 'scheduled') {
+      // Execution retires the inline evidence for the session, but its bytes belong to the older parameters.
+      f.docs.events.emit({ type: 'query.finished', tabId: id, queryId: 'q', summary: { job: { bytesProcessed: 999 } } as never })
+      expect(f.evidence()).toBeUndefined()
+    }
+    expect(chip()).toBe(prior)
+    expect(f.markers.mock.calls).toHaveLength(markers)
+    expect(f.service.estimateFor(id, sql, undefined, sent)).toBeUndefined()
+    if (phase === 'scheduled') await refresh()
+    expect(f.service.estimateFor(id, sql)).toBe(phase === 'error' ? undefined : 17)
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
+  })
+
+  it('retires a pending preview on a value edit and refreshes only the document estimate after the pause', async () => {
+    const f = fixture({}, enabled, 'parameters'), owner = f.parameters!, sql = 'SELECT @label'
+    const id = f.tab.id, chip = () => f.service.getSnapshot().get(id)
+    f.model.edit(sql)
+    owner.updateBinding(id, 'named:label', { value: 'first' })
+    f.replies.push(ok({ bytesProcessed: 10 }))
+    f.tick()
+    await f.settle()
+    expect(chip()).toEqual({ phase: 'estimate', bytes: 10 })
+    f.service.previewStatement(id, sql, undefined, 1, 1)
+    owner.updateBinding(id, 'named:label', { value: 'next' })
+    expect(chip()).toBeUndefined()
+    expect(f.service.estimateFor(id, sql)).toBeUndefined()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
+
+    f.replies.push(ok({ bytesProcessed: 20 }))
+    f.tick()
+    await f.settle()
+    expect(f.api.bigQueryDryRun.mock.calls[2][0]).toMatchObject({ parameters: [{ name: 'label', value: 'next' }] })
+    expect(chip()).toEqual({ phase: 'estimate', bytes: 20 })
+    f.pending[0].resolve(ok({ bytesProcessed: 99 }))
+    await f.settle()
+    expect(chip()).toEqual({ phase: 'estimate', bytes: 20 })
+    f.service.clearStatementPreview(id)
+    expect(chip()).toEqual({ phase: 'estimate', bytes: 20 })
+    expect(f.evidence()).toMatchObject({ kind: 'document', bytesProcessed: 20 })
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(3)
+  })
+
+  it('drops the cached preview across a type change and back, even with diagnostics switched off', async () => {
+    const f = fixture({}, enabled, 'parameters'), owner = f.parameters!, sql = 'SELECT ?'
+    const id = f.tab.id
+    f.model.edit(sql)
+    owner.updateBinding(id, 'pos:0', { type: 'STRING', value: '42' })
+    f.replies.push(ok({ bytesProcessed: 10 }))
+    f.service.previewStatement(id, sql, undefined, 1, 1)
+    await f.settle()
+    expect(f.evidence()).toMatchObject({ kind: 'statement', bytesProcessed: 10 })
+    f.values['textEditor.googleSql.dryRunDiagnostics'] = false
+    f.notify()
+    owner.updateBinding(id, 'pos:0', { type: 'INT64' })
+    owner.updateBinding(id, 'pos:0', { type: 'STRING' })
+    f.service.clearStatementPreview(id)
+    f.tick()
+    expect(f.service.getSnapshot().get(id)).toBeUndefined()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(1)
+    f.replies.push(ok({ bytesProcessed: 20 }))
+    expect(await f.service.beforeExecute(id, sql)).toBe(true)
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
+    expect(f.service.estimateFor(id, sql)).toBe(20)
+  })
+
+  it('uses a proved positional slice beyond the first page and never rebuilds its submitted payload for approval', async () => {
+    const f = fixture({}, enabled, 'parameters'), owner = f.parameters!
+    const prefix = 'SELECT ?;\r\n'.repeat(130), sql = 'SELECT ?'
+    const map = [{ sourceStartLine: 131, effectiveStartLine: 1, lineCount: 1 }]
+    f.model.edit(prefix + sql)
+    owner.updateBinding(f.tab.id, 'pos:130', { type: 'INT64', value: '42' })
+    f.replies.push(ok(), ok())
+    f.service.previewStatement(f.tab.id, sql, map, 1, 131)
+    await f.settle()
+    expect(f.evidence()).toMatchObject({ kind: 'statement', span: { start: prefix.length, end: prefix.length + sql.length } })
+    const built = owner.buildForSql(f.tab.id, sql, { startLine: 131, startColumn: 1, lineMap: map }, true)
+    if (!built.ok) throw new Error('Expected exact positional bindings')
+    expect(built.proof?.slots[0].ordinal).toBe(130)
+    const resolve = vi.spyOn(owner, 'buildForSql')
+    const approved = await f.service.approveStatement(f.tab.id, sql, 'select', false, false, new AbortController().signal, () => true, map, built)
+    expect(approved?.current()).toBe(true)
+    expect(approved?.bytes).toBe(GiB)
+    expect(resolve).not.toHaveBeenCalled()
+    const request = f.api.bigQueryDryRun.mock.calls[1][0]
+    expect(request).toMatchObject({ sql, lineMap: map, hintEvidence: 'execute', parameters: [{ type: 'INT64', value: '42' }] })
+    expect('parameters' in request && request.parameters).toBe(built.parameters)
+    expect(request).not.toHaveProperty('proof')
+    expect(request).not.toHaveProperty('signature')
+    expect(f.service.estimateFor(f.tab.id, sql, undefined, built)).toBeUndefined()
+    owner.updateBinding(f.tab.id, 'pos:130', { value: '43' })
+    expect(approved?.current()).toBe(false)
+  })
+
+  it('cannot approve a repeated statement with another occurrence’s payload or a changed SQL slice', async () => {
+    const f = fixture({}, enabled, 'parameters'), owner = f.parameters!, sql = 'SELECT ?;'
+    f.model.edit(sql + ' ' + sql + '\n' + sql)
+    owner.updateBinding(f.tab.id, 'pos:0', { value: 'first' })
+    owner.updateBinding(f.tab.id, 'pos:1', { value: 'second' })
+    owner.updateBinding(f.tab.id, 'pos:2', { value: 'third' })
+    const built = owner.buildForSql(f.tab.id, sql, { startLine: 1, startColumn: 1 }, true)
+    if (!built.ok) throw new Error('Expected exact positional bindings')
+    const approve = (sourceStartLine: number, sourceStartColumn: number, text = sql) =>
+      f.service.approveStatement(f.tab.id, text, 'select', false, false, new AbortController().signal, () => true,
+        [{ effectiveStartLine: 1, sourceStartLine, sourceStartColumn, lineCount: 1 }], built)
+    f.replies.push(ok())
+    expect(await approve(1, sql.length + 2)).toBeUndefined()
+    expect(await approve(2, 1)).toBeUndefined()
+    expect(await approve(1, 1, 'SELECT ? + 1;')).toBeUndefined()
+    expect(f.api.bigQueryDryRun).not.toHaveBeenCalled()
+    expect((await approve(1, 1))?.current()).toBe(true)
+  })
+
+  it('requires complete, current proof for parameterized hints and approvals while leaving ordinary costs alone', async () => {
+    const f = fixture({}, enabled, 'parameters'), owner = f.parameters!, sql = 'SELECT ? + ?'
+    f.model.edit(sql)
+    owner.updateBinding(f.tab.id, 'pos:0', { type: 'INT64', value: '1' })
+    owner.updateBinding(f.tab.id, 'pos:1', { type: 'INT64', value: '2' })
+    const built = owner.buildForSql(f.tab.id, sql, undefined, true)
+    if (!built.ok || !built.proof) throw new Error('Expected exact positional bindings')
+    const { revision, origin, slots: [a, b] } = built.proof
+    const approve = (proof?: typeof built.proof) => f.service.approveStatement(f.tab.id, sql, 'select', false, false,
+      new AbortController().signal, () => true, undefined, { parameters: built.parameters, proof })
+    for (const proof of [undefined, { revision: revision + 1, origin, slots: [a, b] }, ...[
+      [a], [a, a], [a, { ...b, ordinal: a.ordinal }], [a, { ...b, ordinal: 5 }],
+      [{ ...a, ordinal: 3 }, { ...b, ordinal: 4 }], [a, { ...b, array: true }], [a, { ...b, start: b.start - 1 }]
+    ].map(slots => ({ revision, origin, slots }))]) expect(await approve(proof)).toBeUndefined()
+    expect(f.api.bigQueryDryRun).not.toHaveBeenCalled()
+    f.replies.push(ok())
+    const resolve = vi.spyOn(owner, 'buildForSql')
+    expect(await f.service.beforeExecute(f.tab.id, sql, undefined, undefined, undefined, undefined, { ...built, proof: undefined })).toBe(true)
+    expect(resolve).not.toHaveBeenCalled()
+    expect(f.api.bigQueryDryRun.mock.calls[0][0]).not.toHaveProperty('hintEvidence')
+    expect(f.evidence()).toBeUndefined()
+    expect(f.service.estimateFor(f.tab.id, sql, undefined, built)).toBe(GiB)
+    const decision = deferred<CostPromptAnswer>()
+    f.setAnswer(decision.promise)
+    f.replies.push(ok({ bytesProcessed: 15 * GiB }))
+    const pending = approve(built.proof)
+    await f.settle()
+    expect(f.asked).toHaveLength(1)
+    owner.updateBinding(f.tab.id, 'pos:1', { value: '3' })
+    decision.resolve({ run: true })
+    expect(await pending).toBeUndefined()
+    expect(f.api.bigQueryDryRun).toHaveBeenCalledTimes(2)
+  })
+
   it('publishes only a value-free projection for the right model with no new dry runs or gate changes', async () => {
     const f = fixture({}, enabled), listener = vi.fn()
     const stop = f.service.subscribeHintEvidence(listener)
@@ -406,7 +619,7 @@ describe('matching BigQuery query hint evidence', () => {
   })
 
   it('retires editor evidence immediately when Execute skips a whitespace selection', async () => {
-    const f = fixture({}, enabled, true)
+    const f = fixture({}, enabled, 'queries')
     const sql = 'SELECT 1 AS items'
     f.model.edit(sql)
     f.replies.push(ok())

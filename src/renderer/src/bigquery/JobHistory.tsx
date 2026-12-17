@@ -226,7 +226,7 @@ function Details({ state, service, prices }: { readonly state: JobHistoryState; 
         return <button key={action} type="button" className={action === 'cancel' ? 'danger' : undefined} disabled={!allowed.enabled} title={allowed.reason}
           onClick={() => void commands.execute(command, { tabId: state.id }, 'toolbar')}>{label}</button>
       })}
-      {selected.children > 0 && <button type="button" aria-pressed={service.expanded(state.id, selected.jobId)}
+      {service.canToggleStatements(state.id) && <button type="button" aria-pressed={service.expanded(state.id, selected.jobId)}
         onClick={() => service.toggleExpanded(state.id, { jobId: selected.jobId, ...selected.location ? { location: selected.location } : {} })}>
         {service.expanded(state.id, selected.jobId) ? 'Hide statements in grid' : 'Show statements in grid'}</button>}
     </div>}

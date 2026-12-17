@@ -4,7 +4,7 @@ import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
 
 type Span = { readonly start: number, readonly end: number }
 type Output = Extract<QueryHintItem, { kind: 'output' }>
-type Evidence = 'described' | 'estimated' | 'observed'
+type Evidence = 'described' | 'estimated' | 'observed' | 'parameter'
 interface Column {
   readonly ordinal: number
   readonly span: Span

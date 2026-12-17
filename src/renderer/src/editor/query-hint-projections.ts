@@ -26,12 +26,14 @@ export interface ProjectionLabel {
   readonly span: Span
   readonly anchor: number
   readonly projection?: number
+  readonly statementScope?: number
   readonly label: string
   readonly evidence: string
   readonly priority: number
 }
 
 const source = {
+  parameter: 'BigQuery parameter type',
   syntax: 'SQL syntax', index: 'Indexed column', inferred: 'Inferred from expression',
   described: 'SQL Server result description', estimated: 'BigQuery estimate', observed: 'Execution result'
 } as const
@@ -130,7 +132,11 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
   const byId = new Map(graph.items.map(item => [item.id, item]))
   const roots = new Map<number, number>()
   const scopes = graph.items.filter((node): node is Scope => node.kind === 'scope')
-  for (const node of scopes) roots.set(node.id, node.parent === undefined ? node.id : roots.get(node.parent) ?? node.id)
+  // Owners precede children. Build these links before sorting the scopes for CTE visibility.
+  for (const node of scopes) {
+    const root = node.parent === undefined ? node.id : roots.get(node.parent)
+    if (root !== undefined) roots.set(node.id, root)
+  }
   const current = activeScope(scopes, caret)
   const hiddenTypes = new Set<number>()
   if (!settings['textEditor.queryHints.outputType.ctes'] && scopes.some(node => node.declarationKind === 'cte')) {
@@ -148,6 +154,17 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
   const lineage = lineageLabels(graph, byId, settings)
   const selection = selectionState(context.selections)
   const compact = settings['textEditor.queryHints.appearance.compactNames']
+  // Write and set conversions are validated against the exact output site. Do not align an
+  // operand before its alias or guess which synthetic output owns a shared wildcard span.
+  const site = ({ scope, span }: Pick<Output, 'scope' | 'span'>) => `${scope}/${span.start}/${span.end}`
+  const trailing = new Map<string, number | undefined>()
+  if (graph.items.some(item => item.kind === 'conversion' && (item.conversion.context === 'write' || item.conversion.context === 'set'))) {
+    for (const item of graph.items) {
+      if (item.kind !== 'output') continue
+      const key = site(item)
+      trailing.set(key, item.aliasEnd === undefined && !trailing.has(key) ? item.scope : undefined)
+    }
+  }
   const combinedScopes = new Set<number>()
   for (const edge of graph.edges) {
     if (edge.kind !== 'branch' && edge.kind !== 'branchByName') continue
@@ -156,16 +173,20 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
   }
   const detailed = (id: ProjectionId) => settings[`${hintPrefix}.${id}.detail`] === 'detailed'
   const accept = (id: ProjectionId, item: { scope: number }, smart: boolean, span: Span) =>
-    showsHint(settings, id, view, { smart, current: roots.get(item.scope) === current, hasSelection: selection.hasSelection, selected: selection.selected(span) })
-  const add = (id: ProjectionId, span: Span, label: string, evidence: string, projection?: number) => {
-    labels.push({ id, span, anchor: span.end, label, evidence, projection, priority: settings[`${hintPrefix}.${id}.priority`] ?? 50 })
+    roots.has(item.scope) && showsHint(settings, id, view, { smart, current: roots.get(item.scope) === current,
+      hasSelection: selection.hasSelection, selected: selection.selected(span) })
+  const add = (id: ProjectionId, span: Span, label: string, evidence: string, scope?: number) => {
+    const statementScope = scope === undefined ? undefined : roots.get(scope)
+    labels.push({ id, span, anchor: span.end, label, evidence, priority: settings[`${hintPrefix}.${id}.priority`] ?? 50,
+      ...(statementScope !== undefined && { statementScope, ...(id !== 'ordinal' && { projection: scope }) }) })
   }
   for (const item of graph.items) {
     if (item.kind === 'conversion') {
       const entries = conversionLabels(item.conversion, graph.provider, settings,
         (id, smart) => accept(id, item, smart, item.span))
       const prefix = item.conversion.context === 'write' && combinedScopes.has(item.scope) ? 'Combined set result · ' : ''
-      for (const entry of entries) add(entry.id, item.span, entry.label, prefix + entry.evidence)
+      const scope = item.conversion.context === 'write' || item.conversion.context === 'set' ? trailing.get(site(item)) : undefined
+      for (const entry of entries) add(entry.id, item.span, entry.label, prefix + entry.evidence, scope)
       continue
     }
     if (item.kind === 'argument' || item.kind === 'relationship' || item.kind === 'partialKey') {
@@ -187,7 +208,8 @@ export function projectionLabels(graph: QueryHintGraph, context: ProjectionConte
       const target = expression || !name ? sourceText() : short(name, compact ? 48 : 256)
       if (!target || /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(target)) continue
       const clause = item.clause === 'orderBy' ? 'ORDER BY' : 'GROUP BY'
-      add('ordinal', item.span, detailed('ordinal') ? `${clause} ${output.ordinal} → ${target}` : target, `Output column ${output.ordinal} · ${clause}`)
+      add('ordinal', item.span, detailed('ordinal') ? `${clause} ${output.ordinal} → ${target}` : target,
+        `Output column ${output.ordinal} · ${clause}`, item.scope)
       continue
     }
     if (item.kind !== 'output') continue

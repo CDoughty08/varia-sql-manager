@@ -259,6 +259,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     limits concurrent requests to two across windows. The backend separately holds two reservations at most
     until the actual workers finish, even when cancellation releases a caller first. Validate responses against
     the originating text and binding. A missing dialect binder yields incomplete analysis with no fabricated facts.
+  - After a budget limit, explicit inspection can request one statement from the same document. Keep the
+    original result and charge both responses to the cache. Only the requesting editor sees the focused
+    result. Never combine graph IDs from different responses. A missing Run or Preview action can supplement
+    an existing statement only when the document, provider, metadata and statement span still match. Apply
+    execution and preview rules against the script context before limiting the response to the focus span.
   - A local source links to its declaration scope by ID. Only a proven earlier temporary definition can
     contribute across statement boundaries. Keep source paths segmented until presentation. Publish operand
     links atomically per expression so unknown inputs cannot masquerade as a single base column. Bound
@@ -272,9 +277,16 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     SQL. Pass the approved text only as a parameter to `sys.sp_describe_first_result_set`. Fail closed on
     unsupported source shapes, metadata permission, context or evidence. Never fall back to execution.
     `mergeOutputSchema` verifies every ordinal, span and known name without mutating local analysis. Charge
-    descriptions, BigQuery estimates, execution observations and local graphs to one `HintCacheBudget`.
+    descriptions, BigQuery estimates, execution observations, wildcard mappings and local graphs to one `HintCacheBudget`.
+    Reserve the estimated size of the retained label text, hover text and measured positions once per editor.
+    A layout can use free space without evicting its own evidence. Release its reservation when the view retires.
     Discard a description on a target index rebuild or binding change. Keep SQL Server’s backend binding
     revision distinct from main’s event sequence.
+  - `BigQueryParameterService` verifies effective SQL against the full model and maps each positional occurrence
+    to its original ordinal. Hint identities use a monotonic parameter revision. Only verified type, array flag,
+    ordinal and source spans can reach local type hints. Never retain raw bindings or wire signatures in hints.
+    A parameterized Run action uses a single typed payload for preflight and submission. Any intervening
+    binding edit invalidates approval, estimates and run links even if the SQL and final value are unchanged.
   - Editor-only BigQuery estimates can opt into bounded evidence on an existing dry run. The cost service
     owns live request identity, model revision, connection, session and parameter eligibility. Keep evidence
     out of the execution approval cache, drop it on invalidation and share the in-memory limit with local
@@ -353,6 +365,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     zone. Limit drawing to visible lines and at most 100 rows. Recheck ownership before navigating from the keyboard
     inspector. Retire on edit, rebind, composition or disposal, including any open picker. Tagged hits bypass
     definition gestures. The unpackaged smoke hook supplies positions and labels without a language request.
+  - Resolve label appearance by hint ID in `shared/theme/query-hints.ts`. Inline text and statement actions
+    inherit style, size and opacity independently. A blank colour uses the live `editorHint.<id>` theme token.
+    Only validated six-digit hex overrides, bounded numbers and registered styles may affect rendering. Options
+    previews use the built-in themes. Measure the styled text at its fitted size before clipping or moving it to
+    overflow. Keep all marks and spacing in the view and preserve plain labels for keyboard inspection.
 - **Query languages.** A query document's `provider` (absent for SQL Server) picks its Monaco language (`queryLanguages`:
   Monaco's `sql`, or Varia's `googlesql` from `languages/googlesql.ts`); the document kind stays `sql`, so
   `isQueryDocument` is unchanged. `DocumentService` sets it from the connection a query opens on or moves to, switches

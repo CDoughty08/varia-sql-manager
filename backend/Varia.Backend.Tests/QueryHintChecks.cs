@@ -163,6 +163,10 @@ internal static class QueryHintChecks
             }
             else
             {
+                check(await Anchors("SELECT @input AS a") is [{ VerifiedRead: true }] &&
+                    await Anchors("SELECT ? + 1 AS a") is [{ VerifiedRead: true }] &&
+                    await Anchors("SELECT @@dataset_id") is not [{ VerifiedRead: true }],
+                    "only user-bound parameter slots are candidates for scalar read verification");
                 check(await Anchors("FROM sales.orders |> SELECT id") is [{ Kind: "select", VerifiedRead: false }],
                     "a GoogleSQL pipe query is a SELECT action but not a proved scalar read");
                 check(await Anchors("SELECT dataset.fn(1)") is not [{ VerifiedRead: true }] &&

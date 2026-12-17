@@ -51,7 +51,8 @@ describe('Options search', () => {
     for (const word of ['shortcut', 'keybinding', 'hotkey', 'keymap', 'chord'])
       expect(searchPages(word, 'win32')!.pages, word).toEqual(['environment.shortcuts'])
     expect(searchPages('mapping', 'win32')!.pages).toEqual([
-      'environment.shortcuts', 'textEditor.queryHints.inline', 'textEditor.queryHints.sqlserver', 'textEditor.queryHints.bigquery'
+      'environment.shortcuts', 'textEditor.queryHints.inline', 'textEditor.queryHints.appearance',
+      'textEditor.queryHints.sqlserver', 'textEditor.queryHints.bigquery'
     ])
     // The execution plan outline setting also describes its keyboard support.
     expect(searchPages('Keyboard', 'win32')!.pages).toEqual(['environment.shortcuts', 'queryResults.sqlServer.grid'])

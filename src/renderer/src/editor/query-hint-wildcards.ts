@@ -39,14 +39,15 @@ export class WildcardHints {
     return owner === this.context.facts && graph === this.graph
   }
 
-  private sites: readonly (Omit<QueryHintStar, 'invoke'> & { writable: boolean })[] = []
+  private sites: readonly (Omit<QueryHintStar, 'invoke'> & { writable: boolean; offered: boolean })[] = []
   private visible?: string
   private generation = 0
   private picker?: number
-  private readonly statements = new Map<number, Span>()
+  private readonly statements = new Map<number, { id: number, span: Span }>()
   constructor(private readonly context: Context) {
     for (const item of context.facts.items) if (item.kind === 'scope') {
-      this.statements.set(item.id, item.parent === undefined ? item.span : this.statements.get(item.parent) ?? item.span)
+      const root = item.parent === undefined ? item : this.statements.get(item.parent)
+      if (root) this.statements.set(item.id, root)
     }
   }
 
@@ -98,7 +99,7 @@ export class WildcardHints {
       // Source paths and spans are inputs to stitching only. Keep just the preview
       // fields and the replacement SQL for checking a fresh ticket on click.
       const retained = sites.map(({ star, columns, qualified, invoke }) => ({
-        star, qualified, writable: !!invoke, columns: columns.map(({ name, type, sql }) => ({ name, type, sql }))
+        star, qualified, writable: !!invoke, offered: false, columns: columns.map(({ name, type, sql }) => ({ name, type, sql }))
       }))
       // The scheduler already owns the input nodes. Charge the new outputs, their provenance
       // and the extra routes with the expansion, so none outlive a workbench cache eviction.
@@ -124,18 +125,24 @@ export class WildcardHints {
     return true
   }
 
+  hasExpansion(span: Span) {
+    // A resolved preview can lack an edit, or its local statement may be outside the action scope.
+    return this.sites.some(site => site.offered && site.star.span.start === span.start && site.star.span.end === span.end)
+  }
+
   labels(settings: SettingsValues, view: HintView, caret: number, selections: readonly Span[], actions: QueryHintAction[]) {
     const result: QueryHintLabel[] = []
     const { model, current } = this.context
     const hasSelection = selections.some(s => s.start < s.end)
     const scopes = Array.from(this.statements.values())
-    const active = scopes.find(span => span.start <= caret && caret < span.end) ?? scopes.find(span => caret === span.end)
+    const active = scopes.find(({ span }) => span.start <= caret && caret < span.end) ?? scopes.find(({ span }) => caret === span.end)
     for (const site of this.sites) {
       const { star, columns, qualified } = site
       if (!columns.length) continue
       const { start, end } = star.span
       const scope = this.statements.get(star.scope)
-      const statement = !!scope && scope === active
+      if (!scope) continue
+      const statement = scope === active
       const selected = hasSelection && selections.some(s => s.start < s.end && s.start < end && s.end > start)
       const visible = (id: Family) => settings[`textEditor.queryHints.${id}.${qualified ? 'qualified' : 'bare'}`] &&
         showsHint(settings, id, view, { smart: true, current: statement, selected, hasSelection })
@@ -144,7 +151,9 @@ export class WildcardHints {
       const count = ordinalName(columns.length)
       const add = (id: Family, label: string, evidence: string, run?: QueryHintAction) => {
         const action = run ? actions.push(() => { if (current() && this.sites.includes(site)) return run() }) - 1 : undefined
-        result.push({ line: at.lineNumber, column: at.column, label, evidence, action, statement: !!run,
+        result.push({ kind: id, line: at.lineNumber, column: at.column, label, evidence, action, statement: !!run,
+          icon: action !== undefined && settings['textEditor.queryHints.appearance.icons'] ? id === 'starPreview' ? 'eye' : 'replace' : undefined,
+          ...(id === 'starCount' && { projection: star.scope, statementScope: scope.id }),
           priority: settings[`textEditor.queryHints.${id}.priority`] })
       }
       if (visible('starCount')) {
@@ -174,7 +183,8 @@ export class WildcardHints {
           this.picker = quickInput.getSnapshot().session
         })
       }
-      if (site.writable && visible('starAction')) {
+      site.offered = site.writable && visible('starAction')
+      if (site.offered) {
         const detail = settings['textEditor.queryHints.starAction.detail'] === 'detailed'
         add('starAction', detail ? 'Expand * · ' + count : 'Expand *', 'Replace this wildcard using the Expand * Quick Fix', async () => {
           // Authorize at invocation. The displayed count may outlive the Quick Fix ticket.

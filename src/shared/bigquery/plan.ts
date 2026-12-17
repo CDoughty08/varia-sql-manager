@@ -27,12 +27,16 @@ export const bigQueryPlanLimits = {
   waitMaxThreshold: 0.6
 } as const
 
+export const planStatements = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'MERGE'] as const
+export type PlanStatement = typeof planStatements[number]
 export const bigQueryJobPlanParamsSchema = z.object({
   connectionId: z.uuid(),
   jobId: jobIdSchema,
   location: jobLocationSchema.optional(),
-  allUsers: z.boolean().optional()
-}).strict()
+  allUsers: z.boolean().optional(),
+  /** Only a verified own top-level statement. Require an explicit matching response on this route. */
+  statement: z.enum(planStatements).optional()
+}).strict().refine(args => !args.statement || !!args.location && !args.allUsers)
 export type BigQueryJobPlanParams = z.infer<typeof bigQueryJobPlanParamsSchema>
 
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
