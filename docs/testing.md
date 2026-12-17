@@ -126,13 +126,16 @@ Required WSL checks and CI still apply.
 3. Verify `git write-tree` matches the recorded ID and `git diff --quiet` succeeds in both worktrees.
    Keep temporary files and outputs in the remote worktree. Before redirecting temp, set `VARIA_LOCK_DIR`
    to that machine’s usual lock directory. Use `npm ci` and locked .NET restores (`RestoreLockedMode=true`).
-4. Run the requested command without live service settings or CI overrides. For WSL, add `RestoreLockedMode`
-   to the worker process’s `WSLENV` and use a dedicated `VARIA_WSL_CLONE`. Run the smoke suite with a fresh
-   build. Omit `--committed` for staged changes. Verify the Linux clone’s `HEAD^{tree}` against the recorded ID.
-   The WSL smoke runner handles both locks. For a direct Linux check on a Windows worker, run
-   `node scripts/machine-lock.mjs shared wsl.exe ...` from the worker’s Windows worktree so the check
-   shares its lock with other Windows sessions. Run `npm run check` in the matching Linux clone with its
-   Linux toolchain. Use a separate clone for each active worktree.
+4. Run without live service settings or CI overrides. On a Windows worker, give each active worktree its
+   own `VARIA_WSL_CLONE` on the Linux filesystem. Add `RestoreLockedMode`, `VARIA_WSL_CLONE` and
+   `VARIA_LOCK_HELD` to the worker process’s colon-separated `WSLENV`. Pass the Linux path unchanged
+   (no `/p`). If using a custom `VARIA_WSL_HOME`, forward it the same way.
+   The [WSL smoke runner](#linux-smoke-through-wsl) syncs the clone and handles both locks. Use a fresh
+   build and omit `--committed` for staged changes. For a direct check, first verify the prepared Linux
+   clone’s `HEAD^{tree}` matches the recorded ID and `git status --porcelain` is empty there. From the
+   worker’s Windows worktree run
+   `node scripts/machine-lock.mjs shared wsl.exe -e bash scripts/smoke-wsl.sh exec npm run check`
+   to use that clone and its Linux toolchain under the Windows machine lock.
 5. Never stop or retry a queued run. If disconnected, check its status before starting another.
    Accept a pass only after a successful exit and repeating the Git checks in each worktree.
 
