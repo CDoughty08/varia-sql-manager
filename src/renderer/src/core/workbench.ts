@@ -1783,7 +1783,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     if (bar.open === 'query' || bar.focused === 'query') menus.close('command')
   })
   const hintPaletteCommands = new Set([
-    'editor.inspectQueryHints', 'editor.showQueryHints', 'editor.traceQueryColumn', 'editor.inspectQueryTrace',
+    'editor.inspectQueryHints', 'editor.showQueryHints', 'editor.previewQueryCte',
+    'editor.traceQueryColumn', 'editor.inspectQueryTrace',
     'editor.nextQueryTrace', 'editor.previousQueryTrace', 'editor.returnQueryTrace', 'editor.clearQueryTrace'
   ])
   const listeners = [

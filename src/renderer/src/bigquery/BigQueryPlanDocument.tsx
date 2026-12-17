@@ -2,14 +2,14 @@ import { useLayoutEffect, useState } from 'react'
 import type { BigQueryPlanTabState } from './BigQueryPlanService'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import EmptyState from '../kit/EmptyState'
-import BigQueryPlanViewer from './BigQueryPlanViewer'
+import BigQueryPlanViewer, { statementPlanHelp } from './BigQueryPlanViewer'
 
 /** Remounting a parked tab must neither make a metadata request nor fall back to an unverified script. */
 function StatementPlan({ reveal }: { readonly reveal: NonNullable<BigQueryPlanTabState['reveal']> }) {
   const { bigQueryPlans } = useWorkbench()
   const [plan] = useState(() => bigQueryPlans.statementPlan(reveal))
   useLayoutEffect(() => bigQueryPlans.mounted(reveal.revision), [bigQueryPlans, reveal])
-  if (!plan) return <EmptyState icon="execution-plan" title="Plan no longer cached" detail="Choose Check plan on the query to look for stages again." />
+  if (!plan) return <EmptyState icon="execution-plan" title="Plan no longer cached" detail={statementPlanHelp} />
   return <BigQueryPlanViewer jobId={plan.jobId} location={plan.location} initialPlan={plan} />
 }
 

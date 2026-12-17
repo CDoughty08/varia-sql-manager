@@ -259,6 +259,13 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     limits concurrent requests to two across windows. The backend separately holds two reservations at most
     until the actual workers finish, even when cancellation releases a caller first. Validate responses against
     the originating text and binding. A missing dialect binder yields incomplete analysis with no fabricated facts.
+  - After a budget limit, explicit inspection can request one statement from the same document. Keep the
+    original result and charge both responses to the cache. Only the requesting editor sees the focused
+    result. If a trace command adds a fact family, a capped refresh can restore the previously inspected
+    statement once for that command. Never combine graph IDs from different responses.
+    A missing Run or Preview action can supplement
+    an existing statement only when the document, provider, metadata and statement span still match. Apply
+    execution and preview rules against the script context before limiting the response to the focus span.
   - A local source links to its declaration scope by ID. Only a proven earlier temporary definition can
     contribute across statement boundaries. Keep source paths segmented until presentation. Publish operand
     links atomically per expression so unknown inputs cannot masquerade as a single base column. Bound

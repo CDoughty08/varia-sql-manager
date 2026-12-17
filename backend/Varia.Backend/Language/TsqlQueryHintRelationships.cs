@@ -49,6 +49,7 @@ internal sealed partial class TsqlQueryHints
             }
             else if (call.CallTarget is MultiPartIdentifierCallTarget { MultiPartIdentifier.Identifiers: { Count: 1 or 2 } qualifiers })
             {
+                if (!binder.MayBeFunction(call)) return;
                 routine = "udf";
                 var path = new SchemaObjectName();
                 foreach (var part in qualifiers) path.Identifiers.Add(part);

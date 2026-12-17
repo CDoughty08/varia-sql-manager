@@ -79,6 +79,12 @@ internal static class QueryCtePreviewChecks
             }
             else
             {
+                var collated = "WITH\nbase_cte AS (SELECT 'x' AS n),\n[picked] AS (SELECT n COLLATE Latin1_General_CI_AS FROM base_cte)\n" + suffix;
+                check(await Analyze(collated) is { CtePreviews: [_, { VerifiedDependencies: false }] } && !await Verified(collated),
+                    "COLLATE does not name a CTE output for either preview check");
+                foreach (var named in new[] { collated.Replace("CI_AS FROM", "CI_AS AS n FROM"), collated.Replace("[picked] AS", "[picked](n) AS") })
+                    check(await Analyze(named) is { CtePreviews: [_, { VerifiedDependencies: true }] } && await Verified(named),
+                        "a projection alias or CTE column list explicitly names the collated result");
                 foreach (var consumer in new[] {
                     "DELETE FROM changes WHERE fruit IN (SELECT fruit FROM [picked]);",
                     "UPDATE changes SET fruit = (SELECT fruit FROM [picked]);"
@@ -107,6 +113,23 @@ internal static class QueryCtePreviewChecks
                 check(!await Verified(altered), $"{dialect} no proof for changed wrapper, unsafe expressions or non-local reads");
 
             const string local = "WITH c AS (SELECT 1 AS n) SELECT n FROM c;";
+            if (bq)
+            {
+                check(await Analyze("#legacySQL\nSELECT 1;", families: ["run", "outputType"]) is
+                    { Reasons: ["unsupported"], Items.Count: 0, Executions: null } &&
+                    await Analyze("-- report\r\n#LegacySQL\r\n" + local, families: actions) is
+                    { Reasons: ["unsupported"], Executions: null, CtePreviews: null } &&
+                    await Analyze("-- report\r\n\uFEFF#LegacySQL\r\n" + local, families: actions) is
+                    { Reasons: ["unsupported"], Executions: null, CtePreviews: null },
+                    "GoogleSQL statement actions cannot drop a leading legacy SQL directive");
+                check(await Analyze("#standardSQL\n" + local, families: actions) is
+                    { Executions: [{ Kind: "select" }], CtePreviews: [{ VerifiedDependencies: true }] } &&
+                    await Analyze("\uFEFF#standardSQL\n" + local, families: actions) is
+                    { Executions: [{ Kind: "select" }], CtePreviews: [{ VerifiedDependencies: true }] } &&
+                    await Analyze("SELECT '#legacySQL';", families: actions) is
+                    { Executions: [{ VerifiedRead: true }] },
+                    "standard SQL and quoted directive text preserve GoogleSQL actions");
+            }
             check(await Analyze(local, families: actions) is
                 { IsIncomplete: false, Items.Count: 0, Executions: [{ Kind: "select", VerifiedRead: false }],
                     CtePreviews: [{ VerifiedDependencies: true }] } &&

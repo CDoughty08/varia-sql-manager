@@ -87,6 +87,7 @@ interface Slot {
   clock?: Timer
   frame?: number
   cursor?: string
+  pendingInspection?: { finish?: () => void }
   navigationRevision: number
   hold?: Timer
   held: boolean
@@ -122,6 +123,11 @@ const appearance = (values: SettingsValues): QueryHintAppearance => ({
 })
 
 const sameBinding = (a?: Binding, b?: Binding) => a?.model === b?.model && a?.key === b?.key
+const withinStatement = (model: Model, offset: number, { start, end }: { start: number, end: number }) =>
+  start <= offset && (offset < end || offset === end && (end === model.getValueLength() || /[\s;]/.test(model.getValue()[end])))
+const coversStatement = (facts: QueryHintsResult, model: Model, offset: number) =>
+  facts.items.some(item => item.kind === 'scope' && item.parent === undefined && withinStatement(model, offset, item.span))
+
 // A late history receipt replaces the summary but preserves its immutable list of results.
 const sameBatchResults = (opened: QueryRunEvidence, live?: QueryRunEvidence) =>
   live?.kind === 'batch' && live.queryId === opened.queryId && live.provider === opened.provider &&
@@ -335,8 +341,8 @@ export class QueryHintController implements Disposable {
       trace: new QueryHintTrace(instance, this.deps.quickInput, (graph, ownerOnly) => !!slot.binding &&
         this.deps.documents.getSnapshot().activeId === slot.binding.id && this.target(slot.binding.id) === slot &&
         slot.binding.model.getVersionId() === graph.version && (slot.stars && !ownerOnly
-          ? slot.stars.current(graph, this.service.get(slot.binding.model))
-          : this.service.get(slot.binding.model) === graph))
+          ? slot.stars.current(graph, this.service.get(slot.binding.model, slot))
+          : this.service.get(slot.binding.model, slot) === graph))
     }
     this.slots.set(instance, slot)
     const refresh = () => {
@@ -351,7 +357,13 @@ export class QueryHintController implements Disposable {
       instance.onDidChangeModelLanguage(sync),
       instance.onDidChangeModelContent(() => this.edited(slot)),
       instance.onDidChangeCursorSelection(({ selection, secondarySelections }) => {
-        if (slot.binding) slot.navigationRevision++
+        if (slot.binding) {
+          slot.navigationRevision++
+          const { model } = slot.binding
+          if (slot.pendingInspection) this.cancelInspection(slot)
+          else if (secondarySelections.length || !slot.trace.movingTo(selection))
+            this.service.focusChanged(model, secondarySelections.length ? undefined : model.getOffsetAt(selection.getPosition()), slot)
+        }
         if (slot.wideApproval) {
           // A round trip before the next frame needs a fresh action, even at the original caret.
           slot.wideApproval = undefined
@@ -522,7 +534,7 @@ export class QueryHintController implements Disposable {
       if (next && (reconfigure || slot.tracePolicy === undefined)) {
         const { values } = this.deps.settings.getSnapshot()
         const policy = tracePolicy(values, this.view(slot, next))
-        if (slot.tracePolicy !== policy || (slot.facts?.items.length ?? 0) > values['textEditor.queryHints.maxItems']) slot.trace.reset()
+        if (slot.tracePolicy !== policy || (slot.facts?.items.length ?? 0) > values['textEditor.queryHints.maxItems']) this.resetTrace(slot)
         slot.tracePolicy = policy
       }
       const previous = slot.demand
@@ -530,8 +542,9 @@ export class QueryHintController implements Disposable {
       if (next?.provider === 'bigquery') this.deps.bigQueryCost?.reconcileHintOptions(next.id)
       const familiesChanged = previous?.families.join() !== slot.demand?.families.join()
       if (familiesChanged || previous?.typingPause !== slot.demand?.typingPause) changed = true
-      if (previous?.families.includes('trace') && !slot.demand?.families.includes('trace')) slot.trace.reset()
+      if (previous?.families.includes('trace') && !slot.demand?.families.includes('trace')) this.resetTrace(slot)
       if (!slot.demand) {
+        if (next && slot.watch) this.service.focusChanged(next.model, undefined, slot)
         slot.watch?.dispose()
         slot.watch = undefined
       }
@@ -575,6 +588,8 @@ export class QueryHintController implements Disposable {
     slot.trace.reset()
     slot.tracePolicy = undefined
     slot.binding = slot.demand = undefined
+    slot.pendingInspection = undefined
+    if (prior) this.service.focusChanged(prior.model, undefined, slot)
     this.deps.describeOutput.invalidate(slot.editor)
     if (prior?.provider === 'bigquery') this.deps.bigQueryCost?.reconcileHintOptions(prior.id)
     slot.reveal = false
@@ -665,12 +680,13 @@ export class QueryHintController implements Disposable {
   }
 
   private present(slot: Slot) {
-    const graph = slot.binding && slot.demand && slot.watch && this.service.get(slot.binding.model)
+    const graph = slot.binding && slot.demand && slot.watch && this.service.get(slot.binding.model, slot)
     const run = slot.binding && this.deps.runs?.evidence(slot.binding.id, slot.binding.model)
     if (slot.batchPicker && (!sameBatchResults(slot.batchPicker.run, run) || !slot.batchPicker.current())) this.closePicker(slot)
     if (slot.facts === graph && slot.run === run || (graph || run) && slot.frame !== undefined && !slot.facts && !slot.run) return
     if (graph && slot.facts === graph) return this.refreshEvidence(slot, run)
-    // Only an attachment recheck can replace a cached graph without an intervening invalidation.
+    // An attachment recheck or a focused inspection can replace the graph without an invalidation.
+    if (!graph || slot.pendingInspection?.finish) slot.pendingInspection = undefined
     if (slot.facts && graph) slot.trace.suspendPin({ previous: slot.facts, next: graph })
     this.clearView(slot)
     if (graph || run) this.queue(slot)
@@ -679,10 +695,11 @@ export class QueryHintController implements Disposable {
   /** Coalesce selection and caret changes. Scrolling, wrapping, folds and font changes belong to the view. */
   private queue(slot: Slot) {
     if (!slot.binding || slot.frame !== undefined) return
-    if (!slot.run && !this.service.get(slot.binding.model) && !this.deps.runs?.evidence(slot.binding.id, slot.binding.model)) return
+    if (!slot.run && !this.service.get(slot.binding.model, slot) && !this.deps.runs?.evidence(slot.binding.id, slot.binding.model)) return
     slot.frame = slot.page.defaultView?.requestAnimationFrame(() => {
       slot.frame = undefined
       this.paint(slot)
+      if (!slot.stars?.resolving) slot.pendingInspection?.finish?.()
     })
   }
 
@@ -691,7 +708,7 @@ export class QueryHintController implements Disposable {
     if (!binding || !sameBinding(binding, this.binding(slot))) return
     const { model, id } = binding
     const version = model.getVersionId(), position = editor.getPosition()
-    const facts = slot.demand && this.service.get(model), runs = this.deps.runs
+    const facts = slot.demand && this.service.get(model, slot), runs = this.deps.runs
     const run = runs?.evidence(id, model)
     if (!position || !facts && !run || facts && facts.version !== version) { this.clearView(slot); return }
     const { settings, monaco, quickInput, editorPeek } = this.deps
@@ -701,6 +718,20 @@ export class QueryHintController implements Disposable {
     }))
     const caret = model.getOffsetAt(position)
     const view = this.view(slot, binding)
+    // Adding Command-only trace to demand invalidates the inspected page. Give the
+    // same command one chance to recover it if the new whole-script pass is capped.
+    const command = slot.trace.pendingCommand
+    if (command?.focus === 'recover' && facts) {
+      const request = facts.reasons.includes('budget') && facts.items.length <= values['textEditor.queryHints.maxItems'] &&
+        slot.demand?.families.includes('trace') && this.target(id) === slot && this.service.get(model) === facts &&
+        !coversStatement(facts, model, caret) && this.service.requestFocus(model, caret, slot)
+      command.focus = request ? 'pending' : undefined
+      if (request) void request.then(() => {
+        if (slot.trace.pendingCommand !== command) return
+        command.focus = undefined
+        this.queue(slot)
+      })
+    }
     const owner = this.describeOwner(slot, binding)
     const describe = this.deps.describeOutput
     const canDescribe = slot.demand?.families.includes('describeSchema') && describe.available(owner)
@@ -715,7 +746,7 @@ export class QueryHintController implements Disposable {
         const stars: WildcardHints = new WildcardHints({
           editor, model, facts, resolver: this.deps.sqlQuickFixes, quickInput, budget: describe.hintBudget,
           current: () => slot.stars === stars && slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
-            this.service.get(model) === facts && model.getVersionId() === facts.version,
+            this.service.get(model, slot) === facts && model.getVersionId() === facts.version,
           beforeRefresh: () => slot.trace.suspendPin({ previous: facts, next: facts }),
           repaint: () => { slot.cursor = undefined; this.queue(slot) }
         })
@@ -727,7 +758,7 @@ export class QueryHintController implements Disposable {
     }
     const graph = slot.stars?.graph ?? facts
     // Keep a command waiting for the same snapshot's visible wildcard resolutions.
-    if (slot.stars?.resolving) slot.trace.retire()
+    if (slot.stars?.resolving || command?.focus === 'pending') slot.trace.retire()
     else if (graph && slot.demand?.families.includes('trace')) slot.trace.update(graph, values, view, facts)
     const unchanged = slot.facts === facts && slot.run === run && slot.cursor === cursor
     if (unchanged && slot.labels) {
@@ -762,7 +793,7 @@ export class QueryHintController implements Disposable {
       return { kind, line: lineNumber, column, label, evidence, statementScope, ...projection !== undefined && { projection }, priority }
     }) : []
     const current = () => slot.labels === items && slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
-      model.getVersionId() === version && slot.run === run && (!slot.demand || this.service.get(model) === facts)
+      model.getVersionId() === version && slot.run === run && (!slot.demand || this.service.get(model, slot) === facts)
     const samePosition = () => {
       if (!editor.getPosition()?.equals(position)) return false
       // Selection eligibility can change before the next animation frame.
@@ -774,7 +805,7 @@ export class QueryHintController implements Disposable {
       this.target(binding.id) === slot && samePosition()
     const authorized = () => current() && activeSelection()
     const localInspectionCurrent = () => !!facts && slot.facts === facts && slot.binding === binding &&
-      sameBinding(binding, this.binding(slot)) && this.service.get(model) === facts && model.getVersionId() === facts.version &&
+      sameBinding(binding, this.binding(slot)) && this.service.get(model, slot) === facts && model.getVersionId() === facts.version &&
       activeSelection()
     if (slot.stars) items.push(...slot.stars.labels(values, view, caret, selections, actions))
     const hygiene = this.deps.hygiene
@@ -788,7 +819,7 @@ export class QueryHintController implements Disposable {
         id, model, editor, settings: values, view, caret, selections, actions,
         unverifiedDefaults: binding.unverifiedDefaults,
         current: () => slot.wideApproval === approval && slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
-          model.getVersionId() === version && this.service.get(model) === facts && this.view(slot, binding).reveal === view.reveal &&
+          model.getVersionId() === version && this.service.get(model, slot) === facts && this.view(slot, binding).reveal === view.reveal &&
           !this.isMuted(id) && !!slot.demand?.families.includes('starAction') && activeSelection(),
         existing: span => !!slot.stars?.hasExpansion(span)
       })
@@ -1092,23 +1123,98 @@ export class QueryHintController implements Disposable {
 
   inspect(id: string, onMissing?: (reason?: string) => void) {
     const slot = this.target(id)
-    if (!slot || this.isMuted(id)) return false
+    if (!slot?.binding || this.isMuted(id)) return false
+    const { binding, editor } = slot
+    if (slot.pendingInspection?.finish && slot.stars?.resolving) return true
+    slot.pendingInspection = undefined
+    const facts = slot.demand && this.service.get(binding.model, slot)
+    const caret = editor.getPosition()
+    // An ordinary move retires the page. Trace navigation keeps it for the return
+    // hop, so never replace it to look for an action that might not exist.
+    if (caret && facts?.reasons.includes('budget') && this.service.get(binding.model) === facts &&
+      editor.getSelections()?.length === 1 &&
+      facts.items.length <= this.deps.settings.getSnapshot().values['textEditor.queryHints.maxItems']) {
+      // The projection, Run links and previews have separate limits. A root alone
+      // does not prove that the matching statement actions made it into this response.
+      const offset = binding.model.getOffsetAt(caret)
+      const covered = coversStatement(facts, binding.model, offset)
+      const lastPreview = facts.ctePreviews?.at(-1)
+      const missingPreview = lastPreview && offset >= lastPreview.statement.end && !withinStatement(binding.model, offset, lastPreview.statement)
+      const missingRun = slot.demand?.families.includes('run') && !facts.executions
+      if (!covered || missingPreview || missingRun) {
+        // Like the synchronous picker, take focus on invocation (for example, F1
+        // from Results). Never reclaim it when the asynchronous answer arrives.
+        if (!editor.hasTextFocus()) {
+          const { documents, quickInput } = this.deps
+          if (documents.getSnapshot().activeId !== id || quickInput.visible) return false
+          const revision = slot.navigationRevision
+          editor.focus()
+          if (!editor.hasTextFocus() || slot.binding !== binding || this.target(id) !== slot ||
+            documents.getSnapshot().activeId !== id || quickInput.visible || slot.navigationRevision !== revision ||
+            this.service.get(binding.model, slot) !== facts) return false
+        }
+        const request = this.service.requestFocus(binding.model, offset, slot)
+        if (request) {
+          this.inspectAfterFocus(slot, binding, facts, request, onMissing)
+          return true
+        }
+      }
+    }
+    this.flushView(slot)
+    return this.inspectView(slot, onMissing)
+  }
+
+  private inspectAfterFocus(slot: Slot, binding: Binding, original: QueryHintsResult, request: Promise<boolean>,
+    onMissing?: (reason?: string) => void) {
+    const { navigationRevision, editor } = slot
+    const { settings, quickInput } = this.deps
+    const { id, model } = binding
+    const revision = settings.getSnapshot().revision
+    const session = quickInput.getSnapshot().session
+    const intent: NonNullable<Slot['pendingInspection']> = {}
+    slot.pendingInspection = intent
+    void request.then(found => {
+      if (slot.pendingInspection !== intent) return
+      const expected = this.service.get(model, slot)
+      const finish = () => {
+        if (slot.pendingInspection !== intent) return
+        if (slot.binding !== binding || this.target(id) !== slot || !editor.hasTextFocus() ||
+          this.deps.documents.getSnapshot().activeId !== id || slot.navigationRevision !== navigationRevision ||
+          settings.getSnapshot().revision !== revision || quickInput.visible || quickInput.getSnapshot().session !== session ||
+          this.isMuted(id) || model.getVersionId() !== original.version || this.service.get(model) !== original ||
+          !expected || expected !== this.service.get(model, slot) || found !== (expected !== original)) return this.cancelInspection(slot)
+        slot.pendingInspection = undefined
+        this.inspectView(slot, onMissing)
+      }
+      this.flushView(slot)
+      // The wildcard resolver publishes through the next paint, including an empty reply.
+      if (slot.stars?.resolving) intent.finish = finish
+      else finish()
+    })
+  }
+
+  private flushView(slot: Slot) {
     if (slot.frame !== undefined) {
       slot.page.defaultView?.cancelAnimationFrame(slot.frame)
       slot.frame = undefined
       this.paint(slot)
     } else if (slot.layoutLimited) this.paint(slot)
+  }
+
+  private inspectView(slot: Slot, onMissing?: (reason?: string) => void) {
     const view = slot.view
     const { binding, facts } = slot
-    const reason = binding && facts && facts === this.service.get(binding.model) && facts.version === binding.model.getVersionId()
-      ? facts.reasons[0] : undefined
+    const current = binding && facts && facts === this.service.get(binding.model, slot) && facts.version === binding.model.getVersionId()
+    const limited = current && facts.items.length > this.deps.settings.getSnapshot().values['textEditor.queryHints.maxItems']
+    const reason = current ? facts.reasons[0] : undefined
+    const message = limited ? 'This analysis exceeds Maximum items to display in Query Hints options.' : reason && inspectionReason[reason]
     if (!view?.inspect()) {
-      onMissing?.(slot.layoutLimited ? 'The query hint cache is full. Close another editor and try again.' : reason && inspectionReason[reason])
+      onMissing?.(slot.layoutLimited ? 'The query hint cache is full. Close another editor and try again.' : message)
       return false
     }
     const { quickInput } = this.deps
-    if (reason && view === slot.view && quickInput.purpose === 'queryHints')
-      quickInput.setMessage({ severity: 'info', text: inspectionReason[reason] })
+    if (message && view === slot.view && quickInput.purpose === 'queryHints')
+      quickInput.setMessage({ severity: 'info', text: message })
     return true
   }
 
@@ -1141,15 +1247,20 @@ export class QueryHintController implements Disposable {
     if (!slot?.binding || !this.canTrace(id)) return false
     const binding = slot.binding
     if (!hasHintText(binding.model)) return false
+    // An action supplement shares its items with the ordinary graph, but adding
+    // trace can push that same projection past the graph limit on refresh.
+    const focused = !!slot.trace.pendingCommand?.focus || !slot.demand?.families.includes('trace') &&
+      this.service.get(binding.model, slot) !== this.service.get(binding.model)
     const command = slot.trace.request(inspect)
     if (!command) return false
+    if (focused) command.focus = 'recover'
     slot.cursor = undefined
     this.sync()
     if (slot.binding !== binding) return false
-    if (this.service.get(binding.model)) {
+    if (this.service.get(binding.model, slot)) {
       this.paint(slot)
-      // A viewport change can defer even a cached command until its stars resolve.
-      if (slot.stars?.resolving) {
+      // A repeated command can also join a focused request still in progress.
+      if (slot.stars?.resolving || command.focus) {
         command.onMissing = onMissing
         return true
       }
@@ -1161,10 +1272,20 @@ export class QueryHintController implements Disposable {
     return true
   }
 
+  private resetTrace(slot: Slot, dismiss = false) {
+    const active = slot.trace.canClear
+    slot.trace.reset(dismiss)
+    // Clearing while visiting a definition ends the exception for that hop.
+    if (active && slot.binding && !slot.pendingInspection) {
+      const { model } = slot.binding, position = slot.editor.getPosition()
+      this.service.focusChanged(model, position ? model.getOffsetAt(position) : undefined, slot)
+    }
+  }
+
   clearTrace(id: string) {
     const slot = this.target(id)
     if (!slot?.trace.canClear) return false
-    slot.trace.reset(true)
+    this.resetTrace(slot, true)
     this.sync()
     return true
   }
@@ -1311,7 +1432,16 @@ export class QueryHintController implements Disposable {
     this.sync(slot)
   }
 
+  private cancelInspection(slot: Slot) {
+    // Retire the request or a slice still waiting for wildcard resolution. Once the
+    // inspector takes focus its intent is cleared and dismissal keeps the slice.
+    if (!slot.pendingInspection) return
+    slot.pendingInspection = undefined
+    if (slot.binding) this.service.focusChanged(slot.binding.model, undefined, slot)
+  }
+
   private clearReveal(slot: Slot) {
+    this.cancelInspection(slot)
     const repaint = slot.reveal || slot.held
     this.release(slot)
     slot.reveal = false

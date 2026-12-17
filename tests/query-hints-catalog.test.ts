@@ -57,6 +57,6 @@ describe('query hint catalogue', () => {
       labels.add(label.toLowerCase())
     }
     expect(queryHintCatalog.outputType.sample).toBe('tinyint')
-    expect(queryHintCatalog.insertTarget.sample).toBe('→ FirstName')
+    expect(queryHintCatalog.insertTarget.sample).toBe('→ INSERT FirstName')
   })
 })

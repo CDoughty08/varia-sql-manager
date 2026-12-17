@@ -75,7 +75,7 @@ describe('query hint layout', () => {
     const view = { ...viewport, offset: (line: number, column: number) => viewport.offset(line, column) + (line === 2 ? 8 : 0) }
     expect(hintRows(items, appearance, view).map(row => row.gap)).toEqual([72, 8, 64])
     expect(hintRows(items, { ...appearance, maxGap: 8 }, view).map(row => row.gap)).toEqual([64, 0, 56])
-    for (const override of [{ width: 160 }, { wrappingColumn: 60 }, { text: () => '\titem' }]) {
+    for (const override of [{ width: 110 }, { wrappingColumn: 60 }, { text: () => '\titem' }]) {
       expect(hintRows(items, appearance, { ...view, ...override }).map(row => row.gap)).toEqual([0, 0, 0])
     }
     expect(hintRows(items, { ...appearance, maxGap: 3 }, view).map(row => row.gap)).toEqual([0, 0, 0])
@@ -203,6 +203,9 @@ describe('query hint layout', () => {
     const view = { ...viewport, text: (line: number) => ['a,', 'b,', 'cde', 'FROM dbo.SampleOrders', 'ORDER BY 2', '', 'SELECT balance'][line - 1] }
     const statement = hintRows(items, { ...appearance, align: 'statement' }, view)
     expect(statement.map(row => row.gap)).toEqual([72, 72, 64, 8, 0])
+    // The maximum label width is a ceiling. Short labels fit even in a split editor.
+    const split = { ...view, width: 380 }
+    expect(hintRows(items, { ...appearance, align: 'statement', maxWidth: 400 }, split)).toEqual(statement)
     expect(statement[1].spaces[1]).toBe(14)
     expect(statement[2].spaces[1]).toBeUndefined()
     const all = hintRows(items, { ...appearance, align: 'editor' }, view)

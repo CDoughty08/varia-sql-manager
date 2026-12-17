@@ -31,14 +31,20 @@ const appearance = {
   align: choice('Alignment', { off: 'Off', projection: 'Projection group', statement: 'Statement', editor: 'Editor' }, 'statement'),
   maxGap: range('Maximum alignment gap', 1, 80, 20, 'columns'),
   labels: range('Maximum labels per line', 1, 12, 3),
-  maxWidth: range('Maximum hint width', 40, 800, 280, 'px'),
+  maxWidth: range('Maximum hint width', 40, 800, 400, 'px'),
   hover: toggle('Show details on hover'),
   hideCaret: toggle('Hide on the caret line', false),
   hideEditing: toggle('Wait for typing pause'),
   icons: toggle('Show action icons'),
   actionCap: range('Actions per statement row', 1, 12, 4),
-  objectSite: choice('Object information', { statement: 'Statement row', source: 'FROM or JOIN line' }, 'statement')
+  objectSite: choice('Object information', { statement: 'Statement row', source: 'FROM or JOIN line' }, 'source')
 }
+// Name the operation, scope or destination when the short label alone can be ambiguous.
+// Keep density independent so each of these labels can still be shortened on its own.
+const detailedByDefault = new Set<QueryHintId>([
+  'insertTarget', 'setMapping', 'implicitConversion', 'narrowing', 'starAction', 'ctePreview',
+  'scanBytes', 'scanCost', 'duration', 'viewResults', 'viewHistory', 'viewJob', 'viewPlan'
+])
 const common = {
   mode: choice('Visibility', hintModeLabels, 'inherit'),
   scope: choice('Limit to', { ...scopes, selection: 'Selection' }, 'all'),
@@ -67,11 +73,11 @@ const help: Record<string, string> = {
   hold: 'Temporarily reveal eligible hints while holding these keys. Show hints now also works without a gesture.',
   maxItems: 'Hide hints when the local analysis contains more items than this limit. Also cap the number of visible labels.',
   localInference: 'Infer types, conversions and narrowing risks locally from the SQL and metadata already available to the editor.',
-  inlineDensity: 'Choose how much space inline labels use.',
+  inlineDensity: 'Choose Compact for decimal(12,2) or Full for decimal(12, 2).',
   statementDensity: 'Use compact rows or include more context in statement labels.',
   icons: 'Add an icon to actions on statement rows.',
   actionCap: 'Move excess labels to the statement row’s overflow menu.',
-  objectSite: 'Place indexed object facts on the statement’s first line or the line containing each reference.',
+  objectSite: 'Show object details beside the reference, such as a JOIN. Choose Statement row to group them at the start of the statement.',
   countDetail: 'Include available names or explain which items were counted when inspecting a hint.',
   countBy: 'Count distinct statements or individual references. The list always includes each original reference.',
   firstOnly: 'Show only the first eligible mention of each object in a statement.',
@@ -91,8 +97,8 @@ const help: Record<string, string> = {
   hover: 'Show details when the pointer rests on a hint.',
   hideCaret: 'Keep the line containing the text cursor clear of hints.',
   hideEditing: `Each edit clears old hints. Use the typing pause set in General, or turn this off to check for new hints after ${minimumHintTypingPause} ms. Your saved pause stays the same.`,
-  'viewPlan.mode': 'Open a retained SQL Server plan or check the matching BigQuery job for execution stages. Check plan reads job metadata on demand. Some jobs have no stages.',
-  'viewPlan.showJobId': 'Include the BigQuery job ID in the plan link independently of the View job label.',
+  'viewPlan.mode': 'Open a retained SQL Server plan or check the matching BigQuery job for execution stages. Checking a plan reads job metadata on demand. Some jobs have no stages.',
+  'viewPlan.showJobId': 'Include the BigQuery job ID in the plan link independently of the BigQuery job link.',
   mode: 'Inherit uses the general visibility setting unless a provider overrides it.',
   scope: 'Narrow the eligible sites. Selection shows nothing when there is no selection.',
   'run.mode': 'Smart shows Run on the statement at the caret. Always shows Run for every eligible statement within the selected scope.',
@@ -125,6 +131,7 @@ const help: Record<string, string> = {
   'argument.literalsOnly': 'Show parameter names only beside literal values.',
   'nullability.states': 'Choose Changed only for columns made nullable by a join, or Both states to include known non-nullable results.',
   'nullability.style': 'Use words or a compact symbol to indicate nullability.',
+  'trace.detail': 'In Inspect Column Trace, choose Detailed to see how many steps lead to each location and how the editor identified the link.',
   'trace.style': 'Highlight traced SQL ranges with a background, outline or underline.',
   'ordinal.orderBy': 'Identify the projected column referenced by a position in ORDER BY.',
   'ordinal.groupBy': 'Identify positional references in GoogleSQL GROUP BY. SQL Server does not use these positions.',
@@ -179,6 +186,15 @@ export interface HintRow {
   readonly provider?: ProviderId
 }
 
+const optionSamples: Record<string, string> = {
+  'outputType.depth': 'ARRAY<STRUCT<INT64>>',
+  'nullability.origin': 'nullable · source not null',
+  'insertTarget.targetType': '→ INSERT FirstName · varchar(64)',
+  'setMapping.typeDetail': 'UNION #1 → CustomerId · result bigint',
+  'viewPlan.showJobId': queryHintSample('viewPlan', 'bigquery') + ' · job_123',
+  'viewJob.showJobId': queryHintSample('viewJob', 'bigquery') + ' · job_123'
+}
+
 /** A caller supplies the working features. Nothing is registered just by defining a future hint. */
 export function makeHintSettings<const I extends QueryHintId, const Excluded extends HintKey = never>(
   ids: readonly I[], withheld: readonly Excluded[] = []
@@ -192,10 +208,10 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
     const option = key.split('.').at(-1)!
     const section = id && (page === 'appearance' ? page : id)
     const guidance = provider ? pageDescriptions[provider] : (section && help[`${section}.${option}`]) || help[option]
-    const sample = id === 'viewPlan' && option === 'showJobId' ? queryHintSample(id, 'bigquery') + ' · job_123'
-      : id === 'outputType' && option === 'depth' ? 'ARRAY<STRUCT<INT64>>'
-        : id && page !== 'appearance' && queryHintSample(id, provider)
-    const description = `${guidance ?? label + ' in the query editor.'}${sample ? ' The editor can show ' + sample + (sample.endsWith('…') ? '' : '.') : ''}`
+    const sample = id && page !== 'appearance' && (optionSamples[`${id}.${option}`] ?? queryHintSample(id, provider))
+    const example = id === 'trace' ? ' For example, trace Revenue back to Orders.Total.'
+      : sample ? ' The editor can show ' + sample + (sample.endsWith('…') ? '' : '.') : ''
+    const description = (guidance ?? label + ' in the query editor.') + example
     const group = provider ? 'Visibility overrides' : hint?.label
     const title = provider ? `${pages[provider]} · ${label}` : undefined
     const keywords = ['CodeLens', 'inlay', id ?? page, key]
@@ -220,6 +236,8 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
     const page = id === 'trace' ? 'trace' : hint.surface
     const controls = {
       ...common, ...hintControls[id], mode: { ...common.mode, default: hint.defaultMode },
+      detail: { ...common.detail, default: detailedByDefault.has(id) ? 'detailed' : 'brief' },
+      priority: id === 'narrowing' ? { ...common.priority, default: 75 } : common.priority,
       scope: id === 'run' ? runScope : common.scope
     }
     for (const [key, control] of Object.entries(controls)) add(page, `${hintPrefix}.${id}.${key}`, control, id)

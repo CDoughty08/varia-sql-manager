@@ -4,6 +4,8 @@ import type { ApiResult, VariaApi } from '../src/shared/contracts'
 import type { ObjectIndexStatus } from '../src/shared/explorer/search'
 import { languageLimits } from '../src/shared/language-service'
 import type { ProviderId } from '../src/shared/providers'
+import { ctePreviewLimits } from '../src/shared/query-hints/cte-preview'
+import { queryHintLimits } from '../src/shared/query-hints/facts'
 import { hintAnalysisLimits, type QueryHintsRequest, type QueryHintsResult } from '../src/shared/query-hints/ipc'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { HintCacheBudget } from '../src/renderer/src/languages/HintCacheBudget'
@@ -29,6 +31,7 @@ const answer = ({ version, context, text }: QueryHintsRequest, patch: Partial<Qu
   ], ...patch }
 })
 const config = { settingsRevision: 1, analysisKey: 'session-1', families: ['outputType', 'nullability'] } as const
+const capped = { isIncomplete: true, reasons: ['budget'], items: [] } satisfies Partial<QueryHintsResult>
 
 async function fixture(hintBudget = new HintCacheBudget()) {
   const connections = new ConnectionService()
@@ -189,6 +192,361 @@ describe('QueryHintsService', () => {
     f.hints.requestMissing(model)
     await tick()
     expect(f.send).toHaveBeenCalledOnce()
+  })
+
+  it.each(['sqlserver', 'bigquery'] as const)('coalesces explicit %s focus and isolates whole graphs by view, even with reused IDs', async provider => {
+    const f = await fixture()
+    const text = 'SELECT 1;\r\nSELECT 2', second = text.lastIndexOf('SELECT')
+    const statement = (start: number, end: number): QueryHintsResult['items'] => [
+      { kind: 'scope', id: 1, span: { start, end }, returnsRows: true },
+      { kind: 'output', id: 2, scope: 1, ordinal: 1, span: { start: start + 7, end: start + 8 } }
+    ]
+    const first = statement(0, 9), last = statement(second, text.length)
+    const held = deferred<ApiResult<QueryHintsResult>>()
+    f.send.mockImplementationOnce(async request => answer(request, { ...capped, items: first })).mockReturnValueOnce(held.promise)
+    const { model, view } = f.query(text, provider), split = f.hints.watch(model)
+    expect(f.hints.requestFocus(model, second, view)).toBeUndefined()
+    await tick()
+    const full = f.hints.get(model)
+    for (const offset of [0, second, text.length]) f.hints.focusChanged(model, offset, view)
+    await tick()
+    expect(f.send).toHaveBeenCalledOnce()
+    const pending = f.hints.requestFocus(model, text.length, view)
+    expect(pending).toBeDefined()
+    expect(f.hints.requestFocus(model, text.length, view)).toBe(pending)
+    expect(f.hints.get(model, view)).toBe(full)
+    expect(f.send).toHaveBeenCalledTimes(2)
+    const [whole, focused] = f.send.mock.calls.map(([request]) => request)
+    expect(whole.focus).toBeUndefined()
+    expect(focused).toEqual({ ...whole, requestId: focused.requestId, focus: { start: text.length - 1, end: text.length } })
+    expect(focused.requestId).not.toBe(whole.requestId)
+    // Supplemental anchors can hit their own cap without invalidating this statement.
+    held.resolve(answer(focused, { ...capped, items: last }))
+    await expect(pending).resolves.toBe(true)
+    const slice = f.hints.get(model, view)
+    expect(slice?.items).toEqual(last)
+    expect(f.hints.get(model, split)).toBe(full)
+    expect(f.hints.get(model)?.items).toEqual(first)
+    f.hints.focusChanged(model, undefined, split)
+    f.hints.focusChanged(model, second, view)
+    expect(f.hints.requestFocus(model, second, view)).toBeUndefined()
+    expect(f.hints.get(model, view)).toBe(slice)
+    f.hints.focusChanged(model, 1, view)
+    expect(f.hints.get(model, view)).toBe(full)
+    f.hints.focusChanged(model, second, view)
+    await tick(5000)
+    expect(f.hints.get(model, view)).toBe(full)
+    expect(f.send).toHaveBeenCalledTimes(2)
+  })
+
+  function previewScript() {
+    const sql = 'WITH c AS (SELECT 1 AS n) SELECT n FROM c;'
+    const anchors = Array.from({ length: ctePreviewLimits.definitions + 1 }, (_, i) => {
+      const start = (sql.length + 2) * i
+      const span = { start: start + 5, end: start + sql.indexOf(')') + 1 }
+      return {
+        name: 'c', identifier: { start: span.start, end: span.start + 1 }, span, statement: { start, end: start + sql.length },
+        definitions: [span], verifiedDependencies: false
+      }
+    })
+    return { text: anchors.map(() => sql).join('\r\n'), anchors }
+  }
+
+  it.each(['sqlserver', 'bigquery'] as const)('retains a %s preview-only statement past the anchor cap without losing the first 32', async provider => {
+    const f = await fixture()
+    f.demand.set({ ...config, families: ['ctePreview'] })
+    const { text, anchors } = previewScript(), last = anchors.at(-1)!
+    f.send.mockImplementationOnce(async request => answer(request, { ...capped, ctePreviews: anchors.slice(0, -1) }))
+      .mockImplementationOnce(async request => answer(request, { items: [], ctePreviews: [last] }))
+    const { model, view } = f.query(text, provider), split = f.hints.watch(model)
+    await tick()
+    const full = f.hints.get(model)
+    expect(f.hints.requestFocus(model, anchors[0].identifier.start, view)).toBeUndefined()
+    await expect(f.hints.requestFocus(model, last.identifier.start, view)).resolves.toBe(true)
+    expect(f.send.mock.calls[1][0].focus).toEqual(last.identifier)
+    expect(f.hints.get(model, view)).toMatchObject({ items: [], ctePreviews: [last] })
+    f.hints.focusChanged(model, text.length, view)
+    expect(f.hints.requestFocus(model, text.length, view)).toBeUndefined()
+    expect(f.hints.requestFocus(model, anchors[1].identifier.start, split)).toBeUndefined()
+    expect(f.hints.get(model, split)).toBe(full)
+    expect(f.hints.get(model, view)?.ctePreviews).toEqual([last])
+    f.hints.focusChanged(model, anchors[0].identifier.start, view)
+    expect(f.hints.get(model, view)).toBe(full)
+    expect(f.send).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['sqlserver', 'bigquery'] as const)('accepts only a covering %s execution anchor without projection items', async provider => {
+    const f = await fixture()
+    f.demand.set({ ...config, families: ['run'] })
+    const sql = 'SELECT 1;', text = Array.from({ length: 101 }, () => sql).join('\n')
+    const at = (start: number) => ({ span: { start, end: start + sql.length }, kind: 'select' as const, verifiedRead: true })
+    const last = at(text.lastIndexOf(sql))
+    f.send.mockImplementationOnce(async request => answer(request, { ...capped, attachSequence: 1 }))
+      .mockImplementationOnce(async request => answer(request, { items: [], attachSequence: 1, executions: [at(0)] }))
+      .mockImplementationOnce(async request => answer(request, { items: [], attachSequence: 1, executions: [last] }))
+    const { model, view } = f.query(text, provider, f.connect(provider))
+    await tick()
+    const full = f.hints.get(model)
+    await expect(f.hints.requestFocus(model, text.length, view)).resolves.toBe(false)
+    expect(f.hints.get(model, view)).toBe(full)
+    await expect(f.hints.requestFocus(model, text.length, view)).resolves.toBe(true)
+    expect(f.hints.get(model, view)).toMatchObject({ items: [], executions: [last] })
+    f.hints.focusChanged(model, 0, view)
+    expect(f.hints.get(model, view)).toBe(full)
+  })
+
+  it.each(['sqlserver', 'bigquery'] as const)('retains complete %s reference evidence while paging missing Run and preview actions', async provider => {
+    const f = await fixture()
+    f.demand.set({ ...config, families: ['cteReferences', 'ctePreview', 'run'] })
+    const { text: prefix, anchors } = previewScript()
+    const text = prefix + '\r\nSELECT 1;'.repeat(100)
+    const items: QueryHintsResult['items'] = []
+    for (const { span, identifier, statement } of anchors) {
+      const id = items.length
+      items.push({ kind: 'scope', id, span: statement, returnsRows: true },
+        { kind: 'scope', id: id + 1, parent: id, declarationKind: 'cte', declaration: 'c', identifier, span, referencesComplete: true },
+        { kind: 'source', id: id + 2, scope: id, definitionId: id + 1, usage: 'read',
+          span: { start: statement.end - 2, end: statement.end - 1 } })
+    }
+    f.send.mockImplementationOnce(async request => answer(request, {
+      ...capped, items, attachSequence: 4, ctePreviews: anchors.slice(0, -1)
+    }))
+    const { model, view } = f.query(text, provider, f.connect(provider))
+    await tick()
+    const full = f.hints.get(model)!
+    for (const target of [anchors[0], anchors.at(-1)!]) {
+      // The focused reply need not share a single graph ID with the full analysis and
+      // cannot certify whole-script references. The FROM read is not independently verified.
+      const executions = [{ kind: 'select' as const, verifiedRead: false, span: target.statement }]
+      f.send.mockImplementationOnce(async request => answer(request, {
+        items: [{ kind: 'scope', id: 0, span: target.statement }, { kind: 'output', id: 1, scope: 0, ordinal: 1,
+          span: { start: target.span.end + 8, end: target.span.end + 9 } }],
+        attachSequence: 4, executions, ctePreviews: [target]
+      }))
+      await expect(f.hints.requestFocus(model, target.identifier.start, view)).resolves.toBe(true)
+      const page = f.hints.get(model, view)!
+      expect(page.items).toBe(full.items)
+      expect(page.edges).toBe(full.edges)
+      expect(page.executions).toEqual(executions)
+      expect(page.ctePreviews).toEqual(target === anchors[0] ? full.ctePreviews : [target])
+      expect(f.hints.get(model)).toBe(full)
+      f.hints.focusChanged(model, text.length, view)
+      expect(f.hints.get(model, view)).toBe(full)
+      expect(full.executions).toBeUndefined()
+    }
+  })
+
+  it('keeps an already covered graph on no new action, mismatched scope or a newer attachment sequence', async () => {
+    const f = await fixture()
+    f.demand.set({ ...config, families: ['run', 'outputType'] })
+    const run = { kind: 'select' as const, verifiedRead: true, span: { start: 0, end: 8 } }
+    f.send.mockImplementationOnce(async request => answer(request, { isIncomplete: true, reasons: ['budget'], attachSequence: 2 }))
+    const { model, view } = f.query('SELECT 1', 'sqlserver', f.connect('sqlserver'))
+    await tick()
+    const full = f.hints.get(model)
+    for (const reply of [
+      { attachSequence: 2 }, { attachSequence: 3, executions: [run] },
+      { attachSequence: 2, executions: [{ ...run, span: { start: 1, end: 8 } }] }
+    ]) {
+      f.send.mockImplementationOnce(async request => answer(request, reply))
+      await expect(f.hints.requestFocus(model, 7, view)).resolves.toBe(false)
+      expect(f.hints.get(model, view)).toBe(full)
+    }
+  })
+
+  it('declines an action that would push the full graph past the item limit', async () => {
+    const f = await fixture()
+    f.demand.set({ ...config, families: ['run', 'outputType'] })
+    const sql = 'SELECT 1;', text = sql.repeat(queryHintLimits.items / 2)
+    const items: QueryHintsResult['items'] = []
+    for (let start = 0; start < text.length; start += sql.length) {
+      const id = items.length
+      items.push({ kind: 'scope', id, span: { start, end: start + sql.length } },
+        { kind: 'output', id: id + 1, scope: id, ordinal: 1, span: { start: start + 7, end: start + 8 } })
+    }
+    f.send.mockImplementationOnce(async request => answer(request, { ...capped, items, attachSequence: 2 }))
+      .mockImplementationOnce(async request => answer(request, { items: items.slice(0, 2), attachSequence: 2,
+        executions: [{ kind: 'select', verifiedRead: true, span: items[0].span }] }))
+    const { model, view } = f.query(text, 'sqlserver', f.connect('sqlserver'))
+    await tick()
+    const full = f.hints.get(model)
+    await expect(f.hints.requestFocus(model, 7, view)).resolves.toBe(false)
+    expect(f.hints.get(model, view)).toBe(full)
+  })
+
+  it('keeps independent local facts and rechecks an attachment hidden only by the pending slice’s truncated cold list', async () => {
+    const f = await fixture(), connectionId = f.connect('sqlserver'), held = deferred<ApiResult<QueryHintsResult>>()
+    f.demand.set({ ...config, families: ['outputType', 'run'] })
+    const executions = [{ span: { start: 0, end: 8 }, kind: 'select' as const, verifiedRead: true }]
+    f.send.mockImplementationOnce(async request => answer(request, {
+      ...capped, executions, reasons: ['budget', 'incompleteMetadata'], attachSequence: 1, coldCount: 1, coldDatabases: ['A']
+    })).mockReturnValueOnce(held.promise)
+    const { model, view } = f.query('SELECT 1', 'sqlserver', connectionId)
+    await tick()
+    const pending = f.hints.requestFocus(model, 7, view)
+    f.hints.indexChanged({ reason: 'attached', connectionId, generation: 1, sequence: 2, databases: ['B'] })
+    const coldDatabases = Array.from({ length: languageLimits.coldDatabases }, (_, i) => 'unit' + i)
+    held.resolve(answer(f.send.mock.calls[1][0], {
+      executions, attachSequence: 1, coldDatabases, coldCount: coldDatabases.length + 1, coldTruncated: true,
+      isIncomplete: true, reasons: ['incompleteMetadata']
+    }))
+    await expect(pending).resolves.toBe(true)
+    expect(f.hints.get(model, view)?.items).toHaveLength(2)
+    expect(f.hints.get(model, view)?.executions).toEqual(executions)
+    await tick()
+    expect(f.send).toHaveBeenCalledTimes(3)
+    expect(f.send.mock.calls[2][0].focus).toBeUndefined()
+    expect(f.hints.get(model, view)).toBe(f.hints.get(model))
+  })
+
+  it('serializes a superseding split and never bisects a surrogate or CRLF', async () => {
+    const f = await fixture(), stale = deferred<ApiResult<QueryHintsResult>>()
+    const text = 'SELECT N\'🙂\'\r\n', face = text.indexOf('🙂'), eol = text.indexOf('\r')
+    f.send.mockImplementationOnce(async request => answer(request, capped)).mockReturnValueOnce(stale.promise)
+    const { model, view } = f.query(text), split = f.hints.watch(model)
+    await tick()
+    for (const invalid of [-1, face + 1, eol + 1, text.length + 1])
+      expect(f.hints.requestFocus(model, invalid, view)).toBeUndefined()
+    const previous = f.hints.requestFocus(model, face, view)
+    expect(f.send.mock.calls[1][0].focus).toEqual({ start: face, end: face + 2 })
+    const next = f.hints.requestFocus(model, eol, split)
+    await expect(previous).resolves.toBe(false)
+    expect(f.api.languageCancel).toHaveBeenCalledWith([f.send.mock.calls[1][0].requestId])
+    expect(f.send).toHaveBeenCalledTimes(2)
+    stale.resolve(answer(f.send.mock.calls[1][0]))
+    await expect(next).resolves.toBe(true)
+    expect(f.send.mock.calls[2][0].focus).toEqual({ start: eol - 1, end: eol })
+    expect(f.hints.get(model, view)?.items).toEqual([])
+    expect(f.hints.get(model, split)?.items).toHaveLength(2)
+    f.hints.focusChanged(model, undefined, split)
+    expect(f.hints.get(model, split)).toBe(f.hints.get(model))
+  })
+
+  it('leaves the original graph on a missing, preempted, empty or unrelated reply without automatic paging', async () => {
+    const f = await fixture()
+    f.send.mockImplementationOnce(async request => answer(request, capped))
+      .mockResolvedValueOnce({ ok: false, error: 'failed', code: 'BACKEND_ERROR' })
+      .mockResolvedValueOnce({ ok: false, error: 'busy', code: 'BUSY' })
+      .mockImplementationOnce(async request => answer(request, capped))
+      .mockImplementationOnce(async request => answer({ ...request, text: 'SELECT 1' }))
+    const { model, view } = f.query('SELECT 1; SELECT 2')
+    await tick()
+    const full = f.hints.get(model)
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      await expect(f.hints.requestFocus(model, 17, view)).resolves.toBe(false)
+      await tick(2000)
+      expect(f.hints.get(model, view)).toBe(full)
+      expect(f.send).toHaveBeenCalledTimes(1 + attempt)
+    }
+    const complete = f.query()
+    await tick()
+    expect(f.hints.requestFocus(complete.model, 7, complete.view)).toBeUndefined()
+  })
+
+  it.each(['caret', 'dismiss', 'edit', 'session', 'disable', 'evict'] as const)('retires a late slice after %s, leaving ordinary demand intact', async change => {
+    const budget = new HintCacheBudget(1024)
+    const f = await fixture(budget), held = deferred<ApiResult<QueryHintsResult>>()
+    f.send.mockImplementationOnce(async request => answer(request, capped)).mockReturnValueOnce(held.promise)
+    const { model, test, view } = f.query()
+    await tick()
+    const full = f.hints.get(model)
+    const pending = f.hints.requestFocus(model, 7, view)
+    if (change === 'caret') f.hints.focusChanged(model, 6, view)
+    if (change === 'dismiss') f.hints.focusChanged(model, undefined, view)
+    if (change === 'edit') test.edit('SELECT 2')
+    if (change === 'session') f.demand.set({ ...config, analysisKey: 'session-2' })
+    if (change === 'disable') f.demand.set(undefined)
+    if (change === 'evict') budget.retain({}, { padding: 'x'.repeat(990) }, vi.fn())
+    await expect(pending).resolves.toBe(false)
+    expect(f.api.languageCancel).toHaveBeenCalledOnce()
+    held.resolve(answer(f.send.mock.calls[1][0]))
+    await tick(0)
+    expect(f.hints.get(model, view)).toBe(change === 'caret' || change === 'dismiss' ? full : undefined)
+    await tick(5000)
+    const refresh = change === 'session' || change === 'edit'
+    expect(f.send).toHaveBeenCalledTimes(refresh ? 3 : 2)
+    if (refresh) expect(f.send.mock.calls[2][0].focus).toBeUndefined()
+  })
+
+  it.each([320, 500])('charges both graphs within %i bytes and releases only the slice on departure', async limit => {
+    const budget = new HintCacheBudget(limit)
+    const f = await fixture(budget)
+    f.send.mockImplementationOnce(async request => answer(request, capped))
+    const { model, view } = f.query()
+    await tick()
+    const full = f.hints.get(model)
+    await expect(f.hints.requestFocus(model, 7, view)).resolves.toBe(limit === 500)
+    f.hints.focusChanged(model, undefined, view)
+    expect(budget.retain({}, { padding: 'x'.repeat(limit - 140) }, vi.fn())).toBe(true)
+    expect(f.hints.get(model, view)).toBe(full)
+  })
+
+  it('preserves a real attachment recheck during a focus request and never redirects it to the slice', async () => {
+    const f = await fixture(), connectionId = f.connect('sqlserver')
+    const held = deferred<ApiResult<QueryHintsResult>>()
+    f.send.mockImplementationOnce(async request => answer(request, { ...capped, attachSequence: 2 })).mockReturnValueOnce(held.promise)
+    const { model, view } = f.query('SELECT 1', 'sqlserver', connectionId)
+    await tick()
+    const pending = f.hints.requestFocus(model, 7, view)
+    f.hints.indexChanged({ reason: 'attached', connectionId, generation: 1, sequence: 3, databases: ['Sales'] })
+    held.resolve(answer(f.send.mock.calls[1][0], {
+      attachSequence: 2, coldCount: 1, coldDatabases: ['Sales'], isIncomplete: true, reasons: ['incompleteMetadata']
+    }))
+    await expect(pending).resolves.toBe(true)
+    expect(f.hints.get(model, view)?.coldDatabases).toEqual(['Sales'])
+    f.hints.focusChanged(model, undefined, view)
+    expect(f.hints.requestFocus(model, 7, view)).toBeUndefined()
+    await tick()
+    expect(f.send).toHaveBeenCalledTimes(3)
+    expect(f.send.mock.calls[2][0].focus).toBeUndefined()
+    expect(f.hints.get(model, view)?.isIncomplete).toBe(false)
+  })
+
+  it('shares the two scheduler slots and cancels a queued inspection without turning it into a full refresh', async () => {
+    const f = await fixture(), a = deferred<ApiResult<QueryHintsResult>>(), b = deferred<ApiResult<QueryHintsResult>>()
+    f.send.mockImplementationOnce(async request => answer(request, capped)).mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise)
+    const { model, view } = f.query()
+    await tick()
+    f.query('SELECT 2')
+    f.query('SELECT 3')
+    await tick()
+    const queued = f.hints.requestFocus(model, 7, view)
+    f.demand.set({ ...config, typingPause: 5000 })
+    expect(f.hints.requestFocus(model, 7, view)).toBe(queued)
+    f.hints.focusChanged(model, undefined, view)
+    await expect(queued).resolves.toBe(false)
+    expect(f.api.languageCancel).not.toHaveBeenCalled()
+    a.resolve(answer(f.send.mock.calls[1][0]))
+    b.resolve(answer(f.send.mock.calls[2][0]))
+    await tick(6000)
+    expect(f.send).toHaveBeenCalledTimes(3)
+    expect(f.hints.get(model)?.reasons).toEqual(['budget'])
+  })
+
+  it('yields an in-flight slice to foreground work without spending the next automatic full retry', async () => {
+    const f = await fixture(), held = deferred<ApiResult<QueryHintsResult>>()
+    const connectionId = f.connect('sqlserver')
+    const hover = deferred<Awaited<ReturnType<VariaApi['languageHover']>>>()
+    f.api.languageHover.mockReturnValueOnce(hover.promise)
+    f.send.mockImplementationOnce(async request => answer(request, {
+      ...capped, reasons: ['budget', 'incompleteMetadata'], attachSequence: 1, coldCount: 1, coldDatabases: ['Sales']
+    })).mockReturnValueOnce(held.promise)
+      .mockResolvedValueOnce({ ok: false, error: 'busy', code: 'BUSY' })
+    const { model, view } = f.query('SELECT 1', 'sqlserver', connectionId)
+    await tick()
+    const pending = f.hints.requestFocus(model, 7, view)
+    const work = f.foreground(model)
+    await expect(pending).resolves.toBe(false)
+    held.resolve(answer(f.send.mock.calls[1][0]))
+    hover.resolve({ ok: true, value: null })
+    await work
+    await tick(2000)
+    expect(f.send).toHaveBeenCalledTimes(2)
+    expect(f.hints.get(model, view)?.reasons).toContain('budget')
+    f.hints.indexChanged({ reason: 'attached', connectionId, generation: 1, sequence: 2, databases: ['Sales'] })
+    await tick(2000)
+    expect(f.send.mock.calls.map(([request]) => request.focus)).toEqual([undefined, { start: 7, end: 8 }, undefined, undefined])
+    expect(f.hints.get(model, view)?.isIncomplete).toBe(false)
   })
 
   it('excludes welcome queries, blanks, large and unmanaged models, and both multi-target modes', async () => {

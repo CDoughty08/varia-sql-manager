@@ -199,7 +199,7 @@ internal sealed partial class TsqlQueryHints
         if (definition is null && inspect && first >= 0 && query.SelectElements.Any(item => item is SelectStarExpression))
             // A wildcard obscures ordinals, but known local names can still rule out
             // an unrelated schema function. Never expose these names as bound fields.
-            return new(scope, slots[scope].Item.Declaration!, [], objects ? InspectionNames(columns, query) : null);
+            return new(scope, slots[scope].Item.Declaration!, [], catalog is not null ? InspectionNames(columns, query) : null);
         return definition;
     }
 

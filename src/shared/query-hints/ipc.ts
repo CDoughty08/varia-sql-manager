@@ -67,7 +67,8 @@ export function matchesQueryHintsRequest(result: QueryHintsResult, request: Quer
       result.items.length + result.executions.length > queryHintLimits.items) return false
     let end = 0
     for (const item of result.executions) {
-      if (item.span.start < end || !hintBoundary(request.text, item.span.start) || !hintBoundary(request.text, item.span.end)) return false
+      if (item.span.start < end || !hintBoundary(request.text, item.span.start) || !hintBoundary(request.text, item.span.end) ||
+        request.focus && (request.focus.end <= item.span.start || request.focus.start >= item.span.end)) return false
       end = item.span.end
     }
   }

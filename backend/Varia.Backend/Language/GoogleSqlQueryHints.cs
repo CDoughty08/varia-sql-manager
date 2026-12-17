@@ -35,6 +35,13 @@ internal sealed partial class GoogleSqlQueryHints(QueryHintRequest request, Goog
     private void Analyze()
     {
         token.ThrowIfCancellationRequested();
+        // A dialect directive is leading trivia. Check the document before Run or Preview CTE
+        // can isolate a statement that would silently drop it.
+        if (BigQueryErrors.IsLegacySql(request.Text))
+        {
+            facts.Incomplete("unsupported");
+            return;
+        }
         if (request.Families.Any(f => !QueryHintRequest.IsStar(f) && !QueryHintRequest.IsInspection(f) && f is not
             ("outputType" or "nullability" or "ordinal" or "insertTarget" or "setMapping" or "trace" or "lineage" or
                 "argument" or "relationship" or "partialKey" or "narrowing" or "implicitConversion" or "run" or "ctePreview")))

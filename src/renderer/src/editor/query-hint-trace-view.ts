@@ -12,6 +12,7 @@ const sameSpan = (a: Span, b: Span) => a.start === b.start && a.end === b.end
 interface TraceRequest {
   origin: Selection
   inspect: boolean
+  focus?: 'recover' | 'pending'
   onMissing?: () => void
 }
 interface Active extends ColumnTrace {
@@ -31,6 +32,7 @@ export class QueryHintTrace {
   private decorations?: editor.IEditorDecorationsCollection
   private picker?: number
   private active?: Active
+  private moving?: Active
   private pending?: TraceRequest
   private pin?: { version: number; origin: Selection; root: Span; hop: Span; refresh?: WeakRef<QueryHintsResult>; cursor?: Selection }
   private dismissed?: Selection
@@ -40,9 +42,20 @@ export class QueryHintTrace {
     private readonly current: (graph: QueryHintsResult, ownerOnly?: boolean) => boolean) {}
 
   get explicit() { return this.requested }
+  get pendingCommand() { return this.pending }
   get visible() { return this.valid(this.active) }
   get canClear() { return this.visible || this.explicit || !!this.pin }
   get navigable() { return this.visible && !!this.active?.navigation }
+
+  // Monaco reports the selection synchronously, before go can finish revealing an
+  // offscreen hop. Exempt only that exact movement from ordinary focus retirement.
+  movingTo(selection: Selection) {
+    const trace = this.moving
+    if (!trace || trace !== this.active) return false
+    if (!trace.index) return trace.origin.equalsSelection(selection)
+    const range = trace.ranges[trace.index]
+    return selection.isEmpty() && selection.startLineNumber === range.startLineNumber && selection.startColumn === range.startColumn
+  }
 
   private valid(trace?: Active): trace is Active {
     const selections = this.editor.getSelections()
@@ -67,14 +80,23 @@ export class QueryHintTrace {
   /** Never retain the previous analysis. A direct refresh must still own the cache at the next paint. */
   suspendPin(refresh?: { previous: QueryHintsResult; next: QueryHintsResult }) {
     const trace = this.active
-    // A viewport refresh only changes the visible wildcard set. Keep an unpinned
-    // command too, but only while its cursor is still at the same hop.
-    const viewport = !!refresh && refresh.previous === refresh.next
-    if (!trace || (viewport ? !this.valid(trace) : !trace.pinned)) return
+    if (!trace) return
     if (refresh) {
-      if (trace.owner !== refresh.previous || trace.graph.version !== refresh.next.version ||
-        this.editor.getSelections()?.length !== 1 || !this.current(refresh.next, true)) return
-    } else if (!this.valid(trace)) return
+      const { previous, next } = refresh, selections = this.editor.getSelections()
+      if (trace.owner !== previous || trace.graph.version !== next.version ||
+        selections?.length !== 1 || !this.current(next, true)) return
+      if (previous === next) {
+        // A viewport refresh only changes the visible wildcard set.
+        if (!this.valid(trace)) return
+      } else if (!trace.pinned) {
+        // Focused inspection can add actions without replacing the underlying analysis.
+        // Keep an explicit command only at the same hop and re-prove it on the next paint.
+        if (!this.requested || !trace.cursor.equalsSelection(selections[0]) ||
+          previous.items !== next.items || previous.edges !== next.edges || previous.projections !== next.projections ||
+          previous.attachSequence !== next.attachSequence ||
+          previous.executions === next.executions && previous.ctePreviews === next.ctePreviews) return
+      }
+    } else if (!trace.pinned || !this.valid(trace)) return
     this.pin = {
       version: trace.graph.version, origin: trace.origin, root: trace.hops[0].span, hop: trace.hops[trace.index].span,
       refresh: refresh && new WeakRef(refresh.next), cursor: !trace.pinned ? trace.cursor : undefined
@@ -155,8 +177,11 @@ export class QueryHintTrace {
     if (!this.valid(trace)) return false
     const range = index ? trace.ranges[index] : trace.origin
     trace.index = index
-    if (!index) this.editor.setSelection(trace.origin)
-    else this.editor.setPosition({ lineNumber: range.startLineNumber, column: range.startColumn })
+    this.moving = trace
+    try {
+      if (!index) this.editor.setSelection(trace.origin)
+      else this.editor.setPosition({ lineNumber: range.startLineNumber, column: range.startColumn })
+    } finally { this.moving = undefined }
     const cursor = this.editor.getSelection()
     if (!cursor || this.active !== trace || !this.current(trace.graph)) return false
     trace.cursor = cursor

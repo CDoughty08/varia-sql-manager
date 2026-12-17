@@ -92,10 +92,13 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
             variables.Clear();
             sourceFreeLocals.Clear();
             tableVariables.Clear();
+            argumentVariables.Clear();
             foreach (var statement in batch.Statements)
             {
                 token.ThrowIfCancellationRequested();
                 if (OverBudget) return;
+                // Later declarations cannot contribute to this page. Run and CTE eligibility use the full script above.
+                if (request.Focus is { } focus && focus.End <= statement.StartOffset) return;
                 if (quotedIdentifiers != true && HasDoubleQuote(statement))
                 {
                     // The parser starts in ON mode. Do not reinterpret a possible string as a column,
@@ -104,6 +107,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                     return;
                 }
                 ctes.Clear();
+                routineStatement = statement;
                 var first = slots.Count;
                 switch (statement)
                 {
@@ -136,20 +140,27 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                         break;
                     case DeclareTableVariableStatement { Body: { } body }:
                         if (bindDeclarations) DeclareTable(statement, body.VariableName, body.Definition, variable: true);
+                        else if (arguments && catalog is not null)
+                            ReserveColumns(argumentVariables, body.VariableName, body.Definition);
                         break;
                     case CreateTableStatement create when Temp(create.SchemaObjectName):
                         if (bindDeclarations) DeclareTable(statement, create.SchemaObjectName.BaseIdentifier, create.Definition, variable: false);
+                        else if (arguments && catalog is not null)
+                            ReserveColumns(argumentTemps, create.SchemaObjectName.BaseIdentifier, create.Definition);
                         break;
                     case DropTableStatement drop when drop.Objects.All(Temp):
                         foreach (var dropped in drop.Objects)
                         {
                             var key = Key(dropped.BaseIdentifier.Value);
                             temps.Remove(key);
+                            argumentTemps.Remove(key);
                             if (bindDeclarations) droppedTemps.Add(key);
                         }
                         break;
                     case SelectStatement { Into: { } into } select when Temp(into):
                         if (bindDeclarations) Into(select);
+                        else if (arguments && catalog is not null)
+                            ReserveColumns(argumentTemps, into.BaseIdentifier, null, select.QueryExpression);
                         break;
                     case SelectStatement { Into: null } select:
                         InvalidateAssignments(select.QueryExpression);
@@ -173,7 +184,7 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
                         return;
                 }
                 if ((references is not null || objects) && InFocus(statement))
-                    statement.Accept(new InspectionVisitor(this, first));
+                    VisitInspections(statement, first);
             }
         }
         traversed = request.Focus is null;

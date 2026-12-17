@@ -574,11 +574,14 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     // A statement snapshot can only be refreshed through a new Check plan action.
     const reload = host.querySelector<HTMLButtonElement>('button[aria-label="Reload query plan"]')!
     expect(reload.disabled).toBe(true)
+    expect(reload.title).toContain('BigQuery plan link on the original query')
     await act(async () => { reload.click() })
     expect(host.textContent).toContain('S00: Input')
     expect((await mount(ui, { bigQueryPlans })).host.textContent).toContain('S00: Input')
     clearBigQueryPlanCacheForConnection(connectionId)
-    expect((await mount(ui, { bigQueryPlans })).host.textContent).toContain('Plan no longer cached')
+    const expired = await mount(ui, { bigQueryPlans })
+    expect(expired.host.textContent).toContain('Plan no longer cached')
+    expect(expired.host.textContent).toContain(reload.title)
     expect(bigQueryJobPlan).toHaveBeenCalledTimes(1)
   })
 

@@ -2,7 +2,7 @@ import type { editor } from 'monaco-editor/editor/editor.api.js'
 import type { IndexChangedEvent } from '../../../shared/contracts'
 import { languageLimits } from '../../../shared/language-service'
 import { queryHintCatalog, type QueryHintId } from '../../../shared/query-hints/catalog'
-import { queryHintLimits } from '../../../shared/query-hints/facts'
+import { hintBoundary, queryHintLimits, validHintGraph } from '../../../shared/query-hints/facts'
 import { hintAnalysisLimits, type QueryHintsResult } from '../../../shared/query-hints/ipc'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
@@ -42,6 +42,58 @@ interface Plan {
   typingPause: number
 }
 
+type Span = { start: number, end: number }
+interface Focus {
+  readonly view: object
+  readonly caret: number
+  readonly span: Span
+  readonly promise: Promise<boolean>
+  readonly resolve: (accepted: boolean) => void
+}
+
+// Focus a whole character, using the preceding one at a line or document end.
+function focusSpan(text: string, caret: number): Span | undefined {
+  if (!text || !Number.isSafeInteger(caret) || caret < 0 || !hintBoundary(text, caret)) return
+  if (caret && (caret === text.length || /[\s;]/.test(text[caret]))) {
+    return { start: hintBoundary(text, caret - 1) ? caret - 1 : caret - 2, end: caret }
+  }
+  return { start: caret, end: hintBoundary(text, caret + 1) ? caret + 1 : caret + 2 }
+}
+
+function contains(outer: Span, inner: Span) {
+  return outer.start <= inner.start && inner.end <= outer.end
+}
+
+// These two actions can be the only requested facts. Both have validated statement
+// anchors independent of the projection graph, including for a request with no items.
+function actionStatement(result: QueryHintsResult, focus: Span, family: QueryHintId): Span | undefined {
+  if (family === 'ctePreview') return result.ctePreviews?.find(a => contains(a.statement, focus))?.statement
+  if (family === 'run') return result.executions?.find(a => contains(a.span, focus))?.span
+}
+
+// A focused graph cannot certify whole-script reference counts. If the original already
+// covers the statement, keep its graph intact and page only the missing action groups.
+function supplementalActions(full: QueryHintsResult, page: QueryHintsResult, statement: Span, plan: Plan, text: string) {
+  if (page.version !== full.version || page.provider !== full.provider || page.attachSequence !== full.attachSequence) return
+  const exact = (span: Span) => span.start === statement.start && span.end === statement.end
+  const actions: Pick<QueryHintsResult, 'executions' | 'ctePreviews'> = {}
+  if (page.executions?.length === 1 && exact(page.executions[0].span) && !actionStatement(full, statement, 'run'))
+    actions.executions = page.executions
+  if (page.ctePreviews?.length && page.ctePreviews.every(a => exact(a.statement)) && !actionStatement(full, statement, 'ctePreview'))
+    actions.ctePreviews = page.ctePreviews
+  if (!actions.executions && !actions.ctePreviews) return
+  const result = { ...full, ...actions }
+  if (result.items.length + (result.executions?.length ?? 0) + (result.ctePreviews?.length ?? 0) > queryHintLimits.items) return
+  if (actions.ctePreviews) {
+    // Unlike Run anchors, a replacement preview group can increase the metadata cost.
+    const encoder = new TextEncoder()
+    let metadataBytes = full.coldDatabases?.reduce((n, key) => n + encoder.encode(key).length, 0) ?? 0
+    for (const anchor of actions.ctePreviews) metadataBytes += anchor.name.length + 8 * anchor.definitions.length
+    if (!validHintGraph(result, text, { connected: !!plan.binding.context.connectionId, metadataBytes, families: plan.families })) return
+  }
+  return { result, charge: actions }
+}
+
 // A single database can attach names and children in separate waves. Charge one recheck per
 // snapshot and unit, with a separate bounded allowance for events that omit some unit names.
 function attachHistory() {
@@ -55,6 +107,8 @@ interface Entry {
   version: number
   plan?: Plan
   result?: QueryHintsResult
+  focus?: Focus
+  slice?: { view: object, first: number, last: number, result: QueryHintsResult }
   timer?: ReturnType<typeof setTimeout>
   active?: AbortController
   retried: boolean
@@ -85,8 +139,11 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
         for (const entry of this.entries.values()) {
           if (entry.plan?.binding.documentId !== id) continue
           if (busy && entry.active && !entry.active.signal.aborted) {
-            entry.active.abort()
-            this.retry(entry)
+            if (entry.focus) this.cancelFocus(entry)
+            else {
+              entry.active.abort()
+              this.retry(entry)
+            }
           }
         }
         if (!busy) this.drain()
@@ -119,11 +176,57 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
     } }
   }
 
-  get(model: Model): QueryHintsResult | undefined {
+  get(model: Model, view?: object): QueryHintsResult | undefined {
     const entry = this.entries.get(model)
     if (!entry) return
     if (entry.result) this.budget.touch(entry)
-    return entry.result
+    return entry.slice && entry.slice.view === view ? entry.slice.result : entry.result
+  }
+
+  /** Explicit inspection only. Share admission with ordinary analysis, never replace a queued full refresh. */
+  requestFocus(model: Model, caret: number, view: object): Promise<boolean> | undefined {
+    const entry = this.entries.get(model)
+    if (!entry?.plan || !entry.result?.reasons.includes('budget') || entry.timer !== undefined ||
+      !entry.focus && (this.ready.has(entry) || entry.active && !entry.active.signal.aborted) ||
+      this.plan(model)?.key !== entry.plan.key) return
+    if (entry.focus?.view === view && entry.focus.caret === caret) return entry.focus.promise
+    if (entry.slice?.view === view && entry.slice.first <= caret && caret <= entry.slice.last) return
+    const span = focusSpan(model.getValue(), caret)
+    const full = entry.result
+    if (!span || entry.plan.families.every(id => actionStatement(full, span, id))) return
+    this.cancelFocus(entry)
+    let resolve!: Focus['resolve']
+    const promise = new Promise<boolean>(complete => { resolve = complete })
+    entry.focus = { view, caret, span, promise, resolve }
+    this.ready.add(entry)
+    this.releaseSlice(entry)
+    this.drain()
+    return promise
+  }
+
+  /** Movement can only retire work. A split editor has no authority over its sibling's slice. */
+  focusChanged(model: Model, caret: number | undefined, view: object): void {
+    const entry = this.entries.get(model)
+    if (!entry) return
+    if (entry.focus?.view === view && entry.focus.caret !== caret) this.cancelFocus(entry)
+    const slice = entry.slice
+    if (slice?.view === view && (caret === undefined || caret < slice.first || caret > slice.last)) this.releaseSlice(entry)
+  }
+
+  private cancelFocus(entry: Entry): void {
+    const focus = entry.focus
+    if (!focus) return
+    entry.focus = undefined
+    this.ready.delete(entry)
+    entry.active?.abort()
+    focus.resolve(false)
+  }
+
+  private releaseSlice(entry: Entry): void {
+    if (!entry.slice || !entry.result) return
+    entry.slice = undefined
+    this.budget.shrink(entry, entry.result)
+    this.publish(this.getSnapshot() + 1)
   }
 
   /** A new command may retry a failed analysis without resetting the automatic retry budget. */
@@ -148,11 +251,22 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
         }
         continue
       }
-      if (entry.result && this.matched(entry, entry.result, event)) this.schedule(entry)
+      this.reattach(entry, event)
     }
   }
 
-  private matched(entry: Entry, result: QueryHintsResult, event: Attach): boolean {
+  private reattach(entry: Entry, event: Attach) {
+    // One attachment can be irrelevant to the full graph but cover a truncated cold list
+    // in its slice. Compare both to the same previous sequence before coalescing.
+    const fresh = event.sequence > entry.rechecked.lastSequence
+    if (entry.result && this.matched(entry, entry.result, event, fresh) ||
+      entry.slice && this.matched(entry, entry.slice.result, event, fresh)) {
+      this.cancelFocus(entry)
+      this.schedule(entry)
+    }
+  }
+
+  private matched(entry: Entry, result: QueryHintsResult, event: Attach, fresh: boolean): boolean {
     if (!result.coldDatabases || result.attachSequence === undefined || event.sequence <= result.attachSequence) return false
     // Match SQL Server attach notifications the same way as diagnostics. BigQuery dataset keys are case sensitive.
     const normalize = (key: string) => result.provider === 'sqlserver' ? key.toLowerCase() : key
@@ -176,7 +290,6 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
       newlyReady = true
     }
     const uncertain = event.truncated || result.coldTruncated && !matched.length
-    const fresh = event.sequence > history.lastSequence
     history.lastSequence = Math.max(history.lastSequence, event.sequence)
     if (history.pending) return false
     if (!newlyReady) {
@@ -221,7 +334,7 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
       // Retiming queued work must leave a running request and any cached graph intact.
       if (entry.plan && plan && entry.plan.typingPause !== plan.typingPause) {
         entry.plan.typingPause = plan.typingPause
-        if (entry.timer !== undefined || this.ready.has(entry)) this.schedule(entry, true)
+        if (!entry.focus && (entry.timer !== undefined || this.ready.has(entry))) this.schedule(entry, true)
       }
       return
     }
@@ -262,45 +375,86 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
       if (!plan || entry.active || this.running.has(plan.binding.documentId) || this.language.isForegroundBusy(plan.binding.documentId)) continue
       this.ready.delete(entry)
       if (this.plan(entry.model)?.key !== plan.key) { this.reconcile(entry); continue }
-      if (!hasHintText(entry.model)) continue
+      if (!hasHintText(entry.model)) { this.cancelFocus(entry); continue }
       const controller = entry.active = new AbortController()
       // Attachments are buffered while active. A failed pass must not block later cold units.
       entry.rechecked.pending = false
       this.running.add(plan.binding.documentId)
-      void this.run(entry, plan, controller)
+      void this.run(entry, plan, controller, entry.focus)
     }
   }
 
-  private async run(entry: Entry, plan: Plan, controller: AbortController): Promise<void> {
+  private async run(entry: Entry, plan: Plan, controller: AbortController, focus?: Focus): Promise<void> {
     try {
-      const result = await this.language.queryHints(entry.model, plan.families, controller.signal)
+      const result = await this.language.queryHints(entry.model, plan.families, controller.signal, focus?.span)
       if (controller.signal.aborted || !result || entry.plan !== plan || this.plan(entry.model)?.key !== plan.key) return
-      if (result === 'preempted') { this.retry(entry); return }
-      entry.rechecked.limit = Math.max(entry.rechecked.limit, Math.min(result.coldCount ?? 0, languageLimits.coldDatabases))
-      this.drop(entry)
-      if (!this.budget.retain(entry, result, () => {
-        entry.result = undefined
-        this.publish(this.getSnapshot() + 1)
-      })) return
-      entry.result = result
+      if (result === 'preempted') {
+        if (!focus) this.retry(entry)
+        return
+      }
+      const installed = focus ? this.installSlice(entry, plan, focus, result) : result
+      if (!installed) return
+      if (!focus) {
+        if (!this.retain(entry, result)) return
+        entry.slice = undefined
+        entry.result = result
+      }
+      entry.rechecked.limit = Math.max(entry.rechecked.limit, Math.min(installed.coldCount ?? 0, languageLimits.coldDatabases))
       this.publish(this.getSnapshot() + 1)
+      focus?.resolve(entry.slice?.result === installed)
     } catch {
       // Passive analysis is best effort. A failure neither raises a toast nor starts a retry loop.
     } finally {
       this.running.delete(plan.binding.documentId)
+      if (focus && entry.focus === focus) {
+        entry.focus = undefined
+        focus.resolve(false)
+      }
       // A failed recheck leaves a partial snapshot. Match events that raced the worker
       // against whichever snapshot is current, without polling or reviving a retired plan.
-      const cached = entry.plan === plan && entry.result
-      if (cached) {
-        for (const event of entry.attached) if (this.matched(entry, cached, event)) this.schedule(entry)
-      }
+      if (entry.plan === plan) for (const event of entry.attached) this.reattach(entry, event)
       entry.attached.length = 0
       entry.active = undefined
       this.drain()
     }
   }
 
+  private retain(entry: Entry, value: object) {
+    return this.budget.retain(entry, value, () => {
+      if (this.drop(entry)) this.publish(this.getSnapshot() + 1)
+    })
+  }
+
+  private installSlice(entry: Entry, plan: Plan, focus: Focus, page: QueryHintsResult): QueryHintsResult | undefined {
+    const full = entry.result
+    if (entry.focus !== focus || !full) return
+    const text = entry.model.getValue()
+    const root = (graph: QueryHintsResult) => graph.items.find(item =>
+      item.kind === 'scope' && item.parent === undefined && contains(item.span, focus.span))?.span
+    const projected = root(page)
+    const projection = projected && page.items.some(item => item.kind !== 'scope' && contains(projected, item.span)) ? projected : undefined
+    const action = (graph: QueryHintsResult) => actionStatement(graph, focus.span, 'ctePreview') ?? actionStatement(graph, focus.span, 'run')
+    const covered = root(full) ?? (projection ? undefined : action(full))
+    const statement = covered ?? projection ?? action(page)
+    if (!statement) return
+    // All IDs and edges belong to one response. Charge shared objects only once.
+    const slice = covered ? supplementalActions(full, page, statement, plan, text) : { result: page, charge: page }
+    if (!slice || !this.retain(entry, [full, slice.charge])) return
+    // Evicting other owners can synchronously change the active editor.
+    if (entry.focus !== focus) {
+      if (entry.result) this.budget.shrink(entry, entry.result)
+      return
+    }
+    const { start, end } = statement
+    const last = end === text.length || /[\s;]/.test(text[end]) ? end : end - 1
+    entry.slice = { view: focus.view, first: start, last, result: slice.result }
+    entry.focus = undefined
+    return slice.result
+  }
+
   private drop(entry: Entry): boolean {
+    this.cancelFocus(entry)
+    entry.slice = undefined
     this.budget.release(entry)
     if (!entry.result) return false
     entry.result = undefined
@@ -309,6 +463,7 @@ export class QueryHintsService extends SnapshotStore<number> implements Disposab
 
   private cancel(entry: Entry): void {
     clearTimeout(entry.timer)
+    entry.timer = undefined
     this.ready.delete(entry)
     entry.active?.abort()
     entry.attached.length = 0

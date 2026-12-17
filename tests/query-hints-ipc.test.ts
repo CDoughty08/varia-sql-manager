@@ -23,6 +23,17 @@ const result: QueryHintsResult = {
 }
 
 describe('language.queryHints', () => {
+  it('rejects execution links outside an explicitly inspected statement', () => {
+    const request: QueryHintsRequest = {
+      ...sql, text: 'SELECT 1;SELECT 2', families: ['run'], focus: { start: 9, end: 10 }
+    }
+    const link = { kind: 'select', verifiedRead: true, span: { start: 9, end: 17 } }
+    const output = { ...result, attachSequence: 1, items: [], executions: [link] }
+    expect(validateResult(method, output, request)).toEqual(output)
+    const other = { ...link, span: { start: 0, end: 9 } }
+    expect(() => validateResult(method, { ...output, executions: [other, link] }, request)).toThrow()
+  })
+
   it('only accepts a Describe candidate on a connected, requested SQL Server result scope', () => {
     const request = { ...sql, families: ['describeSchema'] }
     const candidate = { ...result, attachSequence: 0, items: [{ ...result.items[0], describeCandidate: true }, result.items[1]] }

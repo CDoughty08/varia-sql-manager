@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import type { QueryOptions, QueryResult, ResultDescriptor } from '../src/shared/contracts'
+import type { BigQueryJobSummary, QueryOptions, QueryResult, ResultDescriptor } from '../src/shared/contracts'
 import { validateRequest, validateResult } from '../src/main/validation'
+import { BigQuerySpendService } from '../src/renderer/src/bigquery/BigQuerySpendService'
 import { RetainedPlansService } from '../src/renderer/src/plans/RetainedPlansService'
 import { reviewCte } from '../src/renderer/src/editor/query-hint-cte'
 import { SafetyGuardService } from '../src/renderer/src/services/safety-guard'
@@ -86,6 +87,29 @@ function fixture(sql = select, big = false, hintBudget?: HintCacheBudget, maxRow
     update: (descriptor: ResultDescriptor) => { entry = { ...entry, descriptor }; publish() },
     release: () => { released = true; publish() },
     replace: () => { entry = { ...entry, handle: { ...handle } as unknown as ResultSetEntry['handle'] }; publish() } }
+}
+
+/** Observe the same two spend inputs as the workbench. A cancelled job may report processed
+ * bytes at dispatch completion and settle its bill later, after the query has left the editor. */
+function watchSpend(f: ReturnType<typeof fixture>, delayed = false) {
+  const endedAt = Date.parse('2026-10-08T21:48:01.123Z')
+  const pending = { project: 'varia-alpha', jobId: 'job_1', location: 'US', statementType: 'SELECT', bytesProcessed: 4096 }
+  const job = { ...pending, endedAt, bytesBilled: 10 * 1024 * 1024, cacheHit: false }
+  let settle!: (job: BigQueryJobSummary) => void
+  const spend = new BigQuerySpendService({
+    events: f.events, now: () => endedAt, enableTimers: false,
+    onJobSettled: callback => { settle = callback; return () => {} }
+  })
+  onTestFinished(() => spend.dispose())
+  f.api.execute.mockImplementationOnce(async request => ({
+    ok: true, value: f.reply(request, delayed
+      ? { status: 'cancelled', resultSets: [], runProof: undefined, job: pending }
+      : { job })
+  }))
+  const check = (count: 0 | 1) => {
+    expect(spend.getSnapshot()).toMatchObject({ jobCount: count, totalBytesBilled: count * job.bytesBilled })
+  }
+  return { job, settle, check }
 }
 
 describe('independent retained execution links', () => {
@@ -548,6 +572,31 @@ describe('guarded statement dispatch', () => {
     expect(f.api.execute).not.toHaveBeenCalled()
   })
 
+  it.each([false, true])('counts the billed BigQuery Run once across completion, navigation and late settlement (delayed %s)', async delayed => {
+    const f = positioned(true)
+    const { job, settle, check } = watchSpend(f, delayed)
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    f.queries.setCostGate(async () => true)
+    f.queries.estimateOf = () => 8192
+    f.queries.bigQueryParametersForSql = () => ({ ok: true, signature: '' })
+    f.queries.statementEstimate = async () => ({ epoch: 'a'.repeat(32), current: () => true })
+    await f.run()
+    expect(f.api.execute).toHaveBeenCalledOnce()
+    check(delayed ? 0 : 1)
+    if (!delayed) {
+      const { queryId } = f.evidence()!
+      expect(await f.service.openGrid(f.id, queryId)).toBe(true)
+      expect(await f.service.openJob(f.id, queryId)).toBe(true)
+      expect(f.api.execute).toHaveBeenCalledOnce()
+    }
+    settle({ ...job, jobId: 'child_1', parentJobId: 'script_1' })
+    check(delayed ? 0 : 1)
+    settle(job)
+    check(1)
+    settle(job)
+    check(1)
+  })
+
   it.each(['missing', 'stale', 'denied', 'valid'])('requires exact BigQuery approval even with an affirmative ordinary gate (%s)', async state => {
     const f = positioned(true)
     const normal = vi.fn(async () => true)
@@ -690,6 +739,29 @@ describe.each(['sqlserver', 'bigquery'] as const)('owned %s CTE preview', provid
     expect(f.queries.sourceLine(f.id, submitted.queryId, 3)).toBeUndefined()
     expect(f.queries.revealGeneratedLine(f.id, submitted.queryId, 3)).toBe(true)
     expect(f.show).toHaveBeenCalledOnce()
+  })
+
+  if (big) it.each(['unverified', 'cancel', 'denied', 'completed', 'delayed'])('counts only the executed preview’s terminal bill (%s)', async state => {
+    const f = arrange(state)
+    const { job, settle, check } = watchSpend(f, state === 'delayed')
+    const inspectOnly = state === 'unverified' || state === 'cancel'
+    const submitted = state === 'completed' || state === 'delayed'
+    const approval = { epoch: 'b'.repeat(32), current: () => true, bytes: 8192 }
+    if (submitted) f.estimate.mockResolvedValueOnce(approval)
+    await f.run()
+    expect(f.ask).toHaveBeenCalledOnce()
+    expect(f.estimate).toHaveBeenCalledTimes(inspectOnly ? 0 : 1)
+    check(state === 'completed' ? 1 : 0)
+    if (!submitted) {
+      expect(f.api.execute).not.toHaveBeenCalled()
+      return
+    }
+    expect(f.api.execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sql, readOnly: true }))
+    expect(f.evidence()).toBeUndefined()
+    settle(job)
+    check(1)
+    settle(job)
+    check(1)
   })
 
   it('cancels during the first preview check and ignores its late success', async () => {

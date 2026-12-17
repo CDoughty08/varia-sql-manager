@@ -23,10 +23,11 @@ overrides in Options to change visibility just for this dialect. A session defau
 incomplete field path can make a column uncertain. The editor skips those labels. Revealing a hint does
 not submit a job, run a dry run or request additional schema data. A complete cached schema lets the editor
 count top-level fields, including one for each record regardless of how many members it contains.
-Choose **Peek** on a table, view or routine to open its metadata.
+Choose **Peek** beside a table, view or routine to open its metadata. For example,
+`JOIN sales.orders AS o` can show `Peek orders AS o` on the JOIN line.
 
-After a script with several SELECTs, **Script · View job** opens the parent in My jobs. Enable
-**Include verified child jobs** under **View BigQuery job** to see a link for each matching SELECT.
+After a script with several SELECTs, **Script · View BigQuery job** opens the parent in My jobs.
+**Include verified child jobs** under **View BigQuery job** adds a link for each matching SELECT.
 If BigQuery returns only the final page or omits a child or its source position, Varia skips the
 per-statement links and combined row count. A script total **in BigQuery** requires a reported total
 for every SELECT. If one is missing, Varia can still sum rows returned or retained locally when every
@@ -732,8 +733,9 @@ Messages).
     row-level-security tables also report 0 bytes before they run), or an estimate BigQuery marks `LOWER_BOUND` or
     `UNKNOWN` (DDL that reads no table, such as DROP or TRUNCATE, never counts as 0-byte; DML and CREATE TABLE AS SELECT
     do). **Don't warn me about incomplete estimates
-    again** clears `queryExecution.bigQuery.incompleteEstimateWarning`. The editor’s **Run** hint omits that
-    checkbox because a settings change would cancel the reviewed statement. You can still change the warning in Options.
+    again** clears `queryExecution.bigQuery.incompleteEstimateWarning`. The editor’s **Run** hint and **Run preview**
+    for a CTE omit that checkbox because a settings change would cancel the reviewed query. You can still change
+    the warning in Options.
 
   Every billed path asks through these same prompts with the same threshold: Execute, Job History's Re-run, a windowed
   result's sort, filter, value list and sample, Script As › CREATE and the on-demand definitions of Peek and Properties,
@@ -747,7 +749,7 @@ Messages).
   hiding still asks.
 
   If the dry run fails due to a network or permission error, ordinary Execute runs the query and reports its own error.
-  The editor’s **Run** hint requires a verified estimate before it can submit the statement. Cancel,
+  The editor’s **Run** hint and **Run preview** for a CTE both require a verified estimate before submission. Cancel,
   closing the tab or disconnecting while the estimate is worked out or a prompt is open or waiting stops the run at once,
   closes the prompt and sends nothing; its Don't ask again is not kept. An edit with the diagnostics setting off clears
   the chip and the marker for the old text. Emulator mode's faked estimates never ask.
@@ -821,7 +823,7 @@ listers; nothing in it runs a job.
   principal's **Starred projects** (persisted per verified Google principal in `bigquery-connections.json`, mirroring
   BigQuery Studio's explorer starring UX without altering connection identity), then **session-only (unstarred) projects**
   added when Search Objects' Reveal navigates to an unstarred project or when an open BigQuery query tab references another
-  project. Right-click a connection node (or use the palette's **BigQuery: Star a Project…**) to star any accessible
+  project; starred and session projects each list by name. Right-click a connection node (or use the palette's **BigQuery: Star a Project…**) to star any accessible
   project (`bigquery.connectionProjects`) or type any public/dataset-ACL project id such as `bigquery-public-data`
   (typed project ids are verified for existence and access via a free `datasets.list` check before starring). Click a
   non-billing project row's star button (or right-click **Star Project** / **Unstar Project**) to toggle persistence;
@@ -990,7 +992,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   Keep and says why; one such project among others is named in a notification. The Messages link shows only while the tab is
   still on the job's project. A filtered document says so beside the filters, where × shows
   every job again.
-- **From the editor.** Choose **View job** beside a completed statement to look up its verified job
+- **From the editor.** Choose **View BigQuery job** beside a completed statement to look up its verified job
   and open the details in My jobs. This [query hint](language-services.md#revisit-a-completed-statement)
   replaces the current Job History filters with that one job, including when the document previously showed
   All users. The lookup checks the project, location and job ID on the original live connection. It never
@@ -1088,7 +1090,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 
 ## Query Plan Stages & Slot Timeline
 
-In the editor, choose **Check plan** beside a completed single statement to open its stages. If
+In the editor, choose **Check BigQuery plan** beside a completed single statement to open its stages. If
 another run hint kept the verified job, you can enable **View execution plan** in
 [Query Hints](language-services.md#query-hints) after the run without repeating the query.
 The link uses the live connection that ran the job and reads metadata only when you choose it. Varia
@@ -1096,13 +1098,13 @@ checks the returned project, location, job ID and statement type. It can reuse a
 job, even if you opened it from **All users**. Known cache hits, attached jobs and scripts have no
 statement plan link. For scripts, use
 **View Query Plan** in Job History and select a child. The editor link opens a snapshot. To refresh
-it or recover a plan that has left the cache, choose **Check plan** again on the unchanged query.
+it or recover a plan that has left the cache, choose **Check BigQuery plan** again on the unchanged query.
 Moving the caret, switching tabs, closing the plan tab or disconnecting while the plan loads cancels navigation.
 
 - **On-demand plan fetch (`bigquery.jobs.plan`, metadata lane, free):** Reads a completed query job's `queryPlan` stages and `timeline` samples via `jobs.get` routed through `SendRawAsync` under the 8 MiB `BigQueryJobHistory.JobBytes` cap using the non-duplicated partial response mask `jobReference,status(state,errorResult),statistics(parentJobId,numChildJobs,query(statementType,queryPlan,timeline,totalSlotMs,totalBytesProcessed,totalBytesBilled,cacheHit))`. Enforces strict bounds (`maxStages: 1000`, `maxStepsPerStage: 64`, `maxSubstepsPerStep: 64`, `maxTimelineSamples: 2000`, `maxChildJobs: 200`). For multi-statement `SCRIPT` jobs whose top-level `queryPlan` is empty, lists bounded child jobs via `parentJobId` so you can pick any child statement's execution plan.
 - **Pixi Stage DAG & Inspector:** Renders each stage left-to-right on Varia's shared `PixiCanvasHost` with stacked **Wait / Read / Compute / Write** phase bars, slot time, input/output row counts, shuffle bytes, and automatic **Skew** (`max/avg > 4×`), **Shuffle Spill** (`shuffleOutputBytesSpilled > 0`), and **Wait Contention** badges. A docked `ChartView` **Slot Timeline** plots active, pending, and completed units over elapsed time alongside a right-hand `steps[]` inspector showing each step's `kind`, `substeps[]`, phase timings, and clickable `inputStages` links.
 - **Slot timeline.** Short panes start with the timeline collapsed. Expand it to see the chart and sample statistics. Tab into the chart and use Left and Right to step through samples, Home and End to jump to the first or last, and Escape to hide the crosshair. **Last sample** is the time of the last reported point, even when the chart axis extends farther. The graph fits available space until you zoom or pan. After that, resizing keeps the same zoom level and center point. Use **Fit to view** to resume automatic fitting.
-- **Entry points:** Use the **Execution plan** output tab of a completed query, **View Query Plan** in BigQuery Job History or **Check plan** in the editor.
+- **Entry points** include the **Execution plan** output tab of a completed query, **View Query Plan** in BigQuery Job History and **Check BigQuery plan** in the editor.
 
 ## Save Results to BigQuery Table (Zero-Requery Copy)
 

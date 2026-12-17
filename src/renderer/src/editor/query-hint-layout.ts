@@ -196,9 +196,10 @@ function alignGroup(group: AlignmentSite[], appearance: QueryHintAppearance, vie
   if (sites.length < 2) return
   const left = Math.min(...sites.map(site => site.x))
   const end = Math.max(...sites.map(site => site.x))
-  const inset = Math.min(...sites.map(site => site.leading[0]))
-  const occupied = Math.max(appearance.maxWidth, ...sites.map(site => site.total))
-  const target = Math.min(end + view.spaceWidth, left + gapLimit, right - occupied + inset)
+  // Align the first glyph using the space its own row needs after it. A larger label
+  // limit must not move short labels out of alignment in a narrow editor.
+  const occupied = Math.max(...sites.map(site => site.total - site.leading[0]))
+  const target = Math.min(end + view.spaceWidth, left + gapLimit, right - occupied)
   if (target < end) return
   for (const site of sites) site.row.gap = target - site.x
 

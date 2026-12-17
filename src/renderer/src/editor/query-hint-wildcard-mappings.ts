@@ -3,6 +3,7 @@ import {
   type QueryHintConversion, type QueryHintDataType, type QueryHintEdge, type QueryHintItem
 } from '../../../shared/query-hints/facts'
 import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
+import { sameName } from '../../../shared/ordinal-casing'
 import type { QueryHintStar } from './query-hint-stars'
 import { identicalType, projectedType, wildcardConversion, wildcardSetType } from './query-hint-wildcard-conversions'
 
@@ -23,6 +24,26 @@ type Source = Item<'source'>
 const sourceKey = (scope: number, span: Source['span']) => [scope, span.start, span.end].join('/')
 const unique = <T>(map: Map<string, T | undefined>, key: string, value: T) => map.set(key, map.has(key) ? undefined : value)
 const value = (s: Item<'expression' | 'output' | 'source'>) => s.name && 'value' in s.name ? s.name.value : undefined
+
+// After a unique match by scope and FROM span, an inspected read carries the
+// catalog spelling. Its star keeps the exact SQL spelling verified by Expand *.
+// Never infer a binding from case alone. Reject contradictory names even when the
+// graph is structurally sound. Both segments must fit one of the binder's comparers.
+const turkish = (s: string) => s.replaceAll('i', 'İ').replaceAll('ı', 'I').replaceAll('ſ', 'S')
+
+function sameSqlRead(read: Source | undefined, source: Source) {
+  if (!read || !source.path) return false
+  const object = read.object
+  if (!object) return value(read) === source.path[2]
+  const [, schema, table] = object.path
+  const [, writtenSchema, writtenTable] = source.path
+  const consistent = sameName(schema, writtenSchema) && sameName(table, writtenTable) ||
+    sameName(turkish(schema), turkish(writtenSchema)) && sameName(turkish(table), turkish(writtenTable))
+  return consistent && (object.kind === 'table' || object.kind === 'view') && object.path[0] === source.path[0] &&
+    !!read.name && 'value' in read.name && read.name.evidence === 'index' && read.name.value === object.path[2] &&
+    (object.alias ?? source.path[2]) === value(source)
+}
+
 const append = <T>(map: Map<number, T[]>, key: number, item: T) => {
   let list = map.get(key)
   if (!list) map.set(key, list = [])
@@ -204,7 +225,7 @@ export function stitchWildcardMappings(facts: QueryHintsResult, sites: readonly 
         // ScriptDom emits separate physical lookup and syntax IDs. Reuse the syntax
         // vertex for traversal so a click on FROM sees both explicit and star outputs.
         const read = reads.get(key)
-        if (source.path && reads.has(key) && (!read || value(read) !== source.path[2])) break
+        if (source.path && reads.has(key) && !sameSqlRead(read, source)) break
         contributors.set(source.path && read ? read.id : source.id, source.path ? 'index' : 'syntax')
         if (source.path) paths.push({ origin: [...source.path, input.name], relation: source.id, qualifier: value(source) })
       }

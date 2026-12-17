@@ -40,8 +40,10 @@ const types = (from: QueryHintDataType, to: QueryHintDataType) => ({ from, to })
 
 describe('conversion and narrowing hints', () => {
   it('keeps the operand and independently displays either kind with destination and result labels off', () => {
-    expect(labels({}, narrow)).toMatchObject([{ id: 'narrowing', anchor: span.end, span, label: 'Risk · varchar(6) → varchar(3) · bytes' }])
-    expect(labels({}, implicit)).toMatchObject([{ id: 'implicitConversion', label: 'varchar(6) → varchar(3)' }])
+    expect(labels({}, narrow)).toMatchObject([{
+      id: 'narrowing', anchor: span.end, span, priority: 75, label: 'Width risk · varchar(6) → varchar(3) · bytes'
+    }])
+    expect(labels({}, implicit)).toMatchObject([{ id: 'implicitConversion', label: 'Implicit write · varchar(6) → varchar(3)' }])
     expect(labels({}, { 'textEditor.queryHints.localInference': false })).toEqual([])
     expect(labels({}, { 'textEditor.queryHints.narrowing.scope': 'selection', ...narrow })).toEqual([])
     expect(labels({}, { 'textEditor.queryHints.implicitConversion.columnOnly': true, 'textEditor.queryHints.narrowing.columnOnly': true })).toEqual([])
@@ -50,11 +52,13 @@ describe('conversion and narrowing hints', () => {
 
   it('draws the type arrow once at a shared site and retains both inspector details through priority changes', () => {
     const first = labels()
-    expect(first.map(x => x.label)).toEqual(['Risk · varchar(6) → varchar(3) · bytes', 'Implicit write'])
+    expect(first.map(x => x.label)).toEqual(['Width risk · varchar(6) → varchar(3) · bytes', 'Implicit write'])
     expect(first.every(x => x.evidence.includes('varchar(6) → varchar(3)'))).toBe(true)
     expect(labels({}, { 'textEditor.queryHints.implicitConversion.priority': 90 }).map(x => x.label))
-      .toEqual(['Risk · bytes', 'varchar(6) → varchar(3)'])
-    expect(labels({}, { 'textEditor.queryHints.narrowing.width': false }).map(x => x.label)).toEqual(['varchar(6) → varchar(3)'])
+      .toEqual(['Width risk · bytes', 'Implicit write · varchar(6) → varchar(3)'])
+    expect(labels({}, { 'textEditor.queryHints.implicitConversion.priority': 90, 'textEditor.queryHints.narrowing.detail': 'brief',
+      'textEditor.queryHints.implicitConversion.detail': 'brief' }).map(x => x.label)).toEqual(['Risk · bytes', 'varchar(6) → varchar(3)'])
+    expect(labels({}, { 'textEditor.queryHints.narrowing.width': false }).map(x => x.label)).toEqual(['Implicit write · varchar(6) → varchar(3)'])
     expect(labels({}, { 'textEditor.queryHints.narrowing.units': false, ...narrow })[0].label).not.toContain('bytes')
   })
 
@@ -65,11 +69,11 @@ describe('conversion and narrowing hints', () => {
       expect(labels(change, { [`textEditor.queryHints.narrowing.${context}s`]: false }).map(x => x.id)).toEqual(['implicitConversion'])
     }
     const widening = types({ base: 'int' }, { base: 'bigint' })
-    expect(labels(widening, { 'textEditor.queryHints.implicitConversion.lossy': false }).map(x => x.label)).toEqual(['int → bigint'])
+    expect(labels(widening, { 'textEditor.queryHints.implicitConversion.lossy': false }).map(x => x.label)).toEqual(['Implicit write · int → bigint'])
     expect(labels(widening, { 'textEditor.queryHints.implicitConversion.widening': false })).toEqual([])
     expect(labels({}, { 'textEditor.queryHints.implicitConversion.lossy': false }).map(x => x.id)).toEqual(['narrowing'])
     const text = { ...types(sized('varchar', 12), { base: 'int' }), context: 'join' as const, column: true }
-    expect(labels(text).map(x => x.label)).toEqual(['varchar(12) → int'])
+    expect(labels(text).map(x => x.label)).toEqual(['Implicit join · varchar(12) → int'])
     expect(labels(text, { 'textEditor.queryHints.implicitConversion.lossy': false })).toEqual([])
     const set = { ...width, context: 'set' as const }
     const toggles = { ...activeHintSettings.defaults, 'textEditor.queryHints.narrowing.sets': false }
@@ -137,11 +141,11 @@ describe('conversion and narrowing hints', () => {
     const settings = { ...activeHintSettings.defaults, 'textEditor.queryHints.defaultMode': 'always' as const,
       'textEditor.queryHints.insertTarget.mode': 'off' as const, 'textEditor.queryHints.narrowing.mode': 'always' as const }
     expect(projectionLabels(facts, { text, selections: [], caret: 0, view: { provider: 'bigquery' }, settings })
-      .map(item => item.label)).toEqual(['INT64 → FLOAT64'])
+      .map(item => item.label)).toEqual(['Implicit write · INT64 → FLOAT64'])
     expect(queryHintGraphSchema(text).safeParse(graph({ ...integer, column: true }, true)).success).toBe(false)
     const lossOnly = { ...settings, 'textEditor.queryHints.implicitConversion.widening': false }
     expect(projectionLabels(facts, { text, selections: [], caret: 0, view: { provider: 'bigquery' }, settings: lossOnly })
-      .map(item => item.label)).toEqual(['INT64 → FLOAT64'])
+      .map(item => item.label)).toEqual(['Implicit write · INT64 → FLOAT64'])
   })
 
   it('checks fit and overflow claims against the exact literal, its unit and destination range', () => {

@@ -1,0 +1,299 @@
+{
+  "schema": 1,
+  "version": "0.12.0",
+  "releasedOn": "2026-12-15",
+  "summary": "Keep results beside the query that produced them, run one statement at a time and preview formatting for T-SQL and GoogleSQL. Compare results across tabs, investigate slow queries in Query Store and follow Agent jobs and SSIS executions across servers. On upgrade, Varia copies your work into a separate profile for 0.12.",
+  "changes": [
+    {
+      "category": "added",
+      "title": "Output follows each query",
+      "text": "Results, messages, execution plans and client statistics stay with their query, even in split editors and separate windows. Place output below or to the right. Press F6 to switch focus or Ctrl+R (⌘R on macOS) to hide or show output. The query bar flags new output while hidden."
+    },
+    {
+      "category": "added",
+      "area": "Query editor",
+      "title": "Run the statement at the caret",
+      "text": "Press Ctrl+Shift+Enter (⇧⌘Enter on macOS) to run the current statement. A selection takes precedence by default. Hold Ctrl+Shift (⇧⌘ on macOS) to preview the lines that will run, including relevant declarations and enclosing control flow."
+    },
+    {
+      "category": "added",
+      "area": "Query editor",
+      "title": "Format T-SQL and GoogleSQL",
+      "text": "In Tools › Options › Text Editor › SQL Formatting, choose a profile or use Detect Style to pick up conventions from your SQL. Adjust rules by dialect, compare the preview with the original and inspect the formatting report. Profiles and defaults save immediately. Apply in the footer saves pending settings."
+    },
+    {
+      "category": "added",
+      "area": "Query editor",
+      "title": "Choose a style for each project",
+      "text": "Format With Profile (Ctrl+K then F, or ⌘K then F) lets you format once or set defaults by connection, BigQuery project or dialect. Varia reads .varia-format.json only from trusted folders. You can also enable automatic formatting on save, paste or execution."
+    },
+    {
+      "category": "added",
+      "area": "Query editor",
+      "title": "Quick fixes at the cursor",
+      "text": "Use Quick Fix (Ctrl+. or ⌘. on macOS) to expand SELECT *, qualify columns, normalize aliases or format one statement. Refresh Local Cache if suggestions miss a recent schema change."
+    },
+    {
+      "category": "added",
+      "area": "Query editor",
+      "title": "Read-only tabs and environment prompts",
+      "text": "Lock a tab or open new tabs read-only for a connection. Choose which statements need confirmation in Safety & Guardrails. By default, Production prompts for risky statements and Staging prompts for destructive schema changes. Production prompts start on Cancel."
+    },
+    {
+      "category": "added",
+      "area": "Query editor",
+      "title": "Open transaction reminders",
+      "text": "Use the TXN indicator to inspect, commit or roll back an open transaction. You can set an idle reminder. Closing a locked tab offers Roll Back or Cancel. Unlock the tab to commit."
+    },
+    {
+      "category": "added",
+      "area": "Query editor",
+      "title": "Search previous queries",
+      "text": "Enable Query History to search SQL by text, server, environment or outcome. Pin an entry, insert it or compare it with the active query. History is encrypted on disk when OS encryption is available. Otherwise it lasts only for the session."
+    },
+    {
+      "category": "added",
+      "area": "Workbench",
+      "title": "Compare object definitions across servers",
+      "text": "Choose Compare With in Object Explorer or Search Objects. Start with same-name matches, view differences side by side or inline, copy a diff or open either definition in a query. BigQuery table and external table definitions can incur a charge after a free estimate. Your cost prompts and byte cap apply."
+    },
+    {
+      "category": "added",
+      "area": "Workbench",
+      "title": "Organize connections and favorite objects",
+      "text": "Group saved connections into folders and optionally show them in Object Explorer. Connect or disconnect a whole folder. Pin up to 64 objects per server and drag favorites into the editor."
+    },
+    {
+      "category": "added",
+      "area": "Workbench",
+      "title": "Spot the active tab",
+      "text": "Distinct icons identify SQL Server, BigQuery and cross-engine tabs. Preview active-tab styles in Tab Studio and choose an accent, connection color or custom color."
+    },
+    {
+      "category": "added",
+      "area": "Results",
+      "title": "Compare results across tabs",
+      "text": "Compare two open results or pin a complete in-memory result before rerunning a query. Up to eight baselines share a quarter of the result memory budget. Release them from the Memory menu. Restarting the backend clears them."
+    },
+    {
+      "category": "added",
+      "area": "Results",
+      "title": "Find and freeze columns",
+      "text": "Use Columns to search by name or type, jump to a column, reorder fields or hide them. Freeze up to eight leading columns within 60% of the grid width. Copy and selection summaries omit hidden columns. Save Results As includes them."
+    },
+    {
+      "category": "added",
+      "area": "Results",
+      "title": "Summarize and copy a selection",
+      "text": "Select several cells and click a count, sum, average, minimum or maximum to copy it. Copy Special creates INSERT statements and Markdown tables. From one column, copy an SQL IN list with or without duplicates. IN lists omit NULLs."
+    },
+    {
+      "category": "added",
+      "area": "Results",
+      "title": "Export a workbook",
+      "text": "Save an in-memory result as an Excel workbook or export up to 64 result sets from one run as separate sheets. Each sheet keeps its sort, filters and transposed view. Varia reports when a sheet reaches Excel’s row or column limit."
+    },
+    {
+      "category": "added",
+      "area": "Google BigQuery",
+      "title": "Supply query parameters",
+      "text": "Bind named @parameters or positional question marks to 12 supported scalar types and arrays, including empty strings and explicit NULLs. Use one style and up to 128 parameters per execution. Run Selection checks only the selected SQL and reveals the first missing or invalid value."
+    },
+    {
+      "category": "added",
+      "area": "Google BigQuery",
+      "title": "Check costs before and after a run",
+      "text": "Hints use cached metadata to flag missing partition filters, wide SELECT * queries and filters that skip leading clustering columns. Today’s Spend shows billed bytes and estimated on-demand cost for this session. It resets at local midnight or on reload and excludes historical jobs and background indexing."
+    },
+    {
+      "category": "added",
+      "area": "Google BigQuery",
+      "title": "Inspect job stages and slot usage",
+      "text": "From Execution plan or BigQuery Job History, inspect reported stages, skew, spill and waits. Navigate the slot timeline by keyboard or choose a statement in a script. Cache hits may have no stages."
+    },
+    {
+      "category": "added",
+      "area": "Google BigQuery",
+      "title": "Save the full result to a table",
+      "text": "Save Results to BigQuery Table copies the complete unexpired result to a table in the same location without rerunning the query. Confirm overwrites and type the full destination on Production."
+    },
+    {
+      "category": "added",
+      "area": "Google BigQuery",
+      "title": "Review data at an earlier time",
+      "text": "From Object Explorer, prepare a point-in-time query or a restore or clone script within the dataset’s time-travel window, up to seven days. Review the SQL before running it."
+    },
+    {
+      "category": "added",
+      "area": "Google BigQuery",
+      "title": "Profile a windowed result",
+      "text": "Column Profile offers a free estimate for up to 32 columns. Approve the byte limit to run a billable query against the full result. The summary separates scanned and billed bytes."
+    },
+    {
+      "category": "added",
+      "area": "SQL Server",
+      "title": "Find regressions in Query Store",
+      "text": "See which queries slowed down or used the most resources. Compare plans, open SQL or review the script to force, unforce or remove a plan. Query Store is available on SQL Server 2016 and later, Azure SQL Database and Azure SQL Managed Instance."
+    },
+    {
+      "category": "added",
+      "area": "SQL Server",
+      "title": "Revisit execution plans",
+      "text": "Window › Plan History retains snapshots after you close a query until the window closes or reloads. Compare snapshots or inspect their XML. Open missing-index suggestions as scripts for review without creating an index."
+    },
+    {
+      "category": "added",
+      "area": "SQL Server",
+      "title": "Investigate a busy server",
+      "text": "Open live or cached plans directly from Activity Monitor. Live plans depend on server profiling support. The TempDB & Memory pane shows space and memory use on supported servers. A buffer pool snapshot runs once, only when you confirm it."
+    },
+    {
+      "category": "added",
+      "area": "SQL Server",
+      "title": "Trace a deadlock",
+      "text": "Open a saved .xdl file or choose View Recent Deadlocks on SQL Server or Azure SQL Managed Instance. Select a process or resource to follow the blocking cycle in the graph. The event list moves above the graph in narrow panes."
+    },
+    {
+      "category": "added",
+      "area": "SQL Server",
+      "title": "Read logs together",
+      "text": "Open SQL Server Logs under Management in Object Explorer. Choose SQL Server and Agent logs to read events in time order, or check Job History with the same filters. On SQL Server you can also start a new error log."
+    },
+    {
+      "category": "added",
+      "area": "SQL Server Agent",
+      "title": "Manage jobs across servers",
+      "text": "View › Fleet Job Activity Monitor shows jobs from multiple servers in one grid. Filter by server or start, stop, enable or disable jobs in bulk. Each start reports its own outcome. You can cancel the remaining requests."
+    },
+    {
+      "category": "added",
+      "area": "SQL Server Agent",
+      "title": "Compare runs and troubleshoot steps",
+      "text": "Compare recorded runs, success rates, durations and time spent in each step. For an SSIS step, choose a catalog server to inspect a possible execution and its messages. Verify the match before relying on it."
+    },
+    {
+      "category": "added",
+      "area": "SQL Server Agent",
+      "title": "Copy or update a job",
+      "text": "Compare steps, schedules and notifications across servers. Review destination checks for missing databases, proxies and packages before saving. Copies start disabled. Updates preserve the destination’s owner, schedules and enabled state."
+    },
+    {
+      "category": "added",
+      "area": "SQL Server Agent",
+      "title": "Suspend jobs for maintenance",
+      "text": "Suspend Jobs records which jobs were enabled before disabling them. Review subsequent changes and restore only jobs that were enabled then and remain disabled."
+    },
+    {
+      "category": "added",
+      "area": "Integration Services",
+      "title": "Manage SSISDB environments",
+      "text": "Create folders, edit variables and bind project or package parameters to defaults, literals or environment variables. When cloning an environment, re-enter or skip sensitive values. On-premises SSISDB changes require Windows authentication."
+    },
+    {
+      "category": "added",
+      "area": "Integration Services",
+      "title": "Reuse package settings",
+      "text": "Save parameter and property overrides as presets in Execute Package. Re-enter omitted secrets when you load a preset. The tab closes once the server confirms the start."
+    },
+    {
+      "category": "added",
+      "area": "Integration Services",
+      "title": "Follow jobs and package executions",
+      "text": "The Watching menu brings Agent jobs and SSIS executions together by connection. Preview tasks and messages in All Executions or open runs in separate tabs with independent filters. Closing a tab or dismissing a watch leaves the server run active."
+    },
+    {
+      "category": "added",
+      "area": "Integration Services",
+      "title": "Compare executions and open the matching task",
+      "text": "Compare SSISDB runs by parameter source, task duration and data flow row count. Open the matching task in SSIS Studio to see its heat map and timeline. Sensitive values stay hidden."
+    },
+    {
+      "category": "changed",
+      "title": "A separate workbench profile",
+      "text": "On first launch, 0.12 copies your saved connections, encrypted SQL passwords, settings, open queries, BigQuery job records and recovery files into a separate profile. Later changes stay with the version that made them. Save SQL to a file to move it between versions. To forget a password in both versions, remove it in each one."
+    },
+    {
+      "category": "changed",
+      "title": "Restoring a saved layout",
+      "text": "Varia removes the old independently docked query output panels when it upgrades a layout. Move a query to another window to take its output with it. Messages, Client Statistics and Cell Preview remember the view you left when you switch queries."
+    },
+    {
+      "category": "changed",
+      "title": "Switching workspaces",
+      "text": "Visible monitoring views can keep refreshing while you work in SSIS Studio. Hidden result grids pause automatic reads and drawing while their queries continue. Returning to a pivot brings it up to date with the latest filters."
+    },
+    {
+      "category": "changed",
+      "title": "Review a start before retrying",
+      "text": "Varia guards against duplicate starts. If a reply is lost, use Review starts for Agent jobs. In Execute Package, use Check execution when you have an execution number or Check Operations otherwise. A definite refusal leaves your settings editable."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Window and tab layout",
+      "text": "Moving the caret or focusing a control no longer slides the workspace out of view. Query editors and plan XML fit their tabs after a switch. Options keeps at least 800 × 560 pixels, and Workspace layouts and Go To Line use the same header and footer spacing."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Controls in narrow windows",
+      "text": "Formatting rules wrap and the preview stays readable. The profile picker reveals the active row even in a small editor window. Query History, Query Store and Deadlocks keep toolbar commands reachable. BigQuery keeps the execution target in view."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Themes, bookmarks and history",
+      "text": "Custom theme actions work from Options. The Quick Fix lightbulb leaves bookmarks clear. Insert at Caret checks that you are still editing the same query and inserts a history entry only once."
+    },
+    {
+      "category": "fixed",
+      "area": "Queries and results",
+      "title": "Actions follow the intended query",
+      "text": "Execute Current Statement checks for changes to the query and its target while preparing a run. A delayed Stop or Copy action can no longer affect a newer run. Query Store’s script preview follows the selected plan and its forced state."
+    },
+    {
+      "category": "fixed",
+      "area": "Queries and results",
+      "title": "Large results and search",
+      "text": "Concurrent grids share read time and keep the last row and column in view when you return. Sorting, filtering, comparing results and building completion lists use less temporary memory. BigQuery search can save a changed dataset again after recovering a damaged index."
+    },
+    {
+      "category": "fixed",
+      "area": "Queries and results",
+      "title": "Execution plans under load",
+      "text": "Opening several plans queues extra work. When memory fills, visible plans take priority. Live Plan now refreshes changed literals even on operators with many counters."
+    },
+    {
+      "category": "fixed",
+      "area": "Agent and Integration Services",
+      "title": "Confirmations and saved layouts",
+      "text": "Job confirmations stay readable over the grid. SSIS Studio start cards fit the available pane, execution links keep package details together, and a saved Variables tab stays in front when it shares a window with Search."
+    },
+    {
+      "category": "fixed",
+      "area": "Agent and Integration Services",
+      "title": "Data Viewer and local execution",
+      "text": "Sorting and exporting 64-bit integers preserves their exact order. In the local .NET runner, Merge inputs wait for buffer space. Grouped MIN and MAX account for retained text and binary data when deciding to spill to disk, except when combined with SUM or AVG."
+    },
+    {
+      "category": "limits",
+      "title": "Preview versus Apply to query",
+      "text": "The preview covers the first 500 lines or 32 KB, whichever comes first. Lint-only mode checks formatting in the editor without changing the text. Choosing Apply to query in Formatter Studio explicitly formats the full active query, even in lint-only mode."
+    },
+    {
+      "category": "limits",
+      "title": "Read-only in Multi-Server queries",
+      "text": "For a query on one engine, any enabled target with a read-only default locks the whole tab until you choose otherwise. Cross-engine queries always require read-only SQL."
+    },
+    {
+      "category": "limits",
+      "title": "BigQuery parameter values",
+      "text": "Values stay in memory for the current tab. Changing projects or closing the tab clears them. Recovery files and Query History omit the bound values, so you’ll need to supply them again after restoring a query."
+    },
+    {
+      "category": "limits",
+      "title": "Windowed BigQuery results",
+      "text": "Load the result into memory before comparing it, pinning it as a baseline or exporting it to Excel. You can save it directly as CSV, TSV or JSON."
+    }
+  ]
+}

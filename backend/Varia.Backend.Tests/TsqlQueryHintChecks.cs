@@ -101,6 +101,24 @@ internal static partial class TsqlQueryHintChecks
         check(Outputs(await Bind(service, script, families: ["outputType"], focus: new(select, select + 6))) is
             [{ Type.Value.Base: "nvarchar" }, _, _], "focus filters projections without dropping their preamble");
 
+        const string before = "CREATE TABLE #t(n tinyint);\r\nGO\r\n";
+        const string reads = "SELECT n FROM #t;SELECT 2;";
+        var fields = string.Join(',', Enumerable.Range(0, QueryHintBuilder.MaxItems / 2).Select(i => $"c{i} int"));
+        var large = before + reads + $"CREATE TABLE #a({fields});\r\nGO\r\nCREATE TABLE #b({fields});";
+        string[] families = ["outputType", "tempReads"];
+        check(await Bind(service, large, families: families) is { Items.Count: 0, Reasons: ["budget"] },
+            "the complete script exceeds the graph budget");
+        // A caret at SELECT covers its first character. A selection can end exactly at the next CREATE.
+        foreach (var width in new[] { 1, reads.Length })
+        {
+            var page = await Bind(service, large, families: families, focus: new(before.Length, before.Length + width));
+            var outputs = Outputs(page);
+            check(page.Items.All(i => i.ReferencesComplete is null) && page.Items.Count(i => i.Usage == "read") == 1 &&
+                outputs is [_, { Type.Value.Base: "tinyint" }, ..] &&
+                outputs.Length == (width == 1 ? 2 : 3),
+                "focus uses earlier batches without spending slots on later declarations or claiming complete references");
+        }
+
         const string text = "SELECT N'🧭', 'it''s', CAST(NULL AS varchar), CAST(NULL AS nvarchar(max)), CAST(NULL AS datetime2(3));";
         check(Outputs(await Bind(service, text)) is [
             { Type.Value.Capacity: { Size: 2, Unit: "utf16" } }, { Type.Value.Capacity: { Size: 4, Unit: "bytes" } },
@@ -307,6 +325,34 @@ internal static partial class TsqlQueryHintChecks
             split.Items[5] is { Name.Value: "x", Path: ["One", "app", "T"] } &&
             text[split.Items[6].Span.Start..split.Items[6].Span.End] == "app.t",
             "case-sensitive SQL sources stay distinct, visible columns follow ordinal order, repeated inputs share one list");
+        var ci = StarCatalog("CI", ("Orders", "id", 2), ("Wide", "col", QueryHintBuilder.MaxItems / 2 + 1));
+        ci.CaseSensitive = false;
+        index.Put(ci);
+        var variants = await Bind(service, "SELECT * FROM app.Orders; SELECT * FROM app.orders; SELECT * FROM app.Orders",
+            id, ["starPreview", "narrowing"], database: "CI");
+        check(variants.Projections is [{ Path: ["CI", "app", "Orders"], Columns: ["id1", "id2"] },
+                { Path: ["CI", "app", "orders"], Columns: ["id1", "id2"], Types: ["int", "int"],
+                    DataTypes: [{ Base: "int" }, { Base: "int" }] }] &&
+            Outputs(variants) is [{ Source: int a }, { Source: int b }, { Source: int c }] &&
+            variants.Items[a].Path is ["CI", "app", "Orders"] && variants.Items[b].Path is ["CI", "app", "orders"] &&
+            variants.Items[c].Path is ["CI", "app", "Orders"],
+            "a case-insensitive match preserves every written path across statements and shares repeated exact paths");
+        ci.Lookup(service.Search.Budget);
+        var ciJoined = await Bind(service, "SELECT * FROM app.orders a JOIN APP.Orders b ON a.id1 = b.id1",
+            id, ["starAction"], database: "CI");
+        check(Outputs(ciJoined) is [{ Sources: [var ciLeft, var ciRight] }] &&
+            ciJoined.Items[ciLeft].Path is ["CI", "app", "orders"] && ciJoined.Items[ciRight].Path is ["CI", "APP", "Orders"] &&
+            ciJoined.Projections is [{ Columns: ["id1", "id2"] }, { Columns: ["id1", "id2"] }],
+            "a case-insensitive self-join retains each spelling in FROM order with prebuilt lookup arrays");
+        check(await Bind(service, "SELECT * FROM app.Wide; SELECT * FROM app.wide", id, ["starCount"], database: "CI") is
+            { Projections: null, Items.Count: 0, Reasons: ["budget"] },
+            "distinct spellings still charge every emitted column to the projection limit");
+        var ambiguous = StarCatalog("Ambiguous", ("T", "x", 1), ("t", "y", 1));
+        ambiguous.CaseSensitive = false;
+        index.Put(ambiguous);
+        check(await Bind(service, "SELECT * FROM app.T; SELECT * FROM app.t", id, ["starAction"], database: "Ambiguous") is
+            { Projections: null, Items: [_, { Source: null }, _, { Source: null }] },
+            "an ambiguous case-insensitive owner proves neither spelling");
         var inspected = await Bind(service, "SELECT x.* FROM T AS x", id, ["starPreview", "narrowing", "objectColumns", "objectIndexes"]);
         check(inspected.Items.Single(i => i.Object is not null) is
             { Usage: "read", Object: { Path: ["One", "app", "T"], Alias: "x", Columns: 4, Indexes: 0 } } read &&
@@ -1008,6 +1054,57 @@ internal static partial class TsqlQueryHintChecks
         index.Put(one);
         index.Put(two);
         index.Put(Catalog("Objects", "app", "Thing", inspection: true));
+        const string xmlCall = "app.value('(/a)[1]', 'int')";
+        const string xmlSource = "(SELECT CAST('<a>1</a>' AS xml) AS app)";
+        foreach (var families in new string[][] { ["argument"], ["outputType"], ["argument", "outputType", "objectPeek"] })
+        {
+            foreach (var sql in new[]
+            {
+                $"SELECT Objects.{xmlCall} FROM {xmlSource} AS Objects",
+                $"USE Objects; WITH c AS {xmlSource} SELECT {xmlCall} FROM c",
+                $"USE Objects; DECLARE @v TABLE (app xml); SELECT {xmlCall} FROM @v",
+                $"USE Objects; CREATE TABLE #t (app xml); SELECT {xmlCall} FROM #t",
+                $"USE Objects; SELECT CAST('<a/>' AS xml) AS app INTO #t; SELECT {xmlCall} FROM #t",
+                $"SELECT (SELECT Objects.{xmlCall}) FROM {xmlSource} AS Objects"
+            })
+            {
+                var method = await Bind(service, sql, id, families);
+                check(method.Items.All(i => i.Type?.Value?.Base != "bigint" && i.Argument is null && i.Object?.Kind != "function") &&
+                    (!families.Contains("outputType") || Outputs(method).Any(i => i.Form == "expression")),
+                    "an XML method cannot borrow a scalar return or argument names: " + sql);
+            }
+            foreach (var sql in new[]
+            {
+                $"SELECT Objects.{xmlCall}",
+                $"USE Objects; SELECT {xmlCall} FROM app.Thing AS app",
+                $"USE Objects; WITH c(other) AS {xmlSource} SELECT {xmlCall} FROM c",
+                $"USE Objects; DECLARE @v TABLE (other xml); SELECT {xmlCall} FROM @v",
+                $"USE Objects; CREATE TABLE #t (app xml); DROP TABLE #t;\nGO\nCREATE TABLE #t (other xml); SELECT {xmlCall} FROM #t"
+            })
+            {
+                var udf = await Bind(service, sql, id, families);
+                check(udf.Items.Count(i => i.Type is { Value.Base: "bigint", Evidence: "index" }) == (families.Contains("outputType") ? 1 : 0) &&
+                    udf.Items.Count(i => i.Argument?.Routine == "udf") == (families.Contains("argument") ? 2 : 0) &&
+                    udf.Items.Count(i => i.Object?.Kind == "function") == (families.Contains("objectPeek") ? 1 : 0),
+                    "ordinary scalar functions still bind independently: " + sql);
+            }
+        }
+        foreach (var families in new string[][] { ["argument"], ["argument", "objectPeek"] })
+        foreach (var column in new[] { "app", "other" })
+        {
+            var sql = $"USE Objects; CREATE TABLE #t ({column} xml); SELECT {xmlCall} FROM tempdb..#t AS t";
+            var result = await Bind(service, sql, id, families);
+            check(result.Items.Count(i => i.Argument?.Routine == "udf") == (column == "app" ? 0 : 2) &&
+                result.Items.Count(i => i.Object?.Kind == "function") == (column != "app" && families.Contains("objectPeek") ? 1 : 0),
+                "qualified local tables veto an XML method but preserve unshadowed UDFs: " + sql);
+        }
+        foreach (var families in new string[][] { ["objectPeek"], ["argument", "objectPeek"] })
+        {
+            var sql = $"USE Objects; WITH XMLNAMESPACES (DEFAULT 'urn:test'), c AS {xmlSource} SELECT {xmlCall} FROM c";
+            var result = await Bind(service, sql, id, families);
+            check(result.Items.Any(i => i.Kind == "scope") && result.Items.All(i => i.Argument is null && i.Object?.Kind != "function"),
+                "skipping a WITH binding does not expose a colliding schema function: " + sql);
+        }
         const string eligible = "SELECT t.Id FROM app.Thing AS t";
         foreach (var focus in new QueryHintSpan?[] { null, new(0, 1) })
         {
@@ -1232,10 +1329,22 @@ internal static partial class TsqlQueryHintChecks
         }
         if (inspection)
         {
-            foreach (var (kind, label) in new[] { ("procedure", "P"), ("function", "F"), ("function", "value"), ("function", "nodes"), ("view", "V") })
+            foreach (var (kind, label) in new[] { ("procedure", "P"), ("function", "F"), ("function", "nodes"), ("view", "V") })
             {
                 b.Text(label);
                 b.Add(kind, "Objects", null, schema, label, null, false);
+            }
+            b.Text("value");
+            var value = b.Add("function", "Functions", "scalar", schema, "value", null, false);
+            var result = b.Details.AddType(b.Text("bigint"), -1, 127, 127, false, false);
+            var input = b.Details.AddType(b.Text("varchar"), -1, 167, 167, false, false);
+            b.Details.SetTyped(value, result, 8, 19, 0, 0, TypedFlags.None);
+            foreach (var (role, ordinal) in new[] { ("@path", 1), ("@kind", 2) })
+            {
+                b.Text(role);
+                var child = b.Add("parameter", "Parameters", null, null, role, null, false);
+                b.Attach(child, value, false);
+                b.Details.SetTyped(child, input, 20, 0, 0, (short)ordinal, TypedFlags.None);
             }
             foreach (var (kind, label, subtype) in new[]
             {
