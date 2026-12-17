@@ -732,8 +732,9 @@ Messages).
     row-level-security tables also report 0 bytes before they run), or an estimate BigQuery marks `LOWER_BOUND` or
     `UNKNOWN` (DDL that reads no table, such as DROP or TRUNCATE, never counts as 0-byte; DML and CREATE TABLE AS SELECT
     do). **Don't warn me about incomplete estimates
-    again** clears `queryExecution.bigQuery.incompleteEstimateWarning`. The editor’s **Run** hint omits that
-    checkbox because a settings change would cancel the reviewed statement. You can still change the warning in Options.
+    again** clears `queryExecution.bigQuery.incompleteEstimateWarning`. The editor’s **Run** hint and **Run preview**
+    for a CTE omit that checkbox because a settings change would cancel the reviewed query. You can still change
+    the warning in Options.
 
   Every billed path asks through these same prompts with the same threshold: Execute, Job History's Re-run, a windowed
   result's sort, filter, value list and sample, Script As › CREATE and the on-demand definitions of Peek and Properties,
@@ -747,7 +748,7 @@ Messages).
   hiding still asks.
 
   If the dry run fails due to a network or permission error, ordinary Execute runs the query and reports its own error.
-  The editor’s **Run** hint requires a verified estimate before it can submit the statement. Cancel,
+  The editor’s **Run** hint and **Run preview** for a CTE both require a verified estimate before submission. Cancel,
   closing the tab or disconnecting while the estimate is worked out or a prompt is open or waiting stops the run at once,
   closes the prompt and sends nothing; its Don't ask again is not kept. An edit with the diagnostics setting off clears
   the chip and the marker for the old text. Emulator mode's faked estimates never ask.
@@ -821,7 +822,7 @@ listers; nothing in it runs a job.
   principal's **Starred projects** (persisted per verified Google principal in `bigquery-connections.json`, mirroring
   BigQuery Studio's explorer starring UX without altering connection identity), then **session-only (unstarred) projects**
   added when Search Objects' Reveal navigates to an unstarred project or when an open BigQuery query tab references another
-  project. Right-click a connection node (or use the palette's **BigQuery: Star a Project…**) to star any accessible
+  project; starred and session projects each list by name. Right-click a connection node (or use the palette's **BigQuery: Star a Project…**) to star any accessible
   project (`bigquery.connectionProjects`) or type any public/dataset-ACL project id such as `bigquery-public-data`
   (typed project ids are verified for existence and access via a free `datasets.list` check before starring). Click a
   non-billing project row's star button (or right-click **Star Project** / **Unstar Project**) to toggle persistence;

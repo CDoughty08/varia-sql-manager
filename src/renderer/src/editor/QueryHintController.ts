@@ -123,6 +123,11 @@ const appearance = (values: SettingsValues): QueryHintAppearance => ({
 })
 
 const sameBinding = (a?: Binding, b?: Binding) => a?.model === b?.model && a?.key === b?.key
+const withinStatement = (model: Model, offset: number, { start, end }: { start: number, end: number }) =>
+  start <= offset && (offset < end || offset === end && (end === model.getValueLength() || /[\s;]/.test(model.getValue()[end])))
+const coversStatement = (facts: QueryHintsResult, model: Model, offset: number) =>
+  facts.items.some(item => item.kind === 'scope' && item.parent === undefined && withinStatement(model, offset, item.span))
+
 // A late history receipt replaces the summary but preserves its immutable list of results.
 const sameBatchResults = (opened: QueryRunEvidence, live?: QueryRunEvidence) =>
   live?.kind === 'batch' && live.queryId === opened.queryId && live.provider === opened.provider &&
@@ -713,6 +718,20 @@ export class QueryHintController implements Disposable {
     }))
     const caret = model.getOffsetAt(position)
     const view = this.view(slot, binding)
+    // Adding Command-only trace to demand invalidates the inspected page. Give the
+    // same command one chance to recover it if the new whole-script pass is capped.
+    const command = slot.trace.pendingCommand
+    if (command?.focus === 'recover' && facts) {
+      const request = facts.reasons.includes('budget') && facts.items.length <= values['textEditor.queryHints.maxItems'] &&
+        slot.demand?.families.includes('trace') && this.target(id) === slot && this.service.get(model) === facts &&
+        !coversStatement(facts, model, caret) && this.service.requestFocus(model, caret, slot)
+      command.focus = request ? 'pending' : undefined
+      if (request) void request.then(() => {
+        if (slot.trace.pendingCommand !== command) return
+        command.focus = undefined
+        this.queue(slot)
+      })
+    }
     const owner = this.describeOwner(slot, binding)
     const describe = this.deps.describeOutput
     const canDescribe = slot.demand?.families.includes('describeSchema') && describe.available(owner)
@@ -739,7 +758,7 @@ export class QueryHintController implements Disposable {
     }
     const graph = slot.stars?.graph ?? facts
     // Keep a command waiting for the same snapshot's visible wildcard resolutions.
-    if (slot.stars?.resolving) slot.trace.retire()
+    if (slot.stars?.resolving || command?.focus === 'pending') slot.trace.retire()
     else if (graph && slot.demand?.families.includes('trace')) slot.trace.update(graph, values, view, facts)
     const unchanged = slot.facts === facts && slot.run === run && slot.cursor === cursor
     if (unchanged && slot.labels) {
@@ -1110,16 +1129,17 @@ export class QueryHintController implements Disposable {
     slot.pendingInspection = undefined
     const facts = slot.demand && this.service.get(binding.model, slot)
     const caret = editor.getPosition()
-    if (caret && facts?.reasons.includes('budget') && editor.getSelections()?.length === 1 &&
+    // An ordinary move retires the page. Trace navigation keeps it for the return
+    // hop, so never replace it to look for an action that might not exist.
+    if (caret && facts?.reasons.includes('budget') && this.service.get(binding.model) === facts &&
+      editor.getSelections()?.length === 1 &&
       facts.items.length <= this.deps.settings.getSnapshot().values['textEditor.queryHints.maxItems']) {
       // The projection, Run links and previews have separate limits. A root alone
       // does not prove that the matching statement actions made it into this response.
       const offset = binding.model.getOffsetAt(caret)
-      const within = ({ start, end }: { start: number, end: number }) =>
-        start <= offset && (offset < end || offset === end && (end === binding.model.getValueLength() || /[\s;]/.test(binding.model.getValue()[end])))
-      const covered = facts.items.some(item => item.kind === 'scope' && item.parent === undefined && within(item.span))
+      const covered = coversStatement(facts, binding.model, offset)
       const lastPreview = facts.ctePreviews?.at(-1)
-      const missingPreview = lastPreview && offset >= lastPreview.statement.end && !within(lastPreview.statement)
+      const missingPreview = lastPreview && offset >= lastPreview.statement.end && !withinStatement(binding.model, offset, lastPreview.statement)
       const missingRun = slot.demand?.families.includes('run') && !facts.executions
       if (!covered || missingPreview || missingRun) {
         // Like the synchronous picker, take focus on invocation (for example, F1
@@ -1227,15 +1247,20 @@ export class QueryHintController implements Disposable {
     if (!slot?.binding || !this.canTrace(id)) return false
     const binding = slot.binding
     if (!hasHintText(binding.model)) return false
+    // An action supplement shares its items with the ordinary graph, but adding
+    // trace can push that same projection past the graph limit on refresh.
+    const focused = !!slot.trace.pendingCommand?.focus || !slot.demand?.families.includes('trace') &&
+      this.service.get(binding.model, slot) !== this.service.get(binding.model)
     const command = slot.trace.request(inspect)
     if (!command) return false
+    if (focused) command.focus = 'recover'
     slot.cursor = undefined
     this.sync()
     if (slot.binding !== binding) return false
     if (this.service.get(binding.model, slot)) {
       this.paint(slot)
-      // A viewport change can defer even a cached command until its stars resolve.
-      if (slot.stars?.resolving) {
+      // A repeated command can also join a focused request still in progress.
+      if (slot.stars?.resolving || command.focus) {
         command.onMissing = onMissing
         return true
       }

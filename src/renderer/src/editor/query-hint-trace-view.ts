@@ -12,6 +12,7 @@ const sameSpan = (a: Span, b: Span) => a.start === b.start && a.end === b.end
 interface TraceRequest {
   origin: Selection
   inspect: boolean
+  focus?: 'recover' | 'pending'
   onMissing?: () => void
 }
 interface Active extends ColumnTrace {
@@ -41,6 +42,7 @@ export class QueryHintTrace {
     private readonly current: (graph: QueryHintsResult, ownerOnly?: boolean) => boolean) {}
 
   get explicit() { return this.requested }
+  get pendingCommand() { return this.pending }
   get visible() { return this.valid(this.active) }
   get canClear() { return this.visible || this.explicit || !!this.pin }
   get navigable() { return this.visible && !!this.active?.navigation }

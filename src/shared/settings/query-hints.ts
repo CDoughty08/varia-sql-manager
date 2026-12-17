@@ -125,6 +125,7 @@ const help: Record<string, string> = {
   'argument.literalsOnly': 'Show parameter names only beside literal values.',
   'nullability.states': 'Choose Changed only for columns made nullable by a join, or Both states to include known non-nullable results.',
   'nullability.style': 'Use words or a compact symbol to indicate nullability.',
+  'trace.detail': 'In Inspect Column Trace, choose Detailed to see how many steps lead to each location and how the editor identified the link.',
   'trace.style': 'Highlight traced SQL ranges with a background, outline or underline.',
   'ordinal.orderBy': 'Identify the projected column referenced by a position in ORDER BY.',
   'ordinal.groupBy': 'Identify positional references in GoogleSQL GROUP BY. SQL Server does not use these positions.',
@@ -195,7 +196,9 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
     const sample = id === 'viewPlan' && option === 'showJobId' ? queryHintSample(id, 'bigquery') + ' · job_123'
       : id === 'outputType' && option === 'depth' ? 'ARRAY<STRUCT<INT64>>'
         : id && page !== 'appearance' && queryHintSample(id, provider)
-    const description = `${guidance ?? label + ' in the query editor.'}${sample ? ' The editor can show ' + sample + (sample.endsWith('…') ? '' : '.') : ''}`
+    const example = id === 'trace' ? ' For example, trace Revenue back to Orders.Total.'
+      : sample ? ' The editor can show ' + sample + (sample.endsWith('…') ? '' : '.') : ''
+    const description = (guidance ?? label + ' in the query editor.') + example
     const group = provider ? 'Visibility overrides' : hint?.label
     const title = provider ? `${pages[provider]} · ${label}` : undefined
     const keywords = ['CodeLens', 'inlay', id ?? page, key]

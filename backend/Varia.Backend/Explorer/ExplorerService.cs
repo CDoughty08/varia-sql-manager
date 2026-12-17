@@ -337,6 +337,7 @@ internal sealed partial class ExplorerService : IDisposable
         if (AgentListings.ReaderLists.Contains(request.List)) return await AgentErrorLogsAsync(request, profile, nodes, token);
         if (QueryStoreListings.Lists.Contains(request.List)) return await QueryStoreViewsAsync(request, profile, nodes);
         var query = queries[request.List];
+        if (query.LabelOrder) request = request with { PageSize = ExplorerRefs.MaxPageSize };
         var render = new SqlRender(profile.Band, vector, FilterShape.From(request.Filter), query.ChildFolder ? target.Kind : null);
         var first = key is null;
         var statics = nodes.Count + after.Count;
@@ -375,7 +376,7 @@ internal sealed partial class ExplorerService : IDisposable
                     },
                     Estimate,
                     token);
-                nodes.AddRange(paged.Nodes);
+                nodes.AddRange(query.LabelOrder ? ExplorerQuery.ByLabel(paged.Nodes) : paged.Nodes);
                 if (!paged.More && first && paged.Nodes.Count == 0 && query.WhenEmpty?.Invoke(context) is { } empty) return new(nodes, 0, Error: empty);
                 if (!paged.More && query.Tail?.Invoke(context) is { } tail) nodes.Add(tail);
                 if (!paged.More) nodes.AddRange(after);
@@ -672,7 +673,7 @@ internal sealed partial class ExplorerService : IDisposable
     [
         Parameter("@object_schema", SqlDbType.NVarChar, 128, values.ObjectSchema),
         Parameter("@object_name", SqlDbType.NVarChar, 128, values.ObjectName),
-        Parameter("@k1", SqlDbType.NVarChar, 128, values.Key?.K1),
+        Parameter("@k1", SqlDbType.NVarChar, ExplorerRefs.MaxSqlServerName, values.Key?.K1),
         Parameter("@k2", SqlDbType.NVarChar, 128, values.Key?.K2),
         Parameter("@kn", SqlDbType.Int, 0, values.Key?.Kn),
         Parameter("@take", SqlDbType.Int, 0, values.Take),

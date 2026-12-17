@@ -208,14 +208,14 @@ internal static class ExplorerLiveChecks
 
         var queries = ExplorerQueries.All.Append(new(ExplorerChecks.Ids.Id, ExplorerChecks.Ids)).ToDictionary(StringComparer.Ordinal);
         var ids = ExplorerChecks.Variant(json => ExplorerChecks.SetKind(json, "database", ("list", ExplorerChecks.Ids.Id), ("rows", new JsonArray("schema"))));
-        var keys = (await sql("SELECT CONVERT(bigint, o.object_id) + 4294967296 FROM sys.all_objects AS o ORDER BY 1;")).Sets[0].Select(row => row[0]!).ToList();
+        var keys = (await sql("SELECT CONVERT(bigint, o.object_id) + 4294967296 FROM sys.all_objects AS o ORDER BY o.name, 1;")).Sets[0].Select(row => row[0]!).ToList();
         foreach (var perDatabase in new[] { false, true })
         {
             using var service = new ExplorerService(host, new ExplorerOptions { ForcePerDatabaseScope = perDatabase }, ids, queries);
             var listed = await All(service, connectionId, 500);
             var labels = listed.Nodes.Skip(folders.Count).Select(node => node.Label).ToList();
             check(listed.Error is null && labels.SequenceEqual(keys) && listed.Pages > 2 && labels.Distinct().Count() == labels.Count && labels.All(label => long.Parse(label, CultureInfo.InvariantCulture) > int.MaxValue),
-                "a bigint keyset (Keyset.Id) pages master's " + keys.Count + " objects past int's range without gaps or duplicates" + (perDatabase ? " on a pool per database" : " through the scope wrapper")
+                "a name-and-bigint keyset (Keyset.NameId) pages master's " + keys.Count + " objects, repeated names included, past int's range without gaps or duplicates" + (perDatabase ? " on a pool per database" : " through the scope wrapper")
                 + " (" + listed.Pages + " pages, " + labels.Count + " rows; " + listed.Error?.Message + "; first difference at " + Enumerable.Range(0, Math.Min(labels.Count, keys.Count)).FirstOrDefault(i => labels[i] != keys[i], -1) + ")");
         }
 

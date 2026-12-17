@@ -43,8 +43,9 @@ to move to the expression, or select an action to invoke it.
 If a long script reaches the analysis limit, put the caret on a statement that has no hints and choose
 **Inspect Query Hints**. The editor can make one more local analysis request for that statement. It uses
 the current text and the same metadata, without running SQL. Moving outside the statement restores the
-original hints. Following a column trace to an earlier definition keeps the trace available so you can
-return to its origin. Clear the trace there or move away manually to restore the original hints.
+original hints. With **Command** activation, starting a trace can recheck the inspected statement once.
+Following a trace to an earlier definition keeps the trace available so you can return to its origin.
+Clear the trace there or move away manually to restore the original hints.
 Moving the caret alone never requests another part of the script. The **Maximum items to
 display** setting still applies. If the inspector names that limit, raise it in Query Hints options or
 work with a shorter script.
@@ -358,8 +359,9 @@ Joins, set operations, duplicate output names and unresolved columns stay inspec
 definitions, parameters and ambiguous table references can hide the preview entirely.
 
 For a verified, self-contained read, choose **Run preview** to submit the displayed SQL in Read-Only mode.
-It uses the source tab’s connection and replaces that tab’s output. Safety checks, BigQuery estimates,
-billing limits and query history settings apply as for other executions. Cancel in the source tab or close
+It uses the source tab’s connection and replaces that tab’s output. Safety checks, billing limits and query
+history settings still apply. In BigQuery, both **Run preview** and the **Run** hint require a verified
+estimate before submitting the query. Cancel in the source tab or close
 its results as usual. Error lines refer to the generated SQL. Review again if you switch away from the editor,
 change the target or open another review while approval is pending.
 
@@ -412,6 +414,8 @@ labels with position hints in `ORDER BY` and, in GoogleSQL, `GROUP BY` within ea
 **Projection group** to align only consecutive outputs within each projection, **Editor** to align across
 queries in the editor, or **Off** to keep hints beside their expressions. Additional columns of labels
 line up where space allows. When alignment is on, **Maximum alignment gap** limits the space between SQL and labels.
+Turn off **Word Wrap** to use alignment. Lines with tabs or hints beside several expressions keep each
+label next to its expression. Multiple labels on the same output can still align.
 See [the settings reference](settings.md) for individual controls.
 
 ### Check arguments and joins

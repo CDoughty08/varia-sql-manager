@@ -1040,7 +1040,7 @@ describe('column trace in Monaco', () => {
     expect(highlights()).toHaveLength(0)
   })
 
-  it.each(['escape', 'move', 'edit'])('keeps a focused trace through an offscreen definition and retires it on %s', async exit => {
+  function crossStatementTrace() {
     const first = 'CREATE TABLE #t(n int);'
     const sql = first + '\n'.repeat(40) + 'SELECT n FROM #t'
     const start = sql.indexOf('SELECT')
@@ -1055,6 +1055,50 @@ describe('column trace in Monaco', () => {
         { kind: 'source', id: 4, scope: 2, usage: 'read', definitionId: 0, span: at(sql.lastIndexOf('#t'), 2) }
       ], edges: [{ kind: 'contributes', from: 1, to: 3, evidence: 'syntax' }]
     })
+    return { sql, page, focus: at(start + 7) }
+  }
+
+  it.each(['ready', 'move', 'escape'])('recovers an inspected projection when a command first enables trace (%s)', async outcome => {
+    const { sql, page, focus } = crossStatementTrace()
+    const capped = { ...graph, isIncomplete: true, reasons: ['budget'], items: [] } satisfies typeof graph
+    const { controller, slot, editor, queryHints, quickInput, model } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
+      'textEditor.queryHints.trace.mode': 'always', 'textEditor.queryHints.trace.trigger': 'command'
+    }, 1, { text: sql, graph: capped })
+    const version = model.getVersionId(), origin = model.getPositionAt(focus.start)
+    editor.setPosition(origin)
+    slot.setVisible(true)
+    await tick()
+    queryHints.mockResolvedValueOnce({ ...page, version, edges: [] })
+    expect(controller.inspect(tab)).toBe(true)
+    await tick()
+    expect(queryHints).toHaveBeenLastCalledWith(model, ['outputType'], expect.anything(), focus)
+    expect(quickInput.visible).toBe(true)
+    quickInput.hide('cancel')
+    const missing = vi.fn(), held = deferred<QueryHintsResult>()
+    queryHints.mockResolvedValueOnce({ ...capped, version }).mockReturnValueOnce(held.promise)
+    expect(controller.trace(tab, missing)).toBe(true)
+    await tick()
+    expect(queryHints).toHaveBeenLastCalledWith(model, ['outputType', 'trace'], expect.anything(), focus)
+    if (outcome === 'ready') expect(controller.trace(tab, missing)).toBe(true)
+    if (outcome === 'move') editor.setPosition({ lineNumber: 2, column: 1 })
+    if (outcome === 'escape') controller.handleKeyDown(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(queryHints.mock.calls[3][2].aborted).toBe(outcome !== 'ready')
+    held.resolve({ ...page, version })
+    await tick()
+    expect(missing).not.toHaveBeenCalled()
+    // Escape also retires explicit trace demand and requests the regular graph.
+    expect(queryHints).toHaveBeenCalledTimes(outcome === 'escape' ? 5 : 4)
+    expect(controller.stepTrace(tab, 1)).toBe(outcome === 'ready')
+    if (outcome === 'ready') {
+      expect(editor.getPosition()?.lineNumber).toBe(1)
+      expect(controller.returnTrace(tab)).toBe(true)
+      expect(editor.getPosition()).toEqual(origin)
+    }
+  })
+
+  it.each(['escape', 'move', 'edit'])('keeps a focused trace through an offscreen definition and retires it on %s', async exit => {
+    const { sql, page } = crossStatementTrace()
     const { controller, slot, editor, queryHints, quickInput, model } = fixture({
       'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
       'textEditor.queryHints.trace.mode': 'always', 'textEditor.queryHints.trace.pin': exit !== 'move'
@@ -1091,6 +1135,95 @@ describe('column trace in Monaco', () => {
       expect(queryHints).toHaveBeenCalledTimes(3)
       await tick()
     }
+  })
+
+  it('inspects a focused trace definition without replacing its page for a missing Run action', async () => {
+    const { sql, page, focus } = crossStatementTrace()
+    const capped = { ...graph, isIncomplete: true, reasons: ['budget'], items: [] } satisfies typeof graph
+    const { controller, slot, editor, queryHints, quickInput, model } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
+      'textEditor.queryHints.tempSchema.mode': 'always', 'textEditor.queryHints.tempSchema.atDeclaration': true,
+      'textEditor.queryHints.trace.mode': 'always', 'textEditor.queryHints.trace.pin': false,
+      'textEditor.queryHints.run.mode': 'always'
+    }, 1, { text: sql, graph: capped, connected: true })
+    const full = { ...capped, version: model.getVersionId(), attachSequence: 1 }
+    const focused = { ...full, ...queryHintGraphSchema(sql).parse({
+      ...page, isIncomplete: true, reasons: ['budget'],
+      items: page.items.map(item => item.id === 0 ? { ...item, columnsComplete: true } : item)
+    }) }
+    queryHints.mockResolvedValueOnce(full).mockResolvedValueOnce(focused)
+    const origin = model.getPositionAt(focus.start)
+    editor.setPosition(origin)
+    slot.setVisible(true)
+    await tick()
+    expect(queryHints.mock.calls[0][1]).toContain('run')
+    expect(controller.inspect(tab)).toBe(true)
+    await tick()
+    expect(quickInput.visible).toBe(true)
+    quickInput.hide('cancel')
+    expect(controller.trace(tab)).toBe(true)
+    expect(controller.stepTrace(tab, 1)).toBe(true)
+    await tick()
+    expect(editor.getPosition()?.lineNumber).toBe(1)
+    expect(controller.inspect(tab)).toBe(true)
+    expect(quickInput.getSnapshot().rows.some(row => row.item.label.includes('View schema'))).toBe(true)
+    expect(queryHints).toHaveBeenCalledTimes(2)
+    quickInput.hide('cancel')
+    expect(controller.returnTrace(tab)).toBe(true)
+    expect(editor.getPosition()).toEqual(origin)
+
+    // Moving there by hand releases the page. The next request starts from the whole graph.
+    const target = page.items[1].span
+    editor.setPosition(model.getPositionAt(target.start))
+    await tick()
+    queryHints.mockResolvedValueOnce({ ...focused, items: focused.items.slice(0, 2), edges: [] })
+    expect(controller.inspect(tab)).toBe(true)
+    await tick()
+    expect(queryHints).toHaveBeenCalledTimes(3)
+    expect(queryHints).toHaveBeenLastCalledWith(model, expect.anything(), expect.anything(), target)
+    expect(quickInput.getSnapshot().rows.some(row => row.item.label.includes('View schema'))).toBe(true)
+  })
+
+  it.each([true, false])('recovers a command trace after inspecting a Run supplement only if the new graph loses the statement (%s)', async missing => {
+    // More than 100 Run links. At 501 statements adding the two operands per output also exceeds 2,000 nodes.
+    const statement = 'SELECT 1+2 AS total;'
+    const sql = statement + ('\n' + statement).repeat(missing ? 500 : 100)
+    const span = { start: 0, end: statement.length }
+    const projection = queryHintGraphSchema(sql).parse({ ...graph, items: [
+      { kind: 'scope', id: 0, span, returnsRows: true },
+      { kind: 'output', id: 1, ordinal: 1, scope: 0, form: 'expression', span: { start: 7, end: 10 },
+        type: { value: { base: 'int' }, evidence: 'inferred' } }
+    ] })
+    const { editor, model, controller, slot, queryHints, quickInput } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
+      'textEditor.queryHints.run.mode': 'statement', 'textEditor.queryHints.trace.mode': 'always',
+      'textEditor.queryHints.trace.trigger': 'command'
+    }, 1, { text: sql, graph: projection, connected: true })
+    const full: QueryHintsResult = { ...projection, attachSequence: 1, version: model.getVersionId(), reasons: ['budget'], isIncomplete: true }
+    const page: QueryHintsResult = { ...full, reasons: [], isIncomplete: false, executions: [{ span, kind: 'select', verifiedRead: true }] }
+    const traced = queryHintGraphSchema(sql).parse({ ...projection,
+      items: [...projection.items, ...[7, 9].map((start, i) => ({
+        kind: 'expression', id: i + 2, scope: 0, sourceFree: true, span: { start, end: start + 1 }
+      }))],
+      edges: [2, 3].map(from => ({ kind: 'contributes', from, to: 1, evidence: 'syntax' }))
+    })
+    queryHints.mockResolvedValueOnce(full).mockResolvedValueOnce(page)
+      .mockResolvedValueOnce(missing ? { ...full, items: [] } : { ...full, items: traced.items, edges: traced.edges })
+      .mockResolvedValueOnce({ ...page, ...traced })
+    editor.setPosition(model.getPositionAt(8))
+    slot.setVisible(true)
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    await tick()
+    expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toContain('Run this statement')
+    quickInput.hide('cancel')
+    const failed = vi.fn()
+    expect(controller.trace(tab, failed)).toBe(true)
+    await tick()
+    expect(queryHints).toHaveBeenCalledTimes(missing ? 4 : 3)
+    if (missing) expect(queryHints).toHaveBeenLastCalledWith(model, ['outputType', 'run', 'trace'], expect.anything(), { start: 8, end: 9 })
+    expect(failed).not.toHaveBeenCalled()
+    expect(controller.stepTrace(tab, 1)).toBe(true)
   })
 
   it('preserves the unpinned command hop when focused inspection adds just a Run action', async () => {

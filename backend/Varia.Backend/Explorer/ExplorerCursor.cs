@@ -2,29 +2,35 @@ using System.Buffers.Binary;
 
 namespace Varia.Backend.Explorer;
 
-/// <summary>How a listing pages: by name, by (schema, name), by an ordinal such as column_id, or by a bigint id (an SSIS
-/// package's package_id, since package names can exceed sysname).</summary>
-internal enum Keyset { Name, SchemaName, Ordinal, Id }
+/// <summary>How a listing pages: by name, by (schema, name), by an ordinal such as column_id, or by a name of up to 260
+/// characters with a bigint id after it (an SSIS package's name and package_id: a package name can exceed sysname).</summary>
+internal enum Keyset { Name, SchemaName, Ordinal, NameId }
 
 /// <summary>The last row a page emitted; the next page starts after it.</summary>
 internal readonly record struct CursorKey(string? K1, string? K2, int? Kn, long? Kb = null);
 
 /// <summary>Opaque page cursors: <c>v1.&lt;queryId&gt;.&lt;base64url payload&gt;</c>. The payload holds the keys as UTF-16 code
-/// units, so any sysname round-trips exactly (lone surrogates included) within 687 characters. Keys only ever become
-/// parameters, so a forged cursor can at most skip rows.</summary>
+/// units, so any sysname round-trips exactly (lone surrogates included) within 687 characters, and a 260-character package
+/// name with its id within 708. Keys only ever become parameters, so a forged cursor can at most skip rows.</summary>
 internal static class ExplorerCursor
 {
     public const int MaxLength = 1650;
-    private const byte OneName = 1, TwoNames = 2, Ordinal = 3, Id = 4;
+    // Tag 4 was a bare bigint id; no listing pages that way (lists page by name), so Parse refuses it.
+    private const byte OneName = 1, TwoNames = 2, Ordinal = 3, NameId = 5;
 
     public static string Encode(string queryId, CursorKey key)
     {
         var bytes = new List<byte>();
-        if (key.Kb is { } id)
+        if (key.Kb is { } named)
         {
-            bytes.Add(Id);
+            var longName = key.K1 ?? throw new InvalidOperationException("A bigint keyset key follows a name.");
+            if (longName.Length is < 1 or > ExplorerRefs.MaxSqlServerName) throw new InvalidOperationException("A keyset name must be 1 to 260 characters.");
+            bytes.Add(NameId);
+            bytes.Add((byte)longName.Length);
+            bytes.Add((byte)(longName.Length >> 8));
+            foreach (var unit in longName) { bytes.Add((byte)unit); bytes.Add((byte)(unit >> 8)); }
             var buffer = new byte[8];
-            BinaryPrimitives.WriteInt64LittleEndian(buffer, id);
+            BinaryPrimitives.WriteInt64LittleEndian(buffer, named);
             bytes.AddRange(buffer);
         }
         else if (key.Kn is { } ordinal)
@@ -80,11 +86,17 @@ internal static class ExplorerCursor
             if (ordinal >= 0) key = new CursorKey(null, null, ordinal);
             at = 5;
         }
-        else if (bytes[0] == Id && keyset == Keyset.Id && bytes.Length == 9)
+        else if (bytes[0] == NameId && keyset == Keyset.NameId && bytes.Length >= 3)
         {
-            var id = BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(1));
-            if (id >= 0) key = new CursorKey(null, null, null, id);
-            at = 9;
+            var length = bytes[1] | bytes[2] << 8;
+            if (length is >= 1 and <= ExplorerRefs.MaxSqlServerName && bytes.Length == 3 + length * 2 + 8)
+            {
+                var chars = new char[length];
+                for (var i = 0; i < length; i++) chars[i] = (char)(bytes[3 + 2 * i] | bytes[4 + 2 * i] << 8);
+                var id = BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(3 + length * 2));
+                if (id >= 0) key = new CursorKey(new string(chars), null, null, id);
+                at = bytes.Length;
+            }
         }
         else if (bytes[0] == OneName && keyset == Keyset.Name && ReadName() is { } name) key = new CursorKey(name, null, null);
         else if (bytes[0] == TwoNames && keyset == Keyset.SchemaName && ReadName() is { } schema && ReadName() is { } second) key = new CursorKey(schema, second, null);

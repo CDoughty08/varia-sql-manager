@@ -640,6 +640,12 @@ async function checkCtePreview(page, mod, languageCalls, provider, connectionId)
   // Smart visibility proves the caret has reached this definition before the
   // command palette takes its snapshot of enabled commands.
   await expect(chosen).toHaveText('Preview CTE prices')
+  // Palette dispatch must preserve the temporary reveal through the command's
+  // final eligibility check, even when this action exists only on demand.
+  await settings(page, { 'ctePreview.mode': 'onDemand' })
+  await expect(chosen).toHaveCount(0)
+  await palette(page, 'Show Query Hints Now')
+  await expect(chosen).toHaveText('Preview CTE prices')
   await palette(page, 'Preview CTE at Caret')
   await expect(dialog.getByLabel('SQL to execute')).toHaveText(cteOutput(provider))
   await expect(dialog).toContainText('2 definitions')
@@ -1230,7 +1236,7 @@ async function checkFocusedInspection(page, mod, languageCalls) {
   expect(initial[0]).toMatchObject({ version, families: ['outputType'] })
   expect(initial[0].focus).toBeUndefined()
 
-  // Wait for the ordinary caret repaint before invoking the only command that may page.
+  // Wait for the ordinary caret repaint before explicitly inspecting the later statement.
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('End')
@@ -1943,9 +1949,10 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await page.keyboard.press(mod + '+Home')
   await page.keyboard.press('End')
   await page.keyboard.press('ArrowLeft')
+  await expect(action).toHaveText(['Expand * · wide table'])
   await page.keyboard.press(mod + '+Period')
   const fixes = quickFixMenu(page)
-  await expect(fixes).toContainText('Expand SELECT *')
+  await expect(fixes.getByText('Expand SELECT *', { exact: true })).toBeVisible()
   await fixes.screenshot({ path: imagePath('bigquery-wide-quick-fix') })
   await page.keyboard.press('Escape')
   await expect(fixes).toBeHidden()
@@ -1972,7 +1979,8 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await pasteScript(page, mod, hintSamples.bigquery)
   await page.keyboard.press('Escape')
   expect((await snapshot(page)).text.replaceAll('\r\n', '\n')).toBe(hintSamples.bigquery)
-  await settings(page, { 'trace.mode': 'off' })
+  // Isolate ordinals and name-based mappings from the saved output type override.
+  await settings(page, { 'trace.mode': 'off', 'outputType.bigquery.mode': 'off' })
   await pasteScript(page, mod, groupedSample)
   await expect(labels(page)).toHaveText(['id', 'customer'])
   await captureEditor(page, 'group-by')
@@ -1980,8 +1988,7 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   await expect(labels(page)).toHaveCount(0)
   await pasteScript(page, mod, namedSample)
   await page.keyboard.press('Escape')
-  // Isolate name-based mappings from the saved literal type override.
-  await settings(page, { enabled: true, 'outputType.bigquery.mode': 'off', 'setMapping.mode': 'always',
+  await settings(page, { enabled: true, 'setMapping.mode': 'always',
     'setMapping.positions': false, 'setMapping.typeDetail': false })
   await expect(labels(page)).toHaveText(['→ #2 amount', '→ #1 id'])
   await captureEditor(page, 'set-by-name')

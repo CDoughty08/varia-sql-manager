@@ -75,6 +75,12 @@ it('registers the working projection and inspection controls and no future setti
     expect(activeHintSettings.definitions.find(def => def.key === `textEditor.queryHints.${id}.bigquery.mode`)?.description)
       .toContain('The editor can show ' + sample + '.')
   }
+  const trace = activeHintSettings.definitions.filter(def => def.key.startsWith('textEditor.queryHints.trace.'))
+  expect(trace.find(def => def.key === 'textEditor.queryHints.trace.detail')?.description).toContain('Inspect Column Trace')
+  for (const setting of trace) {
+    expect(setting.description).toContain('trace Revenue back to Orders.Total')
+    expect(setting.description).not.toContain('The editor can show')
+  }
   expect(queryHintSample('starPreview')).toBe('Preview columns')
   expect(queryHintSample('viewPlan', 'sqlserver')).toBe('View actual plan')
   expect(queryHintSample('viewPlan', 'bigquery')).toBe('Check plan')

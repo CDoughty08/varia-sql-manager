@@ -1008,6 +1008,57 @@ internal static partial class TsqlQueryHintChecks
         index.Put(one);
         index.Put(two);
         index.Put(Catalog("Objects", "app", "Thing", inspection: true));
+        const string xmlCall = "app.value('(/a)[1]', 'int')";
+        const string xmlSource = "(SELECT CAST('<a>1</a>' AS xml) AS app)";
+        foreach (var families in new string[][] { ["argument"], ["outputType"], ["argument", "outputType", "objectPeek"] })
+        {
+            foreach (var sql in new[]
+            {
+                $"SELECT Objects.{xmlCall} FROM {xmlSource} AS Objects",
+                $"USE Objects; WITH c AS {xmlSource} SELECT {xmlCall} FROM c",
+                $"USE Objects; DECLARE @v TABLE (app xml); SELECT {xmlCall} FROM @v",
+                $"USE Objects; CREATE TABLE #t (app xml); SELECT {xmlCall} FROM #t",
+                $"USE Objects; SELECT CAST('<a/>' AS xml) AS app INTO #t; SELECT {xmlCall} FROM #t",
+                $"SELECT (SELECT Objects.{xmlCall}) FROM {xmlSource} AS Objects"
+            })
+            {
+                var method = await Bind(service, sql, id, families);
+                check(method.Items.All(i => i.Type?.Value?.Base != "bigint" && i.Argument is null && i.Object?.Kind != "function") &&
+                    (!families.Contains("outputType") || Outputs(method).Any(i => i.Form == "expression")),
+                    "an XML method cannot borrow a scalar return or argument names: " + sql);
+            }
+            foreach (var sql in new[]
+            {
+                $"SELECT Objects.{xmlCall}",
+                $"USE Objects; SELECT {xmlCall} FROM app.Thing AS app",
+                $"USE Objects; WITH c(other) AS {xmlSource} SELECT {xmlCall} FROM c",
+                $"USE Objects; DECLARE @v TABLE (other xml); SELECT {xmlCall} FROM @v",
+                $"USE Objects; CREATE TABLE #t (app xml); DROP TABLE #t;\nGO\nCREATE TABLE #t (other xml); SELECT {xmlCall} FROM #t"
+            })
+            {
+                var udf = await Bind(service, sql, id, families);
+                check(udf.Items.Count(i => i.Type is { Value.Base: "bigint", Evidence: "index" }) == (families.Contains("outputType") ? 1 : 0) &&
+                    udf.Items.Count(i => i.Argument?.Routine == "udf") == (families.Contains("argument") ? 2 : 0) &&
+                    udf.Items.Count(i => i.Object?.Kind == "function") == (families.Contains("objectPeek") ? 1 : 0),
+                    "ordinary scalar functions still bind independently: " + sql);
+            }
+        }
+        foreach (var families in new string[][] { ["argument"], ["argument", "objectPeek"] })
+        foreach (var column in new[] { "app", "other" })
+        {
+            var sql = $"USE Objects; CREATE TABLE #t ({column} xml); SELECT {xmlCall} FROM tempdb..#t AS t";
+            var result = await Bind(service, sql, id, families);
+            check(result.Items.Count(i => i.Argument?.Routine == "udf") == (column == "app" ? 0 : 2) &&
+                result.Items.Count(i => i.Object?.Kind == "function") == (column != "app" && families.Contains("objectPeek") ? 1 : 0),
+                "qualified local tables veto an XML method but preserve unshadowed UDFs: " + sql);
+        }
+        foreach (var families in new string[][] { ["objectPeek"], ["argument", "objectPeek"] })
+        {
+            var sql = $"USE Objects; WITH XMLNAMESPACES (DEFAULT 'urn:test'), c AS {xmlSource} SELECT {xmlCall} FROM c";
+            var result = await Bind(service, sql, id, families);
+            check(result.Items.Any(i => i.Kind == "scope") && result.Items.All(i => i.Argument is null && i.Object?.Kind != "function"),
+                "skipping a WITH binding does not expose a colliding schema function: " + sql);
+        }
         const string eligible = "SELECT t.Id FROM app.Thing AS t";
         foreach (var focus in new QueryHintSpan?[] { null, new(0, 1) })
         {
@@ -1232,10 +1283,22 @@ internal static partial class TsqlQueryHintChecks
         }
         if (inspection)
         {
-            foreach (var (kind, label) in new[] { ("procedure", "P"), ("function", "F"), ("function", "value"), ("function", "nodes"), ("view", "V") })
+            foreach (var (kind, label) in new[] { ("procedure", "P"), ("function", "F"), ("function", "nodes"), ("view", "V") })
             {
                 b.Text(label);
                 b.Add(kind, "Objects", null, schema, label, null, false);
+            }
+            b.Text("value");
+            var value = b.Add("function", "Functions", "scalar", schema, "value", null, false);
+            var result = b.Details.AddType(b.Text("bigint"), -1, 127, 127, false, false);
+            var input = b.Details.AddType(b.Text("varchar"), -1, 167, 167, false, false);
+            b.Details.SetTyped(value, result, 8, 19, 0, 0, TypedFlags.None);
+            foreach (var (role, ordinal) in new[] { ("@path", 1), ("@kind", 2) })
+            {
+                b.Text(role);
+                var child = b.Add("parameter", "Parameters", null, null, role, null, false);
+                b.Attach(child, value, false);
+                b.Details.SetTyped(child, input, 20, 0, 0, (short)ordinal, TypedFlags.None);
             }
             foreach (var (kind, label, subtype) in new[]
             {

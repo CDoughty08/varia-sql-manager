@@ -175,6 +175,7 @@ internal sealed partial class TsqlQueryHints
                     Compare(simple.InputExpression, whenClause.WhenExpression, inputs, scope, "predicate", depth + 1);
                 return Choices(simple.WhenClauses.Select(c => c.ThenExpression), otherwise: simple.ElseExpression);
             case FunctionCall { CallTarget: MultiPartIdentifierCallTarget targetName, OverClause: null } function:
+                if (!MayBeFunction(function)) return () => Unresolved();
                 var result = catalog?.Function(database, targetName.MultiPartIdentifier, function.FunctionName.Value);
                 return () => IndexedValue(result, function: true);
             case FunctionCall { CallTarget: null } call:
