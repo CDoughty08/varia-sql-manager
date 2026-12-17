@@ -8,7 +8,8 @@ internal sealed partial class TsqlQueryHints
 {
     private sealed record Definition(int Id, string Name, Dictionary<string, int> Columns,
         Func<string, bool>? MayHaveColumn = null);
-    private sealed record Input(string[] Path, QueryHintSpan Span, string? Alias, Definition? Local, NamedTableReference? Table)
+    private sealed record Input(string[] Path, QueryHintSpan Span, string? Alias, Definition? Local, NamedTableReference? Table,
+        bool NeedsQualifier = false)
     {
         internal string Qualifier => Alias ?? Path[^1];
         internal int? Source;
@@ -187,14 +188,14 @@ internal sealed partial class TsqlQueryHints
         return true;
     }
 
-    private Definition? QueryDefinition(QueryExpression expression, IList<Identifier>? columns, int scope, int depth)
+    private Definition? QueryDefinition(QueryExpression expression, IList<Identifier>? columns, int scope, int depth, bool lateral = false)
     {
         if (expression is not QuerySpecification query || !SimpleProjection(query))
         {
             facts.Incomplete("unsupported");
             return null;
         }
-        var first = Project(query, scope, depth, out _);
+        var first = Project(query, scope, depth, out _, lateral: lateral);
         var definition = Define(scope, first, query.SelectElements.Count, columns);
         if (definition is null && inspect && first >= 0 && query.SelectElements.Any(item => item is SelectStarExpression))
             // A wildcard obscures ordinals, but known local names can still rule out
@@ -215,33 +216,34 @@ internal sealed partial class TsqlQueryHints
 
     private const int MaxJoinedSources = 32;
 
-    private List<Input>? Sources(QuerySpecification query, int scope, int depth)
+    private List<Input>? Sources(QuerySpecification query, int scope, int depth, bool lateral)
     {
         if (query.FromClause is null) return [];
         if (depth >= 16 || query.FromClause.TableReferences.Count > MaxJoinedSources) return null;
         var inputs = new List<Input>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var predicates = new List<BooleanExpression>();
-        var pending = new Stack<(TableReference, bool)>(query.FromClause.TableReferences.Reverse().Select(t => (t, false)));
+        var pending = new Stack<(TableReference, bool, bool)>(query.FromClause.TableReferences.Reverse().Select(t => (t, false, lateral)));
         while (pending.TryPop(out var next))
         {
-            var (reference, extend) = next;
+            var (reference, extend, applying) = next;
             token.ThrowIfCancellationRequested();
             if (OverBudget || inputs.Count + pending.Count >= MaxJoinedSources) return null;
             Input? item;
             switch (reference)
             {
                 case QualifiedJoin join:
-                    pending.Push((join.SecondTableReference, extend || join.QualifiedJoinType is QualifiedJoinType.LeftOuter or QualifiedJoinType.FullOuter));
-                    pending.Push((join.FirstTableReference, extend || join.QualifiedJoinType is QualifiedJoinType.RightOuter or QualifiedJoinType.FullOuter));
+                    pending.Push((join.SecondTableReference, extend || join.QualifiedJoinType is QualifiedJoinType.LeftOuter or QualifiedJoinType.FullOuter, applying));
+                    pending.Push((join.FirstTableReference, extend || join.QualifiedJoinType is QualifiedJoinType.RightOuter or QualifiedJoinType.FullOuter, applying));
                     if (conversions) predicates.Add(join.SearchCondition);
                     continue;
                 case UnqualifiedJoin join:
-                    pending.Push((join.SecondTableReference, extend || join.UnqualifiedJoinType == UnqualifiedJoinType.OuterApply));
-                    pending.Push((join.FirstTableReference, extend));
+                    pending.Push((join.SecondTableReference, extend || join.UnqualifiedJoinType == UnqualifiedJoinType.OuterApply,
+                        applying || join.UnqualifiedJoinType is UnqualifiedJoinType.CrossApply or UnqualifiedJoinType.OuterApply));
+                    pending.Push((join.FirstTableReference, extend, applying));
                     continue;
                 case JoinParenthesisTableReference wrapper:
-                    pending.Push((wrapper.Join, extend));
+                    pending.Push((wrapper.Join, extend, applying));
                     continue;
                 case NamedTableReference table:
                     var path = table.SchemaObject.Identifiers.Select(part => part?.Value ?? "").ToArray();
@@ -262,7 +264,7 @@ internal sealed partial class TsqlQueryHints
                         }
                         item = LocalInput(temps.GetValueOrDefault(key), path[0], table.SchemaObject, table.Alias);
                     }
-                    else item = new(path, Span(table.SchemaObject), table.Alias?.Value, null, table);
+                    else item = new(path, Span(table.SchemaObject), table.Alias?.Value, null, table, NeedsQualifier: lateral);
                     break;
                 case VariableTableReference variable:
                     var name = variable.Variable.Name;
@@ -270,7 +272,7 @@ internal sealed partial class TsqlQueryHints
                     break;
                 case QueryDerivedTable { Alias: { } alias } derived when Safe(alias.Value):
                     var child = DeclareScope(derived, "derived", alias, scope);
-                    var local = QueryDefinition(derived.QueryExpression, derived.Columns, child, depth + 1);
+                    var local = QueryDefinition(derived.QueryExpression, derived.Columns, child, depth + 1, applying);
                     item = LocalInput(local, alias.Value, alias, alias);
                     break;
                 default: return null;
@@ -338,7 +340,9 @@ internal sealed partial class TsqlQueryHints
 
     private static Input? Resolve(List<Input> inputs, IList<Identifier> parts)
     {
-        if (parts.Count == 1 && inputs.Count == 1) return inputs[0];
+        // In an APPLY body a missing bare column can bind to an outer row. Syntax alone
+        // cannot prove the physical source has it. Local declarations check their own fields.
+        if (parts.Count == 1 && inputs is [{ NeedsQualifier: false } single]) return single;
         return parts.Count == 2 ? inputs.FirstOrDefault(input => input.Qualifier == parts[0].Value) : null;
     }
 

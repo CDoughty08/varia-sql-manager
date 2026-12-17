@@ -238,9 +238,10 @@ internal sealed partial class TsqlQueryHints(QueryHintRequest request, string? t
     private static bool Flat(QuerySpecification query) => SimpleProjection(query) &&
         (query.FromClause is null || query.FromClause.TableReferences is [NamedTableReference]);
 
-    private int Project(QuerySpecification query, int scope, int depth, out List<Input> inputs, bool skipSources = false, bool wildcard = false)
+    private int Project(QuerySpecification query, int scope, int depth, out List<Input> inputs,
+        bool skipSources = false, bool wildcard = false, bool lateral = false)
     {
-        List<Input>? bound = skipSources ? [] : Sources(query, scope, depth);
+        List<Input>? bound = skipSources ? [] : Sources(query, scope, depth, lateral);
         inputs = bound ?? [];
         if (bound is null)
         {

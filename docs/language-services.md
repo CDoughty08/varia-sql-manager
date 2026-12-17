@@ -177,6 +177,10 @@ Follow supported CTEs, derived tables and temporary objects using the same colum
 source limit or summarize several inputs with a count. Ambiguous names, incomplete expressions and paths
 beyond the hop limit can leave an output unlabelled. After a write can change which rows a temporary
 table contains, **Base** stops at that table. You can still trace a read to a declared column.
+On the right of a SQL Server `CROSS APPLY` or `OUTER APPLY`, an unqualified column can come from the
+left input. If the editor cannot establish the source, it leaves the link out. Qualify the column with
+its table alias to make a local source explicit.
+
 The output type option for CTEs controls labels inside the definition separately from types in the outer query.
 
 GoogleSQL **Name-based mapping** shows the matching name and position in the first branch of a supported
@@ -475,8 +479,10 @@ write rules can prevent a match. For a permanent BigQuery table, specify the col
 A shared table name never acts as the trace location for an individual omitted target.
 
 Under **Query Hints › Tracing**, choose caret, selection or command activation. **Trace Query Column**
-follows the focused column through proven inputs, set branches and destinations. Use **Inspect Column Trace**
-to choose a location, or use **Next Trace Hop** and **Previous Trace Hop**. **Return to Trace Origin**
+follows the focused column through proven inputs, set branches and destinations. **Inspect Column Trace**
+opens a list of linked locations for the current editor selection, even if focus is in Results.
+Moving focus away while the list loads cancels the popup. Use **Next Trace Hop** and
+**Previous Trace Hop** to navigate directly. **Return to Trace Origin**
 restores the starting selection. You can pin the highlight, limit the walk, hide sibling branches and
 change the highlight style. Escape, **Clear Column Trace** or an edit clears a pinned trace.
 

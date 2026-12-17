@@ -1006,6 +1006,47 @@ function hintCommands({ controller, documents }: Pick<ReturnType<typeof fixture>
 }
 
 describe('column trace in Monaco', () => {
+  it.each(['open', 'lost focus', 'blur and return'])('inspects a command-only trace from Results on the first invocation (%s)', async change => {
+    const f = traceFixture({ 'textEditor.queryHints.trace.trigger': 'command' })
+    await tick()
+    f.focus.mockReturnValue(false)
+    const restore = vi.spyOn(f.editor, 'focus').mockImplementation(() => { f.focus.mockReturnValue(true) })
+    const held = deferred<QueryHintsResult>()
+    f.queryHints.mockReturnValueOnce(held.promise)
+    const { command, reportWarning } = hintCommands(f)
+    const inspect = command('editor.inspectQueryTrace')
+    expect(inspect.when()).toBe(true)
+    inspect.run()
+    expect(restore).toHaveBeenCalledOnce()
+    await tick()
+    expect(f.queryHints).toHaveBeenCalledOnce()
+    expect(f.quickInput.visible).toBe(false)
+    if (change !== 'open') f.focus.mockReturnValue(false)
+    if (change === 'blur and return') {
+      f.controller.blur()
+      f.focus.mockReturnValue(true)
+    }
+    held.resolve({ ...traceGraph, version: f.model.getVersionId() })
+    await tick()
+    expect(reportWarning).not.toHaveBeenCalled()
+    expect(f.quickInput.visible).toBe(change === 'open')
+    if (change === 'open') expect(f.quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['Destination 1 · a', 'Output 1 · b'])
+    else expect(restore).toHaveBeenCalledOnce()
+  })
+
+  it('does not start a trace if restoring editor focus changes the selection', async () => {
+    const f = traceFixture({ 'textEditor.queryHints.trace.trigger': 'command' })
+    f.focus.mockReturnValue(false)
+    vi.spyOn(f.editor, 'focus').mockImplementation(() => {
+      f.focus.mockReturnValue(true)
+      f.editor.setPosition({ lineNumber: 1, column: 25 })
+    })
+    expect(f.controller.inspectTrace(tab)).toBe(false)
+    await tick()
+    expect(f.queryHints).not.toHaveBeenCalled()
+    expect(f.quickInput.visible).toBe(false)
+  })
+
   it('issues a single command-only request, steps in both directions and restores the exact origin selection', async () => {
     const { editor, model, queryHints, controller, quickInput, highlights, other } = traceFixture({
       'textEditor.queryHints.trace.mode': 'onDemand', 'textEditor.queryHints.trace.trigger': 'command',

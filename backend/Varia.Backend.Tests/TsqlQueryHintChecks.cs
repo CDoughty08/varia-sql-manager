@@ -943,6 +943,28 @@ internal static partial class TsqlQueryHintChecks
             families: ["lineage"]);
         check(correlated.Items.Where(i => i.Origin is not null).ToArray() is [{ Origin: ["dbo", "Orders", "Id"] }],
             "a nearer relation in a scalar subquery prevents accidental capture of the outer alias");
+        foreach (var family in new[] { "lineage", "trace" })
+        foreach (var apply in new[] { "CROSS APPLY", "OUTER APPLY" })
+        {
+            var lateral = await Bind(service, $"SELECT d.alias_n, d.mix_n, d.id FROM (SELECT 42 AS secret_outer_n) l {apply} " +
+                "(SELECT TOP (1) secret_outer_n AS alias_n, o.object_id + secret_outer_n AS mix_n, o.object_id AS id FROM sys.objects o) d",
+                families: [family]);
+            check(lateral.Reasons.Contains("unresolved") && Outputs(lateral) is [
+                _, { Origin: null }, { Origin: null }, { Origin: ["sys", "objects", "object_id"] } proven,
+                { Origin: null }, { Origin: null }, { Origin: ["d", "id"] } result] &&
+                lateral.Items.All(i => i.Kind != "expression") && lateral.Edges.Count == 3 &&
+                lateral.Edges.Contains(new("contributes", proven.Id, result.Id, "syntax")),
+                $"{family} withholds bare outer columns and their mixed expressions but keeps qualified paths under {apply}");
+        }
+        var nestedApply = await Bind(service, "SELECT d.n FROM (SELECT 1 AS outer_n) l CROSS APPLY " +
+            "(SELECT s.n FROM (SELECT outer_n AS n FROM sys.objects) s) d", families: ["trace"]);
+        check(nestedApply.IsIncomplete && nestedApply.Edges.Count == 0 && nestedApply.Items.All(i => i.Origin is null),
+            "a nested derived table cannot turn a possible outer APPLY column into a physical origin");
+        var localApply = await Bind(service, "SELECT d.x FROM (SELECT object_id AS n FROM sys.objects) l CROSS APPLY " +
+            "(SELECT n AS x FROM (SELECT 1 AS n) q) d", families: ["lineage"]);
+        check(!localApply.IsIncomplete && Outputs(localApply) is [
+            { Origin: ["sys", "objects", "object_id"] }, _, { Origin: ["q", "n"] }, { Origin: ["d", "x"] }],
+            "APPLY preserves a bare column on the left and a proven local field shadowing it on the right");
         foreach (var filter in new[] { "WHERE EXISTS (SELECT 1 FROM dbo.Flags)", "HAVING EXISTS (SELECT 1 FROM dbo.Flags)" })
         {
             var filtered = await Bind(service, $"SELECT (SELECT o.Id) AS plain, (SELECT o.Id {filter}) AS uncertain FROM dbo.Orders o",

@@ -1121,6 +1121,19 @@ export class QueryHintController implements Disposable {
     return true
   }
 
+  // F1 can restore focus to Results. Hand it to the editor on invocation, never
+  // when an asynchronous answer arrives. Focus listeners may change the target.
+  private focusForInspection(slot: Slot, binding: Binding) {
+    const { documents, quickInput } = this.deps
+    const { id, model } = binding
+    if (documents.getSnapshot().activeId !== id || quickInput.visible) return false
+    const revision = slot.navigationRevision, version = model.getVersionId()
+    slot.editor.focus()
+    return slot.editor.hasTextFocus() && slot.binding === binding && this.target(id) === slot &&
+      documents.getSnapshot().activeId === id && !quickInput.visible && slot.navigationRevision === revision &&
+      model.getVersionId() === version && !this.isMuted(id)
+  }
+
   inspect(id: string, onMissing?: (reason?: string) => void) {
     const slot = this.target(id)
     if (!slot?.binding || this.isMuted(id)) return false
@@ -1142,17 +1155,7 @@ export class QueryHintController implements Disposable {
       const missingPreview = lastPreview && offset >= lastPreview.statement.end && !withinStatement(binding.model, offset, lastPreview.statement)
       const missingRun = slot.demand?.families.includes('run') && !facts.executions
       if (!covered || missingPreview || missingRun) {
-        // Like the synchronous picker, take focus on invocation (for example, F1
-        // from Results). Never reclaim it when the asynchronous answer arrives.
-        if (!editor.hasTextFocus()) {
-          const { documents, quickInput } = this.deps
-          if (documents.getSnapshot().activeId !== id || quickInput.visible) return false
-          const revision = slot.navigationRevision
-          editor.focus()
-          if (!editor.hasTextFocus() || slot.binding !== binding || this.target(id) !== slot ||
-            documents.getSnapshot().activeId !== id || quickInput.visible || slot.navigationRevision !== revision ||
-            this.service.get(binding.model, slot) !== facts) return false
-        }
+        if (!editor.hasTextFocus() && (!this.focusForInspection(slot, binding) || this.service.get(binding.model, slot) !== facts)) return false
         const request = this.service.requestFocus(binding.model, offset, slot)
         if (request) {
           this.inspectAfterFocus(slot, binding, facts, request, onMissing)
@@ -1247,6 +1250,7 @@ export class QueryHintController implements Disposable {
     if (!slot?.binding || !this.canTrace(id)) return false
     const binding = slot.binding
     if (!hasHintText(binding.model)) return false
+    if (inspect && !slot.editor.hasTextFocus() && (!this.focusForInspection(slot, binding) || !this.canTrace(id))) return false
     // An action supplement shares its items with the ordinary graph, but adding
     // trace can push that same projection past the graph limit on refresh.
     const focused = !!slot.trace.pendingCommand?.focus || !slot.demand?.families.includes('trace') &&
@@ -1442,6 +1446,13 @@ export class QueryHintController implements Disposable {
 
   private clearReveal(slot: Slot) {
     this.cancelInspection(slot)
+    // Leaving the editor cancels the deferred picker even if focus returns before
+    // the graph arrives. The trace itself can still supply highlights.
+    const command = slot.trace.pendingCommand
+    if (command?.inspect) {
+      command.inspect = false
+      command.onMissing = undefined
+    }
     const repaint = slot.reveal || slot.held
     this.release(slot)
     slot.reveal = false
