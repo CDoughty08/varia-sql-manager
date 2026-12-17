@@ -31,7 +31,7 @@ export async function gettingStartedSmoke(page, menu, application) {
   await expect(hints.getByRole('button', { name: 'All guides', exact: true })).toBeFocused()
   await expect(hints).toContainText('2 AS shelf')
   await hints.screenshot({ path: 'artifacts/query-hints-guide.png' })
-  await hints.getByRole('navigation', { name: 'Sections', exact: true }).getByRole('button', { name: 'Revisit a completed statement', exact: true }).click()
+  await hints.getByRole('navigation', { name: 'Sections', exact: true }).getByRole('button', { name: 'Revisit a completed run', exact: true }).click()
   await expect(hints).toContainText('Neither action reruns SQL.')
   await hints.screenshot({ path: 'artifacts/query-hints-run-guide.png' })
   await hints.getByRole('button', { name: 'All guides', exact: true }).click()

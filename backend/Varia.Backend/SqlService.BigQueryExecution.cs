@@ -225,6 +225,7 @@ internal sealed partial class SqlService
         RunStatement? observedStatement = null;
         QueryRunColumn[]? observedColumns = null;
         long? observedTotal = null;
+        RunObservations? observations = null;
         uint? clippedResultId = null;
         var verifiedJob = false;
         var requestedSession = false;
@@ -348,7 +349,8 @@ internal sealed partial class SqlService
                 if (sets.Count >= args.MaxResultSets) { nameBinder?.RefusedChild(child, incompleteListing, "the run kept no more result sets"); discarded++; return; }
                 var first = await ReadBigQueryChildFirstPageAsync(connection, project, child.Id, child.Location ?? location, token);
                 var childPlan = BigQueryColumnPlan.From(first.Schema, cellCaps);
-                var rows = first.TotalRows ?? 0;
+                var reportedTotal = first.TotalRows;
+                var rows = reportedTotal ?? 0;
                 if (childPlan is null)
                 {
                     nameBinder?.StopPositional("a SELECT statement returned no columns, so the place of later result sets is unknown");
@@ -365,6 +367,14 @@ internal sealed partial class SqlService
                 var left = args.MaxRows > 0 ? args.MaxRows - keptRows : long.MaxValue;
                 var childArgs = args.MaxRows <= 0 ? args : left > 0 ? args with { MaxRows = (int)left } : args with { Residence = "memory" };
                 var keptBefore = left > 0 ? 0 : keptRows;
+                if (observedEpoch is not null && !incompleteListing && sets.Count < QueryRunEvidence.MaxParts
+                    && !childPlan.TruncatedColumns && first.JobComplete && QueryRunEvidence.MatchesPage(first.Root, project, child.Id, child.Location ?? location))
+                {
+                    observations ??= new();
+                    var columns = args.RunHints?.Schema == true && childPlan.SchemaColumns <= observations.Remaining
+                        ? QueryRunEvidence.GoogleColumns(first.Schema) : null;
+                    observations.Add(sets.Count, columns, child, reportedTotal >= first.RowCount ? reportedTotal : null);
+                }
                 sets.Add(set);
                 TryAddChildTable(childTables, ref childTableBytes, sets.Count, childName, child, location, rows);
                 currentSet = set;
@@ -713,7 +723,7 @@ internal sealed partial class SqlService
                 // A script's children: the rest are read now, and the full listing decides the transaction.
                 var script = statement == "SCRIPT" || readChildren.Count > 0 || finished.Statistics?.NumChildJobs > 0;
                 isScript = script;
-                if (observedEpoch is not null && !script && finished.Statistics?.ParentJobId is null
+                if (observedEpoch is not null && finished.Statistics?.ParentJobId is null
                     && summary.UseLegacySql is not true
                     && finished.JobReference?.ProjectId == project && finished.JobReference.JobId == jobId
                     && (location is null || finished.JobReference.Location is null || finished.JobReference.Location == location)
@@ -721,7 +731,7 @@ internal sealed partial class SqlService
                     && finished.Statistics?.SessionInfo?.SessionId == session.Id
                     && (outside ? session.Id is null : session.Id is not null && (observedSession is null || observedSession == session.Id)))
                 {
-                    observedStatement = QueryRunEvidence.GoogleSql(args.Sql, statement);
+                    if (!script) observedStatement = QueryRunEvidence.GoogleSql(args.Sql, statement);
                     verifiedJob = KnownLocation(finished.JobReference.Location) is { } actual && actual == location;
                 }
                 List<BigQueryChild>? children = null;
@@ -734,6 +744,9 @@ internal sealed partial class SqlService
                     scriptListedAll = listedAll;
                     scriptListingFailed = children is null;
                     scriptHasChildren = children is { Count: > 0 };
+                    if (verifiedJob && statement == "SCRIPT" && location is not null)
+                        observedStatement = QueryRunEvidence.GoogleScript(args.Sql, project, location, jobId, finished.Statistics?.NumChildJobs,
+                            children, listedAll && children?.Count == readChildren.Count, observations);
                 }
                 if (attach is null && args.ReadOnly)
                 {
@@ -969,7 +982,7 @@ internal sealed partial class SqlService
                     && !running.Superseded && !session.ActiveCancelled && KnownDefaults())
                 {
                     // Only a verified first job created by this tab proves initially unset session variables.
-                    // Adopted sessions, scripts and queries mentioning defaults must still read those values.
+                    // Adopted sessions, unverified scripts and queries mentioning defaults must still read those values.
                     if (requestedSession && observedSession is null && session.Id is not null && verifiedJob
                         && !session.HasKnownDefaults && !defaultsUse.Mentions)
                         session.SetDefaults(null, null, false);
@@ -1022,7 +1035,7 @@ internal sealed partial class SqlService
             XactState: hasTabSession ? bqTxn.XactState : null,
             TranOpenedAt: hasTabSession ? bqTxn.TranOpenedAt : null,
             RunProof: outside || hasTabSession ? QueryRunEvidence.Finish(args, observedEpoch, observedStatement, descriptors,
-                discarded, observedColumns, verifiedJob, observedTotal, clippedResultId) : null);
+                discarded, observedColumns, verifiedJob, observations, observedTotal, clippedResultId) : null);
     }
 
     /// <summary>Polls a top-level BigQuery job for completion and its first page of rows.</summary>

@@ -48,6 +48,91 @@ function show(value: QueryRunEvidence = run, prefs: Partial<SettingsValues> = {}
 }
 
 describe('exact execution labels', () => {
+  const parts = [
+    { ...run, kind: 'select', index: 0, span: { start: 0, end: 9 }, schema: [{ type: 'int' }], elapsedMs: undefined, completedAt: undefined },
+    { ...run, kind: 'select', index: 1, truncated: true, elapsedMs: undefined, completedAt: undefined }
+  ] as const
+  const batch: QueryRunEvidence = { ...run, kind: 'batch', span: { start: 0, end }, grid: undefined, schema: undefined,
+    parts, returnedRows: 2468, retainedRows: 2468 }
+  const positionAt = (offset: number) => ({ lineNumber: offset ? 2 : 1, column: 1 })
+  it('includes the statement end at a line break and gives a directly adjacent SELECT precedence', () => {
+    const prefs = { ...off, 'textEditor.queryHints.viewResults.mode': 'statement' } as const
+    const context = { positionAt, caret: parts[0].span.end }
+    expect(show(batch, prefs, context).names).toEqual(['Result 1 · View results'])
+    const sameLine = { ...context, positionAt: (offset: number) => ({ lineNumber: 1, column: offset + 1 }) }
+    for (const after of [' ', ';', '\r', '\n']) {
+      const afterAt = (offset: number) => offset === context.caret ? after : undefined
+      expect(show(batch, prefs, { ...sameLine, afterAt }).names).toEqual(['Result 1 · View results'])
+    }
+    expect(show(batch, prefs, { ...sameLine, afterAt: () => 'S' }).names).toEqual([])
+    const adjacent = { ...batch, parts: [parts[0], { ...parts[1], span: { start: context.caret, end } }] }
+    expect(show(adjacent, prefs, context).names).toEqual(['Result 2 · View results · truncated'])
+  })
+
+  it('identifies each result, separates measured run time and independently gates batch controls', () => {
+    const base = show(batch, {}, { positionAt })
+    expect(base.names).toEqual(['Result 1 · 1,234 rows returned', 'Result 1 · View results',
+      'Result 2 · 1,234 rows returned · truncated', 'Result 2 · View results · truncated'])
+    expect(base.labels.map(item => item.line)).toEqual([1, 1, 2, 2])
+    for (const [id, value] of [['lastRun', 'Batch · Ran '], ['duration', 'Batch · 42 ms'],
+      ['rowCount', 'Batch · 2,468 rows returned'], ['viewResults', 'Batch · View results (2)']] as const) {
+      const shown = show(batch, { [`textEditor.queryHints.${id}.includeBatch`]: true }, { positionAt })
+      expect(shown.names[0].startsWith(value)).toBe(true)
+      expect(shown.names.slice(1)).toEqual(base.names)
+    }
+    expect(show(batch, { ...off, 'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.viewResults.includeBatch': true,
+      'textEditor.queryHints.viewResults.truncated': false }, { positionAt }).names).toEqual(['Batch · View results (1)', 'Result 1 · View results'])
+    expect(show(batch, { ...off, 'textEditor.queryHints.viewResults.mode': 'statement' }, { positionAt }).names)
+      .toEqual(['Result 2 · View results · truncated'])
+    expect([...(runOverlay(facts, batch)?.keys() ?? [])]).toEqual([1, 3])
+  })
+
+  it('applies detailed results labels to the whole-run picker and each retained grid', () => {
+    const prefs = { ...off, 'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.viewResults.includeBatch': true } as const
+    const script: QueryRunEvidence = { ...batch, provider: 'bigquery', parts: parts.map(part => ({ ...part, provider: 'bigquery' })) }
+    for (const [value, group] of [[batch, 'Batch'], [script, 'Script']] as const) {
+      for (const detail of [{ 'textEditor.queryHints.viewResults.detail': 'detailed' }, { 'textEditor.queryHints.appearance.statementDensity': 'full' }] as const) {
+        expect(show(value, { ...prefs, ...detail }, { positionAt }).names).toEqual([
+          group + ' · View retained results (2)', 'Result 1 · View retained results', 'Result 2 · View retained results · truncated'
+        ])
+      }
+    }
+  })
+
+  it('labels plans and history once per run without treating their IDs as result indexes', () => {
+    const action = vi.fn(() => 0)
+    const prefs = { ...off, 'environment.queryHistory.enabled': true, 'textEditor.queryHints.viewHistory.mode': 'always',
+      'textEditor.queryHints.viewPlan.mode': 'always', 'textEditor.queryHints.viewResults.mode': 'always' } as const
+    const captured = { ...batch, historyId: 'entry', parts: undefined, plans: [{ ...plan, wholeRun: true }] }
+    expect(show(captured, prefs, { positionAt, action }).names).toEqual(['Batch · View actual plan 1'])
+    expect(action.mock.calls).toEqual([['viewPlan', plan.id]])
+    action.mockClear()
+    const saved = { ...batch, historyId: 'entry' }
+    expect(show(saved, { ...prefs, 'textEditor.queryHints.viewHistory.includeBatch': true }, { positionAt, action }).names)
+      .toEqual(['Batch · View in history', 'Result 1 · View results', 'Result 2 · View results · truncated'])
+    expect(action.mock.calls).toEqual([['viewHistory', undefined], ['viewResults', 0], ['viewResults', 1]])
+  })
+
+  it('shows a verified child count even when its sibling and script totals are unknown', () => {
+    const script: QueryRunEvidence = { ...batch, provider: 'bigquery', returnedRows: undefined, retainedRows: undefined,
+      parts: parts.map(part => ({ ...part, provider: 'bigquery', returnedRows: undefined, retainedRows: undefined,
+        remoteRows: part.index === 1 ? 100 : undefined })) }
+    const prefs = { ...off, 'textEditor.queryHints.rowCount.mode': 'always', 'textEditor.queryHints.rowCount.includeBatch': true } as const
+    expect(show(script, prefs, { positionAt }).names).toEqual(['Result 2 · 100 rows in BigQuery · truncated'])
+    expect(show(script, { ...prefs, 'textEditor.queryHints.rowCount.truncated': false }, { positionAt }).names).toEqual([])
+  })
+
+  it('keeps child jobs independently switchable and dispatches by result index', () => {
+    const script: QueryRunEvidence = { ...batch, provider: 'bigquery', job: { ...job, script: true },
+      parts: parts.map(part => ({ ...part, provider: 'bigquery', job: { ...job, jobId: 'child_' + part.index, parentJobId: job.jobId } })) }
+    const prefs = { ...off, 'textEditor.queryHints.viewJob.mode': 'always' } as const
+    const action = vi.fn(() => 0)
+    expect(show(script, { ...prefs, 'textEditor.queryHints.viewJob.children': true }, { positionAt, action }).names)
+      .toEqual(['Script · View job', 'Result 1 · View job', 'Result 2 · View job'])
+    expect(action.mock.calls).toEqual([['viewJob', undefined], ['viewJob', 0], ['viewJob', 1]])
+    expect(show(script, { ...prefs, 'textEditor.queryHints.viewJob.children': false }, { positionAt }).names).toEqual(['Script · View job'])
+  })
+
   it('gates capture and schema independently of result navigation or local inference', () => {
     const sql: HintView = { provider: 'sqlserver' }
     expect(runOptions(settings(off), sql)).toEqual({ enabled: false, schema: false })
@@ -261,7 +346,8 @@ describe('run-only editor lifetime', () => {
     const events = new EventBus()
     const quickInput = new QuickInputService({ capture: () => null, restore: vi.fn() })
     const listen = { subscribe: () => () => {} }
-    const queryHints = vi.fn(), tab = 'query'
+    const queryHints = vi.fn(), notify = vi.fn(), tab = 'query'
+    let activeId = tab
     const doc = { id: tab, provider: 'sqlserver' }
     let values = settings({ ...off, 'textEditor.queryHints.lastRun.mode': 'always',
       'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.typingPause': 100 })
@@ -283,13 +369,13 @@ describe('run-only editor lifetime', () => {
     const controller = new QueryHintController({
       describeOutput: { ...listen, invalidate: vi.fn(), available: () => false, evidence: () => undefined, dispose: vi.fn() },
       monaco, events, quickInput, runs, commands: () => ({ execute }), connections: listen, objectSearch: listen,
-      notifications: { notify: vi.fn() }, editorPeek: { cancelHover: vi.fn() },
+      notifications: { notify }, editorPeek: { cancelHover: vi.fn() },
       sqlLanguage: { ...listen, queryHints, onForegroundChange: () => () => {}, isForegroundBusy: () => false,
         hintBinding: () => ({ documentId: tab, key: 'sql', context: { providerId: doc.provider }, epoch: 1 }) },
       queries: { ...listen, executionVersion: () => 1, sessionLocation: () => 'US', getSnapshot: () => ({}) },
       backend: { ...listen, getSnapshot: () => ({ state: { status: 'ready', generation: 3 } }) },
       settings: { ...listen, getSnapshot: () => ({ values, revision: 1 }), get: (key: keyof SettingsValues) => values[key] },
-      documents: { ...listen, get: () => doc, activeEditors: () => [editor], getSnapshot: () => ({ activeId: tab }) },
+      documents: { ...listen, get: () => doc, activeEditors: () => [editor], getSnapshot: () => ({ activeId }) },
       editorGroups: { ...listen, groupOf: () => ({ active: tab, id: 'group' }) },
       workspace: { ...listen, sqlHidden: { hidden: () => false } }, panes: { ...listen, getSnapshot: () => ({ editor: true }) }
     } as unknown as ConstructorParameters<typeof QueryHintController>[0])
@@ -334,6 +420,29 @@ describe('run-only editor lifetime', () => {
     await tick()
     expect(inspect()).toEqual(['Ran 3 minutes ago'])
     quickInput.hide('cancel')
+    values = settings({ ...off, 'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.viewResults.includeBatch': true })
+    const pair: QueryRunEvidence = { ...run, kind: 'batch', grid: undefined, span: { start: 0, end },
+      parts: [{ ...run, span: { start: 0, end: 9 }, kind: 'select', index: 0 }, { ...run, kind: 'select', index: 1 }] }
+    publish(pair)
+    await tick()
+    const batchPicker = () => {
+      quickInput.accept(inspect().indexOf('Batch · View results (2)'))
+      expect(quickInput.getSnapshot().rows.map(row => row.item.label)).toEqual(['Result 1', 'Result 2'])
+    }
+    observer = undefined
+    batchPicker()
+    quickInput.accept(1)
+    expect(openGrid).toHaveBeenLastCalledWith(tab, 'one', expect.any(Function), 1)
+    const calls = openGrid.mock.calls.length
+    await tick()
+    batchPicker()
+    publish({ ...pair, parts: [] })
+    expect(quickInput.visible).toBe(false)
+    expect(openGrid).toHaveBeenCalledTimes(calls)
+    values = settings({ ...off, 'textEditor.queryHints.lastRun.mode': 'always',
+      'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.typingPause': 100 })
+    publish({ ...run, grid: undefined })
+    await tick()
     controller.toggleMute(tab)
     expect(controller.inspect(tab)).toBe(false)
     expect(controller.runOptions(tab).enabled).toBe(false)
@@ -388,12 +497,18 @@ describe('run-only editor lifetime', () => {
     await tick()
     expect(controller.setMode(tab, 'viewPlan', 'always')).toBe(false)
     expect(inspect()).toEqual(['View job'])
+    openJob.mockResolvedValueOnce(false)
     quickInput.accept(0)
     expect(openJob).toHaveBeenCalledWith(tab, 'one', expect.any(Function))
     const permitted = openJob.mock.calls[0][2]
     expect(permitted()).toBe(true)
+    // A pending job may park this editor to navigate. A failure must not interrupt a different tab.
+    activeId = 'other'
     slot.setVisible(false)
     expect(permitted()).toBe(true)
+    await tick()
+    expect(notify).not.toHaveBeenCalled()
+    activeId = tab
     slot.setVisible(true)
     await tick()
     inspect()

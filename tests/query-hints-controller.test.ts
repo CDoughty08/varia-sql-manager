@@ -123,7 +123,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: { te
   const runChanged = signal()
   let run: QueryRunEvidence | undefined
   const notify = vi.fn()
-  const openRun = async (_id: string, _query: string, allowed: () => boolean) => allowed()
+  const openRun = async (_id: string, _query: string, allowed: () => boolean, _index?: number) => allowed()
   const runs = {
     evidence: () => run, optionsChanged: vi.fn(),
     openHistory: vi.fn(async (_tab: string, _queryId: string, allowed: () => boolean) => allowed()),
@@ -1923,6 +1923,180 @@ describe('editor query hints', () => {
     await tick()
     expect(queries.execute).not.toHaveBeenCalled()
     expect(peek).toHaveBeenCalledOnce()
+  })
+
+  it.each(['sqlserver', 'bigquery'] as const)('keeps the accepted %s history click through a late graph and label refresh', async provider => {
+    const { slot, controller, doc, editor, documents, evidenceChanged, queryHints, publishRun, runs } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
+      'textEditor.queryHints.describeSchema.mode': 'always', 'textEditor.queryHints.viewHistory.mode': 'always',
+      'environment.queryHistory.enabled': true
+    }, 1, { text, graph, connected: true })
+    doc.provider = provider
+    publishRun({ queryId: 'captured', provider, kind: 'select', span: { start: 0, end: text.length },
+      completedAt: Date.now(), elapsedMs: 42, truncated: false, historyId: crypto.randomUUID() })
+    slot.setVisible(true)
+    await tick(50)
+    expect(queryHints).not.toHaveBeenCalled()
+    const click = () => {
+      const buttons = editor.getContainerDomNode().querySelectorAll<HTMLButtonElement>('.query-hint-action')
+      const history = Array.from(buttons).filter(button => button.textContent === 'View in history')
+      expect(history).toHaveLength(1)
+      history[0].click()
+    }
+    // The history service checks the permission again after both list and detail reads.
+    let finish!: () => void
+    runs.openHistory.mockImplementationOnce(async (_tab, _query, current) => {
+      await new Promise<void>(resolve => { finish = resolve })
+      return current()
+    })
+    click()
+    expect(runs.openHistory).toHaveBeenCalledExactlyOnceWith(tab, 'captured', expect.any(Function))
+    const allowed = runs.openHistory.mock.calls[0][2]
+    await tick()
+    expect(queryHints).toHaveBeenCalledOnce()
+    expect(allowed()).toBe(true)
+    if (provider === 'bigquery') evidenceChanged.emit(tab)
+    else documents.notify() // Queue Describe availability without changing the editor.
+    expect(allowed()).toBe(true)
+    await tick()
+    finish()
+    await expect(runs.openHistory.mock.results[0].value).resolves.toBe(true)
+    documents.notify()
+    click()
+    expect(runs.openHistory).toHaveBeenCalledTimes(2)
+    editor.setPosition({ lineNumber: 1, column: 2 })
+    expect(runs.openHistory.mock.calls[1][2]()).toBe(false)
+    await tick()
+    click()
+    controller.toggleReveal(tab)
+    expect(runs.openHistory.mock.calls[2][2]()).toBe(false)
+  })
+
+  it.each([
+    { jobLabel: 'Script · View job', part: undefined, cancel: false },
+    { jobLabel: 'Result 1 · View job', part: 0, cancel: true }
+  ])('supersedes a pending $jobLabel when the script results picker opens', async ({ jobLabel, part, cancel }) => {
+    const sql = 'SELECT 10;\r\nSELECT 20;'
+    const provider = 'bigquery' as const
+    const sample = queryHintGraphSchema(sql).parse({ provider, items: [], edges: [], isIncomplete: false, reasons: [] })
+    const { slot, controller, doc, quickInput, publishRun, runs, notify } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.viewJob.mode': 'always',
+      'textEditor.queryHints.viewJob.children': true, 'textEditor.queryHints.viewJob.showJobId': false,
+      'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.viewResults.includeBatch': true
+    }, 1, { text: sql, graph: sample, connected: true })
+    doc.provider = provider
+    const identity = { queryId: 'batch', provider, truncated: false }
+    const ref = { connectionId: doc.connectionId!, project: 'sales-demo', location: 'US' }
+    slot.setVisible(true)
+    publishRun({ ...identity, kind: 'batch', span: { start: 0, end: sql.length }, completedAt: Date.now(), elapsedMs: 63,
+      job: { ...ref, jobId: 'parent', script: true },
+      parts: [0, sql.lastIndexOf('SELECT')].map((start, index) => ({
+        ...identity, index, kind: 'select', span: { start, end: start + 10 },
+        job: { ...ref, jobId: 'child_' + index, parentJobId: 'parent' },
+        grid: { entryKey: 'grid-' + index, generation: 1, resultId: index + 1 }
+      })) })
+    await tick()
+    const activate = (label: string) => {
+      expect(controller.inspect(tab)).toBe(true)
+      const index = quickInput.getSnapshot().rows.findIndex(row => row.item.label === label)
+      expect(index).toBeGreaterThanOrEqual(0)
+      quickInput.accept(index)
+    }
+    let finish!: () => void
+    runs.openJob.mockImplementationOnce(async (_id, _query, allowed) => {
+      await new Promise<void>(resolve => { finish = resolve })
+      return allowed()
+    })
+    activate(jobLabel)
+    const first = runs.openJob.mock.calls[0]
+    expect(first[3]).toBe(part)
+    expect(first[2]()).toBe(true)
+    activate('Script · View results (2)')
+    const { session, rows } = quickInput.getSnapshot()
+    expect(rows.map(row => row.item.label)).toEqual(['Result 1', 'Result 2'])
+    // The picker owns the new click immediately, even if the user later presses Escape.
+    expect(first[2]()).toBe(false)
+    if (cancel) quickInput.hide('cancel')
+    finish()
+    await expect(runs.openJob.mock.results[0].value).resolves.toBe(false)
+    await tick()
+    expect(notify).not.toHaveBeenCalled()
+    expect(runs.openGrid).not.toHaveBeenCalled()
+    if (cancel) {
+      expect(quickInput.visible).toBe(false)
+      return
+    }
+    expect(quickInput.getSnapshot()).toMatchObject({ visible: true, session })
+    quickInput.accept(1, session)
+    expect(runs.openGrid).toHaveBeenCalledWith(tab, 'batch', expect.any(Function), 1)
+    await expect(runs.openGrid.mock.results[0].value).resolves.toBe(true)
+  })
+
+  it.each(['sqlserver', 'bigquery'] as const)('keeps the %s result picker tied to the run through graph and history updates', async provider => {
+    const sql = 'SELECT 10;\r\nSELECT 20;'
+    const sample = queryHintGraphSchema(sql).parse({ provider, items: [], edges: [], isIncomplete: false, reasons: [] })
+    const { slot, controller, doc, editor, quickInput, queryHints, publishRun, runs, settings, evidenceChanged } = fixture({
+      'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.outputType.mode': 'always',
+      'textEditor.queryHints.viewResults.mode': 'always', 'textEditor.queryHints.viewResults.includeBatch': true,
+      'environment.queryHistory.enabled': true, 'textEditor.queryHints.viewHistory.mode': 'always',
+      'textEditor.queryHints.viewHistory.includeBatch': true
+    }, 1, { text: sql, graph: sample })
+    doc.provider = provider
+    const identity = { queryId: 'batch', provider, truncated: false }
+    const batch: QueryRunEvidence = { ...identity, kind: 'batch', span: { start: 0, end: sql.length }, completedAt: Date.now(), elapsedMs: 63,
+      parts: [0, sql.lastIndexOf('SELECT')].map((start, index) => ({
+        ...identity, index, kind: 'select', span: { start, end: start + 10 },
+        grid: { entryKey: 'grid-' + index, generation: 1, resultId: index + 1 }
+      })) }
+    publishRun(batch)
+    // On return from history, retained links are present before the first language response.
+    slot.setVisible(true)
+    await tick(50)
+    expect(queryHints).not.toHaveBeenCalled()
+    const open = () => {
+      expect(controller.inspect(tab)).toBe(true)
+      const label = (provider === 'sqlserver' ? 'Batch' : 'Script') + ' · View results (2)'
+      quickInput.accept(quickInput.getSnapshot().rows.findIndex(r => r.item.label === label))
+      expect(quickInput.getSnapshot().rows.map(r => r.item.label)).toEqual(['Result 1', 'Result 2'])
+      return quickInput.getSnapshot().session
+    }
+    const session = open()
+    await tick()
+    expect(queryHints).toHaveBeenCalledOnce()
+    expect(quickInput.getSnapshot()).toMatchObject({ visible: true, session })
+    if (provider === 'bigquery') evidenceChanged.emit(tab)
+    // Recording finishes after the picker opens. It adds a receipt but keeps every grid.
+    publishRun({ ...batch, historyId: crypto.randomUUID() })
+    await tick()
+    expect(quickInput.getSnapshot()).toMatchObject({ visible: true, session })
+    quickInput.accept(1)
+    expect(runs.openGrid).toHaveBeenCalledWith(tab, 'batch', expect.any(Function), 1)
+    await expect(runs.openGrid.mock.results[0].value).resolves.toBe(true)
+    await tick()
+    const superseded = open()
+    const next = { ...batch, queryId: 'new-run' }
+    publishRun(next)
+    expect(quickInput.visible).toBe(false)
+    await tick()
+    const replacement = open()
+    quickInput.accept(1, superseded)
+    expect(quickInput.getSnapshot()).toMatchObject({ visible: true, session: replacement })
+    expect(runs.openGrid).toHaveBeenCalledOnce()
+    publishRun({ ...next, parts: next.parts?.map(part => ({ ...part, grid: { ...part.grid!, entryKey: 'new-' + part.index } })) })
+    expect(quickInput.visible).toBe(false)
+    await tick()
+    const previous = editor.getPosition()!
+    const retired = open()
+    editor.setPosition({ lineNumber: 2, column: 1 })
+    editor.setPosition(previous)
+    expect(quickInput.visible).toBe(false)
+    await tick()
+    const fresh = open()
+    quickInput.accept(1, retired)
+    expect(quickInput.getSnapshot()).toMatchObject({ visible: true, session: fresh })
+    settings.set({ 'textEditor.queryHints.viewResults.includeBatch': false })
+    expect(quickInput.visible).toBe(false)
+    expect(runs.openGrid).toHaveBeenCalledOnce()
   })
 
   it('preserves a resolved wildcard on estimate refresh and evicts its mapping with the local graph', async () => {

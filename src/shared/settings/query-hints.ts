@@ -230,10 +230,8 @@ export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTar
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.describeSchema.scope',
-  'textEditor.queryHints.lastRun.includeBatch', 'textEditor.queryHints.duration.includeBatch',
-  'textEditor.queryHints.rowCount.includeBatch', 'textEditor.queryHints.viewResults.includeBatch',
   'textEditor.queryHints.viewPlan.bigquery.mode', 'textEditor.queryHints.viewPlan.children',
-  'textEditor.queryHints.viewPlan.showJobId', 'textEditor.queryHints.viewJob.children',
+  'textEditor.queryHints.viewPlan.showJobId',
   'textEditor.queryHints.appearance.hideEditing',
   'textEditor.queryHints.trace.priority'
 ])

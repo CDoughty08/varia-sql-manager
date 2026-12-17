@@ -1042,10 +1042,21 @@ server changes, or it is lost.
   the renderer separates it from ordinary result events and query history.
   When the grid omits columns, a BigQuery SELECT with a verified `resultId` carries `columnsTruncated: true`
   and no `schema`. This flag is independent of job location, row totals and `truncatedCells` on the descriptor.
-  BigQuery marks a reported first-page total matching the result descriptor with `totalVerified: true`.
-  A fallback page length cannot establish that total. BigQuery can mark a verified top-level run with
-  `jobVerified: true`. Following its link calls
+  For a verified SELECT sequence, `kind: "batch"` adds `batches`. A BigQuery script requires
+  `batches: 1` and `jobVerified: true` on the parent even when child details are unavailable.
+  Optional `parts` lists all matched results in source order. Each has `start`, `end`, zero-based grid
+  `index`, one-based `batchNumber`, output `width`, `resultId`, optional `schema` and, for BigQuery,
+  the verified child `jobId`. At most 16 parts share the same 256-column allowance. Child IDs are
+  unique within the verified parent project and location. Exact job pages, complete child coverage
+  and unique top-level source frames are required. A missing parts list permits no aggregate or grid
+  inference. Named result markers play no role in this mapping.
+  BigQuery marks a single SELECT result or an individual script part with `totalVerified: true`
+  only when that job's first page reports a total covering its rows and matching the same grid's
+  `rowsTotal` and `rowsRead`. A fallback page length cannot establish a total. The flag is independent
+  of schema capture and absent on script parents. The renderer sums only fully verified totals.
+  BigQuery can mark a verified top-level run with `jobVerified: true`. Following its link calls
   `bigquery.jobs.get` and requires `job.referenceVerified: true` plus the same project, location and job ID.
+  A child link requires a SELECT with the exact parent ID. A script link requires a top-level SCRIPT.
   A saved Query History entry supplies only its opaque row ID to the hint. The dispatch ID stays in the renderer.
   On a click, `varia:query-history-list` accepts an optional exact `entryId` UUID filter with `limit: 1` before
   reading the matching entry. Hints never search saved SQL.

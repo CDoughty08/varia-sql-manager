@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
-using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Varia.Backend.BigQuery;
 
 namespace Varia.Backend;
@@ -13,11 +12,12 @@ internal sealed record QueryRunHints(string Session, bool Schema, string? Contex
 internal sealed record QueryRunColumn(int Ordinal, string? Name, string? Type, bool? Nullable);
 internal sealed record QueryRunProof(string QueryId, string Session, string ContextEpoch, string Kind, int Start, int End,
     uint? ResultId = null, QueryRunColumn[]? Schema = null, bool? JobVerified = null, bool? TotalVerified = null,
-    bool? ColumnsTruncated = null);
-internal sealed record RunStatement(string Kind, int Start, int End, int? Width = null);
+    int? Batches = null, QueryRunPart[]? Parts = null, bool? ColumnsTruncated = null);
+internal sealed record RunStatement(string Kind, int Start, int End, int? Width = null,
+    int Batches = 1, RunProjection[]? Projections = null);
 
 /// <summary>The completed run is authoritative. No description calls, probes, row reads or text matching across runs.</summary>
-internal static class QueryRunEvidence
+internal static partial class QueryRunEvidence
 {
     // Even with six JSON bytes per name character, 256 * (128 * 6 + 40 type bytes + 80 field bytes)
     // plus a bounded envelope fits the 256 KiB metadata allowance. No composite or arbitrary type strings.
@@ -26,7 +26,7 @@ internal static class QueryRunEvidence
     internal static string? Begin(QueryArgs args, bool established, string? epoch)
     {
         if (args.RunHints is not { Session.Length: > 0 and <= 7 } hints || hints.ContextEpoch is { Length: not 36 } || args.Parameters is not null || args.Preview is not null
-            || args.Sql.Length > ResultNames.MaxParseChars || args.LineMap is { Count: > 1 }) return null;
+            || args.Sql.Length > ResultNames.MaxParseChars || args.LineMap is { Count: > QueryMessages.MaxLineMapSegments }) return null;
         return hints.Session switch
         {
             "initial" when !established && !args.NoSession && hints.ContextEpoch is null => Guid.NewGuid().ToString(),
@@ -38,24 +38,10 @@ internal static class QueryRunEvidence
 
     internal static async Task<RunStatement?> SqlAsync(string sql, List<SqlBatch> batches, CancellationToken token)
     {
-        if (batches is not [{ RepeatCount: 1, ParenDepth: <= ResultNames.MaxParenDepth } batch]
-            || batch.Sql != sql || sql.Length > ResultNames.MaxParseChars || token.IsCancellationRequested) return null;
+        if (batches.Count is < 1 or > MaxParts || sql.Length > ResultNames.MaxParseChars || token.IsCancellationRequested) return null;
         try
         {
-            return await ResultNames.OnParseThreadAsync<RunStatement?>(() =>
-            {
-                using var reader = new StringReader(sql);
-                var fragment = new TSql180Parser(initialQuotedIdentifiers: true).Parse(reader, out var errors);
-                if (errors.Count != 0 || token.IsCancellationRequested
-                    || fragment is not TSqlScript { Batches: [{ Statements: [var only] }] }) return null;
-                var start = only.StartOffset;
-                var end = start + only.FragmentLength;
-                if (only is InsertStatement or UpdateStatement or DeleteStatement or MergeStatement)
-                    return new("dml", start, end);
-                if (only is not SelectStatement { QueryExpression: QuerySpecification { ForClause: null } }
-                    || ResultNames.Classify(only) is not (StatementClass.One, var width, _)) return null;
-                return new("select", start, end, width);
-            }, token).ConfigureAwait(false);
+            return await ResultNames.OnParseThreadAsync(() => ParseBatches(sql, batches, token), token).ConfigureAwait(false);
         }
         catch (Exception) { return null; } // An optional parse can never change a completed execution.
     }
@@ -73,26 +59,37 @@ internal static class QueryRunEvidence
     }
 
     internal static QueryRunProof? Finish(QueryArgs args, string? epoch, RunStatement? statement, List<ResultDescriptor> sets,
-        int discarded, QueryRunColumn[]? columns, bool verifiedJob = false, long? reportedTotal = null, uint? clippedResultId = null)
+        int discarded, QueryRunColumn[]? columns, bool verifiedJob = false, RunObservations? observations = null,
+        long? reportedTotal = null, uint? clippedResultId = null)
     {
         if (args.RunHints is not { } hints || epoch is null || statement is null || statement.Start < 0
             || statement.End > args.Sql.Length || statement.End <= statement.Start) return null;
         var proof = new QueryRunProof(args.QueryId, hints.Session, epoch, statement.Kind, statement.Start, statement.End,
             JobVerified: verifiedJob ? true : null);
+        if (statement.Kind == "batch")
+        {
+            // A successful whole-run timestamp is independent of the more demanding per-statement mapping.
+            var parts = discarded == 0 && !args.DiscardResults && !args.IncludeActualPlan && !args.IncludeLivePlan
+                ? VerifiedParts(statement, sets, hints.Schema, observations, verifiedJob) : null;
+            return proof with { Batches = statement.Batches, Parts = parts };
+        }
         // DML can return rows through OUTPUT or a trigger. Its execution summary never implies a result link.
         if (statement.Kind != "select" || discarded != 0 || args.DiscardResults
-            || sets is not [{ Index: 0, Kind: "rows", State: "complete", Incomplete: false, BatchNumber: 1, Iteration: 1 } result]
+            || sets is not [{ Index: 0, ResultId: > 0, Kind: "rows", State: "complete", Incomplete: false, BatchNumber: 1, Iteration: 1 } result]
             || result.Columns.Count == 0 || statement.Width is { } width && result.Columns.Count != width) return proof;
         // Exactly one SELECT and one data set prove the grid. Require uninterrupted provider ordinals for each observed facet.
         var clipped = result.ResultId > 0 && result.ResultId == clippedResultId;
         var schema = !clipped && hints.Schema && columns is { Length: > 0 and <= MaxColumns } && columns.Length == result.Columns.Count
             && !columns.Where((column, i) => column?.Ordinal != i + 1).Any() ? columns : null;
-        // The descriptor can fall back to the first page's length when BigQuery omits the total.
-        var totalVerified = reportedTotal is >= 0 and <= BigQueryLimits.MaxSafeInteger && reportedTotal == result.RowsTotal
-            && reportedTotal == result.RowsRead && result.RowsStored <= result.RowsRead && result.RowsAvailable <= result.RowsRead;
-        return proof with { ResultId = result.ResultId, Schema = schema, TotalVerified = totalVerified ? true : null,
+        return proof with { ResultId = result.ResultId, Schema = schema, TotalVerified = VerifiedTotal(result, reportedTotal),
             ColumnsTruncated = clipped ? true : null };
     }
+
+    // The descriptor can fall back to the first page's length when BigQuery omits the total.
+    private static bool? VerifiedTotal(ResultDescriptor result, long? reportedTotal) =>
+        reportedTotal is >= 0 and <= BigQueryLimits.MaxSafeInteger && reportedTotal == result.RowsTotal
+        && reportedTotal == result.RowsRead && result.RowsStored <= result.RowsRead && result.RowsAvailable <= result.RowsRead
+            ? true : null;
 
     // Match the receipt schema exactly. Unlike a hint label, a column name can consist entirely of spaces.
     private static string? Name(string? name)

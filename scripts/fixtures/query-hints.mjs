@@ -1,8 +1,8 @@
 import { expect } from './smoke.mjs'
-import { conversionSql, cteInput, cteOutput, fullKeySample, googleStarSample, groupedSample, hintInsert, hintJob, hintRead, hintSamples, hintWrite, implicitSample, keySample, importSample, inferenceSample, inspectionSample, namedSample, nestedSample, scopeSample, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
+import { conversionSql, cteInput, cteOutput, fullKeySample, googleStarSample, groupedSample, hintBatch, hintInsert, hintJob, hintRead, hintSamples, hintWrite, implicitSample, keySample, importSample, inferenceSample, inspectionSample, namedSample, nestedSample, scopeSample, scriptJob, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus, peekCard,
-  gridCell, hideOutput, messages, movePane, outputPane, pane, queryHintHistory, queryHintPlanHistory, queryHintJobDetails, resultGrid, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
+  gridCell, hideOutput, liveGrid, messages, movePane, outputPane, pane, queryHintHistory, queryHintPlanHistory, queryHintJobDetails, queryHintJobStatements, resultGrid, resultTab, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryTraceHighlights,
   queryRunCost, queryRunReview,
   quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice
 } from './ui.mjs'
@@ -145,9 +145,9 @@ const imagePath = name => 'artifacts/query-hints-' + name + '.png'
 const labels = page => queryHintLabels(page)
 const option = (page, label) => quickInputRows(page).filter({ hasText: label })
 
-async function captureEditor(page, name, height = 170) {
+async function captureEditor(page, name, height = 170, width = 720) {
   const box = await editorSurface(page).boundingBox()
-  await page.screenshot({ path: imagePath(name), clip: { ...box, width: Math.min(box.width, 720), height: Math.min(box.height, height) } })
+  await page.screenshot({ path: imagePath(name), clip: { ...box, width: Math.min(box.width, width), height: Math.min(box.height, height) } })
 }
 
 // Reopening Query Editor can leave half the window for SQL. Give the statement
@@ -304,6 +304,22 @@ async function configure(page, application, failures) {
   await expect(ui.control('ctePreview.rows')).toHaveValue('100')
   await ui.control('ctePreview.rows').focus()
   await capture('cte-preview')
+  const wholeRun = ui.control('viewHistory.includeBatch')
+  await wholeRun.check()
+  await expect(wholeRun).toBeChecked()
+  await capture('history-batch')
+  await wholeRun.uncheck()
+  const planKind = ui.control('viewPlan.kind')
+  await planKind.selectOption('actual')
+  await expect(planKind).toHaveValue('actual')
+  await planKind.focus()
+  await capture('plan-kind')
+  await planKind.selectOption('both')
+  const children = ui.control('viewJob.children')
+  await children.uncheck()
+  await expect(children).not.toBeChecked()
+  await capture('job-children')
+  await children.check()
   await move('appearance', 'Appearance')
   await ui.control('appearance.align').check()
   await expect(ui.control('appearance.maxGap')).toBeEnabled()
@@ -317,6 +333,12 @@ async function configure(page, application, failures) {
   await expect(ui.control('outputType.sqlserver.mode')).toHaveAttribute('aria-description', /Always \(provider override\)/)
   await capture('sqlserver')
   await ui.control('outputType.sqlserver.mode').selectOption('inherit')
+  const planOverride = ui.control('viewPlan.sqlserver.mode')
+  await planOverride.selectOption('always')
+  await expect(planOverride).toHaveAttribute('aria-description', /Always \(provider override\)/)
+  await planOverride.focus()
+  await capture('plan-sqlserver')
+  await planOverride.selectOption('inherit')
   await move('bigquery', 'BigQuery overrides')
   await ui.control('outputType.bigquery.mode').selectOption('always')
   await capture('bigquery')
@@ -587,6 +609,20 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     window.varia.updateSettings({ 'environment.queryHistory.enabled': value }), enabled)).toMatchObject({ ok: true })
   // This smoke owns a disposable profile and uses only the synthetic SQL samples.
   const closeTab = () => page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
+  const openHistory = async (label, sql, name) => {
+    await shows(label).click()
+    const history = queryHintHistory(page)
+    await expect(history.getByRole('button', { name: 'Show all entries' })).toBeVisible()
+    const entries = history.getByRole('listbox', { name: 'Query history entries', exact: true })
+    const selected = entries.getByRole('option', { selected: true })
+    await expect(selected).toHaveCount(1)
+    await expect(selected).toContainText(sql.replace(/\s+/g, ' '))
+    await page.screenshot({ path: imagePath(provider + '-' + name) })
+    await closeTab()
+    await expect(history).toBeHidden()
+    await recording(null)
+    await expect(shows('View in history')).toHaveCount(0)
+  }
   const openPlan = async kind => {
     const link = shows('View ' + kind + ' plan')
     await expect(link).toBeVisible()
@@ -616,17 +652,8 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
   expect((await languageCalls('query.execute')).at(-1).params.runHints).toMatchObject({ session: 'reuse', schema: true })
   await hide()
   await expect(shows('View in history')).toBeVisible()
-  await captureEditor(page, provider + '-last-run')
-  await shows('View in history').click()
-  const history = queryHintHistory(page)
-  await expect(history.getByRole('button', { name: 'Show all entries' })).toBeVisible()
-  const entries = history.getByRole('listbox', { name: 'Query history entries', exact: true })
-  await expect(entries.getByRole('option', { selected: true })).toHaveCount(1)
-  await page.screenshot({ path: imagePath(provider + '-history') })
-  await closeTab()
-  await expect(history).toBeHidden()
-  await recording(null)
-  await expect(shows('View in history')).toHaveCount(0)
+  await captureEditor(page, provider + '-last-run', 170, 940)
+  await openHistory('View in history', original, 'history')
   if (!big) {
     await openPlan('actual')
     await palette(page, 'Include Actual Execution Plan')
@@ -645,6 +672,7 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     await shows('View job').click()
     await expect(queryHintJobDetails(page)).toContainText(hintJob.jobId)
     await expect(queryHintJobDetails(page)).toContainText('orders')
+    await expect(gridCell(liveGrid(page, 'Jobs'), 0, 1)).toHaveText(hintJob.jobId)
     await page.screenshot({ path: imagePath('bigquery-view-job') })
     const lookups = (await languageCalls('bigquery.jobs.get')).slice(jobs)
     expect(lookups).toHaveLength(1)
@@ -685,11 +713,83 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     expect(await languageCalls('plans.estimate')).toHaveLength(estimates + 1)
     if (await outputPane(page).isVisible()) await hide()
   }
-  await settings(page, { enabled: false, resultSchema: null, ...Object.fromEntries(Object.keys(modes).map(key => [key, null])) })
+  const batch = { 'duration.includeBatch': true, 'viewResults.includeBatch': true, 'viewHistory.includeBatch': true, 'viewJob.children': false }
+  // A restored half-width editor folds script history and child jobs into overflow. Make room to test
+  // the children setting independently of how many buttons the editor can fit.
+  await recording(true)
+  await settings(page, batch)
+  await pasteScript(page, mod, hintBatch[provider])
+  await execute()
+  const group = big ? 'Script' : 'Batch'
+  await expect(shows(group + ' · 63 ms')).toBeVisible()
+  await expect(shows('Result 1 · View results')).toBeVisible()
+  await expect(shows('Result 2 · View results')).toBeVisible()
+  await expect(shows('Ran just now')).toHaveCount(0)
+  await hide()
+  if (big) {
+    await expect(shows('Script · View job')).toBeVisible()
+    await expect(queryHintOverflow(page)).toHaveCount(0)
+    await expect(shows('Result 1 · View job')).toHaveCount(0)
+    await expect(shows('Result 2 · View job')).toHaveCount(0)
+    await settings(page, { 'viewJob.children': true })
+    await expect(shows('Result 1 · View job')).toBeVisible()
+    await expect(shows('Result 2 · View job')).toBeVisible()
+    await expect(queryHintOverflow(page)).toHaveCount(0)
+  }
+  const historyLink = group + ' · View in history'
+  await expect(shows(historyLink)).toBeVisible()
+  await captureEditor(page, provider + '-batch', 170, big ? 940 : 720)
+  await openHistory(historyLink, hintBatch[provider], 'batch-history')
+  await shows(group + ' · View results (2)').click()
+  await expect(quickInputRows(page)).toHaveCount(2)
+  await quickInput(page).screenshot({ path: imagePath(provider + '-batch-grids') })
+  await option(page, 'Result 1').click()
+  await expect(resultTab(page, 'Result 1')).toHaveAttribute('aria-selected', 'true')
+  await expect(gridCell(resultGrid(page, 'Result 1'), 0, 0)).toHaveText('10')
+  await hide()
+  await shows('Result 2 · View results').click()
+  await expect(resultTab(page, 'Result 2')).toHaveAttribute('aria-selected', 'true')
+  await expect(gridCell(resultGrid(page, 'Result 2'), 0, 0)).toHaveText('20')
+  await page.screenshot({ path: imagePath(provider + '-result-2') })
+  await hide()
+  if (big) {
+    expect(await languageCalls('bigquery.jobs.get')).toHaveLength(jobs + 1)
+    await shows('Result 2 · View job').click()
+    await expect(queryHintJobDetails(page)).toContainText(scriptJob.jobId + '_2')
+    await expect(queryHintJobDetails(page)).toContainText('returns')
+    await expect(gridCell(liveGrid(page, 'Jobs'), 0, 1)).toHaveText(scriptJob.jobId + '_2')
+    await page.screenshot({ path: imagePath('bigquery-child-job') })
+    expect((await languageCalls('bigquery.jobs.get')).at(-1).params).toMatchObject({ jobId: scriptJob.jobId + '_2', location: 'US' })
+    await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
+    await expect(queryHintJobDetails(page)).toBeHidden()
+    await shows('Script · View job').click()
+    await expect(queryHintJobDetails(page)).toContainText(scriptJob.jobId)
+    const grid = liveGrid(page, 'Jobs')
+    await expect(gridCell(grid, 0, 1)).toHaveText('▸ ' + scriptJob.jobId)
+    await queryHintJobStatements(page, 'Show').click()
+    await expect(queryHintJobStatements(page, 'Hide')).toBeVisible()
+    await expect(gridCell(grid, 0, 1)).toHaveText('▾ ' + scriptJob.jobId)
+    await expect(gridCell(grid, 1, 1)).toHaveText('↳ ' + scriptJob.jobId + '_1')
+    await expect(gridCell(grid, 2, 1)).toHaveText('↳ ' + scriptJob.jobId + '_2')
+    // The first sample sized Job ID for the parent alone. Fit it again so both suffixes are visible.
+    const header = await grid.getByRole('columnheader', { name: 'Job ID', exact: true }).boundingBox()
+    await page.mouse.dblclick(header.x + header.width - 1, header.y + header.height / 2)
+    await page.mouse.move(0, 0)
+    for (const row of [1, 2]) {
+      await expect.poll(() => gridCell(grid, row, 1).evaluate(cell => cell.scrollWidth <= cell.clientWidth)).toBe(true)
+    }
+    await page.screenshot({ path: imagePath('bigquery-script-statements') })
+    await queryHintJobStatements(page, 'Hide').click()
+    await expect(gridCell(grid, 0, 1)).toHaveText('▸ ' + scriptJob.jobId)
+    await expect(gridCell(grid, 1, 1)).toHaveCount(0)
+    await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
+    await expect(queryHintJobDetails(page)).toBeHidden()
+  }
+  await settings(page, { enabled: false, resultSchema: null, ...Object.fromEntries(Object.keys({ ...modes, ...batch }).map(key => [key, null])) })
   await expect(actions).toHaveCount(0)
   await expect(labels(page)).toHaveCount(0)
-  if (!big) await pasteScript(page, mod, original)
-  expect(await runs()).toBe(before + (big ? 1 : 2))
+  await pasteScript(page, mod, original)
+  expect(await runs()).toBe(before + (big ? 2 : 3))
   console.log('Query hints: ' + provider + ' execution metadata, timing, rows, navigation and invalidation passed.')
 }
 

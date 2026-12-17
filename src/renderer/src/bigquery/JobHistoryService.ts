@@ -156,21 +156,33 @@ function jobFromCells(text: readonly (string | null | undefined)[]): SelectedJob
 
 const changedRunMessage = 'The job details no longer match this run. Open Job History to select a job again.'
 
-function verifiedRunDetails(pin: QueryRunJob, value: JobHistoryDetails): boolean {
-  const detail = value.job
-  return !!detail.referenceVerified && detail.jobId === pin.jobId && detail.location === pin.location && detail.project === pin.project
-    && detail.type === 'query' && detail.state === 'done' && !detail.error && !detail.hidden && !detail.parentJobId
-    && (pin.statement === undefined || detail.statement === pin.statement)
-    && detail.statement !== 'SCRIPT' && !detail.childCount && !value.children.length && !value.childrenMore && value.childrenError === undefined
+type RunPin = NonNullable<JobHistoryState['runPin']>
+
+/** A script pin admits its own expanded statements. A direct child link names only the SELECT that produced its grid. */
+function matchesRunRole(pin: RunPin, job: Pick<SelectedJob, 'jobId' | 'parentJobId' | 'statement'>, hasChildren: boolean): boolean {
+  if (job.jobId !== pin.jobId) return !!pin.script && job.parentJobId === pin.jobId && !hasChildren && job.statement !== 'SCRIPT'
+  if (job.parentJobId !== pin.parentJobId || pin.statement !== undefined && job.statement !== pin.statement) return false
+  if (pin.script) return !pin.parentJobId && job.statement === 'SCRIPT'
+  return !hasChildren && job.statement !== 'SCRIPT' && (!pin.parentJobId || pin.parentJobId !== pin.jobId && job.statement === 'SELECT')
 }
 
-/** A resumed grid may still show an old All users page. Validate the actual row, including
- * its statement kind so a stale SELECT cannot drop a write's Re-run confirmation. */
+function verifiedRunDetails(pin: RunPin, value: JobHistoryDetails, requested?: SelectedJob): boolean {
+  const detail = value.job
+  // An expanded child and its siblings share a pin. Check the exact selected or pressed job on every response.
+  if (!detail.referenceVerified || detail.jobId !== (requested?.jobId ?? pin.jobId) || detail.location !== pin.location
+    || detail.project !== pin.project || detail.type !== 'query' || detail.state !== 'done' || detail.error || detail.hidden) return false
+  if (detail.jobId !== pin.jobId && requested?.statement !== undefined && detail.statement !== requested.statement) return false
+  return matchesRunRole(pin, detail, !!detail.childCount || !!value.children.length || !!value.childrenMore || value.childrenError !== undefined)
+}
+
+/** A resumed grid may still show an old All users page. Trust a different key only for a
+ * statement under the expanded script, using the sampler's hidden job and parent columns. */
 function matchesRunPin(state: JobHistoryState, job: SelectedJob): boolean {
   const pin = state.runPin
-  return !pin || job.jobId === pin.jobId && job.mine && job.location === pin.location && !job.parentJobId
-    && job.type === 'query' && job.state === 'done' && !job.hidden && !job.children && job.statement !== 'SCRIPT'
-    && (pin.statement === undefined || job.statement === pin.statement)
+  if (!pin) return true
+  if (!job.mine || job.location !== pin.location || job.type !== 'query' || job.state !== 'done' || job.hidden) return false
+  return matchesRunRole(pin, job, !!job.children) && (job.jobId === pin.jobId ||
+    state.expanded.some(item => item.jobId === pin.jobId && item.location === pin.location))
 }
 
 /** The context keys of an action on the selected job (JobHistoryKeys): a job still being read keeps every action offered. */
@@ -255,7 +267,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
 
   // --- Opening ---------------------------------------------------------------------------------------------------------
 
-  /** A run link identifies the exact top-level job created by this tab. Never widen a details request to All users. */
+  /** A run link identifies the exact job or verified script child created by this tab. Never widen a details request to All users. */
   async openOwnJob(job: QueryRunJob, current: () => boolean): Promise<boolean> {
     const { connectionId, project, jobId, location } = job
     const connection = () => this.options.connections.getSnapshot().find(item => item.id === connectionId)
@@ -293,7 +305,8 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     if (grid) grid.read++
     this.bump(id, 'details')
     this.patch(id, { notice: undefined, runPin: { ...job, statement: detail.statement }, selected: {
-      jobId, location, state: detail.state, type: detail.type, mine: true, hidden: false, children: 0,
+      jobId, location, state: detail.state, type: detail.type, mine: true, hidden: false,
+      parentJobId: detail.parentJobId, children: detail.childCount ?? 0,
       statement: detail.statement }, detailsOpen: true, details: { jobId, loading: false, value: result.value } })
     // Recheck the active row under this pin. A paused grid may not send another selection event.
     this.selectionChanged(id)
@@ -488,6 +501,19 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.patch(id, { text: trimmed })
     this.handles.get(id)?.setProbe(jobHistoryProbe, { filter: trimmed ? { text: trimmed, columns: [...jobHistoryTextColumns] } : undefined })
   }
+  /** numChildJobs is optional, even when the separate statement listing returned children. */
+  canToggleStatements(id: string): boolean {
+    const state = this.get(id), selected = state?.selected
+    if (!state || !selected) return false
+    if (selected.children > 0) return true
+    if (selected.statement !== 'SCRIPT') return false
+    if (this.expanded(id, selected.jobId)) return true
+    const value = state.details?.value
+    return !!value?.job.referenceVerified && value.job.statement === 'SCRIPT' && value.job.project === state.project
+      && value.job.jobId === selected.jobId && value.job.location === selected.location
+      && (value.children.length > 0 || !!value.job.childCount)
+  }
+
   /** Shows a script's statements under it in the grid, or hides them; at most jobHistoryLimits.expanded scripts at once. */
   toggleExpanded(id: string, job: HistoryJobRef): void {
     const state = this.get(id)
@@ -550,7 +576,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const state = this.get(id), current = state?.selected
     const pin = state?.runPin, read = ++entry.read
     entry.reading = undefined
-    if (pin && key !== pin.jobId) return
+    if (pin && key !== pin.jobId && (!pin.script || !this.expanded(id, pin.jobId))) return
     if (key === undefined || row === undefined || !table || !key) {
       if (!pin && current) this.patch(id, { selected: undefined })
       return
@@ -661,7 +687,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.patch(id, { details: { jobId: job.jobId, loading: true } })
     const result = await this.request(() => this.options.api.bigQueryJob({ connectionId, jobId: job.jobId, ...job.location ? { location: job.location } : {}, ...job.mine ? {} : { allUsers: true } }))
     if (!this.current(id, 'details', generation, connectionId)) return
-    if (result.ok && pin && !verifiedRunDetails(pin, result.value)) {
+    if (result.ok && pin && !verifiedRunDetails(pin, result.value, job)) {
       this.patch(id, { details: { jobId: job.jobId, loading: false, error: { message: changedRunMessage } } })
       return
     }
@@ -718,7 +744,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       const known = state.details?.jobId === job.jobId ? state.details.value : undefined
       const details = known ? { ok: true as const, value: known } : await this.request(() => this.options.api.bigQueryJob({ connectionId, jobId: job.jobId, ...job.location ? { location: job.location } : {} }))
       if (!this.current(id, 'action', generation, connectionId)) return
-      if (details.ok && state.runPin && !verifiedRunDetails(state.runPin, details.value)) {
+      if (details.ok && state.runPin && !verifiedRunDetails(state.runPin, details.value, job)) {
         this.patch(id, { notice: { tone: 'error', text: changedRunMessage } })
         return
       }
@@ -776,7 +802,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       this.patch(id, { notice: { tone: 'error', text: isPermissionRefusal(details.code, details.error) && !job.mine ? jobHistoryText.getDenied(details.error) : details.error, ...details.code ? { code: details.code } : {} } })
       return
     }
-    if (state.runPin && !verifiedRunDetails(state.runPin, details.value)) {
+    if (state.runPin && !verifiedRunDetails(state.runPin, details.value, job)) {
       this.patch(id, { notice: { tone: 'error', text: changedRunMessage } })
       return
     }

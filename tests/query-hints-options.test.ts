@@ -47,6 +47,9 @@ it('registers the working projection and inspection controls and no future setti
     expect(settingsPatchSchema.safeParse({ ['textEditor.queryHints.' + key]: true }).success).toBe(false)
     expect(Object.hasOwn(defaultSettings, 'textEditor.queryHints.' + key)).toBe(false)
   }
+  for (const id of ['lastRun', 'duration', 'rowCount', 'viewResults'] as const)
+    expect(defaultSettings[`textEditor.queryHints.${id}.includeBatch`]).toBe(false)
+  expect(defaultSettings['textEditor.queryHints.viewJob.children']).toBe(true)
   expect(defaultSettings['textEditor.queryHints.appearance.statementDensity']).toBe('compact')
   expect(defaultSettings['textEditor.queryHints.appearance.actionCap']).toBe(4)
   expect(defaultSettings['textEditor.queryHints.appearance.objectSite']).toBe('statement')
