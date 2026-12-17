@@ -808,7 +808,8 @@ internal static class FreshnessChecks
         var scripts = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["mixed"] = "oggfoo",
-            ["failing"] = "fgfgfff",
+            ["plain"] = "ffffo",
+            ["failing"] = "fgfgf",
             ["gonerun"] = "gfgggo",
             ["resets"] = "ggfggoggo",
             ["paged"] = "oggooo",
@@ -840,6 +841,8 @@ internal static class FreshnessChecks
         var mixed = await Pass("mixed");
         check(mixed == "012345" && search.DueOf(id).Contains(Billing + "\u0001mixed") && Hits(search, id, "mixed_1") == 1 && Hits(search, id, "mixed_2") == 1,
             "objects gone among answered ones do not end the pass: it gets the rest, makes the dataset due and leaves the gone objects held (" + mixed + ")");
+        var plain = await Pass("plain");
+        check(plain == "012", "three failed gets in a row end the pass (" + plain + ")");
         var failing = await Pass("failing");
         check(failing == "01234", "three failed gets in a row still end the pass, and gone objects between them neither count nor break the run (" + failing + ")");
         var goneRun = await Pass("gonerun");
@@ -869,6 +872,8 @@ internal static class FreshnessChecks
         source.Add(Billing, "gone", [.. "abcdef".Select(at => Table("gone_" + at))]);
         source.Add(Billing, "dropped", [.. "abcdef".Select(at => Table("dropped_" + at))]);
         source.Add(Billing, "added", [.. "abcdef".Select(at => Table("added_" + at))]);
+        source.Add(Billing, "anchor", [.. "abcdef".Select(at => Table("anchor_" + at))]);
+        source.Add(Billing, "failed", [.. "abcdef".Select(at => Table("failed_" + at))]);
         using var search = Session(folder);
         search.SweepPace = TimeSpan.Zero;
         search.SweepObjects = 3;
@@ -878,7 +883,9 @@ internal static class FreshnessChecks
         var gets = new System.Collections.Concurrent.ConcurrentQueue<string>();
         search.SweepGetting = (_, _, name) => { gets.Enqueue(name[(name.IndexOf('_') + 1)..]); return Task.CompletedTask; };
         var gone = new HashSet<string>(StringComparer.Ordinal);
-        source.OnTable = (_, _, table, _) => gone.Contains(table) ? Task.FromException(new RequestException("NOT_FOUND", "Not found.")) : Task.CompletedTask;
+        var failed = new HashSet<string>(StringComparer.Ordinal);
+        source.OnTable = (_, _, table, _) => gone.Contains(table) ? Task.FromException(new RequestException("NOT_FOUND", "Not found."))
+            : failed.Contains(table) ? Task.FromException(new RequestException("BACKEND_ERROR", "Failed.")) : Task.CompletedTask;
         async Task<string> Pass(string dataset)
         {
             gets.Clear();
@@ -901,6 +908,24 @@ internal static class FreshnessChecks
         var next = await Pass("gone");
         check(first == "abc" && next == "def", "a pass after the dataset is listed again without the objects found gone starts at the first object not yet read ("
             + first + ", " + next + ")");
+
+        // The object the next pass would start at is dropped too before the re-list: the pass starts at the first live object after it.
+        gone.Add("anchor_b");
+        var anchor = await Pass("anchor");
+        gone.Add("anchor_d");
+        await Relist("anchor", items => [.. items.Where(item => !gone.Contains(item.Name))]);
+        anchor += ", " + await Pass("anchor");
+        check(anchor == "abc, ef", "a pass after a re-list that dropped both the gone objects and the next object starts at the first live object after them ("
+            + anchor + ")");
+
+        // A failed get before the gone objects: the next pass starts after the gone ones, not at one of them.
+        failed.Add("failed_a");
+        gone.UnionWith(["failed_b", "failed_c"]);
+        var afterFailed = await Pass("failed");
+        await Relist("failed", items => [.. items.Where(item => !gone.Contains(item.Name))]);
+        afterFailed += ", " + await Pass("failed");
+        check(afterFailed == "abc, def", "a pass whose failed get came before its gone objects goes on, after a re-list, at the first object it has not read ("
+            + afterFailed + ")");
 
         // An unrelated re-list drops an object, or adds two, before where the next pass starts: the pass goes on from its object.
         var dropped = await Pass("dropped");

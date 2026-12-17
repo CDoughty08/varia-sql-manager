@@ -48,9 +48,9 @@ internal sealed partial class ObjectSearchService
         public CancellationTokenSource? Sweep;
         /// <summary>When each held dataset's details were last read whole (UTC ticks, under Gate): a re-list that reused them did not.</summary>
         public readonly Dictionary<string, long> DetailsAt = new(StringComparer.Ordinal);
-        /// <summary>Where the background re-read's next pass over each dataset starts (under Gate), and the object found there: a
-        /// dataset with more objects than one pass gets is covered over several passes, and one listed again meanwhile goes on
-        /// from that object wherever it now is.</summary>
+        /// <summary>Where the background re-read's next pass over each dataset starts (under Gate): the next object to get, and
+        /// the index to use when a re-list since has dropped that object. A dataset with more objects than one pass gets is
+        /// covered over several passes, and one listed again meanwhile goes on from that object wherever it now is.</summary>
         public readonly Dictionary<string, (int From, (string Kind, string Name)? Next)> SweepFrom = new(StringComparer.Ordinal);
         /// <summary>Multi-page 4 h sweep pass state (starting fetch number and whether any earlier page had a failed get) so datasets
         /// with more than <see cref="SweepObjects"/> objects still clear <c>droppedAt</c> when a full multi-page pass finishes cleanly.</summary>
@@ -281,11 +281,7 @@ internal sealed partial class ObjectSearchService
         }
         // A re-list between passes may have moved the next object (objects before it gone or added): go on from it where it now is.
         var from = resume.From;
-        if (resume.Next is { } next && (from >= targets.Count || (targets[from].Kind, targets[from].Name) != next))
-        {
-            var moved = targets.FindIndex(target => (target.Kind, target.Name) == next);
-            if (moved >= 0) from = moved;
-        }
+        if (resume.Next is { } next && targets.FindIndex(target => (target.Kind, target.Name) == next) is var moved and >= 0) from = moved;
         if (from >= targets.Count) from = 0;
         var objects = targets.Skip(from).Take(SweepObjects).ToList();
         var end = from + objects.Count >= targets.Count;
@@ -293,9 +289,9 @@ internal sealed partial class ObjectSearchService
 
         var fresh = new Dictionary<(string Kind, string Name), BigQueryDetail>();
         HashSet<(string Kind, string Name)>? failedObjects = null;
+        HashSet<(string Kind, string Name)>? goneObjects = null;
         var failures = 0;
         var goneRun = 0;
-        var goneCount = 0;
         var anyFailed = false;
         var anyChanged = false;
         var complete = true;
@@ -343,7 +339,7 @@ internal sealed partial class ObjectSearchService
                     // A gone object neither counts toward giving up nor breaks a run of failed gets; a run of gone objects (the
                     // dataset itself may be gone) ends the pass quietly, as the dataset is already marked. It still sets anyFailed
                     // above: the held unit keeps its out-of-date entry until the re-list, so the pass is not whole.
-                    goneCount++;
+                    (goneObjects ??= []).Add((target.Kind, target.Name));
                     if (++goneRun >= SweepFailures) break;
                 }
                 else
@@ -413,11 +409,14 @@ internal sealed partial class ObjectSearchService
             lock (state.Gate)
             {
                 if (end) { state.SweepFrom.Remove(key); state.SweepPassState.Remove(key); state.DetailsAt[key] = UtcNow().Ticks; }
-                // Gone objects count toward the resume point too, so the next pass does not get them again.
+                // The next pass starts at the first object after the answered and gone ones that this pass did not find gone (failed
+                // gets come behind, so the index alone can land on a gone one). Should a re-list drop that object too, it has most
+                // likely dropped the gone ones as well, so the index kept for that case counts only the answered objects.
                 else
                 {
-                    var at = from + Math.Max(answeredCount + goneCount, 1);
-                    state.SweepFrom[key] = (at, at < targets.Count ? (targets[at].Kind, targets[at].Name) : null);
+                    var at = from + Math.Max(answeredCount + (goneObjects?.Count ?? 0), 1);
+                    while (at < targets.Count && goneObjects?.Contains((targets[at].Kind, targets[at].Name)) == true) at++;
+                    state.SweepFrom[key] = (from + Math.Max(answeredCount, 1), at < targets.Count ? (targets[at].Kind, targets[at].Name) : null);
                 }
             }
     }

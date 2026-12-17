@@ -333,7 +333,7 @@ one unit at a time.
     so completion and hover see a fetched detail at once and never an older one; search sees it after
     the save. The
     overlay is the pending set itself, under its bounds above. `bigquery.properties` does not read the overlay: it always
-    gets the object, and queues what it read when that differs from the held entry.
+    gets the object.
   - **A held `pendingPass2` dataset comes first.** Its details merge into it in memory and pass 2's save carries
     them, so nothing is saved over a dataset whose first save is still to come.
   - **`Hold` merges again before it reads.** `DetailAsync` snapshots the held dataset (`Known`) and gets
