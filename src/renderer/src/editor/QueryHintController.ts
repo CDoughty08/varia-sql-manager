@@ -1241,16 +1241,20 @@ export class QueryHintController implements Disposable {
   canClearTrace(id: string) { return !!this.target(id)?.trace.canClear }
   canStepTrace(id: string) { return !!this.target(id)?.trace.navigable }
   trace(id: string, onMissing?: () => void) { return this.requestTrace(id, false, onMissing) }
-  inspectTrace(id: string, onMissing?: () => void) { return this.target(id)?.trace.inspect() || this.requestTrace(id, true, onMissing) }
+  inspectTrace(id: string, onMissing?: () => void) { return this.requestTrace(id, true, onMissing) }
   stepTrace(id: string, delta: 1 | -1) { return !!this.target(id)?.trace.step(delta) }
   returnTrace(id: string) { return !!this.target(id)?.trace.returnToOrigin() }
 
   private requestTrace(id: string, inspect: boolean, onMissing?: () => void) {
     const slot = this.target(id)
-    if (!slot?.binding || !this.canTrace(id)) return false
+    if (!slot?.binding) return false
     const binding = slot.binding
-    if (!hasHintText(binding.model)) return false
-    if (inspect && !slot.editor.hasTextFocus() && (!this.focusForInspection(slot, binding) || !this.canTrace(id))) return false
+    const active = inspect && slot.trace.visible
+    if (!active && (!this.canTrace(id) || !hasHintText(binding.model))) return false
+    if (inspect && !slot.editor.hasTextFocus()) {
+      if (!this.focusForInspection(slot, binding) || !active && !this.canTrace(id)) return false
+    }
+    if (active) return slot.trace.inspect()
     // An action supplement shares its items with the ordinary graph, but adding
     // trace can push that same projection past the graph limit on refresh.
     const focused = !!slot.trace.pendingCommand?.focus || !slot.demand?.families.includes('trace') &&
@@ -1263,6 +1267,7 @@ export class QueryHintController implements Disposable {
     if (slot.binding !== binding) return false
     if (this.service.get(binding.model, slot)) {
       this.paint(slot)
+      if (!slot.trace.feedbackCurrent(command)) return true
       // A repeated command can also join a focused request still in progress.
       if (slot.stars?.resolving || command.focus) {
         command.onMissing = onMissing
@@ -1449,10 +1454,7 @@ export class QueryHintController implements Disposable {
     // Leaving the editor cancels the deferred picker even if focus returns before
     // the graph arrives. The trace itself can still supply highlights.
     const command = slot.trace.pendingCommand
-    if (command?.inspect) {
-      command.inspect = false
-      command.onMissing = undefined
-    }
+    if (command?.inspect) command.feedbackSession = undefined
     const repaint = slot.reveal || slot.held
     this.release(slot)
     slot.reveal = false

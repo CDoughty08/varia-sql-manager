@@ -1034,8 +1034,46 @@ describe('column trace in Monaco', () => {
     else expect(restore).toHaveBeenCalledOnce()
   })
 
-  it('does not start a trace if restoring editor focus changes the selection', async () => {
+  it.each(['linked', 'unlinked'])('retires late %s trace feedback when a newer command palette is canceled', async outcome => {
     const f = traceFixture({ 'textEditor.queryHints.trace.trigger': 'command' })
+    const held = deferred<QueryHintsResult>()
+    f.queryHints.mockReturnValueOnce(held.promise)
+    const restore = vi.spyOn(f.editor, 'focus')
+    const { command, reportWarning } = hintCommands(f)
+    const inspect = command('editor.inspectQueryTrace')
+    const palette = () => f.quickInput.show({
+      purpose: 'commands', ariaLabel: 'Command Palette', placeholder: 'Commands', noun: 'commands',
+      items: [{ id: 'inspect', label: 'Inspect Column Trace' }], onDidAccept: () => inspect.run()
+    })
+    palette()
+    f.quickInput.accept(0)
+    await tick()
+    expect(f.queryHints).toHaveBeenCalledOnce()
+    f.focus.mockReturnValue(false)
+    palette()
+    f.quickInput.hide('cancel')
+    f.focus.mockReturnValue(true)
+    const linked = outcome === 'linked'
+    held.resolve({ ...traceGraph, version: f.model.getVersionId(), edges: linked ? traceGraph.edges : [] })
+    await tick()
+    expect(f.quickInput.visible).toBe(false)
+    expect(reportWarning).not.toHaveBeenCalled()
+    expect(f.controller.hasTrace(tab)).toBe(linked)
+    palette()
+    f.quickInput.accept(0)
+    expect(f.quickInput.visible).toBe(linked)
+    expect(reportWarning).toHaveBeenCalledTimes(linked ? 0 : 1)
+    expect(restore).not.toHaveBeenCalled()
+    expect(f.queryHints).toHaveBeenCalledOnce()
+  })
+
+  it.each(['cold', 'warm'])('does not inspect a %s trace if restoring editor focus changes the selection', async state => {
+    const f = traceFixture({ 'textEditor.queryHints.trace.trigger': 'command' })
+    if (state === 'warm') {
+      expect(f.controller.trace(tab)).toBe(true)
+      await tick()
+      expect(f.controller.hasTrace(tab)).toBe(true)
+    }
     f.focus.mockReturnValue(false)
     vi.spyOn(f.editor, 'focus').mockImplementation(() => {
       f.focus.mockReturnValue(true)
@@ -1043,7 +1081,7 @@ describe('column trace in Monaco', () => {
     })
     expect(f.controller.inspectTrace(tab)).toBe(false)
     await tick()
-    expect(f.queryHints).not.toHaveBeenCalled()
+    expect(f.queryHints).toHaveBeenCalledTimes(state === 'warm' ? 1 : 0)
     expect(f.quickInput.visible).toBe(false)
   })
 
