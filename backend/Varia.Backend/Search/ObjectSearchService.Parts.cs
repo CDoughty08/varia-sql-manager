@@ -1400,7 +1400,7 @@ internal sealed partial class ObjectSearchService
                     {
                         throw new OperationCanceledException(readToken);
                     }
-                    var entries = BigQueryEntries.FromListing(listing);
+                    var (entries, digest) = ListedEntries(state, project, dataset, listing);
                     var detailIndexes = new List<int>();
                     for (var i = 0; i < entries.Count; i++)
                         if (BigQueryEntries.HasDetails(entries[i])) detailIndexes.Add(i);
@@ -1481,7 +1481,7 @@ internal sealed partial class ObjectSearchService
                     if (childrenLeftOut && failedNeed > 0)
                         built.NeededBytes = Math.Max(built.NeededBytes, failedNeed);
                     built.QueueBytes = Math.Max(built.Bytes, lease.ChargedBytes + built.Credited);
-                    built.Sync = new BigQuerySync(listing.Cut, 0, Volatile.Read(ref failures), 0, BigQueryEntries.ListingDigest(entries, listing.Cut)).ToBytes();
+                    built.Sync = new BigQuerySync(listing.Cut, 0, Volatile.Read(ref failures), 0, digest).ToBytes();
                     built.StaleSeen = storeSeen;
                     built.ForceSave = false;
                     built.BuiltByNumber = firstBatchFetch;

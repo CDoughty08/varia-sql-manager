@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent } from 'react'
-import { isElement, isNode } from '../core/focus'
+import { focusInPlace, focusQueryCostPrompt, isElement, isNode, waitingQueryOf } from '../core/focus'
 import type { PageVisibility } from '../live/LiveService'
 import type { WindowRegistry } from '../core/windows'
 import type { NotificationService, NotificationSnapshot, Toast, ToastSeverity } from '../core/notifications'
@@ -43,7 +43,10 @@ export function watchToastWindow(registry: Pick<WindowRegistry, 'all' | 'main' |
 export function focusToastOwner(owner: Document, editor?: { getContainerDomNode(): HTMLElement; focus(): void }): void {
   if (owner.defaultView?.closed || owner.visibilityState === 'hidden') return
   const visible = (node: HTMLElement) => node.ownerDocument === owner && node.isConnected && !node.closest('[inert], [hidden]') && node.checkVisibility?.({ visibilityProperty: true }) !== false
-  if (editor && visible(editor.getContainerDomNode())) { editor.focus(); return }
+  const container = editor?.getContainerDomNode()
+  // A query that waits at its cost prompt: the prompt.
+  if (container?.ownerDocument === owner && focusQueryCostPrompt(waitingQueryOf(container), { raise: false })) return
+  if (editor && container && visible(container)) { editor.focus(); return }
   for (const selector of ['.editor-groups .dv-active-group [role="tab"][aria-selected="true"]', '[data-pane-focus]', '.popout-dock', '.workspace-layer[data-active="true"] button:not(:disabled)']) {
     for (const target of owner.querySelectorAll<HTMLElement>(selector)) {
       if (!visible(target)) continue
@@ -146,8 +149,10 @@ export default function Toasts({ snapshot, notifications, writeClipboard = mainC
   }
   const returnFocus = (owner: Document) => {
     const previous = cameFrom.current
-    if (previous?.isConnected && previous.ownerDocument === owner) previous.focus()
-    if (!previous || owner.activeElement !== previous) focusFallback?.()
+    if (previous?.isConnected && previous.ownerDocument === owner) focusInPlace(previous, { raise: false })
+    // A waiting editor sends focus to its prompt instead of the original element.
+    const current = owner.activeElement
+    if (!previous || !current || current === owner.body || current.closest('.toast-stack')) focusFallback?.()
   }
   const leave = (element: HTMLElement | null) => {
     const active = element?.ownerDocument.activeElement

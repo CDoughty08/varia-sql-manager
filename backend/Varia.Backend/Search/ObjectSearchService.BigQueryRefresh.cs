@@ -24,7 +24,8 @@ internal sealed partial class ObjectSearchService
     /// <summary>The most objects one pass over a dataset gets; the next pass goes on from there, and the dataset's details count
     /// as re-read once a pass reaches its end.</summary>
     internal int SweepObjects { get; set; } = 1000;
-    /// <summary>A pass over a dataset gives up after this many failed gets in a row (and tries the dataset again later).</summary>
+    /// <summary>A pass over a dataset gives up after this many failed gets in a row (and tries the dataset again later), or stops
+    /// after this many objects found gone in a row (the dataset, already marked, may be gone). A gone object is no failed get.</summary>
     internal const int SweepFailures = 3;
 
     private long objectsRefreshed, sweepGets, sweepRewrites, tableReadCalls;
@@ -47,9 +48,10 @@ internal sealed partial class ObjectSearchService
         public CancellationTokenSource? Sweep;
         /// <summary>When each held dataset's details were last read whole (UTC ticks, under Gate): a re-list that reused them did not.</summary>
         public readonly Dictionary<string, long> DetailsAt = new(StringComparer.Ordinal);
-        /// <summary>Where the background re-read's next pass over each dataset starts (under Gate): a dataset with more objects than one
-        /// pass gets is covered over several passes.</summary>
-        public readonly Dictionary<string, int> SweepFrom = new(StringComparer.Ordinal);
+        /// <summary>Where the background re-read's next pass over each dataset starts (under Gate): the next object to get, and
+        /// the index to use when a re-list since has dropped that object. A dataset with more objects than one pass gets is
+        /// covered over several passes, and one listed again meanwhile goes on from that object wherever it now is.</summary>
+        public readonly Dictionary<string, (int From, (string Kind, string Name)? Next)> SweepFrom = new(StringComparer.Ordinal);
         /// <summary>Multi-page 4 h sweep pass state (starting fetch number and whether any earlier page had a failed get) so datasets
         /// with more than <see cref="SweepObjects"/> objects still clear <c>droppedAt</c> when a full multi-page pass finishes cleanly.</summary>
         public readonly Dictionary<string, (long StartFetch, bool AnyFailed)> SweepPassState = new(StringComparer.Ordinal);
@@ -69,7 +71,7 @@ internal sealed partial class ObjectSearchService
         var stamped = detail with { DetailFetch = fetch, Unconfirmed = false, PutBack = false };
         var entry = new BigQueryEntry(kindInfo.Value.Kind, kindInfo.Value.Folder, stamped.Subtype ?? kindInfo.Value.Subtype, name,
             table.CreationTime ?? 0, stamped.Modified, Detail: stamped);
-        ObjectRead(connectionId, project, dataset, entry);
+        ObjectRead(connectionId, project, dataset, entry, LeftOutShortLived(detail));
         return detail;
     }
 
@@ -85,7 +87,7 @@ internal sealed partial class ObjectSearchService
         return detail;
     }
 
-    private void ObjectRead(string connectionId, string project, string dataset, BigQueryEntry entry)
+    private void ObjectRead(string connectionId, string project, string dataset, BigQueryEntry entry, bool shortLived = false)
     {
         if (entry.Detail is not { } detail || !states.TryGetValue(connectionId, out var state)) return;
         var key = project + "\u0001" + dataset;
@@ -101,6 +103,7 @@ internal sealed partial class ObjectSearchService
             scope = state.Index.Sink?.Scope;
         }
         // If held copy has hot Names, is non-cut, has droppedAt == 0, and digest matches -> drop immediately without scheduling Apply!
+        var found = false;
         if (held is not null && !held.StubOnly && !held.ChildrenLeftOut
             && Store.GetEffectiveDroppedAt(scope, IndexUnitKind.Dataset, held) == 0)
         {
@@ -108,7 +111,8 @@ internal sealed partial class ObjectSearchService
             if ((lease.Hot & IndexLedgerTier.Names) != 0 && lease.Facts is { } facts)
             {
                 var foundAt = FindTopLevelEntry(lease.Table, entry.Name, entry.Kind == "bqRoutine");
-                if (foundAt >= 0 && facts.Of(foundAt) is { } fact)
+                found = foundAt >= 0;
+                if (!shortLived && foundAt >= 0 && facts.Of(foundAt) is { } fact)
                 {
                     var digest = BigQueryEntries.DetailsDigest(detail, definitions, Limits.DefinitionChars);
                     if (BigQueryEntries.DigestUnchanged(held, fact, digest, definitions)
@@ -116,6 +120,13 @@ internal sealed partial class ObjectSearchService
                         return;
                 }
             }
+        }
+        // A short-lived table's details answer Properties but are never queued: its dataset's listing leaves it out. One the
+        // dataset holds by that name is listed again, as a hydrate's is (MergeHydratedEntry).
+        if (shortLived)
+        {
+            if (found) MarkRelist(state, project, dataset);
+            return;
         }
         EnqueuePendingDetail(state, project, dataset, entry, isHydrate: false, hydrateConnectionId: null);
     }
@@ -242,13 +253,13 @@ internal sealed partial class ObjectSearchService
         var (project, dataset) = (key[..cut], key[(cut + 1)..]);
         DatabaseIndex? held;
         bool definitions;
-        int from;
+        (int From, (string Kind, string Name)? Next) resume;
         IndexStoreScope? scope;
         lock (state.Gate)
         {
             held = state.Index.Get(key);
             definitions = state.Definitions;
-            from = state.SweepFrom.GetValueOrDefault(key);
+            resume = state.SweepFrom.GetValueOrDefault(key);
             scope = state.Index.Sink?.Scope;
         }
         if (held is null || held.ChildrenLeftOut || held.HydratedOnly) return;
@@ -280,6 +291,9 @@ internal sealed partial class ObjectSearchService
                 targets.Add(new SweepTarget(kind, table.Name(at), fact));
             }
         }
+        // A re-list between passes may have moved the next object (objects before it gone or added): go on from it where it now is.
+        var from = resume.From;
+        if (resume.Next is { } next && targets.FindIndex(target => (target.Kind, target.Name) == next) is var moved and >= 0) from = moved;
         if (from >= targets.Count) from = 0;
         var objects = targets.Skip(from).Take(SweepObjects).ToList();
         var end = from + objects.Count >= targets.Count;
@@ -287,7 +301,9 @@ internal sealed partial class ObjectSearchService
 
         var fresh = new Dictionary<(string Kind, string Name), BigQueryDetail>();
         HashSet<(string Kind, string Name)>? failedObjects = null;
+        HashSet<(string Kind, string Name)>? goneObjects = null;
         var failures = 0;
+        var goneRun = 0;
         var anyFailed = false;
         var anyChanged = false;
         var complete = true;
@@ -318,6 +334,7 @@ internal sealed partial class ObjectSearchService
                     && BigQueryEntries.DigestUnchanged(held, target.Fact, digest, definitions);
                 if (!unchanged) anyChanged = true;
                 failures = 0;
+                goneRun = 0;
                 answeredCount++;
             }
             catch (Exception error) when (!stop.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" })
@@ -331,14 +348,20 @@ internal sealed partial class ObjectSearchService
                         if (!state.Due.ContainsKey(key) && !state.Stale.ContainsKey((project, dataset))
                             && !state.Relist.ContainsKey((project, dataset)) && !state.StaleProjects.ContainsKey(project))
                             state.Due[key] = ++state.StaleMarks;
+                    // A gone object neither counts toward giving up nor breaks a run of failed gets; a run of gone objects (the
+                    // dataset itself may be gone) ends the pass quietly, as the dataset is already marked. It still sets anyFailed
+                    // above: the held unit keeps its out-of-date entry until the re-list, so the pass is not whole.
+                    (goneObjects ??= []).Add((target.Kind, target.Name));
+                    if (++goneRun >= SweepFailures) break;
                 }
                 else
                 {
                     // Failed non-NOT_FOUND get marks the object Unconfirmed so no digest match passes it.
                     (failedObjects ??= []).Add((target.Kind, target.Name));
                     if (!target.Fact.Unconfirmed) anyChanged = true;
+                    goneRun = 0;
+                    if (++failures >= SweepFailures) break;
                 }
-                if (++failures >= SweepFailures) break;
             }
             if (SweepPace > TimeSpan.Zero) await Task.Delay(SweepPace, stop);
         }
@@ -398,7 +421,15 @@ internal sealed partial class ObjectSearchService
             lock (state.Gate)
             {
                 if (end) { state.SweepFrom.Remove(key); state.SweepPassState.Remove(key); state.DetailsAt[key] = UtcNow().Ticks; }
-                else state.SweepFrom[key] = from + Math.Max(answeredCount, 1);
+                // The next pass starts at the first object after the answered and gone ones that this pass did not find gone (failed
+                // gets come behind, so the index alone can land on a gone one). Should a re-list drop that object too, it has most
+                // likely dropped the gone ones as well, so the index kept for that case counts only the answered objects.
+                else
+                {
+                    var at = from + Math.Max(answeredCount + (goneObjects?.Count ?? 0), 1);
+                    while (at < targets.Count && goneObjects?.Contains((targets[at].Kind, targets[at].Name)) == true) at++;
+                    state.SweepFrom[key] = (from + Math.Max(answeredCount, 1), at < targets.Count ? (targets[at].Kind, targets[at].Name) : null);
+                }
             }
     }
 

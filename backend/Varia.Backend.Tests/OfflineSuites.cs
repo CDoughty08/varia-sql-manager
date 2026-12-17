@@ -10,10 +10,11 @@ static class OfflineSuites
 {
     // Suites that change process-wide state run alone, before the lanes start: Entra redirects the console and sets
     // IDENTITY_ENDPOINT, Store measures the managed heap across forced collections, Scripting sets
-    // ScriptingCulture.Override, SessionDisconnect reads the process-wide Monitor.LockContentionCount, and BigQuery sets
-    // Google's and AWS's environment variables. Run the SSIS audit's wide-lineage measurement before
-    // parallel index builds and searches compete for CPU. Its internal concurrent saves still run together.
-    public static readonly string[] Alone = ["Entra", "ConnectionPrincipal", "Store", "Scripting", "SessionDisconnect", "BigQuery", "SsisCore", "SsisWave3Audit"];
+    // ScriptingCulture.Override, SessionDisconnect reads the process-wide Monitor.LockContentionCount, BigQuery sets
+    // Google's and AWS's environment variables, and SqliteMemory reads SQLite's process-wide memory high-water mark, which
+    // any other suite's SQLite work raises. Run the SSIS audit's wide-lineage measurement before parallel index builds and
+    // searches compete for CPU. Its internal concurrent saves still run together.
+    public static readonly string[] Alone = ["Entra", "ConnectionPrincipal", "Store", "Scripting", "SessionDisconnect", "BigQuery", "SsisCore", "SsisWave3Audit", "SqliteMemory"];
 
     // Pure in-memory managed suites with zero OS API, P/Invoke, filesystem-write or OS-collation branches.
     // Linux Check and local runs always execute every suite plus the packed pass; macOS and Windows Check set
@@ -37,6 +38,12 @@ static class OfflineSuites
         "BigQueryFormatter",
     ];
 
+    /// <summary>Set while concurrent lanes run: a measure of process-wide state (IndexStoreChecks.SqlitePeak) refuses to run
+    /// then, so a suite that reads one outside <see cref="Alone"/> fails at once rather than now and then.</summary>
+    public static bool LanesRunning => Volatile.Read(ref lanesRunning) != 0;
+
+    static int lanesRunning;
+
     public static bool OsScope => string.Equals(Environment.GetEnvironmentVariable("VARIA_TEST_OFFLINE_SCOPE"), "os", StringComparison.OrdinalIgnoreCase);
 
     // Measured seconds per suite on CI (PR #729, 2026-11-24; suites under 0.3 s count as 0.1 s). Refresh when a suite moves
@@ -51,7 +58,7 @@ static class OfflineSuites
         ["View"] = 22.0, ["BigQuerySession"] = 20.0, ["PageFilter"] = 19.0, ["IdlePacker"] = 19.0,
         ["FusedWhole.Faults"] = 15.0, ["Explorer"] = 13.0, ["FusedWhole.MixedServices"] = 12.0, ["SealPacking"] = 11.0,
         ["LoginDelete"] = 11.0, ["Profile"] = 10.0, ["Store"] = 9.0, ["Ssis"] = 9.0, ["LiveScheduler"] = 8.5,
-        ["Search"] = 8.4, ["IndexDb"] = 22, ["IndexFile"] = 8.0, ["IndexUnitCodec"] = 8.0, ["BigQueryReload"] = 8.0, ["Live"] = 7.8, ["AgentActions"] = 7.1, ["SqlLanguage"] = 6.2,
+        ["Search"] = 8.4, ["IndexDb"] = 22, ["IndexFile"] = 8.0, ["IndexUnitCodec"] = 8.0, ["BigQueryReload"] = 8.0, ["SqliteMemory"] = 1.7, ["Live"] = 7.8, ["AgentActions"] = 7.1, ["SqlLanguage"] = 6.2,
         ["BigQueryExecution.ViewsCopySave"] = 6.0, ["Packer"] = 5.8, ["RoomPool"] = 5.6, ["Restore"] = 5.5, ["Page"] = 5.5,
         ["Seam"] = 5.1, ["IndexAccountingAdmission"] = 5.2, ["LiveTable"] = 5.0, ["MultiQuerySql"] = 5.0, ["Plan"] = 4.8, ["ActionProgress"] = 4.6, ["ServerFiles"] = 4.2,
         ["SqlLanguageDiagnostics"] = 4.2, ["BigQueryExecution.Core"] = 4.0, ["ActivityAction"] = 4.0, ["Agent"] = 3.9,
@@ -124,7 +131,8 @@ static class OfflineSuites
     }
 
     /// <param name="limitMs">How long one suite may run before <paramref name="stuck"/> is told (by default the run exits).</param>
-    public static async Task RunAsync((string Name, Func<Task> Run)[] suites, bool serial, int? limitMs = null, Action<string>? stuck = null, Action<string>? log = null)
+    /// <param name="laneCount">The lanes when not serial (by default <see cref="Lanes"/>).</param>
+    public static async Task RunAsync((string Name, Func<Task> Run)[] suites, bool serial, int? limitMs = null, Action<string>? stuck = null, Action<string>? log = null, int? laneCount = null)
     {
         log ??= Console.WriteLine;
         stuck ??= Stuck;
@@ -156,7 +164,7 @@ static class OfflineSuites
         }) { IsBackground = true, Name = "Offline suite watchdog" };
         watchdog.Start();
         // VARIA_TEST_SLOW_MS times the gaps between checks, which only means something one suite at a time.
-        var lanes = serial ? 1 : Lanes;
+        var lanes = serial ? 1 : laneCount ?? Lanes;
         try
         {
             if (lanes == 1)
@@ -171,7 +179,9 @@ static class OfflineSuites
                 ThreadPool.SetMinThreads(Math.Max(minWorker, lanes + 4), Math.Max(minIo, 8));
                 foreach (var name in suites.Select(suite => suite.Name).Where(name => Alone.Contains(Base(name)))) await Timed(name);
                 var rest = suites.Select(suite => suite.Name).Where(name => !Alone.Contains(Base(name)));
-                await Task.WhenAll(Assign(rest, lanes).Select(lane => Task.Run(async () => { foreach (var name in lane) await Timed(name); })));
+                Interlocked.Exchange(ref lanesRunning, 1);
+                try { await Task.WhenAll(Assign(rest, lanes).Select(lane => Task.Run(async () => { foreach (var name in lane) await Timed(name); }))); }
+                finally { Interlocked.Exchange(ref lanesRunning, 0); }
             }
         }
         finally

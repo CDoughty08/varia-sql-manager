@@ -59,6 +59,56 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toMatch(/^\.query-bar \{[^}]*\bheight: var\(--varia-bar\);[^}]*\bflex-shrink: 0;/m)
   })
 
+  it("draws a query's BigQuery cost prompt over its own editor and output, never in flow or over the whole window", () => {
+    // In the query's .query-split-host, after .query-split (which waits inert behind it), so it shifts no layout, goes
+    // with its query into an OS query window, and leaves the Query Bar's Cancel usable (docs/bigquery.md, Cost).
+    const split = read('src', 'renderer', 'src', 'results', 'QuerySplit.tsx')
+    expect(split).toMatch(/<div className="query-split" data-position=\{preferred\} inert=\{visible && asking \? true : undefined\}/)
+    expect(split).toMatch(/\{visible && <QueryCostPrompt tabId=\{tabId\} name=\{name\} host=\{host\} place=\{place\} \/>\}\s*<\/div>\s*\}\s*$/)
+    // The window's live region is drawn with its queries, before any prompt speaks into it.
+    expect(split).toMatch(/useLayoutEffect\(\(\) => \{ if \(visible && host\.current\) promptStatusOf\(host\.current\.ownerDocument\) \}, \[visible\]\)/)
+    // Drawn after the app at the body's end, it is pinned to the top so it never makes the page taller than the window.
+    expect(read('src', 'renderer', 'src', 'styles.css')).toMatch(/\n\[data-cost-prompt-status\] \{ top: 0; left: 0; \}/)
+    // The workbench holds Query Output commands and bookmarks for a query that waits (its prompt takes the focus).
+    const workbench = read('src', 'renderer', 'src', 'core', 'workbench.ts')
+    expect(workbench).toMatch(/held: \(id, args\) => outputHeld\(\{ documents, menuTargets \}, id, args\)/)
+    expect(workbench).toMatch(/new BookmarkService\(documents, events, tabId => !!costPrompts\.shownFor\(tabId\)\)/)
+    expect(workbench.match(/holds: tabId => promptHoldsTab\(costPrompts, tabId\)/g)).toHaveLength(2)
+    // A prompt follows its query to the window that draws it; one out of sight is told with Show; a settings change that
+    // makes a prompt moot (Options, a connection's opt-out) closes it.
+    expect(workbench).toMatch(/const \{ costPrompts, dispose: costPromptHomes \} = createCostPrompts\(documents\)/)
+    expect(workbench).toMatch(/const costPromptNotices = watchCostPromptNotices\(\{\s*costPrompts, notifications,[^}]*show: tabId => \{ showWaitingQuery\(\{ documents, editorGroups, workspace \}, tabId\) \}/)
+    expect(workbench).toMatch(/recheck: \(\) => costPrompts\.recheck\(\),/)
+    expect(workbench).toMatch(/costPromptNotices\(\)/)
+    expect(workbench).toMatch(/costPromptHomes\(\)/)
+    // With its editor group, so a query moved to another group sets aside that group's editor's widgets.
+    expect(read('src', 'renderer', 'src', 'editor-groups', 'EditorArea.tsx')).toMatch(/<QuerySplit tabId=\{api\.id\} visible=\{visible\} place=\{group\} /)
+    // Inline: not a portal, not aria-modal (which would hold every window's keys and inert the whole window).
+    const prompt = read('src', 'renderer', 'src', 'BigQueryCostPrompt.tsx')
+    expect(prompt).toMatch(/<ActivePrompt active=\{activeOf\(shown\)\} inline /)
+    const dialog = read('src', 'renderer', 'src', 'dialogs', 'SubDialog.tsx')
+    expect(dialog).toContain("aria-modal={inline ? undefined : 'true'}")
+    expect(dialog).toMatch(/if \(inline\) return <div className="document-prompt-layer"/)
+    const css = read('src', 'renderer', 'src', 'styles.css')
+    expect(css).toMatch(/^\.document-prompt-layer \{[^}]*\bposition: absolute;[^}]*\binset: 0;/m)
+    expect(css).toMatch(/^\.query-split-host \{[^}]*\bposition: relative;/m)
+    // The editor and output stack below the prompt whatever their own z-index (Monaco's find widget, its scrollbars).
+    expect(css).toMatch(/^\.query-split\[inert\] \{[^}]*\bisolation: isolate;/m)
+    // Only then: a query that is not waiting is no stacking context, so Monaco's fixed Quick Fix menu draws over the next group.
+    expect(css).not.toMatch(/^\.query-split \{[^}]*\b(?:isolation|z-index|transform|contain|filter|will-change):/m)
+    // Coming back to a waiting query focuses its prompt, not the inert editor behind it; one not drawn yet takes focus as it is.
+    const host = read('src', 'renderer', 'src', 'editor-groups', 'SqlEditorHost.ts')
+    expect(host).toMatch(/if \(focusQueryCostPrompt\(element\.closest\('\.query-split-host'\)\)\) return true\s*(?:\/\/[^\n]*\s*)*this\.workbench\.costPrompts\.requestFocus\?\.\(id\)\s*focusWindowOf\(element\)\s*editor\.focus\(\)/)
+    // It fits a narrow query without a scrollbar, and the query's popovers outside it are set aside, not drawn over it.
+    expect(css).toMatch(/^\.document-prompt-layer \{[^}]*\bgrid-template-columns: minmax\(0, 1fr\);/m)
+    expect(css).toMatch(/^\[data-prompt-aside\] \{[^}]*\bvisibility: hidden !important;/m)
+    // In a narrow query its footer wraps, Cost settings… on a line of its own rather than clipped to nothing.
+    expect(dialog).toContain('<DialogFooter wrap={inline}')
+    expect(css).toMatch(/^\.document-prompt-layer \.dialog-footer > \.sub-dialog-status \{[^}]*\bflex: 1 0 auto;/m)
+    // Switching back to the SQL workspace focuses a waiting query's prompt, not its inert editor.
+    expect(read('src', 'renderer', 'src', 'App.tsx')).toMatch(/focusInPlace\(remembered\)/)
+  })
+
   it('clips the dock shells and the editor\'s slot, which never scroll, in styles.css', () => {
     // overflow: hidden would still let the browser scroll the box to reveal the caret or a focused element.
     const css = read('src', 'renderer', 'src', 'styles.css')

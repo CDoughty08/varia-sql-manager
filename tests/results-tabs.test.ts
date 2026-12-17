@@ -863,6 +863,49 @@ describe('moving through the results as tabs', () => {
     } finally { window.ResizeObserver = original }
   })
 
+  it('keep the picker, set aside, while its query\'s BigQuery cost prompt asks: its taking focus, presses anywhere, the window losing focus', () => {
+    const { draw } = fixture()
+    // .query-split-host > .query-split (inert while the query waits) > output, + the prompt's layer, as QuerySplit draws them.
+    const host = document.body.appendChild(document.createElement('div'))
+    host.className = 'query-split-host'
+    host.append(container!)
+    container!.classList.add('query-split')
+    const layer = host.appendChild(document.createElement('div'))
+    layer.className = 'document-prompt-layer'
+    const cancel = layer.appendChild(document.createElement('button'))
+    try {
+      draw()
+      act(() => { pickerRequests.request('t1') })
+      expect(document.activeElement?.closest('.rt-picker')).not.toBeNull()
+      container!.inert = true
+      act(() => { cancel.focus() })
+      act(() => { cancel.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+      act(() => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+      act(() => { window.dispatchEvent(new Event('blur')) })
+      expect(document.querySelector('.rt-picker')).not.toBeNull()
+      // Answered: a press outside closes it again.
+      container!.inert = false
+      act(() => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+      expect(document.querySelector('.rt-picker')).toBeNull()
+    } finally { host.remove() }
+  })
+
+  it("close the picker when focus moves on into another query's cost prompt, which stays (not a dialog that gives focus back)", () => {
+    const { draw } = fixture()
+    const other = document.body.appendChild(document.createElement('div'))
+    other.className = 'document-prompt-layer'
+    const form = other.appendChild(document.createElement('form'))
+    form.setAttribute('role', 'dialog')
+    const cancel = form.appendChild(document.createElement('button'))
+    try {
+      draw()
+      act(() => { pickerRequests.request('t1') })
+      expect(document.querySelector('.rt-picker')).not.toBeNull()
+      act(() => { cancel.focus() })
+      expect(document.querySelector('.rt-picker')).toBeNull()
+    } finally { other.remove() }
+  })
+
   it('keep the picker\'s active row while the run changes under it, and start again at the view shown on a new filter', () => {
     const { results, two, draw } = fixture()
     draw()

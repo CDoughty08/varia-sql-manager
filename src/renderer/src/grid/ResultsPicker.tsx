@@ -6,6 +6,7 @@ import Icon from '../Icon'
 import { placePopover } from '../results/ComparePopover'
 import type { EntryKey, TabResults } from '../results/ResultsService'
 import { filterRows, pickerRows, pickerScroll, pickerSummary, pickerWindow } from './result-picker'
+import { waitingQueryOf } from '../core/focus'
 
 /** A row of the list (.rt-picker-row, `--varia-row`) in the default density, and the most rows it shows before it scrolls. */
 export const pickerRowHeight = densities[defaultDensity].row
@@ -121,11 +122,13 @@ export default function ResultsPicker({ tabId, tab, anchor, selected, onPick, on
       const at = event.target as Element | null
       // Nor its filter box's context menu (Paste), drawn in the menu layer.
       if (card.current?.contains(at) || at?.closest('.menu-layer')) return
+      // Set aside while its query's BigQuery cost prompt asks: it comes back as it was once answered.
+      if (waitingQueryOf(anchor())) return
       // The overflow button is a toggle: its own press closes the picker.
       if (at?.closest('.rt-overflow') && anchor()?.closest('.rt-root')?.contains(at)) return
       onClose(false)
     }
-    const blur = () => onClose(false)
+    const blur = () => { if (!waitingQueryOf(anchor())) onClose(false) }
     doc.addEventListener('pointerdown', press, true)
     view.addEventListener('blur', blur)
     const adoption = windows.onDidAdopt(() => onClose(false))
@@ -138,7 +141,8 @@ export default function ResultsPicker({ tabId, tab, anchor, selected, onPick, on
     // Not its overflow button, a toggle that closes it itself; not another dialog (the palette) or a context menu, which
     // give the focus back.
     const toggle = !!to?.closest('.rt-overflow') && !!anchor()?.closest('.rt-root')?.contains(to)
-    if (to && !event.currentTarget.contains(to) && !toggle && !to.closest('[role="dialog"], .menu-layer')) onClose(false)
+    // Nor its query's cost prompt taking the focus as it sets this aside; another query's, which stays, is elsewhere.
+    if (to && !event.currentTarget.contains(to) && !toggle && (!to.closest('[role="dialog"], .menu-layer') || !!to.closest('.document-prompt-layer')) && !waitingQueryOf(anchor())) onClose(false)
   }
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     const page = Math.max(1, Math.floor(height / rowHeight) - 1)

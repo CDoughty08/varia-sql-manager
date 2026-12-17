@@ -38,6 +38,7 @@ export interface BookmarkDocuments {
   setActivePane?(id: string, pane: BookmarkPane): void
   revision?(id: string): number
   revealLine?(id: string, line: number, revision: number, dialect?: ProviderId): boolean
+  focusActive?(): void
   activate(id: string): void
   readonly boundEditor: BookmarkEditor | undefined
 }
@@ -72,7 +73,8 @@ interface TabBookmarks {
 export class BookmarkService extends SnapshotStore<BookmarkSnapshot> implements Disposable {
   private readonly tabs = new Map<string, TabBookmarks>()
   private readonly subscription: Disposable
-  constructor(private readonly documents: BookmarkDocuments, events: Pick<EventBus, 'subscribe'>) {
+  /** `waiting`: whether a query waits at its cost prompt; a bookmark in it goes to the prompt, leaving its caret alone. */
+  constructor(private readonly documents: BookmarkDocuments, events: Pick<EventBus, 'subscribe'>, private readonly waiting: (tabId: string) => boolean = () => false) {
     super({ counts: {} })
     this.subscription = events.subscribe(event => {
       if (event.type === 'documents.closed') {
@@ -246,6 +248,11 @@ export class BookmarkService extends SnapshotStore<BookmarkSnapshot> implements 
     }
   }
   private show(tabId: string, pane: BookmarkPane, line: number): void {
+    if (this.waiting(tabId)) {
+      if (this.documents.getSnapshot().activeId !== tabId) this.documents.activate(tabId)
+      this.documents.focusActive?.()
+      return
+    }
     this.documents.setActivePane?.(tabId, pane)
     if (this.documents.getSnapshot().activeId !== tabId) this.documents.activate(tabId)
     const model = this.modelOf(tabId, pane)

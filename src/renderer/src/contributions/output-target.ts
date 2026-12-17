@@ -1,6 +1,7 @@
 import type { CommandArgs } from '../core/types'
 import type { Workbench } from '../core/workbench'
-import { pendingFocusedWindow } from '../core/focus'
+import { focusQueryCostPrompt, pendingFocusedWindow, waitingQuery } from '../core/focus'
+import type { CommandId } from '../../../shared/commands/catalog'
 import { windows } from '../core/windows'
 import { outputOf, type MenuTargetService, type OutputTarget } from '../menus/targets'
 import { focusedOutputOwner } from './output-focus'
@@ -16,6 +17,29 @@ export function focusedOutput(menuTargets: Pick<MenuTargetService, 'targetFor'> 
 }
 
 type Sources = Pick<Workbench, 'documents' | 'results' | 'menuTargets'>
+
+/** The Window menu's pane commands (`output-commands.ts`): showing, hiding or moving a query's output, or focus between it
+ *  and the editor, would close the popovers its prompt set aside (a column's value list that asks among them). */
+const paneCommands: ReadonlySet<CommandId> = new Set<CommandId>(['window.results', 'window.messages', 'window.plan', 'window.statistics', 'view.toggleResultsPane', 'view.toggleOutputPosition', 'window.switchPane'])
+
+/** Execute, Execute Current Statement and query hints that can start a run share the same guard.
+ *  While a windowed result's work (sort, filter, value list, sample) asks, a new run
+ *  would ask behind it with the same title, and a Run meant for the run would bill the work instead. A run's own prompt
+ *  holds them anyway (the query runs). */
+const runCommands: ReadonlySet<CommandId> = new Set<CommandId>(['query.execute', 'query.executeStatementAtCaret', 'editor.inspectQueryHints', 'editor.activateQueryHint', 'editor.previewQueryCte'])
+
+/** Whether a Query Output, pane or run command's query waits behind its BigQuery cost prompt, which then takes the focus:
+ *  its output waits, inert, as it was, and opens nothing over the prompt, as its editor's commands go to the prompt
+ *  (`promptHolds`). */
+export function outputHeld({ documents, menuTargets }: Pick<Workbench, 'documents' | 'menuTargets'>, id: CommandId, args?: CommandArgs): boolean {
+  const run = runCommands.has(id)
+  if (!run && !id.startsWith('output.') && !paneCommands.has(id)) return false
+  // A run is for the query named, else the active one, never an output that happens to hold the focus.
+  const tabId = run ? args?.tabId ?? documents.getSnapshot().activeId : commandView(menuTargets, args)?.tabId ?? args?.tabId ?? focusedOutputOwner() ?? documents.getSnapshot().activeId
+  const host = tabId ? waitingQuery(tabId) : null
+  if (host) focusQueryCostPrompt(host)
+  return !!host
+}
 
 /** Explicit commands never borrow another surface's focus, even when the named result has gone. */
 export function commandView(menuTargets: MenuTargetService, args?: CommandArgs): OutputTarget | undefined {

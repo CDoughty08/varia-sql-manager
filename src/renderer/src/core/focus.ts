@@ -62,14 +62,77 @@ export function focusToReturn(registry: Pick<typeof windows, 'activeElement'> = 
   const active = registry.activeElement()
   return isElement(active) ? active : null
 }
-/** Gives focus back to `element` in whichever window holds it, bringing a popout forward again. */
-export function returnFocusTo(element: HTMLElement | null | undefined, main: Window | undefined = typeof window === 'undefined' ? undefined : window): void {
+/** A query's BigQuery cost prompt layer, drawn in its `.query-split-host` (`QueryCostPrompt`). */
+export const promptLayerOf = (host: Element | null | undefined): HTMLElement | null => host?.querySelector<HTMLElement>(':scope > .document-prompt-layer') ?? null
+
+/** Puts focus on the query's cost prompt's Cancel, which a stray Enter cannot turn into Run, bringing its window forward
+ *  as a focus on its editor would. A dialog closing over the query may still hold the window inert (the modal guard lifts
+ *  it as the dialog leaves): focus goes there once it is lifted. `raise` false: the window stays where it is (focus moves
+ *  within it, for when the user comes back). False when no prompt is drawn in `host`. */
+export function focusQueryCostPrompt(host: Element | null | undefined, { raise = true }: { readonly raise?: boolean } = {}): boolean {
+  const layer = promptLayerOf(host)
+  const cancel = layer ? [...layer.querySelectorAll<HTMLButtonElement>('.dialog-footer button[type="button"]')].at(-1) : undefined
+  if (!cancel?.isConnected) return false
+  const apply = () => {
+    if (!cancel.isConnected) return
+    if (raise) focusWindowOf(cancel)
+    // Its layer scrolls in a query shorter than the prompt: the title and cost at its top stay in view, not Cancel at its foot.
+    cancel.focus({ preventScroll: true })
+  }
+  if (cancel.closest('[inert]')) afterModalUninerts(cancel.ownerDocument, cancel, apply)
+  else apply()
+  return true
+}
+
+/** The query host whose editor and output wait behind its cost prompt, if `element` is one of theirs. */
+export const waitingQueryOf = (element: Element | null | undefined): HTMLElement | null => {
+  const host = element?.closest('.query-split[inert]')?.parentElement
+  return host && promptLayerOf(host) ? host : null
+}
+
+/** The host of query `tabId`, in whichever window draws it, while it waits behind its cost prompt. */
+export function waitingQuery(tabId: string, views: readonly Window[] = windows.all()): HTMLElement | null {
+  for (const view of views) {
+    const host = view.document.querySelector<HTMLElement>(`.query-split-host[data-query-document="${CSS.escape(tabId)}"]`)
+    const split = host?.querySelector(':scope > .query-split')
+    if (split && waitingQueryOf(split) === host) return host
+  }
+  return null
+}
+
+/** Whether query `tabId` waits at its cost prompt, which then takes the focus where it is drawn: what would change its text
+ *  or caret (a bookmark, a Query Bar action) does nothing, for the run it asks about sends the text it had. */
+export function promptHoldsTab(costPrompts: { shownFor(tabId: string): unknown }, tabId: string): boolean {
+  if (!costPrompts.shownFor(tabId)) return false
+  const host = waitingQuery(tabId)
+  if (host) focusQueryCostPrompt(host)
+  return true
+}
+
+/** Focuses `element` where it is, or the cost prompt its query waits behind (`element` is in that query's inert editor or
+ *  output). For a focus remembered from before, such as a workspace's when the user switches back to it. */
+export function focusInPlace(element: HTMLElement, { raise = true }: { readonly raise?: boolean } = {}): void {
+  if (!focusQueryCostPrompt(waitingQueryOf(element), { raise })) element.focus()
+}
+
+/** Whether a prompt drawn in `host` is seen now: the query is in view (not in a hidden tab, workspace or minimized window),
+ *  in the window the user is in. */
+export function promptOnScreen(host: Element | null | undefined): boolean {
+  const doc = host?.ownerDocument
+  if (!host?.isConnected || !doc?.hasFocus() || doc.visibilityState === 'hidden') return false
+  return !host.closest('[inert], [aria-hidden="true"], [hidden]')
+}
+
+/** Gives focus back to `element` in whichever window holds it, bringing a popout forward again (unless `raise` is false:
+ *  focus waits there for the user's return). A query's editor that waits behind its cost prompt gives it to the prompt. */
+export function returnFocusTo(element: HTMLElement | null | undefined, main: Window | undefined = typeof window === 'undefined' ? undefined : window, { raise = true }: { readonly raise?: boolean } = {}): void {
   if (!element?.isConnected) return
   const doc = element.ownerDocument, view = doc.defaultView
   if (view?.closed) return
+  if (focusQueryCostPrompt(waitingQueryOf(element), { raise })) return
   const apply = () => {
     if (!element.isConnected || view?.closed) return
-    if (view && view !== main) view.focus()
+    if (raise && view && view !== main) view.focus()
     element.focus()
   }
   if (element.closest('[inert]')) afterModalUninerts(doc, element, apply)

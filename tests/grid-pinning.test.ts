@@ -1558,3 +1558,67 @@ describe('PR #962 review regression coverage', () => {
     expect(copySpy).not.toHaveBeenCalled()
   })
 })
+
+describe('ColumnPickerPopover while its query waits at its BigQuery cost prompt', () => {
+  it('stays, set aside, through presses anywhere and the window losing focus, and closes on a press once answered', async () => {
+    const columns: ResultColumn[] = [makeColumn('OrderId', 'int'), makeColumn('CustomerName', 'nvarchar(120)')]
+    // .query-split-host > .query-split (inert while the query waits) > the Columns button, + the prompt's layer.
+    const queryHost = document.body.appendChild(document.createElement('div'))
+    queryHost.className = 'query-split-host'
+    const split = queryHost.appendChild(document.createElement('div'))
+    split.className = 'query-split'
+    const anchor = split.appendChild(document.createElement('button'))
+    const layer = queryHost.appendChild(document.createElement('div'))
+    layer.className = 'document-prompt-layer'
+    const run = layer.appendChild(document.createElement('button'))
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    cleanup.add(() => { act(() => root.unmount()); host.remove(); queryHost.remove() })
+    const onClose = vi.fn()
+    await act(async () => {
+      root.render(createElement(ColumnPickerPopover, {
+        columns, layout: emptyColumnLayoutState, widths: [100, 160], viewportWidth: 900, rowHeader: 40, anchor,
+        onToggleVisible: () => {}, onTogglePin: () => ({ ok: true }) as never, onMove: () => {}, onJump: () => {},
+        onShowAll: () => {}, onUnpinAll: () => {}, onResetOrder: () => {}, onClose
+      }))
+    })
+    split.inert = true
+    act(() => { run.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    act(() => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    act(() => { window.dispatchEvent(new Event('blur')) })
+    expect(onClose).not.toHaveBeenCalled()
+    split.inert = false
+    act(() => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    expect(onClose).toHaveBeenCalledWith(false)
+  })
+
+  it('follows its button when the layout moves under it (a sash, a group closing), as while its query waits', async () => {
+    const observers: { callback: () => void; targets: Element[] }[] = []
+    vi.stubGlobal('ResizeObserver', class { targets: Element[] = []; constructor(callback: () => void) { observers.push({ callback, targets: this.targets }) } observe(target: Element) { this.targets.push(target) } unobserve() {} disconnect() {} })
+    cleanup.add(() => vi.unstubAllGlobals())
+    const columns: ResultColumn[] = [makeColumn('OrderId', 'int')]
+    const output = document.body.appendChild(document.createElement('section'))
+    output.dataset.outputOwner = 't1'
+    const anchor = output.appendChild(document.createElement('button'))
+    let rect = new DOMRect(600, 40, 80, 20)
+    anchor.getBoundingClientRect = () => rect
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    cleanup.add(() => { act(() => root.unmount()); host.remove(); output.remove() })
+    await act(async () => {
+      root.render(createElement(ColumnPickerPopover, {
+        columns, layout: emptyColumnLayoutState, widths: [100], viewportWidth: 900, rowHeader: 40, anchor,
+        onToggleVisible: () => {}, onTogglePin: () => ({ ok: true }) as never, onMove: () => {}, onJump: () => {},
+        onShowAll: () => {}, onUnpinAll: () => {}, onResetOrder: () => {}, onClose: () => {}
+      }))
+    })
+    const popover = host.ownerDocument.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(popover.style.top).toBe('64px')
+    // Its output moves down 200 px without the window resizing: it is placed again below its button.
+    rect = new DOMRect(600, 240, 80, 20)
+    const watching = observers.find(observer => observer.targets.includes(output))!
+    expect(watching).toBeDefined()
+    act(() => watching.callback())
+    expect(popover.style.top).toBe('264px')
+  })
+})

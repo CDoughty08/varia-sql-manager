@@ -408,7 +408,8 @@ A run keeps at most 1,000 results, comparisons and Pivots (including those build
 
 Escape or **Close** returns focus to the control that opened the popover. The toolbar's Compare button
 also closes it. Clicking outside, moving focus with F6 or F8, hiding output, switching tabs in that group or
-moving the query between windows dismisses it. Running the query again or closing the source result also
+moving the query between windows dismisses it. While its query waits at its BigQuery cost prompt, clicking outside or
+leaving hides it instead, and it comes back after the answer ([Where the prompt shows](bigquery.md#where-the-prompt-shows)). Running the query again or closing the source result also
 closes the popover. Closing a picked result clears the selection.
 
 A comparison's strip links its two inputs while open; a closed input reads "Result 1 (closed)" (and an unpinned baseline
@@ -540,7 +541,8 @@ Stacked. It is the first toolbar tool to fold ([Narrow and short panes](#narrow-
 **Overflow picker.** With tabs hidden, a "+12" button at the row's end opens a themed list of every result (Pivots
 indented) and comparison, with a filter box that keeps focus: type words ("27", "pivot 3"; all must match), Up, Down,
 Page Up, Page Down, Enter or click to show (its tab takes focus). Escape returns focus to the button or where Go to
-Result… was run; clicking outside or leaving closes it. It opens at and marks the shown view, flags out-of-date Pivots,
+Result… was run; clicking outside or leaving closes it (while its query waits at its BigQuery cost prompt it is hidden
+instead and comes back after the answer: [Where the prompt shows](bigquery.md#where-the-prompt-shows)). It opens at and marks the shown view, flags out-of-date Pivots,
 and keeps your row as results change. It draws only visible rows (the tab row draws at most 64). **Go to Result…**
 (Ctrl+Shift+O, ⇧⌘O on macOS; palette, Window menu) opens it anywhere.
 

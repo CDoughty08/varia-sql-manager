@@ -26,6 +26,10 @@
 
 - The SQL Server search index now keeps column collations, generated column details and index and foreign key status. Varia refreshes older SQL Server indexes once when you reconnect. The `Expand SELECT *` Quick Fix requires verified column visibility. Editor hovers show `NOT NULL` only when the index confirms it.
 
+#### Google BigQuery
+
+- **Short\-lived tables stay out of Search Objects:** Tables made to expire within 24 hours of their creation, such as drivers' result tables and dbt temporary tables, are left out of Search Objects and GoogleSQL completion, so they no longer crowd results or make the index read their datasets again\. Object Explorer still lists them, and the index line says how many were left out\. Turn it off with `objectExplorer.search.bigQuerySkipShortLived` in Tools › Options › SQL Server Object Explorer › Commands\.
+
 ### Fixes
 
 #### Workbench
@@ -37,6 +41,10 @@
 - **Connection folders:** In Connect and Object Explorer, you can drop a connection below the last one in a folder, even when that folder ends the list, and move a folder to the end\. In Connect, dropping in the empty space under the lists takes a connection out of its folder\. In Object Explorer, a folder's header is outlined when a server dropped on it goes last in the folder, drop lines start at the folder's indent for a place inside it, and a row of space stays below a folder that ends the tree for dropping a server out of it\.
 - **Lists in name order:** An SSIS project’s Packages list by name instead of deployment order\. SQL Server Agent’s Proxies folder lists its subsystems by their names, as SSMS does\. A BigQuery connection’s starred and session projects list by name instead of the order they were added\.
 
+#### Queries and results
+
+- **BigQuery cost prompt stays with its query:** The cost prompt now opens over the query it is for, in that query's own window, so it no longer opens behind a separate query window. Each query asks on its own: a query run in another editor or window shows its own prompt at once instead of waiting unseen behind the first. A tab waiting for an answer shows a warning mark, and a prompt that opens out of sight shows a notice with **Show** in the window you are in.
+
 #### Query editor
 
 - **GoogleSQL formatting of long scripts:** Format Document no longer skips valid statements with a warning, or aborts the whole script, because of comments between words, around commas or at the end of a script, blank lines, or constructs such as PIVOT, MATCH\_RECOGNIZE, BigQuery ML clauses and FOR SYSTEM\_TIME AS OF after an alias\. A statement it still cannot read \(such as SELECT WITH DIFFERENTIAL\_PRIVACY\) stays as written while the rest of the script formats, and the warning names the line where that statement ends up, in both dialects, offers Go to statement, and closes after a Format Document that skips nothing\. Format Selection no longer warns about, or aborts on, a selection that starts or ends partway through a valid statement\. With BigQuery trailing comma set to Remove trailing comma, a final comma that carries its own comment is removed without a warning, its comment kept beside the last item\.
@@ -46,6 +54,10 @@
 #### Activity Monitor
 
 - **Agent Job column:** A session running a SQL Server Agent job step no longer shows an empty Agent Job cell for a sample when the computer is busy\.
+
+#### Google BigQuery
+
+- **Search Objects background re-check:** A table or routine that expired or was dropped no longer counts as a failed call in the background re-check of its dataset, so the re-check goes on past it \(only 3 gone in a row stop it\); the dataset is listed again at its next search\.
 
 ## [0.12.0] - 2026-12-15
 
