@@ -510,7 +510,9 @@ internal static class BigQueryFormatterLargeScriptChecks
         // JOIN gained INNER, `SELECT 1-- c` before a `;` on the next line); the next pass read it as the keyword's trailing
         // comment and padded it by trailCommentGap, so the statement fell back verbatim with a warning. A comment that
         // trailed the last item of an aligned list moved past the `;` on the next pass and lost its alignment padding.
-        var takeGap = Sample(4);
+        // 5 is coprime to the 18 profile and gap pairs of a row, so the rows rotate through every pair.
+        var takeGap = Sample(5);
+        var gapPairsRun = new HashSet<(string, int)>();
         foreach (var (sql, kept) in new[]
         {
             ("SELECT a FROM t\n-- join\nJOIN u ON t.a = u.a;", "-- join"),
@@ -530,10 +532,11 @@ internal static class BigQueryFormatterLargeScriptChecks
         {
             foreach (var (name, options, classes) in Profiles)
             {
-                // A rotating share of the gaps, each profile and gap at least once (all of them under the exhaustive sweeps).
+                // A rotating share of the gaps, each profile and gap pair at least once (all of them under the exhaustive sweeps).
                 foreach (var gap in new[] { 2, 1, 4 })
                 {
                     if (!takeGap()) continue;
+                    gapPairsRun.Add((name, gap));
                     var merged = JsonSerializer.SerializeToElement(options ?? new { }, WireJson).Deserialize<Dictionary<string, object>>(WireJson)!;
                     merged["trailCommentGap"] = gap;
                     var r = Fmt(sql, merged, classes);
@@ -543,6 +546,8 @@ internal static class BigQueryFormatterLargeScriptChecks
                 }
             }
         }
+        check(gapPairsRun.Count == Profiles.Length * 3,
+            $"The own-line comment checks run every profile with every trailCommentGap ({gapPairsRun.Count} of {Profiles.Length * 3} pairs)");
         {
             var r = Fmt("SELECT a FROM t\n-- join\nJOIN u ON t.a = u.a;");
             check(r.FormattedSql.Contains("-- join\nINNER JOIN u", StringComparison.Ordinal),
@@ -1936,6 +1941,11 @@ internal static class BigQueryFormatterLargeScriptChecks
                 var failures = new List<string>();
                 var runs = 0;
                 var take = Sample(59);
+                // A selection within one line that starts on the space after code (the `UNION ALL| SELECT b` class) always
+                // runs, once, its verify setting alternating: a stride over every range reached none of the few that glue.
+                var spaceStarts = new HashSet<(int, int)>();
+                var spaceStartsRun = new HashSet<(int, int)>();
+                var sameLineSpaceStarts = 0;
                 for (var start = 1; start <= lines.Length; start++)
                 for (var end = start; end <= Math.Min(lines.Length, start + 3); end++)
                 foreach (var startColumn in Columns(lines[start - 1], end: false))
@@ -1943,9 +1953,14 @@ internal static class BigQueryFormatterLargeScriptChecks
                 {
                     if (end == start && endColumn <= startColumn) continue;
                     var range = new FormatSqlRange(start, startColumn, end, endColumn);
+                    var line = lines[start - 1];
+                    var onSpaceAfterCode = startColumn > 1 && startColumn <= line.Length && line[startColumn - 1] == ' ' && line[startColumn - 2] != ' ';
+                    if (onSpaceAfterCode) spaceStarts.Add((start, startColumn));
+                    var spaceVerify = end == start && onSpaceAfterCode ? sameLineSpaceStarts++ % 2 == 0 : (bool?)null;
                     foreach (var verify in new[] { true, false })
                     {
-                        if (!take()) continue;
+                        if (spaceVerify is bool only ? only != verify && !exhaustive : !take()) continue;
+                        if (onSpaceAfterCode) spaceStartsRun.Add((start, startColumn));
                         runs++;
                         var r = service.Format(new FormatSqlArgs(sql, Dialect: Providers.BigQuery, Range: range,
                             Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = verify }, WireJson)), null, CancellationToken.None);
@@ -1957,6 +1972,8 @@ internal static class BigQueryFormatterLargeScriptChecks
                         else if (r.FormattedSql.Split('\n').Any(l => l.TrimEnd('\r').EndsWith(' ') || l.TrimEnd('\r').EndsWith('\t'))) failures.Add($"{at} left trailing whitespace:\n{r.FormattedSql}");
                     }
                 }
+                check(spaceStarts.Count > 0 && spaceStartsRun.SetEquals(spaceStarts),
+                    $"The sampled selection sweep starts on every space after code in the script ({JsonSerializer.Serialize(eol)}, {spaceStartsRun.Count} of {spaceStarts.Count})");
                 check(runs > 0 && failures.Count == 0,
                     $"Every selection over a valid script with comments beside its semicolons formats it without an abort, skipped span or changed code ({JsonSerializer.Serialize(eol)}, {failures.Count} of {runs} failed: {string.Join("; ", failures.Take(5))})");
             }
