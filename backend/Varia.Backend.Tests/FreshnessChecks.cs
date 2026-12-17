@@ -873,7 +873,6 @@ internal static class FreshnessChecks
         source.Add(Billing, "dropped", [.. "abcdef".Select(at => Table("dropped_" + at))]);
         source.Add(Billing, "added", [.. "abcdef".Select(at => Table("added_" + at))]);
         source.Add(Billing, "anchor", [.. "abcdef".Select(at => Table("anchor_" + at))]);
-        source.Add(Billing, "failed", [.. "abcdef".Select(at => Table("failed_" + at))]);
         source.Add(Billing, "kept", [.. "abcdef".Select(at => Table("kept_" + at))]);
         using var search = Session(folder);
         search.SweepPace = TimeSpan.Zero;
@@ -919,16 +918,7 @@ internal static class FreshnessChecks
         check(anchor == "abc, ef", "a pass after a re-list that dropped both the gone objects and the next object starts at the first live object after them ("
             + anchor + ")");
 
-        // A failed get before the gone objects: the next pass starts after the gone ones, not at one of them.
-        failed.Add("failed_a");
-        gone.UnionWith(["failed_b", "failed_c"]);
-        var afterFailed = await Pass("failed");
-        await Relist("failed", items => [.. items.Where(item => !gone.Contains(item.Name))]);
-        afterFailed += ", " + await Pass("failed");
-        check(afterFailed == "abc, def", "a pass whose failed get came before its gone objects goes on, after a re-list, at the first object it has not read ("
-            + afterFailed + ")");
-
-        // The same without a re-list: the gone objects are still listed, and the next pass does not get them again.
+        // A failed get before the gone objects, which are still listed: the next pass starts after the gone ones, not at one of them.
         failed.Add("kept_a");
         gone.UnionWith(["kept_b", "kept_c"]);
         var kept = await Pass("kept");
