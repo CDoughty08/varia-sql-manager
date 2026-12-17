@@ -441,7 +441,7 @@ internal static class BqRewriteRules
                 var existing = tvf.Alias is not null ? BqTokenRules.UnquoteBacktickSingle(tvf.Alias.Alias.Text) : null;
                 scope.Sources.Add(new BqQueryScope.TableSourceInfo(tvf, null, existing, null, false, null));
             }
-            else if (node is GoogleSqlPivotTableExpression or GoogleSqlUnpivotTableExpression or GoogleSqlMatchRecognizeTableExpression)
+            else if (node is GoogleSqlPivotTableExpression or GoogleSqlUnpivotTableExpression or GoogleSqlMatchRecognizeTableExpression or GoogleSqlGraphTableExpression)
             {
                 // The operator's output columns are not tracked, so nothing is ever qualified against it.
                 var alias = GetExistingAlias(node);
@@ -573,7 +573,8 @@ internal static class BqRewriteRules
                 || cur is GoogleSqlTableFunctionExpression
                 || cur is GoogleSqlPivotTableExpression
                 || cur is GoogleSqlUnpivotTableExpression
-                || cur is GoogleSqlMatchRecognizeTableExpression;
+                || cur is GoogleSqlMatchRecognizeTableExpression
+                || cur is GoogleSqlGraphTableExpression;
 
             buf.Clear();
             cur.CollectChildren(buf);
@@ -621,6 +622,7 @@ internal static class BqRewriteRules
         GoogleSqlPivotTableExpression pivot => pivot.Alias?.Alias.Text,
         GoogleSqlUnpivotTableExpression unpivot => unpivot.Alias?.Alias.Text,
         GoogleSqlMatchRecognizeTableExpression match => match.Alias?.Alias.Text,
+        GoogleSqlGraphTableExpression graph => graph.Alias?.Alias.Text,
         _ => null
     };
 

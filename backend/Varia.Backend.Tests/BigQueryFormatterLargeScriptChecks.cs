@@ -656,16 +656,16 @@ internal static class BigQueryFormatterLargeScriptChecks
         }
 
         // Under leading commas a comment that ends a comma's line keeps the trailCommentGap it had before own-line comments
-        // were placed beside the comma (`,  -- note`), whether it trailed the comma or sat on its own line after it; a
-        // block comment keeps one space. Previewing the comment's normalization must not declare it twice, or the
+        // were placed beside the comma (`,  -- note`); a line comment that trailed the comma keeps it beside the item it
+        // followed (`a  -- first`, marked `~` below); a block comment keeps one space. Previewing the comment's normalization must not declare it twice, or the
         // statement fails verification and falls back.
         foreach (var gap in new[] { 1, 2, 4 })
         {
             var pad = "," + new string(' ', gap);
             foreach (var (sql, expected, extra) in new (string, string, object?)[]
             {
-                ("SELECT COALESCE(\n  a, -- first\n  b, -- second\n  0\n) AS v FROM ds.t;", pad + "-- first\n", null),
-                ("SELECT\n  a, -- first\n  b\nFROM ds.t;", pad + "-- first\n", null),
+                ("SELECT COALESCE(\n  a, -- first\n  b, -- second\n  0\n) AS v FROM ds.t;", "~-- first", null),
+                ("SELECT\n  a, -- first\n  b\nFROM ds.t;", "~-- first", null),
                 ("SELECT\n  a,\n  -- note\n  b\nFROM ds.t;", pad + "-- note\n", null),
                 ("SELECT a FROM ds.t ORDER BY a,\n  # note\n  b;", pad + "# note\n", null),
                 ("SELECT a FROM ds.t ORDER BY a,\n  # note\n  b;", pad + "-- note\n", new { bqHashComments = "toDash" }),
@@ -673,7 +673,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 ("SELECT\n  a,\n  /* note */\n  b\nFROM ds.t;", pad + "-- note\n", new { commentStyle = "line" }),
                 ("SELECT\n  a,\n  -- note\n  b\nFROM ds.t;", ", /* note */\n", new { commentStyle = "block" }),
                 ("SELECT\n  a, /* first */\n  b\nFROM ds.t;", ", /* first */\n", null),
-                ("CREATE TABLE ds.t (\n  a INT64, -- first\n  b STRING\n);", pad + "-- first\n", null),
+                ("CREATE TABLE ds.t (\n  a INT64, -- first\n  b STRING\n);", "~-- first", null),
                 ("SELECT * FROM ds.a,\n-- note\nds.b;", pad + "-- note\n", new { clauseAlign = "river" })
             })
             {
@@ -685,7 +685,11 @@ internal static class BigQueryFormatterLargeScriptChecks
                             merged[key] = value;
                     merged["trailCommentGap"] = gap;
                     var r = Fmt(sql, merged);
-                    check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Contains(expected, StringComparison.Ordinal),
+                    var placed = expected.StartsWith('~')
+                        ? r.FormattedSql.Split('\n').Any(l => l.EndsWith(new string(' ', gap) + expected[1..], StringComparison.Ordinal)
+                            && l.Length >= gap + expected.Length && l.TrimStart()[0] != ',' && l[^(gap + expected.Length)] != ' ')
+                        : r.FormattedSql.Contains(expected, StringComparison.Ordinal);
+                    check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && placed,
                         $"A comment ending a leading comma's line is spaced as {expected.TrimEnd()} under trailCommentGap {gap}: {sql} {JsonSerializer.Serialize(merged)} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
                 }
             }
@@ -1679,7 +1683,7 @@ internal static class BigQueryFormatterLargeScriptChecks
         }
 
         // 4. A genuine skipped span names the statement's own document lines.
-        const string unsupported = "SELECT * FROM GRAPH_TABLE (g MATCH (n) RETURN n.id);";
+        const string unsupported = "SELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id) item FROM t;";
         {
             var script = RollupScript + ";\n\n" + WarehouseScript + ";\n" + unsupported + "\nSELECT 1;";
             var line = LineOf(script, unsupported);
@@ -1856,12 +1860,12 @@ internal static class BigQueryFormatterLargeScriptChecks
         }
         // A selection over part of a statement the formatter cannot parse took the script's first parse error, which can be
         // another statement's above it, in masked lines (a fmt: off region above shifted it up).
-        const string brokenTail = "select a,b from GRAPH_TABLE(g MATCH (x) COLUMNS (x.id));";
+        const string brokenTail = "select with differential_privacy options (epsilon = 1, privacy_unit_column = id) a, b from t;";
         foreach (var (label, prefix) in new[]
         {
-            ("below another unparsable statement", "SELECT 1;\nSELECT * FROM GRAPH_TABLE(g MATCH (a) COLUMNS (a.id));\n\n\n\n"),
+            ("below another unparsable statement", "SELECT 1;\nSELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id) a FROM u;\n\n\n\n"),
             ("below a fmt: off region", "-- fmt: off\nSELECT   1,\n   2,\n   3;\n-- fmt: on\n"),
-            ("below both", "-- fmt: off\nSELECT   1,\n   2;\n-- fmt: on\nSELECT * FROM GRAPH_TABLE(g MATCH (a) COLUMNS (a.id));\n\n")
+            ("below both", "-- fmt: off\nSELECT   1,\n   2;\n-- fmt: on\nSELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id) a FROM u;\n\n")
         })
         {
             var script = prefix + brokenTail + "\nSELECT 2;";
@@ -1872,16 +1876,16 @@ internal static class BigQueryFormatterLargeScriptChecks
                 $"A selection in a statement the formatter cannot parse reports that statement's line {line} {label} (spans={Fallbacks(r)})");
         }
         // Inside a multi-line statement the formatter cannot parse, a selection that does not parse on its own reported its
-        // own error at its own line (`line 6: Unsupported or unrecognized statement starter`), not the statement's. That
+        // own error at its own line (`line 7: Unsupported or unrecognized statement starter`), not the statement's. That
         // statement stays as written, and the complete statements after it in the selection still lay out.
         {
-            const string script = "SELECT 1;\nSELECT *\nFROM GRAPH_TABLE(\n  g\n  MATCH (n:Person)\n  WHERE n.age > 1\n  COLUMNS (n.x AS y)\n) AS gt;\nSELECT 2;";
+            const string script = "SELECT 1;\nSELECT WITH DIFFERENTIAL_PRIVACY\n  OPTIONS (epsilon = 1, privacy_unit_column = id)\n  item,\n  COUNT(*) AS n\nFROM t\nWHERE x > 1\nGROUP BY item;\nSELECT 2;";
             var whole = Fmt(script).Report.SkippedSpans.Single(s => s.Kind == "parseError");
             foreach (var (label, range) in new[]
             {
-                ("its WHERE line", new FormatSqlRange(6, 3, 6, 10)),
+                ("its WHERE line", new FormatSqlRange(7, 1, 7, 8)),
                 ("its first lines", new FormatSqlRange(2, 1, 6, 5)),
-                ("its tail and the statement after it", new FormatSqlRange(6, 3, 9, 10))
+                ("its tail and the statement after it", new FormatSqlRange(7, 1, 9, 10))
             })
             {
                 var r = Fmt(script, range: range);
@@ -1893,20 +1897,20 @@ internal static class BigQueryFormatterLargeScriptChecks
             // A selection that covers the statement whole keeps laying out the statements beside it.
             var all = Fmt("select 1;\n" + script[10..], range: new FormatSqlRange(1, 1, 9, 10));
             var allSpans = all.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
-            check(!all.Aborted && allSpans.Count == 1 && allSpans[0].StartLine == 2 && allSpans[0].EndLine == 8 && all.FormattedSql.StartsWith("SELECT 1;\n\nSELECT *", StringComparison.Ordinal),
+            check(!all.Aborted && allSpans.Count == 1 && allSpans[0].StartLine == 2 && allSpans[0].EndLine == 8 && all.FormattedSql.StartsWith("SELECT 1;\n\nSELECT WITH DIFFERENTIAL_PRIVACY", StringComparison.Ordinal),
                 $"A selection over the whole statement the formatter cannot parse still lays out the statements beside it (spans={Fallbacks(all)}, got:\n{all.FormattedSql})");
         }
         // The cut part of a statement the formatter cannot parse was given the token pass with the rest of the selection: it
         // re-cased that statement under skipStatement, edited it under abort, and left the valid statements after it unlaid.
         {
-            const string script = "select 0;\nSELECT *\nFROM GRAPH_TABLE(g MATCH (n) COLUMNS (n.x AS y)) AS gt;\nselect a, b, c, d from t join u on t.id = u.id where a = 1 and b = 2;\nselect x, y from v where z = 3;";
+            const string script = "select 0;\nSELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id)\n  item, COUNT(*) AS n FROM t GROUP BY item;\nselect a, b, c, d from t join u on t.id = u.id where a = 1 and b = 2;\nselect x, y from v where z = 3;";
             var r = Fmt(script, range: new FormatSqlRange(3, 1, 5, 32));
             var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
-            const string expected = "select 0;\nSELECT *\nFROM GRAPH_TABLE(g MATCH (n) COLUMNS (n.x AS y)) AS gt;\nSELECT\n    a,\n    b,\n    c,\n    d\nFROM t\nINNER JOIN u ON t.id = u.id\nWHERE a = 1\n    AND b = 2;\n\nSELECT\n    x,\n    y\nFROM v\nWHERE z = 3;";
+            const string expected = "select 0;\nSELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id)\n  item, COUNT(*) AS n FROM t GROUP BY item;\nSELECT\n    a,\n    b,\n    c,\n    d\nFROM t\nINNER JOIN u ON t.id = u.id\nWHERE a = 1\n    AND b = 2;\n\nSELECT\n    x,\n    y\nFROM v\nWHERE z = 3;";
             check(!r.Aborted && r.FormattedSql == expected && spans.Count == 1 && spans[0].StartLine == 2 && spans[0].EndLine == 3,
                 $"A selection from inside a statement the formatter cannot parse lays out the statements after it (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
 
-            const string tail = "select 1;\nselect *\nfrom graph_table(g match (n) columns (n.x as y))\nwhere   x=1;\nselect 2;";
+            const string tail = "select 1;\nselect with differential_privacy\n  options (epsilon = 1, privacy_unit_column = id) a from t\nwhere   x=1;\nselect 2;";
             foreach (var policy in new[] { "skipStatement", "abort" })
             {
                 var kept = service.Format(new FormatSqlArgs(tail, Dialect: Providers.BigQuery, Range: new FormatSqlRange(3, 1, 4, 13),
@@ -1924,7 +1928,7 @@ internal static class BigQueryFormatterLargeScriptChecks
         // or ends inside a statement: each statement it cannot parse that the selection touches stays exactly as written
         // and is reported under its whole-document lines and error, nothing valid is reported, and only abort aborts.
         {
-            const string script = "begin\n  select a, b from t;\n  select * from graph_table(g match (n) columns (n.x as y)) as gt;\n  select c,\n         d\n  from u;\nend;\n-- fmt: off\nSELECT   1,\n   2;\n-- fmt: on\nselect *\nfrom graph_table(\n  g\n  match (n)\n  columns (n.id)\n);\nselect e from v where f = 1\n  and g = 2;\nselect *\nfrom graph_table(g match (x) columns (x.id)) where 1=1;\nselect 9;";
+            const string script = "begin\n  select a, b from t;\n  select with differential_privacy options (epsilon = 1, privacy_unit_column = id) a from t;\n  select c,\n         d\n  from u;\nend;\n-- fmt: off\nSELECT   1,\n   2;\n-- fmt: on\nselect with differential_privacy\n  options (\n    epsilon = 1,\n    privacy_unit_column = id\n  ) a\nfrom t;\nselect e from v where f = 1\n  and g = 2;\nselect with differential_privacy\noptions (epsilon = 1, privacy_unit_column = id) a from t where 1=1;\nselect 9;";
             const string valid = "select a,\n  b from t;\nwith c as (select 1 as x)\nselect x from c where x > 0;\nif true then\n  select 2;\n  update t set a = 1 where b = 2;\nend if;\nselect y,\n  z from w;";
             foreach (var crlf in new[] { false, true })
             foreach (var (label, source) in new[] { ("mixed", script), ("valid", valid) })
@@ -2082,7 +2086,7 @@ internal static class BigQueryFormatterLargeScriptChecks
             // and is reported there.
             foreach (var eol in new[] { "\n", "\r\n" })
             {
-                const string kept = "SELECT * FROM GRAPH_TABLE(g MATCH (n) COLUMNS (n.x AS y)) AS gt;";
+                const string kept = "SELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id) item FROM t;";
                 var r = Fmt(("SELECT 1;\nSELECT 2 --x\n; " + kept + "\nSELECT 3;\n").Replace("\n", eol, StringComparison.Ordinal), range: new FormatSqlRange(2, 1, 3, 30));
                 var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
                 check(!r.Aborted && r.Report.Verified && spans.Count == 1 && spans[0].StartLine == 3 && spans[0].FormattedStartLine == 3
@@ -2100,9 +2104,9 @@ internal static class BigQueryFormatterLargeScriptChecks
         // landed on a valid one.
         foreach (var (sql, range) in new (string, FormatSqlRange)[]
         {
-            ("SELECT a,\n  b FROM t;\nSELECT x FROM y WHERE z = 1;\nSELECT * FROM GRAPH_TABLE(\n  g MATCH (n) COLUMNS (n.x AS y)\n) AS gt;\nSELECT 3;\n", new FormatSqlRange(2, 3, 6, 8)),
-            ("SELECT a,\n  b FROM t;\nSELECT x FROM y WHERE z = 1;\nSELECT * FROM GRAPH_TABLE(\n  g MATCH (n) COLUMNS (n.x AS y)\n) AS gt;\nSELECT 3;\n", new FormatSqlRange(2, 3, 6, 7)),
-            ("SELECT a,\n  b FROM t;\nSELECT x FROM y WHERE z = 1;\nSELECT * FROM GRAPH_TABLE(g MATCH (n) COLUMNS (n.x AS y)) AS gt;\nSELECT 3;\n", new FormatSqlRange(2, 3, 4, 64))
+            ("SELECT a,\n  b FROM t;\nSELECT x FROM y WHERE z = 1;\nSELECT WITH DIFFERENTIAL_PRIVACY\n  OPTIONS (epsilon = 1, privacy_unit_column = id) item\nFROM gt;\nSELECT 3;\n", new FormatSqlRange(2, 3, 6, 8)),
+            ("SELECT a,\n  b FROM t;\nSELECT x FROM y WHERE z = 1;\nSELECT WITH DIFFERENTIAL_PRIVACY\n  OPTIONS (epsilon = 1, privacy_unit_column = id) item\nFROM gt;\nSELECT 3;\n", new FormatSqlRange(2, 3, 6, 7)),
+            ("SELECT a,\n  b FROM t;\nSELECT x FROM y WHERE z = 1;\nSELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id) item FROM gt;\nSELECT 3;\n", new FormatSqlRange(2, 3, 4, 94))
         })
         {
             foreach (var eol in new[] { "\n", "\r\n" })
@@ -2111,7 +2115,7 @@ internal static class BigQueryFormatterLargeScriptChecks
                 var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
                 var outLines = r.FormattedSql.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
                 check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 4 && spans[0].FormattedStartLine is int fl && fl <= outLines.Length
-                    && outLines[fl - 1].StartsWith("SELECT * FROM GRAPH_TABLE(", StringComparison.Ordinal),
+                    && outLines[fl - 1].StartsWith("SELECT WITH DIFFERENTIAL_PRIVACY", StringComparison.Ordinal),
                     $"A selection that stops inside an unparsed statement's end reports it once, where it was printed ({range.StartLine}:{range.StartColumn}-{range.EndLine}:{range.EndColumn}, {JsonSerializer.Serialize(eol)}, spans={string.Join(",", spans.Select(s => $"{s.StartLine}@{s.FormattedStartLine}"))}, got:\n{r.FormattedSql})");
             }
         }
@@ -2155,6 +2159,314 @@ internal static class BigQueryFormatterLargeScriptChecks
             var spans = r.Report.SkippedSpans.Where(s => s.Kind == "parseError").ToList();
             check(!r.Aborted && spans.Count == 1 && spans[0].StartLine == 12 && spans[0].Reason.StartsWith("Line 12, column ", StringComparison.Ordinal),
                 $"A T-SQL selection's parse error below a fmt: off region names document line 12 (spans={Fallbacks(r)})");
+        }
+
+        // 6. Formatting options and constructs that made valid statements fall back, abort, or lose their layout.
+        bool Clean(FormatSqlResult r) => !r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0;
+
+        // respectFirstBreak read the line break the formatter itself put after SELECT or VALUES as the source's first break,
+        // so the next pass broke every list this pass kept on one line and the statement fell back.
+        var firstBreak = new { colLayout = "respectFirstBreak", insertValuesLayout = "respectFirstBreak" };
+        foreach (var (sql, expected) in new[]
+        {
+            ("SELECT a, b, c FROM t;", "SELECT\n    a, b, c\nFROM t;"),
+            ("SELECT\n  a,\n  b, c\nFROM t;", "SELECT\n    a,\n    b,\n    c\nFROM t;"),
+            ("INSERT INTO t (a, b) VALUES (1, 2), (3, 4);", "INSERT INTO t (a, b)\nVALUES\n    (1, 2), (3, 4);"),
+            ("INSERT INTO t (a, b) VALUES (1, 2),\n  (3, 4);", "INSERT INTO t (a, b)\nVALUES\n    (1, 2),\n    (3, 4);")
+        })
+        {
+            var r = Fmt(sql, firstBreak);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"respectFirstBreak lays out a SELECT or VALUES list by its source's first break with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // Casing Only: a selection that ends on the indentation before the next line got a line break added and aborted.
+        foreach (var doc in new[] { "SELECT\n  t.*\nFROM t;\n", "select\n  t.*\nfrom t;\nselect 1;\n" })
+        {
+            var r = Fmt(doc, classes: new { layout = false, casing = true, normalize = false, rewrite = false }, range: new FormatSqlRange(1, 7, 2, 3));
+            check(!r.Aborted && r.FormattedSql == doc,
+                $"Casing Only over a selection that ends on the next line's indentation changes nothing and does not abort (abort={r.AbortReason}, got:\n{r.FormattedSql})");
+        }
+
+        // A selection that starts on an empty line deleted that line.
+        foreach (var (sql, range, options, dialect) in new (string, FormatSqlRange, object?, string)[]
+        {
+            ("select 0;\n\nselect a, b from t;\nselect 1;\n", new FormatSqlRange(2, 1, 3, 20), null, Providers.BigQuery),
+            ("select 0;\n\nselect a, b from t;\nselect 1;\n", new FormatSqlRange(2, 1, 3, 20), null, Providers.SqlServer),
+            ("select 0;\n\n\n\nselect a, b from t;\nselect 1;\n", new FormatSqlRange(2, 1, 5, 20), new { maxBlankLines = 1 }, Providers.BigQuery)
+        })
+        {
+            var r = Fmt(sql, options, range: range, dialect: dialect);
+            check(!r.Aborted && r.FormattedSql == "select 0;\n\nSELECT\n    a,\n    b\nFROM t;\nselect 1;\n",
+                $"A {dialect} selection that starts on an empty line keeps one blank line (got:\n{r.FormattedSql})");
+        }
+
+        // Under River, an own-line comment before AND or OR printed at column 0; it lines up with the keyword after it.
+        foreach (var (sql, options, expected) in new (string, object, string)[]
+        {
+            ("SELECT a\nFROM t\nWHERE x = 1\n  -- exclude internal\n  AND y = 2;", new { clauseAlign = "river", commaPos = "leading" }, "SELECT a\n  FROM t\n WHERE x = 1\n   -- exclude internal\n   AND y = 2;"),
+            ("SELECT a\nFROM t\nWHERE x = 1\n  -- one\n  OR y = 2;", new { clauseAlign = "river" }, "SELECT a\n  FROM t\n WHERE x = 1\n    -- one\n    OR y = 2;"),
+            ("SELECT a, COUNT(*) AS n\nFROM t\nGROUP BY a\nHAVING n > 1\n  -- big\n  AND a > 0;", new { clauseAlign = "river", commaPos = "leading" }, "  SELECT a\n         , COUNT(*) AS n\n    FROM t\nGROUP BY a\n  HAVING n > 1\n     -- big\n     AND a > 0;"),
+            ("SELECT a\nFROM t\nWHERE x = 1\n  -- exclude internal\n  AND y = 2;", new { clauseAlign = "riverIndent" }, "SELECT a\n  FROM t\n WHERE x = 1\n   -- exclude internal\n   AND y = 2;")
+        })
+        {
+            var r = Fmt(sql, options);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"Under {JsonSerializer.Serialize(options)} a comment before AND or OR lines up with it: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // With leading commas, a line comment after an item's comma put the comma and the comment on a line of their own and
+        // left the next item with no comma; the comment now stays beside the item it followed.
+        foreach (var (sql, options, expected) in new (string, object, string)[]
+        {
+            ("SELECT\n  a,\n  b, -- PII\n  c AS d\nFROM t;", new { commaPos = "leading" }, "SELECT\n    a\n    , b  -- PII\n    , c AS d\nFROM t;"),
+            ("SELECT\n  a, # hash\n  b\nFROM t;", new { commaPos = "leading" }, "SELECT\n    a  # hash\n    , b\nFROM t;"),
+            ("SELECT a, b FROM t\nGROUP BY\n  a, -- g\n  b;", new { commaPos = "leading" }, "SELECT\n    a\n    , b\nFROM t\nGROUP BY\n    a  -- g\n    , b;"),
+            ("CREATE TABLE t (\n  a INT64, -- first\n  b STRING\n);", new { commaPos = "leading" }, "CREATE TABLE t (\n    a   INT64  -- first\n    , b STRING\n);"),
+            ("UPDATE t SET a = 1, -- e\n  b = 2 WHERE TRUE;", new { commaPos = "leading" }, "UPDATE t\nSET\n    a = 1  -- e\n    , b = 2\nWHERE TRUE;"),
+            ("INSERT INTO t (a, -- c\n  b) VALUES (1, 2);", new { commaPos = "leading" }, "INSERT INTO t (\n    a  -- c\n    , b\n)\nVALUES (1, 2);"),
+            ("SELECT\n  a AS x, -- one\n  b AS yy, -- two\n  c\nFROM t;", new { commaPos = "leading", alignAs = true }, "SELECT\n    a   AS x  -- one\n    , b AS yy  -- two\n    , c\nFROM t;"),
+            ("SELECT\n  a, -- one\n  bb, -- two\n  c\nFROM t;", new { commaPos = "leading", alignTrailComments = true }, "SELECT\n    a     -- one\n    , bb  -- two\n    , c\nFROM t;"),
+            ("SELECT * FROM a, -- note\nb;", new { clauseAlign = "river", commaPos = "leading" }, "SELECT *\n  FROM a  -- note\n       , b;")
+        })
+        {
+            var r = Fmt(sql, options);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"Under {JsonSerializer.Serialize(options)} a comment after a comma stays beside its item: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // GRAPH_TABLE, an empty STRUCT<>, pipe set operations with a mode or column matching, and Dataform templates after
+        // WHERE or on their own line before the `;` did not parse, or fell back.
+        foreach (var (sql, expected) in new[]
+        {
+            ("SELECT * FROM GRAPH_TABLE(my_graph MATCH (n:Person) COLUMNS (n.name));", "SELECT\n    *\nFROM GRAPH_TABLE(my_graph MATCH (n:Person) COLUMNS (n.name));"),
+            ("SELECT gt.name, gt.id\nFROM GRAPH_TABLE(\n  FinGraph\n  MATCH (p:Person)-[o:Owns]->(a:Account)\n  WHERE p.age > 30\n  COLUMNS (p.name AS name, a.id AS id)\n) AS gt\nJOIN t ON t.id = gt.id;",
+                "SELECT\n    gt.name,\n    gt.id\nFROM GRAPH_TABLE(\n    FinGraph\n    MATCH (p:Person)-[o:Owns]->(a:Account)\n    WHERE p.age > 30\n    COLUMNS (p.name AS name, a.id AS id)\n) AS gt\nINNER JOIN t ON t.id = gt.id;"),
+            ("select * from graph_table(g match (a)-[e]->{1,3}(b) return a.id, b.id) g2 where g2.x = 1;", "SELECT\n    *\nFROM GRAPH_TABLE(g match (a)-[e]->{1,3}(b) return a.id, b.id) g2\nWHERE g2.x = 1;"),
+            ("SELECT STRUCT<>() AS s;", "SELECT STRUCT<>() AS s;"),
+            ("SELECT STRUCT< >() AS s;", "SELECT STRUCT< >() AS s;"),
+            ("SELECT a <> b, a<>b FROM t WHERE STRUCT<>() IS NOT NULL;", "SELECT\n    a <> b,\n    a <> b\nFROM t\nWHERE STRUCT<>() IS NOT NULL;"),
+            ("FROM t\n|> LEFT UNION ALL CORRESPONDING (FROM u);", "FROM t\n|> LEFT UNION ALL CORRESPONDING (\n    FROM u\n);"),
+            ("FROM t\n|> FULL OUTER UNION ALL BY NAME ON (a, b) (FROM u), (FROM v);", "FROM t\n|> FULL OUTER UNION ALL BY NAME ON (a, b) (\n    FROM u\n), (\n    FROM v\n);"),
+            ("FROM t\n|> INNER INTERSECT DISTINCT STRICT CORRESPONDING BY (a, b) (SELECT a, b FROM u);", "FROM t\n|> INNER INTERSECT DISTINCT STRICT CORRESPONDING BY (a, b) (\n    SELECT\n        a,\n        b\n    FROM u\n);"),
+            ("FROM t |> UNION ALL CORRESPONDING (FROM u) |> EXCEPT DISTINCT BY NAME (FROM w);", "FROM t\n|> UNION ALL CORRESPONDING (\n    FROM u\n)\n|> EXCEPT DISTINCT BY NAME (\n    FROM w\n);"),
+            ("SELECT * FROM t\nWHERE x = 1 ${when(incremental(), `AND ts > (SELECT MAX(ts) FROM ${self()})`)}\nGROUP BY 1;", "SELECT\n    *\nFROM t\nWHERE x = 1 ${when(incremental(), `AND ts > (SELECT MAX(ts) FROM ${self()})`)}\nGROUP BY 1;"),
+            ("SELECT * FROM t\nWHERE TRUE\n  ${when(incremental(), `AND ts > 1`)};", "SELECT\n    *\nFROM t\nWHERE TRUE\n${when(incremental(), `AND ts > 1`)};"),
+            ("SELECT * FROM t\n${when(incremental(), `WHERE ts > 1`)};", "SELECT\n    *\nFROM t\n${when(incremental(), `WHERE ts > 1`)};"),
+            ("SELECT * FROM t ${when(incremental(), `WHERE ts > 1`)};", "SELECT\n    *\nFROM t ${when(incremental(), `WHERE ts > 1`)};"),
+            ("SELECT * FROM t WHERE a = ${when(incremental(), `1`, `2`)};", "SELECT\n    *\nFROM t\nWHERE a = ${when(incremental(), `1`, `2`)};"),
+            ("SELECT * FROM t\n{% if x %}\nWHERE y\n{% endif %};", "SELECT\n    *\nFROM t\n{% if x %}\nWHERE y\n{% endif %};"),
+            ("SELECT * FROM t\n{# note #};", "SELECT\n    *\nFROM t\n{# note #};")
+        })
+        {
+            var r = Fmt(sql);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"A GoogleSQL construct that used to fall back formats with no skipped span: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            foreach (var (name, options, classes) in TrailingCommentProfiles)
+            {
+                var p = Fmt("SELECT 1;\n" + sql + "\nSELECT 2;", options, classes);
+                check(Clean(p), $"A GoogleSQL construct that used to fall back formats under '{name}' with no skipped span: {sql} (spans={Fallbacks(p)}, got:\n{p.FormattedSql})");
+            }
+        }
+
+        // With leading commas and commentStyle 'line', a block comment before a comma that carries a line comment made the
+        // aligned layouts fall back; a block comment alone after a comma now moves beside its item as the line comment does.
+        foreach (var (sql, options, expected) in new (string, object, string)[]
+        {
+            ("CREATE TABLE t (a INT64 /* x */, -- one\n  b STRING);", new { commaPos = "leading", commentStyle = "line" }, "CREATE TABLE t (\n    a   INT64 /* x */  -- one\n    , b STRING\n);"),
+            ("SELECT a AS x /* q */, -- one\n  b AS y\nFROM t;", new { commaPos = "leading", commentStyle = "line", alignAs = true }, "SELECT\n    a   AS x /* q */  -- one\n    , b AS y\nFROM t;"),
+            ("SELECT a, -- one\n  b /* x */, -- two\n  c\nFROM t;", new { commaPos = "leading", commentStyle = "line", alignTrailComments = true }, "SELECT\n    a            -- one\n    , b /* x */  -- two\n    , c\nFROM t;"),
+            ("UPDATE t SET a = 1 /* x */, -- one\n  b = 2 WHERE TRUE;", new { commaPos = "leading", commentStyle = "line", alignEquals = true }, "UPDATE t\nSET\n    a   = 1 /* x */  -- one\n    , b = 2\nWHERE TRUE;"),
+            ("CREATE TABLE t (a INT64) OPTIONS (description = 'x' /* x */, -- one\n  labels = []);", new { commaPos = "leading", commentStyle = "line", alignEquals = true }, "CREATE TABLE t (\n    a INT64\n)\nOPTIONS (\n    description = 'x' /* x */  -- one\n    , labels    = []\n);"),
+            ("SELECT a, /* blk */\n  b, -- PII\n  c\nFROM t;", new { commaPos = "leading", commentStyle = "line" }, "SELECT\n    a  -- blk\n    , b  -- PII\n    , c\nFROM t;"),
+            ("SELECT a, /* blk */\n  b\nFROM t;", new { commaPos = "leading" }, "SELECT\n    a\n    , /* blk */\n    b\nFROM t;")
+        })
+        {
+            var r = Fmt(sql, options);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"Under {JsonSerializer.Serialize(options)} a block comment beside a comma keeps the layout: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // A selection's blank lines count those just above and below it toward maxBlankLines, a blank line of spaces or tabs
+        // included; one that starts on a blank line takes the indent of its first line of code, not of that blank line.
+        foreach (var (sql, range, options, dialect, expected) in new (string, FormatSqlRange, object?, string, string)[]
+        {
+            ("select 0;\n\n\nselect a, b from t;\n", new FormatSqlRange(3, 1, 4, 20), new { maxBlankLines = 1 }, Providers.BigQuery, "select 0;\n\nSELECT\n    a,\n    b\nFROM t;\n"),
+            ("select a, b from t;\n\n\nselect 1;\n", new FormatSqlRange(1, 1, 3, 1), new { maxBlankLines = 1 }, Providers.BigQuery, "SELECT\n    a,\n    b\nFROM t;\n\nselect 1;\n"),
+            ("select a, b from t;\n\n\t\n\nselect a, b from t;\n", new FormatSqlRange(2, 1, 5, 20), new { maxBlankLines = 2 }, Providers.BigQuery, "select a, b from t;\n\n\nSELECT\n    a,\n    b\nFROM t;\n"),
+            ("\n\nselect a, b from t;\nselect 1;\n", new FormatSqlRange(2, 1, 3, 20), null, Providers.BigQuery, "\nSELECT\n    a,\n    b\nFROM t;\nselect 1;\n"),
+            ("select 0;\n\n\nselect 1;\n", new FormatSqlRange(2, 1, 4, 1), new { maxBlankLines = 0 }, Providers.BigQuery, "select 0;\nselect 1;\n"),
+            ("select 0;\n\n\nselect 1;\n", new FormatSqlRange(2, 1, 3, 1), new { maxBlankLines = 1 }, Providers.BigQuery, "select 0;\n\nselect 1;\n"),
+            ("insert into t (a) values (1);\n\n\nselect a from t;\n\n\n\n", new FormatSqlRange(6, 1, 8, 1), new { maxBlankLines = 1 }, Providers.BigQuery, "insert into t (a) values (1);\n\n\nselect a from t;\n\n"),
+            ("BEGIN\n  select 0;\n\n  select a, b from t;\nEND;\n", new FormatSqlRange(3, 1, 4, 22), null, Providers.BigQuery, "BEGIN\n  select 0;\n\n  SELECT\n      a,\n      b\n  FROM t;\nEND;\n"),
+            ("create procedure p as\nbegin\n  select 0;\n\n  select a, b from t;\nend\n", new FormatSqlRange(4, 1, 5, 22), null, Providers.SqlServer, "create procedure p as\nbegin\n  select 0;\n\n  SELECT\n      a,\n      b\n  FROM t;\nend\n"),
+            ("select 0;\n\t\nselect a, b from t;\nselect 1;\n", new FormatSqlRange(2, 1, 3, 20), null, Providers.BigQuery, "select 0;\n\nSELECT\n    a,\n    b\nFROM t;\nselect 1;\n")
+        })
+        {
+            var r = Fmt(sql, options, range: range, dialect: dialect);
+            check(!r.Aborted && r.FormattedSql == expected,
+                $"A {dialect} selection at {range.StartLine}:{range.StartColumn}-{range.EndLine}:{range.EndColumn} keeps the blank lines and indent around it: {JsonSerializer.Serialize(sql)} (got {JsonSerializer.Serialize(r.FormattedSql)})");
+        }
+
+        // A Dataform template glued to a name stays part of it, one between an expression and its operand stays an
+        // operand, templates beside one another keep the space between them or its absence, and one after a keyword that
+        // still needs its operand (AT TIME ZONE, ROWS, INTERVAL 1, ADD COLUMN) is that operand.
+        foreach (var (sql, expected) in new[]
+        {
+            ("SELECT revenue_${currency} AS rev FROM t;", "SELECT\n    revenue_${currency} AS rev\nFROM t;"),
+            ("SELECT * FROM ds.events_${env} e;", "SELECT\n    *\nFROM ds.events_${env} e;"),
+            ("SELECT * FROM ${a}_${b};", "SELECT\n    *\nFROM ${a}_${b};"),
+            ("SELECT * FROM ${ref('a')}${suffix};", "SELECT\n    *\nFROM ${ref('a')}${suffix};"),
+            ("SELECT {{ a }}${b} FROM t;", "SELECT\n    {{ a }}${b}\nFROM t;"),
+            ("SELECT 1 FROM t WHERE x = 1\n${when(a, `AND b = 1`)} ${when(c, `OR d = 2`)}\n;", "SELECT\n    1\nFROM t\nWHERE x = 1\n${when(a, `AND b = 1`)} ${when(c, `OR d = 2`)}\n;"),
+            ("SELECT 1 FROM t\n{% if a %}{% endif %} {% if b %}{% endif %}\n;", "SELECT\n    1\nFROM t\n{% if a %}{% endif %} {% if b %}{% endif %}\n;"),
+            ("SELECT * FROM t WHERE x = 1 ${a}${b} AND y = 2;", "SELECT\n    *\nFROM t\nWHERE x = 1 ${a}${b} AND\n    y = 2;"),
+            ("SELECT * FROM t WHERE x = 1 {% if a %}${b}{% endif %}\nGROUP BY 1;", "SELECT\n    *\nFROM t\nWHERE x = 1 {% if a %}${b}{% endif %}\nGROUP BY 1;"),
+            ("SELECT * FROM t WHERE x = 1 ${m} OR y = 2;", "SELECT\n    *\nFROM t\nWHERE x = 1 ${m} OR\n    y = 2;"),
+            ("SELECT EXTRACT(HOUR FROM ts AT TIME ZONE ${tz}) FROM t;", "SELECT\n    EXTRACT(HOUR FROM ts AT TIME ZONE ${tz})\nFROM t;"),
+            ("SELECT SUM(x) OVER (ORDER BY d ROWS ${n} PRECEDING) FROM t;", "SELECT\n    SUM(x) OVER (ORDER BY d ROWS ${n} PRECEDING)\nFROM t;"),
+            ("WITH RECURSIVE ${name} AS (SELECT 1) SELECT * FROM ${name};", "WITH RECURSIVE ${name} AS (\n    SELECT\n        1\n)\nSELECT\n    *\nFROM ${name};"),
+            ("SELECT AS STRUCT ${cols} FROM t;", "SELECT AS STRUCT\n    ${cols}\nFROM t;"),
+            ("SELECT DATE_ADD(d, INTERVAL 1 ${unit}) FROM t;", "SELECT\n    DATE_ADD(d, INTERVAL 1 ${unit})\nFROM t;"),
+            ("alter table t add column ${col} string;", "ALTER TABLE t ADD COLUMN ${col} STRING;")
+        })
+        {
+            var r = Fmt(sql);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"A Dataform template keeps its place in the SQL: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+        {
+            var r = Fmt("SELECT a ${op} b FROM t;");
+            check(!r.Aborted && !r.FormattedSql.Contains(" AS b", StringComparison.Ordinal),
+                $"A Dataform template between an expression and its operand does not turn the operand into an alias (got:\n{r.FormattedSql})");
+            r = Fmt("SELECT a, b ${extra}, c FROM t;", new { commaPos = "leading" });
+            check(Clean(r) && r.FormattedSql == "SELECT\n    a\n    , b ${extra}\n    , c\nFROM t;",
+                $"With leading commas a Dataform template before a comma stays with its item (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            r = Fmt("SELECT * FROM t WHERE x = 1 AND y = 2 AND zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz = 3;", new { boolPos = "after" });
+            check(Clean(r) && r.FormattedSql == "SELECT\n    *\nFROM t\nWHERE x = 1 AND\n    y = 2 AND\n    zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz = 3;",
+                $"Under boolPos 'after' the operand after an operator that ends its line is indented (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // A clause word after a `.` in GRAPH_TABLE (a.filter, a.next) is a property, not a clause; a comment before a
+        // GRAPH_TABLE or UNNEST `(` keeps its space; a comment between a pipe set operation's words keeps the rest
+        // indented; a set operation's column list breaks one column per line when a comment ends a line in it or it is long.
+        foreach (var (sql, expected) in new[]
+        {
+            ("select * from graph_table(g match (a) where a.filter = 1 and a.next > 2 return a.offset as o, a.limit order by a.order limit 5);",
+                "SELECT\n    *\nFROM GRAPH_TABLE(\n    g\n    match (a)\n    where a.filter = 1 and a.next > 2\n    return a.offset as o, a.limit\n    order by a.order\n    limit 5\n);"),
+            ("SELECT * FROM GRAPH_TABLE /* c */ (g MATCH (n) COLUMNS (n.id));", "SELECT\n    *\nFROM GRAPH_TABLE /* c */ (g MATCH (n) COLUMNS (n.id));"),
+            ("SELECT * FROM UNNEST /* c */ ([1, 2]);", "SELECT\n    *\nFROM UNNEST /* c */ ([1, 2]);"),
+            ("FROM t\n|> LEFT -- x\n UNION ALL CORRESPONDING (FROM u);", "FROM t\n|> LEFT  -- x\n    UNION ALL CORRESPONDING (\n    FROM u\n);"),
+            ("FROM t\n|> UNION ALL BY NAME ON (a, -- c\n b) (FROM u);", "FROM t\n|> UNION ALL BY NAME ON (\n    a,  -- c\n    b\n) (\n    FROM u\n);"),
+            ("FROM t\n|> UNION ALL BY NAME ON (aaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbb, cccccccccccccccccccccc, ddddddddddddddddddd, eeeeeeeeeeeeee) (FROM u);",
+                "FROM t\n|> UNION ALL BY NAME ON (\n    aaaaaaaaaaaaaaaa,\n    bbbbbbbbbbbbbbbbbbbbbb,\n    cccccccccccccccccccccc,\n    ddddddddddddddddddd,\n    eeeeeeeeeeeeee\n) (\n    FROM u\n);"),
+            ("SELECT a FROM t1 UNION ALL CORRESPONDING BY (a,b) SELECT a FROM t2;", "SELECT\n    a\nFROM t1\n\nUNION ALL CORRESPONDING BY (a, b)\n\nSELECT\n    a\nFROM t2;")
+        })
+        {
+            var r = Fmt(sql);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"A GRAPH_TABLE, UNNEST or set operation keeps its layout: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // Round-two cases: glued templates stay glued wherever they print, a template block glued to an expression template
+        // stays part of the expression, an INTERVAL count of any form keeps its date-part template, a keyword used as a
+        // name (`value`, `s.struct`) completes an expression, and a comment glued to a template keeps it a block.
+        foreach (var (sql, options, expected) in new (string, object?, string)[]
+        {
+            ("SELECT a\nFROM t\nWHERE b = 1\n${a}${b}\nGROUP BY a", null, "SELECT\n    a\nFROM t\nWHERE b = 1\n${a}${b}\nGROUP BY a"),
+            ("SELECT a\nFROM t\nWHERE b = 1\n${a}${b}", null, "SELECT\n    a\nFROM t\nWHERE b = 1\n${a}${b}"),
+            ("SELECT a\nFROM t\nWHERE b = 1\n${a}${b}\nGROUP BY a", new { clauseAlign = "river" }, "  SELECT a\n    FROM t\n   WHERE b = 1\n${a}${b}\nGROUP BY a"),
+            ("SELECT a ${x}${y} FROM t", null, "SELECT\n    a ${x}${y}\nFROM t"),
+            ("SELECT a ${x}{{ y }} FROM t", null, "SELECT\n    a ${x}{{ y }}\nFROM t"),
+            ("SELECT TIMESTAMP_ADD(ts, INTERVAL lookback_days ${unit}) FROM t", null, "SELECT\n    TIMESTAMP_ADD(ts, INTERVAL lookback_days ${unit})\nFROM t"),
+            ("SELECT TIMESTAMP_ADD(ts, INTERVAL (1 + 2) ${unit}) FROM t", null, "SELECT\n    TIMESTAMP_ADD(ts, INTERVAL (1 + 2) ${unit})\nFROM t"),
+            ("SELECT DATE_SUB(a, INTERVAL /* n */ 1 ${x}) FROM t", null, "SELECT\n    DATE_SUB(a, INTERVAL /* n */ 1 ${x})\nFROM t"),
+            ("SELECT a FROM t WHERE value ${y}", null, "SELECT\n    a\nFROM t\nWHERE value ${y}"),
+            ("SELECT a FROM t WHERE s.struct ${y}", null, "SELECT\n    a\nFROM t\nWHERE s.struct ${y}"),
+            ("SELECT a FROM t WHERE b = 1 /* c */${b};", null, "SELECT\n    a\nFROM t\nWHERE b = 1 /* c */ ${b};"),
+            ("SELECT f{# c #}(1) FROM t;", new { fnParenSpace = "none" }, "SELECT\n    f {# c #}(1)\nFROM t;"),
+            ("SELECT * FROM GRAPH_TABLE(g MATCH (a) WHERE a./* c */filter = 1 COLUMNS (a.id));", null, "SELECT\n    *\nFROM GRAPH_TABLE(g MATCH (a) WHERE a. /* c */ filter = 1 COLUMNS (a.id));"),
+            ("SELECT * FROM t WHERE a = 1 AND\n  b = 2 -- x\n  AND c = 3;", new { boolPos = "after" }, "SELECT\n    *\nFROM t\nWHERE a = 1 AND\n    b = 2  -- x\n    AND c = 3;"),
+            ("SELECT * FROM t WHERE a = 1\n  -- x\n  AND b = 2;", new { boolPos = "after" }, "SELECT\n    *\nFROM t\nWHERE a = 1\n    -- x\n    AND b = 2;"),
+            ("FROM t\n|> UNION ALL BY NAME ON (a, b\n  -- c\n) (FROM u);", null, "FROM t\n|> UNION ALL BY NAME ON (\n    a,\n    b\n    -- c\n) (\n    FROM u\n);")
+        })
+        {
+            var r = Fmt(sql, options);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"Under {JsonSerializer.Serialize(options)} a template, comment or condition keeps its place: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // A selection of blank lines that ends inside the next line's indent keeps that indent, one that starts on a blank
+        // line below a comment line takes the code's indent, and one that starts inside a line of spaces counts that line.
+        foreach (var (sql, range, options, expected) in new (string, FormatSqlRange, object?, string)[]
+        {
+            ("BEGIN\n    SELECT 1;\n\n\n    select a from t;\nEND;", new FormatSqlRange(3, 1, 5, 3), new { maxBlankLines = 0 }, "BEGIN\n    SELECT 1;\n    select a from t;\nEND;"),
+            ("BEGIN\n    SELECT 1;\n\n        -- odd comment indent\n    select a from t;\nEND;", new FormatSqlRange(3, 1, 6, 1), new { maxBlankLines = 1 }, "BEGIN\n    SELECT 1;\n\n    -- odd comment indent\n    SELECT\n        a\n    FROM t;\nEND;"),
+            ("SELECT 1;\n  \n\n\n\nselect a from t;", new FormatSqlRange(2, 2, 6, 1), new { maxBlankLines = 1 }, "SELECT 1;\n \nselect a from t;")
+        })
+        {
+            var r = Fmt(sql, options, range: range);
+            check(!r.Aborted && r.Report.Verified && r.FormattedSql == expected,
+                $"A selection at {range.StartLine}:{range.StartColumn}-{range.EndLine}:{range.EndColumn} keeps the indent and blank lines around it: {JsonSerializer.Serialize(sql)} (abort={r.AbortReason}, got {JsonSerializer.Serialize(r.FormattedSql)})");
+        }
+
+        // Round-three cases: an INTERVAL count of any form keeps its date-part template, a template before AS, DESC, `]`,
+        // DEFAULT or ELSEIF adds SQL of its own, an alias named `value` completes an expression, a `{{ }}` glued to a
+        // `${}` block is part of it, and a block comment that does not end its line keeps a trailing AND under boolPos 'after'.
+        foreach (var (sql, options, expected) in new (string, object?, string)[]
+        {
+            ("SELECT DATE_ADD(d, INTERVAL 1 + 2 ${unit}) FROM t", null, "SELECT\n    DATE_ADD(d, INTERVAL 1 + 2 ${unit})\nFROM t"),
+            ("SELECT DATE_ADD(d, INTERVAL a[OFFSET(0)] ${unit}) FROM t", null, "SELECT\n    DATE_ADD(d, INTERVAL a[OFFSET(0)] ${unit})\nFROM t"),
+            ("SELECT DATE_ADD(d, INTERVAL 1 /* c */ ${unit}) FROM t", null, "SELECT\n    DATE_ADD(d, INTERVAL 1 /* c */ ${unit})\nFROM t"),
+            ("SELECT DATE_ADD(d, INTERVAL 1 -- c\n ${unit}) FROM t", null, "SELECT\n    DATE_ADD(\n        d,\n        INTERVAL 1  -- c\n        ${unit}\n    )\nFROM t"),
+            ("SELECT a FROM t WHERE d > CURRENT_DATE() - INTERVAL 1 DAY ${when(x, \"AND b\")}", null, "SELECT\n    a\nFROM t\nWHERE d > CURRENT_DATE() - INTERVAL 1 DAY ${when(x, \"AND b\")}"),
+            ("SELECT a ${x} AS b FROM t", null, "SELECT\n    a ${x} AS b\nFROM t"),
+            ("DECLARE x ${type} DEFAULT 1;", null, "DECLARE x ${type} DEFAULT 1;"),
+            ("SELECT 1 AS value ${x};", null, "SELECT 1 AS value ${x};"),
+            ("SELECT a FROM t WHERE TRUE ${a}{{ b }} AND c", null, "SELECT\n    a\nFROM t\nWHERE TRUE ${a}{{ b }} AND\n    c"),
+            ("SELECT * FROM t WHERE a = 1 AND\n  b = 2 /* x */\n  AND c = 3;", new { boolPos = "after" }, "SELECT\n    *\nFROM t\nWHERE a = 1 AND\n    b = 2 /* x */ AND\n    c = 3;")
+        })
+        {
+            var r = Fmt(sql, options);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"Under {JsonSerializer.Serialize(options)} a template or condition keeps its place: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+        }
+
+        // A selection that starts within the spaces of a blank line keeps the line break that ends them, and one of only
+        // blank lines after code keeps the next line's indent and counts the blank lines below it.
+        foreach (var (sql, range, options, expected) in new (string, FormatSqlRange, object?, string)[]
+        {
+            ("SELECT 1;\n\n  \nselect a from t;", new FormatSqlRange(3, 3, 4, 17), null, "SELECT 1;\n\n  \nSELECT\n    a\nFROM t;"),
+            ("BEGIN\n  SELECT 1;\n\n      \n  select a from t;\nEND;", new FormatSqlRange(4, 7, 5, 3), null, "BEGIN\n  SELECT 1;\n\n      \n  select a from t;\nEND;"),
+            ("BEGIN\n    SELECT 1;\n\n\n    select a from t;\nEND;", new FormatSqlRange(2, 14, 5, 3), new { maxBlankLines = 1 }, "BEGIN\n    SELECT 1;\n\n    select a from t;\nEND;"),
+            ("SELECT 1;\n  \n\n    ", new FormatSqlRange(2, 2, 4, 5), null, "SELECT 1;\n \n")
+        })
+        {
+            var r = Fmt(sql, options, range: range);
+            check(!r.Aborted && r.Report.Verified && r.FormattedSql == expected,
+                $"A selection at {range.StartLine}:{range.StartColumn}-{range.EndLine}:{range.EndColumn} keeps the line breaks around it: {JsonSerializer.Serialize(sql)} (abort={r.AbortReason}, got {JsonSerializer.Serialize(r.FormattedSql)})");
+        }
+
+        // Round-four cases: an INTERVAL count that is a call or a CASE keeps its date-part template (no `AS AS`), quotes
+        // and comments in earlier code do not read as an INTERVAL, two values in a row end a count, a template after an
+        // alias before FROM adds SQL of its own, and a run of `{{ }}` after a `${}` block stays with it.
+        foreach (var (sql, expected) in new (string, string)[]
+        {
+            ("SELECT CURRENT_DATE() - INTERVAL IF(a, 1, 7) ${unit} AS x FROM t", "SELECT\n    CURRENT_DATE() - INTERVAL IF(a, 1, 7) ${unit} AS x\nFROM t"),
+            ("SELECT CURRENT_DATE() - INTERVAL CASE WHEN a THEN 1 ELSE 7 END ${unit} AS x FROM t", "SELECT\n    CURRENT_DATE() - INTERVAL CASE WHEN a THEN 1 ELSE 7 END ${unit} AS x\nFROM t"),
+            ("SELECT DATE_ADD(d, INTERVAL IF(a, 1, 7) ${unit}) AS y FROM t", "SELECT\n    DATE_ADD(d, INTERVAL IF(a, 1, 7) ${unit}) AS y\nFROM t"),
+            ("SELECT * FROM t\nWHERE kind = 'interval' OR note = 'it\\'s late'\n${when(incremental(), `AND d > 1`)}", "SELECT\n    *\nFROM t\nWHERE kind = 'interval'\n    OR note = 'it\\'s late'\n${when(incremental(), `AND d > 1`)}"),
+            ("SELECT * FROM t\nWHERE a = 1 /* don't */ -- keep INTERVAL 30 days\n${when(incremental(), `AND d > 1`)}", "SELECT\n    *\nFROM t\nWHERE a = 1 /* don't */  -- keep INTERVAL 30 days\n${when(incremental(), `AND d > 1`)}"),
+            ("SELECT * FROM t WHERE d >= CURRENT_DATE() - INTERVAL 1 ${unit}\n${when(incremental(), `AND d > 1`)}", "SELECT\n    *\nFROM t\nWHERE d >= CURRENT_DATE() - INTERVAL 1 ${unit}\n${when(incremental(), `AND d > 1`)}"),
+            ("SELECT\n  id,\n  name AS n ${when(withEmail, `, email`)}\nFROM t", "SELECT\n    id,\n    name AS n ${when(withEmail, `, email`)}\nFROM t"),
+            ("SELECT * FROM t WHERE TRUE ${when(incremental(), `AND d > 1`)}{{ a }}{{ b }}", "SELECT\n    *\nFROM t\nWHERE TRUE ${when(incremental(), `AND d > 1`)}{{ a }}{{ b }}"),
+            ("SELECT ${cols} FROM t", "SELECT\n    ${cols}\nFROM t"),
+            ("SELECT DATE_ADD(d, INTERVAL t.end ${unit}) FROM t", "SELECT\n    DATE_ADD(d, INTERVAL t.end ${unit})\nFROM t")
+        })
+        {
+            var r = Fmt(sql, null);
+            check(Clean(r) && r.FormattedSql == expected,
+                $"A Dataform template keeps its place: {sql} (spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
         }
     }
 }

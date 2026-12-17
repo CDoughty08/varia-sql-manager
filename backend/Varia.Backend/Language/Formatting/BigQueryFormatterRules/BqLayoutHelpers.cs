@@ -408,10 +408,27 @@ internal static class BqLayoutHelpers
             var ownLine = emittedAny ? pendingNewlines > 0 || previousEndedLine : pendingNewlines > 0 || tok.LeadingTrivia[0].Column == 1;
             previousEndedLine = convertsOnSharedLine && nowLine;
 
-            if (isSentinel)
+            if (isSentinel && tok.Kind == GoogleSqlTokenKind.Semicolon && !isLine)
+            {
+                // A template block above a statement's `;` (`{% endif %}`, a Dataform `${when(...)}`) keeps the line it began
+                // and its place beside the `;`: printed against the code before it and a space before the `;`, the next pass
+                // read it as that code's trailing comment, and the statement fell back.
+                // Beside an earlier comment or block on its line it stays one space apart when the source had one, as two
+                // templates that expand to `AND b = 1` and `OR d = 2` need, and stays glued to one it touched (`{% if %}{% endif %}`).
+                if (!emittedAny || pendingNewlines > 0)
+                    parts.Add(ownLine ? OwnLineBreak : Doc.CommentGap);
+                else if (tok.LeadingTrivia[i - 1].Kind == GoogleSqlTriviaKind.Whitespace && parts.Count > 0 && parts[^1] is not LineDoc { Hard: true })
+                    parts.Add(Doc.Text(" "));
+                parts.Add(Doc.Verbatim(formatted));
+                if (hasNewlineAfter) parts.Add(Doc.HardLine);
+            }
+            else if (isSentinel)
             {
                 parts.Add(Doc.Verbatim(formatted));
-                parts.Add(hasNewlineAfter || isLine ? Doc.HardLine : Doc.Text(" "));
+                // A template glued to the next one (`${a}${b}`) stays glued: the space would change what they expand to.
+                var gluedToNext = !isLine && i + 1 < tok.LeadingTrivia.Count && IsCommentTrivia(tok.LeadingTrivia[i + 1])
+                    && ctx.IsSentinelText(tok.LeadingTrivia[i + 1].Text);
+                parts.Add(hasNewlineAfter || isLine ? Doc.HardLine : gluedToNext ? Doc.Empty : Doc.Text(" "));
             }
             else if (formatted.Contains('\n'))
             {
@@ -592,6 +609,9 @@ internal static class BqLayoutHelpers
             {
                 if (isLine)
                     parts.Add(Doc.LineSuffix(formatted, ctx.Options.TrailCommentGap, isLineComment: true));
+                // A template glued to the template before it (`${a}${b}`) stays glued: the space would change what they expand to.
+                else if (i > 0 && IsCommentTrivia(tok.TrailingTrivia[i - 1]) && ctx.IsSentinelText(tok.TrailingTrivia[i - 1].Text))
+                    parts.Add(Doc.Verbatim(formatted));
                 else
                     parts.Add(Doc.Concat(Doc.Text(" "), Doc.Verbatim(formatted)));
             }
@@ -726,6 +746,38 @@ internal static class BqLayoutHelpers
                 return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// Whether a comma that leading commas move to the next line ends the line of the item before it with a line comment
+    /// (<c>b, -- PII</c>): the comment is that item's, so it prints after the item (<c>, b  -- PII</c>) and the comma before the
+    /// next item prints bare (<see cref="EmitItemLineBreak"/> without the comma). Printed beside the moved comma, it took a
+    /// line of its own with the comma and the next item followed it with no comma before it. A comma that starts its own
+    /// line, or has comments above it, keeps its comments (<see cref="EmitLeadingComma"/>).
+    /// </summary>
+    public static bool CommaLineCommentMovesToItem(BqFormatContext ctx, GoogleSqlToken? comma)
+    {
+        // Trailing trivia ends at the first line break, so a comma starts its line exactly when what leads it, or the comma
+        // itself, is at column 1.
+        if (comma is null || HasLeadingComment(comma) || HasNewline(comma.LeadingTrivia)
+            || (comma.LeadingTrivia.Count > 0 ? comma.LeadingTrivia[0].Column : comma.Column) == 1)
+            return false;
+        GoogleSqlTrivia? comment = null;
+        foreach (var tr in comma.TrailingTrivia)
+        {
+            if (!IsCommentTrivia(tr)) continue;
+            if (comment is not null || ctx.IsSentinelText(tr.Text))
+                return false;
+            comment = tr;
+        }
+        // A block comment moves too when it ends the line and commentStyle 'line' turns it into a line comment.
+        if (comment is null || (comment.Kind == GoogleSqlTriviaKind.BlockComment && (comment.Text.Contains('\n') || !HasNewline(comma.TrailingTrivia))))
+            return false;
+        // Only a preview: the comment's normalization is declared once, where it prints.
+        var cp = ctx.Checkpoint();
+        var formatted = BqTokenRules.FormatComment(ctx, comment, canConvertToLineComment: true);
+        ctx.Rollback(cp);
+        return formatted.StartsWith("--", StringComparison.Ordinal) || formatted.StartsWith('#');
     }
 
     private static bool TryGetSoleOwnLineTrailingComment(GoogleSqlToken tok, out GoogleSqlTrivia comment)
@@ -1103,12 +1155,23 @@ internal static class BqLayoutHelpers
 
     /// <summary>Space between function/cast name and '(' per <c>fnParenSpace</c>.</summary>
     public static string FnParenSpace(BqFormatContext ctx, GoogleSqlToken nameLastTok, GoogleSqlToken openParen) =>
-        ctx.Options.FnParenSpace switch
+        // A block comment that ends the name's trivia keeps a space on both sides (`UNNEST /* c */ (`), as it is printed.
+        EndsWithInlineBlockComment(ctx, nameLastTok.TrailingTrivia) ? " " : ctx.Options.FnParenSpace switch
         {
             "before" => " ",
             "preserve" => HasHorizontalSpaceBetween(nameLastTok, openParen) ? " " : "",
             _ => ""
         };
+
+    private static bool EndsWithInlineBlockComment(BqFormatContext ctx, IReadOnlyList<GoogleSqlTrivia> trivia)
+    {
+        for (var i = trivia.Count - 1; i >= 0; i--)
+        {
+            if (trivia[i].Kind is GoogleSqlTriviaKind.Whitespace or GoogleSqlTriviaKind.NewLine) continue;
+            return trivia[i].Kind == GoogleSqlTriviaKind.BlockComment && !trivia[i].Text.Contains('\n') && !ctx.IsSentinelText(trivia[i].Text);
+        }
+        return false;
+    }
 
     /// <summary>Space inside grouping parentheses per <c>parenSpace</c>.</summary>
     public static (string OpenPad, string ClosePad) GroupingParenPadding(
@@ -1944,7 +2007,8 @@ internal static class BqLayoutHelpers
             {
                 var prev = items[i - 1];
                 var useLeading = ResolveEffectiveCommaPosForPair(ctx, commaPos, prev.LastToken, prev.SourceComma, item.FirstToken);
-                parts.Add(EmitItemLineBreak(ctx, prev.SourceComma, item.FirstToken, useLeading, item.HasLeadingBlankLine, preserveBlankLines));
+                var prevComma = useLeading && CommaLineCommentMovesToItem(ctx, prev.SourceComma) ? null : prev.SourceComma;
+                parts.Add(EmitItemLineBreak(ctx, prevComma, item.FirstToken, useLeading, item.HasLeadingBlankLine, preserveBlankLines));
             }
 
             parts.Add(item.Content);
@@ -1953,9 +2017,9 @@ internal static class BqLayoutHelpers
             {
                 var useLeading = ResolveEffectiveCommaPosForPair(ctx, commaPos, item.LastToken, item.SourceComma, items[i + 1].FirstToken);
                 if (!useLeading)
-                {
                     EmitTrailingCommaWithComments(ctx, item.SourceComma, parts);
-                }
+                else if (CommaLineCommentMovesToItem(ctx, item.SourceComma))
+                    parts.Add(EmitTrailingComments(ctx, item.SourceComma!));
             }
             else
             {

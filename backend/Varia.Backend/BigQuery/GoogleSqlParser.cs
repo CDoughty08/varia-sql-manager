@@ -793,6 +793,13 @@ internal static class GoogleSqlParser
             return Consume(role);
         }
 
+        static bool IsEmptyAngleBrackets(GoogleSqlToken tok) => tok.Kind == GoogleSqlTokenKind.NotEqual && tok.Text == "<>";
+
+        // The two tokens of `<>` read as angle brackets, the trivia around it kept on the outer sides.
+        static (GoogleSqlToken Lt, GoogleSqlToken Gt) SplitEmptyAngleBrackets(GoogleSqlToken ne) =>
+            (ne with { Kind = GoogleSqlTokenKind.LessThan, Text = "<", TrailingTrivia = [] },
+             new GoogleSqlToken(GoogleSqlTokenKind.GreaterThan, GoogleSqlTokenRole.Punctuation, ">", ne.Start + 1, ne.Line, ne.Column + 1, [], ne.TrailingTrivia));
+
         static bool IsTemplateStart(GoogleSqlToken a, GoogleSqlToken b) =>
             (a.Kind == GoogleSqlTokenKind.Unknown && a.Text == "$" && b.Kind == GoogleSqlTokenKind.Unknown && b.Text == "{")
             || (a.Kind == GoogleSqlTokenKind.Unknown && a.Text == "{" && b.Kind == GoogleSqlTokenKind.Unknown && b.Text == "{")
@@ -1248,6 +1255,55 @@ internal static class GoogleSqlParser
             }
         }
 
+        // `|> [mode] UNION|INTERSECT|EXCEPT [ALL|DISTINCT] [BY NAME [ON (cols)] | [STRICT] CORRESPONDING [BY (cols)]] (query), ...`:
+        // the words up to the column list are the stage's keywords; the column list, when there is one, is its first payload.
+        GoogleSqlPipeStage ParsePipeSetOperation(GoogleSqlToken pipe)
+        {
+            var kws = new List<GoogleSqlToken>();
+            var modeLength = SetOperationModeLength(_pos);
+            for (var m = 0; m < modeLength; m++) kws.Add(Consume(GoogleSqlTokenRole.Keyword));
+            kws.Add(Consume(GoogleSqlTokenRole.Keyword));
+            if (Current.IsKeyword("ALL") || Current.IsKeyword("DISTINCT"))
+                kws.Add(Consume(GoogleSqlTokenRole.Keyword));
+            var payload = new List<GoogleSqlNode>();
+            if (Current.IsKeyword("BY") && Peek(1).IsKeyword("NAME"))
+            {
+                kws.Add(Consume(GoogleSqlTokenRole.Keyword));
+                kws.Add(Consume(GoogleSqlTokenRole.Keyword));
+                if (Current.IsKeyword("ON") && Peek(1).Kind == GoogleSqlTokenKind.OpenParen)
+                {
+                    kws.Add(Consume(GoogleSqlTokenRole.Keyword));
+                    payload.Add(ParseSetOperationColumnList());
+                }
+            }
+            else if (Current.IsKeyword("CORRESPONDING") || (Current.IsKeyword("STRICT") && Peek(1).IsKeyword("CORRESPONDING")))
+            {
+                if (Current.IsKeyword("STRICT")) kws.Add(Consume(GoogleSqlTokenRole.Keyword));
+                kws.Add(Consume(GoogleSqlTokenRole.Keyword));
+                // `CORRESPONDING BY (cols)`, not the start of the parenthesized query after a bare CORRESPONDING.
+                if (Current.IsKeyword("BY") && Peek(1).Kind == GoogleSqlTokenKind.OpenParen)
+                {
+                    kws.Add(Consume(GoogleSqlTokenRole.Keyword));
+                    payload.Add(ParseSetOperationColumnList());
+                }
+            }
+            var queries = payload.Count;
+            while (Current.Kind == GoogleSqlTokenKind.OpenParen)
+            {
+                var open = Consume(GoogleSqlTokenRole.Punctuation);
+                var q = ParseQueryExpression();
+                var close = ConsumeKind(GoogleSqlTokenKind.CloseParen, GoogleSqlTokenRole.Punctuation, "')'");
+                payload.Add(new GoogleSqlParenthesizedQueryExpression(open, q, close, null, null));
+                if (Current.Kind == GoogleSqlTokenKind.Comma)
+                    payload.Add(new GoogleSqlPipeTokenPayload([Consume(GoogleSqlTokenRole.Punctuation)]));
+                else
+                    break;
+            }
+            if (payload.Count == queries)
+                throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Expected at least one parenthesized query in pipe set operation.");
+            return new(pipe, GoogleSqlPipeOperatorKind.SetOperation, kws, payload);
+        }
+
         GoogleSqlSetOperationColumnList ParseSetOperationColumnList()
         {
             var open = ConsumeKind(GoogleSqlTokenKind.OpenParen, GoogleSqlTokenRole.Punctuation, "'('");
@@ -1493,6 +1549,9 @@ internal static class GoogleSqlParser
                 throw Fail(GoogleSqlDiagnosticCode.UnexpectedToken, $"Expected pipe operator keyword after '|>', found {DescribeToken(Current)}.");
 
             var op = Current.Text.ToUpperInvariant();
+            // `|> LEFT UNION ALL ...`: a mode word before a set operator, not a join.
+            if (SetOperationModeLength(_pos) >= 0)
+                return ParsePipeSetOperation(pipe);
             switch (op)
             {
                 case "WHERE":
@@ -1600,31 +1659,7 @@ internal static class GoogleSqlParser
                     return new(pipe, GoogleSqlPipeOperatorKind.Join, mods, payload);
                 }
                 case "UNION" or "INTERSECT" or "EXCEPT":
-                {
-                    var kws = new List<GoogleSqlToken> { Consume(GoogleSqlTokenRole.Keyword) };
-                    if (Current.IsKeyword("ALL") || Current.IsKeyword("DISTINCT"))
-                        kws.Add(Consume(GoogleSqlTokenRole.Keyword));
-                    if (Current.IsKeyword("BY") && Peek(1).IsKeyword("NAME"))
-                    {
-                        kws.Add(Consume(GoogleSqlTokenRole.Keyword));
-                        kws.Add(Consume(GoogleSqlTokenRole.Keyword));
-                    }
-                    var payload = new List<GoogleSqlNode>();
-                    while (Current.Kind == GoogleSqlTokenKind.OpenParen)
-                    {
-                        var open = Consume(GoogleSqlTokenRole.Punctuation);
-                        var q = ParseQueryExpression();
-                        var close = ConsumeKind(GoogleSqlTokenKind.CloseParen, GoogleSqlTokenRole.Punctuation, "')'");
-                        payload.Add(new GoogleSqlParenthesizedQueryExpression(open, q, close, null, null));
-                        if (Current.Kind == GoogleSqlTokenKind.Comma)
-                            payload.Add(new GoogleSqlPipeTokenPayload([Consume(GoogleSqlTokenRole.Punctuation)]));
-                        else
-                            break;
-                    }
-                    if (payload.Count == 0)
-                        throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Expected at least one parenthesized query in pipe set operation.");
-                    return new(pipe, GoogleSqlPipeOperatorKind.SetOperation, kws, payload);
-                }
+                    return ParsePipeSetOperation(pipe);
                 case "CALL":
                 {
                     var kw = Consume(GoogleSqlTokenRole.Keyword);
@@ -1794,22 +1829,39 @@ internal static class GoogleSqlParser
         GoogleSqlMatchRecognizeTableExpression ParseMatchRecognizeOperator(GoogleSqlTableExpression source)
         {
             var keyword = Consume(GoogleSqlTokenRole.Keyword);
+            var (open, body, close) = ParseBalancedBody("MATCH_RECOGNIZE", "MATCH_RECOGNIZE clauses");
+            var alias = TryParseAlias();
+            return new(source, keyword, open, body, close, alias);
+        }
+
+        // GRAPH_TABLE (graph MATCH pattern [WHERE ...] COLUMNS (...)): the graph query is kept as balanced tokens.
+        bool IsGraphTableStart() => Current.IsKeyword("GRAPH_TABLE") && Peek(1).Kind == GoogleSqlTokenKind.OpenParen;
+
+        GoogleSqlGraphTableExpression ParseGraphTable()
+        {
+            var keyword = Consume(GoogleSqlTokenRole.Keyword);
+            var (open, body, close) = ParseBalancedBody("GRAPH_TABLE", "a graph query in GRAPH_TABLE");
+            var alias = TryParseAlias();
+            return new(keyword, open, body, close, alias);
+        }
+
+        (GoogleSqlToken Open, List<GoogleSqlToken> Body, GoogleSqlToken Close) ParseBalancedBody(string construct, string expected)
+        {
             var open = ConsumeKind(GoogleSqlTokenKind.OpenParen, GoogleSqlTokenRole.Punctuation, "'('");
             var body = new List<GoogleSqlToken>();
             var depth = 0;
             while (!IsEof && !(depth == 0 && Current.Kind == GoogleSqlTokenKind.CloseParen))
             {
                 if (Current.Kind == GoogleSqlTokenKind.Semicolon)
-                    throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Unclosed MATCH_RECOGNIZE.");
+                    throw Fail(GoogleSqlDiagnosticCode.MissingToken, $"Unclosed {construct}.");
                 if (Current.Kind is GoogleSqlTokenKind.OpenParen or GoogleSqlTokenKind.OpenBracket) depth++;
                 else if (Current.Kind is GoogleSqlTokenKind.CloseParen or GoogleSqlTokenKind.CloseBracket) depth--;
                 body.Add(Consume(Current.Role));
             }
             if (body.Count == 0)
-                throw Fail(GoogleSqlDiagnosticCode.MissingToken, "Expected MATCH_RECOGNIZE clauses.");
+                throw Fail(GoogleSqlDiagnosticCode.MissingToken, $"Expected {expected}.");
             var close = ConsumeKind(GoogleSqlTokenKind.CloseParen, GoogleSqlTokenRole.Punctuation, "')'");
-            var alias = TryParseAlias();
-            return new(source, keyword, open, body, close, alias);
+            return (open, body, close);
         }
 
         GoogleSqlPivotTableExpression ParsePivotOperator(GoogleSqlTableExpression source)
@@ -1912,6 +1964,9 @@ internal static class GoogleSqlParser
                     var withOffset = TryParseWithOffsetClause();
                     return new GoogleSqlUnnestTableExpression(unnestKw, open, expr, close, alias, withOffset);
                 }
+
+                if (IsGraphTableStart())
+                    return ParseGraphTable();
 
                 if (Current.Kind == GoogleSqlTokenKind.OpenParen)
                 {
@@ -3261,6 +3316,12 @@ internal static class GoogleSqlParser
                 if (upper == "STRUCT")
                 {
                     var structKw = Consume(GoogleSqlTokenRole.TypeName);
+                    // `STRUCT<>` (no fields) lexes as the inequality operator: it splits into the type's two angle brackets.
+                    if (IsEmptyAngleBrackets(Current))
+                    {
+                        var (emptyLt, emptyGt) = SplitEmptyAngleBrackets(Consume(GoogleSqlTokenRole.Punctuation));
+                        return new GoogleSqlStructTypeNode(structKw, emptyLt, [], emptyGt);
+                    }
                     var lt = ConsumeKind(GoogleSqlTokenKind.LessThan, GoogleSqlTokenRole.Punctuation, "'<'");
                     var fields = new List<GoogleSqlStructFieldType>();
                     while (!IsEof && Current.Kind != GoogleSqlTokenKind.GreaterThan)
@@ -3684,7 +3745,7 @@ internal static class GoogleSqlParser
 
                 if (upper == "STRUCT")
                 {
-                    if (Peek(1).Kind == GoogleSqlTokenKind.LessThan)
+                    if (Peek(1).Kind == GoogleSqlTokenKind.LessThan || (IsEmptyAngleBrackets(Peek(1)) && Peek(2).Kind == GoogleSqlTokenKind.OpenParen))
                     {
                         var structType = (GoogleSqlStructTypeNode)ParseType();
                         return ParseStructConstructor(null, structType);

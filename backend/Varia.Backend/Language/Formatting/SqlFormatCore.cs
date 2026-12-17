@@ -212,12 +212,17 @@ internal sealed record LineSuffixDoc(string Value, int MinGap, bool IsLineCommen
     public override bool HasForcedBreak { get; } = IsLineComment || Value.Contains('\n');
 }
 
+/// <summary>
+/// One line of a river block. A standalone comment prints at the block's indent, or, with
+/// <paramref name="AlignsWithNextKeyword"/>, where the next entry's keyword starts (a comment above <c>AND</c>).
+/// </summary>
 internal sealed record RiverEntry(
     string Keyword,
     Doc Body,
     bool IsJoin = false,
     bool IsStandaloneComment = false,
-    bool IsBlankLine = false);
+    bool IsBlankLine = false,
+    bool AlignsWithNextKeyword = false);
 
 internal sealed record RiverBlockDoc(
     IReadOnlyList<RiverEntry> Entries,
@@ -835,7 +840,9 @@ internal static class SqlFormatCore
 
         var extraBodyIndent = river.IndentBody ? config.IndentSize : 0;
 
-        // Push entries in reverse onto the LIFO stack so they execute in forward order 0..Count-1.
+        // Push entries in reverse onto the LIFO stack so they execute in forward order 0..Count-1. Walking backwards also
+        // carries the padding of the next keyword entry to the comments above it, so a run of comments costs no rescans.
+        var nextKeywordPad = 0;
         for (var i = river.Entries.Count - 1; i >= 0; i--)
         {
             var entry = river.Entries[i];
@@ -847,6 +854,8 @@ internal static class SqlFormatCore
             else if (entry.IsStandaloneComment)
             {
                 stack.Add(new Command(baseIndent, Mode.Break, entry.Body));
+                if (entry.AlignsWithNextKeyword && nextKeywordPad > 0)
+                    stack.Add(new Command(baseIndent, Mode.Break, Doc.Text(new string(' ', nextKeywordPad))));
             }
             else
             {
@@ -855,6 +864,7 @@ internal static class SqlFormatCore
                 var leftPad = (!entry.IsJoin || river.IncludeJoins)
                     ? Math.Max(0, gutterWidth - kwWidth)
                     : 0;
+                nextKeywordPad = leftPad;
 
                 if (entry.Body is not EmptyDoc)
                 {
