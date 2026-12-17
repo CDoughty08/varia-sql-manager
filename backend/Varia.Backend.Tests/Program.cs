@@ -1187,6 +1187,24 @@ if (liveGroup is null)
         && OfflineSuites.Assign(["Host", "Text", "Explorer", "Page"], 2) is [["Host", "Page"], ["Text", "Explorer"]]
         && OfflineSuites.Assign(["SearchNarrowing", "Packed SearchNarrowing", "Explorer", "Page"], 2) is [["Explorer", "Packed SearchNarrowing"], ["SearchNarrowing", "Page"]],
         "the offline suites have unique names, the ones that must run alone, pure-managed and weighted ones all exist, and every lane count puts each suite in exactly one lane, longest first onto the lightest lane with raw suites before Packed twins");
+    Check(OfflineSuites.Alone.Contains("SsisWave3Audit"), "measure wide SSIS lineage outside the parallel index and search lanes");
+    {
+        var underWay = new System.Collections.Concurrent.ConcurrentDictionary<string, long> { ["Other"] = 1 };
+        var failure = new InvalidOperationException("test failure");
+        var observed = false;
+        try
+        {
+            await OfflineSuites.TrackAsync(underWay, "Failed", 2, async () =>
+            {
+                await Task.Yield();
+                Check(underWay["Failed"] == 2, "the watchdog sees a running suite");
+                throw failure;
+            });
+        }
+        catch (InvalidOperationException ex) when (ReferenceEquals(ex, failure)) { observed = true; }
+        Check(observed && underWay.Count == 1 && underWay["Other"] == 1,
+            "a faulted suite leaves the watchdog immediately, preserves its error and keeps the other lanes under observation");
+    }
     {
         // A suite that never ends is named and stopped, where it used to run the check to CI's 20 minute step timeout.
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
