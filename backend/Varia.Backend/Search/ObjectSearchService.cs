@@ -1184,7 +1184,7 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// <summary>Stops a disconnected connection's build and drops its index and its claims of short-lived tables.</summary>
     public void Forget(string connectionId)
     {
-        shortLivedClaims.TryRemove(connectionId, out _);
+        ForgetClaims(connectionId);
         coldSearches.CloseConnection(connectionId);
         running.Forget(connectionId);
         if (!states.TryRemove(connectionId, out var state)) return;

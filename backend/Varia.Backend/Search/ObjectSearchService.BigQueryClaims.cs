@@ -53,6 +53,9 @@ internal sealed partial class ObjectSearchService
         }
     }
 
+    /// <summary>Drops a closed connection's claims (<see cref="Forget"/>, and a claim recorded after it).</summary>
+    internal void ForgetClaims(string connectionId) => shortLivedClaims.TryRemove(connectionId, out _);
+
     /// <summary>A connection's live claims; ones past <see cref="ShortLivedClaimLifetime"/> are dropped.</summary>
     internal HashSet<(string Project, string Dataset, string Table)> ClaimsOf(string connectionId)
     {

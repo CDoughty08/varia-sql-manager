@@ -113,8 +113,8 @@ internal sealed partial class SqlService
     }
 
     /// <summary>Records a finished job's marks, from what the run already read: no call of its own. A script statement whose listing
-    /// named no target is read in the background (<see cref="ResolveLater"/>).</summary>
-    private void MarkIndex(string connectionId, BigQueryConnection connection, Job finished, string? statement, List<BigQueryChild>? children, bool listedAll, string project,
+    /// named no target is read in the background (<see cref="ResolveLater"/>). Internal for the checks.</summary>
+    internal void MarkIndex(string connectionId, BigQueryConnection connection, Job finished, string? statement, List<BigQueryChild>? children, bool listedAll, string project,
         string? dataset, string? sql)
     {
         var text = finished.Configuration?.Query?.Query ?? sql;
@@ -124,6 +124,9 @@ internal sealed partial class SqlService
         var claims = new List<(string Project, string Dataset, string Table, bool Dropped)>();
         var marks = DdlMarks(finished, statement, children, listedAll, project, dataset, text is null || GoogleSqlScanner.MayChangeObjects(text), deferred, claims);
         foreach (var (claimProject, claimDataset, table, dropped) in claims) search.ClaimTable(connectionId, claimProject, claimDataset, table, dropped);
+        // Disconnect removes the handle before search.Forget: a claim made with the handle still there is cleared by that Forget,
+        // and one made after it is gone is cleared here, so no claim outlives its connection.
+        if (claims.Count > 0 && bigQuery.Find(connectionId) != connection) search.ForgetClaims(connectionId);
         Record(connectionId, connection, project, marks);
         if (deferred.Count > 0)
         {

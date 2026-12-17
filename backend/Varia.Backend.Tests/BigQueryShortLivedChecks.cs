@@ -452,6 +452,48 @@ internal static class BigQueryShortLivedChecks
         search.Forget(id);
         check(Overlaid(search, id) == "" && search.ClaimsOf(id).Count == 0, "a connection that closes drops its overlay and claims");
 
+        // A claim made since the last build, of a dataset whose listing digest is unchanged: the next build takes the unchanged
+        // path, reading and saving nothing, and fills the overlay all the same.
+        now = At(Created + 10 * 60_000);
+        var late = Guid.NewGuid().ToString();
+        await Build(search, source, late);
+        await search.Store.Idle();
+        search.ClaimTable(late, Billing, "sales", "tmp_a", dropped: false);
+        source.Reset();
+        var (savedLate, unchangedLate) = (search.Store.Counts.Saved, search.SavedLoads.Unchanged);
+        await Build(search, source, late);
+        await search.Store.Idle();
+        check(Overlaid(search, late) == "sales.tmp_a" && search.SavedLoads.Unchanged > unchangedLate && search.Store.Counts.Saved == savedLate && source.TableCalls == 0,
+            $"a dataset found unchanged still fills the overlay ({Overlaid(search, late)}, {search.SavedLoads.Unchanged - unchangedLate}, {search.Store.Counts.Saved - savedLate}, {source.TableCalls})");
+
+        // A build that sends the setting it already has keeps the other datasets' overlays.
+        source.Add(Billing, "scratch", new Item("TABLE", "tmp_s", Created, Expires: Created + Hour));
+        source.Add(Billing, "gone", new Item("TABLE", "tmp_g", Created, Expires: Created + Hour));
+        source.Add("varia-beta", "temp", new Item("TABLE", "tmp_o", Created, Expires: Created + Hour));
+        search.ClaimTable(late, Billing, "scratch", "tmp_s", dropped: false);
+        search.ClaimTable(late, Billing, "gone", "tmp_g", dropped: false);
+        search.ClaimTable(late, "varia-beta", "temp", "tmp_o", dropped: false);
+        await Build(search, source, late);
+        var spread = Overlaid(search, late);
+        search.MarkStale(late, Billing, "scratch");
+        await search.IndexBigQueryAsync(new ObjectIndexArgs(late, Guid.NewGuid().ToString(), Stale: true, SkipShortLived: true), source, CancellationToken.None);
+        check(spread == "gone.tmp_g,sales.tmp_a,scratch.tmp_s,temp.tmp_o" && Overlaid(search, late) == spread,
+            $"a stale-only build that sends the setting unchanged keeps every dataset's overlay ({spread}; {Overlaid(search, late)})");
+
+        // A dataset whose listing says NOT_FOUND, one its project no longer lists, and a project no longer tracked leave the overlay.
+        source.FailObjects = (_, dataset) => dataset == "scratch" ? new RequestException("NOT_FOUND", "Not found.") : null;
+        await Build(search, source, late);
+        var notFound = Overlaid(search, late);
+        source.FailObjects = null;
+        source.Projects[Billing].TryRemove("gone", out _);
+        await Build(search, source, late);
+        var unlisted = Overlaid(search, late);
+        await search.IndexBigQueryAsync(new ObjectIndexArgs(late, Guid.NewGuid().ToString(), AllProjects: false), source, CancellationToken.None);
+        await search.Store.Idle();
+        check(notFound == "gone.tmp_g,sales.tmp_a,temp.tmp_o" && unlisted == "sales.tmp_a,scratch.tmp_s,temp.tmp_o" && Overlaid(search, late) == "sales.tmp_a,scratch.tmp_s",
+            $"a gone dataset or an untracked project leaves the overlay ({notFound}; {unlisted}; {Overlaid(search, late)})");
+        search.Forget(late);
+
         // The claim cap bounds the overlay, across datasets too: claims made after one dataset's listing evict the oldest, which
         // leave that dataset's overlay when the next listing sets another's.
         var many = new Source();

@@ -1104,6 +1104,15 @@ internal static partial class BigQueryExecutionChecks
         await running.WaitAsync(TimeSpan.FromSeconds(30));
         check(harness.Service.IndexMarkWatches == 0, "a stopped query whose text changes no object starts no background follow");
         jobs.Hang = false;
+        // A run that finishes as its connection closes marks after the disconnect's Forget: its claim is dropped, not kept for good.
+        var closing = harness.Service.BigQuery.Find(harness.ConnectionId)!;
+        await harness.Call("connections.disconnect", new JsonObject { ["connectionId"] = harness.ConnectionId });
+        var late = new Google.Apis.Bigquery.v2.Data.Job
+        {
+            Statistics = new() { Query = new() { DdlTargetTable = new() { ProjectId = "varia-emulator", DatasetId = "staging", TableId = "late" } } }
+        };
+        harness.Service.MarkIndex(harness.ConnectionId, closing, late, "CREATE_TABLE", null, false, "varia-emulator", null, "CREATE TABLE staging.late (a INT64)");
+        check(harness.Service.Search.ClaimsOf(harness.ConnectionId).Count == 0, "a claim recorded after its connection closed is dropped");
     }
 
     static async Task RefusalsAsync(Action<bool, string> check)
