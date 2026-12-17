@@ -258,6 +258,32 @@ internal static partial class BigQueryIndexChecks
             && GoogleSqlScanner.MayChangeObjects("DECLARE x INT64; create temp table t AS SELECT 1") && GoogleSqlScanner.MayChangeObjects("LOAD DATA INTO d.t FROM FILES(format = 'CSV', uris = ['gs://b/f.csv'])")
             && GoogleSqlScanner.MayChangeObjects("EXECUTE IMMEDIATE 'x'"),
             "the scanner finds DDL words only outside strings, comments and backtick identifiers");
+        // Claims of tables made in a query tab: a successful statement's ddlTargetTable outside a _ dataset; a DROP gives one up;
+        // a failed statement, a routine, a deferred or cut-short script statement claims nothing.
+        static string Claims(Google.Apis.Bigquery.v2.Data.Job job, string statement, List<BigQueryChild>? children = null, bool listedAll = true)
+        {
+            var claims = new List<(string Project, string Dataset, string Table, bool Dropped)>();
+            SqlService.DdlMarks(job, statement, children, listedAll, "varia-alpha", "sales", true, [], claims);
+            return string.Join(",", claims.Select(claim => (claim.Dropped ? "-" : "") + claim.Dataset + "." + claim.Table));
+        }
+        var skipped = Table("staging");
+        skipped.Statistics!.Query!.DdlOperationPerformed = "SKIP";
+        check(Claims(skipped, "CREATE_TABLE") == "" && Claims(skipped, "DROP_TABLE") == ""
+            && Claims(none, "SCRIPT", [new("skipped", null, 1, true, "CREATE_TABLE", null, null, "SKIP", "varia-alpha", "staging", TargetTable: "t")]) == "",
+            "a DDL statement BigQuery skipped leaves claims unchanged, alone or in a script");
+        var failed = Table("staging");
+        failed.Status = new() { ErrorResult = new() { Reason = "invalidQuery" } };
+        var routine = new Google.Apis.Bigquery.v2.Data.Job { Statistics = new() { Query = new() { DdlTargetRoutine = new() { ProjectId = "varia-alpha", DatasetId = "staging", RoutineId = "f" } } } };
+        check(Claims(job, "CREATE_TABLE_AS_SELECT") == "staging.t" && Claims(job, "DROP_TABLE") == "-staging.t" && Claims(Table("_8f2c0d1e"), "CREATE_TABLE") == ""
+            && Claims(failed, "CREATE_TABLE") == "" && Claims(job, "SELECT") == "" && Claims(routine, "CREATE_FUNCTION") == "" && Claims(load, "LOAD_DATA") == "",
+            "a statement claims the table its DDL names outside a _ dataset, a DROP gives it up, and a failure, a query, a routine or a destination claims nothing");
+        List<BigQueryChild> made = [new("m1", null, 1, true, "CREATE_TABLE_AS_SELECT", null, null, "CREATE", "varia-alpha", "reports", TargetTable: "daily"),
+            new("m2", null, 2, true, "DROP_TABLE", null, null, "DROP", "varia-alpha", "reports", TargetTable: "old"),
+            new("m3", null, 3, true, "CREATE_TABLE", null, null, "CREATE", "varia-alpha", "_session", TargetTable: "temp"),
+            new("m4", null, 4, true, "CREATE_TABLE", new() { Reason = "invalidQuery" }, null, "CREATE", "varia-alpha", "reports", TargetTable: "broken"),
+            new("m5", null, 5, true, "CREATE_FUNCTION", null, null, "CREATE", "varia-alpha", "reports"), new("m6", null, 6, true, "LOAD_DATA", null, null, null)];
+        check(Claims(none, "SCRIPT", made) == "reports.daily,-reports.old" && Claims(none, "SCRIPT", made, listedAll: false) == "",
+            "a script's statements claim and give up their own tables from the child listing; a cut-short listing claims nothing: " + Claims(none, "SCRIPT", made));
     }
 
     /// <summary>A dataset that does not fit with its columns is read again without them, and one that still does not fit is refused, giving back what it took.</summary>

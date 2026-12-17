@@ -847,16 +847,21 @@ internal static partial class BigQueryEntries
     /// The dataset's entries in listing order: tables, routines, models. Date-sharded tables (a name ending in a yyyyMMdd date, at least
     /// two with the same prefix, all plain tables) become one entry, their newest shard, carrying the group's prefix, count and range,
     /// as BigQuery Studio groups them. Names a rule refuses are left out, and with <paramref name="skipShortLived"/> so are short-lived
-    /// tables of every kind (<see cref="ShortLived"/>), before shards are grouped; <paramref name="leftOut"/> counts those.
+    /// tables of every kind (<see cref="ShortLived"/>), before shards are grouped; <paramref name="leftOut"/> counts those, and
+    /// <paramref name="shortLived"/>, when given, gets each one's kind, name, creation and expiration.
     /// </summary>
-    public static List<BigQueryEntry> FromListing(BigQueryListing listing, bool skipShortLived, out int leftOut)
+    public static List<BigQueryEntry> FromListing(BigQueryListing listing, bool skipShortLived, out int leftOut, List<BigQueryShortLivedTable>? shortLived = null)
     {
         leftOut = 0;
         var tables = new List<(TableList.TablesData Item, string Name, (string Kind, string Folder, string? Subtype) Kind)>();
         foreach (var item in listing.Tables)
             if (item.TableReference?.TableId is { } name && Varia.Backend.BigQuery.BqNames.IsTable(name) && TableKind(item.Type) is { } kind)
             {
-                if (skipShortLived && ShortLived(item.CreationTime, item.ExpirationTime)) leftOut++;
+                if (skipShortLived && ShortLived(item.CreationTime, item.ExpirationTime))
+                {
+                    leftOut++;
+                    shortLived?.Add(new(kind.Kind, kind.Subtype, name, item.CreationTime!.Value, item.ExpirationTime!.Value));
+                }
                 else tables.Add((item, name, kind));
             }
         var groups = new Dictionary<string, List<(string Name, string Date, long Created)>>(StringComparer.Ordinal);

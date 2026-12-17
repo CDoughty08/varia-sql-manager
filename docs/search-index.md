@@ -466,7 +466,8 @@ one unit at a time.
       Saved index, and [architecture.md](architecture.md)) holds for a mark of one dataset.
   - **Short-lived tables.** Leaving them out ([object-search.md](object-search.md), BigQuery) happens in the listing, before
     shards group, so the listing digest covers it: no unit records the setting, and changing it changes the digest of each
-    dataset that holds such a table. Expiration is kept in neither digest and never saved.
+    dataset that holds such a table. Expiration is kept in neither digest and never saved. The ones made in a query tab that
+    still complete form a per-connection overlay in memory only, outside every unit, digest, `Sync`, save and count.
   - **What a listing can't see.** A listing catches `CREATE OR REPLACE` of a table (a new creation time) and `ALTER` of
     routines and models (a moved last change). It does not catch `ALTER VIEW`, `ALTER MATERIALIZED VIEW`, an in-place
     `ALTER TABLE`, or `CREATE OR REPLACE` of a date shard that isn't the newest (`tables.list` has no last-change time).

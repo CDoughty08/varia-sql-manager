@@ -1217,15 +1217,42 @@ internal static partial class BigQueryExecutionChecks
         var first = result?.IndexStale;
         check(code == "ok" && first > 0 && harness.Service.Search.StaleOf(harness.ConnectionId).SequenceEqual([("varia-emulator", "staging")]),
             $"a finished CREATE TABLE marks its target's dataset, and the result numbers the mark: {code} {first}");
+        check(harness.Service.Search.ClaimsOf(harness.ConnectionId).SetEquals([("varia-emulator", "staging", "t")]), "a finished CREATE TABLE claims its table for completion");
         // A temp table's target is the session's anonymous dataset: nothing more is marked.
         jobs.Statistics = Target("_session_8f2c");
         (_, result, _) = await harness.Execute("CREATE TEMP TABLE t AS SELECT 1");
-        check(result?.IndexStale == first && harness.Service.Search.StaleOf(harness.ConnectionId).Count == 1, $"a temp table marks nothing: {result?.IndexStale}");
+        check(result?.IndexStale == first && harness.Service.Search.StaleOf(harness.ConnectionId).Count == 1 && harness.Service.Search.ClaimsOf(harness.ConnectionId).Count == 1,
+            $"a temp table marks and claims nothing: {result?.IndexStale}");
+        // Re-attaching to a finished job after the opposite DDL still marks the dataset, without replaying the change.
+        async Task<bool> Replay(string jobId)
+        {
+            var prior = harness.Service.Search.StaleMarkOf(harness.ConnectionId);
+            var (attached, answer, _) = await harness.Call("query.attach", new JsonObject
+            {
+                ["connectionId"] = harness.ConnectionId, ["sessionId"] = Guid.NewGuid().ToString(), ["queryId"] = Guid.NewGuid().ToString(),
+                ["jobKey"] = Guid.NewGuid().ToString(), ["jobId"] = jobId, ["project"] = "varia-emulator", ["adoptSession"] = false
+            });
+            return attached == "ok" && answer is QueryResult { Status: "completed" } replay && replay.IndexStale > prior;
+        }
+        var createId = jobs.InsertedIds.First();
+        jobs.Statistics = Target("staging");
+        jobs.StatementType = "DROP_TABLE";
+        await harness.Execute("DROP TABLE staging.t");
+        var dropId = jobs.InsertedIds.Last();
+        jobs.StatementType = "CREATE_TABLE";
+        check(await Replay(createId) && harness.Service.Search.ClaimsOf(harness.ConnectionId).Count == 0,
+            "re-attaching to an old CREATE marks the dataset without reclaiming a dropped table");
+        await harness.Execute("CREATE TABLE staging.t (a INT64)");
+        jobs.StatementType = "DROP_TABLE";
+        check(await Replay(dropId) && harness.Service.Search.ClaimsOf(harness.ConnectionId).Contains(("varia-emulator", "staging", "t")),
+            "re-attaching to an old DROP marks the dataset without forgetting a newly created table");
         // LOAD DATA counts, by its target table.
         jobs.StatementType = "LOAD_DATA";
         jobs.Statistics = Target("landing");
         (_, result, _) = await harness.Execute("LOAD DATA INTO landing.t FROM FILES (format = 'CSV', uris = ['gs://example/f.csv'])");
-        check(result?.IndexStale > first && harness.Service.Search.StaleOf(harness.ConnectionId).Contains(("varia-emulator", "landing")), $"LOAD DATA marks its table's dataset: {result?.IndexStale}");
+        check(result?.IndexStale > first && harness.Service.Search.StaleOf(harness.ConnectionId).Contains(("varia-emulator", "landing"))
+            && !harness.Service.Search.ClaimsOf(harness.ConnectionId).Contains(("varia-emulator", "landing", "t")),
+            $"LOAD DATA marks its table's dataset without claiming the table: {result?.IndexStale}");
         // A script's DDL statement in another dataset: its entry in the child listing names the target, with no jobs.get of its own.
         jobs.StatementType = "SCRIPT";
         jobs.Statistics = null;
@@ -1237,6 +1264,15 @@ internal static partial class BigQueryExecutionChecks
         check(code == "ok" && harness.Service.Search.StaleOf(harness.ConnectionId).Contains(("varia-emulator", "marketing")) && harness.Service.Search.StaleProjectsOf(harness.ConnectionId).Count == 0
             && harness.Fake.To(Base + "/jobs/" + Jobs.ChildId + @"(\?.*)?").Count(request => request.Method == "GET") == childGets,
             $"a script's DDL on another dataset marks that dataset, read from the child listing without a jobs.get: {code} {string.Join(",", harness.Service.Search.StaleOf(harness.ConnectionId))}");
+        // A script's CREATE claims its table from the child listing, and its DROP gives the claim up.
+        jobs.ChildStatementType = "CREATE_TABLE";
+        jobs.ChildStatistics = Target("reports");
+        await harness.Execute("DECLARE n INT64 DEFAULT 1; CREATE TABLE reports.t (a INT64);");
+        var claimedChild = harness.Service.Search.ClaimsOf(harness.ConnectionId).Contains(("varia-emulator", "reports", "t"));
+        jobs.ChildStatementType = "DROP_TABLE";
+        await harness.Execute("DECLARE n INT64 DEFAULT 1; DROP TABLE reports.t;");
+        check(claimedChild && !harness.Service.Search.ClaimsOf(harness.ConnectionId).Contains(("varia-emulator", "reports", "t")),
+            $"a script statement's CREATE claims its table and its DROP gives the claim up ({claimedChild})");
         // A listing that names no target: the statement's own job is read in the background, and its target marked.
         jobs.ListChildTarget = false;
         jobs.ChildStatistics = Target("finance");
@@ -1263,8 +1299,9 @@ internal static partial class BigQueryExecutionChecks
         await harness.Call("query.cancel", new JsonObject { ["queryId"] = args["queryId"]!.GetValue<string>() });
         var (stopCode, stopped, _) = await running.WaitAsync(TimeSpan.FromSeconds(30));
         var marked = await BigQuerySessionChecks.Poll(() => harness.Service.Search.StaleOf(harness.ConnectionId).Contains(("varia-emulator", "archive")));
-        check(stopCode == "ok" && (stopped as QueryResult)?.Status == "cancelled" && marked && await BigQuerySessionChecks.Poll(() => harness.Service.IndexMarkWatches == 0),
-            $"a stopped CREATE TABLE marks its dataset once the job is DONE: {stopCode} {(stopped as QueryResult)?.Status} {marked}");
+        check(stopCode == "ok" && (stopped as QueryResult)?.Status == "cancelled" && marked && await BigQuerySessionChecks.Poll(() => harness.Service.IndexMarkWatches == 0)
+            && harness.Service.Search.ClaimsOf(harness.ConnectionId).Contains(("varia-emulator", "archive", "t")),
+            $"a stopped CREATE TABLE marks its dataset and claims the table once the job succeeds: {stopCode} {(stopped as QueryResult)?.Status} {marked}");
         // A stopped query with no DDL word follows nothing.
         jobs.Polling = new(TaskCreationOptions.RunContinuationsAsynchronously);
         args = harness.Query("SELECT n FROM slow");
@@ -1274,6 +1311,15 @@ internal static partial class BigQueryExecutionChecks
         await running.WaitAsync(TimeSpan.FromSeconds(30));
         check(harness.Service.IndexMarkWatches == 0, "a stopped query whose text changes no object starts no background follow");
         jobs.Hang = false;
+        // A run that finishes as its connection closes marks after the disconnect's Forget: its claim is dropped, not kept for good.
+        var closing = harness.Service.BigQuery.Find(harness.ConnectionId)!;
+        await harness.Call("connections.disconnect", new JsonObject { ["connectionId"] = harness.ConnectionId });
+        var late = new Google.Apis.Bigquery.v2.Data.Job
+        {
+            Statistics = new() { Query = new() { DdlTargetTable = new() { ProjectId = "varia-emulator", DatasetId = "staging", TableId = "late" } } }
+        };
+        harness.Service.MarkBigQueryIndex(harness.ConnectionId, closing, late, "CREATE_TABLE", null, false, "varia-emulator", null, "CREATE TABLE staging.late (a INT64)");
+        check(harness.Service.Search.ClaimsOf(harness.ConnectionId).Count == 0, "a claim recorded after its connection closed is dropped");
     }
 
     static async Task RefusalsAsync(Action<bool, string> check)

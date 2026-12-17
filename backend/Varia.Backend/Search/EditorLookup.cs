@@ -693,6 +693,15 @@ internal static class EditorLookup
                                 RequirePartitionFilter: d.RequirePartitionFilter ? true : null);
                         });
                 }
+                if (!namesCold && !exact && lookup.ShortLivedTables(dataset.Project, dataset.Dataset) is { Count: > 0 } shortLived)
+                {
+                    // Short-lived tables made in this connection's query tabs, names only, after what the index holds, which wins by name.
+                    var pending = unlisted.ToList();
+                    var taken = new HashSet<string>(seenNames.Concat(pending.Select(item => item.Name)), StringComparer.Ordinal);
+                    unlisted = pending.Concat(shortLived.Where(table => Keeps(table.Name) && !taken.Contains(table.Name))
+                        .OrderBy(table => table.Name, StringComparer.OrdinalIgnoreCase).ThenBy(table => table.Name, StringComparer.Ordinal)
+                        .Select(table => new LanguageLookupItem(table.Name, table.Kind, table.Subtype, Partial: true)));
+                }
                 var (items, truncated) = Take(mapped.Concat(unlisted), ref left, ref bytesLeft, AnswerOverheadBytes(resolved, dataset.Skip?.Code));
                 var case2State = !namesCold && exactOverlayHit
                     ? State(lookup.DatasetStateWithoutChildrenCold(dataset))
