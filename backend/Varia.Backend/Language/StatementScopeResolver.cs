@@ -575,9 +575,9 @@ internal static class StatementScopeResolver
         notes.Add(message.Length <= 256 ? message : message[..256]);
     }
 
-    private readonly record struct TsqlStmtSpan(int StartOffset, int EndOffset, int StartLine, int StartColumn, int EndLine, int EndColumn);
+    internal readonly record struct TsqlStmtSpan(int StartOffset, int EndOffset, int StartLine, int StartColumn, int EndLine, int EndColumn);
 
-    private static (TsqlStmtSpan Span, int LastTokenIndex) ComputeTsqlSpan(TSqlStatement stmt, string batchSql, int batchStartLine, int minTokenIndex, int prevStmtEndLine)
+    internal static (TsqlStmtSpan Span, int LastTokenIndex) ComputeTsqlSpan(TSqlStatement stmt, string batchSql, int batchStartLine, int minTokenIndex, int prevStmtEndLine)
     {
         var tokens = stmt.ScriptTokenStream;
         if (tokens is null || stmt.FirstTokenIndex < 0 || stmt.LastTokenIndex < stmt.FirstTokenIndex || stmt.LastTokenIndex >= tokens.Count)

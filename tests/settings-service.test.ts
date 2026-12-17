@@ -3,7 +3,7 @@ import type { VariaApi } from '../src/shared/contracts'
 import { SettingsService } from '../src/renderer/src/settings/SettingsService'
 import { EditorOptionsService } from '../src/renderer/src/services/editor-options'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
-import type { SettingsState } from '../src/shared/settings/schema'
+import { SettingsConflictError, type SettingsState } from '../src/shared/settings/schema'
 import { deferred, TestEditor } from './fixtures/documents'
 import { createTestWorkbench, settingsApi } from './fixtures/workbench'
 import { settingsDocumentOptions } from '../src/renderer/src/services/documents'
@@ -122,6 +122,37 @@ describe('settings service', () => {
     await service.toggle('textEditor.sql.wordWrap')
     expect(service.get('textEditor.sql.wordWrap')).toBe(true)
     expect(api.updateSettings).toHaveBeenLastCalledWith({ 'textEditor.sql.wordWrap': true })
+  })
+  it('keeps stored values separate from unsaved toggles and clears only a successful reset, even without a revision change', async () => {
+    const { api, service } = setup()
+    await service.load()
+    const key = 'textEditor.sql.lineNumbers', other = 'textEditor.sql.wordWrap'
+    const before = service.getStoredSnapshot()
+    expect(Object.isFrozen(before)).toBe(true)
+    api.updateSettings.mockResolvedValueOnce({ ok: false, error: 'Disk full.' })
+    await service.chooseAll({ [key]: false, [other]: false })
+    expect(service.getStoredSnapshot()).toBe(before)
+    expect([before[key], before[other]]).toEqual([true, true])
+    const patch = { [key]: null }, expected = { [key]: before[key] }
+    api.updateSettings.mockResolvedValueOnce(new SettingsConflictError([key]).response)
+    await expect(service.update(patch, expected)).rejects.toBeInstanceOf(SettingsConflictError)
+    expect(service.get(key)).toBe(false)
+    expect(service.getStoredSnapshot()).toBe(before)
+    api.updateSettings.mockResolvedValueOnce({ ok: true, value: { revision: 1, values: stored } })
+    await service.update(patch, expected)
+    expect(api.updateSettings).toHaveBeenLastCalledWith(patch, expected)
+    expect(service.get(key)).toBe(true)
+    expect(service.get(other)).toBe(false)
+    expect(service.getStoredSnapshot()).toBe(before)
+  })
+  it('rejects malformed guards before IPC and ignores conflict keys outside the submitted patch', async () => {
+    const { api, service } = setup()
+    await service.load()
+    const patch = { 'textEditor.sql.tabSize': 2 }
+    await expect(service.update(patch, {})).rejects.toThrow()
+    expect(api.updateSettings).not.toHaveBeenCalled()
+    api.updateSettings.mockResolvedValueOnce(new SettingsConflictError(['textEditor.sql.wordWrap']).response)
+    await expect(service.update(patch, { 'textEditor.sql.tabSize': 4 })).rejects.not.toBeInstanceOf(SettingsConflictError)
   })
   it('saves several settings in one update, and keeps them all for the session when the save fails', async () => {
     const { api, service } = setup()

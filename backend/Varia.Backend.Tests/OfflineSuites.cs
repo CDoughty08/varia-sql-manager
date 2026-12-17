@@ -10,9 +10,11 @@ static class OfflineSuites
 {
     // Suites that change process-wide state run alone, before the lanes start: Entra redirects the console and sets
     // IDENTITY_ENDPOINT, Store measures the managed heap across forced collections, Scripting sets
-    // ScriptingCulture.Override, SessionDisconnect reads the process-wide Monitor.LockContentionCount, and BigQuery sets
-    // Google's and AWS's environment variables.
-    public static readonly string[] Alone = ["Entra", "ConnectionPrincipal", "Store", "Scripting", "SessionDisconnect", "BigQuery", "SsisCore"];
+    // ScriptingCulture.Override, SessionDisconnect reads the process-wide Monitor.LockContentionCount, BigQuery sets
+    // Google's and AWS's environment variables, and SqliteMemory reads SQLite's process-wide memory high-water mark, which
+    // any other suite's SQLite work raises. Run the SSIS audit's wide-lineage measurement before parallel index builds and
+    // searches compete for CPU. Its internal concurrent saves still run together.
+    public static readonly string[] Alone = ["Entra", "ConnectionPrincipal", "Store", "Scripting", "SessionDisconnect", "BigQuery", "SsisCore", "SsisWave3Audit", "SqliteMemory"];
 
     // Pure in-memory managed suites with zero OS API, P/Invoke, filesystem-write or OS-collation branches.
     // Linux Check and local runs always execute every suite plus the packed pass; macOS and Windows Check set
@@ -35,6 +37,12 @@ static class OfflineSuites
         "TsqlFormatter",
         "BigQueryFormatter",
     ];
+
+    /// <summary>Set while concurrent lanes run: a measure of process-wide state (IndexStoreChecks.SqlitePeak) refuses to run
+    /// then, so a suite that reads one outside <see cref="Alone"/> fails at once rather than now and then.</summary>
+    public static bool LanesRunning => Volatile.Read(ref lanesRunning) != 0;
+
+    static int lanesRunning;
 
     public static bool OsScope => string.Equals(Environment.GetEnvironmentVariable("VARIA_TEST_OFFLINE_SCOPE"), "os", StringComparison.OrdinalIgnoreCase);
 
@@ -64,7 +72,7 @@ static class OfflineSuites
         ["Pivot"] = 2.6, ["ServerFiles"] = 2.5, ["SsisDeploy"] = 2.5, ["SsisRunner"] = 2.4,
         ["LoginDelete"] = 2.3, ["Peek"] = 2.3, ["Seam"] = 2.3, ["ActionProgress"] = 2.2, ["Identity"] = 2.2,
         ["BackendSafety"] = 2.1, ["SafetyClassifier"] = 2.1, ["Action"] = 2.0,
-        ["SsisWave3Audit"] = 2.0, ["SsisEngineControlFlow"] = 1.9, ["AgentHistory"] = 1.6, ["BigQueryParameter"] = 1.5,
+        ["SsisEngineControlFlow"] = 1.9, ["AgentHistory"] = 1.6, ["BigQueryParameter"] = 1.5,
         ["Filter"] = 1.5, ["Freshness"] = 1.5, ["SsisPortability"] = 1.5, ["ConnectionFailure"] = 1.4,
         ["ActivitySource"] = 1.3, ["LoginAction"] = 1.3, ["Page"] = 1.2, ["SsisCoreAudit"] = 1.2,
         ["SsisEngineParity"] = 1.2, ["SsisCrypto"] = 1.1, ["OperationProgress"] = 1.0, ["ActivityQuery"] = 0.9,
@@ -163,8 +171,18 @@ static class OfflineSuites
     /// <summary>The lanes <see cref="RunAsync"/> runs <paramref name="names"/> in: every suite but the Alone ones, which run first.</summary>
     public static List<string>[] LanePlan(IEnumerable<string> names, int lanes, bool osScope) => Assign(names.Where(name => !Alone.Contains(Base(name))), lanes, osScope);
 
+    // Task.WhenAll waits for other lanes after a fault. Stop watching this suite immediately so
+    // the watchdog cannot replace its original failure with a timeout while those lanes finish.
+    internal static async Task TrackAsync(ConcurrentDictionary<string, long> underWay, string name, long start, Func<Task> run)
+    {
+        underWay[name] = start;
+        try { await run(); }
+        finally { underWay.TryRemove(name, out _); }
+    }
+
     /// <param name="limitMs">How long one suite may run before <paramref name="stuck"/> is told (by default the run exits).</param>
-    public static async Task RunAsync((string Name, Func<Task> Run)[] suites, bool serial, int? limitMs = null, Action<string>? stuck = null, Action<string>? log = null)
+    /// <param name="laneCount">The lanes when not serial (by default <see cref="Lanes"/>).</param>
+    public static async Task RunAsync((string Name, Func<Task> Run)[] suites, bool serial, int? limitMs = null, Action<string>? stuck = null, Action<string>? log = null, int? laneCount = null)
     {
         log ??= Console.WriteLine;
         stuck ??= Stuck;
@@ -176,9 +194,7 @@ static class OfflineSuites
         async Task Timed(string name)
         {
             var watch = Stopwatch.StartNew();
-            underWay[name] = started.ElapsedMilliseconds;
-            await byName[name]();
-            underWay.TryRemove(name, out _);
+            await TrackAsync(underWay, name, started.ElapsedMilliseconds, byName[name]);
             times[name] = watch.ElapsedMilliseconds;
             log("Offline suite " + name + ": " + watch.ElapsedMilliseconds + " ms");
         }
@@ -198,7 +214,7 @@ static class OfflineSuites
         }) { IsBackground = true, Name = "Offline suite watchdog" };
         watchdog.Start();
         // VARIA_TEST_SLOW_MS times the gaps between checks, which only means something one suite at a time.
-        var lanes = serial ? 1 : Lanes;
+        var lanes = serial ? 1 : laneCount ?? Lanes;
         try
         {
             if (lanes == 1)
@@ -212,7 +228,9 @@ static class OfflineSuites
                 ThreadPool.GetMinThreads(out var minWorker, out var minIo);
                 ThreadPool.SetMinThreads(Math.Max(minWorker, lanes + 4), Math.Max(minIo, 8));
                 foreach (var name in suites.Select(suite => suite.Name).Where(name => Alone.Contains(Base(name)))) await Timed(name);
-                await Task.WhenAll(LanePlan(suites.Select(suite => suite.Name), lanes, OsScope).Select(lane => Task.Run(async () => { foreach (var name in lane) await Timed(name); })));
+                Interlocked.Exchange(ref lanesRunning, 1);
+                try { await Task.WhenAll(LanePlan(suites.Select(suite => suite.Name), lanes, OsScope).Select(lane => Task.Run(async () => { foreach (var name in lane) await Timed(name); }))); }
+                finally { Interlocked.Exchange(ref lanesRunning, 0); }
             }
         }
         finally

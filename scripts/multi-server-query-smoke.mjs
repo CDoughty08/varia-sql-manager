@@ -69,6 +69,7 @@ try {
     const GiB = 1024 ** 3
     globalThis.__multiSmokeCalls = []
     globalThis.__multiSmokeUnhandled = []
+    globalThis.__multiSmokeHintCalls = 0
 
     ipcMain.removeHandler('varia:connections-accept')
     ipcMain.handle('varia:connections-accept', () => ok({ accepted: true, retained: true }))
@@ -145,6 +146,9 @@ try {
           return ok({ providers: [{ id: 'sqlserver', configured: true, completion: true, hover: true, refresh: true, diagnostics: true }] })
         case 'language.diagnostics':
           return ok({ version: params.version, items: [], isIncomplete: false })
+        case 'language.queryHints':
+          globalThis.__multiSmokeHintCalls++
+          return ok({ version: params.version, provider: params.context.providerId, items: [], edges: [], isIncomplete: false, reasons: [] })
         case 'language.classifySafety': {
           const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
           const sql = String(params?.sql ?? '').trim()
@@ -269,6 +273,8 @@ try {
   const rowBq1 = await explorerRow(page, 'bq-analytics-01')
   const rowBq2 = await explorerRow(page, 'bq-warehouse-02')
 
+  // Only a single-target editor may request query hints. Neither multi mode should add any calls.
+  const hintsBeforeMulti = await application.evaluate(() => globalThis.__multiSmokeHintCalls)
   // 1. Object Explorer multi-select + engine homogeneity lock + New Multi-Server Query.
   await rowEast.click()
   await rowStage.click({ modifiers: [mod] })
@@ -480,6 +486,7 @@ try {
   expect(secondDeclare.scripts?.sqlserver).toContain('DECLARE @store INT = 10;')
   expect(secondDeclare.scripts?.bigquery).toContain('DECLARE store INT64 DEFAULT 10;')
 
+  expect(await application.evaluate(() => globalThis.__multiSmokeHintCalls)).toBe(hintsBeforeMulti)
   expect(await application.evaluate(() => globalThis.__multiSmokeUnhandled)).toEqual([])
   expect(failures).toEqual([])
   console.log('Multi-server & Cross-Engine smoke checks passed.')

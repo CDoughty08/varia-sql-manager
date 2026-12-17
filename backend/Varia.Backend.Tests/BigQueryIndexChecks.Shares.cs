@@ -10,8 +10,9 @@ namespace Varia.Backend.Tests;
 internal static partial class BigQueryIndexChecks
 {
     /// <summary>A small budget with production's proportions: a quarter is the names' reserve, and BigQuery's floors follow from it.</summary>
-    // Calibrated with little room to spare above the floors: each dataset's facts array (its header and the dataset's own slot) counts.
-    static ObjectIndexLimits ShareLimits() => new() { MemoryBytes = 404_000, NamesReserveBytes = 101_000 };
+    // Calibrated for four 300-column tables and two additions above the detail floor, including
+    // the six structured schema frames. Keep a quarter reserved for names as in production.
+    static ObjectIndexLimits ShareLimits() => new() { MemoryBytes = 416_000, NamesReserveBytes = 104_000 };
 
     /// <summary>More BigQuery than the budget holds: four starred projects whose details fit under their floor whatever order they are
     /// read in, leaving less room above the discovered projects' floor than one discovered project's details take.</summary>

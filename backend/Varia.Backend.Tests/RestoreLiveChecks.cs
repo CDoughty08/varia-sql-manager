@@ -91,16 +91,23 @@ internal static class RestoreLiveChecks
             var result = await Sql(text, database);
             if (result.Status != "completed") throw new InvalidOperationException("Restore source setup failed: " + result.Error);
         }
-        // Two seconds between the backups a point in time falls between, so whole-second points land strictly inside.
+        // Spacing loops on SYSDATETIME(), the wall clock msdb records, until it passes a recorded or read time plus a margin. A
+        // fixed WAITFOR's timer can run ahead of that clock: on CI's Linux containers the next backup's recorded start sometimes
+        // fell on a point one second after the previous finish, where SMO drops STOPAT.
+        static string Wait(string since, int milliseconds) => "DECLARE @after datetime2 = DATEADD(millisecond, " + milliseconds.ToString(CultureInfo.InvariantCulture) + ", (" + since
+            + ")); IF @after IS NULL THROW 50000, N'No time to wait from.', 1; WHILE SYSDATETIME() < @after WAITFOR DELAY '00:00:00.1'; ";
+        static string Finished(string database, string backup) => "SELECT MAX(backup_finish_date) FROM msdb.dbo.backupset WHERE database_name = " + Q(database) + " AND name = " + Q(backup);
+        // Two whole seconds after a backup's recorded finish, so a point one second after it lies strictly between that backup and the next.
+        Task After(string previous) => Step(Wait(Finished(db, previous), 2000) + "INSERT dbo.t DEFAULT VALUES;", db);
         await Step("CREATE TABLE dbo.t (i int IDENTITY, at datetime2 DEFAULT SYSDATETIME()); INSERT dbo.t DEFAULT VALUES;", db);
         await Step("BACKUP DATABASE " + b + " TO DISK = " + Q(full1) + ", DISK = " + Q(full2) + " WITH FORMAT, INIT, NAME = N'full';");
         await Step("INSERT dbo.t DEFAULT VALUES;", db);
         await Step("BACKUP LOG " + b + " TO DISK = " + Q(log) + " WITH FORMAT, INIT, NAME = N'log1';");
-        await Step("WAITFOR DELAY '00:00:02.2'; INSERT dbo.t DEFAULT VALUES;", db);
+        await After("log1");
         await Step("BACKUP LOG " + b + " TO DISK = " + Q(log) + " WITH NOINIT, NAME = N'log2';");
-        await Step("WAITFOR DELAY '00:00:02.2'; INSERT dbo.t DEFAULT VALUES;", db);
+        await After("log2");
         await Step("BACKUP DATABASE " + b + " TO DISK = " + Q(diff) + " WITH DIFFERENTIAL, FORMAT, INIT, NAME = N'diff';");
-        await Step("WAITFOR DELAY '00:00:02.2'; INSERT dbo.t DEFAULT VALUES;", db);
+        await After("diff");
         await Step("BACKUP LOG " + b + " TO DISK = " + Q(log3) + " WITH FORMAT, INIT, NAME = N'log3';");
 
         // msdb's history: newest first, the full's two stripes in family order, both logs in one file at positions 1 and 2.
@@ -112,9 +119,13 @@ internal static class RestoreLiveChecks
         check(history is { Error: null, Restore: { HistoryDatabases: { } names, SetsTruncated: false } } && names.Contains(db) && sets.Select(set => set.Name).SequenceEqual(["log3", "diff", "log2", "log1", "full"])
             && full is { Type: "full", Position: 1, Problem: null } && full.Devices.SequenceEqual([full1, full2]) && full.Database == db && full.RecoveryModel == "FULL" && full.SizeBytes > 0
             && l1 is { Type: "log", Position: 1 } && l1.Devices.SequenceEqual([log]) && l2 is { Type: "log", Position: 2 } && dif is { Type: "differential" } && l3 is { Type: "log", Position: 1 }
-            && dif.DatabaseBackupLsn == full.CheckpointLsn && l1.FirstLsn == full.FirstLsn && l2.FirstLsn == l1.LastLsn && sets.All(set => set.Id.Length == 36 && set.Finish.Length == 19 && !set.CopyOnly && !set.Damaged)
+            && dif.DatabaseBackupLsn == full.CheckpointLsn && l1.FirstLsn == full.FirstLsn && l2.FirstLsn == l1.LastLsn && sets.All(set => set.Id.Length == 36 && set.Start.Length == 19 && set.Finish.Length == 19 && !set.CopyOnly && !set.Damaged)
             && destination is { State: "ONLINE", RecoveryModel: "FULL" } && history.Restore!.Server!.Files.Any(file => file.Database == db),
             "msdb's history lists the source's five sets newest first, with the striped full's files in family order, both logs of one file at their positions, the differential based on the full, and the source as a destination: " + Show(history));
+        static DateTime At(string time) => DateTime.ParseExact(time, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
+        var times = string.Join(", ", sets.Select(set => set.Name + " " + set.Start + ".." + set.Finish));
+        check(l1 is not null && l2 is not null && dif is not null && l3 is not null && At(l2.Start) >= At(l1.Finish).AddSeconds(2) && At(dif.Start) >= At(l2.Finish).AddSeconds(2) && At(l3.Start) >= At(dif.Finish).AddSeconds(2),
+            "msdb records each backup after log1 starting two whole seconds after the one before it finished, so the points in time below lie strictly between them: " + times);
 
         // The media's headers: LABELONLY groups the files into media sets in the order given, HEADERONLY lists each one's sets.
         var media = await Describe(new("devices", Devices: [log, full2, full1, diff, log3]));
@@ -137,12 +148,12 @@ internal static class RestoreLiveChecks
         await using var connection = ((IActionHost)service).Connection(info.Id);
         await ((IActionHost)service).OpenAsync(connection, CancellationToken.None);
         var smo = new Server(new ServerConnection(connection) { AutoDisconnectMode = AutoDisconnectMode.NoAutoDisconnect });
-        string Point(string finish) => DateTime.ParseExact(finish, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture).AddSeconds(1).ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
+        string Point(string finish) => At(finish).AddSeconds(1).ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
         var goals = new (string Name, string? StopAt)[] { ("last backup", null), ("between log1 and log2", Point(l1!.Finish)), ("between log2 and the differential", Point(l2!.Finish)), ("between the differential and log3", Point(dif!.Finish)) };
         RestorePlan Plan(string? stopAt, Microsoft.SqlServer.Management.Smo.RestoreOptions options, string? tail = null)
         {
             var planner = new DatabaseRestorePlanner(smo, db) { ReadHeaderFromMedia = false, RestoreToLastBackup = stopAt is null, BackupTailLog = tail is not null };
-            if (stopAt is not null) planner.RestoreToPointInTime = DateTime.ParseExact(stopAt, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
+            if (stopAt is not null) planner.RestoreToPointInTime = At(stopAt);
             if (tail is not null) { planner.TailLogWithNoRecovery = true; planner.TailLogBackupFile = tail; }
             return planner.CreateRestorePlan(options);
         }
@@ -152,7 +163,7 @@ internal static class RestoreLiveChecks
         check(chosen[0].Names.SequenceEqual(["full", "diff", "log3"]) && chosen[1].Names.SequenceEqual(["full", "log1", "log2"]),
             "SMO restores the last backup from the full, the differential and the log after it, and a point between two logs from the full and both logs: " + string.Join(" | ", chosen.Select(item => item.Name + ": " + string.Join(",", item.Names))));
         var fixturePath = Fixtures.Path(FixturePath);
-        var shift = new DateTime(2026, 1, 1) - DateTime.ParseExact(full.Start, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture).Date;
+        var shift = new DateTime(2026, 1, 1) - At(full.Start).Date;
         var scrubbed = Scrub(sets, read, db, folder, separator, shift);
         var plans = new JsonArray([.. chosen.Select((item, index) => (JsonNode)new JsonObject
         {
@@ -171,7 +182,8 @@ internal static class RestoreLiveChecks
         var recordedPlans = JsonNode.Parse(File.ReadAllText(fixturePath))?["plans"]?.AsArray();
         check(recordedPlans is not null && recordedPlans.Count == plans.Count && recordedPlans.Zip(plans).All(pair => pair.First!["goal"]!.GetValue<string>() == pair.Second!["goal"]!.GetValue<string>()
                 && pair.First["names"]!.AsArray().Select(name => name!.GetValue<string>()).SequenceEqual(pair.Second["names"]!.AsArray().Select(name => name!.GetValue<string>()))),
-            "the plans " + FixturePath + " records for the TypeScript planner are the sets SMO chooses on this server for the last backup and each point in time");
+            "the plans " + FixturePath + " records for the TypeScript planner are the sets SMO chooses on this server for the last backup and each point in time: "
+            + string.Join(" | ", chosen.Select(item => item.Name + (item.StopAt is null ? "" : " " + item.StopAt) + ": " + string.Join(",", item.Names))) + "; " + times);
 
         // Each of the TypeScript planner's plans restored for real under a scratch name reaches exactly its point: the rows inserted
         // by then, no more. Between log2 and the differential SMO restores the differential, taken after the point, which no STOPAT
@@ -265,31 +277,36 @@ internal static class RestoreLiveChecks
             if (scripted.Error is not null || scripted.Database != "master" || !actual.SequenceEqual(expected))
                 differ.Add(item.Name + ": " + (scripted.Error?.Message ?? string.Join(" / ", actual.Zip(expected).Where(pair => pair.First != pair.Second).Select(pair => pair.First + " <> " + pair.Second).Take(1).DefaultIfEmpty(actual.Count + " <> " + expected.Count))));
         }
-        check(differ.Count == 0, "actions.script writes SMO's RestorePlan.Script() for the same sets and options (tail log and closed connections, a hostile relocated name, standby, norecovery, a point in time): " + string.Join(" | ", differ));
+        check(differ.Count == 0, "actions.script writes SMO's RestorePlan.Script() for the same sets and options (tail log and closed connections, a hostile relocated name, standby, norecovery, a point in time): "
+            + string.Join(" | ", differ) + (differ.Count == 0 ? "" : "; " + times));
 
         // A fork: full, log1 and log2, then the database restored in place to a point inside log2 (rows 1 to 3 of 4), a row
         // inserted on the new fork and log3, which starts on the old fork and forks at the point. Times are whole seconds the
-        // server read, a second clear of the rows around them.
+        // server read, strictly after everything before them and 1.1 s of its clock before the rows and backups after them (Wait).
         var forkDb = await scratch.CreateRestoreForkAsync();
         var fb = "[" + forkDb + "]";
         var (forkFull, forkLog1, forkLog2, forkLog3) = (scratch.RestoreFile("ffull.bak", forkDb), scratch.RestoreFile("flog1.trn", forkDb), scratch.RestoreFile("flog2.trn", forkDb), scratch.RestoreFile("flog3.trn", forkDb));
-        async Task<string> Now() => (await Sql("WAITFOR DELAY '00:00:01.1'; SELECT CONVERT(nvarchar(19), SYSDATETIME(), 126);")).Sets[0][0][0] ?? throw new InvalidOperationException("No server time.");
+        // The whole second of a time read 1.1 s of the server's clock after everything before it (rows, a restore and its history).
+        async Task<string> Now() => (await Sql(Wait("SELECT SYSDATETIME()", 1100) + "SELECT CONVERT(nvarchar(19), SYSDATETIME(), 126);")).Sets[0][0][0]
+            ?? throw new InvalidOperationException("No server time.");
+        Task RowAfter(string time) => Step(Wait("SELECT CONVERT(datetime2, " + Q(time) + ", 126)", 1100) + "INSERT dbo.t DEFAULT VALUES;", forkDb);
         await Step("CREATE TABLE dbo.t (i int IDENTITY, at datetime2 DEFAULT SYSDATETIME()); INSERT dbo.t DEFAULT VALUES;", forkDb);
         await Step("BACKUP DATABASE " + fb + " TO DISK = " + Q(forkFull) + " WITH FORMAT, INIT, NAME = N'full';");
         await Step("INSERT dbo.t DEFAULT VALUES;", forkDb);
         await Step("BACKUP LOG " + fb + " TO DISK = " + Q(forkLog1) + " WITH FORMAT, INIT, NAME = N'log1';");
-        await Step("WAITFOR DELAY '00:00:01.1'; INSERT dbo.t DEFAULT VALUES;", forkDb);
+        await Step(Wait(Finished(forkDb, "log1"), 1100) + "INSERT dbo.t DEFAULT VALUES;", forkDb);
         var forkPoint = await Now();
-        await Step("WAITFOR DELAY '00:00:01.1'; INSERT dbo.t DEFAULT VALUES;", forkDb);
+        await RowAfter(forkPoint);
         await Step("BACKUP LOG " + fb + " TO DISK = " + Q(forkLog2) + " WITH FORMAT, INIT, NAME = N'log2';");
         await Step("ALTER DATABASE " + fb + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE;\nRESTORE DATABASE " + fb + " FROM DISK = " + Q(forkFull) + " WITH REPLACE, NORECOVERY;\n"
             + "RESTORE LOG " + fb + " FROM DISK = " + Q(forkLog1) + " WITH NORECOVERY;\nRESTORE LOG " + fb + " FROM DISK = " + Q(forkLog2) + " WITH RECOVERY, STOPAT = " + Q(forkPoint) + ";\n"
             + "ALTER DATABASE " + fb + " SET MULTI_USER;");
         var afterRestore = await Now();
-        await Step("WAITFOR DELAY '00:00:01.1'; INSERT dbo.t DEFAULT VALUES;", forkDb);
+        await RowAfter(afterRestore);
         await Step("BACKUP LOG " + fb + " TO DISK = " + Q(forkLog3) + " WITH FORMAT, INIT, NAME = N'log3';");
         var forkHistory = await Describe(new("history", forkDb));
         var forkSets = forkHistory.Restore?.Sets ?? [];
+        var forkTimes = "fork point " + forkPoint + ", after the restore " + afterRestore + ", " + string.Join(", ", forkSets.Select(set => set.Name + " " + set.Start + ".." + set.Finish));
         var forkRead = (await Describe(new("devices", Devices: [forkFull, forkLog1, forkLog2, forkLog3]))).Restore?.Sets ?? [];
         var (ff, f1, f2, f3) = (Named(forkSets, "full"), Named(forkSets, "log1"), Named(forkSets, "log2"), Named(forkSets, "log3"));
         static decimal L(string text) => decimal.Parse(text, CultureInfo.InvariantCulture);
@@ -305,14 +322,14 @@ internal static class RestoreLiveChecks
         RestorePlan ForkPlan(string? stopAt)
         {
             var planner = new DatabaseRestorePlanner(smo, forkDb) { ReadHeaderFromMedia = false, RestoreToLastBackup = stopAt is null, BackupTailLog = false };
-            if (stopAt is not null) planner.RestoreToPointInTime = DateTime.ParseExact(stopAt, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
+            if (stopAt is not null) planner.RestoreToPointInTime = At(stopAt);
             return planner.CreateRestorePlan(Recovery());
         }
         var forkGoals = new (string Name, string? StopAt)[] { ("last backup", null), ("after the restore", afterRestore) };
         var forkChosen = forkGoals.Select(goal => (goal.Name, goal.StopAt, Names: ForkPlan(goal.StopAt).RestoreOperations.Select(op => forkById.TryGetValue(op.BackupSet.BackupSetGuid.ToString("D"), out var set) ? set.Name : "?").ToList())).ToList();
         string[] forkVaria = ["full", "log1", "log3"];
         var forkPath = Fixtures.Path(ForkPath);
-        var forkShift = new DateTime(2026, 1, 1) - DateTime.ParseExact(ff!.Start, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture).Date;
+        var forkShift = new DateTime(2026, 1, 1) - At(ff!.Start).Date;
         var forkPlans = new JsonArray([.. forkChosen.Select(item => (JsonNode)new JsonObject
         {
             ["goal"] = item.Name,
@@ -332,7 +349,7 @@ internal static class RestoreLiveChecks
             && recordedFork.Zip(forkPlans).All(pair => pair.First!["goal"]!.GetValue<string>() == pair.Second!["goal"]!.GetValue<string>()
                 && pair.First["names"]!.AsArray().Select(name => name!.GetValue<string>()).SequenceEqual(pair.Second["names"]!.AsArray().Select(name => name!.GetValue<string>()))),
             "SMO's planner follows the new fork (full, log1, log3) for the last backup and a point after the restore, as " + ForkPath + " records for the TypeScript planner: "
-            + string.Join(" | ", forkChosen.Select(item => item.Name + ": " + string.Join(",", item.Names))));
+            + string.Join(" | ", forkChosen.Select(item => item.Name + ": " + string.Join(",", item.Names))) + "; " + forkTimes);
 
         // Restored under the scratch name: the planner's plan comes back ONLINE with every row (and the point's rows); the abandoned
         // branch's plan (log2, then log3) fails at a RESTORE LOG.
@@ -343,7 +360,7 @@ internal static class RestoreLiveChecks
         foreach (var goal in forkGoals) forkOutcomes.Add(await Restored(RestoreSql.Statements(ActionsCatalog.Current.Restore, target, ForkOptions(forkVaria, goal.StopAt), exists: false)));
         var abandoned = await Restored(RestoreSql.Statements(ActionsCatalog.Current.Restore, target, ForkOptions(["full", "log1", "log2", "log3"], null), exists: false));
         check(forkOutcomes.SequenceEqual(["4 rows", "3 rows"]) && !abandoned.EndsWith(" rows", StringComparison.Ordinal),
-            "the planner's plan over the fork restores every row, and to the point after the restore its rows, where the abandoned branch's plan fails (" + abandoned + "): " + string.Join(", ", forkOutcomes));
+            "the planner's plan over the fork restores every row, and to the point after the restore its rows, where the abandoned branch's plan fails (" + abandoned + "): " + string.Join(", ", forkOutcomes) + "; " + forkTimes);
 
         // The run (D1f) on the same source and target.
         await RestoreRunLiveChecks.RunAsync(check, service, info, live, json, (text, database) => Sql(text, database), scratch, sets, relocated);

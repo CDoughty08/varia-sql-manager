@@ -6,7 +6,11 @@ import type { LineMapSegment } from '../../../shared/statement-scope'
 import type { RemoteDryRun } from '../../../shared/bigquery/remote-view'
 import type { SettingKey, SettingValue } from '../../../shared/settings/catalog'
 import { SnapshotStore } from '../core/store'
-import type { EventBus } from '../core/events'
+import { HintCacheBudget } from '../languages/HintCacheBudget'
+import { Emitter, type EventBus } from '../core/events'
+import type { QueryService } from './queries'
+import { costOnly, estimateBindingsMatch, estimateEvidence, estimateSource, estimateSpan, type EstimateBindings, type BigQueryEstimateEvidence, type EstimateTicket, type HintContext } from './bigquery-estimate-evidence'
+export type { BigQueryEstimateEvidence } from './bigquery-estimate-evidence'
 import type { Disposable, ExternalStore } from '../core/types'
 import { isQueryDocument, runsFresh } from '../documents'
 import type { DocumentService } from './documents'
@@ -38,6 +42,10 @@ export type EstimateState =
   | { readonly phase: 'unavailable'; readonly message: string }
 export type EstimateSnapshot = ReadonlyMap<string, EstimateState>
 
+/** A generated preview has its own coordinates and can never supply editor parameter bindings. */
+type StatementEstimateSource = (EstimateBindings & { readonly generated?: never }) |
+  { readonly generated: true; readonly parameters?: never; readonly proof?: never }
+
 /** What a cost prompt shows, and how the user answered. */
 export interface CostPromptRequest {
   readonly prompt: CostPrompt
@@ -55,6 +63,8 @@ export interface CostPromptRequest {
   readonly ownThreshold?: true
   /** The prompt is for a query tab: Don't ask again offers "in this tab" beside "for" the connection. */
   readonly tabScope?: true
+  /** A guarded action cannot change a global setting without invalidating its own review. */
+  readonly hideOptOut?: true
 }
 /** Where Don't ask again applies: the query tab alone (until it closes or changes connection), or the saved connection. */
 export type CostOptOutScope = 'tab' | 'connection'
@@ -176,27 +186,31 @@ interface Entry {
   /** The dry run in flight (one per document); `again` asks for another once it settles, since the text changed. */
   running?: Promise<void>
   again?: boolean
-  /** Bumped by every edit, context change and execution: a dry run's answer for an older revision is dropped. */
+  /** Bumped by edits, context changes and source executions: a dry run's answer for an older revision is dropped. */
   revision: number
   /** The text, dataset and parameter signature the current estimate is for, so Execute reuses it instead of dry-running the same text again. */
   estimated?: { readonly sql: string; readonly dataset?: string; readonly paramSig?: string; readonly result: BigQueryDryRunResult }
   /** The incomplete-estimate prompt asks once per tab (docs/bigquery.md, Cost). */
   warnedIncomplete?: boolean
-  /** The revision Execute last ran: a run that finishes after an edit leaves the newer state alone. */
-  executed?: number
+  /** Source revision last executed, or a unique preview owner that can never match a source revision. */
+  executed?: number | symbol
   /** The connection (id and generation) whose saved prompt choice was read. */
   read?: string
   /** Temporary estimate override while holding Ctrl+Shift to preview a single resolved statement. */
   previewSeq?: number
   previewActive?: boolean
+  previewInspection?: object
   previewPrior?: EstimateState
   previewCached?: { readonly sql: string; readonly dataset?: string; readonly paramSig?: string; readonly result: BigQueryDryRunResult }
+  /** A ticket is never reconstructed from the chip or the approval cache. */
+  ticket?: EstimateTicket
+  evidence?: BigQueryEstimateEvidence
 }
 
 export interface BigQueryCostDeps {
   readonly api: Pick<VariaApi, 'bigQueryDryRun'>
   readonly documents: Pick<DocumentService, 'get' | 'getModel' | 'getSnapshot' | 'subscribe'> & Partial<Pick<DocumentService, 'modelFor' | 'getCrossEngineScripts' | 'languageContext'>>
-  readonly connections: Pick<ConnectionService, 'get' | 'isLive' | 'subscribe'>
+  readonly connections: Pick<ConnectionService, 'get' | 'isLive' | 'subscribe'> & Partial<Pick<ConnectionService, 'bindingRevision'>>
   readonly settings: Settings
   readonly events: Pick<EventBus, 'subscribe'>
   readonly monaco: MarkerMonaco
@@ -207,7 +221,9 @@ export interface BigQueryCostDeps {
   /** Multi-server BigQuery results: resolves a stored result's owning connection handle (`targetKey -> connectionId`). */
   readonly connectionForResult?: (tabId: string, resultId: number) => string | undefined
   /** Session-only BigQuery query parameter bindings (attached to dryRun when present; mixed/invalid blocks dryRun). */
-  readonly parameters?: Pick<BigQueryParameterService, 'buildForSql' | 'onDidChangeParameters'>
+  readonly parameters?: Pick<BigQueryParameterService, 'buildForSql' | 'onDidChangeParameters' | 'parameterRevision'>
+  readonly hintOptions?: (tabId: string) => { readonly enabled: boolean; readonly schema: boolean }
+  readonly queries?: Pick<QueryService, 'getSnapshot' | 'subscribe' | 'executionVersion' | 'sessionLocation' | 'notify'>
 }
 
 /**
@@ -246,6 +262,9 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   readonly tabPrompts: ExternalStore<Readonly<Record<string, TabCostPrompt>>> = this.tabStore
   private readonly subscriptions: (() => void)[] = []
   private disposed = false
+  readonly hintBudget = new HintCacheBudget()
+  private readonly hintChanges = new Emitter<string>()
+  private hintSequence = 0
 
   /** Decoupled per-tab incomplete-estimate warning memory for multi-target and Cross-Engine BigQuery runs. */
   readonly incompleteWarnings: IncompleteWarningStore = {
@@ -258,14 +277,20 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     super(new Map())
     const reconcile = () => this.reconcile()
     this.subscriptions.push(deps.documents.subscribe(reconcile), deps.connections.subscribe(reconcile), deps.settings.subscribe(reconcile))
+    if (deps.queries) this.subscriptions.push(deps.queries.subscribe(() => {
+      for (const entry of this.entries.values()) this.checkHints(entry)
+    }))
     const events = deps.events.subscribe(event => {
+      if (event.type === 'query.started' || event.type === 'query.finished' || event.type === 'session.ended') this.invalidateHintEvidence(event.tabId)
       if (event.type === 'query.finished') this.finished(event.tabId, event.summary?.job?.bytesProcessed)
     })
     this.subscriptions.push(() => events.dispose())
     if (deps.parameters) {
       const stopParams = deps.parameters.onDidChangeParameters(tabId => {
         const entry = this.entries.get(tabId)
-        if (entry) this.edited(entry)
+        if (!entry) return
+        this.reset(entry)
+        if (this.deps.settings.get('textEditor.googleSql.dryRunDiagnostics')) this.scheduleDiagnostics(entry)
       })
       this.subscriptions.push(() => stopParams.dispose())
     }
@@ -299,6 +324,122 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     return /^\w{1,1024}$/.test(database) ? database : undefined
   }
 
+  /** Recheck the model and live context even if a change notification has not reached this store yet. */
+  hintEvidence(tabId: string, model: Monaco.editor.ITextModel): BigQueryEstimateEvidence | undefined {
+    const entry = this.entries.get(tabId)
+    if (!entry?.evidence || entry.model !== model || !this.currentTicket(entry, entry.ticket)) return
+    this.hintBudget.touch(entry)
+    return entry.evidence
+  }
+
+  subscribeHintEvidence(listener: (tabId: string) => void): () => void {
+    const subscription = this.hintChanges.subscribe(listener)
+    return () => subscription.dispose()
+  }
+
+  invalidateHintEvidence(tabId: string): void {
+    const entry = this.entries.get(tabId)
+    if (!entry) return
+    this.hintBudget.release(entry)
+    entry.previewInspection = undefined
+    entry.ticket = undefined
+    if (entry.evidence) {
+      entry.evidence = undefined
+      this.hintChanges.emit(tabId)
+    }
+  }
+
+  /** Moving focus into an inspector ends Ctrl+Shift. Keep only its matching preview
+   * ticket alive until it closes. All other invalidations still retire it immediately. */
+  holdStatementEstimate(tabId: string, model: Monaco.editor.ITextModel, evidence: BigQueryEstimateEvidence) {
+    const entry = this.entries.get(tabId)
+    if (!entry || evidence.kind !== 'statement' || this.hintEvidence(tabId, model) !== evidence) return
+    const owner = {}
+    entry.previewInspection = owner
+    return () => {
+      if (entry.previewInspection !== owner) return
+      entry.previewInspection = undefined
+      if (!entry.previewActive) this.invalidateHintEvidence(tabId)
+    }
+  }
+
+  private hintContext(entry: Entry, kind: EstimateTicket['kind']): HintContext | undefined {
+    const { id, model } = entry
+    if (this.disposed || model.isDisposed() || !this.deps.hintOptions || !this.deps.settings.get('textEditor.googleSql.dryRunDiagnostics')) return
+    const doc = this.deps.documents.get(id), connection = this.connection(id)
+    if (!doc || doc.multiMode || doc.provider !== 'bigquery' || this.deps.documents.getModel(id) !== model ||
+        !connection || connection.providerId !== 'bigquery' || connection.options.provider !== 'bigquery' ||
+        doc.targetId && doc.targetId !== connection.targetId || doc.database && !this.dataset(id)) return
+    const options = this.deps.hintOptions(id)
+    if (!options.enabled) return
+    const state = this.deps.queries?.getSnapshot()[id]
+    if (state?.resettingBigQuery || state?.transaction?.actionInFlight || state?.jobs?.length ||
+        state?.running && (kind !== 'execution' || state.running.kind)) return
+    const fresh = runsFresh(doc, this.deps.settings.get('queryExecution.bigQuery.queryMode'))
+    const session = !fresh ? state?.bigQuerySession : undefined
+    if (session && session.connectionId !== connection.id) return
+    return {
+      request: options.schema ? 'schema' : 'estimate', fresh, session,
+      parameterRevision: this.deps.parameters?.parameterRevision(id),
+      key: JSON.stringify([entry.revision, model.getVersionId(), doc.connectionId, connection.id, connection.generation, connection.targetId,
+        connection.bindingRevision, connection.targetId ? this.deps.connections.bindingRevision?.(connection) : undefined,
+        connection.options.project, connection.options.location, connection.options.dataset, doc.database, doc.targetId,
+        doc.sessionNotice, state?.running?.queryId, this.deps.queries?.executionVersion(id), this.deps.queries?.sessionLocation(id)])
+    }
+  }
+
+  private currentTicket(entry: Entry, ticket?: EstimateTicket): boolean {
+    if (!ticket || entry.ticket !== ticket || this.entries.get(entry.id) !== entry) return false
+    const live = this.hintContext(entry, ticket.kind)
+    return live?.key === ticket.key && live.fresh === ticket.fresh && live.session === ticket.session &&
+      live.parameterRevision === ticket.parameterRevision &&
+      (live.request === ticket.request || ticket.request === 'estimate')
+  }
+
+  /** Tab overrides and temporary reveals do not notify the settings store. */
+  reconcileHintOptions(tabId: string): void {
+    const entry = this.entries.get(tabId)
+    if (entry) this.checkHints(entry)
+  }
+
+  private checkHints(entry: Entry): void {
+    const ticket = entry.ticket
+    if (!ticket || this.currentTicket(entry, ticket)) return
+    // A completed estimate stays useful when the user stops consuming its optional
+    // schema. Permanently discard that projection, even on a later re-enable.
+    if (entry.evidence && ticket.request === 'schema') {
+      entry.ticket = { ...ticket, request: 'estimate' }
+      if (this.currentTicket(entry, entry.ticket)) {
+        const { schema: _schema, ...estimate } = entry.evidence
+        if (this.hintBudget.retain(entry, estimate, () => this.invalidateHintEvidence(entry.id))) {
+          entry.evidence = estimate
+          this.hintChanges.emit(entry.id)
+          return
+        }
+      }
+    }
+    this.invalidateHintEvidence(entry.id)
+  }
+
+  private captureHints(entry: Entry, kind: EstimateTicket['kind'], sql: string, line: number, column: number, lineMap?: readonly LineMapSegment[],
+    built?: EstimateBindings): EstimateTicket | undefined {
+    const context = this.hintContext(entry, kind)
+    if (!context) return
+    const span = estimateSpan(entry.model, sql, line, column, lineMap, built, context.parameterRevision)
+    if (!span) return
+    const ticket = { ...context, id: ++this.hintSequence, kind, span }
+    entry.ticket = ticket
+    return ticket
+  }
+
+  private publishHints(entry: Entry, ticket: EstimateTicket | undefined, result: BigQueryDryRunResult): void {
+    if (!ticket || !this.currentTicket(entry, ticket)) return
+    const evidence = estimateEvidence(ticket, result)
+    if (!evidence || !this.hintBudget.retain(entry, evidence, () => this.invalidateHintEvidence(entry.id))) return
+    entry.evidence = evidence
+    this.hintChanges.emit(entry.id)
+  }
+
   private reconcile(): void {
     if (this.disposed) return
     const allDocumentIds = new Set<string>()
@@ -323,6 +464,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
         entry.key = key
         if (!first) this.reset(entry)
       }
+      this.checkHints(entry)
       if (entry.read !== `${connection.id}:${connection.generation}`) { entry.read = `${connection.id}:${connection.generation}`; void this.deps.optOut.refresh(connection) }
       if (!this.deps.settings.get('textEditor.googleSql.dryRunDiagnostics')) { clearTimeout(entry.timer); entry.timer = undefined; entry.again = false }
     }
@@ -458,6 +600,12 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   }
 
   private reset(entry: Entry): void {
+    // A new binding or target invalidates both the preview and the estimate it would restore on release.
+    entry.previewSeq = (entry.previewSeq ?? 0) + 1
+    entry.previewActive = false
+    entry.previewPrior = undefined
+    entry.previewCached = undefined
+    this.invalidateHintEvidence(entry.id)
     entry.revision++
     clearTimeout(entry.timer)
     entry.timer = undefined
@@ -468,6 +616,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   }
 
   private edited(entry: Entry): void {
+    this.invalidateHintEvidence(entry.id)
     entry.revision++
     entry.estimated = undefined
     clearTimeout(entry.timer)
@@ -478,6 +627,10 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       if (this.getSnapshot().get(entry.id)?.phase !== 'checking') { this.clearMarkers(entry); this.put(entry.id, undefined) }
       return
     }
+    this.scheduleDiagnostics(entry)
+  }
+
+  private scheduleDiagnostics(entry: Entry): void {
     const schedule = this.deps.schedule ?? ((callback, ms) => setTimeout(callback, ms))
     // A timer cleared since (Execute went first, another edit) does nothing, whatever the scheduler.
     const timer: ReturnType<typeof setTimeout> = schedule(() => { if (entry.timer !== timer) return; entry.timer = undefined; this.diagnose(entry) }, dryRunDebounceMs)
@@ -517,11 +670,16 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   /** Dry-runs `sql` for the tab and records the outcome when it is still current: the estimate, or BigQuery's error marked
    *  at its position (`origin` is where `sql` starts in the document: a selection's start). Resolves with the estimate,
    *  or undefined when there is none. */
-  private async dryRun(entry: Entry, sql: string, origin: { readonly line: number; readonly column: number }, lineMap?: readonly LineMapSegment[], prebuiltParams?: Extract<BuiltParametersResult, { readonly ok: true }>): Promise<BigQueryDryRunResult | undefined> {
+  private async dryRun(entry: Entry, sql: string, origin: { readonly line: number; readonly column: number }, lineMap?: readonly LineMapSegment[], prebuiltParams?: Extract<BuiltParametersResult, { readonly ok: true }>,
+    kind: EstimateTicket['kind'] | 'rerun' | 'detached' = 'document', signal?: AbortSignal): Promise<BigQueryDryRunResult | undefined> {
     const connection = this.connection(entry.id)
     if (!connection) return undefined
+    // The edit debounce can fire after Ctrl+Shift has claimed a statement, even while
+    // its inspector is open. Keep the document's markers and chip independent of that ticket.
+    const keepPreview = kind === 'detached' || kind === 'document' && entry.ticket?.kind === 'statement'
+    if (!keepPreview) this.invalidateHintEvidence(entry.id)
     const slice: BigQueryParameterSliceContext = { startLine: origin.line, startColumn: origin.column, ...lineMap?.length ? { lineMap } : {} }
-    const builtParams = prebuiltParams ?? this.deps.parameters?.buildForSql(entry.id, sql, slice)
+    const builtParams = prebuiltParams ?? this.deps.parameters?.buildForSql(entry.id, sql, slice, 'observe')
     if (builtParams && !builtParams.ok) {
       this.clearMarkers(entry)
       const unset = builtParams.reason === 'unset'
@@ -536,15 +694,18 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     const parameters = builtParams?.ok ? builtParams.parameters : undefined
     const revision = entry.revision, version = entry.model.getVersionId(), dataset = this.dataset(entry.id)
     const checking: EstimateState = { phase: 'checking' }
-    this.putDocumentState(entry, checking)
+    if (kind !== 'detached') this.putDocumentState(entry, checking)
     let response: ApiResult<BigQueryDryRunResult>
     // Single-server tabs use their tab id as sessionId so temp tables/variables estimate in-session; multi-target tabs use ephemeral sessions.
     const isMulti = !!this.deps.documents.get(entry.id)?.multiMode
     // A Fresh each run tab dry-runs outside the session too: its next run will not see the session's temp tables or SETs.
     const fresh = runsFresh(this.deps.documents.get(entry.id), this.deps.settings.get('queryExecution.bigQuery.queryMode'))
     const startColumn = lineMap?.length && origin.column > 1 ? origin.column : undefined
-    try { response = await this.deps.api.bigQueryDryRun({ connectionId: connection.id, sql, ...dataset ? { dataset } : { noDefaultDataset: true }, ...isMulti || fresh ? {} : { sessionId: entry.id }, ...lineMap?.length ? { lineMap: [...lineMap] } : {}, ...startColumn ? { startColumn } : {}, ...parameters?.length ? { parameters } : {} }) }
+    const ticket = keepPreview || kind === 'rerun' || entry.revision !== revision || entry.model.getVersionId() !== version
+      ? undefined : this.captureHints(entry, kind, sql, origin.line, origin.column, lineMap, builtParams)
+    try { response = await this.deps.api.bigQueryDryRun({ connectionId: connection.id, sql, ...dataset ? { dataset } : { noDefaultDataset: true }, ...isMulti || fresh ? {} : { sessionId: entry.id }, ...lineMap?.length ? { lineMap: [...lineMap] } : {}, ...startColumn ? { startColumn } : {}, ...ticket ? { hintEvidence: ticket.request } : {}, ...parameters?.length ? { parameters } : {} }) }
     catch (error) { response = { ok: false, error: error instanceof Error ? error.message : 'The dry run failed.' } as ApiResult<BigQueryDryRunResult> }
+    if (kind === 'detached') return response.ok ? costOnly(response.value) : undefined
     const current = !this.disposed && this.entries.get(entry.id) === entry && !entry.model.isDisposed() && entry.revision === revision
     if (!current) {
       // Nothing newer replaced "checking" (an edit with diagnostics off schedules no dry run): no estimate stands.
@@ -557,13 +718,17 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
           this.put(entry.id, undefined)
         }
       }
-      return response.ok ? response.value : undefined
+      return response.ok ? costOnly(response.value) : undefined
     }
     if (response.ok) {
-      entry.estimated = { sql, dataset, paramSig, result: response.value }
+      // A prompt may stay open after the editor's evidence was evicted or disabled. It must
+      // retain only cost fields, exactly like a prompt opened from the approval cache.
+      const estimate = costOnly(response.value)
+      entry.estimated = { sql, dataset, paramSig, result: estimate }
+      if (!signal?.aborted) this.publishHints(entry, ticket, response.value)
       this.clearMarkers(entry)
       this.putDocumentState(entry, { phase: 'estimate', bytes: response.value.bytesProcessed, ...response.value.incomplete ? { incomplete: response.value.incomplete } : {}, ...response.value.faked ? { faked: true } : {} })
-      return response.value
+      return estimate
     }
     if (response.code === 'SQL_ERROR') {
       // Backend already mapped [line:column] through lineMap (and startColumn when provided); avoid double-offsetting origin.
@@ -623,6 +788,24 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   async beforeExecute(tabId: string, sql: string, origin: { readonly line: number; readonly column: number } = { line: 1, column: 1 }, signal?: AbortSignal, rerunOf?: string, lineMap?: readonly LineMapSegment[], prebuiltParams?: Extract<BuiltParametersResult, { readonly ok: true }>): Promise<boolean> {
     const connection = this.connection(tabId), entry = this.entries.get(tabId)
     if (!connection || !entry) return true
+    const approve = (estimate?: BigQueryDryRunResult) => {
+      if (signal?.aborted) return false
+      // No prompt about a connection the tab no longer has. Execute reports the disconnect.
+      if (!estimate || this.entries.get(tabId) !== entry || this.connection(tabId)?.id !== connection.id) return true
+      return this.prompts(connection, estimate, entry, signal, rerunOf)
+    }
+    const captured = prebuiltParams?.proof?.revision ?? prebuiltParams?.bindingRevision
+    if (captured !== undefined && captured !== this.deps.parameters?.parameterRevision(tabId)) {
+      // Ordinary Execute captured these values before the safety check. Price exactly that payload
+      // without retiring the newer binding’s diagnostic, timer or cache, even on cancellation.
+      if (sql.length > dryRunLimits.characters) return true
+      entry.executed = Symbol()
+      const run = this.dryRun(entry, sql, origin, lineMap, prebuiltParams, 'detached', signal)
+      if (!entry.running) this.hold(entry, run)
+      return approve(await run)
+    }
+    // Approval cache hits do not prove which occurrence was estimated or its original session epoch.
+    this.invalidateHintEvidence(tabId)
     clearTimeout(entry.timer)
     entry.timer = undefined
     entry.again = false
@@ -631,7 +814,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     entry.previewPrior = undefined
     const dataset = this.dataset(tabId)
     const slice: BigQueryParameterSliceContext = { startLine: origin.line, startColumn: origin.column, ...lineMap?.length ? { lineMap } : {} }
-    const builtParams = prebuiltParams ?? this.deps.parameters?.buildForSql(tabId, sql, slice)
+    const builtParams = prebuiltParams ?? this.deps.parameters?.buildForSql(tabId, sql, slice, 'observe')
     if (builtParams && !builtParams.ok) {
       this.clearMarkers(entry)
       const unset = builtParams.reason === 'unset'
@@ -658,19 +841,72 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     // The revision of the text Execute runs, read before any await: an edit while the dry run is out is newer.
     entry.executed = entry.revision
     if (!estimate) {
-      const run = this.dryRun(entry, sql, origin, lineMap, builtParams?.ok ? builtParams : undefined)
+      const run = this.dryRun(entry, sql, origin, lineMap, builtParams?.ok ? builtParams : undefined, rerunOf ? 'rerun' : 'execution', signal)
       this.hold(entry, run)
       estimate = await run
     }
-    if (signal?.aborted) return false
-    // Disconnected or switched while the dry run was out: no prompt about a connection the tab no longer has (Execute
-    // reports that itself).
-    if (!estimate || this.entries.get(tabId) !== entry || this.connection(tabId)?.id !== connection.id) return true
-    return this.prompts(connection, estimate, entry, signal, rerunOf)
+    return approve(estimate)
+  }
+
+  /** Approval is returned only to the owner of this invocation. No cached boolean, skipped
+   * check or background estimate can approve an editor action. */
+  async approveStatement(id: string, sql: string, kind: string, fresh: boolean, reuse: boolean,
+    signal: AbortSignal, current: () => boolean, lineMap?: readonly LineMapSegment[], built?: StatementEstimateSource) {
+    const entry = this.entries.get(id), connection = this.connection(id), dataset = this.dataset(id)
+    if (!entry || !connection || !current() || signal.aborted || this.disposed || sql.length > dryRunLimits.hintCharacters ||
+      (lineMap?.length ?? 0) > 1 || this.deps.documents.get(id)?.multiMode) return
+    if (built?.generated && (lineMap?.length || built.parameters || built.proof)) return
+    const parameterRevision = this.deps.parameters?.parameterRevision(id)
+    const line = lineMap?.[0]?.sourceStartLine ?? 1, column = lineMap?.[0]?.sourceStartColumn ?? 1
+    if (built?.parameters?.length && !estimateSource(entry.model, sql, line, column, lineMap)) return
+    if (!estimateBindingsMatch(sql, line, column, built, parameterRevision)) return
+    this.invalidateHintEvidence(id)
+    // A generated CTE checks different SQL. Preserve the source diagnostics, Ctrl+Shift
+    // preview and cost chip. A partial run cannot replace a current error elsewhere in a script.
+    const generated = built?.generated
+    const prior = generated ? undefined : entry.previewActive ? entry.previewPrior : this.getSnapshot().get(id)
+    const diagnostic = prior?.phase === 'refused' || prior?.phase === 'parameters' || prior?.phase === 'unavailable'
+    const retire = !generated && (entry.timer !== undefined || entry.again || prior?.phase === 'checking' ||
+      diagnostic && entry.model.getValue().trim() === sql.trim())
+    const revision = generated ? entry.revision : ++entry.revision
+    const execution = generated || !retire && diagnostic ? Symbol() : revision
+    entry.executed = execution
+    if (!generated) {
+      clearTimeout(entry.timer)
+      entry.timer = undefined
+      entry.again = false
+      entry.previewSeq = (entry.previewSeq ?? 0) + 1
+      entry.previewActive = false
+      entry.previewPrior = undefined
+      if (retire) this.clearMarkers(entry)
+      this.put(id, retire ? undefined : prior)
+    }
+    const owned = () => !signal.aborted && !this.disposed && this.entries.get(id) === entry &&
+      entry.executed === execution && entry.revision === revision && this.connection(id)?.id === connection.id && this.dataset(id) === dataset &&
+      this.deps.parameters?.parameterRevision(id) === parameterRevision && current()
+    if (!owned()) return
+    const answer = await this.deps.api.bigQueryDryRun({
+      connectionId: connection.id, sql, ...dataset ? { dataset } : { noDefaultDataset: true },
+      ...fresh ? {} : { sessionId: id }, ...lineMap?.length ? { lineMap: [...lineMap] } : {},
+      ...built?.parameters?.length ? { parameters: built.parameters } : {}, hintEvidence: 'execute'
+    }).catch(() => undefined)
+    if (!owned()) return
+    const result = answer?.ok ? answer.value : undefined
+    if (!result?.contextEpoch || result.inSession !== reuse || result.faked || result.fallback || result.sessionFallback ||
+      result.statementType !== kind.toUpperCase() || result.incomplete === 'script' ||
+      !result.bytesPresent && !result.incomplete) {
+      this.deps.queries?.notify?.('Varia could not verify the BigQuery estimate. The statement was not run.')
+      return
+    }
+    if (!await this.prompts(connection, result, entry, signal, undefined, id, owned) || !owned()) return
+    // Never cache generated SQL or a one-off approval's parameter signature, which contains values.
+    if (!built?.generated) entry.estimated = built?.parameters?.length ? undefined : { sql, dataset, paramSig: '', result: costOnly(result) }
+    return { epoch: result.contextEpoch, current: owned, ...result.bytesPresent && { bytes: result.bytesProcessed } }
   }
 
   /** Free dry-run estimate for a resolved statement-at-caret slice while holding Ctrl+Shift (restored on release). */
   previewStatement(tabId: string, sql: string, lineMap?: readonly LineMapSegment[], startColumn?: number, startLine?: number): void {
+    this.invalidateHintEvidence(tabId)
     if (this.disposed || !sql.trim() || sql.length > dryRunLimits.characters) return
     const connection = this.connection(tabId), entry = this.entries.get(tabId)
     if (!connection || !entry || !this.deps.settings.get('textEditor.googleSql.dryRunDiagnostics')) return
@@ -680,7 +916,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       ...startColumn !== undefined ? { startColumn } : {},
       ...lineMap?.length ? { lineMap } : {}
     }
-    const builtParams = this.deps.parameters?.buildForSql(tabId, sql, slice)
+    const builtParams = this.deps.parameters?.buildForSql(tabId, sql, slice, 'observe')
     if (builtParams && !builtParams.ok) {
       this.clearStatementPreview(tabId)
       return
@@ -700,6 +936,8 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     }
     const isMulti = !!this.deps.documents.get(tabId)?.multiMode
     const fresh = runsFresh(this.deps.documents.get(tabId), this.deps.settings.get('queryExecution.bigQuery.queryMode'))
+    const ticket = startLine === undefined || startColumn === undefined
+      ? undefined : this.captureHints(entry, 'statement', sql, startLine, startColumn, lineMap, builtParams)
     void this.deps.api.bigQueryDryRun({
       connectionId: connection.id,
       sql,
@@ -707,11 +945,13 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
       ...isMulti || fresh ? {} : { sessionId: tabId },
       ...lineMap?.length ? { lineMap: [...lineMap] } : {},
       ...startColumn && startColumn > 1 ? { startColumn } : {},
+      ...ticket ? { hintEvidence: ticket.request } : {},
       ...parameters?.length ? { parameters } : {}
     }).then(response => {
       if (this.disposed || this.entries.get(tabId) !== entry || entry.previewSeq !== seq) return
       if (response.ok) {
-        entry.previewCached = { sql, dataset, paramSig, result: response.value }
+        entry.previewCached = { sql, dataset, paramSig, result: costOnly(response.value) }
+        this.publishHints(entry, ticket, response.value)
         this.put(tabId, { phase: 'estimate', bytes: response.value.bytesProcessed, ...response.value.incomplete ? { incomplete: response.value.incomplete } : {}, ...response.value.faked ? { faked: true } : {} })
       }
     }).catch(() => {})
@@ -721,6 +961,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   clearStatementPreview(tabId: string): void {
     const entry = this.entries.get(tabId)
     if (!entry) return
+    if (entry.ticket?.kind === 'statement' && !entry.previewInspection) this.invalidateHintEvidence(tabId)
     const wasActive = !!entry.previewActive
     entry.previewSeq = (entry.previewSeq ?? 0) + 1
     entry.previewActive = false
@@ -781,11 +1022,12 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   }
 
   /** The prompts for an estimate, in turn (the threshold, then an incomplete estimate's warning); resolves whether to run. */
-  private async prompts(connection: LiveConnection, estimate: BigQueryDryRunResult, entry: Entry | undefined, signal?: AbortSignal, rerunOf?: string, tabId = entry?.id): Promise<boolean> {
+  private async prompts(connection: LiveConnection, estimate: BigQueryDryRunResult, entry: Entry | undefined, signal?: AbortSignal,
+    rerunOf?: string, tabId = entry?.id, owned?: () => boolean): Promise<boolean> {
     // In this tab is offered only for a connection the tab still has (not a result's owner removed from its targets).
     const tab = tabId && this.holds(tabId, connection.id) ? tabId : undefined
     await this.deps.optOut.refresh(connection)
-    if (signal?.aborted || this.disposed) return false
+    if (signal?.aborted || this.disposed || owned && !owned()) return false
     const settings = this.deps.settings, threshold = () => gibibytes(this.thresholdGiB(connection)) ?? 0
     // The prompt as things stand: worked out again for a waiting prompt whose turn found it moot (another tab's Don't ask
     // again), so the incomplete-estimate warning it was hiding still asks.
@@ -797,14 +1039,16 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
     // makes; the bound is a guard, not a limit anyone reaches.
     for (let prompt = current(), turns = 0; prompt && turns < 16; turns++) {
       const kind = prompt.kind
+      const hideOptOut = !!owned && kind === 'incomplete'
       let applied: Promise<unknown> | undefined
       const answer = await this.deps.ask({
+        ...hideOptOut && { hideOptOut: true as const },
         prompt, connection: connection.displayName ?? connection.server, connectionId: connection.id, thresholdBytes: threshold(), ...this.deps.optOut.threshold(connection) ? { ownThreshold: true as const } : {}, prices: settings.get('queryExecution.bigQuery.showCost') !== 'bytes',
         ...this.cap(connection) ? { cap: this.cap(connection) } : {}, ...rerunOf ? { rerunOf } : {}, ...tab ? { tabScope: true as const } : {}
-      }, signal, () => current()?.kind === kind,
+      }, signal, () => (!owned || owned()) && current()?.kind === kind,
       // Applied as the answer is given, before another tab's waiting prompt is checked: Don't ask again stops it too.
       given => {
-        if (signal?.aborted || !given.dontAskAgain) return
+        if (hideOptOut || signal?.aborted || !given.dontAskAgain || owned && !owned()) return
         if (kind === 'threshold') {
           if (given.scope === 'tab' && tab) this.dontAskInTab(tab, [connection.id])
           else applied = this.deps.optOut.dontAsk(connection)
@@ -813,12 +1057,13 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
         applied = disableIncompleteWarning(settings, () => this.deps.settings.choose('queryExecution.bigQuery.incompleteEstimateWarning', false))
       })
       await applied?.catch(() => {})
-      if (signal?.aborted) return false
+      if (signal?.aborted || owned && !owned()) return false
       if (answer.moot) { prompt = current(); continue }
       if (kind === 'incomplete' && answer.run && entry) entry.warnedIncomplete = true
       return answer.run && !this.disposed
     }
-    return !this.disposed
+    // Exhausting the retry bound while a prompt is still required cannot approve a guarded run.
+    return !this.disposed && (!owned || !current())
   }
 
   /** The cap a job on this connection carries: its own, else Options' (undefined: none). */
@@ -855,6 +1100,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   /** The prompt choice for a connection changed: the chips re-render. */
   optOutChanged(): void {
     if (this.disposed) return
+    for (const entry of this.entries.values()) if (entry.evidence) this.hintChanges.emit(entry.id)
     this.publishTabPrompts()
     this.publish(new Map(this.getSnapshot()))
   }
@@ -892,6 +1138,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   }
   private clearMarkers(entry: Entry): void { if (!entry.model.isDisposed()) this.deps.monaco.editor.setModelMarkers(entry.model, dryRunMarkerOwner, []) }
   private remove(entry: Entry): void {
+    this.invalidateHintEvidence(entry.id)
     this.entries.delete(entry.id)
     clearTimeout(entry.timer)
     entry.content.dispose()
@@ -901,6 +1148,7 @@ export class BigQueryCostService extends SnapshotStore<EstimateSnapshot> impleme
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.hintChanges.dispose()
     this.subscriptions.forEach(unsubscribe => unsubscribe())
     for (const entry of [...this.entries.values()]) this.remove(entry)
     this.multiIncompleteWarned.clear()

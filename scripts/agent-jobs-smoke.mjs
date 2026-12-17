@@ -264,7 +264,8 @@ try {
   await expect(bulkBar().getByRole('button', { name: 'Last run', exact: true })).toHaveAttribute('aria-expanded', 'true')
   const lastRun = frame().getByRole('region', { name: 'Last run of Purge', exact: true })
   await expect(lastRun).toBeVisible()
-  await expect(liveGrid(page, 'Last run of Purge')).toContainText('(Job outcome)')
+  // A sample arriving before the expand acknowledgement leaves the drawer waiting for the next five-second sample.
+  await expect(liveGrid(page, 'Last run of Purge')).toContainText('(Job outcome)', { timeout: 15_000 })
   await expect(lastRun.getByRole('separator', { name: 'Resize last run message', exact: true })).toBeVisible()
   const preview = lastRun.getByRole('region', { name: 'Step message preview', exact: true })
   await expect(preview).toContainText('Executed as user: sa.')

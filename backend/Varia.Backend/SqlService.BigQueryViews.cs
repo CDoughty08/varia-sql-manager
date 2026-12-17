@@ -176,7 +176,7 @@ internal sealed partial class SqlService
     private async Task<BigQueryDryRunResult> RemoteDryRunAsync(BigQueryDryRunArgs args, CancellationToken token)
     {
         var remote = args.Remote!;
-        if (args.Sql is not null || args.Dataset is not null || args.NoDefaultDataset || args.SessionId is not null || args.Parameters is not null) throw new RequestException("INVALID_PARAMS", "A dry run takes query text or a remote query, not both.");
+        if (args.Sql is not null || args.Dataset is not null || args.NoDefaultDataset || args.SessionId is not null || args.Parameters is not null || args.HintEvidence is not null) throw new RequestException("INVALID_PARAMS", "A dry run takes query text or a remote query, not both.");
         var connection = bigQuery.Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
         var set = store.Find(remote.ResultId) ?? throw Unavailable(remote.ResultId);
         if (set.Remote is not { Source: BigQueryWindow window }) throw NotWindowed();

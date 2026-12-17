@@ -260,6 +260,13 @@ if (args is [BigQueryFormatterChecks.Argument])
     Console.WriteLine("Passed " + passed + " BigQuery formatter checks.");
     return;
 }
+// The large-script formatter checks with every sweep exhaustive (docs/testing.md): by hand, not in check or CI.
+if (args is [BigQueryFormatterLargeScriptChecks.SweepsArgument])
+{
+    BigQueryFormatterLargeScriptChecks.Run(Check, exhaustive: true);
+    Console.WriteLine("Passed " + passed + " exhaustive BigQuery formatter sweep checks.");
+    return;
+}
 if (args is ["--bigquery-parameter-checks"])
 {
     await BigQueryParameterChecks.RunAsync(Check);
@@ -294,6 +301,8 @@ if (args is ["--index-db-checks"])
 {
     var failed = new System.Collections.Concurrent.ConcurrentQueue<string>();
     void Collect(bool condition, string name) { if (condition) Interlocked.Increment(ref passed); else failed.Enqueue(name); }
+    // The bounds on SQLite's process-wide peak first, before other scenarios leave work behind.
+    await IndexDbChecks.DamagedMeta(Collect, huge: true);
     await IndexDbChecks.RunAsync(Collect);
     foreach (var name in failed) Console.Error.WriteLine("FAIL: " + name);
     Console.WriteLine("Passed " + passed + " SQLite store checks, failed " + failed.Count + ".");
@@ -573,6 +582,7 @@ if (args is [IndexBuildLimitChecks.BenchArgument])
 }
 if (args is ["--index-store-checks"])
 {
+    await IndexStoreChecks.NativeBoundsAsync(Check);
     await IndexStoreChecks.RunAsync(Check);
     Console.WriteLine("Passed " + passed + " index store checks.");
     return;
@@ -985,6 +995,9 @@ if (liveGroup is null)
     static Func<Task> Sync(Action run) => () => { run(); return Task.CompletedTask; };
     (string Name, Func<Task> Run)[] offlineSuites = [
         ("SqlLanguage", () => SqlLanguageChecks.RunAsync(Check)),
+        ("QueryHints", () => QueryHintChecks.RunAsync(Check)),
+        ("TsqlQueryHints", () => TsqlQueryHintChecks.RunAsync(Check)),
+        ("DescribeOutput", () => DescribeOutputChecks.RunAsync(Check)),
         ("SqlDefinition", () => SqlDefinitionChecks.RunAsync(Check)),
         ("SqlLanguageDiagnostics", () => SqlLanguageDiagnosticChecks.RunAsync(Check)),
         ("SqlCompletion", () => SqlCompletionChecks.RunAsync(Check)),
@@ -1076,6 +1089,7 @@ if (liveGroup is null)
         ("IndexK19", () => IndexK19Checks.RunAsync(Check)),
         ("IndexStoreCopies", () => IndexStoreCopiesChecks.RunAsync(Check)),
         ("IndexDb", () => IndexDbChecks.RunAsync(Check)),
+        ("SqliteMemory", async () => { await IndexStoreChecks.NativeBoundsAsync(Check); await IndexDbChecks.DamagedMeta(Check, huge: true); }),
         ("BigQueryReload", () => BigQueryReloadChecks.RunAsync(Check)),
         ("Freshness", () => FreshnessChecks.RunAsync(Check)),
         ("SqlReload", () => SqlReloadChecks.RunAsync(Check)),
@@ -1194,6 +1208,24 @@ if (liveGroup is null)
         && OfflineSuites.HeldBack.All(pair => OfflineSuites.Weight(pair.Key, osScope: false) == pair.Value && OfflineSuites.Weight(pair.Key, osScope: true) == pair.Value)
         && OfflineSuites.Weight("No such suite", osScope: false) == 0.1 && OfflineSuites.Weight("No such suite", osScope: true) == 0.1,
         "a held-back suite weighs its held weight in both scopes, any other its OS-scope weight in the OS scope when it has one, else its Linux weight, else 0.1, and a Packed suite weighs as its first run");
+    Check(OfflineSuites.Alone.Contains("SsisWave3Audit"), "measure wide SSIS lineage outside the parallel index and search lanes");
+    {
+        var underWay = new System.Collections.Concurrent.ConcurrentDictionary<string, long> { ["Other"] = 1 };
+        var failure = new InvalidOperationException("test failure");
+        var observed = false;
+        try
+        {
+            await OfflineSuites.TrackAsync(underWay, "Failed", 2, async () =>
+            {
+                await Task.Yield();
+                Check(underWay["Failed"] == 2, "the watchdog sees a running suite");
+                throw failure;
+            });
+        }
+        catch (InvalidOperationException ex) when (ReferenceEquals(ex, failure)) { observed = true; }
+        Check(observed && underWay.Count == 1 && underWay["Other"] == 1,
+            "a faulted suite leaves the watchdog immediately, preserves its error and keeps the other lanes under observation");
+    }
     {
         // A suite that never ends is named and stopped, where it used to run the check to CI's 20 minute step timeout.
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1204,6 +1236,15 @@ if (liveGroup is null)
         Check(named is not null && named.StartsWith("Offline suite", StringComparison.Ordinal) && named.Contains("Hung", StringComparison.Ordinal) && named.Contains(" did not finish within 200 ms; still running: ", StringComparison.Ordinal) && lines.Any(line => line.StartsWith("Offline suite Quick: ", StringComparison.Ordinal))
             && OfflineSuites.DefaultSuiteLimitMs >= 60_000,
             "an offline suite that does not end is named by the watchdog, which leaves the suites that end alone: " + named);
+    }
+    {
+        // SQLite's memory statistics are process-wide: a suite in the lanes that reads them fails at once instead of now and then,
+        // and one that runs alone reads them.
+        bool Refused() { try { IndexStoreChecks.SqlitePeak(() => { }); return false; } catch (InvalidOperationException) { return true; } }
+        Check(Varia.Backend.Search.IndexDbNative.Ready, "SQLite's native library loads for the checks of its memory statistics");
+        bool? inLanes = null, alone = null;
+        await OfflineSuites.RunAsync([("SqliteMemory", () => { alone = Refused(); return Task.CompletedTask; }), ("Lane", () => { inLanes = Refused(); return Task.CompletedTask; })], serial: false, log: _ => { }, laneCount: 2);
+        Check(alone == false && inLanes == true && !Refused(), "only a suite that runs alone, such as SqliteMemory, reads SQLite's process-wide memory statistics");
     }
     // The result suites again with every complete result packed (ResultStore.DefaultPacking is AsyncLocal, so packed suites
     // share the offline lane pool with the raw pass without a mid-run barrier).

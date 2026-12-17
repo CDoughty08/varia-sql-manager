@@ -32,6 +32,13 @@ internal interface IRequestDispatcher : IDisposable
     void DrainCommitted() { }
 }
 
+/// <summary>A smaller per-result cap, including the header and result wrapper. The fallback must stand alone.</summary>
+internal interface IBoundedResponse
+{
+    int MaxFrameBytes { get; }
+    object Truncated();
+}
+
 internal sealed record HostOptions
 {
     public TimeSpan HelloTimeout { get; init; } = TimeSpan.FromSeconds(20);
@@ -347,11 +354,14 @@ internal sealed class ProtocolHost
         };
     }
 
-    private byte[] Result(uint id, object result, bool sensitive = false)
+    internal byte[] Result(uint id, object result, bool sensitive = false)
     {
         if (!sensitive)
         {
-            var frame = JsonBridge.EncodeFrame(FrameKind.Response, id, 0, result, json, responseLimit, out _, wrapperKey: "result");
+            var limit = result is IBoundedResponse bounded ? Math.Min(responseLimit, bounded.MaxFrameBytes - FrameHeader.Size) : responseLimit;
+            var frame = JsonBridge.EncodeFrame(FrameKind.Response, id, 0, result, json, limit, out _, wrapperKey: "result");
+            if (frame is null && result is IBoundedResponse clipped)
+                frame = JsonBridge.EncodeFrame(FrameKind.Response, id, 0, clipped.Truncated(), json, limit, out _, wrapperKey: "result");
             if (frame is null) throw new RequestException("RESPONSE_TOO_LARGE", "The backend result is too large to return (limit 16 MB).");
             return frame;
         }

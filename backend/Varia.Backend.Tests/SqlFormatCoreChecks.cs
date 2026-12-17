@@ -37,6 +37,49 @@ internal static class SqlFormatCoreChecks
         check(broken.Text == "SELECT\n    alpha,\n    beta",
             "Doc.Group breaks and indents when exceeding MaxLineWidth");
 
+        // An anchored verbatim reports the lines it was printed on (its first line is that of its anchor offset, past a
+        // leading comment), counted across CRLF output and earlier verbatim text that holds line breaks.
+        foreach (var eol in new[] { "\n", "\r\n" })
+        {
+            var anchored = SqlFormatCore.Print(Doc.Concat(
+                Doc.Group(Doc.Concat(Doc.Text("SELECT"), Doc.Indent(Doc.Concat(Doc.Line, Doc.Text("alpha,"), Doc.Line, Doc.Text("beta;"))))),
+                Doc.HardLine,
+                Doc.Verbatim("SELECT 'a" + eol + "b';"),
+                Doc.BlankLines(1),
+                Doc.AnchoredVerbatim("-- keep" + eol + "KEEP x" + eol + "  y;", 7, ("-- keep" + eol).Length),
+                Doc.HardLine,
+                Doc.AnchoredVerbatim("KEEP z;", 8)), new DocPrintConfig(MaxLineWidth: 12, IndentSize: 4, LineEnding: eol));
+            var lines = anchored.Text.Split(eol);
+            check(anchored.Anchors is { Count: 2 } a && a[7] == (8, 9) && a[8] == (10, 10) && lines[7] == "KEEP x" && lines[9] == "KEEP z;",
+                $"Doc.AnchoredVerbatim reports its printed lines ({JsonSerializer.Serialize(eol)}): {string.Join(",", anchored.Anchors?.Select(p => $"{p.Key}={p.Value}") ?? [])} in\n{anchored.Text}");
+        }
+
+        // Laid-out anchored content reports the lines its text spans, starting past a pending trailing line comment that
+        // ends the line before it, and measures as its content when a group decides whether it fits.
+        {
+            var printed = SqlFormatCore.Print(Doc.Concat(
+                Doc.Text("SELECT 1;"),
+                new LineSuffixDoc("-- one", 2, IsLineComment: true),
+                Doc.Anchored(Doc.Concat(Doc.Text("select a"), Doc.HardLine, Doc.Indent(Doc.Text("from t")), Doc.Text(";")), 3),
+                Doc.HardLine,
+                Doc.Group(Doc.Concat(Doc.Text("SELECT"), Doc.Indent(Doc.Concat(Doc.Line, Doc.Anchored(Doc.Text("alpha_beta_gamma"), 4)))))),
+                new DocPrintConfig(MaxLineWidth: 12, IndentSize: 4));
+            var lines = printed.Text.Split('\n');
+            check(printed.Anchors is { Count: 2 } a && a[3] == (2, 3) && a[4] == (5, 5) && lines[1] == "select a" && lines[4] == "    alpha_beta_gamma",
+                $"Doc.Anchored reports its printed lines and measures as its content: {string.Join(",", printed.Anchors?.Select(p => $"{p.Key}={p.Value}") ?? [])} in\n{printed.Text}");
+        }
+
+        // Doc.CommentGap is one space after code and none at a line start (indented or not) or after a space, so a comment
+        // that shared a line prints the same whether or not the layout broke before it.
+        {
+            var printed = SqlFormatCore.Print(Doc.Concat(
+                Doc.Text("a"), Doc.CommentGap, Doc.Verbatim("/* x\n y */"), Doc.HardLine,
+                Doc.CommentGap, Doc.Text("b ="), Doc.Text(" "), Doc.CommentGap, Doc.Text("c"),
+                Doc.Indent(Doc.Concat(Doc.HardLine, Doc.CommentGap, Doc.Text("d")))),
+                new DocPrintConfig(MaxLineWidth: 80, IndentSize: 4));
+            check(printed.Text == "a /* x\n y */\nb = c\n    d", $"Doc.CommentGap spaces a comment from code only (got:\n{printed.Text})");
+        }
+
         // 2. Greedy width-driven Fill (IN-list packing)
         var fillParts = new List<Doc>
         {
@@ -208,6 +251,19 @@ internal static class SqlFormatCoreChecks
         var bigGroupRes = SqlFormatCore.Print(Doc.Concat(bigGroupParts), new DocPrintConfig(MaxLineWidth: 80));
         check(bigGroupRes.Text.StartsWith("a b\na b\n", StringComparison.Ordinal),
             "C2: 5,000 sequential Groups render cleanly in linear time");
+
+        // Each River comment that lines up with the next keyword looked that keyword up past every comment after it, so a
+        // run of comments before one AND printed in quadratic time (100,000 took tens of seconds).
+        var riverComments = new List<RiverEntry>(100_002) { new("WHERE", Doc.Text("x = 1")) };
+        for (var i = 0; i < 100_000; i++)
+            riverComments.Add(new RiverEntry("", Doc.Text("--"), IsStandaloneComment: true, AlignsWithNextKeyword: true));
+        riverComments.Add(new RiverEntry("AND", Doc.Text("y = 2")));
+        var riverSw = System.Diagnostics.Stopwatch.StartNew();
+        var riverRes = SqlFormatCore.Print(Doc.RiverBlock(riverComments), new DocPrintConfig(MaxLineWidth: 80));
+        riverSw.Stop();
+        check(riverRes.Text.StartsWith("WHERE x = 1\n  --\n  --\n", StringComparison.Ordinal) && riverRes.Text.EndsWith("  --\n  AND y = 2", StringComparison.Ordinal)
+            && riverSw.ElapsedMilliseconds < 2000,
+            $"C2: a run of 100,000 River comments lines up with the AND after it in linear time ({riverSw.ElapsedMilliseconds} ms)");
 
         Doc nestedRiver = Doc.Text("1");
         for (var depth = 0; depth < 500; depth++)

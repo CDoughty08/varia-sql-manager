@@ -132,7 +132,14 @@ internal sealed class BigQueryConnection(string id, BigQueryConnectOptions optio
 
     /// <summary>The options and default location together: bigquery.setDefaultDataset replaces both at once, so a reader of
     /// one through <see cref="Binding"/> sees the other from the same dataset.</summary>
-    internal sealed record DatasetBinding(BigQueryConnectOptions Options, string? Location);
+    internal sealed record DatasetBinding(BigQueryConnectOptions Options, string? Location)
+    {
+        internal string Epoch { get; } = Guid.NewGuid().ToString("N");
+    }
+    // Protect the no-session case too. A session may be created and forgotten entirely during a dry run.
+    private volatile string absentEpoch = Guid.NewGuid().ToString("N");
+    internal void SessionForgotten() => absentEpoch = Guid.NewGuid().ToString("N");
+    internal string AbsentEpoch => absentEpoch;
     private volatile DatasetBinding binding = new(options, location);
 
     public string Id { get; } = id;
@@ -218,7 +225,8 @@ internal sealed class BigQueryConnection(string id, BigQueryConnectOptions optio
 /// be low (docs/bigquery.md, Cost): <c>script</c> (a script's dry run stops at its first DDL or control statement),
 /// <c>lowerBound</c> or <c>unknown</c> (BigQuery's own accuracy), or <c>zeroBytes</c> (tables were read but 0 bytes
 /// reported: external and row-level-security tables).</summary>
-internal sealed record BigQueryEstimate(long BytesProcessed, bool Faked = false, string? Incomplete = null, string? StatementType = null, string? Location = null);
+internal sealed record BigQueryEstimate(long BytesProcessed, bool Faked = false, string? Incomplete = null, string? StatementType = null, string? Location = null,
+    bool SuccessfulQuery = false, bool BytesPresent = false, bool SessionFallback = false, BigQueryEstimateField[]? Schema = null);
 
 /// <summary>
 /// The BigQuery engine (docs/bigquery.md): BigQuery connections in a registry keyed by the same handle ids as SQL Server's,
@@ -480,18 +488,19 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
 
     /// <summary>A dry run (free): the bytes a query would process. Emulator mode answers a faked estimate.</summary>
     internal async Task<BigQueryEstimate> EstimateAsync(BigQueryConnection connection, string sql, CancellationToken token, string? dataset = null,
-        IList<QueryParameter>? parameters = null, string? location = null, (string Id, string? Location)? session = null, string? parameterMode = null)
+        IList<QueryParameter>? parameters = null, string? location = null, (string Id, string? Location)? session = null, string? parameterMode = null, bool includeSchema = false)
     {
         if (environment.Emulator) return new(0, Faked: true);
         if (BigQueryErrors.IsLegacySql(sql)) throw new RequestException("LEGACY_SQL", BigQueryErrors.LegacySql);
         Exception failure;
         // Connecting already proved bigquery.jobs.create, so a 403 here is about what the query reads: Google's text stays.
-        try { return Estimate(await MetadataAsync(connection, BqMethod.JobsInsert, t => DryRunAsync(connection.Client, connection.Options.Project, session?.Location ?? location ?? connection.Location, sql, dataset, t, parameters, session?.Id, parameterMode), token)); }
+        try { return Estimate(await MetadataAsync(connection, BqMethod.JobsInsert, t => DryRunAsync(connection.Client, connection.Options.Project, session?.Location ?? location ?? connection.Location, sql, dataset, t, parameters, session?.Id, parameterMode), token), includeSchema); }
         // An expired session estimates as a new one would (Execute starts one and says so), without the old temp tables.
         catch (Exception error) when (session is { } held && !token.IsCancellationRequested && SessionGone(error, held.Id))
         {
             var fallbackLocation = location ?? await ResolveDatasetLocationAsync(connection, dataset, token);
-            return await EstimateAsync(connection, sql, token, dataset, parameters, fallbackLocation, parameterMode: parameterMode);
+            var retry = await EstimateAsync(connection, sql, token, dataset, parameters, fallbackLocation, parameterMode: parameterMode);
+            return retry with { SessionFallback = true };
         }
         catch (Exception error) { failure = BigQueryErrors.Map(error, connection.Options.Project, token: token); }
         if (failure is not RequestException { Code: "NOT_FOUND" } missing) throw failure;
@@ -517,6 +526,12 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
         if (args.SessionId is { } tab && (tab.Length > 36 || !Guid.TryParseExact(tab, "D", out _))) throw new RequestException("INVALID_PARAMS", "The session id is not valid.");
         var (parameterMode, queryParameters) = BigQueryParameters.Build(args.Parameters);
         var connection = Find(args.ConnectionId) ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+        if (args.HintEvidence is not (null or "estimate" or "schema" or "execute")) throw new RequestException("INVALID_PARAMS", "Invalid estimate options.");
+        // Build validated the typed parameters above. The same job supplies both cost and optional
+        // evidence. Its result carries no parameter bindings, fingerprints or caller revisions.
+        var hints = args.HintEvidence is not null && args.LineMap is not { Count: > 1 } &&
+            args.Sql.Length <= Language.TsqlLanguageService.MaxTextCharacters && (args.HintEvidence == "execute" || GoogleSqlScanner.IsSingleQuery(args.Sql));
+        var epoch = hints ? HintEpoch(connection, args.SessionId) : null;
         // The tab's session when it already has one on this handle: read, never created (an estimate starts no session). A dry
         // run is not a job, so it does not wait in the session's queue.
         var tabSession = args.SessionId is { } sessionId && FindSession(sessionId) is { Id: not null } held && held.Connection == connection ? held : null;
@@ -536,8 +551,21 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
         }
         try
         {
-            var estimate = await EstimateAsync(connection, args.Sql, token, resolvedDataset, parameters: queryParameters, location: location, session: session, parameterMode: parameterMode);
-            return new(estimate.BytesProcessed, estimate.Incomplete, estimate.StatementType, estimate.Faked);
+            var includeSchema = epoch is not null && args.HintEvidence == "schema";
+            var estimate = await EstimateAsync(connection, args.Sql, token, resolvedDataset, parameters: queryParameters, location: location, session: session,
+                parameterMode: parameterMode, includeSchema: includeSchema);
+            var result = new BigQueryDryRunResult(estimate.BytesProcessed, estimate.Incomplete, estimate.StatementType, estimate.Faked);
+            if (!hints || args.HintEvidence == "execute" && QueryRunEvidence.GoogleSql(args.Sql, estimate.StatementType) is null) return result;
+            if (estimate.SessionFallback) return result with { SessionFallback = true };
+            var sentLocation = session?.Location ?? location ?? bound.Location;
+            if (epoch is null || epoch != HintEpoch(connection, args.SessionId) || Find(args.ConnectionId) != connection ||
+                !estimate.Faked && !estimate.SuccessfulQuery || sentLocation is not null && estimate.Location is not null &&
+                !sentLocation.Equals(estimate.Location, StringComparison.OrdinalIgnoreCase)) return result;
+            return result with
+            {
+                ContextEpoch = epoch, InSession = session is not null, BytesPresent = estimate.BytesPresent, Schema = estimate.Schema,
+                SchemaComplete = includeSchema ? estimate.Schema is not null : null
+            };
         }
         catch (RequestException ex) when (args.LineMap is { Count: > 0 } || args.StartColumn is > 1)
         {
@@ -585,17 +613,21 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
     public const int MaxDryRunCharacters = 1_000_000;
 
     /// <summary>The bytes a dry run reports, and why the figure may be low.</summary>
-    internal static BigQueryEstimate Estimate(Job answer)
+    internal static BigQueryEstimate Estimate(Job answer, bool includeSchema = false)
     {
         var query = answer.Statistics?.Query;
-        var bytes = Math.Max(0, answer.Statistics?.TotalBytesProcessed ?? query?.TotalBytesProcessed ?? 0);
+        var reported = answer.Statistics?.TotalBytesProcessed ?? query?.TotalBytesProcessed;
+        var bytes = Math.Max(0, reported ?? 0);
         var statement = query?.StatementType is { Length: > 0 and <= 64 } type && type.All(c => char.IsAsciiLetterUpper(c) || c == '_') ? type : null;
         var incomplete = statement == "SCRIPT" ? "script"
             : query?.TotalBytesProcessedAccuracy switch { "LOWER_BOUND" => "lowerBound", "UNKNOWN" => "unknown", _ => null }
             // Any statement that reads tables (CREATE TABLE AS SELECT, INSERT ... SELECT, MERGE too), but not DDL that reads none.
             ?? (bytes == 0 && !ReadsNothing(statement) && query?.ReferencedTables is { Count: > 0 } ? "zeroBytes" : null);
         var location = answer.JobReference?.Location is { Length: > 0 and <= BigQueryLimits.Location } loc && BigQueryLimits.LocationId().IsMatch(loc) ? loc : null;
-        return new(bytes, Incomplete: incomplete, StatementType: statement, Location: location);
+        var success = statement is "SELECT" or "INSERT" or "UPDATE" or "DELETE" or "MERGE" &&
+            answer.Status?.ErrorResult is null && answer.Status?.State is null or "DONE";
+        var schema = includeSchema && success && statement == "SELECT" ? EstimateSchema(query?.Schema) : null;
+        return new(bytes, Incomplete: incomplete, StatementType: statement, Location: location, SuccessfulQuery: success, BytesPresent: reported is >= 0, Schema: schema);
     }
 
     /// <summary>Statements that process no billed table data whatever they name (DDL, snapshot copies, loads, index

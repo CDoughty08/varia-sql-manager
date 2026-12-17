@@ -359,6 +359,26 @@ internal static class BigQueryJobHistoryChecks
             && harness.Listings().All(query => query.Contains("projection=minimal", StringComparison.Ordinal)),
             "a pinned view reads its jobs with jobs.get once each (a DONE job and a missing one are not read again) and lists only to mark the principal's");
 
+        var columns = LiveCatalog.Current.Probes[BigQueryJobsSampler.Probe].Tables[0].Columns;
+        int Col(string id) => columns.FindIndex(column => column.Id == id);
+        static List<string?[]> Grid(Harness owner, LiveSampleBatch batch) =>
+            batch.Samples.Single().Tables is [var table] ? LiveResultChecks.RowsOf(owner.Store, table.Descriptor) : [];
+        check(Grid(harness, second) is [var script] && script[Col("job")] == "script_1" && script[Col("parent")] is null,
+            "a pinned top-level script has no parent");
+
+        var child = Parse(Timed("jobs-list", harness.Now)).GetProperty("jobs").EnumerateArray()
+            .Single(item => item.GetProperty("jobReference").GetProperty("jobId").GetString() == "script_1_child");
+        harness.Fake.On("GET", Jobs + "/script_1_child", BigQueryFake.Text(child.GetRawText()));
+        using var direct = harness.Sampler(new("mine", Pinned: [new("script_1_child", "US")]));
+        for (var revision = 1; revision <= 2; revision++)
+        {
+            var sample = await SampleAsync(direct);
+            check(sample.Errors.Count == 0 && Grid(harness, sample) is [var row] && row[Col("job")] == "script_1_child"
+                && row[Col("jobId")] == "script_1_child" && row[Col("parent")] == "script_1" && row[Col("location")] == "US"
+                && row[Col("mine")] == "1" && harness.Gets("script_1_child") == 1,
+                $"a directly pinned SELECT retains its parent and own job key in grid revision {revision} without rereading a finished job");
+        }
+
         // A pinned job VPC Service Controls refuses is no missing job: the sample fails with the perimeter's error.
         using var fenced = new Harness();
         await fenced.ConnectAsync(key);
@@ -374,6 +394,10 @@ internal static class BigQueryJobHistoryChecks
         var tree = await SampleAsync(sampler);
         var children = expanded.Listings().Where(query => query.Contains("parentJobId=script_1", StringComparison.Ordinal)).ToList();
         check(tree.Errors.Count == 0 && Rows(tree) == 9 && children.Count == 1, $"an expanded script's two children show under it ({Rows(tree)} rows, {children.Count} child listings)");
+        var grouped = Grid(expanded, tree);
+        check(grouped.Count(row => row[Col("parent")] is null) == 7 && grouped.Where(row => row[Col("parent")] == "script_1")
+            .Select(row => row[Col("job")]).SequenceEqual(["script_1_a", "script_1_b"]),
+            "only the two expanded children have a parent in an unpinned listing");
         await SampleAsync(sampler);
         check(expanded.Listings().Count(query => query.Contains("parentJobId=", StringComparison.Ordinal)) == 1, "a finished script's children are not listed again");
         var beforeCollapse = expanded.Listings().Count;
