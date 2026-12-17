@@ -42,6 +42,10 @@
 
 - **Agent Job column:** A session running a SQL Server Agent job step no longer shows an empty Agent Job cell for a sample when the computer is busy\.
 
+#### Google BigQuery
+
+- **Search Objects background re-check:** A table or routine that expired or was dropped no longer counts as a failed call in the background re-check of its dataset, so the re-check goes on past it \(only 3 gone in a row stop it\); the dataset is listed again at its next search\.
+
 ## [0.12.0] - 2026-12-15
 
 Keep results beside the query that produced them, run one statement at a time and preview formatting for T\-SQL and GoogleSQL\. Compare results across tabs, investigate slow queries in Query Store and follow Agent jobs and SSIS executions across servers\. On upgrade, Varia copies your work into a separate profile for 0\.12\.
