@@ -48,9 +48,10 @@ internal sealed partial class ObjectSearchService
         public CancellationTokenSource? Sweep;
         /// <summary>When each held dataset's details were last read whole (UTC ticks, under Gate): a re-list that reused them did not.</summary>
         public readonly Dictionary<string, long> DetailsAt = new(StringComparer.Ordinal);
-        /// <summary>Where the background re-read's next pass over each dataset starts (under Gate): a dataset with more objects than one
-        /// pass gets is covered over several passes.</summary>
-        public readonly Dictionary<string, int> SweepFrom = new(StringComparer.Ordinal);
+        /// <summary>Where the background re-read's next pass over each dataset starts (under Gate), and the object found there: a
+        /// dataset with more objects than one pass gets is covered over several passes, and one listed again meanwhile goes on
+        /// from that object wherever it now is.</summary>
+        public readonly Dictionary<string, (int From, (string Kind, string Name)? Next)> SweepFrom = new(StringComparer.Ordinal);
         /// <summary>Multi-page 4 h sweep pass state (starting fetch number and whether any earlier page had a failed get) so datasets
         /// with more than <see cref="SweepObjects"/> objects still clear <c>droppedAt</c> when a full multi-page pass finishes cleanly.</summary>
         public readonly Dictionary<string, (long StartFetch, bool AnyFailed)> SweepPassState = new(StringComparer.Ordinal);
@@ -240,13 +241,13 @@ internal sealed partial class ObjectSearchService
         var (project, dataset) = (key[..cut], key[(cut + 1)..]);
         DatabaseIndex? held;
         bool definitions;
-        int from;
+        (int From, (string Kind, string Name)? Next) resume;
         IndexStoreScope? scope;
         lock (state.Gate)
         {
             held = state.Index.Get(key);
             definitions = state.Definitions;
-            from = state.SweepFrom.GetValueOrDefault(key);
+            resume = state.SweepFrom.GetValueOrDefault(key);
             scope = state.Index.Sink?.Scope;
         }
         if (held is null || held.ChildrenLeftOut || held.HydratedOnly) return;
@@ -277,6 +278,13 @@ internal sealed partial class ObjectSearchService
                 if (!fact.Detailed && !fact.Unconfirmed && !fact.PutBack && !fact.TextLeftOut) continue;
                 targets.Add(new SweepTarget(kind, table.Name(at), fact));
             }
+        }
+        // A re-list between passes may have moved the next object (objects before it gone or added): go on from it where it now is.
+        var from = resume.From;
+        if (resume.Next is { } next && (from >= targets.Count || (targets[from].Kind, targets[from].Name) != next))
+        {
+            var moved = targets.FindIndex(target => (target.Kind, target.Name) == next);
+            if (moved >= 0) from = moved;
         }
         if (from >= targets.Count) from = 0;
         var objects = targets.Skip(from).Take(SweepObjects).ToList();
@@ -406,7 +414,11 @@ internal sealed partial class ObjectSearchService
             {
                 if (end) { state.SweepFrom.Remove(key); state.SweepPassState.Remove(key); state.DetailsAt[key] = UtcNow().Ticks; }
                 // Gone objects count toward the resume point too, so the next pass does not get them again.
-                else state.SweepFrom[key] = from + Math.Max(answeredCount + goneCount, 1);
+                else
+                {
+                    var at = from + Math.Max(answeredCount + goneCount, 1);
+                    state.SweepFrom[key] = (at, at < targets.Count ? (targets[at].Kind, targets[at].Name) : null);
+                }
             }
     }
 

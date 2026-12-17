@@ -456,7 +456,8 @@ internal static class IndexRebuildsChecks
         check(search.PendingDetailsCount == 2 && search.BigQueryRefreshes.Refreshed == 0,
             "T-3b Apply: TableRead queues off the request path without synchronous rebuild");
 
-        // Overlay answers EditorLookup (3-part hover/columns) and Properties (TryGetPendingDetail) immediately!
+        // Overlay answers EditorLookup (3-part hover/columns) immediately; TryGetPendingDetail is a check's view of it (Properties
+        // does not read the overlay).
         var lookup = search.LookupBigQuery(id, Billing);
         var answer = EditorLookup.Answer(lookup, new LanguageLookupArgs(id, [new LanguageLookupPath([Billing, "sales", "orders"])]));
         var pendingDetail = search.TryGetPendingDetail(id, Billing, "sales", "bqTable", "orders");

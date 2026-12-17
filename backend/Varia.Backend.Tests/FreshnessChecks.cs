@@ -37,6 +37,7 @@ internal static class FreshnessChecks
         await ActionMarks(check);
         await SweepGone(check);
         await SweepGoneRuns(check);
+        await SweepResumesAtNext(check);
         await DetailsRead(check);
         await Sweep(check);
         await CutUnitRetryRoomChecksAsync(check);
@@ -853,6 +854,65 @@ internal static class FreshnessChecks
             check(first == "012" && next == "345", "the next pass goes on after the objects found gone, without getting them again (" + first + ", " + next + ")");
         }
         finally { search.SweepObjects = 1000; }
+        source.OnTable = null;
+        search.SweepGetting = null;
+        search.Forget(id);
+    }
+
+    /// <summary>A dataset listed again between two passes may have dropped or gained objects before where the next pass starts: it
+    /// goes on from the object it would have got next, wherever that object now is, so no live object is skipped or got twice.</summary>
+    private static async Task SweepResumesAtNext(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var source = new Source();
+        static Item Table(string name) => new("TABLE", name, 1_700_000_000_000);
+        source.Add(Billing, "gone", [.. "abcdef".Select(at => Table("gone_" + at))]);
+        source.Add(Billing, "dropped", [.. "abcdef".Select(at => Table("dropped_" + at))]);
+        source.Add(Billing, "added", [.. "abcdef".Select(at => Table("added_" + at))]);
+        using var search = Session(folder);
+        search.SweepPace = TimeSpan.Zero;
+        search.SweepObjects = 3;
+        var id = Guid.NewGuid().ToString();
+        await Build(search, source, id);
+        await search.Store.Idle();
+        var gets = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        search.SweepGetting = (_, _, name) => { gets.Enqueue(name[(name.IndexOf('_') + 1)..]); return Task.CompletedTask; };
+        var gone = new HashSet<string>(StringComparer.Ordinal);
+        source.OnTable = (_, _, table, _) => gone.Contains(table) ? Task.FromException(new RequestException("NOT_FOUND", "Not found.")) : Task.CompletedTask;
+        async Task<string> Pass(string dataset)
+        {
+            gets.Clear();
+            await search.SweepDatasetForTestsAsync(id, Billing, dataset, source, CancellationToken.None);
+            await search.Store.Idle();
+            return string.Concat(gets);
+        }
+        async Task Relist(string dataset, Func<List<Item>, List<Item>> change)
+        {
+            source.Projects[Billing][dataset] = change(source.Projects[Billing][dataset]);
+            if (!search.DueOf(id).Contains(Billing + "\u0001" + dataset)) search.MarkStale(id, Billing, dataset);
+            await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Stale: true), source, CancellationToken.None);
+            await search.Store.Idle();
+        }
+
+        // Two objects dropped since the listing: the first pass finds them gone, and the dataset's next search lists it without them.
+        gone.UnionWith(["gone_b", "gone_c"]);
+        var first = await Pass("gone");
+        await Relist("gone", items => [.. items.Where(item => !gone.Contains(item.Name))]);
+        var next = await Pass("gone");
+        check(first == "abc" && next == "def", "a pass after the dataset is listed again without the objects found gone starts at the first object not yet read ("
+            + first + ", " + next + ")");
+
+        // An unrelated re-list drops an object, or adds two, before where the next pass starts: the pass goes on from its object.
+        var dropped = await Pass("dropped");
+        await Relist("dropped", items => [.. items.Where(item => item.Name != "dropped_b")]);
+        dropped += ", " + await Pass("dropped");
+        check(dropped == "abc, def", "a dataset listed again with an object dropped before where the next pass starts goes on from the object it would have got next ("
+            + dropped + ")");
+        var added = await Pass("added");
+        await Relist("added", items => [.. items[..1], Table("added_a1"), Table("added_a2"), .. items[1..]]);
+        added += ", " + await Pass("added");
+        check(added == "abc, def", "a dataset listed again with objects added before where the next pass starts goes on from the object it would have got next ("
+            + added + ")");
         source.OnTable = null;
         search.SweepGetting = null;
         search.Forget(id);
