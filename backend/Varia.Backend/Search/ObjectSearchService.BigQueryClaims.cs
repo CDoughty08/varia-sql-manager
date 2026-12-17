@@ -32,7 +32,8 @@ internal sealed partial class ObjectSearchService
 
     private sealed partial class State
     {
-        /// <summary>The claimed short-lived tables each dataset's last listing left out (under Gate).</summary>
+        /// <summary>The claimed short-lived tables each dataset's listings left out: the last uncut listing's, plus any a cut listing
+        /// since could not have reached (under Gate; <see cref="SetShortLivedLocked"/>).</summary>
         public readonly Dictionary<(string Project, string Dataset), List<BigQueryShortLivedTable>> ShortLivedOverlay = [];
     }
 
