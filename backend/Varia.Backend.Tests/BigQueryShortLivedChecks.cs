@@ -75,6 +75,11 @@ internal static class BigQueryShortLivedChecks
             "temporary tables that come and go leave the listing's digest as it was");
         check(Digest(before, false) != Digest(rotated, false) && Digest(before, true) != Digest(before, false),
             "the digest covers the short-lived tables when the setting keeps them, so changing the setting reads the dataset again");
+        // Expiration only decides what is left out: units saved before it was read must keep matching.
+        var detail = new BigQueryDetail("TABLE", Created, null, [], Created: Created);
+        check(Digest(Listing(Listed("sandbox")), true) == Digest(Listing(Listed("sandbox", expires: Created + 60 * 24 * Hour)), true)
+            && BigQueryEntries.DetailsDigest(detail, true) == BigQueryEntries.DetailsDigest(detail with { Expires = Created + 60 * 24 * Hour }, true),
+            "a kept table's expiration is in neither the listing digest nor the details digest");
     }
 
     private static async Task Builds(Action<bool, string> check)
@@ -207,21 +212,32 @@ internal static class BigQueryShortLivedChecks
         search.Forget(id);
     }
 
-    /// <summary>A dataset saved before the setting existed, with no short-lived table, keeps its digest: the next build gets nothing.</summary>
+    /// <summary>A dataset saved before the setting existed, with no short-lived table, keeps its digest: the next build gets nothing,
+    /// and a sandbox table whose saved details were read without its expiration (as tables.get was asked then) still matches them.</summary>
     private static async Task SavedBefore(Action<bool, string> check)
     {
         using var folder = new Folder();
         var source = World();
+        source.Projects[Billing]["sales"].Add(new Item("TABLE", "sandbox", Created));
         using (var first = Session(folder))
         {
             await first.IndexBigQueryAsync(new ObjectIndexArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), SkipShortLived: false), source, CancellationToken.None);
             await first.Store.Idle();
         }
+        source.Projects[Billing]["sales"] = [.. source.Projects[Billing]["sales"].Where(item => item.Name != "sandbox"), new Item("TABLE", "sandbox", Created, Expires: Created + 60 * 24 * Hour)];
         source.Reset();
         using var next = Session(folder);
-        await Build(next, source, Guid.NewGuid().ToString());
+        var id = Guid.NewGuid().ToString();
+        await Build(next, source, id);
         await next.Store.Idle();
         check(source.TableCalls == 0 && source.RoutineCalls == 0 && next.Store.Counts.Saved == 0,
             $"a saved dataset with no short-lived table stays unchanged with the setting on ({source.TableCalls}, {next.Store.Counts.Saved})");
+        // A properties read now carries the expiration; Apply compares it with the saved details by digest and saves nothing.
+        next.TableRead(id, Billing, "sales", "sandbox", await source.TableAsync(id, Billing, "sales", "sandbox", CancellationToken.None));
+        await next.FlushPendingApplyAsync();
+        await next.Store.Idle();
+        check(next.Store.Counts.Saved == 0 && Hits(next, id, "sandbox") == 1,
+            $"a saved table read again with its expiration matches its saved details, so its dataset is not saved again ({next.Store.Counts.Saved})");
+        next.Forget(id);
     }
 }

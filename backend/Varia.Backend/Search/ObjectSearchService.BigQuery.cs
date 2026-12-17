@@ -200,7 +200,8 @@ internal sealed partial class ObjectSearchService
     private sealed partial class State
     {
         /// <summary>Short-lived tables each dataset's last listing left out (under Gate): kept per dataset, so a build that lists only
-        /// some datasets leaves the others' counts, and dropped with the dataset's skip; the status sums those the index holds.</summary>
+        /// some datasets leaves the others' counts, and dropped only when the dataset or its project goes (NOT_FOUND, no longer listed,
+        /// pruned), not when its skip is cleared, so the total stays stable; the status sums those the index holds.</summary>
         public readonly Dictionary<(string Project, string Dataset), int> ShortLivedLeftOut = [];
         /// <summary>Recently queried projects on this connection (project → monotonic sequence, capped at <see cref="MaxRecentProjects"/>; under Gate).</summary>
         public readonly Dictionary<string, long> RecentProjects = new(StringComparer.Ordinal);
