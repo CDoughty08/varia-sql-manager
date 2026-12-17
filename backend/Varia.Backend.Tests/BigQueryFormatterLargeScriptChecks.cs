@@ -1383,6 +1383,17 @@ internal static class BigQueryFormatterLargeScriptChecks
                 $"bqTrailingComma 'remove' drops a final comma with comments of its own wherever it drops one without ({kept.Count} kept, first: {kept.FirstOrDefault()})");
             var missed = MissedPairs(every, taken);
             check(missed.Count == 0, $"The bqTrailingComma sweep's sample pairs every value of each loop with every other ({missed.Count} missed, first: {JsonSerializer.Serialize(missed.FirstOrDefault())})");
+            // A final comma between the last item's line comment and a block comment of its own needs that comma, those
+            // options and a multi-line list together, which the pairwise sample above need not reach: these always run.
+            foreach (var (name, options) in optionSets.Where(o => o.Name is "add, preserve" or "remove, preserve"))
+            foreach (var list in new[] { "SELECT\n  a,\n  b{C}FROM t", "SELECT\n  a,\n  b{C}", "CREATE TABLE ds.t (\n  a INT64,\n  b STRING{C})" })
+            foreach (var eol in new[] { "\n", "\r\n" })
+            {
+                var script = ("SELECT 1;\n" + list.Replace("{C}", " -- x\n  , /* y */\n", StringComparison.Ordinal) + ";\n").Replace("\n", eol, StringComparison.Ordinal);
+                var r = Fmt(script, options);
+                check(!r.Aborted && r.Report.Verified && r.Report.Idempotent && Fallbacks(r).Length == 0 && r.FormattedSql.Count(c => c == ',') == (name.StartsWith("remove", StringComparison.Ordinal) ? 1 : 2),
+                    $"[{name}] A final comma between the last item's line comment and its own block comment formats without a skipped span, kept by add and dropped by remove: {JsonSerializer.Serialize(script)} (abort={r.AbortReason}, spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
+            }
             foreach (var (sql, expected, lastRow) in new[]
             {
                 ("SELECT\n  a,\n  b, -- last\nFROM t;", "    a,\n    b  -- last\nFROM t;", " b  -- last\n"),
@@ -2045,6 +2056,17 @@ internal static class BigQueryFormatterLargeScriptChecks
                     check(!r.Aborted && r.Report.Verified && Fallbacks(r).Length == 0 && r.FormattedSql.Replace("\r\n", "\n", StringComparison.Ordinal).Contains(expected, StringComparison.Ordinal),
                         $"Format Selection {range.StartLine}:{range.StartColumn}-{range.EndLine}:{range.EndColumn} keeps the code beside the range apart ({JsonSerializer.Serialize(eol)}, abort={r.AbortReason}, spans={Fallbacks(r)}, got:\n{r.FormattedSql})");
                 }
+            }
+            // With verification off nothing else notices the code after such a range joining its moved line comment, and the
+            // sampled sweep reaches few of those ranges: these always run with it off.
+            foreach (var range in new[] { new FormatSqlRange(1, 1, 3, 2), new FormatSqlRange(1, 1, 3, 3), new FormatSqlRange(2, 1, 3, 2), new FormatSqlRange(2, 1, 3, 3) })
+            foreach (var eol in new[] { "\n", "\r\n" })
+            {
+                var sql = "select 1;\nselect 2 --x\n; select 3 from t where a = 1;\n".Replace("\n", eol, StringComparison.Ordinal);
+                var r = service.Format(new FormatSqlArgs(sql, Dialect: Providers.BigQuery, Range: range,
+                    Behavior: JsonSerializer.SerializeToElement(new { insertFinalNewline = false, verifyFormattingOutput = false }, WireJson)), null, CancellationToken.None);
+                check(!r.Aborted && Code(r.FormattedSql).SequenceEqual(Code(sql)) && r.FormattedSql.Replace("\r\n", "\n", StringComparison.Ordinal).Contains("SELECT 2;  -- x\nselect 3 from t where a = 1;\n", StringComparison.Ordinal),
+                    $"Format Selection {range.StartLine}:{range.StartColumn}-{range.EndLine}:{range.EndColumn} with verification off keeps the code after the range out of its moved line comment ({JsonSerializer.Serialize(eol)}, abort={r.AbortReason}, got:\n{r.FormattedSql})");
             }
             // With trimTrailingWhitespace off, the space the range ended on still goes: it separated the range from the code
             // after it, not ended a line.
