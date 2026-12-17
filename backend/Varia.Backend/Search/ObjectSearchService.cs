@@ -1309,12 +1309,14 @@ internal sealed partial class ObjectSearchService : IDisposable
                 var (bigQueryLeftOut, bigQueryLeftOutIn) = (Total(databases.Select(value => value.LeftOut)), databases.Count(value => value.LeftOut > 0));
                 var savedAt = SavedAtText(SavedAtLocked(state));
                 var (bigQueryReadAt, bigQuerySaved, bigQueryChecked, bigQueryStale, bigQueryUnverified) = FreshnessLocked(state, databases);
+                var shortLived = Total(databases.Where(value => value.Dataset is not null).Select(value => state.ShortLivedLeftOut.GetValueOrDefault((value.Database, value.Dataset!))));
                 return new(state.Building ? "building" : state.Built || held > 0 ? "ready" : "none",
                     state.Building ? state.Databases : held + skipped.Count(skip => skip.Database.Length > 0 && skip.Code is not ChildrenLeftOut && !databases.Any(value => value.Database == skip.Project && value.Dataset == skip.Database)),
                     state.Building ? state.Indexed : held, state.Index.Objects, Total(databases.Select(value => value.Modules)), Total(databases.Select(value => value.Cut)), skipped, state.Definitions,
                     state.BuiltAt?.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), Providers.BigQuery, state.Building ? state.Phase : null, state.NamesOnly is { Count: > 0 } names ? names : null, state.Bulk, projects, state.StaleMark, stopped,
                     bigQueryLeftOut > 0 ? bigQueryLeftOut : null, bigQueryLeftOut > 0 ? bigQueryLeftOutIn : null, savedAt, bigQueryReadAt, bigQuerySaved, bigQueryChecked,
-                    state.Checking ? true : null, bigQueryStale, bigQueryUnverified, Store.KeyReset ? true : null, onDiskUnits, leftOutUnits, leftOutCauses, storeState);
+                    state.Checking ? true : null, bigQueryStale, bigQueryUnverified, Store.KeyReset ? true : null, onDiskUnits, leftOutUnits, leftOutCauses, storeState,
+                    shortLived > 0 ? shortLived : null);
             }
             // LeftOutIn counts databases only: the server's own objects, Agent, SSIS Catalog and the system objects are in none.
             var leftOut = Total(databases.Select(value => value.LeftOut).Append(state.Index.Resource?.LeftOut ?? 0).Append(state.Index.Server?.LeftOut ?? 0)

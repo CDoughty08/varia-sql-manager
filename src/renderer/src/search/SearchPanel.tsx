@@ -453,6 +453,8 @@ export function bigQueryIndexSummary(entry: IndexEntry | undefined, status: Obje
   const skipped = (onDisk ? ` · ${onDisk}` : '') + (status.stopped ? ' · build stopped' : '') + globalNote + (projects ? ` · ${count(projects, 'project')} skipped` : '') + (datasets ? ` · ${count(datasets, 'dataset')} skipped` : '')
     + (details ? ` · details missing in ${count(details, 'dataset')}` : '') + (partial ? ` · columns left out of ${count(partial, 'large dataset')}` : '')
     + (namesOnly ? ` · names only in ${count(namesOnly, 'project')}` : '') + leftOutText(status) + (leftOutUnits ? ` · ${leftOutUnits}` : '') + (saved ? ` · ${saved}` : '')
+    // Left out by Options' choice, not for want of room: said, but not a gap that keeps the line in view.
+    + (status.shortLivedLeftOut ? ` · ${count(status.shortLivedLeftOut, 'short-lived table')} left out` : '')
   // The billed bulk path: where it read, and a location whose queries failed (its datasets were read with the free calls instead).
   const bulk = status.bulk
   const billed = bulk ? (bulk.locations ? ` · details read with INFORMATION_SCHEMA in ${count(bulk.locations, 'location')}` : '')
@@ -534,6 +536,14 @@ export function allIndexesSummary(entries: readonly IndexEntry[], label: (connec
   const storeState = storeStateNote({ storeState: storeStateSeverity.find(state => entries.some(entry => entry.status?.storeState === state)) })
   const reset = keyResetNote({ keyReset: entries.some(entry => entry.status?.keyReset) || undefined })
   return `Indexes: ${count(objects, 'object')} on ${count(entries.length, 'server')}${building ? ` · ${numbers.format(building)} indexing` : ''}${gaps.join('')}${storeState}${reset}`
+}
+
+/** The empty result's hint, from the indexes the search asked: still building, or what to try, and that short-lived BigQuery
+ *  tables are not indexed when an index left some out (their names are not kept, so the hint cannot say whether one matched). */
+export function noMatchDetail(entries: readonly IndexEntry[], typed: boolean): string {
+  if (entries.some(item => item.requestId)) return 'The index is still being built; results update when it finishes.'
+  const shortLived = entries.some(item => !!item.status?.shortLivedLeftOut) ? ' Tables made to expire within 24 hours are left out of the index.' : ''
+  return `Try another spelling, turn off Match Case or Whole Word, or search names and definitions${typed ? ' of every type' : ''}.${shortLived}`
 }
 
 /** D15 note shown in Ctrl+Q and Object Explorer's search box when relevant index parts are on disk. */
@@ -1331,7 +1341,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   }
   const pinHitIndex = focusInList.current ? current : undefined
   const hitsView = asked && !result!.problem && result!.hits.length === 0 && !state.requestId && !state.coldScanning
-    ? <EmptyState icon="search" title="No objects match" detail={(spanning ? Object.values(indexes).some(item => item.requestId) : entry?.requestId) ? 'The index is still being built; results update when it finishes.' : `Try another spelling, turn off Match Case or Whole Word, or search names and definitions${state.types.length ? ' of every type' : ''}.`} />
+    ? <EmptyState icon="search" title="No objects match" detail={noMatchDetail(Object.values(indexes), state.types.length > 0)} />
     : spanning
       // Each server's hits are a list of their own, named by the server, below a header that collapses it; the arrows walk
       // every shown hit, across the groups. Each server keeps its own On disk subgroup below its hot hits.

@@ -185,7 +185,7 @@ internal static partial class BigQueryIndexChecks
         var tables = Google.Apis.Json.NewtonsoftJsonSerializer.Instance.Deserialize<Google.Apis.Bigquery.v2.Data.TableList>(BigQueryFake.FixtureText("index-tables"));
         var routines = Google.Apis.Json.NewtonsoftJsonSerializer.Instance.Deserialize<Google.Apis.Bigquery.v2.Data.ListRoutinesResponse>(BigQueryFake.FixtureText("index-routines"));
         var listing = new BigQueryListing([.. tables.Tables], [.. routines.Routines], [], false);
-        var entries = BigQueryEntries.FromListing(listing);
+        var entries = BigQueryEntries.FromListing(listing, skipShortLived: true, out _);
         var events = entries.Where(entry => entry.Name.StartsWith("events_", StringComparison.Ordinal)).ToList();
         check(events.Count == 2 && events[0] is { Name: "events_20260103", Shards: { Prefix: "events_", Count: 3, First: "20260101", Last: "20260103" } } && events[1].Shards is null,
             "date-sharded tables become one entry, their newest shard, with the group's prefix, count and range; events_summary stays apart: " + string.Join(", ", events.Select(entry => entry.Name)));
@@ -487,8 +487,12 @@ internal static partial class BigQueryIndexChecks
             "pass 2 reads billing, starred and discovered tables once (a shard group's newest shard only, no model)");
         var detailReads = harness.Fake.Seen.Where(request => request.Method == "GET" && System.Text.RegularExpressions.Regex.IsMatch(request.Url, "/tables/[^/]+$")).ToList();
         check(detailReads.Count > 0 && detailReads.All(request => System.Web.HttpUtility.ParseQueryString(request.Uri.Query) is var query && query["selectedFields"] is null
-                && query["fields"] == Varia.Backend.BigQuery.BigQueryService.IndexTableFields),
-            "pass 2 trims tables.get with a partial response (fields), never selectedFields, which would keep only columns of those names");
+                && query["fields"] == Varia.Backend.BigQuery.BigQueryService.IndexTableFields && query["fields"]!.Split(',').Contains("expirationTime")),
+            "pass 2 trims tables.get with a partial response (fields) that keeps the expiration, never selectedFields, which would keep only columns of those names");
+        // Hidden datasets (a name starting with _, such as a session's or a script's) stay out only because datasets.list is never asked for all.
+        var datasetLists = harness.Fake.Seen.Where(request => request.Method == "GET" && System.Text.RegularExpressions.Regex.IsMatch(request.Url, "/projects/[^/]+/datasets$")).ToList();
+        check(datasetLists.Count > 0 && datasetLists.All(request => System.Web.HttpUtility.ParseQueryString(request.Uri.Query)["all"] is null),
+            "the index's datasets.list never sets all, so hidden datasets stay out: " + string.Join(" ", datasetLists.Select(request => request.Uri.Query)));
         var routineReads = harness.Fake.Seen.Where(request => request.Method == "GET" && System.Text.RegularExpressions.Regex.IsMatch(request.Url, "/routines/[^/]+$")).ToList();
         check(BigQueryService.IndexTableFields.Split(',').Contains("tableConstraints") && BigQueryService.IndexTableFields.Split(',').Contains("schema")
             && routineReads.Count > 0 && routineReads.All(request => System.Web.HttpUtility.ParseQueryString(request.Uri.Query)["fields"] == BigQueryService.IndexRoutineFields)
@@ -568,9 +572,10 @@ internal static partial class BigQueryIndexChecks
             (await harness.Call("explorer.index", new JsonObject { ["connectionId"] = sqlId, ["requestId"] = Guid.NewGuid().ToString(), ["allProjects"] = false })).Code,
             (await harness.Call("explorer.index", new JsonObject { ["connectionId"] = sqlId, ["requestId"] = Guid.NewGuid().ToString(), ["maxProjects"] = 10 })).Code,
             (await harness.Call("explorer.index", new JsonObject { ["connectionId"] = sqlId, ["requestId"] = Guid.NewGuid().ToString(), ["scope"] = new JsonObject { ["project"] = "varia-alpha" } })).Code,
-            (await harness.Call("explorer.index", new JsonObject { ["connectionId"] = sqlId, ["requestId"] = Guid.NewGuid().ToString(), ["missingOnly"] = true })).Code
+            (await harness.Call("explorer.index", new JsonObject { ["connectionId"] = sqlId, ["requestId"] = Guid.NewGuid().ToString(), ["missingOnly"] = true })).Code,
+            (await harness.Call("explorer.index", new JsonObject { ["connectionId"] = sqlId, ["requestId"] = Guid.NewGuid().ToString(), ["skipShortLived"] = true })).Code
         };
-        check(sqlRefused.All(value => value == "INVALID_PARAMS"), "SQL Server refuses starredProjects, allProjects, maxProjects, scope and missingOnly: " + string.Join(",", sqlRefused));
+        check(sqlRefused.All(value => value == "INVALID_PARAMS"), "SQL Server refuses starredProjects, allProjects, maxProjects, scope, missingOnly and skipShortLived: " + string.Join(",", sqlRefused));
         // A check (stale, docs/object-search.md, Freshness) is SQL Server's too: it passes validation and reaches the connection.
         var sqlCheck = (await harness.Call("explorer.index", new JsonObject { ["connectionId"] = sqlId, ["requestId"] = Guid.NewGuid().ToString(), ["stale"] = true, ["database"] = "Sales" })).Code;
         check(sqlCheck == "NOT_CONNECTED", "SQL Server takes stale, with a database to check: " + sqlCheck);

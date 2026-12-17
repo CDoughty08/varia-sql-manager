@@ -16,7 +16,7 @@ internal sealed partial class BigQueryService : IBigQueryIndexSource
     /// <summary>The fields tables.get and routines.get return for the index (a partial response, <c>fields</c>): what search, details and the editor
     /// need, never the rows or the full resource. Not tables.get's <c>selectedFields</c>, which picks the table's columns by name.</summary>
     internal const string IndexRoutineFields = "routineReference,routineType,creationTime,lastModifiedTime,arguments,returnType,returnTableType,definitionBody";
-    internal const string IndexTableFields = "type,creationTime,lastModifiedTime,numRows,numBytes,description,schema,tableConstraints,timePartitioning,rangePartitioning,requirePartitionFilter,clustering,view,materializedView,cloneDefinition,snapshotDefinition";
+    internal const string IndexTableFields = "type,creationTime,expirationTime,lastModifiedTime,numRows,numBytes,description,schema,tableConstraints,timePartitioning,rangePartitioning,requirePartitionFilter,clustering,view,materializedView,cloneDefinition,snapshotDefinition";
 
     string IBigQueryIndexSource.BillingProject(string connectionId) => Connection(connectionId).Options.Project;
 

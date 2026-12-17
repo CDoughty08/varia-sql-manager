@@ -19,7 +19,7 @@ rules.
 - `dotnet run --project backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj --configuration Release -- --live-group 1/3`
   runs one CI live group (no offline checks; needs `VARIA_TEST_SQL_SERVER`); `-- --live-suite <Name>` runs one live
   suite (names in `LiveGroups.Suites`), `-- --suite <Name[,Name]>` runs selected offline suites serially (names in
-  `Program.cs`'s `offlineSuites`), and `-- --index-db-checks` runs only the saved index's SQLite store suite (`IndexDbChecks`; on Linux it needs glibc 2.34, the store's floor, below which the backend runs store-less and `health` reports no `sqliteVersion`). `backend-sidecar.test.ts` and `*-live.test.ts` start the
+  `Program.cs`'s `offlineSuites`), and `-- --index-db-checks` runs only the saved index's SQLite store suite (`IndexDbChecks`; on Linux it needs glibc 2.34, the store's floor, below which the backend runs store-less and `health` reports no `sqliteVersion`). `-- --bigquery-formatter-sweeps` runs the GoogleSQL formatter's large-script checks with every comment, profile and selection sweep exhaustive, by hand after a formatter change (the `BigQueryFormatter` suite runs a fixed sample of them). `backend-sidecar.test.ts` and `*-live.test.ts` start the
   Release backend: build it first with `npm run check` or `npm run backend:test`.
 - Benchmarks, not part of `check`: `npm run bench` (node harness, Release backend), `npm run bench:e2e [-- --live]`,
   `npm run bench:grid [-- --live]` and `npm run bench:startup` (Electron, need `out/`). `node scripts/check-bench.mjs
@@ -412,7 +412,8 @@ from start to exit:
     one when `VARIA_TEST_SLOW_MS` is set; a suite still running after 3 minutes is named and the run exits,
     `VARIA_TEST_OFFLINE_SUITE_MS=<ms>` changes that). A new offline suite goes in Program.cs's `offlineSuites`, with its
     measured seconds in `OfflineSuites.Weights` if over 0.3 s, and in `OfflineSuites.Alone` if it changes or measures
-    process-wide state (console, environment variables, a static override, GC measurements, lock contention counts).
+    process-wide state (console, environment variables, a static override, GC measurements, lock contention counts,
+    SQLite's memory statistics).
     Prefer a setting on the instance under check to a static override: the saved index's bounds and timers are properties
     of its store, file options or host, and `IndexStoreChecks` fails if its namespace grows a settable static. Program.cs
     lengthens every store host's close limit once at startup (a starved runner passes the product's second); a check of a

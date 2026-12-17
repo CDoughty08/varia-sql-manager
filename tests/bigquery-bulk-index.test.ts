@@ -49,7 +49,7 @@ function harness(options: { bulk?: boolean; allProjects?: boolean; starredProjec
     ...options.starredProjects ? { starredProjects: typeof options.starredProjects === 'function' ? options.starredProjects : () => options.starredProjects as readonly string[] } : {},
     ...options.gate === false ? {} : { billedGate: (connectionId, value, signal) => new Promise((answer, fail) => { gates.push({ connectionId, estimate: value, signal, answer, fail }) }) }
   })
-  return { service, api, index, pending, estimates, gates, connections }
+  return { service, api, index, pending, estimates, gates, connections, values }
 }
 
 describe('BigQuery bulk index path (renderer)', () => {
@@ -182,6 +182,20 @@ describe('BigQuery bulk index path (renderer)', () => {
     await settle()
     expect(ungated.estimates).toEqual([])
     expect(ungated.index).toHaveLength(1)
+  })
+
+  it('sends the short-lived tables setting Options holds when the prompt is answered, not when the build started', async () => {
+    const { index, gates, connections, values } = harness({ bulk: true })
+    values['objectExplorer.search.bigQuerySkipShortLived'] = true
+    connections.set([bigQuery('bq')])
+    await settle()
+    expect(gates).toHaveLength(1)
+    // Turned off while the prompt is open: the backend's one value must follow Options, not the build's start.
+    values['objectExplorer.search.bigQuerySkipShortLived'] = false
+    gates[0].answer({ run: true })
+    await settle()
+    expect(index).toHaveLength(1)
+    expect(index[0].skipShortLived).toBe(false)
   })
 
   it('drops locations for projects unstarred while the estimate or cost prompt is open', async () => {

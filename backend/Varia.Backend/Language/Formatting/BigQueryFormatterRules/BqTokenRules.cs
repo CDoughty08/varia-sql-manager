@@ -734,12 +734,19 @@ internal static class BqTokenRules
     /// <summary>
     /// Formats a comment trivia piece honoring <c>bqHashComments</c>, <c>normCommentSpace</c>,
     /// and <c>commentStyle</c>, exempting sentinels, Varia magic comments, dialect prefixes, and banner lines.
-    /// Emits AT MOST ONE net <see cref="DeclaredTokenEdit"/> per mutated comment.
+    /// Emits AT MOST ONE net <see cref="DeclaredTokenEdit"/> per mutated comment, however often it is called for it.
     /// </summary>
     public static string FormatComment(BqFormatContext ctx, GoogleSqlTrivia trivia, bool canConvertToLineComment)
     {
         var orig = trivia.Text;
-        if (trivia.IsUnterminated || ctx.IsSentinelText(orig) || !ctx.Classes.Normalize)
+        if (trivia.IsUnterminated || ctx.IsSentinelText(orig))
+            return orig;
+
+        // A line comment runs to the end of its line, so the printer trims the spaces and tabs that end it. Dropping them
+        // here measures the comment as it is printed: counted, a tab there could break a line the next pass keeps whole.
+        if (ctx.Classes.Layout && ctx.PrintConfig.TrimTrailingWhitespace && trivia.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment)
+            orig = orig.TrimEnd(' ', '\t');
+        if (!ctx.Classes.Normalize)
             return orig;
 
         var updated = orig;
@@ -813,9 +820,7 @@ internal static class BqTokenRules
             }
         }
 
-        if (!string.Equals(orig, updated, StringComparison.Ordinal))
-            ctx.RecordEdit("normalize", string.Join("+", applied), orig, updated);
-
+        ctx.RecordCommentEdit(trivia, string.Join("+", applied), orig, updated);
         return updated;
     }
 

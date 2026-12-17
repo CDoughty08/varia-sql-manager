@@ -175,8 +175,35 @@ internal sealed partial class ObjectSearchService
     /// <summary>BigQuery pass-2 detail admission permits (test seam; defaults to <see cref="BigQueryIndexLimits.DetailObjects"/>).</summary>
     internal int DetailAdmissionPermits { get; set; } = BigQueryIndexLimits.DetailObjects;
 
+    private volatile bool skipShortLived = true;
+    /// <summary>Options' <c>objectExplorer.search.bigQuerySkipShortLived</c> as the last BigQuery build sent it (on until one says
+    /// otherwise): one value for the whole backend, which every listing, Apply, hydrate and bigquery.properties read, so no two
+    /// readers keep different objects from one listing.</summary>
+    internal bool SkipShortLived { get => skipShortLived; set => skipShortLived = value; }
+
+    /// <summary>A listing's entries under <see cref="SkipShortLived"/>, and its digest: pass 1 and the single-unit re-read both make
+    /// them here, so they agree. Records how many short-lived tables the dataset's listing left out, for the status.</summary>
+    private (List<BigQueryEntry> Entries, string Digest) ListedEntries(State state, string project, string dataset, BigQueryListing listing)
+    {
+        var entries = BigQueryEntries.FromListing(listing, SkipShortLived, out var leftOut);
+        lock (state.Gate)
+        {
+            if (leftOut > 0) state.ShortLivedLeftOut[(project, dataset)] = leftOut;
+            else state.ShortLivedLeftOut.Remove((project, dataset));
+        }
+        return (entries, BigQueryEntries.ListingDigest(entries, listing.Cut));
+    }
+
+    /// <summary>Whether a detail read on its own (hydrate, bigquery.properties) is of a short-lived table the index leaves out.</summary>
+    private bool LeftOutShortLived(BigQueryDetail? detail) => SkipShortLived && detail is not null && BigQueryEntries.ShortLived(detail.Created, detail.Expires);
+
     private sealed partial class State
     {
+        /// <summary>Short-lived tables each dataset's last listing left out (under Gate): kept per dataset, so a build that lists only
+        /// some datasets leaves the others' counts, and dropped only when the dataset goes (NOT_FOUND, no longer listed) or a full
+        /// build ends no longer tracking its project, not when its skip is cleared, so the total stays stable; the status sums those
+        /// the index holds.</summary>
+        public readonly Dictionary<(string Project, string Dataset), int> ShortLivedLeftOut = [];
         /// <summary>Recently queried projects on this connection (project → monotonic sequence, capped at <see cref="MaxRecentProjects"/>; under Gate).</summary>
         public readonly Dictionary<string, long> RecentProjects = new(StringComparer.Ordinal);
         public long RecentProjectsSeq;
@@ -425,6 +452,13 @@ internal sealed partial class ObjectSearchService
         lock (state.Gate) return [.. state.Relist.Keys];
     }
 
+    /// <summary>The datasets with a short-lived count on a connection, held or not (the checks read it).</summary>
+    internal IReadOnlyCollection<(string Project, string Dataset)> ShortLivedLeftOutOf(string connectionId)
+    {
+        if (!states.TryGetValue(connectionId, out var state)) return [];
+        lock (state.Gate) return [.. state.ShortLivedLeftOut.Keys];
+    }
+
     /// <summary>Whether a BigQuery index request is a refresh the user asked for (Ctrl+Shift+R's scoped read, Object Explorer's
     /// Refresh on a project or dataset): only that, or a DDL mark's read, writes again a dataset flagged too large to save. An
     /// automatic scoped read (a project just starred, an open tab's scope, <c>missingOnly</c>) is not one.</summary>
@@ -464,6 +498,7 @@ internal sealed partial class ObjectSearchService
             || bulk.MaximumBytesBilled is < 1 or > BigQueryLimits.MaxSafeInteger || bulk.BudgetBytes is not (>= 1 and <= BigQueryLimits.MaxSafeInteger))) throw Invalid("bulk.");
         var definitions = args.Definitions ?? true;
         SetMemoryLimit(args.MemoryLimitMiB);
+        if (args.SkipShortLived is { } skipShort) SkipShortLived = skipShort;
         var state = GetOrAddState(args.ConnectionId);
         CaptureBigQuerySource(args.ConnectionId, source);
         // A dataset's file is its verified principal's, whatever project the connection bills.
@@ -1004,6 +1039,7 @@ internal sealed partial class ObjectSearchService
                             {
                                 state.Index.KeepWhere(read => !(read.Database == project && read.Dataset == dataset), gone: true);
                                 state.DatasetSkips.Remove((project, dataset));
+                                state.ShortLivedLeftOut.Remove((project, dataset));
                                 if (state.Stale.TryGetValue((project, dataset), out var mark) && mark <= beforeObjects)
                                     RemoveStaleLocked(state, (project, dataset));
                                 if (state.Relist.TryGetValue((project, dataset), out var relistMark) && relistMark <= beforeObjects)
@@ -1036,8 +1072,7 @@ internal sealed partial class ObjectSearchService
                 var ddlMarked = marked || stale.Contains(target)
                     || earlier is not null && sinkScope is not null && Store.MarkedSince(sinkScope, earlier);
                 var force = (scope is not null && !missingOnly) || ddlMarked;
-                var listed = BigQueryEntries.FromListing(listing);
-                var digest = BigQueryEntries.ListingDigest(listed, listing.Cut);
+                var (listed, digest) = ListedEntries(state, project, dataset, listing);
                 // Pass 1 decides "unchanged" from hot Names facts or its stub BEFORE calling Known or loading any cold part.
                 if (!force && Unchanged(state, source2, project, dataset, earlier, digest, definitions, Discovered(project), out var roomGatedSkip))
                 {
@@ -1235,6 +1270,9 @@ internal sealed partial class ObjectSearchService
                         foreach (var gone in state.DatasetSkips.Keys.Where(key => key.Project == project && !names.Contains(key.Dataset)
                             && (onlyDataset is null || onlyDataset == key.Dataset)).ToList())
                             state.DatasetSkips.Remove(gone);
+                        foreach (var gone in state.ShortLivedLeftOut.Keys.Where(key => key.Project == project && !names.Contains(key.Dataset)
+                            && (onlyDataset is null || onlyDataset == key.Dataset)).ToList())
+                            state.ShortLivedLeftOut.Remove(gone);
                     }
                     if (names.Count == 0) PruneEmptyProjectLocked(project, beforeListing);
                 }
@@ -2036,6 +2074,8 @@ internal sealed partial class ObjectSearchService
                                 state.ProjectListingSkips.Remove(gone);
                             foreach (var gone in state.DatasetSkips.Keys.Where(key => !tracked.Contains(key.Project)).ToList())
                                 state.DatasetSkips.Remove(gone);
+                            foreach (var gone in state.ShortLivedLeftOut.Keys.Where(key => !tracked.Contains(key.Project)).ToList())
+                                state.ShortLivedLeftOut.Remove(gone);
                         }
                     }
                 }
@@ -2749,6 +2789,7 @@ internal sealed partial class ObjectSearchService
             || (probe is null && tracked && Store.Saves && scopeProbe is not null && Store.Find(scopeProbe, IndexUnitKind.Dataset, project, dataset, IndexDbPool.Background) is not null);
         if (inIndex)
         {
+            var held = false;
             if (probe is not null && !probe.StubOnly && !probe.ChildrenLeftOut && freshEntry.Detail is { } fDetail
                 && Store.GetEffectiveDroppedAt(scopeProbe, IndexUnitKind.Dataset, probe) == 0)
             {
@@ -2756,6 +2797,7 @@ internal sealed partial class ObjectSearchService
                 if ((lease.Hot & IndexLedgerTier.Names) != 0 && lease.Facts is { } facts)
                 {
                     var foundAt = FindTopLevelEntry(lease.Table, freshEntry.Name, isFreshRoutine);
+                    held = foundAt >= 0;
                     if (foundAt >= 0 && facts.Of(foundAt) is { } fact)
                     {
                         var digest = BigQueryEntries.DetailsDigest(fDetail, definitionsProbe, Limits.DefinitionChars);
@@ -2765,7 +2807,13 @@ internal sealed partial class ObjectSearchService
                     }
                 }
             }
-            EnqueuePendingDetail(state, project, dataset, freshEntry, isHydrate: true, hydrateConnectionId: state.Connection);
+            // A short-lived table is answered but never queued: Apply would add it to the dataset, which its listing leaves out. One
+            // the dataset holds by that name was listed before it became short-lived (re-created, altered, or listed while the
+            // setting was off), so the dataset is listed again. Only a unit held with its names can tell; otherwise (cold, on disk
+            // only, stub-only, cut or dropped) nothing is marked and the held table stays until the dataset's next listing, like any
+            // DDL run outside Varia.
+            if (!LeftOutShortLived(freshEntry.Detail)) EnqueuePendingDetail(state, project, dataset, freshEntry, isHydrate: true, hydrateConnectionId: state.Connection);
+            else if (held) MarkRelist(state, project, dataset);
             lock (state.Gate)
             {
                 if (!state.Closed)

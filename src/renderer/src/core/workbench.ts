@@ -133,7 +133,7 @@ import { StatementPreviewService } from '../editor/statement-preview'
 import { QueryRunEvidenceService } from '../services/query-run-evidence'
 import { QueryHintController } from '../editor/QueryHintController'
 import { DescribeOutputService } from '../languages/DescribeOutputService'
-import { createFormatOnSaveGate, SqlFormattingService } from '../services/sql-formatting'
+import { createFormatOnSaveGate, revealFormattedDocumentLine, SqlFormattingService } from '../services/sql-formatting'
 import { SqlQuickFixService } from '../editor/sql-quick-fixes'
 import { scriptingOptionsFrom } from '../../../shared/settings/catalog'
 import type { SettingsService } from '../settings/SettingsService'
@@ -739,7 +739,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     { pick: opts => quickInput.pick(opts) },
     id => id ? connections.get(id) : undefined,
     monaco.editor?.EditorOption?.readOnly,
-    () => settings.openDialog('textEditor.sqlFormatting')
+    () => settings.openDialog('textEditor.sqlFormatting'),
+    (id, model, lineNumber) => { revealFormattedDocumentLine({ documents, editorGroups, workspace }, id, model, lineNumber) }
   )
   const planEvents = events.subscribe(event => {
     if (event.type === 'documents.closed') {
