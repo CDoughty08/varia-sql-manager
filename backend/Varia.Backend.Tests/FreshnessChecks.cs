@@ -809,7 +809,7 @@ internal static class FreshnessChecks
         {
             ["mixed"] = "oggfoo",
             ["plain"] = "ffffo",
-            ["failing"] = "fgfgf",
+            ["failing"] = "fgfgfo",
             ["gonerun"] = "gfgggo",
             ["resets"] = "ggfggoggo",
             ["paged"] = "oggooo",
@@ -874,6 +874,7 @@ internal static class FreshnessChecks
         source.Add(Billing, "added", [.. "abcdef".Select(at => Table("added_" + at))]);
         source.Add(Billing, "anchor", [.. "abcdef".Select(at => Table("anchor_" + at))]);
         source.Add(Billing, "failed", [.. "abcdef".Select(at => Table("failed_" + at))]);
+        source.Add(Billing, "kept", [.. "abcdef".Select(at => Table("kept_" + at))]);
         using var search = Session(folder);
         search.SweepPace = TimeSpan.Zero;
         search.SweepObjects = 3;
@@ -926,6 +927,13 @@ internal static class FreshnessChecks
         afterFailed += ", " + await Pass("failed");
         check(afterFailed == "abc, def", "a pass whose failed get came before its gone objects goes on, after a re-list, at the first object it has not read ("
             + afterFailed + ")");
+
+        // The same without a re-list: the gone objects are still listed, and the next pass does not get them again.
+        failed.Add("kept_a");
+        gone.UnionWith(["kept_b", "kept_c"]);
+        var kept = await Pass("kept");
+        kept += ", " + await Pass("kept");
+        check(kept == "abc, def", "a pass whose failed get came before its gone objects goes on after them while they are still listed (" + kept + ")");
 
         // An unrelated re-list drops an object, or adds two, before where the next pass starts: the pass goes on from its object.
         var dropped = await Pass("dropped");
