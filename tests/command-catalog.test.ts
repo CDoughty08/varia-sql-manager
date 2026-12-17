@@ -72,7 +72,9 @@ function showTogether(menu: MenuId, ...clauses: (string | undefined)[]): boolean
     }
     const domain = free.map(key => contextKeyValues(key))
     scratch ??= Object.create(null) as Record<string, boolean | string>
-    Object.assign(scratch, record)
+    // The two clauses only read these keys. Copying the whole context for every possible Explorer node
+    // can time out on a busy runner. Reset all referenced values before enumerating this node's free keys.
+    for (const key of allKeys) scratch[key] = record[key]
     const search = (index: number): boolean => {
       if (index === free.length) return asts.every(ast => evaluateWhen(ast, scratch!))
       const key = free[index]
