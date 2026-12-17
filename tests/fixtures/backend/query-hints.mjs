@@ -52,6 +52,22 @@ export const hintRead = {
   bigquery: 'SELECT COUNT(customer) AS matched FROM `varia-fake.sales.orders`'
 }
 export const hintJob = { project: 'varia-fake', jobId: 'varia_smoke_query_hint', location: 'US' }
+export const hintJobPlan = {
+  ...hintJob, state: 'done', statementType: 'SELECT', totalSlotMs: 42, totalBytesProcessed: 1024, cacheHit: false,
+  stages: [
+    { id: '0', name: 'S00: Input', status: 'COMPLETE', slotMs: 18, recordsRead: 1, recordsWritten: 1,
+      readRatioAvg: 0.7, computeRatioAvg: 0.2, writeRatioAvg: 0.1, inputStages: [],
+      steps: [{ kind: 'READ', substeps: ['$1:id, $2:customer', 'FROM varia-fake.sales.orders'] }] },
+    { id: '1', name: 'S01: Sort', status: 'COMPLETE', slotMs: 24, recordsRead: 1, recordsWritten: 1,
+      waitRatioAvg: 0.1, readRatioAvg: 0.2, computeRatioAvg: 0.4, writeRatioAvg: 0.3, inputStages: ['0'],
+      steps: [{ kind: 'SORT', substeps: ['ORDER BY $2 ASC'] }, { kind: 'WRITE', substeps: ['$1, $2'] }] }
+  ],
+  timeline: [
+    { elapsedMs: 10, totalSlotMs: 10, activeUnits: 1, pendingUnits: 1, completedUnits: 0 },
+    { elapsedMs: 18, totalSlotMs: 18, activeUnits: 1, pendingUnits: 0, completedUnits: 1 },
+    { elapsedMs: 42, totalSlotMs: 42, activeUnits: 0, pendingUnits: 0, completedUnits: 2 }
+  ]
+}
 export const hintJobDetails = {
   job: { ...hintJob, referenceVerified: true, state: 'done', type: 'query', statement: 'SELECT', labels: [],
     varia: true, hidden: false, sql: hintSamples.bigquery, processed: 1024, billed: 1024 },

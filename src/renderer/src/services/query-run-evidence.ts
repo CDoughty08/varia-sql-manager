@@ -4,6 +4,7 @@ import { queryHistoryEntryIdPattern } from '../../../shared/query-history'
 import type { RetainedPlansService } from '../plans/RetainedPlansService'
 import { actualPlans, estimatedPlans, retainedPlan, type QueryRunPlan } from './query-run-plans'
 import type { QueryResult, ResultDescriptor } from '../../../shared/contracts'
+import { planStatements, type PlanStatement } from '../../../shared/bigquery/plan'
 import { jobIdSchema, jobLocationSchema, jobProjectSchema } from '../../../shared/bigquery/jobs'
 import { scanGoogleSql } from '../../../shared/googlesql/lexer'
 import { lexSql } from '../../../shared/sql/lexer'
@@ -26,6 +27,8 @@ export interface QueryRunJob { readonly connectionId: string; readonly project: 
 export type QueryRunEvidence = RunSlice & {
   readonly historyId?: string
   readonly plans?: readonly QueryRunPlan[]
+  /** A top-level candidate for a click-only lookup. No stages or promise of availability are retained. */
+  readonly planStatement?: PlanStatement
   readonly parts?: readonly RunPart[]
 } & (
   | { readonly kind: 'select' | 'dml' | 'batch'; readonly completedAt: number; readonly elapsedMs: number }
@@ -65,6 +68,7 @@ interface Dependencies {
   parameterRevision?(id: string): number | undefined
   revealGrid?(tabId: string, entryKey: string, current: () => boolean): boolean
   openJob?(job: QueryRunJob, current: () => boolean): Promise<boolean>
+  openJobPlan?(job: QueryRunJob, statement: PlanStatement, current: () => boolean): Promise<boolean>
 }
 
 interface Origin {
@@ -683,6 +687,8 @@ export class QueryRunEvidenceService implements Disposable {
     const parent: QueryRunJob | undefined = big && job && proof.jobVerified && job.location && jobLocationSchema.safeParse(job.location).success
       ? { connectionId: o.connectionId, project: job.project, location: job.location, jobId: job.jobId, statement: job.statementType,
           ...proof.kind === 'batch' ? { script: true } : {} } : undefined
+    const planStatement = parent && proof.kind !== 'batch' && job && !job.cacheHit
+      ? planStatements.find(kind => kind === job.statementType) : undefined
     const retained: ResultSetEntry[] = []
     const schemaEnd = schemaTerminators(o.provider, source)
     const observe = (set: ResultDescriptor | undefined, receipt: Pick<Part, 'start' | 'end' | 'schema' | 'totalVerified'>, columnsTruncated = false) => {
@@ -716,6 +722,7 @@ export class QueryRunEvidenceService implements Disposable {
       ...identity, ...time, kind: proof.kind, span: { start, end },
       ...plans.length ? { plans } : {},
       ...parent ? { job: parent } : {},
+      ...planStatement ? { planStatement } : {},
       ...proof.kind === 'dml' && count(summary.recordsAffected) ? { affectedRows: summary.recordsAffected } : {},
       ...parts ? { parts, truncated: parts.some(part => part.truncated), returnedRows: total(parts, 'returnedRows'),
         ...parts.some(part => part.cellsTruncated) ? { cellsTruncated: true as const } : {},
@@ -792,6 +799,15 @@ export class QueryRunEvidenceService implements Disposable {
     if (!job || !this.deps.openJob) return false
     const current = () => allowed() && this.current(id, queryId) && this.slice(this.captures.get(id), index)?.job === job
     return current() && await this.deps.openJob(job, current) && current()
+  }
+
+  async openJobPlan(id: string, queryId: string, allowed: () => boolean = () => true): Promise<boolean> {
+    const o = this.captures.get(id)
+    const { job, planStatement } = o?.value ?? {}
+    if (!o || !job || job.script || job.parentJobId !== undefined || !planStatement || !this.deps.openJobPlan) return false
+    const current = () => allowed() && this.current(id, queryId) && this.captures.get(id) === o
+      && o.value?.job === job && o.value.planStatement === planStatement
+    return current() && await this.deps.openJobPlan(job, planStatement, current) && current()
   }
 
   async openHistory(id: string, queryId: string, allowed: () => boolean): Promise<boolean> {

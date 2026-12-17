@@ -132,7 +132,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: {
     openHistory: vi.fn(async (_tab: string, _queryId: string, allowed: () => boolean) => allowed()),
     executionContext: () => connectionId && { current: () => true, request: { session: 'initial', schema: false } },
     current: (id: string, query: string) => id === tab && query === run?.queryId,
-    openJob: vi.fn(openRun), openGrid: vi.fn(openRun),
+    openJob: vi.fn(openRun), openJobPlan: vi.fn(openRun), openGrid: vi.fn(openRun),
     subscribe: (listener: (id: string) => void) => runChanged.subscribe(() => listener(tab))
   }
   const publishRun = (next?: QueryRunEvidence) => { run = next; runChanged.notify() }
@@ -600,6 +600,68 @@ it('retires an older Run resolution when a history lookup starts without switchi
   expect(runs.openHistory.mock.calls[0][2]()).toBe(true)
   expect(controller.runReview.getSnapshot()).toBeUndefined()
   expect(queries.execute).not.toHaveBeenCalled()
+})
+
+it.each(['unchanged', 'reveal', 'hold', 'Run', 'Preview CTE'])('rechecks a delayed Check plan before navigating (%s)', async next => {
+  const sample = cteSample()
+  const review = next === 'Run' || next === 'Preview CTE'
+  const { controller, slot, doc, editor, runs, publishRun, quickInput, queries, notify } = fixture({
+    'textEditor.queryHints.defaultMode': 'off', 'textEditor.queryHints.viewPlan.mode': review ? 'always' : 'onDemand',
+    'textEditor.queryHints.duration.mode': 'always', 'textEditor.queryHints.hold': 'ctrlAlt',
+    'textEditor.queryHints.run.mode': next === 'Run' ? 'always' : 'off', 'textEditor.queryHints.run.readsOnly': false,
+    'textEditor.queryHints.ctePreview.mode': next === 'Preview CTE' ? 'always' : 'off'
+  }, 1, { ...sample, connected: true })
+  doc.provider = 'bigquery'
+  editor.setPosition({ lineNumber: 1, column: 12 })
+  slot.setVisible(true)
+  publishRun({ queryId: 'one', provider: 'bigquery', kind: 'select', span: { start: 0, end: sample.text.length },
+    completedAt: Date.now(), elapsedMs: 42, truncated: false, planStatement: 'SELECT',
+    job: { connectionId: doc.connectionId!, project: 'sales-demo', location: 'US', jobId: 'job' } })
+  const hold = new KeyboardEvent('keydown', { key: 'Alt', altKey: true, ctrlKey: true })
+  vi.spyOn(hold, 'getModifierState').mockImplementation(key => key === 'Alt' || key === 'Control')
+  if (next === 'hold') controller.handleKeyDown(hold)
+  else if (!review) controller.toggleReveal(tab)
+  await tick(450)
+  const choose = (label: string) => {
+    expect(controller.inspect(tab)).toBe(true)
+    const index = quickInput.getSnapshot().rows.findIndex(row => row.item.label === label)
+    expect(index).toBeGreaterThanOrEqual(0)
+    quickInput.accept(index)
+  }
+  const pending = deferred<void>(), navigate = vi.fn()
+  runs.openJobPlan.mockImplementationOnce(async (_tab, _query, allowed) => {
+    await pending.promise
+    if (!allowed()) return false
+    navigate()
+    return true
+  })
+  choose('Check plan')
+  expect(runs.openJobPlan.mock.calls[0][2]()).toBe(true)
+  if (review) {
+    choose(next === 'Run' ? 'Run this statement' : 'Preview CTE c')
+    await tick()
+    expect(controller.runReview.getSnapshot()?.title).toBe(next === 'Run' ? 'Review SELECT' : 'Preview CTE c')
+    expect(runs.openJobPlan.mock.calls[0][2]()).toBe(false)
+    controller.runReview.cancel()
+  } else if (next === 'hold') {
+    controller.handleKeyUp(new KeyboardEvent('keyup', { key: 'Alt' }))
+    expect(controller.isRevealed(tab)).toBe(false)
+    controller.handleKeyDown(hold)
+  } else if (next === 'reveal') {
+    controller.toggleReveal(tab)
+    expect(controller.isRevealed(tab)).toBe(false)
+    controller.toggleReveal(tab)
+  }
+  await tick(450)
+  // The same receipt, caret and visibility have returned, even after cancelling a newer review.
+  expect(controller.isRevealed(tab)).toBe(!review)
+  expect(controller.runReview.getSnapshot()).toBeUndefined()
+  pending.resolve()
+  await expect(runs.openJobPlan.mock.results[0].value).resolves.toBe(next === 'unchanged')
+  await tick()
+  expect(navigate).toHaveBeenCalledTimes(next === 'unchanged' ? 1 : 0)
+  expect(queries.execute).not.toHaveBeenCalled()
+  expect(notify).not.toHaveBeenCalled()
 })
 
 it('retires a resolving Run even when a newer Preview CTE is cancelled at the same caret', async () => {

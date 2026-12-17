@@ -6,7 +6,7 @@ import type { QueryHintsResult } from '../../../shared/query-hints/ipc'
 import { describeLimits } from '../../../shared/query-hints/describe'
 import { requestsHint, resolveHintMode, showsHint, type HintView } from '../../../shared/query-hints/visibility'
 import type { SettingsValues } from '../../../shared/settings/catalog'
-import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, supportsActiveHint as supportsHint, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
+import { activeHintIds, activeHintSettings, hintModeKey, hintModeLabels, supportsActiveHint, type ActiveHintId, type HintMode } from '../../../shared/settings/query-hints'
 import { Emitter } from '../core/events'
 import type { KeyDownEvent } from '../core/keybindings'
 import type { Disposable } from '../core/types'
@@ -818,6 +818,7 @@ export class QueryHintController implements Disposable {
       positionAt: offset => model.getPositionAt(offset),
       action: (kind, target) => actions.push(async () => {
         if (runs.evidence(id, model) !== run) return
+        const jobPlan = kind === 'viewPlan' && run.provider === 'bigquery'
         const action = { id, kind }
         this.runAction = action
         const mode = this.mode(id, kind), revision = settings.getSnapshot().revision
@@ -828,8 +829,9 @@ export class QueryHintController implements Disposable {
         const ownsClick = () => action === this.runAction && slot.navigationRevision === navigationRevision
         const allowed = () => ownsClick() && !this.disposed && !this.isMuted(id) && this.mode(id, kind) === mode &&
           settings.getSnapshot().revision === revision && !model.isDisposed() && model.getVersionId() === version &&
-          (!slot.binding || slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
-            this.view(slot, binding).reveal === view.reveal && samePosition())
+          (slot.binding ? slot.binding === binding && sameBinding(binding, this.binding(slot)) &&
+            this.view(slot, binding).reveal === view.reveal && samePosition()
+            : !jobPlan || this.deps.documents.getSnapshot().activeId !== id)
         if (kind === 'viewResults' && run.kind === 'batch' && target === undefined) {
           if (allowed()) this.pickBatchResult(slot, binding, runs, run, ownsClick)
           return
@@ -840,11 +842,13 @@ export class QueryHintController implements Disposable {
           let opened = false
           try {
             if (kind === 'viewHistory') opened = await runs.openHistory(id, run.queryId, allowed)
+            else if (jobPlan) opened = await runs.openJobPlan(id, run.queryId, allowed)
             else if (kind === 'viewPlan') opened = typeof target === 'string' && runs.openPlan(id, run.queryId, target, allowed)
             else opened = await (kind === 'viewResults' ? runs.openGrid(id, run.queryId, allowed, ...args) : runs.openJob(id, run.queryId, allowed, ...args))
           } catch { /* Never expose an underlying provider message or identifiers. */ }
+          // Only the BigQuery plan viewer can distinguish a dismissed lookup from an unavailable plan.
           // History reports expiry even when timing or results are still available.
-          if (!opened && allowed() && this.deps.documents.getSnapshot().activeId === id && runs.current(id, run.queryId) &&
+          if (!opened && !jobPlan && allowed() && this.deps.documents.getSnapshot().activeId === id && runs.current(id, run.queryId) &&
             (kind !== 'viewHistory' || runs.evidence(id, model)?.historyId === run.historyId)) this.deps.notifications.notify({ severity: 'info',
             message: kind === 'viewHistory' ? 'Could not open this query history entry. Try again.'
               : kind === 'viewPlan' ? 'This plan is unavailable. Close any active Plan History comparison and try again.'
@@ -1104,7 +1108,7 @@ export class QueryHintController implements Disposable {
 
   setMode(id: string, hint: ActiveHintId, mode: HintMode) {
     const slot = this.target(id)
-    if (!slot?.binding || !activeHintIds.includes(hint) || !supportsHint(hint, slot.binding.provider) || !Object.hasOwn(hintModeLabels, mode)) return false
+    if (!slot?.binding || !activeHintIds.includes(hint) || !supportsActiveHint(hint, slot.binding.provider) || !Object.hasOwn(hintModeLabels, mode)) return false
     const tab = this.tab(slot.binding)
     if (hint === 'ctePreview' && mode !== this.mode(id, hint)) tab.cteRevision = (tab.cteRevision ?? 0) + 1
     if (hint === 'run' && this.mode(id, hint) !== mode) tab.runRevision++
@@ -1133,7 +1137,7 @@ export class QueryHintController implements Disposable {
     const slot = this.target(id)
     if (!slot) return false
     if (!hint) return this.pickKind(slot, 'Configure query hint', selected => this.configure(id, selected))
-    if (!slot.binding || !activeHintIds.includes(hint) || !supportsHint(hint, slot.binding.provider)) return false
+    if (!slot.binding || !activeHintIds.includes(hint) || !supportsActiveHint(hint, slot.binding.provider)) return false
     this.deps.settings.openDialog(undefined, hintModeKey(hint))
     return true
   }
@@ -1182,7 +1186,7 @@ export class QueryHintController implements Disposable {
   private pickKind(slot: Slot, title: string, choose: (id: ActiveHintId) => void) {
     const provider = slot.binding?.provider
     if (!provider) return false
-    const items = activeHintIds.filter(id => supportsHint(id, provider)).map(id => ({
+    const items = activeHintIds.filter(id => supportsActiveHint(id, provider)).map(id => ({
       id, label: queryHintCatalog[id].label, description: queryHintSample(id, provider)
     }))
     return this.pick(slot, title, items, choose)

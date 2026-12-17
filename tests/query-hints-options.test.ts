@@ -9,6 +9,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import OptionsDialog from '../src/renderer/src/settings/OptionsDialog'
 import { SettingsService } from '../src/renderer/src/settings/SettingsService'
 import { editOptions, followOptions, optionsWrite, startOptionsEdit } from '../src/renderer/src/settings/options-edit'
+import { queryHintSample } from '../src/shared/query-hints/catalog'
 import { defaultSettings, settingKeys, type SettingKey, type SettingsValues } from '../src/shared/settings/catalog'
 import { activeHintIds, activeHintSettings, type ActiveHintKey } from '../src/shared/settings/query-hints'
 import { guardedSettingsPatchSchema, SettingsConflictError, settingsPatchSchema, type SettingsExpected, type SettingsPatch, type SettingsState } from '../src/shared/settings/schema'
@@ -25,7 +26,7 @@ const size = 'textEditor.sql.tabSize'
 it('registers the working projection and inspection controls and no future settings', () => {
   expectTypeOf<Extract<SettingKey, `textEditor.queryHints.${string}`>>().toEqualTypeOf<ActiveHintKey>()
   expectTypeOf<SettingsValues[typeof output]>().toEqualTypeOf<'inherit' | 'off' | 'smart' | 'onDemand' | 'statement' | 'always'>()
-  expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.viewPlan.bigquery.mode' | 'textEditor.queryHints.viewPlan.children'>>().toBeNever()
+  expectTypeOf<Extract<SettingKey, 'textEditor.queryHints.viewPlan.children'>>().toBeNever()
   expect(settingsPatchSchema.safeParse({ 'textEditor.queryHints.nullability.states': 'changed' }).success).toBe(true)
   expect(defaultSettings['textEditor.queryHints.nullability.states']).toBe('nullable')
   expect(activeHintIds).toEqual(['outputType', 'nullability', 'ordinal', 'insertTarget', 'setMapping', 'trace', 'lineage', 'starCount', 'starPreview', 'starAction', 'argument', 'relationship', 'partialKey', 'implicitConversion', 'narrowing',
@@ -43,7 +44,7 @@ it('registers the working projection and inspection controls and no future setti
   for (const value of [-1, 0, 1, 8, 9, 1.5]) {
     expect(settingsPatchSchema.safeParse({ [depth]: value }).success).toBe(Number.isInteger(value) && value >= 0 && value <= 8)
   }
-  for (const key of ['viewPlan.bigquery.mode', 'viewPlan.children', 'viewPlan.showJobId', 'objectIndexes.bigquery.mode']) {
+  for (const key of ['viewPlan.children', 'objectIndexes.bigquery.mode']) {
     expect(settingsPatchSchema.safeParse({ ['textEditor.queryHints.' + key]: true }).success).toBe(false)
     expect(Object.hasOwn(defaultSettings, 'textEditor.queryHints.' + key)).toBe(false)
   }
@@ -57,6 +58,12 @@ it('registers the working projection and inspection controls and no future setti
   expect(defaultSettings['textEditor.queryHints.defaultMode']).toBe('smart')
   expect(defaultSettings['textEditor.queryHints.viewHistory.includeBatch']).toBe(false)
   expect(defaultSettings['textEditor.queryHints.viewPlan.kind']).toBe('both')
+  expect(defaultSettings['textEditor.queryHints.viewPlan.bigquery.mode']).toBe('inherit')
+  expect(defaultSettings['textEditor.queryHints.viewPlan.showJobId']).toBe(false)
+  expect(queryHintSample('viewPlan', 'sqlserver')).toBe('View actual plan')
+  expect(queryHintSample('viewPlan', 'bigquery')).toBe('Check plan')
+  expect(activeHintSettings.definitions.find(def => def.key === 'textEditor.queryHints.viewPlan.showJobId')?.description)
+    .toContain('Check plan · job_123')
 })
 
 it('guards all keys in a mixed save from first touch, including unfinished numbers, and skips session fallbacks', () => {

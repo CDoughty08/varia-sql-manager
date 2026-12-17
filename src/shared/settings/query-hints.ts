@@ -85,6 +85,8 @@ const help: Record<string, string> = {
   hover: 'Show details when the pointer rests on a hint.',
   hideCaret: 'Keep the line containing the text cursor clear of hints.',
   hideEditing: 'Temporarily hide hints during edits.',
+  'viewPlan.mode': 'Open a retained SQL Server plan or check the matching BigQuery job for execution stages. Check plan reads job metadata on demand. Some jobs have no stages.',
+  'viewPlan.showJobId': 'Include the BigQuery job ID in the plan link independently of the View job label.',
   mode: 'Inherit uses the general visibility setting unless a provider overrides it.',
   scope: 'Narrow the eligible sites. Selection shows nothing when there is no selection.',
   'run.scope': 'Show Run on all eligible statements or only the current one. Clear any selection to use Run.',
@@ -178,7 +180,8 @@ export function makeHintSettings<const I extends QueryHintId, const Excluded ext
     const label = hint ? `${hint.label} · ${control.label}` : control.label
     const option = key.split('.').at(-1)!
     const guidance = provider ? pageDescriptions[provider] : (id && help[`${id}.${option}`]) || help[option]
-    const sample = id === 'outputType' && option === 'depth' ? '[ARRAY<STRUCT<INT64>>]' : id && queryHintSample(id, provider)
+    const sample = id === 'viewPlan' && option === 'showJobId' ? queryHintSample(id, 'bigquery') + ' · job_123'
+      : id === 'outputType' && option === 'depth' ? '[ARRAY<STRUCT<INT64>>]' : id && queryHintSample(id, provider)
     const description = `${guidance ?? label + ' in the query editor.'}${sample ? ' The editor can show ' + sample + '.' : ''}`
     const group = provider ? 'Visibility overrides' : hint?.label
     const title = provider ? `${pages[provider]} · ${label}` : undefined
@@ -230,11 +233,11 @@ export const activeHintIds = ['outputType', 'nullability', 'ordinal', 'insertTar
 export type ActiveHintId = typeof activeHintIds[number]
 export const activeHintSettings = makeHintSettings(activeHintIds, [
   'textEditor.queryHints.describeSchema.scope',
-  'textEditor.queryHints.viewPlan.bigquery.mode', 'textEditor.queryHints.viewPlan.children',
-  'textEditor.queryHints.viewPlan.showJobId',
+  'textEditor.queryHints.viewPlan.children',
   'textEditor.queryHints.appearance.hideEditing',
   'textEditor.queryHints.trace.priority'
 ])
+
 export function supportsActiveHint(id: ActiveHintId, provider: ProviderId) {
   return supportsHint(id, provider) && Object.hasOwn(activeHintSettings.defaults, hintModeKey(id, provider))
 }

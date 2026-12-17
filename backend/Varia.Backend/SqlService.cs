@@ -768,7 +768,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "bigquery.properties" => await bigQuery.PropertiesAsync(Read<BigQueryPropertiesArgs>(parameters, json), Token(context)),
         "bigquery.jobs.get" => await bigQuery.JobDetailsAsync(Read<BigQueryJobArgs>(parameters, json), Token(context)),
         "bigquery.jobs.cancel" => await bigQuery.CancelHistoryJobAsync(Read<BigQueryJobArgs>(parameters, json), Token(context)),
-        "bigquery.jobs.plan" => await bigQuery.JobPlanAsync(Read<BigQueryJobArgs>(parameters, json), Token(context)),
+        "bigquery.jobs.plan" => await bigQuery.JobPlanAsync(Read<BigQueryJobPlanArgs>(parameters, json), Token(context)),
         "bigquery.copyToTable" => await BigQueryCopyToTableAsync(Read<BigQueryCopyToTableArgs>(parameters, json), context),
         "bigquery.windowedProfile" => await BigQueryWindowedProfileAsync(Read<BigQueryWindowedProfileArgs>(parameters, json), Token(context)),
         "bigquery.resetSessionDefaults" => await ResetSessionDefaultsAsync(Read<BigQueryResetDefaultsArgs>(parameters, json), Token(context)),

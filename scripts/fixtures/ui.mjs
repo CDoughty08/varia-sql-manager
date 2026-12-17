@@ -637,6 +637,7 @@ export const queryHintLabels = scope => editorViewLines(scope).locator('.query-h
 const traceStyles = { background: '.query-hint-trace-background', outline: '.query-hint-trace-outline', underline: '.query-hint-trace-underline' }
 export const queryTraceHighlights = (scope, style) => editorSurface(scope).locator(traceStyles[style])
 export const queryHintActions = scope => editorSurface(scope).locator('.query-hint-action')
+export const queryHintPlan = page => page.locator('[data-bq-plan-tab]').getByTestId('bq-plan-viewer')
 export function queryHintParameter(page) {
   const dialog = page.getByRole('dialog', { name: 'BigQuery Query Parameters', exact: true })
   return {

@@ -41,7 +41,7 @@ export const queryHintCatalog = {
   rowCount: { ...statement, topic: 'reviewExecution', label: 'Row count', sample: '120 rows returned' },
   viewResults: { ...statement, topic: 'reviewExecution', label: 'View results', sample: 'View results' },
   viewHistory: { ...statement, topic: 'reviewExecution', label: 'View query history', sample: 'View in history' },
-  viewPlan: { ...statement, topic: 'reviewExecution', label: 'View execution plan', sample: 'View plan' },
+  viewPlan: { ...statement, topic: 'reviewExecution', label: 'View execution plan', sample: 'View actual plan' },
   viewJob: { ...statement, topic: 'reviewExecution', providers: bigQueryOnly, label: 'View BigQuery job', sample: 'View job' },
   cteColumns: { ...statement, topic: 'exploreSchema', label: 'CTE column count', sample: 'sales · 4 columns' },
   cteReferences: { ...statement, topic: 'exploreSchema', label: 'CTE references', sample: 'sales · 2 references' },
@@ -63,6 +63,7 @@ export const queryHintCatalog = {
 export type QueryHintId = keyof typeof queryHintCatalog
 export function queryHintSample(id: QueryHintId, provider?: ProviderId): string {
   if (provider === 'bigquery') {
+    if (id === 'viewPlan') return 'Check plan'
     if (id.startsWith('temp')) return queryHintCatalog[id].sample.replace(/^#/, '')
     if (id === 'outputType') return '[INT64]'
     if (id === 'relationship') return '[Unenforced FK · o → c]'

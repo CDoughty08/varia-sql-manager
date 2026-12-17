@@ -17,7 +17,8 @@ export function runOptions(values: SettingsValues, view: HintView) {
   const allowed = (id: RunHint | 'outputType' | 'nullability') => resolveHintMode(values, id, view).mode !== 'off'
   const schema = values['textEditor.queryHints.resultSchema'] && (allowed('outputType') || allowed('nullability'))
   const counts = values['textEditor.queryHints.rowCount.returned'] || values['textEditor.queryHints.rowCount.affected']
-  return { enabled: schema || runHints.some(id => id !== 'viewPlan' && (id !== 'rowCount' || counts) &&
+  // SQL Server plans use the retained plan links below. Only BigQuery needs a receipt for a plan lookup.
+  return { enabled: schema || runHints.some(id => (id !== 'viewPlan' || view.provider === 'bigquery') && (id !== 'rowCount' || counts) &&
     (id !== 'viewHistory' || values['environment.queryHistory.enabled']) && allowed(id)), schema }
 }
 
@@ -186,10 +187,14 @@ function sliceLabels(run: QueryRunEvidence | RunPart, context: RunPresentation, 
         prefix + 'Open this retained ' + plan.kind + ' plan in Plan History' + where, plan.id)
     }
   }
-  if (run.provider === 'bigquery' && run.job && visible('viewJob')) {
+  if (run.provider === 'bigquery' && run.job) {
     const id = run.job.jobId
-    const suffix = settings['textEditor.queryHints.viewJob.showJobId'] ? ' · ' + (id.length <= 96 ? id : id.slice(0, 72) + '…' + id.slice(-16)) : ''
-    add('viewJob', (detailed('viewJob') ? 'View BigQuery job' : 'View job') + suffix, 'Open this execution in Job History')
+    const suffix = ' · ' + (id.length <= 96 ? id : id.slice(0, 72) + '…' + id.slice(-16))
+    if (visible('viewJob')) add('viewJob', (detailed('viewJob') ? 'View BigQuery job' : 'View job')
+      + (settings['textEditor.queryHints.viewJob.showJobId'] ? suffix : ''), 'Open this execution in Job History')
+    if (!batch && index === undefined && 'planStatement' in run && run.planStatement && visible('viewPlan'))
+      add('viewPlan', (detailed('viewPlan') ? 'Check BigQuery plan' : 'Check plan')
+        + (settings['textEditor.queryHints.viewPlan.showJobId'] ? suffix : ''), 'Fetch stages for this job if BigQuery recorded a plan')
   }
   return labels
 }

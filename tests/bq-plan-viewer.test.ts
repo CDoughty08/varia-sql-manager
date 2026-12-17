@@ -13,6 +13,7 @@ import {
 import {
   buildTimeTravelCloneSql, buildTimeTravelQuerySql, validateCloneDestination, validateTimeTravelTimestamp
 } from '../src/shared/bigquery/time-travel'
+import type { VariaApi } from '../src/shared/contracts'
 import { requestSchemas } from '../src/main/validation'
 import { baselineRequestFor, ownedBigQueryResultFor } from '../src/main/backend/results-port'
 import { cancellableRequests } from '../src/main/backend/renderer-requests'
@@ -23,6 +24,7 @@ import BigQueryPlanViewer, {
   estimateBigQueryPlanBytes, getBigQueryPlanCacheBytes, getBigQueryPlanCacheCount
 } from '../src/renderer/src/bigquery/BigQueryPlanViewer'
 import { bigQueryPlanCacheKey, writeBigQueryPlanCache } from '../src/renderer/src/bigquery/BigQueryPlanCache'
+import BigQueryPlanDocument from '../src/renderer/src/bigquery/BigQueryPlanDocument'
 import { BigQueryPlanService } from '../src/renderer/src/bigquery/BigQueryPlanService'
 import { BigQuerySpendService } from '../src/renderer/src/bigquery/BigQuerySpendService'
 import { SaveToTableDialogContent, isProductionEnvironment } from '../src/renderer/src/bigquery/SaveToTableDialog'
@@ -86,6 +88,26 @@ afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
 })
+
+function planDocuments() {
+  let activeId = 'query', serial = 0
+  const listeners = new Set<() => void>()
+  const activate = vi.fn((id: string) => {
+    activeId = id
+    for (const f of listeners) f()
+  })
+  return {
+    getSnapshot: () => ({ activeId }),
+    subscribe(f: () => void) { listeners.add(f); return () => { listeners.delete(f) } },
+    registerProvider: () => ({ dispose: vi.fn() }),
+    openCustom: vi.fn(() => {
+      const id = 'tab-' + ++serial
+      activate(id)
+      return { id } as never
+    }),
+    activate
+  }
+}
 
 async function mount(ui: ReactNode, overrides: Partial<Workbench> = {}) {
   const host = document.createElement('div')
@@ -505,16 +527,168 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     expect(zoomInBtn.disabled).toBe(true)
   })
 
+  it('opens an exact own statement plan only on click and resets a previously selected child without widening scope', async () => {
+    const connectionId = crypto.randomUUID(), { project, jobId } = samplePlan
+    const job = { connectionId, project, jobId, location: 'US' }
+    const params = { connectionId, jobId, location: job.location, statement: 'SELECT', allUsers: false }
+    expect(bigQueryJobPlanParamsSchema.safeParse(params).success).toBe(true)
+    for (const patch of [{ allUsers: true }, { location: undefined }, { statement: 'SCRIPT' }]) {
+      expect(bigQueryJobPlanParamsSchema.safeParse({ ...params, ...patch }).success).toBe(false)
+    }
+    const bigQueryJobPlan = vi.fn(async () => ({ ok: true as const, value: samplePlan }))
+    const documents = planDocuments(), focus = vi.fn()
+    const revealDocument = vi.fn((id: string) => expect(documents.getSnapshot().activeId).toBe(id))
+    const bigQueryPlans = new BigQueryPlanService(documents, { api: { bigQueryJobPlan }, focus, revealDocument })
+    cleanups.push(() => bigQueryPlans.dispose())
+    const all = bigQueryPlans.open({ ...job, allUsers: true })
+    const own = bigQueryPlans.open(job)
+    expect(all).not.toBe(own)
+    expect(bigQueryPlans.open({ ...job, location: 'EU' })).not.toBe(own)
+    expect(bigQueryPlans.open({ ...job, connectionId: crypto.randomUUID() })).not.toBe(own)
+    expect(bigQueryPlans.open({ ...job, allUsers: false })).toBe(own)
+    writeBigQueryPlanCache(bigQueryPlanCacheKey(connectionId, jobId, 'US'), connectionId, {
+      ...samplePlan, statementType: 'SCRIPT', stages: [], childJobs: [{ jobId: 'child', location: 'US', state: 'done' }]
+    })
+    writeBigQueryPlanCache(bigQueryPlanCacheKey(connectionId, 'child', 'US'), connectionId, {
+      ...samplePlan, jobId: 'child', stages: [{ ...sampleStages[0], name: 'Old child' }]
+    })
+    // Supply the regular viewer with an API so it can read its own (non-strict) script cache.
+    vi.stubGlobal('varia', { bigQueryJobPlan })
+    cleanups.push(() => vi.unstubAllGlobals())
+    const ui = createElement(BigQueryPlanDocument, { documentId: own })
+    const { host } = await mount(ui, { bigQueryPlans })
+    await act(async () => { host.querySelector<HTMLButtonElement>('.bq-plan-child-btn')!.click() })
+    expect(host.textContent).toContain('Old child')
+    expect(bigQueryJobPlan).not.toHaveBeenCalled()
+    documents.activate('query')
+    await act(async () => { expect(await bigQueryPlans.openOwnPlan(job, 'SELECT', () => true)).toBe(true) })
+    expect(bigQueryJobPlan).toHaveBeenCalledTimes(1)
+    expect(bigQueryJobPlan).toHaveBeenCalledWith(params)
+    expect(documents.activate).toHaveBeenLastCalledWith(own)
+    expect(revealDocument).toHaveBeenCalledExactlyOnceWith(own)
+    expect(revealDocument).toHaveBeenCalledBefore(focus)
+    expect(focus).toHaveBeenCalledWith(own, expect.any(Function))
+    expect(bigQueryPlans.get(all)?.reveal).toBeUndefined()
+    expect(host.querySelector('.bq-plan-child-picker')).toBeNull()
+    expect(host.textContent).not.toContain('Old child')
+    // A statement snapshot can only be refreshed through a new Check plan action.
+    const reload = host.querySelector<HTMLButtonElement>('button[aria-label="Reload query plan"]')!
+    expect(reload.disabled).toBe(true)
+    await act(async () => { reload.click() })
+    expect(host.textContent).toContain('S00: Input')
+    expect((await mount(ui, { bigQueryPlans })).host.textContent).toContain('S00: Input')
+    clearBigQueryPlanCacheForConnection(connectionId)
+    expect((await mount(ui, { bigQueryPlans })).host.textContent).toContain('Plan no longer cached')
+    expect(bigQueryJobPlan).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects absent, mismatched, child, stale and superseded plans without opening tabs or populating the cache', async () => {
+    const job = { connectionId: crypto.randomUUID(), project: samplePlan.project, jobId: samplePlan.jobId, location: 'US' }
+    const documents = planDocuments()
+    const { openCustom } = documents
+    const bigQueryJobPlan = vi.fn<VariaApi['bigQueryJobPlan']>(async () => ({ ok: true, value: samplePlan }))
+    const unavailable = vi.fn()
+    const service = new BigQueryPlanService(documents, { api: { bigQueryJobPlan }, unavailable })
+    expect(await service.openOwnPlan(job, 'SELECT', () => false)).toBe(false)
+    expect(unavailable).not.toHaveBeenCalled()
+    expect(bigQueryJobPlan).not.toHaveBeenCalled()
+    bigQueryJobPlan.mockResolvedValueOnce({ ok: false, error: 'private provider error' })
+    expect(await service.openOwnPlan(job, 'SELECT', () => true)).toBe(false)
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith()
+    bigQueryJobPlan.mockRejectedValueOnce(new Error('private provider error'))
+    expect(await service.openOwnPlan(job, 'SELECT', () => true)).toBe(false)
+    expect(unavailable).toHaveBeenCalledTimes(2)
+    const bad: Partial<BigQueryJobPlan>[] = [
+      { project: 'other' }, { jobId: 'another' }, { location: 'EU' }, { location: undefined },
+      { statementType: 'INSERT' }, { statementType: 'SCRIPT' }, { statementType: undefined },
+      { state: 'running' }, { error: { message: 'private' } }, { stages: [] }, { cacheHit: true },
+      { numChildJobs: 1 }, { childJobs: [{ jobId: 'child', state: 'done' }] }, { childJobsTruncated: true }
+    ]
+    for (const patch of bad) {
+      bigQueryJobPlan.mockResolvedValueOnce({ ok: true, value: { ...samplePlan, ...patch } })
+      expect(await service.openOwnPlan(job, 'SELECT', () => true)).toBe(false)
+    }
+    expect(unavailable).toHaveBeenCalledTimes(bad.length + 2)
+    unavailable.mockClear()
+    let valid = true
+    const stale = service.openOwnPlan(job, 'SELECT', () => valid)
+    valid = false
+    expect(await stale).toBe(false)
+    expect(openCustom).not.toHaveBeenCalled()
+    expect(getBigQueryPlanCacheCount()).toBe(0)
+    bigQueryJobPlan.mockClear()
+    const first = service.openOwnPlan(job, 'SELECT', () => true)
+    const second = service.openOwnPlan(job, 'SELECT', () => true)
+    expect(bigQueryJobPlan).toHaveBeenCalledOnce()
+    expect(await first).toBe(false)
+    expect(await second).toBe(true)
+    expect(openCustom).toHaveBeenCalledTimes(1)
+    const reveal = service.get('tab-1')!.reveal!
+    expect(service.statementPlan(reveal)).toBe(samplePlan)
+    service.disconnected(job.connectionId)
+    expect(service.statementPlan(reveal)).toBeUndefined()
+    const closed = service.openOwnPlan(job, 'SELECT', () => true)
+    expect(bigQueryJobPlan).toHaveBeenCalledTimes(2)
+    service.dispose()
+    expect(await closed).toBe(false)
+    expect(unavailable).not.toHaveBeenCalled()
+    expect(openCustom).toHaveBeenCalledTimes(1)
+    expect(getBigQueryPlanCacheCount()).toBe(0)
+  })
+
+  it('never coalesces plan reads across different run receipts or statement types', async () => {
+    const job = { connectionId: crypto.randomUUID(), project: samplePlan.project, jobId: samplePlan.jobId, location: 'US' }
+    const documents = planDocuments()
+    const bigQueryJobPlan = vi.fn(async () => ({ ok: true as const, value: samplePlan }))
+    const service = new BigQueryPlanService(documents, { api: { bigQueryJobPlan } })
+    cleanups.push(() => service.dispose())
+    const first = service.openOwnPlan({ ...job }, 'SELECT', () => true)
+    const second = service.openOwnPlan(job, 'SELECT', () => true)
+    const wrong = service.openOwnPlan(job, 'UPDATE', () => true)
+    expect(bigQueryJobPlan).toHaveBeenCalledTimes(3)
+    expect(await Promise.all([first, second, wrong])).toEqual([false, false, false])
+    expect(documents.openCustom).not.toHaveBeenCalled()
+  })
+
+  it.each(['switch back', 'closed', 'disconnected'])('drops a pending own-plan click on dismissal (%s)', async change => {
+    const documents = planDocuments(), focus = vi.fn()
+    const job = { connectionId: crypto.randomUUID(), project: samplePlan.project, jobId: samplePlan.jobId, location: 'US' }
+    const bigQueryJobPlan = vi.fn(async () => ({ ok: true as const, value: samplePlan }))
+    const unavailable = vi.fn()
+    const revealDocument = vi.fn()
+    const service = new BigQueryPlanService(documents, { api: { bigQueryJobPlan }, focus, unavailable, revealDocument })
+    cleanups.push(() => service.dispose())
+    const own = service.open(job)
+    documents.activate('query')
+    const pending = service.openOwnPlan(job, 'SELECT', () => true)
+    if (change === 'switch back') {
+      documents.activate('another query')
+      documents.activate('query')
+    }
+    if (change === 'closed') service.closed(own)
+    if (change === 'disconnected') service.disconnected(job.connectionId)
+    expect(await pending).toBe(false)
+    expect(unavailable).not.toHaveBeenCalled()
+    expect(documents.getSnapshot().activeId).toBe('query')
+    expect(documents.openCustom).toHaveBeenCalledOnce()
+    expect(revealDocument).not.toHaveBeenCalled()
+    expect(focus).not.toHaveBeenCalled()
+    expect(getBigQueryPlanCacheCount()).toBe(0)
+    expect(bigQueryJobPlan).toHaveBeenCalledOnce()
+  })
+
   it('delegates BigQueryPlanService.focus to its focus handler and exposes availableViews / hasBigQueryPlan accurately', () => {
     const focusSpy = vi.fn()
-    const service = new BigQueryPlanService({
-      openCustom: () => ({ id: 'doc_plan_1' }) as never,
-      registerProvider: () => ({ dispose: vi.fn() }),
-      activate: vi.fn()
-    }, { focus: focusSpy })
+    const documents = planDocuments()
+    const service = new BigQueryPlanService(documents, { focus: focusSpy })
     const docId = service.open({ connectionId: 'c1', jobId: 'job_1', location: 'US' })
     service.focus(docId)
-    expect(focusSpy).toHaveBeenCalledWith(docId)
+    expect(focusSpy).toHaveBeenCalledWith(docId, expect.any(Function))
+    const canFocus = focusSpy.mock.calls[0][1]
+    expect(canFocus()).toBe(true)
+    documents.activate('query')
+    documents.activate(docId)
+    expect(canFocus()).toBe(false)
     service.dispose()
 
     const completedBq = { status: 'completed', sets: [], planSets: [], summary: { job: { jobId: 'bq_1' } } } as never

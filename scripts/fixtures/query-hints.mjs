@@ -2,9 +2,9 @@ import { expect } from './smoke.mjs'
 import { conversionSql, cteInput, cteOutput, fullKeySample, googleStarSample, groupedSample, hintBatch, hintInsert, hintJob, hintParameter, hintPositional, hintRead, hintSamples, hintWrite, implicitSample, keySample, importSample, inferenceSample, inspectionSample, namedSample, nestedSample, scopeSample, scriptJob, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus, peekCard,
-  gridCell, hideOutput, liveGrid, messages, movePane, outputPane, pane, queryHintHistory, queryHintPlanHistory, queryHintJobDetails, queryHintJobStatements, resultGrid, resultTab, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryHintParameter, queryTraceHighlights,
+  gridCell, hideOutput, liveGrid, messages, movePane, outputPane, pane, queryHintHistory, queryHintPlanHistory, queryHintPlan, queryHintJobDetails, queryHintJobStatements, resultGrid, resultTab, queryHintActions, queryHintLabels, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryHintParameter, queryTraceHighlights,
   queryRunCost, queryRunReview,
-  quickFixMenu, quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice
+  quickFixMenu, quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice, toasts
 } from './ui.mjs'
 
 const snapshot = page => page.evaluate(() => window.__variaQueryHints.snapshot())
@@ -288,6 +288,9 @@ async function configure(page, application, failures) {
   await ui.control('viewPlan.kind').focus()
   await expect(ui.control('viewPlan.kind')).toHaveValue('both')
   await capture('view-plan')
+  await expect(ui.control('viewPlan.showJobId')).not.toBeChecked()
+  await ui.control('viewPlan.showJobId').focus()
+  await capture('bigquery-plan')
 
   await expect(ui.control('run.mode')).toHaveValue('onDemand')
   await expect(ui.control('run.readsOnly')).toBeChecked()
@@ -342,6 +345,8 @@ async function configure(page, application, failures) {
   await move('bigquery', 'BigQuery overrides')
   await ui.control('outputType.bigquery.mode').selectOption('always')
   await capture('bigquery')
+  await ui.control('viewPlan.bigquery.mode').focus()
+  await capture('bigquery-plan-override')
 
   await move('general', 'General')
   await ui.control('hold').selectOption('ctrlAlt')
@@ -594,6 +599,7 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
   const shows = text => actions.filter({ hasText: text })
   const runs = async () => (await languageCalls('query.execute')).length
   const before = await runs(), jobs = (await languageCalls('bigquery.jobs.get')).length
+  const plans = (await languageCalls('bigquery.jobs.plan')).length
   const execute = async () => {
     await editorTextbox(page).focus()
     await page.keyboard.press('Escape')
@@ -606,7 +612,8 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
   const modes = {
     'lastRun.mode': 'always', 'duration.mode': 'always', 'rowCount.mode': 'always',
     'viewResults.mode': 'always', 'viewJob.mode': 'always', 'appearance.actionCap': 8,
-    'viewHistory.mode': 'always', 'viewPlan.mode': 'always'
+    'viewHistory.mode': 'always', 'viewPlan.mode': big ? 'off' : 'always',
+    ...big ? { 'viewPlan.showJobId': false } : {}
   }
   const recording = async enabled => expect(await page.evaluate(value =>
     window.varia.updateSettings({ 'environment.queryHistory.enabled': value }), enabled)).toMatchObject({ ok: true })
@@ -661,8 +668,12 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     await openPlan('actual')
     await palette(page, 'Include Actual Execution Plan')
   }
+  // On return, run links can precede the new language graph. Inspect only once
+  // the projection is back so its arrival cannot retire an action-only picker.
+  const observedType = big ? 'STRING' : 'varchar(96)'
+  await expect(labels(page).filter({ hasText: observedType })).toBeVisible()
   await palette(page, 'Inspect Query Hints')
-  await expect(option(page, big ? 'STRING' : 'varchar(96)')).toContainText('Execution result')
+  await expect(option(page, observedType)).toContainText('Execution result')
   await quickInput(page).screenshot({ path: imagePath(provider + '-observed') })
   await page.keyboard.press('Escape')
   await expect(quickInput(page)).toBeHidden()
@@ -682,6 +693,47 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     expect(lookups[0].params).toMatchObject({ jobId: hintJob.jobId, location: hintJob.location })
     await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
     await expect(queryHintJobDetails(page)).toBeHidden()
+    await expect(shows('View results')).toBeVisible()
+    await expect(shows('Check plan')).toHaveCount(0)
+
+    // The statement link uses its own settings and a single metadata read, independent of Job History.
+    const saved = (await page.evaluate(() => window.varia.getSettings())).value.values
+    await settings(page, { 'viewJob.mode': 'off', 'viewPlan.mode': 'always', 'viewPlan.priority': 100 })
+    await expect(shows('Check plan')).toBeVisible()
+    await expect(shows('View job')).toHaveCount(0)
+    await expect(shows('Check plan')).not.toContainText(hintJob.jobId)
+    await captureEditor(page, 'bigquery-check-plan')
+    await settings(page, { 'viewPlan.showJobId': true, 'appearance.maxWidth': 500 })
+    await expect(shows('Check plan')).toContainText(hintJob.jobId)
+    await captureEditor(page, 'bigquery-plan-id')
+    expect(await languageCalls('bigquery.jobs.plan')).toHaveLength(plans)
+    await shows('Check plan').click()
+    await expect(queryHintPlan(page)).toContainText(hintJob.jobId)
+    await expect(queryHintPlan(page)).toContainText('S00: Input')
+    await expect(queryHintPlan(page)).toContainText('varia-fake.sales.orders')
+    await queryHintPlan(page).screenshot({ path: imagePath('bigquery-view-plan') })
+    const reads = (await languageCalls('bigquery.jobs.plan')).slice(plans)
+    expect(reads).toHaveLength(1)
+    expect(reads[0].params).toMatchObject({ connectionId, jobId: hintJob.jobId, location: hintJob.location, statement: 'SELECT', allUsers: false })
+    expect(await languageCalls('bigquery.jobs.get')).toHaveLength(jobs + 1)
+    await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
+    await expect(queryHintPlan(page)).toBeHidden()
+    // A second lookup has no stages. Never reopen the prior viewer from cache.
+    await shows('Check plan').click()
+    const unavailable = toasts(page).filter({ hasText: 'No execution plan is available for this BigQuery job.' })
+    await expect(unavailable).toBeVisible()
+    await expect(queryHintPlan(page)).toBeHidden()
+    expect(await languageCalls('bigquery.jobs.plan')).toHaveLength(plans + 2)
+    expect(await languageCalls('bigquery.jobs.get')).toHaveLength(jobs + 1)
+    await page.screenshot({ path: imagePath('bigquery-plan-unavailable') })
+    await unavailable.getByRole('button', { name: 'Dismiss notification', exact: true }).click()
+    await settings(page, {
+      'viewJob.mode': modes['viewJob.mode'], 'viewPlan.mode': 'off', 'viewPlan.showJobId': false,
+      'viewPlan.priority': saved['textEditor.queryHints.viewPlan.priority'],
+      'appearance.maxWidth': saved['textEditor.queryHints.appearance.maxWidth']
+    })
+    await expect(shows('Check plan')).toHaveCount(0)
+    await expect(shows('View job')).toBeVisible()
     await expect(shows('View results')).toBeVisible()
   }
   // Revoking just the schema permission must not discard independent run facts or resurrect metadata.
@@ -716,7 +768,10 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     expect(await languageCalls('plans.estimate')).toHaveLength(estimates + 1)
     if (await outputPane(page).isVisible()) await hide()
   }
-  const batch = { 'duration.includeBatch': true, 'viewResults.includeBatch': true, 'viewHistory.includeBatch': true, 'viewJob.children': false }
+  const batch = {
+    'duration.includeBatch': true, 'viewResults.includeBatch': true, 'viewHistory.includeBatch': true, 'viewJob.children': false,
+    ...big ? { 'viewPlan.mode': 'always' } : {}
+  }
   // A restored half-width editor folds script history and child jobs into overflow. Make room to test
   // the children setting independently of how many buttons the editor can fit.
   await recording(true)
@@ -732,12 +787,16 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
   if (big) {
     await expect(shows('Script · View job')).toBeVisible()
     await expect(queryHintOverflow(page)).toHaveCount(0)
+    await expect(shows('Check plan')).toHaveCount(0)
     await expect(shows('Result 1 · View job')).toHaveCount(0)
     await expect(shows('Result 2 · View job')).toHaveCount(0)
     await settings(page, { 'viewJob.children': true })
     await expect(shows('Result 1 · View job')).toBeVisible()
     await expect(shows('Result 2 · View job')).toBeVisible()
     await expect(queryHintOverflow(page)).toHaveCount(0)
+    // Neither the script nor its children have an independently verified plan statement.
+    await expect(shows('Check plan')).toHaveCount(0)
+    expect(await languageCalls('bigquery.jobs.plan')).toHaveLength(plans + 2)
   }
   const historyLink = group + ' · View in history'
   await expect(shows(historyLink)).toBeVisible()
@@ -787,6 +846,7 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     await expect(gridCell(grid, 1, 1)).toHaveCount(0)
     await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
     await expect(queryHintJobDetails(page)).toBeHidden()
+    expect(await languageCalls('bigquery.jobs.plan')).toHaveLength(plans + 2)
   }
   await settings(page, { enabled: false, resultSchema: null, ...Object.fromEntries(Object.keys({ ...modes, ...batch }).map(key => [key, null])) })
   await expect(actions).toHaveCount(0)
