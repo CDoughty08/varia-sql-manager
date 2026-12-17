@@ -265,6 +265,9 @@ export interface ObjectIndexParams {
    *  on; absent leaves the limit as it is. Lowering it via explorer.index.setMemoryLimit evicts cold-backed tiers at once when
    *  saving is on, and drops nothing held while running store-less. */
   readonly memoryLimitMiB?: number
+  /** BigQuery only: leave out tables made to expire within 24 hours of their creation (objectExplorer.search.bigQuerySkipShortLived),
+   *  for the whole backend from this build on; absent leaves it as it is (on until a build says otherwise). */
+  readonly skipShortLived?: boolean
 }
 /** `agent`: SQL Server Agent's objects were left out, not the database named (msdb, where they are read). `ssis`: SSIS Catalog's
  *  objects were left out, not the database named (SSISDB, where they are read). `project`: a BigQuery dataset's project
@@ -333,6 +336,8 @@ export interface ObjectIndexStatus {
   readonly leftOutCauses?: readonly ObjectIndexLeftOutCause[]
   /** Store-level problem affecting the saved index across connections (absent when saving normally or off by choice/platform). */
   readonly storeState?: ObjectIndexStoreState
+  /** BigQuery: short-lived tables the held datasets' last listings left out by Options' choice, not for want of room (absent when zero). */
+  readonly shortLivedLeftOut?: number
 }
 export interface ObjectIndexResult { readonly status: ObjectIndexStatus; readonly elapsedMs: number }
 /** explorer.indexStatus: what a connection's index holds now, without building or searching. */
@@ -572,7 +577,8 @@ export const objectIndexParamsSchema = z.object({
     locations: z.array(bigQueryIndexLocationSchema).min(1).max(bigQueryBulkLocations), maximumBytesBilled: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
     budgetBytes: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
   }).strict().optional(),
-  memoryLimitMiB: z.number().int().min(objectSearchLimits.memoryMiB.min).max(objectSearchLimits.memoryMiB.max).optional()
+  memoryLimitMiB: z.number().int().min(objectSearchLimits.memoryMiB.min).max(objectSearchLimits.memoryMiB.max).optional(),
+  skipShortLived: z.boolean().optional()
 }).strict().refine(value => !(value.scope && value.stale), 'A refresh is scoped or stale-only, not both.')
   .refine(value => (value.database === undefined && value.checkAll === undefined) || (value.stale === true && !(value.database !== undefined && value.checkAll)), 'database or checkAll goes with stale, not both.')
   .refine(value => !value.missingOnly || value.scope !== undefined, 'missingOnly requires a scope.')

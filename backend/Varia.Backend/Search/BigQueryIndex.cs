@@ -171,10 +171,12 @@ internal sealed record BigQueryColumn(string Path, bool Record, string Type, boo
 /// <c>DetailFetch</c>: fetch number taken from the store's counter before the get ran (0 for store-less pre-configure or unlisted).
 /// <c>Unconfirmed</c>: kept carried detail after a failed/throttled get, or put back by <c>Hold</c>; excluded from <c>AllWhole</c> and digest matches.
 /// <c>PutBack</c>: <c>Hold</c> kept an older held detail after a successful get because the fresh one did not fit; waits for free room.
+/// <c>Expires</c>: expiration time returned by the get (0 for none), in memory only: never saved, compared or digested; it keeps a
+/// short-lived table's detail out of the index (<see cref="BigQueryEntries.ShortLived"/>).
 internal sealed record BigQueryDetail(string? Subtype, long? Modified, string? Definition, IReadOnlyList<BigQueryColumn> Columns, long? Rows = null, long? Bytes = null,
     string? Partitioning = null, string? Clustering = null, string? Signature = null, bool ColumnsCut = false, bool DefinitionCut = false, bool Bulk = false, bool Carried = false,
     bool Stale = false, bool TextLeftOut = false, string? Description = null, long Created = 0, long DetailFetch = 0, bool Unconfirmed = false, bool PutBack = false,
-    bool RequirePartitionFilter = false);
+    bool RequirePartitionFilter = false, long Expires = 0);
 
 /// <summary>An object's facts beside its entry, as a reader sees them: when it was created (what a refresh compares), whether pass 2
 /// read it, and what it read. Held packed in <see cref="BigQueryFacts"/>; this is the view <see cref="BigQueryFacts.Of"/> answers.</summary>
@@ -823,16 +825,29 @@ internal static partial class BigQueryEntries
         _ => null
     };
 
+    /// <summary>A short-lived table's longest lifetime: one made to expire sooner than this after it was created is left out.</summary>
+    public const long ShortLivedMs = 24L * 60 * 60 * 1000;
+
+    /// <summary>Whether a table was made to expire less than 24 hours after it was created (a driver's result table, a dbt temporary
+    /// table), from its creation and expiration times alone: never the clock, and never its partitions' expiration.</summary>
+    public static bool ShortLived(long? created, long? expires) => expires is > 0 && created is > 0 && expires.Value - created.Value < ShortLivedMs;
+
     /// <summary>
     /// The dataset's entries in listing order: tables, routines, models. Date-sharded tables (a name ending in a yyyyMMdd date, at least
     /// two with the same prefix, all plain tables) become one entry, their newest shard, carrying the group's prefix, count and range,
-    /// as BigQuery Studio groups them. Names a rule refuses are left out.
+    /// as BigQuery Studio groups them. Names a rule refuses are left out, and with <paramref name="skipShortLived"/> so are short-lived
+    /// tables of every kind (<see cref="ShortLived"/>), before shards are grouped; <paramref name="leftOut"/> counts those.
     /// </summary>
-    public static List<BigQueryEntry> FromListing(BigQueryListing listing)
+    public static List<BigQueryEntry> FromListing(BigQueryListing listing, bool skipShortLived, out int leftOut)
     {
+        leftOut = 0;
         var tables = new List<(TableList.TablesData Item, string Name, (string Kind, string Folder, string? Subtype) Kind)>();
         foreach (var item in listing.Tables)
-            if (item.TableReference?.TableId is { } name && Varia.Backend.BigQuery.BqNames.IsTable(name) && TableKind(item.Type) is { } kind) tables.Add((item, name, kind));
+            if (item.TableReference?.TableId is { } name && Varia.Backend.BigQuery.BqNames.IsTable(name) && TableKind(item.Type) is { } kind)
+            {
+                if (skipShortLived && ShortLived(item.CreationTime, item.ExpirationTime)) leftOut++;
+                else tables.Add((item, name, kind));
+            }
         var groups = new Dictionary<string, List<(string Name, string Date, long Created)>>(StringComparer.Ordinal);
         foreach (var (item, name, kind) in tables)
             if (kind is { Kind: "bqTable", Subtype: null } && Sharded().Match(name) is { Success: true } match && IsDate(match.Groups["date"].Value))
@@ -1066,7 +1081,7 @@ internal static partial class BigQueryEntries
         var bytes = table.NumBytes is >= 0 ? table.NumBytes : null;
         var description = string.IsNullOrEmpty(table.Description) ? null : table.Description;
         return new(subtype, (long?)table.LastModifiedTime, definition, columns, rows, bytes, partitioning, clustering, ColumnsCut: cut, Description: description, Created: table.CreationTime ?? 0,
-            RequirePartitionFilter: table.RequirePartitionFilter == true);
+            RequirePartitionFilter: table.RequirePartitionFilter == true, Expires: table.ExpirationTime ?? 0);
     }
 
     /// <summary>routines.get as a detail: its body and its signature (arguments and return type).</summary>

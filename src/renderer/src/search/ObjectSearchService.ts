@@ -608,6 +608,8 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     // Main pushes limit changes immediately via explorer.index.setMemoryLimit and stamps the current setting onto explorer.index.
     const allProjects = bigQuery ? this.o.settings.get('objectExplorer.search.bigQueryAccessibleProjects') : undefined
     const maxProjects = bigQuery && allProjects !== false ? this.o.settings.get('objectExplorer.search.bigQueryMaxProjects') : undefined
+    // Every BigQuery build carries it, so the backend's one value is the one Options holds now.
+    const skipShortLived = bigQuery ? this.o.settings.get('objectExplorer.search.bigQuerySkipShortLived') : undefined
     const rawStarred = bigQuery ? this.o.starredProjects?.(connectionId) : undefined
     const starredProjects = rawStarred?.length ? [...rawStarred] : undefined
     if (bigQuery && !partial) {
@@ -642,7 +644,8 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
       const liveMemoryLimitMiB = this.o.settings.get('objectExplorer.search.memoryLimitMiB')
       void this.o.api.explorerIndex({
         connectionId, requestId, definitions, memoryLimitMiB: liveMemoryLimitMiB,
-        ...allProjects !== undefined ? { allProjects } : {}, ...maxProjects !== undefined ? { maxProjects } : {}, ...currentStarred ? { starredProjects: currentStarred } : {},
+        ...allProjects !== undefined ? { allProjects } : {}, ...maxProjects !== undefined ? { maxProjects } : {}, ...skipShortLived !== undefined ? { skipShortLived } : {},
+        ...currentStarred ? { starredProjects: currentStarred } : {},
         ...partial && (bigQuery || 'stale' in partial) ? partial : {}, ...finalBulk ? { bulk: finalBulk } : {}
       }).then(result => {
         const entry = this.getSnapshot().indexes[connectionId]

@@ -67,6 +67,8 @@ internal sealed partial class ObjectSearchService
         var kindInfo = BigQueryEntries.TableKind(table.Type);
         if (kindInfo is null) return;
         var detail = BigQueryEntries.FromTable(table);
+        // A short-lived table's details answer Properties but are never queued: its dataset's listing leaves it out.
+        if (LeftOutShortLived(detail)) return;
         var fetch = detailFetch > 0 ? detailFetch : Store.NextFetchNumber();
         var stamped = detail with { DetailFetch = fetch, Unconfirmed = false, PutBack = false };
         var entry = new BigQueryEntry(kindInfo.Value.Kind, kindInfo.Value.Folder, stamped.Subtype ?? kindInfo.Value.Subtype, name,
