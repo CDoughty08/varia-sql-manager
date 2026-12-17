@@ -38,8 +38,8 @@ static class OfflineSuites
 
     public static bool OsScope => string.Equals(Environment.GetEnvironmentVariable("VARIA_TEST_OFFLINE_SCOPE"), "os", StringComparison.OrdinalIgnoreCase);
 
-    // Measured seconds per suite on CI: the median of three green Linux Check runs, which run every suite (main's runs
-    // 49549873255 and 49942095037 and PR #1047's run 49948287625, 2026-12-15/16). Suites under 0.3 s are left out and count as
+    // Measured seconds per suite on CI: the median of three green Linux Check runs, which run every suite (runs
+    // 49549873255 and 49942095037 on main and 49948287625 on a PR branch, 2026-12-15/16). Suites under 0.3 s are left out and count as
     // 0.1 s. Refresh an entry when its suite moves by more than a few seconds. The times are contended: the lanes share CI's
     // 3 to 4 vCPUs with vitest, so a CPU-bound suite's weight is several times its time alone, and longest-first balances
     // the lanes' real lengths. HeldBack suites are left out, and so are Alone suites, which run before the lanes.

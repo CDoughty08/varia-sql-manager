@@ -235,13 +235,20 @@ internal static class DeadlockChecks
         // Round 2 H2 / M1: Strictly O(N) ring_buffer salvage resists O(N^2) on 20,000 unclosed <event> tags before a trailing </event>,
         // and preserves valid events containing <event_data>/<event_log> substrings.
         var redosPayload = string.Concat(Enumerable.Repeat("""<event name="xml_deadlock_report" timestamp="2026-12-13T10:00:00Z"><data name="xml_report"><value>""", 20_000)) + "</event>";
-        var sw = Stopwatch.StartNew();
+        // Up to three timed runs after a warm-up, until one is under the bound: an O(N^2) scan takes seconds every time, while
+        // one run beside the other offline lanes can lose a few hundred milliseconds to them.
         var redosResult = DeadlockXmlParser.SalvageRingBufferEvents(redosPayload, maxEvents: 10);
-        sw.Stop();
+        var fastestMs = long.MaxValue;
+        for (var run = 0; run < 3 && fastestMs >= 250; run++)
+        {
+            var sw = Stopwatch.StartNew();
+            redosResult = DeadlockXmlParser.SalvageRingBufferEvents(redosPayload, maxEvents: 10);
+            fastestMs = Math.Min(fastestMs, sw.ElapsedMilliseconds);
+        }
         var eventWithEventDataTag = """<RingBufferTarget><event name="xml_deadlock_report" timestamp="2026-12-13T12:00:00Z"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="p1"/></victim-list><process-list><process id="p1" spid="77"><inputbuf>SELECT * FROM &lt;event_data&gt; -- <event_log/></inputbuf></process></process-list><resource-list/></deadlock></value></data></event><truncated""";
         var salvagedWithEventData = DeadlockXmlParser.SalvageRingBufferEvents(eventWithEventDataTag, maxEvents: 10);
-        check(redosResult.Count == 0 && sw.ElapsedMilliseconds < 250 && salvagedWithEventData.Count == 1,
-            "Round 2 H2: ScanCompleteDeadlockEvents is strictly O(N) with trailing </event> (20k repeats in <250ms) and preserves events containing <event_data>/<event_log>");
+        check(redosResult.Count == 0 && fastestMs < 250 && salvagedWithEventData.Count == 1,
+            $"Round 2 H2: ScanCompleteDeadlockEvents is strictly O(N) with trailing </event> (20k repeats, fastest of up to 3 runs {fastestMs} ms < 250 ms) and preserves events containing <event_data>/<event_log>");
 
         // Compact zero-whitespace adjacent </event><event> blocks must NOT skip events during salvage and must retain the newest maxEvents newest-first.
         var compactAdjacent = "<RingBufferTarget>"

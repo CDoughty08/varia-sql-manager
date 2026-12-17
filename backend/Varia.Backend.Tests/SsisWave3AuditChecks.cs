@@ -537,8 +537,8 @@ internal static class SsisWave3AuditChecks
         pipeline.Paths.Add(new DtsxPipelinePath { Id = "p3", Name = "P3", StartId = "31", EndId = "40" });
         pipeline.Paths.Add(new DtsxPipelinePath { Id = "p4", Name = "P4", StartId = "41", EndId = "50" });
 
-        // The fastest of three timed runs: one run beside the other offline lanes on a 3-CPU runner can lose a second to them.
-        _ = DataFlowLineageEngine.Analyze(pipeline);
+        // Up to three timed runs after a warm-up, until one is under the bound: one run beside the other offline lanes on a
+        // 3-CPU runner can lose a second to them.
         var analysis = DataFlowLineageEngine.Analyze(pipeline);
         var fastestMs = long.MaxValue;
         for (var run = 0; run < 3 && fastestMs >= 2000; run++)
