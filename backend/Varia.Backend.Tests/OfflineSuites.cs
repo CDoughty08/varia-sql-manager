@@ -38,25 +38,58 @@ static class OfflineSuites
 
     public static bool OsScope => string.Equals(Environment.GetEnvironmentVariable("VARIA_TEST_OFFLINE_SCOPE"), "os", StringComparison.OrdinalIgnoreCase);
 
-    // Measured seconds per suite on CI (PR #729, 2026-11-24; suites under 0.3 s count as 0.1 s). Refresh when a suite moves
-    // by more than a few seconds. Heavy CPU-bound suites carry their contended CI times so no two land on the same lane.
-    // IndexFile (about 40 s on CI) stays at 8: weighed as measured it starts beside SearchNarrowing, Text and View, and on the
-    // 3-CPU macOS runner its budget sweep then took over 3 minutes; queued behind them it takes about 22 s.
+    // Measured seconds per suite on CI: the median of three green Linux Check runs, which run every suite (main's runs
+    // 49549873255 and 49942095037 and PR #1047's run 49948287625, 2026-12-15/16). Suites under 0.3 s are left out and count as
+    // 0.1 s. Refresh an entry when its suite moves by more than a few seconds. The times are contended: the lanes share CI's
+    // 3 to 4 vCPUs with vitest, so a CPU-bound suite's weight is several times its time alone, and longest-first balances
+    // the lanes' real lengths. IndexFile (18 to 60 s on CI, the most CPU of any suite) stays at 8: weighed as measured it
+    // starts beside the other CPU-heavy suites, and on the 3-CPU macOS runner its budget sweep then took over 3 minutes;
+    // queued behind them it took 54 to 95 s there.
     public static readonly Dictionary<string, double> Weights = new()
     {
-        ["SearchNarrowing"] = 85.0, ["BigQueryExecution.Residence"] = 73.0, ["ParallelResult"] = 72.0, ["FusedWhole.Diffs"] = 64.0,
-        ["BigQueryExecution.Storage"] = 60.0, ["Host"] = 40.0, ["Packing"] = 38.0, ["FusedRead"] = 36.0,
-        ["FusedWhole.DistinctsSearch"] = 36.0, ["BigQueryJobHistory"] = 34.0, ["Text"] = 33.0, ["SearchFold"] = 32.0,
-        ["View"] = 22.0, ["BigQuerySession"] = 20.0, ["PageFilter"] = 19.0, ["IdlePacker"] = 19.0,
-        ["FusedWhole.Faults"] = 15.0, ["Explorer"] = 13.0, ["FusedWhole.MixedServices"] = 12.0, ["SealPacking"] = 11.0,
-        ["LoginDelete"] = 11.0, ["Profile"] = 10.0, ["Store"] = 9.0, ["Ssis"] = 9.0, ["LiveScheduler"] = 8.5,
-        ["Search"] = 8.4, ["IndexDb"] = 22, ["IndexFile"] = 8.0, ["IndexUnitCodec"] = 8.0, ["BigQueryReload"] = 8.0, ["Live"] = 7.8, ["AgentActions"] = 7.1, ["SqlLanguage"] = 6.2,
-        ["BigQueryExecution.ViewsCopySave"] = 6.0, ["Packer"] = 5.8, ["RoomPool"] = 5.6, ["Restore"] = 5.5, ["Page"] = 5.5,
-        ["Seam"] = 5.1, ["IndexAccountingAdmission"] = 5.2, ["LiveTable"] = 5.0, ["MultiQuerySql"] = 5.0, ["Plan"] = 4.8, ["ActionProgress"] = 4.6, ["ServerFiles"] = 4.2,
-        ["SqlLanguageDiagnostics"] = 4.2, ["BigQueryExecution.Core"] = 4.0, ["ActivityAction"] = 4.0, ["Agent"] = 3.9,
-        ["BigQueryIndex"] = 3.9, ["BigQueryParameter"] = 0.5, ["BigQueryPlan"] = 0.5, ["BigQueryCopy"] = 8.0, ["TypedForm"] = 3.7, ["Login"] = 3.0, ["BackendSafety"] = 2.5, ["Entra"] = 2.5,
-        ["ResultSearch"] = 2.3, ["Peek"] = 2.2, ["TransposedText"] = 2.1, ["Action"] = 1.7, ["Diff"] = 1.6, ["Scripting"] = 1.6, ["SafetyClassifier"] = 1.0, ["ServerLog"] = 0.5, ["StatementScope"] = 1.0, ["GoogleSqlParser"] = 1.1, ["SqlFormatCore"] = 1.0, ["TsqlFormatter"] = 17.0, ["BigQueryFormatter"] = 2.5,
-        ["SqlCompletion"] = 1.0, ["TransactionObserver"] = 1.0, ["MultiQueryBigQuery"] = 1.0, ["IndexCacheCore"] = 4.0, ["ColdSearch"] = 2.0, ["IndexEditorLookup"] = 0.5, ["IndexStoreCopies"] = 2.0, ["IndexK19"] = 1.5, ["IndexRebuilds"] = 1.2, ["IndexReloadTier"] = 3.0, ["IndexStubLookup"] = 0.8, ["IndexChanged"] = 0.6, ["Unlock"] = 0.7, ["LoginAction"] = 0.7, ["OperationProgress"] = 0.5, ["ActivitySource"] = 0.4, ["ActivityMemory"] = 0.5, ["QueryStore"] = 0.5, ["Deadlock"] = 0.5, ["SsisCore"] = 0.2, ["SsisCrypto"] = 0.5, ["SsisStudio"] = 0.3, ["SsisProperties"] = 0.5, ["SsisStudioPerf"] = 0.5, ["SsisScriptCodec"] = 0.5, ["SsisExpression"] = 0.4, ["SsisScriptLang"] = 1.2, ["SsisLineage"] = 0.4, ["SsisSchemaPropagation"] = 0.3, ["SsisWave3Audit"] = 0.6, ["SsisScriptProxy"] = 0.8, ["SsisDeploy"] = 0.6, ["SsisLinter"] = 0.5, ["SsisLinkedScript"] = 0.8, ["SsisSolutionSearch"] = 0.4, ["SsisEnvMatrix"] = 0.4, ["SsisBlueprints"] = 0.5, ["SsisSemanticDiff"] = 0.5, ["SsisPerfHistory"] = 0.4, ["SsisEngineControlFlow"] = 1.5, ["SsisEngineDataFlow"] = 2.0, ["SsisEngineParity"] = 0.8, ["SsisRunner"] = 1.5, ["SsisDtsFacade"] = 1.8,
+        ["BigQueryJobHistory"] = 105.7, ["TsqlFormatter"] = 97.5, ["ParallelResult"] = 68.1, ["FusedWhole.Diffs"] = 63.1,
+        ["SearchNarrowing"] = 62.3, ["BigQueryExecution.Residence"] = 62.0, ["FusedWhole.DistinctsSearch"] = 54.8,
+        ["Text"] = 49.3, ["BigQueryExecution.Storage"] = 39.1, ["IndexStore"] = 33.5, ["BigQueryIndex"] = 32.8,
+        ["View"] = 29.9, ["IndexDb"] = 28.3, ["IndexUnitCodec"] = 23.7, ["FusedRead"] = 22.3, ["SearchFold"] = 21.6,
+        ["BigQuerySession"] = 21.2, ["IdlePacker"] = 19.6, ["Packing"] = 17.6, ["PageFilter"] = 16.7, ["Profile"] = 14.1,
+        ["Search"] = 14.1, ["Ssis"] = 13.3, ["SsisScriptProxy"] = 12.9, ["Host"] = 11.9, ["Explorer"] = 10.9,
+        ["FusedWhole.Faults"] = 10.5, ["BigQueryFormatter"] = 10.1, ["BigQueryCopy"] = 9.1, ["SsisDtsFacade"] = 9.1,
+        ["IndexReloadTier"] = 8.9, ["IndexRebuilds"] = 8.7, ["LiveScheduler"] = 8.1, ["IndexFile"] = 8.0, ["Store"] = 7.8,
+        ["LiveTable"] = 7.1, ["SqlLanguage"] = 6.3, ["Restore"] = 6.1, ["IndexK19"] = 6.0, ["MultiQuerySql"] = 5.9,
+        ["GoogleSqlParser"] = 5.7, ["Agent"] = 5.5, ["BigQueryReload"] = 5.4, ["IndexAccountingAdmission"] = 5.4,
+        ["SsisEngineAuditSecurity"] = 5.4, ["BigQueryExplorer"] = 5.2, ["SealPacking"] = 5.0, ["IndexCacheCore"] = 4.9,
+        ["Plan"] = 4.9, ["StatementScope"] = 4.9, ["Diff"] = 4.8, ["MultiQueryBigQuery"] = 4.8, ["RoomPool"] = 4.5,
+        ["TsqlCompletion"] = 4.5, ["ColdSearch"] = 4.0, ["ActivityAction"] = 3.8, ["BigQueryExecution.ViewsCopySave"] = 3.8,
+        ["FusedWhole.MixedServices"] = 3.8, ["SsisEngineDataFlow"] = 3.5, ["ResultSearch"] = 3.3, ["SsisStudio"] = 3.3,
+        ["BigQuery"] = 3.2, ["Live"] = 3.1, ["SsisScriptLang"] = 3.1, ["BigQueryExecution.Core"] = 2.8, ["Deadlock"] = 2.8,
+        ["SqlFormatCore"] = 2.8, ["IndexStoreCopies"] = 2.7, ["Packer"] = 2.7, ["AgentActions"] = 2.6, ["Login"] = 2.6,
+        ["Pivot"] = 2.6, ["ServerFiles"] = 2.5, ["SsisDeploy"] = 2.5, ["Entra"] = 2.4, ["SsisRunner"] = 2.4,
+        ["LoginDelete"] = 2.3, ["Peek"] = 2.3, ["Seam"] = 2.3, ["ActionProgress"] = 2.2, ["Identity"] = 2.2,
+        ["BackendSafety"] = 2.1, ["SafetyClassifier"] = 2.1, ["Scripting"] = 2.1, ["Action"] = 2.0,
+        ["SsisWave3Audit"] = 2.0, ["SsisEngineControlFlow"] = 1.9, ["AgentHistory"] = 1.6, ["BigQueryParameter"] = 1.5,
+        ["Filter"] = 1.5, ["Freshness"] = 1.5, ["SsisPortability"] = 1.5, ["ConnectionFailure"] = 1.4,
+        ["ActivitySource"] = 1.3, ["LoginAction"] = 1.3, ["Page"] = 1.2, ["SsisCoreAudit"] = 1.2,
+        ["SsisEngineParity"] = 1.2, ["SsisCrypto"] = 1.1, ["OperationProgress"] = 1.0, ["ActivityQuery"] = 0.9,
+        ["BigQueryResultName"] = 0.9, ["TypedForm"] = 0.9, ["IndexBuildLimit"] = 0.8, ["IndexStubLookup"] = 0.8,
+        ["ResultName"] = 0.8, ["ServerLog"] = 0.8, ["SqlDefinition"] = 0.8, ["SsisStudioPerf"] = 0.8, ["Unlock"] = 0.8,
+        ["Activity"] = 0.7, ["IndexEditorLookup"] = 0.7, ["Protocol"] = 0.7, ["SsisBlueprints"] = 0.7, ["XlsxWriter"] = 0.7,
+        ["BigQueryCredential"] = 0.6, ["ConnectionPrincipal"] = 0.6, ["FloatExact"] = 0.6, ["IndexChanged"] = 0.6,
+        ["SqlReload"] = 0.6, ["SsisExpression"] = 0.6, ["SsisScriptCodec"] = 0.6, ["SsisWave4Audit"] = 0.6,
+        ["TsqlDiagnostic"] = 0.6, ["AgentJobDocument"] = 0.5, ["LoginProperties"] = 0.5, ["SqlCompletion"] = 0.5,
+        ["TransposedText"] = 0.5, ["QueryStore"] = 0.4, ["SessionDisconnect"] = 0.4, ["SsisLinkedScript"] = 0.4,
+        ["SsisProperties"] = 0.4, ["SsisSemanticDiff"] = 0.4, ["Visibility"] = 0.4, ["AgentErrorLog"] = 0.3,
+        ["AgentProxy"] = 0.3, ["Securables"] = 0.3, ["SsisSolutionSearch"] = 0.3
+    };
+
+    // macOS and Windows Check run only the OS scope (OsScope), where the .NET checks are the longest chain, and some suites
+    // cost very different times there (View: 30 s on Linux, 56 on Windows, 103 on macOS). A suite whose median on those two
+    // runners (same three runs), averaged, is more than 5 s from its Linux weight takes that average in the OS scope.
+    public static readonly Dictionary<string, double> OsScopeWeights = new()
+    {
+        ["View"] = 79.1, ["Text"] = 63.4, ["IndexDb"] = 50.8, ["Host"] = 37.3, ["IndexUnitCodec"] = 28.9,
+        ["SearchFold"] = 27.1, ["TsqlCompletion"] = 24.0, ["Search"] = 19.9, ["BigQueryIndex"] = 19.7,
+        ["IndexStore"] = 16.1, ["IndexBuildLimit"] = 14.1, ["BigQueryReload"] = 14.0, ["IndexEditorLookup"] = 8.6,
+        ["Live"] = 8.2, ["TypedForm"] = 6.0, ["SsisLinkedScript"] = 5.6, ["SsisScriptProxy"] = 4.3
     };
 
     // Six lanes. The lanes mostly wait, so more lanes than CI's 3 to 4 vCPUs still help: locally, 1 lane took 65 s, 4 took
@@ -68,23 +101,27 @@ static class OfflineSuites
 
     // Longest first, each onto the lane with the least work so far. Within each lane, raw suites run before Packed suites
     // so a suite and its Packed twin (e.g. SearchNarrowing + Packed SearchNarrowing) never contend for CPU/GC at t=0.
-    public static List<string>[] Assign(IEnumerable<string> names, int lanes)
+    public static List<string>[] Assign(IEnumerable<string> names, int lanes, bool osScope) => Assign(names, lanes, name => Weight(name, osScope));
+
+    /// <summary>Assigns by the given weights: Program.cs checks the algorithm against a fixed table, which a refresh of
+    /// <see cref="Weights"/> leaves alone.</summary>
+    public static List<string>[] Assign(IEnumerable<string> names, int lanes, Func<string, double> weight)
     {
         var assigned = Enumerable.Range(0, lanes).Select(_ => new List<string>()).ToArray();
         var load = new double[lanes];
-        foreach (var name in names.OrderByDescending(Weight).ThenBy(name => name, StringComparer.Ordinal))
+        foreach (var name in names.OrderByDescending(weight).ThenBy(name => name, StringComparer.Ordinal))
         {
             var lane = Array.IndexOf(load, load.Min());
             assigned[lane].Add(name);
-            load[lane] += Weight(name);
+            load[lane] += weight(name);
         }
         foreach (var lane in assigned)
             lane.Sort((a, b) =>
             {
                 var packed = IsPacked(a).CompareTo(IsPacked(b));
                 if (packed != 0) return packed;
-                var weight = Weight(b).CompareTo(Weight(a));
-                return weight != 0 ? weight : StringComparer.Ordinal.Compare(a, b);
+                var heavier = weight(b).CompareTo(weight(a));
+                return heavier != 0 ? heavier : StringComparer.Ordinal.Compare(a, b);
             });
         return assigned;
     }
@@ -103,7 +140,10 @@ static class OfflineSuites
         Environment.Exit(1);
     }
 
-    static double Weight(string name) => Weights.TryGetValue(Base(name), out var seconds) ? seconds : 0.1;
+    /// <summary>The seconds <see cref="Assign"/> weighs a suite at: its OS-scope weight when <paramref name="osScope"/> has one,
+    /// else its Linux weight, else 0.1. A Packed suite weighs as its first run.</summary>
+    public static double Weight(string name, bool osScope) =>
+        osScope && OsScopeWeights.TryGetValue(Base(name), out var os) ? os : Weights.TryGetValue(Base(name), out var seconds) ? seconds : 0.1;
 
     /// <summary>Prefixed to the result suites' second run with every result packed (Program.cs): the same suite, alone or
     /// weighed as the first run's.</summary>
@@ -163,7 +203,7 @@ static class OfflineSuites
                 ThreadPool.SetMinThreads(Math.Max(minWorker, lanes + 4), Math.Max(minIo, 8));
                 foreach (var name in suites.Select(suite => suite.Name).Where(name => Alone.Contains(Base(name)))) await Timed(name);
                 var rest = suites.Select(suite => suite.Name).Where(name => !Alone.Contains(Base(name)));
-                await Task.WhenAll(Assign(rest, lanes).Select(lane => Task.Run(async () => { foreach (var name in lane) await Timed(name); })));
+                await Task.WhenAll(Assign(rest, lanes, OsScope).Select(lane => Task.Run(async () => { foreach (var name in lane) await Timed(name); })));
             }
         }
         finally

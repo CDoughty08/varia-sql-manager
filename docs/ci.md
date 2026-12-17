@@ -134,8 +134,9 @@ would fail at launch with "Could not start the SQL backend" (spawn ENOENT).
 - Main on 2026-11-11 (3 runs, `--workflow ci.yml --workflow release.yml --branch main`): CI 10.8 min wall, 47 Linux +
   26 Windows + 5 macOS runner-minutes; packaging 14.1 min, 3 + 14 + 4. That was before the fourth Windows smoke shard,
   which adds one job's setup and `build:smoke` (a few Windows runner-minutes); the next baseline replaces these figures.
-- In `npm run check` on CI the critical path is the vitest chain, which shares 3 or 4 vCPUs with the .NET chain; speeding
-  up vitest under that contention is the next gain in Check.
+- In `npm run check` on CI the critical path is the vitest chain on Linux, which shares 3 or 4 vCPUs with the .NET chain;
+  speeding up vitest under that contention is the next gain there. On macOS and Windows, which skip typechecking and the
+  pure-managed suites, it is the .NET chain: the Release build, then the offline checks (155 to 345 s in recent runs).
 - Most of an offline .NET run used to be waiting, not work (`VARIA_TEST_SLOW_MS=300` found about 64 s of 75.6 s in
   connect timeouts and budget waits), hence `Unreachable.Source` and the lanes below.
 
@@ -210,7 +211,10 @@ in CLAUDE.md, which the owner decides.
 2. **Split `ScriptingLiveChecks` (145 s) in Live group 1** (M). It is 66% of Live group 1; splitting it lets all three
    live groups drop under 200 s.
 3. **Split the Host offline suite** (S). It remains a lane floor on small runners (its `Thread.Sleep(1200)` and budget waits).
-4. **Harden the timing checks `offline-stress.mjs` still fails** (S each). About half its copies fail on three checks, so
+4. **Shorten the longest offline suites** (S to M each). On Linux Check, BigQueryJobHistory takes 100 to 112 s, mostly
+   waiting (11 s of CPU in 72 s alone), and TsqlFormatter 96 to 105 s (22 s of CPU alone). IndexFile spends the most
+   CPU of any suite (about 67 s alone), which is why its weight holds it back behind the other CPU-heavy suites.
+5. **Harden the timing checks `offline-stress.mjs` still fails** (S each). About half its copies fail on three checks, so
    until these are fixed a stress run counts only failures outside them: TsqlDiagnostic's bound on 20 ScriptDom +
    IndexLookup passes (`TsqlDiagnosticChecks.cs`), BigQueryIndex's "Wave 2 indexes ready starred project before slow
    sibling finishes listing", and IndexDb's "an idle TRUNCATE a reader blocks backs off".
@@ -272,6 +276,8 @@ Considered and rejected (do not re-propose without new numbers):
   or more).
 - **Offline .NET suites run in lanes.** Put a new suite in Program.cs's `offlineSuites` list with its measured seconds
   in `OfflineSuites.Weights` if over 0.3 s (shorter suites count as 0.1 s), and in `OfflineSuites.Alone` if it touches process-wide state.
+  Weights are Linux Check's `Offline suite <name>: <ms> ms` times; `OfflineSuites.OsScopeWeights` overrides a suite whose
+  macOS and Windows time is more than 5 s from its Linux one, since those runners schedule only the OS scope.
 - **Fold work into an existing job before adding one.** Each job costs 40 to 70 s of setup (plus about 23 s with a SQL
   Server container) and a slot.
 - **Never repeat on one commit what another job already proved.** Packaging does not re-run tsc or vitest. Report-only

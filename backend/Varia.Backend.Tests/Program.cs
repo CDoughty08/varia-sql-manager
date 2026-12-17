@@ -1178,12 +1178,20 @@ if (liveGroup is null)
         return;
     }
     var suiteNames = offlineSuites.Select(suite => suite.Name).ToArray();
+    Dictionary<string, double> fixedWeights = new() { ["A"] = 40, ["B"] = 33, ["C"] = 13, ["D"] = 5.5, ["E"] = 85 };
+    double FixedWeight(string name) => fixedWeights[name.StartsWith(OfflineSuites.PackedPrefix, StringComparison.Ordinal) ? name[OfflineSuites.PackedPrefix.Length..] : name];
     Check(suiteNames.Distinct().Count() == suiteNames.Length && OfflineSuites.Alone.All(suiteNames.Contains) && OfflineSuites.Weights.Keys.All(suiteNames.Contains)
+        && OfflineSuites.OsScopeWeights.Keys.All(name => suiteNames.Contains(name) && !OfflineSuites.PureManaged.Contains(name) && !OfflineSuites.Alone.Contains(name))
         && OfflineSuites.PureManaged.All(suiteNames.Contains) && OfflineSuites.PureManaged.All(name => !OfflineSuites.Alone.Contains(name))
-        && Enumerable.Range(1, 8).All(lanes => OfflineSuites.Assign(suiteNames, lanes) is var assigned && assigned.Length == lanes && assigned.SelectMany(lane => lane).Order(StringComparer.Ordinal).SequenceEqual(suiteNames.Order(StringComparer.Ordinal)))
-        && OfflineSuites.Assign(["Host", "Text", "Explorer", "Page"], 2) is [["Host", "Page"], ["Text", "Explorer"]]
-        && OfflineSuites.Assign(["SearchNarrowing", "Packed SearchNarrowing", "Explorer", "Page"], 2) is [["Explorer", "Packed SearchNarrowing"], ["SearchNarrowing", "Page"]],
-        "the offline suites have unique names, the ones that must run alone, pure-managed and weighted ones all exist, and every lane count puts each suite in exactly one lane, longest first onto the lightest lane with raw suites before Packed twins");
+        && new[] { false, true }.All(osScope => Enumerable.Range(1, 8).All(lanes => OfflineSuites.Assign(suiteNames, lanes, osScope) is var assigned && assigned.Length == lanes && assigned.SelectMany(lane => lane).Order(StringComparer.Ordinal).SequenceEqual(suiteNames.Order(StringComparer.Ordinal))))
+        && OfflineSuites.Assign(["A", "B", "C", "D"], 2, FixedWeight) is [["A", "D"], ["B", "C"]]
+        && OfflineSuites.Assign(["E", "Packed E", "C", "D"], 2, FixedWeight) is [["C", "Packed E"], ["E", "D"]],
+        "the offline suites have unique names, the ones that must run alone, pure-managed and weighted ones all exist (OS-scope weights only for suites the OS scope runs in lanes), and every lane count puts each suite in exactly one lane, longest first onto the lightest lane with raw suites before Packed twins");
+    Check(OfflineSuites.OsScopeWeights.Keys.All(name => OfflineSuites.Weight(name, osScope: true) == OfflineSuites.OsScopeWeights[name] && OfflineSuites.Weight(OfflineSuites.PackedPrefix + name, osScope: true) == OfflineSuites.OsScopeWeights[name]
+            && OfflineSuites.Weight(name, osScope: false) == OfflineSuites.Weights.GetValueOrDefault(name, 0.1))
+        && OfflineSuites.Weights.Keys.Where(name => !OfflineSuites.OsScopeWeights.ContainsKey(name)).All(name => OfflineSuites.Weight(name, osScope: true) == OfflineSuites.Weights[name] && OfflineSuites.Weight(OfflineSuites.PackedPrefix + name, osScope: false) == OfflineSuites.Weights[name])
+        && OfflineSuites.Weight("No such suite", osScope: false) == 0.1 && OfflineSuites.Weight("No such suite", osScope: true) == 0.1,
+        "a suite weighs its OS-scope weight in the OS scope when it has one, else its Linux weight, else 0.1, and a Packed suite weighs as its first run");
     {
         // A suite that never ends is named and stopped, where it used to run the check to CI's 20 minute step timeout.
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
