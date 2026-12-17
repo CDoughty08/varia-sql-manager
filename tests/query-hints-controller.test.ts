@@ -209,6 +209,18 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: {
     bigQueryCost, evidenceChanged, resolveStars, resolvePositioned, publishRun, publishSchema, settings, doc, group, documents, workspace, events, quickInput }
 }
 
+// Quick Find can take text focus inside Monaco without blurring its widget or moving the caret.
+function simulateFindFocus(f: ReturnType<typeof fixture>) {
+  const textBlur = new Emitter<void>()
+  vi.spyOn(f.editor, 'onDidBlurEditorText').mockImplementationOnce(listener => textBlur.subscribe(listener))
+  f.controller.bindEditor(f.editor).setVisible(true)
+  return () => {
+    f.focus.mockReturnValue(false)
+    textBlur.emit()
+    f.focus.mockReturnValue(true)
+  }
+}
+
 const cte = 'WITH c AS (SELECT 1 AS n)\r\nSELECT a.n FROM c a JOIN c b ON a.n = b.n'
 const cteGraph = queryHintGraphSchema(cte).parse({
   provider: 'sqlserver', isIncomplete: false, reasons: [], edges: [],
@@ -400,8 +412,9 @@ describe('inspecting query hints in Monaco', () => {
     sibling.dispose()
   })
 
-  it.each(['escape', 'blur', 'selection'])('retires pending inspection on %s even if the provider replies later', async change => {
+  it.each(['escape', 'blur', 'selection', 'find'])('retires pending inspection on %s even if the provider replies later', async change => {
     const f = limitedScript()
+    const find = change === 'find' ? simulateFindFocus(f) : undefined
     await tick()
     const held = deferred<QueryHintsResult>()
     const missing = vi.fn()
@@ -409,6 +422,7 @@ describe('inspecting query hints in Monaco', () => {
     expect(f.controller.inspect(tab, missing)).toBe(true)
     const signal = f.queryHints.mock.calls[1][2]
     expect(signal.aborted).toBe(false)
+    find?.()
     if (change === 'escape') f.controller.handleKeyDown(new KeyboardEvent('keydown', { key: 'Escape' }))
     if (change === 'blur') f.controller.blur()
     if (change === 'selection') f.editor.setSelection({ startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 8 })
@@ -1069,9 +1083,7 @@ describe('column trace in Monaco', () => {
 
   it.each(['linked', 'unlinked', 'regular command'])('retires only pending inspection feedback on text blur inside Monaco (%s)', async outcome => {
     const f = traceFixture({ 'textEditor.queryHints.trace.trigger': 'command' })
-    const textBlur = new Emitter<void>()
-    vi.spyOn(f.editor, 'onDidBlurEditorText').mockImplementationOnce(listener => textBlur.subscribe(listener))
-    f.controller.bindEditor(f.editor).setVisible(true)
+    const find = simulateFindFocus(f)
     const held = deferred<QueryHintsResult>()
     f.queryHints.mockReturnValueOnce(held.promise)
     const { command, reportWarning } = hintCommands(f)
@@ -1080,10 +1092,7 @@ describe('column trace in Monaco', () => {
     command(regular ? 'editor.traceQueryColumn' : 'editor.inspectQueryTrace').run()
     await tick()
     expect(f.queryHints).toHaveBeenCalledOnce()
-    // Ctrl+F then Escape moves focus within the widget without changing the selection.
-    f.focus.mockReturnValue(false)
-    textBlur.emit()
-    f.focus.mockReturnValue(true)
+    find()
     const linked = outcome === 'linked'
     held.resolve({ ...traceGraph, version: f.model.getVersionId(), edges: linked ? traceGraph.edges : [] })
     await tick()

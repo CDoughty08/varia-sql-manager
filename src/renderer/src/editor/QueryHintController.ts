@@ -380,7 +380,7 @@ export class QueryHintController implements Disposable {
         if (this.runIntent && this.runIntent.slot !== slot) this.runIntent.stop.abort()
       }),
       // Find takes text focus without leaving the editor widget or opening Quick Input.
-      instance.onDidBlurEditorText(() => this.cancelTraceInspection(slot)),
+      instance.onDidBlurEditorText(() => this.cancelPendingInspectors(slot)),
       instance.onDidBlurEditorWidget(() => this.focusLost(slot))
     ]
     page.addEventListener('visibilitychange', sync)
@@ -1451,16 +1451,16 @@ export class QueryHintController implements Disposable {
     if (slot.binding) this.service.focusChanged(slot.binding.model, undefined, slot)
   }
 
-  private cancelTraceInspection(slot: Slot) {
+  private cancelPendingInspectors(slot: Slot) {
     // Leaving the editor cancels the deferred picker even if focus returns before
     // the graph arrives. The trace itself can still supply highlights.
     const command = slot.trace.pendingCommand
     if (command?.inspect) command.feedbackSession = undefined
+    this.cancelInspection(slot)
   }
 
   private clearReveal(slot: Slot) {
-    this.cancelInspection(slot)
-    this.cancelTraceInspection(slot)
+    this.cancelPendingInspectors(slot)
     const repaint = slot.reveal || slot.held
     this.release(slot)
     slot.reveal = false
