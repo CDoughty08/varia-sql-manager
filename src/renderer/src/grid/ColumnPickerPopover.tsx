@@ -3,12 +3,13 @@ import { createPortal } from 'react-dom'
 import type { ResultColumn } from '../../../shared/contracts'
 import { Emitter } from '../core/events'
 import type { Disposable } from '../core/types'
-import { windows } from '../core/windows'
+import { observeResize, windows } from '../core/windows'
 import Icon from '../Icon'
 import { buildColumnViewLayout, MAX_PINNED_COLUMNS, normalizeColumnLayout, pinnedWidthCap, type ColumnLayoutState, type PinCheck } from './column-layout'
 import { gridLimits as g } from './constants'
 import { sqlTypeLabel } from './measure'
 import { columnTitle } from './selection'
+import { waitingQueryOf } from '../core/focus'
 
 export interface ColumnPickerRequest {
   readonly tabId: string
@@ -212,7 +213,10 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
     update()
     const win = (anchor?.ownerDocument ?? document).defaultView
     win?.addEventListener('resize', update)
-    return () => { win?.removeEventListener('resize', update) }
+    // The layout moves under it (a sash, a group closing, while its query waited at its cost prompt): it follows its button.
+    const owner = anchor?.closest('[data-output-owner]')
+    const moved = owner ? observeResize(owner, update) : undefined
+    return () => { win?.removeEventListener('resize', update); moved?.dispose() }
   }, [anchor, host, filtered.length, notice])
 
   // The initial render is hidden until positioned. Do not move focus again when filtering or resizing.
@@ -245,18 +249,21 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
       if (target && (popoverRef.current?.contains(target) || anchor?.contains(target))) return
+      // Set aside while its query's BigQuery cost prompt asks: it comes back as it was once answered.
+      if (waitingQueryOf(anchor)) return
       closeRef.current(false)
     }
-    const onBlur = () => closeRef.current(false)
+    const onDismiss = () => closeRef.current(false)
+    const onBlur = () => { if (!waitingQueryOf(anchor)) closeRef.current(false) }
     const owner = anchor?.closest('[data-output-owner]')
-    owner?.addEventListener('varia-dismiss-output', onBlur)
+    owner?.addEventListener('varia-dismiss-output', onDismiss)
     const adoption = windows.onDidAdopt(() => {
       if ((anchor?.ownerDocument ?? document).body !== host) closeRef.current(false)
     })
     doc.addEventListener('pointerdown', onPointerDown, true)
     win?.addEventListener('blur', onBlur)
     return () => {
-      owner?.removeEventListener('varia-dismiss-output', onBlur)
+      owner?.removeEventListener('varia-dismiss-output', onDismiss)
       doc.removeEventListener('pointerdown', onPointerDown, true)
       win?.removeEventListener('blur', onBlur)
       adoption.dispose()

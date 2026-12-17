@@ -28,7 +28,8 @@ export interface SubDialogProps {
   /** A third choice between OK and Cancel (Don't Save in Save / Don't Save / Cancel). */
   readonly alternative?: { readonly label: string; run(): void }
   /** A question that needs an answer (BigQuery's cost prompt): announced as an alert dialog with `describedBy` read out,
-   *  Cancel takes focus as it opens, and OK runs only from its own button, as for a destructive OK, without the danger style. */
+   *  Cancel takes focus as it opens, and OK runs only from its own button, as for a destructive OK, without the danger style.
+   *  An inline one is a plain dialog: it may open without focus, and its caller announces it (an alert role would too). */
   readonly alert?: boolean
   readonly describedBy?: string
   /** When false, suppresses per-instance focus capture/return (managed by an outer modal queue wrapper). */
@@ -41,6 +42,8 @@ export interface SubDialogProps {
   readonly inline?: boolean
   /** Whether the dialog takes focus as it opens (default true); an inline one may open while the user works elsewhere. */
   readonly takeFocus?: boolean
+  /** What its name starts with for assistive technology, not shown: whose dialog it is, where several can show at once. */
+  readonly labelPrefix?: string
   readonly children: ReactNode
 }
 
@@ -49,7 +52,7 @@ export interface SubDialogProps {
  * OK and Cancel. Tab stays inside it, and Escape and Enter are handled here, so only this dialog closes; focus returns
  * to where it was.
  */
-export default function SubDialog({ title, okLabel = 'OK', cancelLabel = 'Cancel', okDisabled, cancelDisabled, dismissOnBackdrop, scrollLabel, onOk, onCancel, initialFocus, className, status, destructive, alternative, alert, describedBy, manageReturnFocus = true, onBeforeInitialFocus, inline, takeFocus = true, children }: SubDialogProps) {
+export default function SubDialog({ title, okLabel = 'OK', cancelLabel = 'Cancel', okDisabled, cancelDisabled, dismissOnBackdrop, scrollLabel, onOk, onCancel, initialFocus, className, status, destructive, alternative, alert, describedBy, manageReturnFocus = true, onBeforeInitialFocus, inline, takeFocus = true, labelPrefix, children }: SubDialogProps) {
   const { ownerDocument } = useDialogWindow()
   const titleId = useId()
   const form = useRef<HTMLFormElement>(null)
@@ -94,11 +97,11 @@ export default function SubDialog({ title, okLabel = 'OK', cancelLabel = 'Cancel
     }
   }
   const formClass = className ? `connection-modal sub-dialog ${className}` : 'connection-modal sub-dialog'
-  const dialog = <form ref={form} className={formClass} role={alert ? 'alertdialog' : 'dialog'} aria-modal={inline ? undefined : 'true'} aria-labelledby={titleId} aria-describedby={describedBy} noValidate tabIndex={-1}
+  const dialog = <form ref={form} className={formClass} role={alert && !inline ? 'alertdialog' : 'dialog'} aria-modal={inline ? undefined : 'true'} aria-labelledby={titleId} aria-describedby={describedBy} noValidate tabIndex={-1}
     onSubmit={event => { event.preventDefault(); event.stopPropagation(); if (!okDisabled) onOk() }} onKeyDown={keyDown}>
-    <div className="connection-heading"><h2 id={titleId}>{title}</h2></div>
+    <div className="connection-heading"><h2 id={titleId}>{labelPrefix && <span className="visually-hidden">{labelPrefix}: </span>}{title}</h2></div>
     <div className="sub-dialog-body" role={scrollLabel ? 'region' : undefined} aria-label={scrollLabel} tabIndex={scrollLabel ? 0 : undefined}>{children}</div>
-    <DialogFooter
+    <DialogFooter wrap={inline}
       status={<span className="sub-dialog-status">{status}</span>}
       trailing={<>
         <button className={destructive ? 'danger' : 'primary'} type="submit" disabled={okDisabled}>{okLabel}</button>
@@ -107,7 +110,19 @@ export default function SubDialog({ title, okLabel = 'OK', cancelLabel = 'Cancel
       </>}
     />
   </form>
-  if (inline) return <div className="document-prompt-layer" onClick={event => {
+  // A press on its backdrop (the query behind it) goes to the dialog, as a press on the query would go to the query: focus
+  // stays in it, or moves to it (and so to its query's group) from elsewhere. Not a modal guard's to keep.
+  const holdFocus = (event: { target: unknown; currentTarget: HTMLElement; nativeEvent: { offsetX: number; offsetY: number }; preventDefault(): void }) => {
+    if (event.target !== event.currentTarget) return
+    // A press on its own scrollbar (a query shorter than the prompt) scrolls it.
+    const { offsetX, offsetY } = event.nativeEvent
+    if (offsetX >= event.currentTarget.clientWidth && event.currentTarget.clientWidth > 0 || offsetY >= event.currentTarget.clientHeight && event.currentTarget.clientHeight > 0) return
+    event.preventDefault()
+    if (form.current?.contains(form.current.ownerDocument.activeElement)) return
+    if (cancel.current && !cancel.current.disabled) cancel.current.focus({ preventScroll: true })
+    else form.current?.focus({ preventScroll: true })
+  }
+  if (inline) return <div className="document-prompt-layer" onPointerDown={holdFocus} onMouseDown={holdFocus} onClick={event => {
     if (dismissOnBackdrop && !cancelDisabled && event.target === event.currentTarget) onCancel()
   }}>{dialog}</div>
   // In a portal of the active window's document: a form cannot hold another form, and a dialog OS window keeps its own document.

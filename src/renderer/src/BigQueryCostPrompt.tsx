@@ -1,12 +1,13 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
-import { flushSync } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { gibibytes } from '../../shared/bigquery/dry-run'
-import { focusToReturn, isElement, returnFocusTo } from './core/focus'
-import { focusQueryCostPrompt, promptLayerOf } from './cost-prompt-focus'
+import { focusQueryCostPrompt, focusToReturn, isElement, promptLayerOf, promptOnScreen, returnFocusTo } from './core/focus'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import SubDialog from './dialogs/SubDialog'
 import EnvironmentTag from './EnvironmentTag'
 import type { CostOptOutScope, CostPromptRequest } from './services/bigquery-cost'
+import { costPromptNoticeKey } from './services/cost-prompt-notices'
+import { overflowWidgetsWithin } from './editor/overflow-widgets'
 import { costPromptText, multiCostPromptText, promptTurnLockFor, type CostOptOutScopes, type CostPromptSnapshot, type MultiProjectCostPromptRequest, type QueuedCostPrompt } from './services/bigquery-cost-prompt'
 
 const noopSubscribe = () => () => {}
@@ -121,33 +122,104 @@ export default function BigQueryCostPrompt() {
   )
 }
 
-/** Whether focus is with this query (its editor group: the editor, its output, its tab, or a popover its output opened,
- *  such as a column's filter) in a window the user is in. */
-function focusIsWith(host: HTMLElement | null, tabId: string): boolean {
+/** The live region a window's query prompts speak into: one per window, drawn as its first query is (`QuerySplit`) and
+ *  kept, so words are said into a region already there. One drawn with its words in it (a tab coming into view with its
+ *  prompt) is not read. */
+export function promptStatusOf(doc: Document): HTMLElement {
+  let region = doc.body.querySelector<HTMLElement>(':scope > [data-cost-prompt-status]')
+  if (!region) {
+    region = doc.createElement('div')
+    region.className = 'visually-hidden'
+    region.setAttribute('role', 'status')
+    region.setAttribute('aria-live', 'polite')
+    // Each query's words are read as they are added, not with every other query's still there (a status is atomic).
+    region.setAttribute('aria-atomic', 'false')
+    region.setAttribute('data-cost-prompt-status', '')
+    doc.body.append(region)
+  }
+  return region
+}
+
+/** Whether focus is with this query (its editor group: the editor, its output, or a popover its output opened, such as a
+ *  column's filter, or its editor's widgets or Peek card; not the group's tabs) in a window the user is in. */
+function focusIsWith(host: HTMLElement | null, tabId: string, peekAnchor?: Element): boolean {
   const doc = host?.ownerDocument
   if (!host || !doc || !doc.hasFocus()) return false
   const active = doc.activeElement
-  if (!isElement(active) || active === doc.body) return true
+  return !isElement(active) || active === doc.body || focusedInQuery(host, tabId, peekAnchor)
+}
+
+/** Whether `active` is in what this query's editor drew at its window's body (a hover, the rename box, a Peek card
+ *  opened from it): set aside or closed as the prompt shows, so focus there is the editor's. */
+function inEditorOverlay(host: HTMLElement, active: Element, peekAnchor?: Element): boolean {
+  if (overflowWidgetsWithin(host).some(node => node.contains(active))) return true
+  return !!active.closest('[data-peek-card]') && !!peekAnchor && host.contains(peekAnchor)
+}
+
+/** Whether its window's focused element is this query's (as `focusIsWith`), whether or not the user is in that window. Not
+ *  its group's tab strip: arrowing through the tabs onto a waiting query stays in the strip (Ctrl+Tab, Go to Query and
+ *  Show focus the query itself). */
+function focusedInQuery(host: HTMLElement, tabId: string, peekAnchor?: Element): boolean {
+  const active = host.ownerDocument.activeElement
+  if (!isElement(active) || active === host.ownerDocument.body) return false
+  if (active.closest('.dv-tabs-and-actions-container, .dv-tab')) return false
+  if (inEditorOverlay(host, active, peekAnchor)) return true
   if (active.closest('[data-output-owner]')?.getAttribute('data-output-owner') === tabId) return true
   return !!(host.closest('.dv-groupview') ?? host.closest('.query-document') ?? host).contains(active)
+}
+
+/**
+ * Sets aside the popovers this query's output opened outside its editor area (a column's filter, Compare), and those in
+ * the top layer inside it (Output progress) and its editor's widgets, which would otherwise draw over its prompt: hidden and inert while it asks, then back as they were (a column's value list asked
+ * about is still there to use). Returns the restore.
+ */
+function setAsideOverlays(host: HTMLElement, tabId: string, more: readonly HTMLElement[] = []): () => void {
+  const outside = [...host.ownerDocument.querySelectorAll<HTMLElement>('[data-output-owner]')]
+    .filter(element => element.getAttribute('data-output-owner') === tabId && !host.contains(element))
+  // A popover inside it (Output progress) draws in the top layer, above the prompt whatever its stacking; its editor's
+  // widgets (a hover opened from the keyboard) draw at the body of its window.
+  const inside = [...host.querySelectorAll<HTMLElement>('.query-split [popover]'), ...overflowWidgetsWithin(host)]
+  const aside = [...outside, ...inside, ...more].filter(element => !element.hasAttribute('data-prompt-aside'))
+  for (const element of aside) {
+    element.setAttribute('data-prompt-aside', element.inert ? 'inert' : '')
+    element.inert = true
+  }
+  return () => {
+    for (const element of aside) {
+      if (element.getAttribute('data-prompt-aside') !== 'inert') element.inert = false
+      element.removeAttribute('data-prompt-aside')
+    }
+  }
 }
 
 /**
  * A query tab's cost prompt (docs/bigquery.md, Cost), drawn over that query's editor and output in whichever window holds
  * it (main, or an OS query window), so it always shows with its query and each query asks on its own. It is not a modal:
  * the rest of the window, other queries and other windows stay usable, and the Query Bar's Cancel stops the run. It takes
- * focus when focus is with this query (or was in this prompt before the query moved to another window); otherwise it waits
- * on screen, is announced, and takes focus when the user comes back to the query (`SqlEditorHost.focusText`). `host` is
- * the query's `.query-split-host`, whose `.query-split` the caller makes inert while a prompt shows.
+ * focus when focus is with this query, or nowhere in the window the user is in (or was in this prompt before the query
+ * moved to another window); otherwise it waits on screen, is announced, and takes focus when the user comes back to the
+ * query (`SqlEditorHost.focusText`). One that opens out of sight is told in the window the user is in
+ * (`watchCostPromptNotices`). `host` is the query's `.query-split-host`, whose `.query-split` the caller makes inert
+ * while a prompt shows.
  */
-export function QueryCostPrompt({ tabId, name, host }: { readonly tabId: string; readonly name: string; readonly host: RefObject<HTMLElement | null> }) {
-  const { documents, costPrompts } = useWorkbench()
+export function QueryCostPrompt({ tabId, name, host, place }: { readonly tabId: string; readonly name: string; readonly host: RefObject<HTMLElement | null>; readonly place?: string }) {
+  const { documents, costPrompts, notifications, peek } = useWorkbench()
+  const workbenchPeek = useRef(peek)
+  workbenchPeek.current = peek
   const shown = useTabCostPrompt(tabId)
   const returnFocus = useRef<HTMLElement | null>(null)
   // The prompt whose focus is decided, and whether it takes focus.
   const decided = useRef<number | undefined>(undefined)
   const takes = useRef(false)
-  const [spoken, setSpoken] = useState('')
+  // Taking focus in a window the user is not in: it moves there for when they come back, without raising the window.
+  const quiet = useRef(false)
+  // Whether focus is in this prompt: closing gives focus back only then, never when another query's prompt closes.
+  const focusIn = useRef(false)
+  const [spoken, setSpoken] = useState<{ readonly id: number; readonly text: string }>()
+  // Said after a commit, into the status region already there: a region drawn with its words in it (the tab coming into
+  // view) is not read.
+  const toSay = useRef<{ readonly id: number; readonly text: string }>(undefined)
+  const [status, setStatus] = useState<HTMLElement>()
   if (!shown) decided.current = undefined
   const decide = () => {
     if (!shown || decided.current === shown.id) return
@@ -157,62 +229,136 @@ export function QueryCostPrompt({ tabId, name, host }: { readonly tabId: string;
     decided.current = shown.id
     const doc = element.ownerDocument, active = doc.activeElement
     const inPrompt = isElement(active) && !!promptLayerOf(element)?.contains(active)
-    // The first prompt: focus is with this query, or was in this prompt before the query moved to another window. The next
-    // one in this query's queue: focus is still in the prompt, or nowhere.
+    const requested = !!costPrompts.takeFocusRequest?.(shown.id)
+    const peekAnchor = workbenchPeek.current?.getSnapshot().open?.anchor?.element
+    // The first prompt: focus is with this query, or was in this prompt before the query moved to another window, or the
+    // query was focused before its prompt was drawn (Show, Ctrl+Tab to its tab: its window may not have the keyboard yet).
+    // The next one in this query's queue: focus is still in the prompt, or nowhere.
+    // In a window the user is not in (another application, or another of Varia's windows), focus that was with this query
+    // would otherwise go nowhere as its editor turns inert: it waits on Cancel for when the user comes back.
+    const away = !doc.hasFocus() && (focusedInQuery(element, tabId, peekAnchor) || inPrompt)
+    const withQuery = away || requested || focusIsWith(element, tabId, peekAnchor)
     takes.current = first
-      ? focusIsWith(element, tabId) || (!!costPrompts.hadFocus?.(shown.id) && doc.hasFocus())
-      : doc.hasFocus() && (inPrompt || !isElement(active) || active === doc.body)
-    if (first) returnFocus.current = takes.current && isElement(active) && active !== doc.body && !inPrompt ? active : null
-    if (first && !takes.current) setSpoken(`${name}: ${shown.kind === 'single' ? costPromptText(shown.request).title : multiCostPromptText(shown.request).title} Waiting for cost confirmation.`)
+      ? withQuery || (!!costPrompts.hadFocus?.(shown.id) && doc.hasFocus())
+      : away || doc.hasFocus() && (inPrompt || !isElement(active) || active === doc.body)
+    quiet.current = away && !requested
+    // Back to where focus was in this query, once answered; not to other work in a window it moved to (taken back there
+    // for focus it had in the old one: its editor then), nor to a widget or card set aside or closed as it shows.
+    if (first) returnFocus.current = takes.current && withQuery && isElement(active) && active !== doc.body && !inPrompt && !inEditorOverlay(element, active, peekAnchor) ? active : null
+    // Each prompt that opens without focus is announced, a queued one too (keyed by its id, so the same words speak again),
+    // as is the next of its queue that takes the place of one focus is in: focus stays on its Cancel, which says nothing new.
+    // Not one hidden where it is drawn (its workspace behind SSIS Studio, a modal over it): its out-of-sight toast tells it.
+    if ((!takes.current || quiet.current || !first && inPrompt) && !element.closest('[inert], [aria-hidden="true"], [hidden]')) toSay.current = ({ id: shown.id, text: `${name}: ${shown.kind === 'single' ? costPromptText(shown.request).title : multiCostPromptText(shown.request).title} Waiting for cost confirmation.` })
   }
   // Read while rendering, before the inert editor gives focus up. A query drawn again (in another window) decides once
   // its host is there: the caller's ref is set only after this component's layout effects, so in a passive effect.
   decide()
-  useEffect(decide)
+  useEffect(() => {
+    // The caller's ref is set only after this component's layout effects.
+    if (host.current && status?.ownerDocument !== host.current.ownerDocument) setStatus(promptStatusOf(host.current.ownerDocument))
+    decide()
+    if (!toSay.current) return
+    setSpoken(toSay.current)
+    toSay.current = undefined
+  })
+  // Whether a prompt drawn here is seen now, for the notice a prompt out of sight gets in the window the user is in.
+  useLayoutEffect(() => costPrompts.present?.(tabId, () => promptOnScreen(host.current)), [costPrompts, tabId, host])
   const shownId = shown?.id
   // Remember whether focus is in the prompt, so a query moved to another window while it asks keeps it there.
   useEffect(() => {
     const element = host.current
     if (shownId === undefined || !element) return
-    const into = (event: FocusEvent) => { if (promptLayerOf(element)?.contains(event.target as Node)) costPrompts.noteFocus?.(shownId, true) }
+    const doc = element.ownerDocument
+    const into = (event: FocusEvent) => {
+      if (!promptLayerOf(element)?.contains(event.target as Node)) return
+      focusIn.current = true
+      costPrompts.noteFocus?.(shownId, true)
+      // The user found it: a notice that it was waiting out of sight has done its work.
+      notifications?.dismissByKey?.(costPromptNoticeKey(tabId), { silent: true })
+    }
+    let live = true
+    const forget = () => {
+      focusIn.current = false
+      costPrompts.noteFocus?.(shownId, false)
+    }
     const out = (event: FocusEvent) => {
       const next = event.relatedTarget as Node | null
-      if (next && promptLayerOf(element)?.contains(event.target as Node) && !promptLayerOf(element)?.contains(next)) costPrompts.noteFocus?.(shownId, false)
+      if (!promptLayerOf(element)?.contains(event.target as Node) || promptLayerOf(element)?.contains(next)) return
+      if (next) return forget()
+      // Nowhere: the window losing focus keeps it (the user comes back to it); focus dropping to the body within the window
+      // (a press on something that takes none) means the user moved on.
+      queueMicrotask(() => {
+        if (live && doc.hasFocus() && !promptLayerOf(element)?.contains(doc.activeElement)) forget()
+      })
     }
     element.addEventListener('focusin', into)
     element.addEventListener('focusout', out)
-    return () => { element.removeEventListener('focusin', into); element.removeEventListener('focusout', out) }
-  }, [shownId, host, costPrompts])
+    return () => {
+      live = false
+      element.removeEventListener('focusin', into)
+      element.removeEventListener('focusout', out)
+      // Drawn no more while it asks, with focus in it (its tab hidden, or the query moving to another window): the memory
+      // is for the query drawn again elsewhere, so focus going anywhere in this window first means the user moved on.
+      if (costPrompts.hadFocus?.(shownId)) doc.addEventListener('focusin', () => { costPrompts.noteFocus?.(shownId, false) }, { capture: true, once: true })
+    }
+  }, [shownId, host, tabId, costPrompts, notifications])
   useEffect(() => {
     if (shownId === undefined || !takes.current) return
-    if (focusQueryCostPrompt(host.current)) costPrompts.noteFocus?.(shownId, true)
+    // Noted as focus arrives (`into`): a dialog closing over the query may hold it back for a moment. The next prompt in
+    // the queue finds focus already on Cancel (the same button), where no focus event says so.
+    focusQueryCostPrompt(host.current, { raise: !quiet.current })
+    const doc = host.current?.ownerDocument
+    if (doc && promptLayerOf(host.current)?.contains(doc.activeElement)) {
+      focusIn.current = true
+      costPrompts.noteFocus?.(shownId, true)
+    }
   }, [shownId, host, costPrompts])
   const open = shownId !== undefined
+  // Declared before the focus return below, so a popover set aside is back before focus goes back to it.
+  useEffect(() => {
+    const element = host.current
+    if (!open || !element) return
+    // A Peek card opened from its editor (Alt+F12) would draw over the prompt and act on a query that waits: it closes,
+    // unless it asks its own cost question (Load definition) on screen: it is set aside, its question left to its answer.
+    const peek = workbenchPeek.current
+    const card = !!peek && element.contains(peek.getSnapshot().open?.anchor?.element ?? null)
+    const keep = card && !!peek.asking
+    if (card && !keep) peek.close()
+    return setAsideOverlays(element, tabId, keep ? [...element.ownerDocument.querySelectorAll<HTMLElement>('[data-peek-card]')] : [])
+    // `place`: its editor group. Moved to another group, the query is drawn with that group's editor: its widgets are set
+    // aside, and the old group's editor (now another tab's) gets its own back.
+  }, [open, host, tabId, place])
   useEffect(() => {
     if (!open) return
     const element = host.current
     return () => {
-      setSpoken('')
-      // Back to where the user was, only when focus went with the prompt (it was answered, not left for other work).
-      const target = returnFocus.current
+      // Still asking: its query is hidden or moving to another window (this goes with it), or React is replaying effects
+      // (development), after which the same prompt carries on with what it knew.
+      if (costPrompts.shownFor?.(tabId)) return
+      setSpoken(undefined)
+      const target = returnFocus.current, wasIn = focusIn.current
       returnFocus.current = null
+      focusIn.current = false
+      // Back to where the user was, only when focus was in this prompt as it closed (it was answered, not left for other
+      // work). In a window the user is not in (it closed unanswered), there for their return, without bringing it forward.
       const doc = element?.ownerDocument
-      if (!element?.isConnected || !doc?.hasFocus()) return
+      if (!wasIn || !element?.isConnected || !doc) return
       const active = doc.activeElement
-      if (isElement(active) && active !== doc.body && !active.closest('.document-prompt-layer')) return
-      if (target?.isConnected) returnFocusTo(target)
+      if (isElement(active) && active !== doc.body) return
+      const raise = doc.hasFocus()
+      if (target?.isConnected && target.ownerDocument === doc) returnFocusTo(target, undefined, { raise })
       else documents?.editorOf?.(tabId)?.focus()
     }
-  }, [open, host, documents, tabId])
+  }, [open, host, documents, tabId, costPrompts])
   return <>
-    <div className="visually-hidden" role="status" aria-live="polite">{spoken}</div>
-    {shown && <ActivePrompt active={activeOf(shown)} inline takeFocus={false} onBeforeInitialFocus={() => {}} />}
+    {spoken && status && createPortal(<span key={spoken.id} data-cost-prompt-tab={tabId}>{spoken.text}</span>, status)}
+    {shown && <ActivePrompt active={activeOf(shown)} inline takeFocus={false} labelPrefix={name} onBeforeInitialFocus={() => {}} />}
   </>
 }
 
 /** Keeps one SubDialog mounted across back-to-back queued prompts so focus never drops to document.body between items.
  *  `inline`: a query tab's prompt, drawn over its editor (`QueryCostPrompt`). */
-function ActivePrompt({ active, onBeforeInitialFocus, inline, takeFocus = true }: { readonly active: ActiveCostPrompt; readonly onBeforeInitialFocus: () => void; readonly inline?: boolean; readonly takeFocus?: boolean }) {
+function ActivePrompt({ active, onBeforeInitialFocus, inline, takeFocus = true, labelPrefix }: { readonly active: ActiveCostPrompt; readonly onBeforeInitialFocus: () => void; readonly inline?: boolean; readonly takeFocus?: boolean; readonly labelPrefix?: string }) {
   const workbench = useWorkbench()
   const { costPrompts, commands, dialogWindows } = workbench
   const settingsSnap = useSyncExternalStore(
@@ -326,7 +472,7 @@ function ActivePrompt({ active, onBeforeInitialFocus, inline, takeFocus = true }
   if (liveActive.kind === 'single') {
     const text = costPromptText(liveActive.request)
     return <SubDialog title={text.title} okLabel="Run" alert describedBy={describedBy} className="bigquery-cost-prompt"
-      manageReturnFocus={false} onBeforeInitialFocus={onBeforeInitialFocus} inline={inline} takeFocus={takeFocus}
+      manageReturnFocus={false} onBeforeInitialFocus={onBeforeInitialFocus} inline={inline} takeFocus={takeFocus} labelPrefix={labelPrefix}
       onOk={() => costPrompts.answer(active.id, runAnswer(text.scopes))} onCancel={() => costPrompts.answer(active.id, { run: false })}
       status={<button type="button" className="link-button" onClick={settings}>Cost settings…</button>}>
       <div id={describedBy} ref={bodyRef}>
@@ -339,7 +485,7 @@ function ActivePrompt({ active, onBeforeInitialFocus, inline, takeFocus = true }
 
   const text = multiCostPromptText(liveActive.request)
   return <SubDialog title={text.title} okLabel="Run" alert describedBy={describedBy} className="bigquery-cost-prompt bigquery-cost-prompt-multi"
-    manageReturnFocus={false} onBeforeInitialFocus={onBeforeInitialFocus} inline={inline} takeFocus={takeFocus}
+    manageReturnFocus={false} onBeforeInitialFocus={onBeforeInitialFocus} inline={inline} takeFocus={takeFocus} labelPrefix={labelPrefix}
     onOk={() => costPrompts.answer(active.id, runAnswer(text.scopes))} onCancel={() => costPrompts.answer(active.id, { run: false })}
     status={<button type="button" className="link-button" onClick={settings}>Cost settings…</button>}>
     <div id={describedBy} ref={bodyRef}>

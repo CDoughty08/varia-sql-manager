@@ -1269,6 +1269,12 @@ export const shortcutsTable = dialog => dialog.getByRole('grid', { name: 'Shortc
 export const shortcutsRow = (dialog, title) => shortcutsTable(dialog).getByRole('row').filter({ has: dialog.page().getByText(title, { exact: true }) }).first()
 export const shortcutsSearch = dialog => dialog.getByRole('searchbox', { name: 'Search shortcuts', exact: true })
 export const shortcutsInspector = (dialog, title) => dialog.getByRole('region', { name: `Shortcuts for ${title}`, exact: true })
+/** A query's BigQuery cost prompt, over its editor in whichever window holds it: named "<query>: <title>", so prompts in
+ *  several queries can be told apart. */
+export const queryCostPrompt = (target, title = 'Run this query?') =>
+  target.getByRole('dialog', { name: new RegExp(`^.+: ${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) })
+/** The accessible name of a query's BigQuery cost prompt (`queryCostPrompt`). */
+export const queryCostPromptName = prompt => prompt.evaluate(form => (form.getAttribute('aria-labelledby') ?? '').split(/\s+/).map(id => form.ownerDocument.getElementById(id)?.textContent ?? '').join(' ').trim())
 /** A sheet over the page (Reset All, Import, a conflict): a dialog, or an alert dialog when it refuses. */
 export const shortcutsSheet = (dialog, title) => dialog.getByRole('dialog', { name: title, exact: true }).or(dialog.getByRole('alertdialog', { name: title, exact: true }))
 /** Saved connections in the Connect dialog's history, by the text they show. */

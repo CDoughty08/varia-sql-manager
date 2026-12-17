@@ -276,10 +276,11 @@ describe('BigQueryCostService: multi-server and Cross-Engine live diagnostics (F
       disableIncompleteWarning: () => settings.choose('queryExecution.bigQuery.incompleteEstimateWarning', false)
     }
 
-    // Direction A: BigQueryCostService opts out while settings.choose is in flight -> queued executeMultiTab prompt is synchronously mooted!
+    // Direction A: BigQueryCostService opts out while settings.choose is in flight -> the executeMultiTab tab's prompt on screen beside it closes as moot synchronously.
     const singleRun = costService.beforeExecute(singleDoc.id, 'SELECT 1')
     const multiRun = executeMultiTab(multiDoc.id, multiDeps)
     await new Promise(resolve => { setTimeout(resolve, 0) })
+    expect(costPrompts.shown()).toHaveLength(2)
     const first = shownSingle(costPrompts)!
     expect(first.request.prompt.kind).toBe('incomplete')
     costPrompts.answer(first.id, { run: true, dontAskAgain: true })
@@ -288,7 +289,7 @@ describe('BigQueryCostService: multi-server and Cross-Engine live diagnostics (F
     await expect(singleRun).resolves.toBe(true)
     await expect(multiRun).resolves.toMatchObject({ status: 'executed' })
 
-    // Direction B: executeMultiTab opts out while disableIncompleteWarning is in flight -> queued BigQueryCostService prompt is synchronously mooted!
+    // Direction B: executeMultiTab opts out while disableIncompleteWarning is in flight -> the BigQueryCostService tab's prompt on screen beside it closes as moot synchronously.
     settingValues = { ...defaultSettings, 'queryExecution.bigQuery.incompleteEstimateWarning': true }
     saveGate = new Promise<void>(resolve => { releaseSave = resolve })
     const singleDoc2 = f.documents.create('single2.sql', 'SELECT 3', 'ds_one', bq1.id)

@@ -688,6 +688,8 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     const confirmExpandStar = vi.fn(async () => 'cancelled')
     const notify = vi.fn()
     const applyEdits = vi.fn()
+    const revealLine = vi.fn(() => true)
+    let waiting: string | undefined
     const model = {
       uri: { toString: () => 'file:///tab-1.sql' },
       getValue: () => modelText,
@@ -725,7 +727,7 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
         getModel: () => model as never,
         getSnapshot: () => ({ documents: [{ id: 'tab-1', kind: 'sql', provider: 'bigquery', connectionId: 'conn-1', database: 'analytics' }] }) as never,
         subscribe: () => () => {},
-        revealLine: () => true,
+        revealLine,
         revision: () => 1
       },
       connections: {
@@ -745,12 +747,30 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
         } as never
       } as never,
       confirmExpandStar,
-      notify
+      notify,
+      holds: tabId => waiting === tabId
     })
 
     const hints = await service.refreshTab('tab-1')
     const starHint = hints.find(h => h.code === 'select-star-wide')!
     expect(starHint).toBeDefined()
+
+    // Its query waits at its cost prompt: the Query Bar's Show in editor and Expand SELECT * leave its text and caret be.
+    waiting = 'tab-1'
+    service.revealHint('tab-1', starHint)
+    expect(revealLine).not.toHaveBeenCalled()
+    expect(await service.expandStarHint('tab-1', starHint)).toBe(false)
+    expect(confirmExpandStar).not.toHaveBeenCalled()
+    // A prompt that opens while the columns are looked up holds it too.
+    waiting = undefined
+    const racing = service.expandStarHint('tab-1', starHint)
+    waiting = 'tab-1'
+    expect(await racing).toBe(false)
+    expect(confirmExpandStar).not.toHaveBeenCalled()
+    expect(applyEdits).not.toHaveBeenCalled()
+    waiting = undefined
+    service.revealHint('tab-1', starHint)
+    expect(revealLine).toHaveBeenCalledOnce()
 
     // >200 columns MUST go through confirmExpandStar, NOT blindly splice!
     const expanded = await service.expandStarHint('tab-1', starHint)

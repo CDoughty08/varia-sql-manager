@@ -13,7 +13,8 @@ import {
   documentTab, documentTabId, editorGroupForDocument, editorGroups, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
   multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus,
   pinDocumentButton, pressToClose, queryBarButton, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
-  submitConnect, tabNameBox, toolbarButton
+  submitConnect, tabNameBox, toolbarButton,
+  queryCostPrompt, queryCostPromptName
 } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
 
@@ -580,7 +581,7 @@ try {
   // shows beside it instead of queueing out of sight. Both are cancelled, so no query.execute is sent.
   await application.evaluate(() => { globalThis.__qpState.dryRunBytes = Math.round(14.6 * 1024 ** 3) })
   const executesBeforeCost = await application.evaluate(() => globalThis.__qpState.executeCalls)
-  const costPrompt = target => target.getByRole('alertdialog', { name: 'Run this query?', exact: true })
+  const costPrompt = target => queryCostPrompt(target)
   const waitingMark = (target, name) => documentTab(target, name).getByRole('img', { name: 'Waiting for cost confirmation', exact: true })
   const newBigQuery = async sql => {
     await toolbarButton(page, 'New query').click()
@@ -603,6 +604,8 @@ try {
   await expect(costPrompt(bqPop)).toBeVisible()
   await expect(costPrompt(bqPop)).toContainText('bq-analytics-01')
   await expect(costPrompt(bqPop)).toContainText('14.60 GiB')
+  // F5 was pressed in its editor, so the prompt takes the keyboard there: its Cancel, in the OS query window's document.
+  await expect(costPrompt(bqPop).getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   await expect(waitingMark(bqPop, popped.name)).toBeVisible()
   await expect(costPrompt(page)).toHaveCount(0)
   await expect(page.locator('[aria-modal="true"]')).toHaveCount(0)
@@ -617,13 +620,18 @@ try {
   await expect(costPrompt(bqPop)).toBeVisible()
   await expect(waitingMark(page, local.name)).toBeVisible()
   await expect(page.locator('[aria-modal="true"]')).toHaveCount(0)
+  await expect(costPrompt(page).getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  // Each is named for its query, so the two can be told apart.
+  expect(await queryCostPromptName(costPrompt(page))).not.toBe(await queryCostPromptName(costPrompt(bqPop)))
 
-  // Cancel each in its own window: both close, neither query runs, and each can execute again.
+  // Cancel each in its own window: main's by Escape (the keyboard goes back to its editor), the popout's by a click. Both
+  // close, neither query runs, and each can execute again.
+  await page.keyboard.press('Escape')
+  await expect(costPrompt(page)).toHaveCount(0)
+  await expect(editorTextbox(localGroup)).toBeFocused()
+  await expect(costPrompt(bqPop)).toBeVisible()
   await costPrompt(bqPop).getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(costPrompt(bqPop)).toHaveCount(0)
-  await expect(costPrompt(page)).toBeVisible()
-  await costPrompt(page).getByRole('button', { name: 'Cancel', exact: true }).click()
-  await expect(costPrompt(page)).toHaveCount(0)
   for (const [target, group, name] of [[bqPop, poppedGroup, popped.name], [page, localGroup, local.name]]) {
     await expect(waitingMark(target, name)).toHaveCount(0)
     await expect(executingMark(documentTab(target, name))).toHaveCount(0)

@@ -734,7 +734,7 @@ describe('executeMultiTab: pre-dispatch revalidation and queued cost prompt moot
     expect(h.executeMultiCalls).toHaveLength(0)
   })
 
-  it('passes stillAsks to costPrompts.ask and costPrompts.askMulti so Dont ask again moots queued prompts for the same project', async () => {
+  it("passes stillAsks to costPrompts.ask and costPrompts.askMulti so Don't ask again closes another tab's prompt on screen for the same project", async () => {
     const s1 = sqlConnection(1)
     const b1 = bqConnection(1)
     const docs = documentFixture()
@@ -780,11 +780,13 @@ describe('executeMultiTab: pre-dispatch revalidation and queued cost prompt moot
     const run2 = executeMultiTab(tab2.id, deps)
     await new Promise(resolve => { setTimeout(resolve, 0) })
 
+    // Each tab asks over its own editor: both prompts are on screen at once.
+    expect(costPrompts.shown()).toHaveLength(2)
     const firstPrompt = shownSingle(costPrompts)
     expect(firstPrompt).toBeDefined()
     costPrompts.answer(firstPrompt!.id, { run: true, dontAskAgain: true })
 
-    // Second prompt must be mooted immediately without appearing on screen.
+    // The other tab's prompt, on screen beside it, closes as moot.
     expect(shownSingle(costPrompts)).toBeUndefined()
     await expect(run1).resolves.toEqual({ status: 'executed', mode: 'fireAndForget', targetCount: 1, skippedDialog: true })
     await expect(run2).resolves.toEqual({ status: 'executed', mode: 'fireAndForget', targetCount: 1, skippedDialog: true })
@@ -815,11 +817,12 @@ describe('executeMultiTab: pre-dispatch revalidation and queued cost prompt moot
     const cRun2 = executeMultiTab(cross2.id, deps)
     await new Promise(resolve => { setTimeout(resolve, 0) })
 
+    expect(costPrompts.shown()).toHaveLength(2)
     const firstMulti = shownMulti(costPrompts)
     expect(firstMulti).toBeDefined()
     costPrompts.answer(firstMulti!.id, { run: true, dontAskAgain: true })
 
-    // Second cross-engine prompt must be mooted immediately.
+    // The other Cross-Engine tab's prompt, on screen beside it, closes as moot.
     expect(shownMulti(costPrompts)).toBeUndefined()
     await expect(cRun1).resolves.toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 2 })
     await expect(cRun2).resolves.toEqual({ status: 'executed', mode: 'crossEngineReadOnly', targetCount: 2 })
@@ -940,7 +943,7 @@ describe('executeMultiTab: pre-dispatch revalidation and queued cost prompt moot
       }
     }
 
-    // 1. Synchronous incompleteOff: two queued tabs with incomplete estimates; first checks dontAskAgain while async save is still pending -> second is mooted synchronously!
+    // 1. Synchronous incompleteOff: two tabs ask about incomplete estimates side by side; the first checks dontAskAgain while the async save is still pending -> the second closes as moot synchronously.
     dryRuns.set(b1.id, { bytesProcessed: 0, incomplete: 'zeroBytes' })
     const inc1 = docs.documents.openMultiQuery({
       mode: 'same', provider: 'bigquery', sql: 'SELECT 1',
@@ -954,10 +957,11 @@ describe('executeMultiTab: pre-dispatch revalidation and queued cost prompt moot
     const r2 = executeMultiTab(inc2.id, deps)
     await new Promise(resolve => { setTimeout(resolve, 0) })
 
+    expect(costPrompts.shown()).toHaveLength(2)
     const p1 = shownSingle(costPrompts)!
     expect(p1.request.prompt.kind).toBe('incomplete')
     costPrompts.answer(p1.id, { run: true, dontAskAgain: true })
-    // Even BEFORE incompleteSaveGate resolves, second prompt is mooted and never shown!
+    // Even BEFORE incompleteSaveGate resolves, the second tab's prompt on screen closes as moot.
     expect(shownSingle(costPrompts)).toBeUndefined()
     releaseIncompleteSave()
     await expect(r1).resolves.toMatchObject({ status: 'executed' })
@@ -1430,9 +1434,14 @@ describe('executeMultiTab: pre-dispatch revalidation and queued cost prompt moot
     h.singleAskSpy.mockImplementation(async (req, _sig, stillAsks) => {
       singlePrices.push(req.prices)
       if (singlePrices.length === 1) {
-        expect(stillAsks?.()).toBe(true)
+        expect(stillAsks?.(false)).toBe(true)
         h.setSetting('queryExecution.bigQuery.costThreshold', 2)
-        expect(stillAsks?.()).toBe(false)
+        // Waiting, it is built again; on screen it still asks (25 GiB is over 2 GiB) and draws the new threshold live.
+        expect(stillAsks?.(false)).toBe(false)
+        expect(stillAsks?.(true)).toBe(true)
+        h.setSetting('queryExecution.bigQuery.costThreshold', 30)
+        expect(stillAsks?.(true)).toBe(false)
+        h.setSetting('queryExecution.bigQuery.costThreshold', 2)
         h.setSetting('queryExecution.bigQuery.showCost', 'bytes')
         return { run: true, moot: true }
       }
@@ -1451,9 +1460,15 @@ describe('executeMultiTab: pre-dispatch revalidation and queued cost prompt moot
     h.multiAskSpy.mockImplementation(async (req, _sig, stillAsks) => {
       multiPrices.push(req.prices)
       if (multiPrices.length === 1) {
-        expect(stillAsks?.()).toBe(true)
+        expect(stillAsks?.(false)).toBe(true)
         h.setSetting('queryExecution.bigQuery.showCost', 'onDemand')
-        expect(stillAsks?.()).toBe(false)
+        expect(stillAsks?.(false)).toBe(false)
+        expect(stillAsks?.(true)).toBe(true)
+        h.setSetting('queryExecution.bigQuery.costThreshold', 3)
+        expect(stillAsks?.(true)).toBe(true)
+        h.setSetting('queryExecution.bigQuery.costThreshold', 30)
+        expect(stillAsks?.(true)).toBe(false)
+        h.setSetting('queryExecution.bigQuery.costThreshold', 2)
         return { run: true, moot: true }
       }
       return { run: true }
@@ -1491,9 +1506,10 @@ describe('executeMultiTab: pre-dispatch revalidation and queued cost prompt moot
 
     // While BigQueryCostPrompt is open, SQL Server target disconnects -> stillAsks turns false AND answering Run+dontAskAgain must NOT persist opt-out!
     h.multiAskSpy.mockImplementationOnce(async (_req, _sig, stillAsks, onAnswer) => {
-      expect(stillAsks?.()).toBe(true)
+      expect(stillAsks?.(false)).toBe(true)
       h.live.delete(s1.id)
-      expect(stillAsks?.()).toBe(false)
+      expect(stillAsks?.(false)).toBe(false)
+      expect(stillAsks?.(true)).toBe(false)
       const answer = { run: true, dontAskAgain: true }
       onAnswer?.(answer)
       return answer

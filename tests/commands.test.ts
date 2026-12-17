@@ -21,6 +21,21 @@ function fixture(options: Parameters<typeof workbenchFixture>[0] = {}) {
 }
 
 describe('command execution', () => {
+  it('runs nothing for a user that something waiting holds the target of (a query waiting at its cost prompt); the API still runs it', async () => {
+    let holds = true
+    const held = vi.fn(() => holds)
+    const commands = new CommandService({ held }), run = vi.fn()
+    commands.register('layout.reset', { run })
+    expect(await commands.execute('layout.reset', { tabId: 't1' }, 'keybinding')).toBe(false)
+    expect(await commands.execute('layout.reset', { tabId: 't1' }, 'palette')).toBe(false)
+    expect(held).toHaveBeenCalledWith('layout.reset', { tabId: 't1' })
+    expect(run).not.toHaveBeenCalled()
+    expect(await commands.execute('layout.reset', { tabId: 't1' }, 'api')).toBe(true)
+    holds = false
+    expect(await commands.execute('layout.reset', { tabId: 't1' }, 'keybinding')).toBe(true)
+    expect(run).toHaveBeenCalledTimes(2)
+  })
+
   it('runs enabled commands for every source and reports events in order', async () => {
     const commands = new CommandService(), seen: string[] = [], run = vi.fn()
     commands.register('layout.reset', { run: () => { seen.push('run'); run() } })

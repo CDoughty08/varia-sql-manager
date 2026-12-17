@@ -11,7 +11,8 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import {
   anyResultGrid, backendReady, connectDialogWindow, crossEngineBar, crossEngineGuardStrip, crossEnginePane,
   expectEditorShown, explorerMultiBar, editorTextbox, gridCell, messages, messagesFilterBar, outputPane, outputPosition, multiExecuteDialog, multiRunSummary, multiTargetPopover,
-  multiTargetTrigger, outputView, queryBarButton, quickInputBox, resultTab, submitConnect, toolbarButton
+  multiTargetTrigger, outputView, queryBarButton, quickInputBox, resultTab, submitConnect, toolbarButton,
+  queryCostPrompt
 } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -400,7 +401,7 @@ try {
   await setEditorValue('SELECT TOP 5 1 AS Id;', sqlPane)
   await expect(guardStrip).toHaveCount(0)
   await queryBarButton(page, 'Execute').click()
-  const costDialog = page.getByRole('alertdialog', { name: 'Run this query?', exact: true })
+  const costDialog = queryCostPrompt(page)
   await expect(costDialog).toBeVisible()
   await expect(costDialog).toContainText('bq-analytics-01')
   await expect(costDialog).toContainText('14.60 GiB')
@@ -450,7 +451,7 @@ try {
 
   const callsBeforeDeclare = await application.evaluate(() => globalThis.__multiSmokeCalls.length)
   await queryBarButton(page, 'Execute').click()
-  const incompleteDialog = page.getByRole('alertdialog', { name: 'Run across 2 BigQuery projects?', exact: true })
+  const incompleteDialog = queryCostPrompt(page, 'Run across 2 BigQuery projects?')
   await expect(incompleteDialog).toBeVisible()
   await expect(incompleteDialog).toContainText('bq-analytics-01')
   await expect(incompleteDialog).toContainText('bq-warehouse-02')

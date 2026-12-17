@@ -5,7 +5,9 @@ import { methodAllows, optionsAllow } from '../src/shared/ipc/methods'
 import { validateRequest, validateResult } from '../src/main/validation'
 import { defaultSettings, type SettingKey, type SettingsValues } from '../src/shared/settings/catalog'
 import { BigQueryCostService, costOptOut, dryRunDebounceMs, dryRunMarkerOwner, type CostPromptAnswer, type CostPromptRequest } from '../src/renderer/src/services/bigquery-cost'
-import { CostPromptService, costPromptText } from '../src/renderer/src/services/bigquery-cost-prompt'
+import { CostPromptService, costPromptText, createCostPrompts } from '../src/renderer/src/services/bigquery-cost-prompt'
+import { costPromptNoticeKey, showWaitingQuery, watchCostPromptNotices } from '../src/renderer/src/services/cost-prompt-notices'
+import type { ToastInput } from '../src/renderer/src/core/notifications'
 import { costChip } from '../src/renderer/src/BigQueryCostChip'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { deferred, documentFixture } from './fixtures/documents'
@@ -501,7 +503,8 @@ describe('the estimate before Execute', () => {
     f.replies.push(estimate(60 * GiB))
     await expect(f.service.beforeRemote(f.tab.id, remote)).resolves.toEqual({ bytesProcessed: 60 * GiB })
     expect(f.asked).toHaveLength(2)
-    expect(f.asked[1]).toMatchObject({ thresholdBytes: 50 * GiB })
+    // A windowed result's prompt is its query tab's, shown over that query's editor in its own window.
+    expect(f.asked[1]).toMatchObject({ thresholdBytes: 50 * GiB, tabId: f.tab.id })
     // Script As › CREATE, Peek and Properties' DDL, and the search index (beforeScript).
     await expect(f.service.beforeScript(connectionId, { bytesProcessed: 20 * GiB })).resolves.toMatchObject({ run: true })
     expect(f.asked).toHaveLength(2)
@@ -868,5 +871,208 @@ describe('the cost prompt', () => {
     // Already cancelled, it never opens.
     await expect(prompts.ask(request, stop.signal)).resolves.toEqual({ run: false })
     expect(prompts.getSnapshot().pending).toBeUndefined()
+  })
+})
+
+describe("a query's cost prompt where it is drawn", () => {
+  type Deps = { ask: BigQueryCostDepsAsk; recheck?: () => void; settings: { choose: (key: SettingKey, value: unknown) => Promise<void> } }
+  const request = (tabId?: string) => ({ prompt: { kind: 'threshold', bytes: 1 }, connection: 'c', thresholdBytes: 0, prices: true, ...tabId ? { tabId } : {} }) as const
+  const promptsFor = (f: ReturnType<typeof fixture>) => {
+    const prompts = new CostPromptService()
+    const deps = (f.service as unknown as { deps: Deps }).deps
+    deps.ask = (asked, signal, stillAsks, onAnswer) => prompts.ask(asked, signal, stillAsks, onAnswer)
+    deps.recheck = () => prompts.recheck()
+    return { prompts, deps }
+  }
+
+  it("closes a prompt on screen that a choice made elsewhere made moot: Don't ask again in this tab, or the prompt turned off in Options", async () => {
+    const f = fixture()
+    const { prompts, deps } = promptsFor(f)
+    f.replies.push(estimate(60 * GiB))
+    const first = f.service.beforeExecute(f.tab.id, 'SELECT 60')
+    await vi.waitFor(() => expect(prompts.shownFor(f.tab.id)).toBeDefined())
+    // Query › Ask Before Costly Queries in This Tab, from the menu bar while the tab's own prompt is up.
+    f.service.dontAskInTab(f.tab.id, [connectionId])
+    await expect(first).resolves.toBe(true)
+    expect(prompts.shownFor(f.tab.id)).toBeUndefined()
+    f.service.askInTab(f.tab.id)
+    f.replies.push(estimate(61 * GiB))
+    const second = f.service.beforeExecute(f.tab.id, 'SELECT 61')
+    await vi.waitFor(() => expect(prompts.shownFor(f.tab.id)).toBeDefined())
+    // A setting the question does not depend on checks nothing; turning the prompt off closes it.
+    const recheck = vi.spyOn(prompts, 'recheck')
+    await deps.settings.choose('queryExecution.bigQuery.showCost', 'bytes')
+    expect(recheck).not.toHaveBeenCalled()
+    expect(prompts.shownFor(f.tab.id)).toBeDefined()
+    await deps.settings.choose('queryExecution.bigQuery.costPrompt', false)
+    await expect(second).resolves.toBe(true)
+    expect(prompts.shownFor(f.tab.id)).toBeUndefined()
+  })
+
+  it("checks a prompt on screen again when Options' threshold or incomplete-estimate warning changes: in place while it asks, closed once moot", async () => {
+    const f = fixture()
+    const { prompts, deps } = promptsFor(f)
+    f.replies.push(estimate(60 * GiB))
+    const first = f.service.beforeExecute(f.tab.id, 'SELECT 60')
+    await vi.waitFor(() => expect(prompts.shownFor(f.tab.id)).toBeDefined())
+    const shown = prompts.shownFor(f.tab.id)!
+    prompts.setDraft(shown.id, { checked: true, scope: 'connection' })
+    // A threshold the estimate is still over: the same prompt, its Don't ask again choice kept.
+    await deps.settings.choose('queryExecution.bigQuery.costThreshold', 50)
+    expect(prompts.shownFor(f.tab.id)?.id).toBe(shown.id)
+    expect(prompts.draft(shown.id)).toEqual({ checked: true, scope: 'connection' })
+    // Over the estimate: moot, and the query runs.
+    await deps.settings.choose('queryExecution.bigQuery.costThreshold', 100)
+    await expect(first).resolves.toBe(true)
+    expect(prompts.shownFor(f.tab.id)).toBeUndefined()
+    // An incomplete estimate's warning, turned off.
+    f.replies.push(estimate(GiB, { incomplete: 'zeroBytes' }))
+    const second = f.service.beforeExecute(f.tab.id, 'SELECT 1')
+    await vi.waitFor(() => expect(prompts.shownFor(f.tab.id)).toBeDefined())
+    await deps.settings.choose('queryExecution.bigQuery.incompleteEstimateWarning', false)
+    await expect(second).resolves.toBe(true)
+    expect(prompts.shownFor(f.tab.id)).toBeUndefined()
+  })
+
+  it('rechecks a prompt on screen only for whether it still asks, keeping its id and Don\'t ask again choice; a waiting one is built again', async () => {
+    const prompts = new CostPromptService()
+    const seen: boolean[] = []
+    let asks = true
+    const first = prompts.ask(request('t1'), undefined, onScreen => { seen.push(onScreen); return asks })
+    const waiting = prompts.ask(request('t1'), undefined, onScreen => { seen.push(onScreen); return true })
+    // Checked as it comes to show.
+    expect(seen).toEqual([false])
+    const shown = prompts.shownFor('t1')!
+    prompts.setDraft(shown.id, { checked: true, scope: 'connection' })
+    prompts.recheck()
+    expect(seen).toEqual([false, true])
+    expect(prompts.shownFor('t1')?.id).toBe(shown.id)
+    expect(prompts.draft(shown.id)).toEqual({ checked: true, scope: 'connection' })
+    asks = false
+    prompts.recheck()
+    await expect(first).resolves.toEqual({ run: true, moot: true })
+    // The waiting one's turn: checked as a waiting prompt, then shown.
+    expect(seen).toEqual([false, true, true, false])
+    prompts.answer(prompts.shownFor('t1')!.id, { run: false })
+    await expect(waiting).resolves.toEqual({ run: false })
+    prompts.dispose()
+  })
+
+  it('does not run when the prompt keeps changing until the turns run out: it fails closed', async () => {
+    const f = fixture({ 'queryExecution.bigQuery.costThreshold': 0.5 })
+    const { prompts, deps } = promptsFor(f)
+    f.replies.push(estimate(GiB, { incomplete: 'script' }))
+    const run = f.service.beforeExecute(f.tab.id, 'BEGIN SELECT 1; END')
+    await vi.waitFor(() => expect(prompts.shownFor(f.tab.id)).toBeDefined())
+    // Each flip of Prompt above threshold swaps the question (threshold, then the incomplete estimate's warning).
+    for (let flip = 0; flip < 20; flip++) {
+      const before = prompts.shownFor(f.tab.id)?.id
+      await deps.settings.choose('queryExecution.bigQuery.costPrompt', flip % 2 === 1)
+      await vi.waitFor(() => expect(prompts.shownFor(f.tab.id)?.id ?? -1).not.toBe(before))
+      if (!prompts.shownFor(f.tab.id)) break
+    }
+    await expect(run).resolves.toBe(false)
+    prompts.dispose()
+  })
+
+  it("shows a prompt over its query only while it is an open query, and moves its waiting prompts to the main window when it is not", async () => {
+    const docs = documentFixture({ provider: () => 'bigquery' })
+    const { costPrompts, dispose } = createCostPrompts(docs.documents)
+    const tab = docs.documents.create('daily.sql', 'SELECT 1', 'sales')
+    const owned = costPrompts.ask(request(tab.id))
+    expect(costPrompts.shownFor(tab.id)).toBeDefined()
+    // A tab that is not an open query has nothing to draw it: it shows over the main window.
+    const stray = costPrompts.ask(request('no-such-tab'))
+    expect(costPrompts.getSnapshot().pending).toBeDefined()
+    costPrompts.answer(costPrompts.getSnapshot().pending!.id, { run: false })
+    await expect(stray).resolves.toEqual({ run: false })
+    // The tab closes while its prompt asks (its run not stopped): the prompt goes to the main window, where it is answered.
+    await docs.documents.close(tab.id)
+    await vi.waitFor(() => expect(costPrompts.getSnapshot().pending).toBeDefined())
+    expect(costPrompts.shownFor(tab.id)).toBeUndefined()
+    costPrompts.answer(costPrompts.getSnapshot().pending!.id, { run: true })
+    await expect(owned).resolves.toEqual({ run: true })
+    // After dispose the documents no longer move prompts: a closed tab's prompt stays where it was asked.
+    dispose()
+    const other = docs.documents.create('weekly.sql', 'SELECT 2', 'sales')
+    const left = costPrompts.ask(request(other.id))
+    await docs.documents.close(other.id)
+    await Promise.resolve()
+    expect(costPrompts.shownFor(other.id)).toBeDefined()
+    expect(costPrompts.getSnapshot().pending).toBeUndefined()
+    costPrompts.dispose()
+    await expect(left).resolves.toEqual({ run: false })
+  })
+
+  it("Show brings the query into view and focuses it: the SQL workspace for one in the main window, its own window's for one in a query window", () => {
+    const calls: string[] = []
+    const deps = (windowId: string | undefined, active: 'sql' | 'ssis') => ({
+      documents: { activate: (id: string) => { calls.push(`activate ${id}`) }, focusActive: () => { calls.push('focus') } },
+      editorGroups: { windowOf: () => windowId },
+      workspace: { active, switchTo: (to: 'sql' | 'ssis') => { calls.push(`workspace ${to}`); return true } }
+    })
+    showWaitingQuery(deps(undefined, 'ssis'), 't1')
+    expect(calls.splice(0)).toEqual(['workspace sql', 'activate t1', 'focus'])
+    showWaitingQuery(deps('popout-1', 'ssis'), 't2')
+    expect(calls.splice(0)).toEqual(['activate t2', 'focus'])
+    showWaitingQuery(deps(undefined, 'sql'), 't3')
+    expect(calls.splice(0)).toEqual(['activate t3', 'focus'])
+  })
+
+  it('tells the window the user is in about a prompt that opens out of sight, with Show, and takes the notice down when it is answered', async () => {
+    const prompts = new CostPromptService()
+    const toasts = new Map<string, ToastInput>()
+    const told: string[] = []
+    const notifications = { notify: (input: ToastInput) => { told.push(input.key!); toasts.set(input.key!, input); return 1 }, dismissByKey: (key: string) => { toasts.delete(key) } }
+    const shown: string[] = []
+    const onScreen = new Map<string, boolean>()
+    const unregister = ['a', 'b', 'c'].map(tabId => prompts.present(tabId, () => onScreen.get(tabId) ?? false))
+    const stop = watchCostPromptNotices({ costPrompts: prompts, notifications, name: tabId => 'Query ' + tabId, show: tabId => { shown.push(tabId) } })
+    // In view, in the window the user is in: no notice (the prompt itself is there).
+    onScreen.set('a', true)
+    const a = prompts.ask(request('a'))
+    expect(toasts.size).toBe(0)
+    // A tab not in view, or a window the user is not in: a notice names the query, and Show goes to it.
+    const b = prompts.ask(request('b'))
+    const notice = toasts.get(costPromptNoticeKey('b'))!
+    expect(notice).toMatchObject({ severity: 'warning', autoHide: false, message: 'Query b is waiting for cost confirmation.' })
+    notice.actions![0]!.run()
+    expect(shown).toEqual(['b'])
+    // The same prompt is not told twice, though the prompts change around it (another query asks and is answered), and a
+    // notice the user closed stays closed; answering it takes the notice down.
+    toasts.delete(costPromptNoticeKey('b'))
+    onScreen.set('d', true)
+    const offD = prompts.present('d', () => onScreen.get('d') ?? false)
+    const d = prompts.ask(request('d'))
+    prompts.answer(prompts.shownFor('d')!.id, { run: true })
+    await d
+    offD()
+    expect(told).toEqual([costPromptNoticeKey('b')])
+    expect(toasts.size).toBe(0)
+    prompts.answer(prompts.shownFor('b')!.id, { run: false })
+    await expect(b).resolves.toEqual({ run: false })
+    expect(toasts.size).toBe(0)
+    // A query with no window drawing it (its tab hidden) is out of sight; a check that throws counts as out of sight.
+    unregister[2]!()
+    let c = prompts.ask(request('c'))
+    expect(toasts.has(costPromptNoticeKey('c'))).toBe(true)
+    // A prompt answered while its notice is up (its run stopped from the Query Bar) takes the notice down, and the query's
+    // next prompt out of sight is told again.
+    prompts.answer(prompts.shownFor('c')!.id, { run: false })
+    await expect(c).resolves.toEqual({ run: false })
+    expect(toasts.has(costPromptNoticeKey('c'))).toBe(false)
+    c = prompts.ask(request('c'))
+    expect(toasts.has(costPromptNoticeKey('c'))).toBe(true)
+    expect(told).toEqual([costPromptNoticeKey('b'), costPromptNoticeKey('c'), costPromptNoticeKey('c')])
+    prompts.present('c', () => { throw new Error('gone') })
+    expect(prompts.onScreen('c')).toBe(false)
+    // Stopping the watch takes its notices down.
+    stop()
+    expect(toasts.size).toBe(0)
+    prompts.answer(prompts.shownFor('a')!.id, { run: true })
+    prompts.answer(prompts.shownFor('c')!.id, { run: true })
+    await Promise.all([a, c])
+    unregister.forEach(off => off())
+    expect(prompts.onScreen('a')).toBe(false)
   })
 })

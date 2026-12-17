@@ -674,7 +674,7 @@ Messages).
   create jobs. Text Editor › GoogleSQL › **Check queries with a dry run
   while editing** turns it off. A dry run sends the text to Google (docs/architecture.md).
 - **Before Execute** the diagnostics estimate is reused when it is for the same text and dataset; otherwise Execute dry-runs
-  first, and a pending diagnostics run is dropped. Varia asks in only two cases, each as an alert dialog with a
+  first, and a pending diagnostics run is dropped. Varia asks in only two cases, each as a dialog with a
   **Cost settings…** link (where it shows and when it takes focus: [Where the prompt shows](#where-the-prompt-shows)):
   - **Above the threshold** (default 10 GiB): "This query will process 1.41 TiB (about $8.81 on demand), more than the
     10.00 GiB threshold. Run it?", with Run, Cancel and **Don't ask again** (Don't ask again in this tab, below). The threshold is
@@ -724,20 +724,45 @@ Messages).
   the connection's Prompt-above threshold.
 
   <a id="where-the-prompt-shows"></a>**Where the prompt shows.** A query tab's prompt (Execute, Job History's Re-run in the tab it opens, a
-  windowed result's work, a multi-server or Cross-Engine run) is drawn over that query's editor and output, in whichever
-  window holds the query: the main window or an OS query window ([Popout windows](popout-windows.md)). It always shows
-  with its query, never in another window, and moves with it; it does not bring that window forward. It is not a modal:
-  the Query Bar (whose Cancel stops the run), other queries and other windows stay usable, Tab moves on from it, and the
-  editor and output behind it wait, inert, until it is answered (`QueryCostPrompt` in `.query-split-host`). Each query
-  asks on its own, so queries in different editors or windows can each show their prompt at once; within one query a
-  second prompt waits its turn (a windowed result's sort whose estimate arrives while Execute asks, say). It takes focus
-  (on Cancel) when focus is with that query (its editor group, or a popover its output opened, such as a column's
-  filter) in a window the user is in; otherwise it waits on screen without taking focus, is announced, and takes focus
-  when something focuses the query (Ctrl+Tab, Go to Query, closing a dialog over it). While a query has a prompt, its tab
-  shows a warning mark, "Waiting for cost confirmation", in place of the running spinner (also for a tab not in view,
-  whose prompt shows when the tab does). Moving the query to another window while it asks keeps the prompt, its Don't
-  ask again choice and its focus. Prompts that belong to no tab (Script As, Peek and Properties definitions, Compare
-  With…, Search Objects' details and billed index build) show over the main window as a modal, one at a time.
+  windowed result's work, a multi-server run with one enabled target, a Cross-Engine run) is drawn over that query's
+  editor and output, in whichever window holds the query: the main window or an OS query window
+  ([Popout windows](popout-windows.md)). It always shows with its query, never in another window, and moves with it; it
+  does not bring that window forward. It is a dialog named for its query ("SQLQuery1: Run this query?"), not a modal: the Query Bar (whose Cancel stops the run), other queries and
+  other windows stay usable, Tab moves on from it, and the editor and output behind it wait, inert, until it is answered
+  (`QueryCostPrompt` in `.query-split-host`). An editor command from the menu bar or the palette (Format, Quick Find,
+  Make Uppercase, Undo, Redo, Toggle Bookmark, moving between bookmarks, from this query or onto it from another, a snippet
+  picked after it appeared) and a
+  Query Output command for it (Go to Result, Next Result, Columns, Compare) or a Window menu pane command for it (Show
+  Results Pane, Ctrl+R; Switch Between Query and Results, F6; Toggle Output Position; Results, Messages) go to the
+  prompt instead, as does Execute (F5, the Query Bar's Execute, Execute Current Statement) while a windowed result's
+  sort, filter, value list or sample asks, so a new run never waits behind it under the same title, as do the Query
+  Bar's cost hints' Show in editor and Expand SELECT \* and Query History's Insert at Caret into it (the run it asks
+  about sends the text it had; Clear Bookmarks, for every query, still runs), and a popover the query's output opened (a column's filter, Compare, Pin as Baseline, Go to Result,
+  Columns, Output progress) or a hover its editor showed is hidden until the answer, then comes back as it was, whatever
+  the user does elsewhere meanwhile, while the query stays in view (hiding its tab or moving it to another window closes
+  its output's popovers, as at any time; a column's value list that was asking answers Cancel); a Peek card opened from
+  its editor closes (or, while its own Load definition asks its cost, is set aside with it until this prompt is answered). A
+  click on the dimmed query behind the prompt puts focus in the prompt (or leaves it there). Each query asks on its own, so queries in different editors or
+  windows can each show their prompt at once; within one query a second prompt waits its turn (a windowed result's sort
+  whose estimate arrives while Execute asks, say), and takes the first's place, announced, with focus on its Cancel
+  if it was on the first. It takes focus (on Cancel) when focus is with that query (its editor,
+  output or Query Bar, or a popover its output opened; not its group's tabs, so arrowing through them passes a waiting query by)
+  or nowhere in its window, in a window the user is in, with its title and cost in view in a query shorter than it (it
+  scrolls). When the user is in another
+  window or application but that window's focus was with the query, focus moves to the prompt there, without bringing
+  the window forward, so it is on the prompt when they come back (or on the editor, if the prompt closed meanwhile). Otherwise it waits without taking focus and is
+  announced. One that opens out of sight (its tab not in view, its window not the one the user is
+  in, or the main window showing SSIS Studio) is told by a warning toast in the window the user is in, "*Query* is
+  waiting for cost confirmation", whose **Show** goes to the query; the toast goes when the prompt is focused or
+  answered. The prompt takes focus when something focuses the query (Ctrl+Tab, Go to Query, Show, the Query Bar's Output hidden, a
+  dialog or toast over it closing), also when its tab or window is only coming into view. While a query has a prompt, its tab shows a warning mark, "Waiting for cost confirmation", in place of the
+  running spinner. Moving the query to another window while it asks keeps the prompt (except a column value list's, which answers
+  Cancel as the list closes with the output), its Don't ask again choice and its focus. Turning the prompt off elsewhere (Query › Ask Before Costly Queries in This Tab, a connection's Advanced
+  Properties, Tools › Options) closes the prompts on screen it made moot; a change that leaves one asking (a new
+  threshold the estimate is still over) updates it in place, keeping its Don't ask again choice. A same-engine run against two or more
+  targets confirms its cost in the Run Mode dialog, and prompts that belong to no tab (Script As, Peek and Properties
+  definitions, Compare With…, Search Objects' details and billed index build) show over the main window as a modal alert dialog, one
+  at a time.
 
   An answer always goes to the query it was shown for. A prompt that another prompt's Don't ask again made moot closes
   (or, waiting, is never shown); the incomplete-estimate warning it was hiding still asks.

@@ -13,6 +13,7 @@ import { ConnectionTargetService } from '../src/renderer/src/services/connection
 import { TargetService } from '../src/renderer/src/services/targets'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { connectionTargetOptions } from '../src/shared/connection-targets'
+import { CostPromptService } from '../src/renderer/src/services/bigquery-cost-prompt'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -37,9 +38,13 @@ function fixture() {
   const bigQueryCost = { getSnapshot: () => emptyEstimates, subscribe: () => () => {}, status: () => undefined, asksAboveThreshold: () => true }
   cleanups.push(value.dispose, () => editorStatus.dispose())
   value.api.push(readyBackend())
-  const workbench = { ...value, targets, theme, editorStatus, tabRename, menuTargets, gestures, bigQueryCost } as unknown as Workbench
+  const costPrompts = new CostPromptService()
+  cleanups.push(() => costPrompts.dispose())
+  const workbench = { ...value, targets, theme, editorStatus, tabRename, menuTargets, gestures, bigQueryCost, costPrompts } as unknown as Workbench
   const mount = async (element: ReactElement) => {
+    // In a Dockview tab, which carries the tab's tooltip and description.
     const host = document.createElement('div')
+    host.className = 'dv-tab'
     document.body.append(host)
     const root = createRoot(host)
     cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
@@ -49,7 +54,7 @@ function fixture() {
       rerender: async (next: ReactElement) => { await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: next })) }) }
     }
   }
-  return { ...value, targets, registry, editorStatus, workbench, mount }
+  return { ...value, targets, registry, editorStatus, workbench, mount, costPrompts }
 }
 
 function tabProps(id: string): IDockviewPanelHeaderProps {
@@ -302,6 +307,34 @@ describe('refined 2-line DocumentTab', () => {
     await view.rerender(createElement(DocumentTab, tabProps(restoredId)))
     expect(view.host.querySelector('.tab-remembered-server')?.textContent).toBe('server.example')
     expect(view.host.querySelector('.tab-sid')?.textContent).toBe('Disconnected')
+  })
+
+  it('marks a tab waiting at its BigQuery cost prompt, in place of Executing, in its icon, description and tooltip, multi-server tabs too', async () => {
+    const { connections, documents, queries, mount, costPrompts } = fixture()
+    connections.add(connectionInfo('prod'), connectionOptions)
+    const single = documents.create('Daily.sql', 'SELECT 1', 'master', 'prod')
+    const multi = documents.openMultiQuery({ mode: 'same', sql: 'SELECT 1', targets: [{ targetId: 'target-1', connectionId: 'prod', database: 'master', enabled: true, provider: 'sqlserver' }] })
+    const running = (id: string) => ({ [id]: { running: { queryId: 'run-1', connectionId: 'prod', startedAt: 1 } } })
+    for (const tab of [single, multi]) {
+      const snapshot = vi.spyOn(queries, 'getSnapshot').mockReturnValue(running(tab.id))
+      const view = await mount(createElement(DocumentTab, tabProps(tab.id)))
+      const marks = () => [...view.host.querySelectorAll('.tab-running [aria-label], .tab-running[aria-label]')].map(item => item.getAttribute('aria-label'))
+      const said = () => [view.host.getAttribute('aria-description') ?? '', view.host.title]
+      expect(said().every(text => text.includes('Executing')), tab.name).toBe(true)
+      let answer!: Promise<unknown>
+      await act(async () => { answer = costPrompts.ask({ prompt: { kind: 'threshold', bytes: 2 ** 34 }, connection: 'c', thresholdBytes: 2 ** 33, prices: true, tabId: tab.id }) })
+      expect(view.host.querySelector('.tab-cost-prompt'), tab.name).not.toBeNull()
+      expect(view.host.querySelector('.tab-cost-prompt')?.getAttribute('aria-label') ?? marks().join(), tab.name).toContain('Waiting for cost confirmation')
+      for (const text of said()) {
+        expect(text, tab.name).toContain('Waiting for cost confirmation')
+        expect(text, tab.name).not.toContain('Executing')
+      }
+      // Answered while the query still runs: Executing again.
+      await act(async () => { costPrompts.answer(costPrompts.shownFor(tab.id)!.id, { run: true }); await answer })
+      expect(view.host.querySelector('.tab-cost-prompt'), tab.name).toBeNull()
+      expect(said().every(text => text.includes('Executing') && !text.includes('Waiting for cost confirmation')), tab.name).toBe(true)
+      snapshot.mockRestore()
+    }
   })
 
   it('hoists document tabs above per-query bars with no workspace-level QueryBar or spacer (non-query tab Y-stability)', () => {

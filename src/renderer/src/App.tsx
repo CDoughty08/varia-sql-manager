@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { focusInPlace } from './core/focus'
 import { createPortal } from 'react-dom'
 import type { BackendHealth, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ProviderId } from '../../shared/providers'
@@ -443,7 +444,8 @@ export default function App() {
     if (current instanceof HTMLElement && activeLayer.contains(current)) return
     const remembered = lastFocusByWorkspaceRef.current[activeWorkspace]
     if (remembered && remembered.isConnected && activeLayer.contains(remembered)) {
-      remembered.focus()
+      // A query waiting at its cost prompt gives focus to the prompt; its editor is inert.
+      focusInPlace(remembered)
       return
     }
     if (activeWorkspace === 'sql') {
