@@ -28,6 +28,8 @@ export {
   estimateBigQueryPlanBytes, getBigQueryPlanCacheBytes, getBigQueryPlanCacheCount
 }
 
+export const statementPlanHelp = 'Use the BigQuery plan link on the original query to look for stages again.'
+
 export interface BigQueryPlanViewerProps {
   readonly connectionId?: string
   readonly jobId: string
@@ -475,7 +477,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
         <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={!showCanvas} onClick={() => canvasRef.current?.zoom(1.2)}><Icon name="zoom-in" /></button>
         <button type="button" className="icon-button" aria-label="Fit plan to view" title="Fit to view" disabled={!showCanvas} onClick={() => canvasRef.current?.fit()}><Icon name="screen-full" /></button>
         <button type="button" className="icon-button" aria-label="Reload query plan" disabled={!!initialPlan && !connectionId}
-          title={initialPlan && !connectionId ? 'Choose Check plan on the query to look for stages again.' : 'Reload query plan'}
+          title={initialPlan && !connectionId ? statementPlanHelp : 'Reload query plan'}
           onClick={() => setReloadSeq(n => n + 1)}><Icon name="refresh" /></button>
       </div>
     </div>

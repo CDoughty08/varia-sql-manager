@@ -1261,6 +1261,7 @@ async function checkConversions(page, mod, provider, languageCalls) {
     await settings(page, { 'appearance.labels': 1, 'implicitConversion.priority': 90 })
     await expect(labels(page)).toHaveText([write])
     await expect(queryHintOverflow(page)).toBeVisible()
+    await expect(queryHintOverflow(page)).toHaveText('+1')
     await captureEditor(page, 'conversion-priority')
   }
   await settings(page, { localInference: false })
@@ -1808,8 +1809,9 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await checkInference(page, mod)
   await checkFocusedInspection(page, mod, languageCalls)
   await checkKeyHints(page, mod)
-  await checkConversions(page, mod, 'sqlserver', languageCalls)
   await withHintWidth(page, 800, async () => {
+    // The priority check needs room for both the detailed conversion and its overflow button.
+    await checkConversions(page, mod, 'sqlserver', languageCalls)
     await checkMappings(page, mod)
     await checkInspection(page, mod, languageCalls, 'sqlserver')
     await expect(labels(page)).toHaveCount(0)

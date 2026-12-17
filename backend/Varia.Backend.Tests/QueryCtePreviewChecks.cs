@@ -118,9 +118,13 @@ internal static class QueryCtePreviewChecks
                 check(await Analyze("#legacySQL\nSELECT 1;", families: ["run", "outputType"]) is
                     { Reasons: ["unsupported"], Items.Count: 0, Executions: null } &&
                     await Analyze("-- report\r\n#LegacySQL\r\n" + local, families: actions) is
+                    { Reasons: ["unsupported"], Executions: null, CtePreviews: null } &&
+                    await Analyze("-- report\r\n\uFEFF#LegacySQL\r\n" + local, families: actions) is
                     { Reasons: ["unsupported"], Executions: null, CtePreviews: null },
                     "GoogleSQL statement actions cannot drop a leading legacy SQL directive");
                 check(await Analyze("#standardSQL\n" + local, families: actions) is
+                    { Executions: [{ Kind: "select" }], CtePreviews: [{ VerifiedDependencies: true }] } &&
+                    await Analyze("\uFEFF#standardSQL\n" + local, families: actions) is
                     { Executions: [{ Kind: "select" }], CtePreviews: [{ VerifiedDependencies: true }] } &&
                     await Analyze("SELECT '#legacySQL';", families: actions) is
                     { Executions: [{ VerifiedRead: true }] },
