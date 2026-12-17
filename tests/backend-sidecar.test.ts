@@ -1,4 +1,6 @@
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import projections from './fixtures/query-hints/projections.json'
+import { googleSqlFunctions } from '../src/shared/googlesql/catalog'
 import { join, resolve } from 'node:path'
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -18,6 +20,8 @@ import { preparePlan } from '../src/main/plan-request'
 import { planDocumentSchema } from '../src/shared/plans'
 import { liveEndSchema, liveEventSchema, liveUpdateResultSchema, type BackendLiveEvent } from '../src/shared/live/schema'
 import { languageStatusSchema } from '../src/shared/language-service'
+import { validateRequest, validateResult } from '../src/main/validation'
+import { buildCtePreview } from '../src/shared/query-hints/cte-preview'
 
 // The Release build, as CI checks it: npm run check builds it before vitest runs.
 const dll = resolve('backend/Varia.Backend/bin/Release/net11.0/Varia.Backend.dll')
@@ -108,6 +112,301 @@ function header(kind: number, length: number, id = 1, arg = 0, flags = 0, magic 
 const requestFrame = (id: number, value: unknown) => encodeFrame(FrameKind.REQUEST, id, 0, encodeControl(value))
 
 describe('real .NET sidecar over protocol v2', () => {
+  it.each(['sqlserver', 'bigquery'] as const)('checks %s CTE preview offsets, bounded SQL and disconnected proof over the wire', async providerId => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    const bq = providerId === 'bigquery'
+    const alias = bq ? '`chosen`' : '[chosen]'
+    const first = "base_cte AS (\r\n SELECT '🍐' AS fruit\r\n)"
+    const chosen = alias + ' AS (SELECT (SELECT fruit FROM base_cte) AS fruit)'
+    const clause = 'WITH ' + first + ', unused AS (SELECT 999 AS x), ' + chosen
+    const text = (bq ? 'INSERT INTO changes ' : '') + clause + (bq ? ' ' : ' INSERT INTO changes ') + 'SELECT * FROM ' + alias
+    const params: BackendMethods['language.queryHints']['params'] = {
+      documentId, requestId: crypto.randomUUID(), context: { providerId }, version: 1, text, families: ['ctePreview']
+    }
+    try {
+      const result = await call(connection, 'language.queryHints', params)
+      expect(validateResult('language.queryHints', result, params)).toEqual(result)
+      expect(result.ctePreviews?.map(anchor => anchor.name)).toEqual(['base_cte', 'unused', 'chosen'])
+      const preview = buildCtePreview(providerId, text, result.ctePreviews![2], 37)!
+      expect(preview.verifiedDependencies).toBe(false)
+      expect(preview.sql).toBe('WITH\n' + first + ',\n' + chosen + '\n' +
+        (bq ? 'SELECT * FROM `chosen` LIMIT 37;' : 'SELECT TOP (37) * FROM [chosen];'))
+      const safety = { dialect: providerId, sql: preview.sql }
+      const answer = await call(connection, 'language.classifySafety', safety)
+      expect(validateResult('language.classifySafety', answer, safety)).toEqual(answer)
+      expect(answer.verifiedCteRead).toBeUndefined()
+      await expect(call(connection, 'language.classifySafety', { ...safety, ctePreviewRows: 37 })).rejects.toMatchObject({ code: 'INVALID_PARAMS' })
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
+
+  it.each(['sqlserver', 'bigquery'] as const)('proves %s conversion direction and length evidence with other families hidden', async providerId => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    let version = 0
+    const run = async (text: string, families: ('narrowing' | 'implicitConversion')[]) => {
+      const request = { documentId, requestId: crypto.randomUUID(), version: ++version, context: { providerId }, text, families }
+      expect(validateRequest('language.queryHints', request)).toEqual(request)
+      const response = await call(connection, 'language.queryHints', request)
+      expect(validateResult('language.queryHints', response, request)).toEqual(response)
+      return response.items.filter(item => item.kind === 'conversion').map(({ span, conversion }) =>
+        ({ operand: text.slice(span.start, span.end), ...conversion }))
+    }
+    try {
+      if (providerId === 'bigquery') {
+        const write = "CREATE TEMP TABLE t(code STRING(3), bin BYTES(6)); INSERT t(code, bin) VALUES ('😃abc', b'abc')"
+        expect(await run(write, ['narrowing'])).toMatchObject([
+          { operand: "'😃abc'", context: 'write', certainLoss: true, literalLength: 4, to: { capacity: { size: 3, unit: 'characters' } } },
+          { operand: "b'abc'", context: 'write', literalLength: 3, to: { capacity: { size: 6, unit: 'bytes' } } }
+        ])
+        expect(await run('SELECT 1 n UNION ALL BY NAME SELECT 2.0 n', ['implicitConversion'])).toMatchObject([
+          { operand: '1', context: 'set', integerFits: true, from: { base: 'INT64' }, to: { base: 'FLOAT64' } }
+        ])
+      } else {
+        expect(await run('SELECT CAST(5 AS tinyint)', ['narrowing'])).toMatchObject([{ operand: '5', integerFits: true }])
+        const cast = "SELECT CAST(N'𝄞xyz' AS nvarchar(3))"
+        expect(await run(cast, ['narrowing'])).toMatchObject([
+          { operand: "N'𝄞xyz'", explicit: true, certainLoss: true, from: { capacity: { size: 5, unit: 'utf16' } } }
+        ])
+        expect(await run(cast, ['implicitConversion'])).toEqual([])
+        expect(await run('DECLARE @s smallint, @i int; SELECT @i WHERE @s = @i', ['implicitConversion'])).toMatchObject([
+          { operand: '@s', context: 'predicate', from: { base: 'smallint' }, to: { base: 'int' } }
+        ])
+      }
+      expect(await run('INSERT T (a) SELECT * FROM S', ['narrowing', 'implicitConversion'])).toEqual([])
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
+  it('validates GoogleSQL nested types, coercion spans and independent mapping types from the real binder', async () => {
+    type Request = BackendMethods['language.queryHints']['params']
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    let version = 0
+    const run = async (text: string, families: Request['families']) => {
+      const request: Request = {
+        documentId, requestId: crypto.randomUUID(), version: ++version, context: { providerId: 'bigquery' }, text, families
+      }
+      expect(validateRequest('language.queryHints', request)).toEqual(request)
+      const response = await call(connection, 'language.queryHints', request)
+      expect(validateResult('language.queryHints', response, request)).toEqual(response)
+      return response.items
+    }
+    try {
+      const math = 'SELECT /* 😀 */ 1 + CAST(2 AS FLOAT64)'
+      const arithmetic = await run(math, ['implicitConversion'])
+      expect(arithmetic[1]).not.toHaveProperty('type')
+      expect(arithmetic[2]).toMatchObject({ kind: 'conversion', span: { start: math.indexOf('1'), end: math.indexOf('1') + 1 },
+        conversion: { from: { base: 'INT64' }, to: { base: 'FLOAT64' }, context: 'expression', explicit: false } })
+      const fields = await run('SELECT item.x, idx, [item] FROM UNNEST([STRUCT(7 AS x)]) AS item WITH OFFSET AS idx', ['outputType', 'nullability'])
+      expect(fields.slice(1)).toMatchObject([
+        { name: { value: 'x' }, type: { value: { base: 'INT64' } }, nullable: { value: false } },
+        { name: { value: 'idx' }, type: { value: { base: 'INT64' } } },
+        { type: { value: { base: 'ARRAY<STRUCT<INT64>>' } } }
+      ])
+      const named = await run("SELECT 1 id, 'x' label UNION ALL BY NAME SELECT 'y' label, 2.0 id", ['setMapping'])
+      expect(named[2]).toMatchObject({ type: { value: { base: 'INT64' } }, setType: { value: { base: 'FLOAT64' } } })
+      const target = await run("CREATE TEMP TABLE t(code STRING(3)); INSERT t(code) VALUES ('four')", ['insertTarget'])
+      expect(target.find(item => item.kind === 'target')).toMatchObject({ type: { value: {
+        base: 'STRING', capacity: { size: 3, unit: 'characters' }
+      } } })
+      const unknown = await run('SELECT amount FROM UNNEST(@rows) AS rowData', ['outputType'])
+      expect(unknown[1]).not.toHaveProperty('type')
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
+  it('validates SQL Server expression, null extension and mapping evidence over the wire', async () => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    let version = 0
+    type Request = BackendMethods['language.queryHints']['params']
+    const run = async (text: string, families: Request['families']) => {
+      const request: Request = { documentId, requestId: crypto.randomUUID(), version: ++version, context: { providerId: 'sqlserver' }, text, families }
+      const response = await call(connection, 'language.queryHints', request)
+      expect(validateResult('language.queryHints', response, request)).toEqual(response)
+      return response.items
+    }
+    try {
+      const sql = 'SELECT (b.id), (SUM(a.id) OVER ()) FROM (SELECT 1 AS id) a LEFT JOIN (SELECT 2 AS id) b ON a.id=b.id'
+      const join = await run(sql, ['outputType', 'nullability'])
+      expect(join).toContainEqual(expect.objectContaining({ form: 'column', nullExtended: true,
+        nullable: { value: true, evidence: 'inferred' } }))
+      expect(join).toContainEqual(expect.objectContaining({ computation: 'window', type: { value: { base: 'int' }, evidence: 'inferred' } }))
+      const set = await run('SELECT CAST(1 AS smallint) UNION ALL SELECT CAST(2 AS bigint)', ['setMapping'])
+      expect(set).toContainEqual(expect.objectContaining({ setType: { value: { base: 'bigint' }, evidence: 'inferred' } }))
+      expect(set.some(item => 'type' in item)).toBe(false)
+      const values = await run('INSERT T (id) VALUES (CAST(NULL AS int))', ['nullability'])
+      expect(values).toContainEqual(expect.objectContaining({ kind: 'output', nullable: { value: true, evidence: 'inferred' } }))
+      expect(values.some(item => 'type' in item)).toBe(false)
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
+  it.each(['sqlserver', 'bigquery'] as const)('validates %s argument roles and implicit destinations over the wire', async providerId => {
+    type Query = BackendMethods['language.queryHints']['params']
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    let version = 0
+    const run = async (text: string, families: Query['families']) => {
+      const request: Query = { documentId, requestId: crypto.randomUUID(), version: ++version, text, context: { providerId }, families }
+      expect(validateRequest('language.queryHints', request)).toEqual(request)
+      const result = await call(connection, 'language.queryHints', request)
+      expect(validateResult('language.queryHints', result, request)).toEqual(result)
+      return result
+    }
+    try {
+      const google = providerId === 'bigquery'
+      const sample = "SELECT /* 😀 */ " + (google ? "SUBSTR('hello', 2, 3)" : "SUBSTRING('hello', 2, 3)")
+      const built = await run(sample, ['argument'])
+      const roles = built.items.filter(item => item.kind === 'argument')
+      expect(roles.map(item => item.argument.parameter)).toEqual(google ? ['value', 'position', 'length'] : ['expression', 'start', 'length'])
+      expect(roles.map(item => sample.slice(item.span.start, item.span.end))).toEqual(["'hello'", '2', '3'])
+      if (google) {
+        const values = { SUBSTR: "'abc', 1, 2", REPEAT: "'abc', 2", STRPOS: "'abc', 'a'", REPLACE: "'abc', 'a', 'z'" }
+        for (const [fn, args] of Object.entries(values)) {
+          const signatures = googleSqlFunctions.find(f => f.name === fn)!.signatures
+          expect(signatures).toHaveLength(1)
+          const parameters = signatures[0].parameters.map(p => p.replace(/[\[\]]/g, ''))
+          const actual = await run('SELECT ' + fn + '(' + args + ')', ['argument'])
+          expect(actual.items.flatMap(i => i.kind === 'argument' ? [i.argument.parameter] : [])).toEqual(parameters)
+        }
+      }
+      const local = google
+        ? "CREATE TEMP TABLE t (x INT64, y STRING); INSERT t VALUES (2,'abc')"
+        : "DECLARE @t TABLE (x int, y varchar(8)); INSERT @t VALUES (2,'abc')"
+      const write = await run(local, ['insertTarget'])
+      expect(write.edges.map(edge => edge.kind)).toEqual(['assigns', 'assigns'])
+      expect(write.items.filter(i => i.kind === 'target')).toMatchObject([
+        { implicit: true, name: { evidence: 'syntax', value: 'x' } }, { implicit: true, name: { evidence: 'syntax', value: 'y' } }
+      ])
+      const unknown = await run('SELECT a.k FROM A a JOIN B b ON a.k=b.k', ['relationship', 'partialKey'])
+      expect(unknown.items.some(i => i.kind === 'relationship' || i.kind === 'partialKey')).toBe(false)
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
+  it.each(['sqlserver', 'bigquery'] as const)('checks %s scope, source and identifier metadata through the wire', async providerId => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    let version = 0
+    try {
+      const run = async (text: string) => {
+        const request: BackendMethods['language.queryHints']['params'] = {
+          documentId, requestId: crypto.randomUUID(), version: ++version, context: { providerId },
+          text, families: ['lineage', 'setMapping', 'trace', 'outputType']
+        }
+        const response = await call(connection, 'language.queryHints', request)
+        expect(validateResult('language.queryHints', response, request)).toEqual(response)
+        return response
+      }
+      const local = await run('WITH sales AS (SELECT o.Total AS amount FROM Orders AS o)\r\nSELECT sales.amount AS Revenue FROM sales')
+      expect(local.items).toContainEqual(expect.objectContaining({ kind: 'scope', declaration: 'sales', declarationKind: 'cte' }))
+      expect(local.edges.some(edge => edge.kind === 'contributes' && local.items.some(node => node.id === edge.from && node.kind === 'output'))).toBe(true)
+      if (providerId === 'bigquery') {
+        const names = await run('SELECT 1 AS id, 2 AS amount UNION ALL BY NAME SELECT 3 AS amount, 4 AS id')
+        expect(names.edges.filter(edge => edge.kind === 'branchByName')).toHaveLength(2)
+      }
+      const temp = await run(providerId === 'bigquery'
+        ? 'CREATE TEMP TABLE t (id INT64); SELECT id FROM t' : 'CREATE TABLE #t (id INT); SELECT id FROM #t')
+      expect(temp.items).toContainEqual(expect.objectContaining({ kind: 'scope', declarationKind: 'temp' }))
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
+  it.each(['sqlserver', 'bigquery'] as const)('checks %s positional edges and every VALUES row over the wire', async providerId => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    let version = 0
+    try {
+      for (const [input, expected] of [
+        ['VALUES (1, 2), (3, 4)', ['assigns', 'assigns', 'assigns', 'assigns']],
+        ['SELECT 1 AS x, 2 AS y UNION ALL SELECT 3 AS y, 4 AS x', ['assigns', 'assigns', 'branch', 'branch']],
+        ['VALUES (1, 2), (3)', []]
+      ] as const) {
+        const request: BackendMethods['language.queryHints']['params'] = {
+          documentId, requestId: crypto.randomUUID(), version: ++version, context: { providerId },
+          text: 'INSERT INTO T (a, b)\r\n' + input, families: ['insertTarget', 'setMapping', 'trace']
+        }
+        const response = await call(connection, 'language.queryHints', request)
+        expect(validateResult('language.queryHints', response, request)).toEqual(response)
+        expect(response.edges.map(edge => edge.kind).filter(kind => kind !== 'contributes').sort()).toEqual(expected)
+        if (input.startsWith('VALUES') && expected.length) {
+          expect(response.items.flatMap(item => item.kind === 'scope' && item.valuesRow ? [item.valuesRow] : [])).toEqual([1, 2])
+        }
+      }
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
+  it.each(['sqlserver', 'bigquery'] as const)('binds disconnected %s projections and validates exact offsets through the real query hint wire', async providerId => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    let version = 0
+    try {
+      const fixtures = projections.filter(sample => sample.provider === providerId)
+      expect(fixtures.length).toBeGreaterThanOrEqual(4)
+      for (const { id, text, outputs } of fixtures) {
+        const request: BackendMethods['language.queryHints']['params'] = {
+          documentId, requestId: crypto.randomUUID(), context: { providerId },
+          families: ['outputType', 'nullability'], version: ++version, text
+        }
+        expect(validateRequest('language.queryHints', request)).toEqual(request)
+        const response = await call(connection, 'language.queryHints', request)
+        expect(validateResult('language.queryHints', response, request), id).toEqual(response)
+        expect(response.items.flatMap(item => {
+          if (item.kind !== 'output' && item.kind !== 'star') return []
+          const type = 'type' in item && item.type && 'value' in item.type ? item.type.value : undefined
+          return [{
+            expression: text.slice(item.span.start, item.span.end),
+            name: 'name' in item && item.name && 'value' in item.name ? item.name.value : null,
+            type: type?.base ?? null,
+            ...type?.capacity ? { capacity: type.capacity } : {},
+            nullable: 'nullable' in item && item.nullable && 'value' in item.nullable ? item.nullable.value : null,
+            ordinal: 'ordinal' in item ? item.ordinal ?? null : null
+          }]
+        }), id).toEqual(outputs)
+      }
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
+  it.each(['sqlserver', 'bigquery'] as const)('recovers a later %s statement after the fact budget is exhausted', async providerId => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    const prefix = ('SELECT ' + Array.from({ length: 24 }, (_, i) => '1 AS n' + i).join(', ') + ';\r\n').repeat(90)
+    const text = prefix + 'SELECT 9 AS late_value'
+    const start = prefix.length + 7
+    const analyse = async (focus?: { start: number, end: number }) => {
+      const params: BackendMethods['language.queryHints']['params'] = {
+        documentId, requestId: crypto.randomUUID(), context: { providerId }, version: 1,
+        text, families: ['outputType'], ...focus && { focus }
+      }
+      const result = await call(connection, 'language.queryHints', params)
+      expect(validateResult('language.queryHints', result, params)).toEqual(result)
+      return result
+    }
+    try {
+      const full = await analyse()
+      expect(full.reasons).toContain('budget')
+      expect(full.items.some(item => item.span.start >= prefix.length)).toBe(false)
+      const later = await analyse({ start, end: start + 1 })
+      expect(later.items.find(item => item.kind === 'output')).toMatchObject({
+        span: { start }, name: { value: 'late_value' }, type: { value: { base: providerId === 'bigquery' ? 'INT64' : 'int' } }
+      })
+    } finally {
+      expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+    }
+  })
+
+  it.each(['sqlserver', 'bigquery'] as const)('supports a focused %s projection with source-relative spans', async providerId => {
+    const connection = sharedBackend(), documentId = crypto.randomUUID()
+    const request: BackendMethods['language.queryHints']['params'] = {
+      documentId, requestId: crypto.randomUUID(), context: { providerId }, families: ['outputType'],
+      version: 1, text: 'SELECT 1', focus: { start: 7, end: 8 }
+    }
+    expect(validateRequest('language.queryHints', request)).toEqual(request)
+    const response = await call(connection, 'language.queryHints', request)
+    expect(validateResult('language.queryHints', response, request)).toMatchObject({
+      version: 1, provider: providerId, isIncomplete: false, reasons: [], edges: [],
+      items: [{ kind: 'scope', returnsRows: true }, { kind: 'output', span: request.focus,
+        type: { value: { base: providerId === 'sqlserver' ? 'int' : 'INT64' } } }]
+    })
+    expect(await call(connection, 'language.close', { documentId })).toEqual({ closed: true })
+  })
   it('reports in-process SQL language support and rejects unavailable providers over the real wire', async () => {
     const connection = backend()
     const status = languageStatusSchema.parse(await call(connection, 'language.status', {}))

@@ -112,7 +112,7 @@ import { bindMainChannel, windowCloseContribution, type LayoutCloseHost } from '
 import { menusContribution } from '../contributions/menus'
 import { explorerContribution } from '../contributions/explorer'
 import { QueryOutputService } from '../services/query-output'
-import { outputContribution, revealFinishedOutput } from '../contributions/output'
+import { outputContribution, revealFinishedOutput, revealRunGrid } from '../contributions/output'
 import { queryOwnsFocus } from '../contributions/output-focus'
 import { messagesContribution } from '../contributions/messages'
 import { highlightsContribution } from '../contributions/highlights'
@@ -128,7 +128,10 @@ import { editingContribution } from '../contributions/editing'
 import { BookmarkService } from '../editor/bookmarks'
 import { EditorDialogs } from '../editor/go-to-line'
 import { StatementPreviewService } from '../editor/statement-preview'
-import { createFormatOnSaveGate, SqlFormattingService } from '../services/sql-formatting'
+import { QueryRunEvidenceService } from '../services/query-run-evidence'
+import { QueryHintController } from '../editor/QueryHintController'
+import { DescribeOutputService } from '../languages/DescribeOutputService'
+import { createFormatOnSaveGate, revealFormattedDocumentLine, SqlFormattingService } from '../services/sql-formatting'
 import { SqlQuickFixService } from '../editor/sql-quick-fixes'
 import { scriptingOptionsFrom } from '../../../shared/settings/catalog'
 import type { SettingsService } from '../settings/SettingsService'
@@ -182,7 +185,6 @@ import { CredentialDocumentService } from '../agent/CredentialDocumentService'
 import { bigQueryJobsContribution } from '../contributions/bigquery-jobs'
 import { JobHistoryService } from '../bigquery/JobHistoryService'
 import { BigQueryPlanService } from '../bigquery/BigQueryPlanService'
-import { clearBigQueryPlanCacheForConnection } from '../bigquery/BigQueryPlanCache'
 import { clearWindowedProfileCache, releaseWindowedProfiles } from '../bigquery/WindowedProfileCache'
 import { SaveToTableService } from '../bigquery/SaveToTableService'
 import { TimeTravelService } from '../bigquery/TimeTravelService'
@@ -310,6 +312,7 @@ export interface Workbench extends Disposable {
   readonly bookmarks: BookmarkService
   /** Ctrl+Shift (⌘⇧) statement-at-caret highlight preview, QueryBar pill state, and execution flash (QOL-06). */
   readonly statementPreview: StatementPreviewService
+  readonly queryHints: QueryHintController
   /** Unified SQL Formatter profile resolution, commands, and format-on-save/paste/execute lifecycle (QOL-07d). */
   readonly sqlFormatting: SqlFormattingService
   /** The query editor's dialogs (Go To Line). */
@@ -681,7 +684,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     onJobSettled: api.onBigQueryJobSettled ? cb => api.onBigQueryJobSettled!(cb) : undefined,
     connectionForTab: tabId => documents.get(tabId)?.connectionId
   })
+  let costHints: QueryHintController | undefined
   const bigQueryCost = new BigQueryCostService({
+    queries, hintOptions: id => costHints?.estimateOptions(id) ?? { enabled: false, schema: false },
     api, documents, connections, settings, events, monaco,
     ask: (request, signal, stillAsks, onAnswer) => costPrompts.ask(request, signal, stillAsks, onAnswer),
     optOut,
@@ -690,12 +695,13 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   costChoiceChanged = () => bigQueryCost.optOutChanged()
   queries.estimateOf = (id, sql, slice, prebuiltParams) => bigQueryCost.estimateFor(id, sql, slice, prebuiltParams)
-  queries.bigQueryParametersForSql = (tabId, sql, slice) => bigQueryParameters.buildForSql(tabId, sql, slice)
+  queries.bigQueryParametersForSql = (tabId, sql, slice, exact) => bigQueryParameters.buildForSql(tabId, sql, slice, exact ?? 'observe')
   const bigQueryParamBlockSub = wireBigQueryParameterBlockHandler({ queries, parameters: bigQueryParameters, notifications, events })
   queries.setCostGate((tabId, sql, origin, signal, rerunOf, lineMap, prebuiltParams) => bigQueryCost.beforeExecute(tabId, sql, origin, signal, rerunOf, lineMap, prebuiltParams))
+  queries.statementEstimate = bigQueryCost.approveStatement.bind(bigQueryCost)
   const safetyPrompts = new SafetyPromptService()
   const safetyGuard = new SafetyGuardService({ api, monaco, documents, connections, queries, settings, safetyPrompts, events })
-  queries.setSafetyGate((tabId, sql, origin, signal, lineMap) => safetyGuard.beforeExecute(tabId, sql, origin, signal, lineMap))
+  queries.setSafetyGate((tabId, sql, origin, signal, lineMap, guard) => safetyGuard.beforeExecute(tabId, sql, origin, signal, lineMap, guard))
   const queryPlans = new QueryPlansService(live, documents, queries, panes, results)
   const unbindOutput = output.bind({
     documents, queries, results, queryPlans, editorGroups, panes, events, workspace, page: mainPage,
@@ -723,7 +729,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     { pick: opts => quickInput.pick(opts) },
     id => id ? connections.get(id) : undefined,
     monaco.editor?.EditorOption?.readOnly,
-    () => settings.openDialog('textEditor.sqlFormatting')
+    () => settings.openDialog('textEditor.sqlFormatting'),
+    (id, model, lineNumber) => { revealFormattedDocumentLine({ documents, editorGroups, workspace }, id, model, lineNumber) }
   )
   const planEvents = events.subscribe(event => {
     if (event.type === 'documents.closed') {
@@ -946,7 +953,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     })
   })
   const bigQueryPlans = new BigQueryPlanService(documents, {
-    focus: id => focusLater(() => {
+    api,
+    revealDocument: id => editorGroups.revealDocument(id),
+    unavailable: () => notifications.notify({ severity: 'info', message: 'No execution plan is available for this BigQuery job.' }),
+    focus: (id, current) => focusLater(() => {
+      if (!current()) return
       const root = findInWindows(`[data-bq-plan-tab="${CSS.escape(id)}"]`)
       const target = root?.querySelector<HTMLElement>('.bq-plan-canvas-host, .bq-plan-script-chooser button, .bq-plan-fallback-card')
         ?? root?.querySelector<HTMLElement>('.bq-plan-viewer')
@@ -959,7 +970,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     for (const id of [...liveBigQueryPlanConnections]) {
       if (!current.has(id)) {
         liveBigQueryPlanConnections.delete(id)
-        clearBigQueryPlanCacheForConnection(id)
+        bigQueryPlans.disconnected(id)
       }
     }
     for (const id of current) liveBigQueryPlanConnections.add(id)
@@ -1080,6 +1091,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const sqlQuickFixes = new SqlQuickFixService({
     monaco,
+    queries,
+    settings,
     api,
     documents,
     connections,
@@ -1092,6 +1105,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const bigQueryCostHygiene = new BigQueryCostHygieneService({
     api,
+    queries,
     documents,
     connections,
     settings,
@@ -1101,7 +1115,6 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     notify: (message, severity = 'warning') => notifications.notify({ severity, key: 'bigquery.costHygiene.expandStar', message })
   })
   // explorer.index.changed: evictions un-record hydrate targets; attaches clear lookup caches & re-run cold SQL diagnostics; invalidations clear and rebuild.
-  const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, sqlDiagnostics, sqlQuickFixes, bigQueryCostHygiene, search: objectSearch })
   const bigQueryProperties = new BigQueryPropertiesService({
     api, documents, connections, results, scriptingOptions,
     billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal),
@@ -1143,6 +1156,32 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     sqlLanguage, connections, scripting, peek, peekTabs, indexDefinition: indexCompletion,
     openIndexDefinition: indexDefinitionOpener({ api, documents, connections, opened: () => focusLater(() => documents.focusActive()) })
   })
+  const hintBudget = bigQueryCost.hintBudget
+  const runs: QueryRunEvidenceService = new QueryRunEvidenceService({
+    parameterRevision: id => bigQueryParameters.parameterRevision(id),
+    documents, connections, queries, results, settings, events, hintBudget,
+    retainedPlans,
+    hintOptions: id => ({ ...queryHints.runOptions(id), ...queryHints.runLinks(id) }),
+    revealHistory: (entryId, current) => queryHistory.openRecorded(entryId, current),
+    revealPlan: (id, current) => planHistory.openSnapshot(id, current),
+    revealGrid: (tabId, entryKey, current) => revealRunGrid({ output, results, settings, documents, queries, editorGroups }, tabId, entryKey, current),
+    openJob: (job, current) => jobHistory.openOwnJob(job, current),
+    openJobPlan: (job, statement, current) => bigQueryPlans.openOwnPlan(job, statement, current)
+  })
+  const queryHints = new QueryHintController({
+    parameters: bigQueryParameters,
+    hygiene: bigQueryCostHygiene,
+    execution: { api, sqlFormatting, parameters: bigQueryParameters, statementPreview: () => statementPreview },
+    bigQueryCost, sqlQuickFixes,
+    commands: () => commands, runs, notifications,
+    describeOutput: new DescribeOutputService({
+      api, documents, queries, connections, backend, sqlLanguage, objectSearch, settings, quickInput, notifications
+    }, hintBudget),
+    monaco, documents, connections, backend, sqlLanguage, objectSearch, settings, quickInput, editorPeek, editorGroups, panes, workspace, queries, events
+  })
+  queries.showGeneratedLine = data => { void queryHints.runReview.ask({ ...data, expanded: true, detail: 'Generated preview · line ' + data.line }) }
+  costHints = queryHints
+  const indexChanged = listenIndexChanged({ api, connections, completion: indexCompletion, sqlLanguage, sqlDiagnostics, sqlQuickFixes, bigQueryCostHygiene, queryHints, search: objectSearch })
   // A dependency is shown as Search Objects' Reveal shows a hit; a failed walk says why in the command banner.
   const dependencies = new DependenciesService({
     api, connections, explorer,
@@ -1172,6 +1211,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   }))
   const queryHistory = new QueryHistoryService({
     api, documents, connections, settings, notifications,
+    releaseReceipt: entryId => runs.releaseHistory(entryId),
     focus: id => focusLater(() => {
       const root = findInWindows(`[data-query-history="${CSS.escape(id)}"]`)
       const target = root?.querySelector<HTMLElement>('[data-query-history-search]') ?? root?.querySelector<HTMLElement>('input, button')
@@ -1181,7 +1221,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       target.focus()
     })
   })
-  queries.onQueryRecorded = record => { void queryHistory.recordExecution(record) }
+  queries.onQueryRecorded = (record, stored) => { void queryHistory.recordExecution(record, stored) }
   const searchDetails = new SearchDetailsService({ api, peek, connections, searches: objectSearch, scriptingOptions, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal) })
   const context = new ContextKeyService({
     platform,
@@ -1308,8 +1348,19 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
         || !!documents.boundEditor?.getContainerDomNode().contains(target)
         || ssisDocuments.scripts.containsTarget(target)
     },
-    keyDown: event => { peek.keyDown(event.key, event.repeat); profilePeek.keyDown(event.key, event.repeat); inspector.keyDown(event.key, event.repeat); statementPreview.handleKeyDown(event) },
-    keyUp: event => { peek.keyUp(event.key); profilePeek.keyUp(event.key); inspector.keyUp(event.key); statementPreview.handleKeyUp(event) }, blur: () => { peek.blur(); profilePeek.blur(); inspector.blur(); statementPreview.clear() } })
+    keyDown: event => {
+      peek.keyDown(event.key, event.repeat); profilePeek.keyDown(event.key, event.repeat); inspector.keyDown(event.key, event.repeat)
+      statementPreview.handleKeyDown(event)
+      if (event.key !== 'Escape' || !(menus.ownsKeyboard() || modalOpen() || quickInput.visible || keybindings.capturing)) {
+        queryHints.handleKeyDown(event, event.view ?? undefined)
+      }
+    },
+    keyUp: event => {
+      peek.keyUp(event.key); profilePeek.keyUp(event.key); inspector.keyUp(event.key)
+      statementPreview.handleKeyUp(event)
+      queryHints.handleKeyUp(event, event.view ?? undefined)
+    },
+    blur: owner => { peek.blur(); profilePeek.blur(); inspector.blur(); statementPreview.clear(); queryHints.blur(owner) } })
   const shortcutsBinding = userShortcuts.bind({ keybindings, gestures: gesturesFor(platform) })
   if (!shortcuts) void userShortcuts.load()
   const menuState = new MenuStatePublisher({ commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), send: state => api.setMenuState(state) })
@@ -1407,6 +1458,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     shellOptions,
     bookmarks,
     statementPreview,
+    queryHints,
     sqlFormatting,
     editorDialogs,
     sampleDialog,
@@ -1538,6 +1590,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       retainedPlans.dispose()
       planReleases.dispose(); planGenerations.dispose(); planEvents.dispose(); planPreparation.dispose()
       stopBigQueryPlanCacheSync()
+      queryHints.dispose()
+      runs.dispose()
       queries.dispose()
       highlights.dispose()
       compare.dispose()
@@ -1730,8 +1784,17 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     const bar = menus.controller.view.menubar
     if (bar.open === 'query' || bar.focused === 'query') menus.close('command')
   })
+  const hintPaletteCommands = new Set([
+    'editor.inspectQueryHints', 'editor.showQueryHints', 'editor.previewQueryCte',
+    'editor.traceQueryColumn', 'editor.inspectQueryTrace',
+    'editor.nextQueryTrace', 'editor.previousQueryTrace', 'editor.returnQueryTrace', 'editor.clearQueryTrace'
+  ])
   const listeners = [
     workspaceFocusListeners,
+    queryHints.trackMenus(menus),
+    commands.onWillExecute(({ id, source }) => {
+      if (source === 'palette' && !hintPaletteCommands.has(id)) queryHints.blur()
+    }),
     bindMainChannel(api, { commands, files }, () => shellFaulted),
     menuState.start(),
     keybindings.attach(window),

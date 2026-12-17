@@ -36,6 +36,8 @@ internal static class FreshnessChecks
         await BigQueryRetryWhileBuilding(check);
         await ActionMarks(check);
         await SweepGone(check);
+        await SweepGoneRuns(check);
+        await SweepResumesAtNext(check);
         await DetailsRead(check);
         await Sweep(check);
         await CutUnitRetryRoomChecksAsync(check);
@@ -793,6 +795,149 @@ internal static class FreshnessChecks
         check(swept && due is [var only] && only == Billing + "ops" && search.IndexStatus(new(id), bigQuery: true).Status.Stale == 3,
             "an object gone makes an unmarked dataset due, and leaves a dataset marked by DDL, or in a project marked whole, marked only: three counted ("
             + string.Join(", ", visited.Keys.Order(StringComparer.Ordinal)) + "; due " + string.Join(", ", due) + ")");
+        search.Forget(id);
+    }
+
+    /// <summary>An object gone is no failed get: it neither counts toward the pass giving up after three failed gets in a row nor
+    /// breaks such a run, three gone in a row stop the pass quietly, and the next pass goes on after the gone objects.</summary>
+    private static async Task SweepGoneRuns(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var source = new Source();
+        // Each dataset's tables in the order the pass gets them, with each get's answer: o answers, g is gone (NOT_FOUND), f fails.
+        var scripts = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["mixed"] = "oggfoo",
+            ["plain"] = "ffffo",
+            ["failing"] = "fgfgfo",
+            ["gonerun"] = "gfgggo",
+            ["resets"] = "ggfggoggo",
+            ["paged"] = "oggooo",
+        };
+        foreach (var (dataset, script) in scripts)
+            source.Add(Billing, dataset, [.. script.Select((_, at) => new Item("TABLE", dataset + "_" + at, 1_700_000_000_000))]);
+        using var search = Session(folder);
+        search.SweepPace = TimeSpan.Zero;
+        var id = Guid.NewGuid().ToString();
+        await Build(search, source, id);
+        await search.Store.Idle();
+        static int At(string name) => int.Parse(name[(name.LastIndexOf('_') + 1)..], CultureInfo.InvariantCulture);
+        var gets = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        search.SweepGetting = (_, _, name) => { gets.Enqueue(name); return Task.CompletedTask; };
+        source.OnTable = (_, dataset, table, _) => scripts[dataset][At(table)] switch
+        {
+            'g' => Task.FromException(new RequestException("NOT_FOUND", "Not found.")),
+            'f' => Task.FromException(new RequestException("BACKEND_ERROR", "Failed.")),
+            _ => Task.CompletedTask,
+        };
+        async Task<string> Pass(string dataset)
+        {
+            gets.Clear();
+            await search.SweepDatasetForTestsAsync(id, Billing, dataset, source, CancellationToken.None);
+            await search.Store.Idle();
+            return string.Concat(gets.Select(name => At(name).ToString(CultureInfo.InvariantCulture)));
+        }
+
+        var mixed = await Pass("mixed");
+        check(mixed == "012345" && search.DueOf(id).Contains(Billing + "\u0001mixed") && Hits(search, id, "mixed_1") == 1 && Hits(search, id, "mixed_2") == 1,
+            "objects gone among answered ones do not end the pass: it gets the rest, makes the dataset due and leaves the gone objects held (" + mixed + ")");
+        var plain = await Pass("plain");
+        check(plain == "012", "three failed gets in a row end the pass (" + plain + ")");
+        var failing = await Pass("failing");
+        check(failing == "01234", "three failed gets in a row still end the pass, and gone objects between them neither count nor break the run (" + failing + ")");
+        var goneRun = await Pass("gonerun");
+        check(goneRun == "01234", "three objects gone in a row stop the pass, and a failed get before them breaks such a run (" + goneRun + ")");
+        var resets = await Pass("resets");
+        check(resets == "012345678", "an answered or failed get breaks a run of gone objects (" + resets + ")");
+        search.SweepObjects = 3;
+        try
+        {
+            var first = await Pass("paged");
+            var next = await Pass("paged");
+            check(first == "012" && next == "345", "the next pass goes on after the objects found gone, without getting them again (" + first + ", " + next + ")");
+        }
+        finally { search.SweepObjects = 1000; }
+        source.OnTable = null;
+        search.SweepGetting = null;
+        search.Forget(id);
+    }
+
+    /// <summary>A dataset listed again between two passes may have dropped or gained objects before where the next pass starts: it
+    /// goes on from the object it would have got next, wherever that object now is, so no live object is skipped or got twice.</summary>
+    private static async Task SweepResumesAtNext(Action<bool, string> check)
+    {
+        using var folder = new Folder();
+        var source = new Source();
+        static Item Table(string name) => new("TABLE", name, 1_700_000_000_000);
+        source.Add(Billing, "gone", [.. "abcdef".Select(at => Table("gone_" + at))]);
+        source.Add(Billing, "dropped", [.. "abcdef".Select(at => Table("dropped_" + at))]);
+        source.Add(Billing, "added", [.. "abcdef".Select(at => Table("added_" + at))]);
+        source.Add(Billing, "anchor", [.. "abcdef".Select(at => Table("anchor_" + at))]);
+        source.Add(Billing, "kept", [.. "abcdef".Select(at => Table("kept_" + at))]);
+        using var search = Session(folder);
+        search.SweepPace = TimeSpan.Zero;
+        search.SweepObjects = 3;
+        var id = Guid.NewGuid().ToString();
+        await Build(search, source, id);
+        await search.Store.Idle();
+        var gets = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        search.SweepGetting = (_, _, name) => { gets.Enqueue(name[(name.IndexOf('_') + 1)..]); return Task.CompletedTask; };
+        var gone = new HashSet<string>(StringComparer.Ordinal);
+        var failed = new HashSet<string>(StringComparer.Ordinal);
+        source.OnTable = (_, _, table, _) => gone.Contains(table) ? Task.FromException(new RequestException("NOT_FOUND", "Not found."))
+            : failed.Contains(table) ? Task.FromException(new RequestException("BACKEND_ERROR", "Failed.")) : Task.CompletedTask;
+        async Task<string> Pass(string dataset)
+        {
+            gets.Clear();
+            await search.SweepDatasetForTestsAsync(id, Billing, dataset, source, CancellationToken.None);
+            await search.Store.Idle();
+            return string.Concat(gets);
+        }
+        async Task Relist(string dataset, Func<List<Item>, List<Item>> change)
+        {
+            source.Projects[Billing][dataset] = change(source.Projects[Billing][dataset]);
+            if (!search.DueOf(id).Contains(Billing + "\u0001" + dataset)) search.MarkStale(id, Billing, dataset);
+            await search.IndexBigQueryAsync(new ObjectIndexArgs(id, Guid.NewGuid().ToString(), Stale: true), source, CancellationToken.None);
+            await search.Store.Idle();
+        }
+
+        // Two objects dropped since the listing: the first pass finds them gone, and the dataset's next search lists it without them.
+        gone.UnionWith(["gone_b", "gone_c"]);
+        var first = await Pass("gone");
+        await Relist("gone", items => [.. items.Where(item => !gone.Contains(item.Name))]);
+        var next = await Pass("gone");
+        check(first == "abc" && next == "def", "a pass after the dataset is listed again without the objects found gone starts at the first object not yet read ("
+            + first + ", " + next + ")");
+
+        // The object the next pass would start at is dropped too before the re-list: the pass starts at the first live object after it.
+        gone.Add("anchor_b");
+        var anchor = await Pass("anchor");
+        gone.Add("anchor_d");
+        await Relist("anchor", items => [.. items.Where(item => !gone.Contains(item.Name))]);
+        anchor += ", " + await Pass("anchor");
+        check(anchor == "abc, ef", "a pass after a re-list that dropped both the gone objects and the next object starts at the first live object after them ("
+            + anchor + ")");
+
+        // A failed get before the gone objects, which are still listed: the next pass starts after the gone ones, not at one of them.
+        failed.Add("kept_a");
+        gone.UnionWith(["kept_b", "kept_c"]);
+        var kept = await Pass("kept");
+        kept += ", " + await Pass("kept");
+        check(kept == "abc, def", "a pass whose failed get came before its gone objects goes on after them while they are still listed (" + kept + ")");
+
+        // An unrelated re-list drops an object, or adds two, before where the next pass starts: the pass goes on from its object.
+        var dropped = await Pass("dropped");
+        await Relist("dropped", items => [.. items.Where(item => item.Name != "dropped_b")]);
+        dropped += ", " + await Pass("dropped");
+        check(dropped == "abc, def", "a dataset listed again with an object dropped before where the next pass starts goes on from the object it would have got next ("
+            + dropped + ")");
+        var added = await Pass("added");
+        await Relist("added", items => [.. items[..1], Table("added_a1"), Table("added_a2"), .. items[1..]]);
+        added += ", " + await Pass("added");
+        check(added == "abc, def", "a dataset listed again with objects added before where the next pass starts goes on from the object it would have got next ("
+            + added + ")");
+        source.OnTable = null;
+        search.SweepGetting = null;
         search.Forget(id);
     }
 

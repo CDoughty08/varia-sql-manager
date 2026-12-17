@@ -353,6 +353,17 @@ export class StatementPreviewService extends SnapshotStore<StatementPreviewSnaps
     return { key, line: position?.lineNumber ?? 1, column: position?.column ?? 1, current }
   }
 
+  /** An action beside SQL must resolve again, at its own anchor. It never consults the caret cache. */
+  async resolvePositioned(sql: string, line: number, column: number, dialect: ProviderId, connectionId: string) {
+    const { api, settings } = this.deps
+    if (this.disposed || !api.resolveStatement) return
+    const response = await api.resolveStatement({
+      sql, line, column, dialect, connectionId, mode: 'execute', requestId: crypto.randomUUID(),
+      includeBatchSetPreamble: settings.get('queryExecution.statementAtCaret.includeBatchSetPreamble')
+    })
+    if (response.ok && !this.disposed) return response.value
+  }
+
   /** Resolves what `query.executeStatementAtCaret` should execute for `tabId`, honoring `withSelection` and `includeBatchSetPreamble`. */
   async resolveForExecution(tabId: string): Promise<StatementExecutionChoice> {
     if (this.disposed) return { kind: 'empty', hasText: false }

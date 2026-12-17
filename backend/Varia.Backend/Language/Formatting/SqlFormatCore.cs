@@ -19,12 +19,40 @@ internal abstract record Doc
     /// <summary>Precomputed O(1) bottom-up indicator of whether flattening this doc is impossible.</summary>
     public abstract bool HasForcedBreak { get; }
 
-    public static Doc Text(string value, bool isLineComment = false) =>
-        string.IsNullOrEmpty(value) ? Empty : new TextDoc(value, isLineComment);
+    /// <summary>
+    /// The space before a comment that shared its source line with the code before it: one space after that code, none at
+    /// a line start or after a space. A plain space there would start the comment one column in when the layout broke
+    /// before it, and the next pass, reading that comment as one that began its own line, would not.
+    /// </summary>
+    public static readonly Doc CommentGap = new TextDoc(" ");
+
+    /// <summary>
+    /// <see cref="CommentGap"/> before a line comment that follows another comment on its line. Beside a leading comma (the
+    /// next item's own-line comments stay there, <see cref="SqlFormatCore.Print"/>) it is <see cref="DocPrintConfig.TrailCommentGap"/>
+    /// wide, as the next pass, reading both comments as the comma's trailing comments, spaces it.
+    /// </summary>
+    public static readonly Doc CommentGapBeforeLineComment = new TextDoc(" ");
+
+    public static Doc Text(string value, bool isLineComment = false, bool ownLine = false) =>
+        string.IsNullOrEmpty(value) ? Empty : new TextDoc(value, isLineComment, ownLine);
 
     /// <summary>Emits text byte-for-byte verbatim (multi-line string literals, <c>-- fmt: off</c> blocks) without re-indenting, EOL-rewriting, or trimming interior lines.</summary>
     public static Doc Verbatim(string value) =>
         string.IsNullOrEmpty(value) ? Empty : new VerbatimDoc(value);
+
+    /// <summary>
+    /// Verbatim text whose output lines <see cref="SqlFormatCore.Print"/> reports under <paramref name="anchorId"/>
+    /// (<see cref="DocPrintResult.Anchors"/>): the first is the line of <paramref name="anchorOffset"/> in the text.
+    /// </summary>
+    public static Doc AnchoredVerbatim(string value, int anchorId, int anchorOffset = 0) =>
+        string.IsNullOrEmpty(value) ? Empty : new VerbatimDoc(value, anchorId, Math.Clamp(anchorOffset, 0, value.Length));
+
+    /// <summary>
+    /// Laid-out content whose output lines <see cref="SqlFormatCore.Print"/> reports under <paramref name="anchorId"/>
+    /// (<see cref="DocPrintResult.Anchors"/>): from the line its first text lands on to the line its last text ends on.
+    /// </summary>
+    public static Doc Anchored(Doc content, int anchorId) =>
+        content is EmptyDoc || anchorId <= 0 ? content : new AnchorDoc(content, anchorId);
 
     public static Doc BlankLines(int count) => new BlankLinesDoc(Math.Clamp(count, 0, 5));
 
@@ -76,8 +104,8 @@ internal abstract record Doc
         return new FillDoc(parts, hasBreak);
     }
 
-    public static Doc LineSuffix(string text, int minGap = 2, bool isLineComment = true) =>
-        string.IsNullOrEmpty(text) ? Empty : new LineSuffixDoc(text, Math.Max(1, minGap), isLineComment);
+    public static Doc LineSuffix(string text, int minGap = 2, bool isLineComment = true, int alignPad = 0) =>
+        string.IsNullOrEmpty(text) ? Empty : new LineSuffixDoc(text, Math.Max(1, minGap), isLineComment, Math.Max(0, alignPad));
 
     public static Doc RiverBlock(
         IReadOnlyList<RiverEntry> entries,
@@ -103,14 +131,31 @@ internal sealed record EmptyDoc : Doc
     public override bool HasForcedBreak => false;
 }
 
-internal sealed record TextDoc(string Value, bool IsLineComment = false) : Doc
+/// <summary>
+/// Text, or a comment. <paramref name="OwnLine"/> marks a comment that began its own source line: printed after other
+/// text it starts a new line, as the source had it, so the next pass does not read it as a trailing comment.
+/// </summary>
+internal sealed record TextDoc(string Value, bool IsLineComment = false, bool OwnLine = false) : Doc
 {
-    public override bool HasForcedBreak { get; } = IsLineComment || Value.Contains('\n');
+    public override bool HasForcedBreak { get; } = IsLineComment || OwnLine || Value.Contains('\n');
 }
 
-internal sealed record VerbatimDoc(string Value) : Doc
+/// <summary>Verbatim text; a positive <paramref name="AnchorId"/> asks the printer where it landed (<see cref="Doc.AnchoredVerbatim"/>).</summary>
+internal sealed record VerbatimDoc(string Value, int AnchorId = 0, int AnchorOffset = 0) : Doc
 {
     public override bool HasForcedBreak { get; } = Value.Contains('\n');
+}
+
+/// <summary>Content the printer reports the output lines of (<see cref="Doc.Anchored"/>); it prints as its content.</summary>
+internal sealed record AnchorDoc(Doc Content, int AnchorId) : Doc
+{
+    public override bool HasForcedBreak { get; } = Content.HasForcedBreak;
+}
+
+/// <summary>Where an <see cref="AnchorDoc"/>'s content ends: the printer puts it on its own stack, zero width.</summary>
+internal sealed record AnchorEndDoc(int AnchorId) : Doc
+{
+    public override bool HasForcedBreak => false;
 }
 
 internal sealed record LineDoc(bool Soft, bool Hard) : Doc
@@ -158,17 +203,26 @@ internal sealed record FillSliceDoc(IReadOnlyList<Doc> Parts, int Offset) : Doc
     public override bool HasForcedBreak => false;
 }
 
-internal sealed record LineSuffixDoc(string Value, int MinGap, bool IsLineComment) : Doc
+/// <summary>
+/// A trailing comment deferred to the end of the line, <paramref name="MinGap"/> spaces after the code plus
+/// <paramref name="AlignPad"/> spaces that line it up with the comments of neighbouring lines.
+/// </summary>
+internal sealed record LineSuffixDoc(string Value, int MinGap, bool IsLineComment, int AlignPad = 0) : Doc
 {
     public override bool HasForcedBreak { get; } = IsLineComment || Value.Contains('\n');
 }
 
+/// <summary>
+/// One line of a river block. A standalone comment prints at the block's indent, or, with
+/// <paramref name="AlignsWithNextKeyword"/>, where the next entry's keyword starts (a comment above <c>AND</c>).
+/// </summary>
 internal sealed record RiverEntry(
     string Keyword,
     Doc Body,
     bool IsJoin = false,
     bool IsStandaloneComment = false,
-    bool IsBlankLine = false);
+    bool IsBlankLine = false,
+    bool AlignsWithNextKeyword = false);
 
 internal sealed record RiverBlockDoc(
     IReadOnlyList<RiverEntry> Entries,
@@ -247,12 +301,18 @@ internal sealed record DocPrintConfig(
     bool RangeEndsAtClauseOrStatementBoundary = true,
     int MaxOutputCharacters = 0,
     bool DocumentHasTemplateSentinels = false,
-    bool IsCompleteStatementRange = true);
+    bool IsCompleteStatementRange = true,
+    int TrailCommentGap = 2);
 
+/// <summary>
+/// The printed text. <paramref name="Anchors"/> maps each printed <see cref="Doc.AnchoredVerbatim"/> anchor to the
+/// 1-based lines of <paramref name="Text"/> it occupies.
+/// </summary>
 internal sealed record DocPrintResult(
     string Text,
     int LinesOverWidth,
-    IReadOnlyList<(string Rule, string Before, string After)>? CommentEdits = null);
+    IReadOnlyList<(string Rule, string Before, string After)>? CommentEdits = null,
+    IReadOnlyDictionary<int, (int StartLine, int EndLine)>? Anchors = null);
 
 internal static class SqlFormatCore
 {
@@ -318,6 +378,26 @@ internal static class SqlFormatCore
         var atLineStart = true;
         var lastWasVerbatim = false;
         var steps = 0;
+        Dictionary<int, (int StartLine, int EndLine)>? anchors = null;
+        Dictionary<int, int>? anchorStarts = null;
+        // Line breaks before lineScanPos, which is always a line start: later edits only touch the line being written.
+        var lineScanPos = 0;
+        var lineBreaksBefore = 0;
+
+        int CurrentLine()
+        {
+            for (var k = lineScanPos; k < sb.Length; k++)
+            {
+                var c = sb[k];
+                // A `\r` at the end may be the first half of a `\r\n` still to come.
+                if (c == '\n' || (c == '\r' && k + 1 < sb.Length && sb[k + 1] != '\n'))
+                {
+                    lineBreaksBefore++;
+                    lineScanPos = k + 1;
+                }
+            }
+            return lineBreaksBefore + 1;
+        }
 
         void CommitPendingBlockAsBlock()
         {
@@ -381,7 +461,50 @@ internal static class SqlFormatCore
                 case EmptyDoc:
                     break;
 
+                case TextDoc text when ReferenceEquals(text, Doc.CommentGapBeforeLineComment) && !HasPendingLineComment(pendingSuffixes) && CurrentLineStartsWithComma(sb):
+                    while (sb.Length > 0 && sb[^1] == ' ')
+                    {
+                        sb.Length--;
+                        currentCol--;
+                    }
+                    sb.Append(' ', config.TrailCommentGap);
+                    currentCol += config.TrailCommentGap;
+                    lastWasVerbatim = false;
+                    break;
+
+                case TextDoc text when ReferenceEquals(text, Doc.CommentGap) || ReferenceEquals(text, Doc.CommentGapBeforeLineComment):
+                    // A pending trailing line comment breaks the line before the comment that follows.
+                    if (HasPendingLineComment(pendingSuffixes)) break;
+                    CommitPendingBlockAsBlock();
+                    if (!atLineStart && sb.Length > 0 && sb[^1] is not (' ' or '\t'))
+                    {
+                        sb.Append(' ');
+                        currentCol++;
+                        lastWasVerbatim = false;
+                    }
+                    break;
+
                 case TextDoc text:
+                    // Beside a leading comma the comment stays put: the next pass reads it as the comma's trailing comment. A
+                    // line that holds only padding (a River gutter) is already the comment's own line.
+                    if (text.OwnLine && !atLineStart && !CurrentLineIsLeadingComma(sb) && !CurrentLineIsBlank(sb))
+                    {
+                        stack.Add(cmd with { Doc = text with { OwnLine = false } });
+                        stack.Add(cmd with { Doc = Doc.HardLine });
+                        break;
+                    }
+                    // A line comment kept beside a leading comma is spaced as that comma's trailing comment, trailCommentGap
+                    // after it, whatever space the layout put there (a raw-token span's single space).
+                    if (text.OwnLine && text.IsLineComment && !atLineStart && !HasPendingLineComment(pendingSuffixes) && CurrentLineIsLeadingComma(sb))
+                    {
+                        while (sb.Length > 0 && sb[^1] == ' ')
+                        {
+                            sb.Length--;
+                            currentCol--;
+                        }
+                        sb.Append(' ', config.TrailCommentGap);
+                        currentCol += config.TrailCommentGap;
+                    }
                     if (HasPendingLineComment(pendingSuffixes))
                     {
                         if (string.IsNullOrWhiteSpace(text.Value))
@@ -394,6 +517,12 @@ internal static class SqlFormatCore
                         {
                             // Keep separating `,` and terminating `;` immediately before the pending trailing line comment.
                             CommitPendingBlockAsBlock();
+                            if (text.Value == ";")
+                            {
+                                // The next pass reads the comment as the `;`'s own, outside the aligned run it was padded for.
+                                for (var k = 0; k < pendingSuffixes.Count; k++)
+                                    if (pendingSuffixes[k].AlignPad > 0) pendingSuffixes[k] = pendingSuffixes[k] with { AlignPad = 0 };
+                            }
                             EmitText(sb, text.Value, cmd.Indent, config, ref currentCol, ref atLineStart);
                             lastWasVerbatim = false;
                             break;
@@ -471,6 +600,14 @@ internal static class SqlFormatCore
                         FlushSuffixes(sb, pendingSuffixes, cmd.Indent, config, baseVisualWidth, ref currentCol, ref atLineStart, ref lastWasVerbatim);
                         EmitNewLine(sb, cmd.Indent, config, baseVisualWidth, trimLine: !lastWasVerbatim, ref currentCol, ref atLineStart);
                     }
+                    if (verbatim.AnchorId > 0)
+                    {
+                        var line = CurrentLine();
+                        anchors ??= [];
+                        anchors.TryAdd(verbatim.AnchorId, (
+                            line + CountLineBreaks(verbatim.Value, verbatim.AnchorOffset),
+                            line + CountLineBreaks(verbatim.Value, verbatim.Value.Length)));
+                    }
                     EmitVerbatim(sb, verbatim.Value, config.TabWidth, ref currentCol, ref atLineStart);
                     lastWasVerbatim = true;
                     break;
@@ -526,6 +663,22 @@ internal static class SqlFormatCore
 
                 case AlignDoc align:
                     stack.Add(cmd with { Indent = cmd.Indent.WithAlign(align.Spaces), Doc = align.Content });
+                    break;
+
+                case AnchorDoc anchored:
+                    // A pending trailing line comment ends the current line before the content's first text.
+                    anchorStarts ??= [];
+                    anchorStarts.TryAdd(anchored.AnchorId, CurrentLine() + (HasPendingLineComment(pendingSuffixes) ? 1 : 0));
+                    stack.Add(cmd with { Doc = new AnchorEndDoc(anchored.AnchorId) });
+                    stack.Add(cmd with { Doc = anchored.Content });
+                    break;
+
+                case AnchorEndDoc anchorEnd:
+                    if (anchorStarts is not null && anchorStarts.Remove(anchorEnd.AnchorId, out var anchorStart))
+                    {
+                        anchors ??= [];
+                        anchors.TryAdd(anchorEnd.AnchorId, (anchorStart, Math.Max(anchorStart, CurrentLine())));
+                    }
                     break;
 
                 case GroupDoc group:
@@ -603,7 +756,17 @@ internal static class SqlFormatCore
         }
 
         var overWidth = CountLinesOverWidth(finalText, config.MaxLineWidth, config.TabWidth);
-        return new DocPrintResult(finalText, overWidth, commentEdits);
+        return new DocPrintResult(finalText, overWidth, commentEdits, anchors);
+    }
+
+    private static int CountLineBreaks(string text, int end)
+    {
+        var count = 0;
+        for (var i = 0; i < end; i++)
+        {
+            if (text[i] == '\n' || (text[i] == '\r' && (i + 1 >= text.Length || text[i + 1] != '\n'))) count++;
+        }
+        return count;
     }
 
     private static void RenderFillSlice(IReadOnlyList<Doc> parts, int offset, Command cmd, List<Command> stack, DocPrintConfig config, int currentCol)
@@ -677,7 +840,9 @@ internal static class SqlFormatCore
 
         var extraBodyIndent = river.IndentBody ? config.IndentSize : 0;
 
-        // Push entries in reverse onto the LIFO stack so they execute in forward order 0..Count-1.
+        // Push entries in reverse onto the LIFO stack so they execute in forward order 0..Count-1. Walking backwards also
+        // carries the padding of the next keyword entry to the comments above it, so a run of comments costs no rescans.
+        var nextKeywordPad = 0;
         for (var i = river.Entries.Count - 1; i >= 0; i--)
         {
             var entry = river.Entries[i];
@@ -689,6 +854,8 @@ internal static class SqlFormatCore
             else if (entry.IsStandaloneComment)
             {
                 stack.Add(new Command(baseIndent, Mode.Break, entry.Body));
+                if (entry.AlignsWithNextKeyword && nextKeywordPad > 0)
+                    stack.Add(new Command(baseIndent, Mode.Break, Doc.Text(new string(' ', nextKeywordPad))));
             }
             else
             {
@@ -697,6 +864,7 @@ internal static class SqlFormatCore
                 var leftPad = (!entry.IsJoin || river.IncludeJoins)
                     ? Math.Max(0, gutterWidth - kwWidth)
                     : 0;
+                nextKeywordPad = leftPad;
 
                 if (entry.Body is not EmptyDoc)
                 {
@@ -971,7 +1139,7 @@ internal static class SqlFormatCore
                     return false;
                 case LineSuffixDoc suffix:
                     if (suffix.IsLineComment || suffix.Value.Contains('\n')) return false;
-                    width += suffix.MinGap + VisualWidthOf(suffix.Value, tabWidth);
+                    width += suffix.MinGap + suffix.AlignPad + VisualWidthOf(suffix.Value, tabWidth);
                     if (width > maxWidth) return false;
                     break;
                 case ConcatDoc concat:
@@ -983,6 +1151,11 @@ internal static class SqlFormatCore
                     break;
                 case AlignDoc align:
                     stack.Push(align.Content);
+                    break;
+                case AnchorDoc anchored:
+                    stack.Push(anchored.Content);
+                    break;
+                case AnchorEndDoc:
                     break;
                 case GroupDoc group:
                     if (group.ForceBreak) return false;
@@ -1059,6 +1232,10 @@ internal static class SqlFormatCore
                         // Print will flush the pending line-comment LineSuffix and break before this text, ending the current line.
                         return remaining >= 0;
                     }
+                    // Print breaks before a comment that began its own line, so the line being measured ends here. Read as a
+                    // comment on this line, one above a final `;` that `finalOptional` drops broke the group before it on
+                    // this pass only: the next pass reads that comment as end-of-script trivia.
+                    if (text.OwnLine) return remaining >= 0;
                     if (text.IsLineComment || text.Value.Contains('\n')) return false;
                     remaining -= VisualWidthOf(text.Value, config.TabWidth);
                     break;
@@ -1089,7 +1266,7 @@ internal static class SqlFormatCore
                     // Outer trailing comments measure their width on the same line rather than blindly forcing a break;
                     // inner line comments inside the group are already rejected by `group.Content.HasForcedBreak`.
                     if (suffix.Value.Contains('\n')) return false;
-                    remaining -= suffix.MinGap + VisualWidthOf(suffix.Value, config.TabWidth);
+                    remaining -= suffix.MinGap + suffix.AlignPad + VisualWidthOf(suffix.Value, config.TabWidth);
                     if (suffix.IsLineComment || EndsWithLineComment(suffix.Value))
                         sawLineCommentSuffix = true;
                     break;
@@ -1106,6 +1283,11 @@ internal static class SqlFormatCore
                     break;
                 case AlignDoc align:
                     probe.Push(new ProbeFrame(frame.Mode, align.Content));
+                    break;
+                case AnchorDoc anchored:
+                    probe.Push(new ProbeFrame(frame.Mode, anchored.Content));
+                    break;
+                case AnchorEndDoc:
                     break;
                 case GroupDoc group:
                     if (group.ForceBreak) return false;
@@ -1190,6 +1372,11 @@ internal static class SqlFormatCore
                 case AlignDoc align:
                     lookahead.Push(new ProbeFrame(c.Mode, align.Content));
                     break;
+                case AnchorDoc anchored:
+                    lookahead.Push(new ProbeFrame(c.Mode, anchored.Content));
+                    break;
+                case AnchorEndDoc:
+                    break;
                 case GroupDoc group:
                     lookahead.Push(new ProbeFrame(group.ForceBreak ? Mode.Break : Mode.Flat, group.Content));
                     break;
@@ -1239,7 +1426,7 @@ internal static class SqlFormatCore
                     return false;
                 case LineSuffixDoc suffix:
                     if (suffix.IsLineComment || suffix.Value.Contains('\n')) return false;
-                    remaining -= suffix.MinGap + VisualWidthOf(suffix.Value, config.TabWidth);
+                    remaining -= suffix.MinGap + suffix.AlignPad + VisualWidthOf(suffix.Value, config.TabWidth);
                     break;
                 case ConcatDoc concat:
                     for (var i = concat.Parts.Count - 1; i >= 0; i--) probe.Push(concat.Parts[i]);
@@ -1249,6 +1436,11 @@ internal static class SqlFormatCore
                     break;
                 case AlignDoc align:
                     probe.Push(align.Content);
+                    break;
+                case AnchorDoc anchored:
+                    probe.Push(anchored.Content);
+                    break;
+                case AnchorEndDoc:
                     break;
                 case GroupDoc group:
                     if (group.ForceBreak) return false;
@@ -1289,6 +1481,59 @@ internal static class SqlFormatCore
             currentCol = AdvanceVisualColumn(currentCol, lines[i], config.TabWidth);
             atLineStart = false;
         }
+    }
+
+    // True when the line being written holds nothing but block comments (and whitespace).
+    private static bool CurrentLineIsOnlyBlockComments(StringBuilder sb)
+    {
+        var start = sb.Length;
+        while (start > 0 && sb[start - 1] is not ('\n' or '\r')) start--;
+        var line = sb.ToString(start, sb.Length - start).AsSpan().Trim();
+        if (line.IsEmpty) return false;
+        while (!line.IsEmpty)
+        {
+            if (!line.StartsWith("/*")) return false;
+            var close = line[2..].IndexOf("*/");
+            if (close < 0) return false;
+            line = line[(close + 4)..].TrimStart();
+        }
+        return true;
+    }
+
+    // True when the first non-whitespace character of the line being written is a comma.
+    private static bool CurrentLineStartsWithComma(StringBuilder sb)
+    {
+        var first = '\0';
+        for (var i = sb.Length - 1; i >= 0 && sb[i] is not ('\n' or '\r'); i--)
+        {
+            if (sb[i] is not (' ' or '\t')) first = sb[i];
+        }
+        return first == ',';
+    }
+
+    // True when the line being written holds nothing but whitespace.
+    private static bool CurrentLineIsBlank(StringBuilder sb)
+    {
+        for (var i = sb.Length - 1; i >= 0 && sb[i] is not ('\n' or '\r'); i--)
+        {
+            if (sb[i] is not (' ' or '\t')) return false;
+        }
+        return true;
+    }
+
+    // True when the line being written holds nothing but a single leading comma (and whitespace).
+    private static bool CurrentLineIsLeadingComma(StringBuilder sb)
+    {
+        var sawComma = false;
+        for (var i = sb.Length - 1; i >= 0; i--)
+        {
+            var c = sb[i];
+            if (c is '\n' or '\r') return sawComma;
+            if (c is ' ' or '\t') continue;
+            if (c != ',' || sawComma) return false;
+            sawComma = true;
+        }
+        return sawComma;
     }
 
     /// <summary>Appends verbatim text untouched (no re-indent, no EOL rewrite, no interior trailing-space trim).</summary>
@@ -1351,8 +1596,11 @@ internal static class SqlFormatCore
             }
             if (!atLineStart)
             {
-                sb.Append(' ', suffix.MinGap);
-                currentCol += suffix.MinGap;
+                // After block comments that start the line, one space, as the next pass spaces them as the next token's
+                // leading comments (a dropped `INNER`'s `/* a */ -- t` left at the start of the `JOIN` line).
+                var gap = suffix.AlignPad == 0 && suffix.IsLineComment && CurrentLineIsOnlyBlockComments(sb) ? 1 : suffix.MinGap + suffix.AlignPad;
+                sb.Append(' ', gap);
+                currentCol += gap;
             }
             sb.Append(suffix.Value);
             currentCol = AdvanceVisualColumn(currentCol, suffix.Value, config.TabWidth);

@@ -456,7 +456,8 @@ internal static class IndexRebuildsChecks
         check(search.PendingDetailsCount == 2 && search.BigQueryRefreshes.Refreshed == 0,
             "T-3b Apply: TableRead queues off the request path without synchronous rebuild");
 
-        // Overlay answers EditorLookup (3-part hover/columns) and Properties (TryGetPendingDetail) immediately!
+        // Overlay answers EditorLookup (3-part hover/columns) immediately; TryGetPendingDetail is a check's view of it (Properties
+        // does not read the overlay).
         var lookup = search.LookupBigQuery(id, Billing);
         var answer = EditorLookup.Answer(lookup, new LanguageLookupArgs(id, [new LanguageLookupPath([Billing, "sales", "orders"])]));
         var pendingDetail = search.TryGetPendingDetail(id, Billing, "sales", "bqTable", "orders");
@@ -1388,9 +1389,11 @@ internal static class IndexRebuildsChecks
             var scope = idx.Sink!.Scope;
 
             // Replace held unit with a ChildrenLeftOut cut unit on disk.
-            var origDetail = new BigQueryDetail(null, null, null,
-                [new BigQueryColumn("col_0", false, "STRING", true, null), new BigQueryColumn("col_1", false, "STRING", true, null)],
-                Created: 1_700_000_000_000, DetailFetch: search.Store.NextFetchNumber());
+            // Match the hydrate's structured schema as well as its display columns.
+            var origDetail = BigQueryEntries.FromTable(MakeTable("t1", 1_700_000_000_000, "col_0", "col_1")) with
+            {
+                DetailFetch = search.Store.NextFetchNumber()
+            };
             var cutEntries = new List<BigQueryEntry> { new("bqTable", "bqTables", null, "t1", 1_700_000_000_000, null, Detail: origDetail) };
             var cutRead = new BigQueryReader(search.Limits, search.Pool, null).Read(Billing, "r2cut", cutEntries, children: false, definitions: true)!;
             cutRead.Sync = new BigQuerySync(false, 0, 0, 0, null).ToBytes();
@@ -1428,9 +1431,8 @@ internal static class IndexRebuildsChecks
 
             // Commit a ChildrenLeftOut cut read with DIFFERING DetailsDigest (added column, higher DetailFetch) -> hydrate exits, raises droppedAt, emits evicted!
             var diffDetailFetch = search.Store.NextFetchNumber();
-            var diffDetail = origDetail with
+            var diffDetail = BigQueryEntries.FromTable(MakeTable("t1", 1_700_000_000_000, "col_0", "col_1", "col_new")) with
             {
-                Columns = [.. origDetail.Columns, new BigQueryColumn("col_new", false, "INT64", true, null)],
                 DetailFetch = diffDetailFetch
             };
             var diffCutEntries = new List<BigQueryEntry> { new("bqTable", "bqTables", null, "t1", 1_700_000_000_000, null, Detail: diffDetail) };

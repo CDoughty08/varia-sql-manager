@@ -506,6 +506,10 @@ internal sealed class DatabaseIndex
     /// <summary>Whether lookup arrays have already been built for this read.</summary>
     public bool HasLookup => Volatile.Read(ref lookup) is not null;
 
+    /// <summary>Reuse arrays for this exact leased snapshot without starting a blocking sort.</summary>
+    internal TableLookup? ExistingLookup(ObjectTable over) =>
+        Volatile.Read(ref lookup) is { } current && Fits(current, over) ? current : null;
+
     /// <summary>Bytes needed to build what lookup arrays it lacks on demand (the name index, and the children and foreign-key index
     /// while Children is hot), or 0 when they are built.</summary>
     public long LookupBytesNeeded
@@ -1158,6 +1162,9 @@ internal static class IndexMemory
     public const long KeyBytes = 14;
     /// <summary>One column of an index or key: its column_id, a foreign key's referenced column_id, and flags.</summary>
     public const long KeyColumnBytes = 5;
+    /// <summary>SQL Server only: collation id, column status, generation code per typed row and one status byte per key.</summary>
+    public const long SqlTypedExtra = 6, SqlKeyExtra = 1;
+    public static long SqlMetadataBytes(bool present, int typed, int keys) => present ? typed * SqlTypedExtra + keys * SqlKeyExtra : 0;
 
     /// <summary>A string of <paramref name="length"/> UTF-16 code units: header, method table, length and terminator, 8-aligned.</summary>
     public static long StringBytes(int length) => (22L + 2L * length + 7) & ~7L;

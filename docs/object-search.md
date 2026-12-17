@@ -115,10 +115,22 @@ column-wise beside the entries, found by binary search on the entry):
   precision, scale and ordinal, with flags: nullable, identity, computed, has a default, output, read-only. Types are
   the database's own list (system, alias, CLR and table types) with their names pooled as names, so a type text such as
   `nvarchar(40)`, `decimal(18,2)`, `datetime2(7)`, `vector(3)` or an alias's own name is formatted on demand.
+- SQL Server columns retain the existing Quick Fix hidden and column-set flags. An additional status byte records
+  whether those values were actually present, along with sparse storage, nullable metadata availability and
+  generation availability. The index keeps the raw `generated_always_type` code and pools column collation names.
+  A verified SQL Server 2014 engine has no generated-always or hidden columns. If the probe fails or omits
+  the engine edition, version 12 alone cannot establish either fact because Azure SQL can report that version
+  on a newer engine. The shared
+  system views on later versions leave visibility unknown because `sys.all_columns` does not guarantee the
+  hidden field. Editor lookups, completion, hover and query hints keep a column's type when its nullability is unknown.
+  Only an explicit non-nullable catalog value supports a `NOT NULL` label.
 - Each index's key columns in key order (descending marked) and then its included columns (not a partitioning column SQL
   Server adds to an aligned index); a primary or unique key
   shares its index's list; each foreign key's column pairs and the table it references (none when that table is not
-  indexed, as a hidden or left-out one).
+  indexed, as a hidden or left-out one). Each SQL Server index and its backing constraint share the unique,
+  disabled and filtered flags. Foreign keys report disabled, untrusted and replication-exemption flags. Missing
+  status stays unknown, even when column pairs are available. A declared relationship alone cannot establish
+  join cardinality or whether an implicit INSERT target list is safe.
 - The resource database's columns and parameters carry their types too. A database read without its children
   (`CHILDREN_LEFT_OUT`) has no metadata.
 
@@ -308,12 +320,13 @@ States come from the build's skip list, which keeps the first 255 skips and the 
 - **Rebuilds with cold parts, off-request-path `Apply`, details digest, and whole-project `Relist` marks (`ObjectSearchService.BigQueryApply.cs`, `IndexStore.Coordinator.cs`, `BigQueryIndex.cs`, `ObjectSearchService.BigQueryRefresh.cs`).**
   - **No rebuild from a partial unit:** Merges (SQL Server selective re-read loading cold Listing first and checking `Worth` before cold Names/Children/Definitions; BigQuery changed listing and pass 2), `Apply` (including `language.hydrate` for indexed datasets), and the 4 h background re-read load every cold part first through `EnsureAllPartsHotForRebuildAsync` and assert `EnsureNotPartialForRebuild` before rebuilding; when cold parts cannot all be made hot (room or deleted disk copy), they fall back to a whole read (recording `NeededBytes` and incrementing `RebuildWholeFallbacks`).
   - **Pass 1 stub/Names decisions & details digest:** BigQuery pass 1 decides "unchanged" from hot Names facts or `IndexStub` (`AllWhole`, `RoomGatedWhole` gated by `NeededBytes` vs `FreeRetryRoomBytes()`, matching definitions setting, and `droppedAt == 0`) before calling `BigQueryEntries.Known` or loading cold parts. Each detailed BigQuery object stores an 8-byte SHA-256 details digest (`BigQueryEntries.DetailsDigest`, over `SameDetails` fields after `FactChars`/`DefinitionChars` clipping, remapping 0 → 1, definitions-setting-aware, excluding table description) alongside `DetailFetch` (taken per batch of 64 in pass 2, per call in `Apply`/hydrate/4 h re-read, 0 for listed-only objects, with pre-configure store-less fetch numbers zeroed on save) and `Unconfirmed` / `PutBack` flags persisted in `BigQueryFacts`.
-  - **Off-request-path coalesced `Apply`, lookup overlay, and `language.hydrate`:** `TableRead`, `RoutineRead`, and `language.hydrate` (for tracked/stub-only/cut/indexed datasets; external unindexed datasets keep `HydratedOnlyDatasets`) queue details into a bounded per-dataset pending set (1,000 objects / 16 MiB service-wide held back up front outside the write-queue cap; hydrate's own 200 objects / 2 MiB cap), coalesced 2 s after last detail (10 s max) and executed off the request path under the unit's write turn (`IndexStore.AcquireUnitTurnAsync` / `SaveUnderTurnAsync`) after waiting out running builds and reserving room without self-evicting the unit. Dropped details raise `droppedAt` in the unit slot and per-copy handles (cleared only by a full pass 2 or 4 h pass numbered strictly above it). Pending details are exposed immediately as a lookup overlay read by `BigQueryLookup` / `EditorLookup` (including kept hydrate details on `ChildrenLeftOut` cut datasets and re-created tables, which mark `Relist`) and Properties. `Hold` merges held-copy moved details and pending details before reading and uses `ChangeStamp` to re-queue concurrent moves without blocking `Put`; slower BigQuery saves below `slot.Applied` merge newer details via `MergeBelowApplied`.
+  - **Off-request-path coalesced `Apply`, lookup overlay, and `language.hydrate`:** `TableRead`, `RoutineRead`, and `language.hydrate` (for tracked/stub-only/cut/indexed datasets; external unindexed datasets keep `HydratedOnlyDatasets`) queue details into a bounded per-dataset pending set (1,000 objects / 16 MiB service-wide held back up front outside the write-queue cap; hydrate's own 200 objects / 2 MiB cap), coalesced 2 s after last detail (10 s max) and executed off the request path under the unit's write turn (`IndexStore.AcquireUnitTurnAsync` / `SaveUnderTurnAsync`) after waiting out running builds and reserving room without self-evicting the unit. Dropped details raise `droppedAt` in the unit slot and per-copy handles (cleared only by a full pass 2 or 4 h pass numbered strictly above it). Pending details are exposed immediately as a lookup overlay read by `BigQueryLookup` / `EditorLookup` (including kept hydrate details on `ChildrenLeftOut` cut datasets and re-created tables, which mark `Relist`); Properties (`bigquery.properties`) does not read it, as it always gets the object. `Hold` merges held-copy moved details and pending details before reading and uses `ChangeStamp` to re-queue concurrent moves without blocking `Put`; slower BigQuery saves below `slot.Applied` merge newer details via `MergeBelowApplied`.
   - **4 h re-read and detail lookups:** The 4 h sweep reads hot Names and facts only (skipping cold Children/Definitions when digests match), gets `Unconfirmed`/`PutBack`/`TextLeftOut` objects without a room gate, and applies changed passes directly under the unit's write turn. Detail-carrying `language.lookup` requests load cold Children through the bounded async lookup path above (jumps with `details` never load or wait). `Ctrl+Shift+R` scoped refreshes work with cold parts across SQL Server and BigQuery (dataset and project-only scopes running `Spread`). Whole-project BigQuery DDL marks keep stored rows and cold parts, spreading into `State.Relist` instead of `State.Stale`. `ObjectSearchService.EvictionEnabled` is now `true` by default.
   - **Rebuild fallback baseline (`--index-rebuild-bench`, 512 MiB limit, Release):** Synthesized 300,000-entry SQL Server database (7.3 MiB, 112 MiB net build allowance): cold-part load from stub-only attaches in 99 ms (15.2 MiB budget used, 0 fallbacks) under open room and falls back cleanly (`Partial`, 61 ms, 1 fallback) when free room is pinned to 8 MiB. Largest fake BigQuery dataset (20,000 tables × 10 cols, 220,001 entries, 8.9 MiB): off-request-path `Apply` from stub-only loads cold parts, merges, and commits in 408 ms (0 fallbacks) under open room and records `droppedAt` + 1 fallback cleanly when pinned to 8 MiB free.
-- The editor metadata is charged per item: 13 bytes a typed column, parameter or function, 14 an index or key,
-  5 a key column and 16 a type. On msdb that is about 85 KB (5,600 columns and parameters, 460 indexes and foreign keys,
-  840 key columns) beside about 195 KB of entries.
+- The editor metadata costs 13 bytes per typed column, parameter or function, 14 per index or key,
+  5 per key column and 16 per type. With the SQL Server extension a typed entry costs 19 bytes and a key
+  costs 15, plus pooled collation strings and their text slots. The details belong to the
+  [Children tier](search-index.md#tiers).
 - A database's first editor lookup builds its lookup arrays (names, children by parent, and foreign keys by the table
   they reference, 4 bytes per entry and per such foreign key), charged until its read is replaced or dropped; where the
   budget cannot take them (for a BigQuery dataset, above its names floor), lookups scan the table instead. The Memory
@@ -757,7 +770,9 @@ and BigQuery's background re-read is scheduled by the backend.
   dataset a pass (a larger dataset's passes go on from where the last stopped, and its details count as re-read once
   they reach its end), giving up a pass after 3 failed calls in a row. It pauses while any build or check of the connection
   runs, and stops when the connection closes. A dataset whose objects changed is held and saved again; an object gone
-  marks its dataset due.
+  (expired or dropped since the listing) is no failed call: it marks its dataset due, whose next search lists it again,
+  and the pass goes on past it. Gone objects between failed calls neither count toward the 3 nor break the run, and 3
+  gone in a row also stop the pass (the dataset itself may be gone).
 - **What is missed until a check.** DDL run outside Varia (another tool, a job, a deployment) is seen at the next due
   search (one of every database, for the server's own objects and Agent's) or Refresh; so is DDL a Varia script runs
   where its scan cannot see it (inside dynamic SQL's text, or a procedure that changes another database). On BigQuery an in-place change is seen at the next background pass over its dataset, or when its

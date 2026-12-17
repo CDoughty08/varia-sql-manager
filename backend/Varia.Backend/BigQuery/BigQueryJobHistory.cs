@@ -36,7 +36,8 @@ internal sealed record BigQueryJobLabel(string Key, string Value);
 /// <summary>bigquery.jobs.get's job: what jobs.get answered, cut to the bounds of jobHistoryDetailsSchema.</summary>
 internal sealed record BigQueryJobDetail(string JobId, string Project, string? Location, string State, string Type, string? Statement, string? User, long? Created, long? Started,
     long? Ended, string? Sql, bool? SqlTruncated, string? Dataset, string? Destination, long? MaximumBytesBilled, bool? Session, List<BigQueryJobLabel> Labels, long? Processed,
-    long? Billed, long? SlotMs, bool? CacheHit, long? RowsAffected, BigQueryJobError? Error, string? ParentJobId, long? ChildCount, bool Varia, bool Hidden);
+    long? Billed, long? SlotMs, bool? CacheHit, long? RowsAffected, BigQueryJobError? Error, string? ParentJobId, long? ChildCount, bool Varia, bool Hidden,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ReferenceVerified = null);
 internal sealed record BigQueryJobChild(string JobId, string? Location, string State, string? Statement, long? Created, long? DurationMs, long? Processed, long? Billed, long? SlotMs,
     bool? CacheHit, string? Sql, string? Error, bool Hidden);
 internal sealed record BigQueryJobDetails(BigQueryJobDetail Job, List<BigQueryJobChild> Children,
@@ -191,7 +192,8 @@ internal static class BigQueryJobHistory
             Number(queryConfig, "maximumBytesBilled"), session ? true : null, labels, job.Processed, job.Billed, job.SlotMs, job.CacheHit,
             Number(query, "numDmlAffectedRows"),
             error is { } e ? new BigQueryJobError(Reason(e), Clip(BigQueryErrors.Sanitize(Text(e, "message")), 16_384) ?? "BigQuery reported an error.", Clip(Text(e, "location"), 1024)) : null,
-            job.Parent, job.Children == 0 ? null : job.Children, job.Varia, job.Hidden);
+            job.Parent, job.Children == 0 ? null : job.Children, job.Varia, job.Hidden,
+            Member(item, "jobReference") is { } reference && Text(reference, "projectId") == project && job.Location is not null ? true : null);
     }
 
     public static BigQueryJobChild Child(HistoryJob job, long now) => new(job.Id, job.Location, job.State, job.Statement, job.Created, DurationOf(job, now), job.Processed, job.Billed,

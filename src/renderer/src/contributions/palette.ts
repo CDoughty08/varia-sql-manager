@@ -100,6 +100,7 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
     void commands.execute(id, undefined, 'palette')
   }
   const commandPicker = (): Picker => ({
+    purpose: 'commands',
     ariaLabel: 'Command Palette', placeholder: 'Type the name of a command to run', noun: 'commands', sort: 'score', recentIds: history.ids.slice(0, recentLimit),
     items: commandItems(), onDidAccept: item => runCommand(item.id)
   })

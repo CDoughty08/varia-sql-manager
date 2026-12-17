@@ -1,0 +1,78 @@
+[
+  {
+    "id": "sqlserver-casts",
+    "provider": "sqlserver",
+    "text": "SELECT\r\n  /* 🧭 */ CAST(7 AS tinyint) AS priority,\r\n  CAST(NULL AS varchar(64)) AS [display name];",
+    "outputs": [
+      { "expression": "CAST(7 AS tinyint)", "name": "priority", "type": "tinyint", "nullable": false, "ordinal": 1 },
+      { "expression": "CAST(NULL AS varchar(64))", "name": "display name", "type": "varchar", "capacity": { "size": 64, "unit": "bytes" }, "nullable": true, "ordinal": 2 }
+    ]
+  },
+  {
+    "id": "bigquery-casts",
+    "provider": "bigquery",
+    "text": "SELECT\r\n  /* 🧭 */ CAST(7 AS INT64) AS priority,\r\n  CAST(NULL AS STRING) AS `display name`;",
+    "outputs": [
+      { "expression": "CAST(7 AS INT64)", "name": "priority", "type": "INT64", "nullable": false, "ordinal": 1 },
+      { "expression": "CAST(NULL AS STRING)", "name": "display name", "type": "STRING", "nullable": true, "ordinal": 2 }
+    ]
+  },
+  {
+    "id": "sqlserver-duplicate-aliases",
+    "provider": "sqlserver",
+    "text": "SELECT 11 AS score, 22 AS score, 33;",
+    "outputs": [
+      { "expression": "11", "name": "score", "type": "int", "nullable": false, "ordinal": 1 },
+      { "expression": "22", "name": "score", "type": "int", "nullable": false, "ordinal": 2 },
+      { "expression": "33", "name": null, "type": "int", "nullable": false, "ordinal": 3 }
+    ]
+  },
+  {
+    "id": "bigquery-duplicate-aliases",
+    "provider": "bigquery",
+    "text": "SELECT 11 AS score, 22 AS score, 33;",
+    "outputs": [
+      { "expression": "11", "name": "score", "type": "INT64", "nullable": false, "ordinal": 1 },
+      { "expression": "22", "name": "score", "type": "INT64", "nullable": false, "ordinal": 2 },
+      { "expression": "33", "name": null, "type": "INT64", "nullable": false, "ordinal": 3 }
+    ]
+  },
+  {
+    "id": "sqlserver-unresolved-star",
+    "provider": "sqlserver",
+    "text": "SELECT 10 AS head, *, 20 AS tail FROM dbo.Shipments;",
+    "outputs": [
+      { "expression": "10", "name": "head", "type": "int", "nullable": false, "ordinal": 1 },
+      { "expression": "*", "name": null, "type": null, "nullable": null, "ordinal": null },
+      { "expression": "20", "name": "tail", "type": "int", "nullable": false, "ordinal": null }
+    ]
+  },
+  {
+    "id": "bigquery-unresolved-star",
+    "provider": "bigquery",
+    "text": "SELECT 10 AS head, *, 20 AS tail FROM staging.Shipments;",
+    "outputs": [
+      { "expression": "10", "name": "head", "type": "INT64", "nullable": false, "ordinal": 1 },
+      { "expression": "*", "name": null, "type": null, "nullable": null, "ordinal": null },
+      { "expression": "20", "name": "tail", "type": "INT64", "nullable": false, "ordinal": null }
+    ]
+  },
+  {
+    "id": "sqlserver-unknown-columns",
+    "provider": "sqlserver",
+    "text": "SELECT s.tracking_code, s.raw_id AS shipment_id FROM dbo.Shipments AS s;",
+    "outputs": [
+      { "expression": "s.tracking_code", "name": "tracking_code", "type": null, "nullable": null, "ordinal": 1 },
+      { "expression": "s.raw_id", "name": "shipment_id", "type": null, "nullable": null, "ordinal": 2 }
+    ]
+  },
+  {
+    "id": "bigquery-unknown-columns",
+    "provider": "bigquery",
+    "text": "SELECT s.tracking_code, s.raw_id AS shipment_id FROM staging.Shipments AS s;",
+    "outputs": [
+      { "expression": "s.tracking_code", "name": "tracking_code", "type": null, "nullable": null, "ordinal": 1 },
+      { "expression": "s.raw_id", "name": "shipment_id", "type": null, "nullable": null, "ordinal": 2 }
+    ]
+  }
+]

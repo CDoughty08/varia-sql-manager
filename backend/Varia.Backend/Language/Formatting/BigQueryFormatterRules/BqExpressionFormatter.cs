@@ -110,8 +110,9 @@ internal static class BqExpressionFormatter
             BqLayoutHelpers.EmitToken(ctx, st.LessThan, "<"));
         var close = BqLayoutHelpers.EmitToken(ctx, st.GreaterThan, ">");
 
+        // `STRUCT< >` keeps its space: without it the two brackets read back as one `<>` token.
         if (st.Fields.Count == 0)
-            return Doc.Concat(head, close);
+            return Doc.Concat(head, st.LessThan.End < st.GreaterThan.Start ? Doc.Text(" ") : Doc.Empty, close);
 
         var items = new List<BqLayoutHelpers.ListItemSpec>(st.Fields.Count);
         foreach (var f in st.Fields)
@@ -193,6 +194,10 @@ internal static class BqExpressionFormatter
             GoogleSqlArraySubqueryExpression arrSub => FormatArraySubquery(ctx, arrSub),
             GoogleSqlParenthesizedExpression paren => FormatParenthesized(ctx, paren, ectx),
             GoogleSqlSubqueryExpression subq => FormatSubqueryExpr(ctx, subq),
+            GoogleSqlDescriptorArgumentExpression desc => Doc.Concat(
+                BqLayoutHelpers.EmitToken(ctx, desc.Keyword, BqTokenRules.FormatKeyword(ctx, desc.Keyword)),
+                Doc.Text(" "),
+                BqLayoutHelpers.EmitTableNameNode(ctx, desc.Name, isCteReference: false)),
             _ => Doc.Text(expr.ToFullText())
         };
     }
@@ -454,10 +459,12 @@ internal static class BqExpressionFormatter
                         {
                             if (op.IsKeyword("AND") || op.IsKeyword("OR"))
                             {
+                                // The break a multi-line comment prints after itself does not count: the source had it
+                                // only on the next pass, which then broke beside the operator where this pass did not.
                                 var breakBeforeOp = BqLayoutHelpers.HasTrailingCommentFollowedByNewline(prevLast)
-                                    || (BqLayoutHelpers.HasLeadingComment(op) && prevLast is not null && BqLayoutHelpers.HasNewlineBetween(prevLast, op));
+                                    || (BqLayoutHelpers.HasLeadingComment(op) && prevLast is not null && BqLayoutHelpers.HasNewlineBetweenBesideComments(prevLast, op));
                                 var breakAfterOp = BqLayoutHelpers.HasTrailingCommentFollowedByNewline(op)
-                                    || (rightFirst is not null && BqLayoutHelpers.HasLeadingComment(rightFirst) && BqLayoutHelpers.HasNewlineBetween(op, rightFirst));
+                                    || (rightFirst is not null && BqLayoutHelpers.HasLeadingComment(rightFirst) && BqLayoutHelpers.HasNewlineBetweenBesideComments(op, rightFirst));
                                 if (breakBeforeOp)
                                 {
                                     parts.Add(Doc.Indent(Doc.Concat(
@@ -474,10 +481,16 @@ internal static class BqExpressionFormatter
                                 }
                                 else
                                 {
-                                    parts.Add(Doc.Text(" "));
-                                    parts.Add(BqLayoutHelpers.EmitToken(ctx, op, BqTokenRules.FormatKeyword(ctx, op)));
-                                    parts.Add(Doc.Text(" "));
-                                    parts.Add(rightDoc);
+                                    var opAndRight = Doc.Concat(
+                                        Doc.Text(" "),
+                                        BqLayoutHelpers.EmitToken(ctx, op, BqTokenRules.FormatKeyword(ctx, op)),
+                                        Doc.Text(" "),
+                                        rightDoc);
+                                    // A multi-line comment beside the operator breaks the line after itself: the operand
+                                    // continues indented rather than at the start of the condition.
+                                    parts.Add(BqLayoutHelpers.HasLeadingMultiLineComment(op) || (rightFirst is not null && BqLayoutHelpers.HasLeadingMultiLineComment(rightFirst))
+                                        ? Doc.Indent(opAndRight)
+                                        : opAndRight);
                                 }
                             }
                             else
@@ -735,8 +748,18 @@ internal static class BqExpressionFormatter
 
     private static Doc FormatCase(BqFormatContext ctx, GoogleSqlCaseExpression cs, ExprContext ectx)
     {
+        // Comments above CASE stay outside it, so they do not decide whether it fits on one line: the next pass reads a
+        // comment kept before a `,` it moved past as CASE's own.
+        var caseLead = BqLayoutHelpers.EmitLeadingComments(ctx, cs.CaseKeyword);
+        return Doc.Concat(caseLead, FormatCaseBody(ctx, cs, ectx));
+    }
+
+    private static Doc FormatCaseBody(BqFormatContext ctx, GoogleSqlCaseExpression cs, ExprContext ectx)
+    {
         var innerCtx = ectx with { IsUnaliasedSelectOutput = false };
-        var caseDoc = BqLayoutHelpers.EmitToken(ctx, cs.CaseKeyword, BqTokenRules.FormatKeyword(ctx, cs.CaseKeyword));
+        var caseDoc = Doc.Concat(
+            Doc.Text(BqTokenRules.FormatKeyword(ctx, cs.CaseKeyword)),
+            BqLayoutHelpers.EmitTrailingComments(ctx, cs.CaseKeyword));
         var inputDoc = cs.InputExpression is not null ? FormatExpression(ctx, cs.InputExpression, innerCtx) : null;
         var canTryInline = ctx.Options.InlineShortCase && cs.WhenClauses.Count <= 16 && !ContainsNestedCase(ctx, cs);
 
@@ -832,7 +855,7 @@ internal static class BqExpressionFormatter
             if (!BqLayoutHelpers.TryRenderDocFlat(wk, out var wStr, pendingBlockEdits, allowFill: false, ctx: ctx)
                 || !BqLayoutHelpers.TryRenderDocFlat(cond, out var cStr, pendingBlockEdits, allowFill: false, ctx: ctx)
                 || !BqLayoutHelpers.TryRenderDocFlat(tk, out var tStr, pendingBlockEdits, allowFill: false, ctx: ctx)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(res, out var rStr, out var trail, out var gap, pendingBlockEdits, allowFill: false, ctx: ctx))
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(res, out var rStr, out var trail, out var gap, pendingBlockEdits, allowFill: false, ctx: ctx, ownLine: BqLayoutHelpers.OwnLineComments.Reject))
             {
                 result = Doc.Empty;
                 return false;
@@ -1147,7 +1170,11 @@ internal static class BqExpressionFormatter
     public static Doc FormatWindowSpec(BqFormatContext ctx, GoogleSqlWindowSpec spec, ExprContext ectx)
     {
         var openDoc = BqLayoutHelpers.EmitToken(ctx, spec.OpenParen, "(");
-        var closeDoc = BqLayoutHelpers.EmitToken(ctx, spec.CloseParen, ")");
+        // The `)` and its comments are emitted once and shared by every layout below: emitting a comment declares its
+        // normalization edit, so a second emission would declare it twice and fail verification.
+        var closeLead = BqLayoutHelpers.EmitLeadingComments(ctx, spec.CloseParen);
+        var closeTrail = BqLayoutHelpers.EmitTrailingComments(ctx, spec.CloseParen);
+        var closeDoc = Doc.Concat(closeLead, Doc.Text(")"), closeTrail);
 
         var clauses = new List<(Doc Doc, GoogleSqlToken? First, GoogleSqlToken? Last)>(4);
         if (spec.BaseWindowName is not null)
@@ -1227,7 +1254,16 @@ internal static class BqExpressionFormatter
             if (i > 0) groupBody.Add(Doc.Line);
             groupBody.Add(clauses[i].Doc);
         }
-        return Doc.Group(Doc.Concat(openDoc, Doc.Indent(Doc.Concat(groupBody)), Doc.SoftLine, closeDoc));
+        // A comment after the `)` stays outside the group, as in BqQueryFormatter.OperatorParens: the next pass may read it
+        // after a `,` or `;` that moved before it, so it must not break the parentheses on one pass only.
+        return Doc.Concat(
+            Doc.Group(Doc.Concat(
+                openDoc,
+                Doc.Indent(Doc.Concat(groupBody)),
+                Doc.SoftLine,
+                closeLead,
+                Doc.Text(")"))),
+            closeTrail);
     }
 
     private static Doc JoinWithSpace(List<(Doc Doc, GoogleSqlToken? First, GoogleSqlToken? Last)> clauses)
@@ -1698,24 +1734,32 @@ internal static class BqExpressionFormatter
 
             var hasSentinelInGap = s.LeadingOp is not null
                 && BqLayoutHelpers.HasTemplateBlockSentinelInGap(ctx, segments[i - 1].LastToken, s.LeadingOp, s.FirstToken);
+            // Under preserve an operator stays after its operand when the source had it there, unless a multi-line block
+            // comment leads it: that comment ends its line, so the operator starts the next one, where the next pass reads it.
+            // Under 'after', an operator that a comment already puts on a line of its own (`b = 2 -- x` above `AND c = 3`)
+            // starts that line with its operand, indented like the operands after it.
+            var commentStartsOpLine = s.LeadingOp is not null && segments[i - 1].LastToken is { } lastTok
+                && BqLayoutHelpers.HasNewlineBetween(lastTok, s.LeadingOp)
+                && (lastTok.TrailingTrivia.Any(t => t.Kind is GoogleSqlTriviaKind.DashComment or GoogleSqlTriviaKind.HashComment)
+                    || BqLayoutHelpers.HasAnyComment(s.LeadingOp));
             var useAfter = hasSentinelInGap
                 ? (segments[i - 1].LastToken is { } prevTok && !BqLayoutHelpers.HasNewlineBetween(prevTok, s.LeadingOp!))
-                : boolPos == "after"
+                : (boolPos == "after" && !commentStartsOpLine)
                     || (boolPos == "preserve" && s.LeadingOp is not null && segments[i - 1].LastToken is { } pl
-                        && !BqLayoutHelpers.HasNewlineBetween(pl, s.LeadingOp));
+                        && !BqLayoutHelpers.HasNewlineBetween(pl, s.LeadingOp) && !BqLayoutHelpers.HasLeadingMultiLineComment(s.LeadingOp));
 
+            // H2: `indentBool` applies whenever NOT anchored (`anchor is not { ForceLeadingBool: true }`)! The operand after
+            // an operator that ends its line is indented as an operator that starts one.
+            var shouldIndent = !isInsideParens && !ctx.IsRiver && ctx.Options.IndentBool && !isAnchored;
             if (useAfter)
             {
                 parts.Add(Doc.Text(" "));
                 parts.Add(EmitBoolOp(ctx, s));
-                parts.Add(Doc.HardLine);
-                parts.Add(s.OperandDoc);
+                parts.Add(shouldIndent ? Doc.Indent(Doc.Concat(Doc.HardLine, s.OperandDoc)) : Doc.Concat(Doc.HardLine, s.OperandDoc));
             }
             else
             {
                 var lineDoc = Doc.Concat(EmitBoolOp(ctx, s), Doc.Text(" "), s.OperandDoc);
-                // H2: `indentBool` applies whenever NOT anchored (`anchor is not { ForceLeadingBool: true }`)!
-                var shouldIndent = !isInsideParens && !ctx.IsRiver && ctx.Options.IndentBool && !isAnchored;
                 parts.Add(shouldIndent ? Doc.Indent(Doc.Concat(Doc.HardLine, lineDoc)) : Doc.Concat(Doc.HardLine, lineDoc));
             }
         }
@@ -1769,7 +1813,7 @@ internal static class BqExpressionFormatter
             }
             var allowConvertEnd = i < segments.Count - 1 || ctx.PrintConfig.AllowEofLineComment;
             if (!BqLayoutHelpers.TryRenderDocFlat(s.EqLhsDoc, out var lhsFlat, pendingBlockEdits, allowFill: false)
-                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(s.EqRhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false))
+                || !BqLayoutHelpers.TryRenderDocFlatWithSuffix(s.EqRhsDoc, out var rhsFlat, out var trail, out var gap, pendingBlockEdits, allowConvertEndBlock: allowConvertEnd, allowFill: false, ownLine: BqLayoutHelpers.OwnLineComments.Reject))
             {
                 alignedDoc = Doc.Empty;
                 return false;

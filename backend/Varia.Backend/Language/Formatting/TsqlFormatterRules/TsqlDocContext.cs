@@ -102,6 +102,12 @@ internal sealed class TsqlDocContext
         return BatchStartLine + Math.Max(0, Stream[tokIdx].Line - 1);
     }
 
+    /// <summary>
+    /// An anchor id for the statement a skipped span is about to be added for (<see cref="Doc.Anchored"/>). Spans are only
+    /// ever removed with the docs built since (<see cref="Restore"/>), so the next count names no printed doc yet.
+    /// </summary>
+    public int NextOutputAnchorId() => SkippedSpans.Count + 1;
+
     public TsqlContextSnapshot Snapshot() => new(
         DeclaredEdits.Count,
         Conflicts.Count,
@@ -346,6 +352,9 @@ internal sealed class TsqlDocContext
                     continue;
                 case AlignDoc ad:
                     cur = ad.Content;
+                    continue;
+                case AnchorDoc anchored:
+                    cur = anchored.Content;
                     continue;
                 default:
                     return false;

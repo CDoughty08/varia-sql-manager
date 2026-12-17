@@ -614,6 +614,24 @@ internal static class GoogleSqlParserChecks
                 && edge.Statements[1] is GoogleSqlQueryStatement,
                 "edge-case GoogleSQL constructs parse cleanly");
 
+            // BigQuery's grammar puts FOR SYSTEM_TIME AS OF after the table's alias (`t AS o FOR SYSTEM_TIME AS OF ts`), which
+            // failed to parse, so the formatter skipped the statement with a warning; the form before the alias still parses.
+            foreach (var (sql, afterAlias) in new[]
+            {
+                ("SELECT o.id FROM `p.raw.orders` AS o FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR) WHERE o.x = 1;", true),
+                ("SELECT * FROM t t1 FOR SYSTEM_TIME AS OF '2024-01-01' TABLESAMPLE SYSTEM (10 PERCENT);", true),
+                ("SELECT * FROM t FOR SYSTEM_TIME AS OF '2024-01-01' AS t1;", false)
+            })
+            {
+                var parsed = ParseAndAssertRoundTrip(sql, $"FOR SYSTEM_TIME AS OF beside an alias: {sql}");
+                check(parsed.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression { FromClause.Source: GoogleSqlTableReference { ForSystemTime: not null, Alias: not null } tr } }]
+                    && tr.ForSystemTimeAfterAlias == afterAlias,
+                    $"FOR SYSTEM_TIME AS OF parses {(afterAlias ? "after" : "before")} the alias: {sql}");
+            }
+            var twice = ParseAndAssertRoundTrip("SELECT * FROM t AS t1 FOR SYSTEM_TIME AS OF '2024-01-01' FOR SYSTEM_TIME AS OF '2024-01-02';",
+                "two FOR SYSTEM_TIME AS OF clauses", expectClean: false);
+            check(twice.HasErrors || twice.HasUnparsedStatements, "A table takes one FOR SYSTEM_TIME AS OF, before or after its alias");
+
             // Oversized input (> 1,000,000 chars) + consistent EOF offset/line/column
             var oversizedSql = "SELECT '" + new string('a', GoogleSqlParser.DefaultMaxInputLength) + "';";
             var oversized = ParseAndAssertRoundTrip(oversizedSql, "oversized > 1,000,000 chars", expectClean: false);
@@ -1083,11 +1101,8 @@ internal static class GoogleSqlParserChecks
             // Pinned fail-closed out-of-scope forms (documented on GoogleSqlParser; exact round-trip + valid sibling survival)
             foreach (var (sql, label) in new[]
             {
-                ("SELECT * FROM t PIVOT(SUM(sales) FOR quarter IN ('Q1', 'Q2')); SELECT 1 AS sibling;", "PIVOT"),
-                ("SELECT * FROM t UNPIVOT(val FOR col IN (q1, q2)); SELECT 1 AS sibling;", "UNPIVOT"),
-                ("SELECT * FROM ML.PREDICT(MODEL d.m, (SELECT 1 AS x)); SELECT 1 AS sibling;", "ML.PREDICT(MODEL ...)"),
-                ("SELECT * FROM APPENDS(TABLE d.t, NULL, NULL); SELECT 1 AS sibling;", "APPENDS(TABLE ...)"),
-                ("CREATE SEARCH INDEX my_idx ON d.t (ALL COLUMNS); SELECT 1 AS sibling;", "CREATE SEARCH INDEX (ALL COLUMNS)")
+                ("SELECT WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1, privacy_unit_column = id) item FROM t; SELECT 1 AS sibling;", "SELECT WITH DIFFERENTIAL_PRIVACY"),
+                ("SELECT * FROM d.t WITH DIFFERENTIAL_PRIVACY OPTIONS (epsilon = 1); SELECT 1 AS sibling;", "WITH DIFFERENTIAL_PRIVACY")
             })
             {
                 var pinned = ParseAndAssertRoundTrip(sql, $"SF6 fail-closed: {label}", expectClean: false);
@@ -1095,6 +1110,115 @@ internal static class GoogleSqlParserChecks
                     && pinned.Statements is [GoogleSqlUnparsedStatement, GoogleSqlQueryStatement],
                     $"SF6: known out-of-scope form fails closed with exact round-trip and sibling survival: {label}");
             }
+
+            // GRAPH_TABLE, an empty STRUCT<> and pipe set operations with a mode or column matching used to fail closed.
+            var graph = ParseAndAssertRoundTrip("SELECT * FROM GRAPH_TABLE(g MATCH (a:Account)-[t:Transfers]->{1,3}(b) WHERE a.id = 1 COLUMNS (a.id, b.id AS b_id)) AS gt", "GRAPH_TABLE");
+            check(graph.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression { FromClause.Source: GoogleSqlGraphTableExpression { Alias: not null, BodyTokens.Count: > 10 } } }],
+                "GRAPH_TABLE parses as a table expression that keeps its graph query as tokens");
+            var emptyStruct = ParseAndAssertRoundTrip("SELECT STRUCT<>() AS a, STRUCT< >() AS b, x <> y AS c", "empty STRUCT<>");
+            check(emptyStruct.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression { Items: [GoogleSqlExpressionSelectItem { Expression: GoogleSqlStructConstructorExpression { ExplicitType.Fields.Count: 0 } }, GoogleSqlExpressionSelectItem { Expression: GoogleSqlStructConstructorExpression { ExplicitType.Fields.Count: 0 } }, _] } }],
+                "An empty STRUCT<> constructor parses with and without a space between its brackets, and `<>` stays an operator elsewhere");
+            foreach (var pipeSql in new[]
+            {
+                "FROM t |> LEFT UNION ALL CORRESPONDING (FROM u)",
+                "FROM t |> FULL OUTER UNION ALL BY NAME ON (a, b) (FROM u), (FROM v)",
+                "FROM t |> INNER INTERSECT DISTINCT STRICT CORRESPONDING BY (a, b) (SELECT a, b FROM u)",
+                "FROM t |> UNION ALL CORRESPONDING (FROM u) |> EXCEPT DISTINCT BY NAME (FROM w)"
+            })
+            {
+                var pipe = ParseAndAssertRoundTrip(pipeSql, $"pipe set operation: {pipeSql}");
+                check(pipe.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlPipeQueryExpression { Stages: var stages } }] && stages.All(s => s.Kind == GoogleSqlPipeOperatorKind.SetOperation),
+                    $"A pipe set operation with a mode or column matching parses as a set-operation stage: {pipeSql}");
+            }
+
+            // PIVOT/UNPIVOT operators and MODEL/TABLE descriptor arguments parse (they used to fail closed as parse errors).
+            static GoogleSqlTableExpression? FromSource(GoogleSqlScript script) =>
+                script.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression { FromClause: { } from } }] ? from.Source : null;
+
+            var pivot = ParseAndAssertRoundTrip("SELECT * FROM t PIVOT(SUM(sales) AS total, COUNT(*) n FOR quarter IN ('Q1' AS q1, 'Q2')) AS p", "PIVOT operator");
+            check(FromSource(pivot) is GoogleSqlPivotTableExpression { Source: GoogleSqlTableReference { Alias: null }, Aggregates.Count: 2, PivotColumns.Count: 2, InputColumn: GoogleSqlIdentifierExpression, Alias: not null },
+                "PIVOT parses as an operator on its source, not as the source's implicit alias");
+            var pivotSub = ParseAndAssertRoundTrip("SELECT * FROM (SELECT a, b FROM t) AS s PIVOT(MAX(a) FOR b IN (1, 2)) UNPIVOT(v FOR k IN (`1`, `2`))", "PIVOT then UNPIVOT on a subquery");
+            check(FromSource(pivotSub) is GoogleSqlUnpivotTableExpression { Source: GoogleSqlPivotTableExpression { Source: GoogleSqlSubqueryTableExpression { Alias: not null } } },
+                "PIVOT and UNPIVOT chain on an aliased subquery");
+            var unpivot = ParseAndAssertRoundTrip("SELECT * FROM t UNPIVOT EXCLUDE NULLS ((a, b) FOR s IN ((q1, q2) AS 'h1', (q3, q4) AS 2))", "multi-column UNPIVOT");
+            check(FromSource(unpivot) is GoogleSqlUnpivotTableExpression { NullsModeKeyword: not null, ValueColumns.Columns.Count: 2, Items: [{ Label: not null }, { Label: not null }] },
+                "multi-column UNPIVOT with EXCLUDE NULLS and literal labels parses");
+            var pivotAlias = ParseAndAssertRoundTrip("SELECT pivot FROM t pivot JOIN u unpivot ON TRUE", "PIVOT/UNPIVOT as plain aliases");
+            check(pivotAlias.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression { FromClause.Source: GoogleSqlJoinTableExpression { Left: GoogleSqlTableReference { Alias: not null }, Right: GoogleSqlTableReference { Alias: not null } } } }],
+                "PIVOT/UNPIVOT without a parenthesis stay implicit aliases");
+            var descriptors = ParseAndAssertRoundTrip("SELECT * FROM ML.PREDICT(MODEL `p.d.m`, TABLE d.t, STRUCT(0.5 AS threshold)); SELECT f(table) FROM t;", "MODEL/TABLE descriptor arguments");
+            check(descriptors.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlSelectExpression { FromClause.Source: GoogleSqlTableFunctionExpression { Arguments: [{ Expression: GoogleSqlDescriptorArgumentExpression }, { Expression: GoogleSqlDescriptorArgumentExpression }, _] } } }, GoogleSqlQueryStatement],
+                "ML.PREDICT(MODEL ..., TABLE ...) parses descriptor arguments; a bare `table` column stays an expression");
+            var pivotBad = ParseAndAssertRoundTrip("SELECT * FROM t PIVOT(SUM(x) FOR y IN ()); SELECT 1 AS sibling;", "PIVOT with empty IN", expectClean: false);
+            check(pivotBad.Statements is [GoogleSqlUnparsedStatement, GoogleSqlQueryStatement], "a PIVOT with an empty IN list still fails closed");
+
+            // Valid index, row access policy and reservation DDL used to fail closed as parse errors.
+            foreach (var ddl in new[]
+            {
+                "CREATE SEARCH INDEX IF NOT EXISTS i ON d.t (ALL COLUMNS) OPTIONS (analyzer = 'LOG_ANALYZER')",
+                "CREATE OR REPLACE VECTOR INDEX vi ON d.t (embedding) STORING (a, b) OPTIONS (index_type = 'IVF')",
+                "CREATE ROW ACCESS POLICY IF NOT EXISTS f ON d.t GRANT TO ('user:a@example.com') FILTER USING (region = 'US')",
+                "CREATE RESERVATION `admin.region-us.prod` OPTIONS (slot_capacity = 100)"
+            })
+            {
+                var parsed = ParseAndAssertRoundTrip(ddl + "; SELECT 1 AS sibling;", ddl);
+                check(!parsed.HasErrors && parsed.Statements is [GoogleSqlUtilityStatement { LeadKeyword.Text: "CREATE" }, GoogleSqlQueryStatement],
+                    $"Utility CREATE parses as a token run: {ddl}");
+            }
+
+            // A Hive-partitioned external table's `WITH PARTITION COLUMNS [(...)]` used to fail closed as a parse error.
+            var hive = ParseAndAssertRoundTrip("CREATE OR REPLACE EXTERNAL TABLE d.ext (a INT64) WITH PARTITION COLUMNS (dt DATE, region STRING) WITH CONNECTION `us.conn` OPTIONS (format = 'PARQUET', uris = ['gs://b/x/*']); SELECT 1 AS sibling;", "WITH PARTITION COLUMNS");
+            check(!hive.HasErrors && hive.Statements is [GoogleSqlCreateStatement { Clauses: [GoogleSqlColumnDefinitionList, GoogleSqlDdlTokenClause { Tokens.Count: 3 }, GoogleSqlColumnDefinitionList { Elements.Count: 2 }, GoogleSqlDdlTokenClause, GoogleSqlOptionsClause] }, GoogleSqlQueryStatement],
+                "WITH PARTITION COLUMNS is a clause whose column list parses as a CREATE TABLE's, apart from WITH CONNECTION");
+            var hiveAuto = ParseAndAssertRoundTrip("CREATE EXTERNAL TABLE d.ext WITH CONNECTION `us.conn` WITH PARTITION COLUMNS OPTIONS (format = 'CSV', uris = ['gs://b/x/*'])", "WITH PARTITION COLUMNS without a list");
+            check(!hiveAuto.HasErrors && hiveAuto.Statements is [GoogleSqlCreateStatement { Clauses: [GoogleSqlDdlTokenClause { Tokens.Count: 3 }, GoogleSqlDdlTokenClause { Tokens.Count: 3 }, GoogleSqlOptionsClause] }],
+                "WITH PARTITION COLUMNS without a column list ends the WITH CONNECTION clause before it");
+
+            var match = ParseAndAssertRoundTrip("SELECT * FROM t MATCH_RECOGNIZE (PARTITION BY a ORDER BY ts MEASURES COUNT(*) AS n PATTERN (x y+ z{1,3}) DEFINE y AS y.v > x.v) AS mr", "MATCH_RECOGNIZE");
+            check(FromSource(match) is GoogleSqlMatchRecognizeTableExpression { Source: GoogleSqlTableReference { Alias: null }, Alias: not null, BodyTokens.Count: > 10 },
+                "MATCH_RECOGNIZE parses as an operator on its source with its body kept as tokens");
+            var operatorChain = "SELECT * FROM t" + string.Concat(Enumerable.Repeat(" UNPIVOT (v FOR k IN (a, b))", 24)) + "; SELECT 1;";
+            var boundedChain = ParseAndAssertRoundTrip(operatorChain, "table operator depth", expectClean: false, options: new(MaxNestingDepth: 16));
+            check(boundedChain.Statements is [GoogleSqlUnparsedStatement, GoogleSqlQueryStatement]
+                && boundedChain.Diagnostics.Any(d => d.Code == GoogleSqlDiagnosticCode.NestingDepthExceeded),
+                "A long chain of table operators reaches the nesting limit and preserves its sibling");
+
+            var matchAlias = ParseAndAssertRoundTrip("SELECT match_recognize FROM t match_recognize", "MATCH_RECOGNIZE as a plain alias");
+            check(FromSource(matchAlias) is GoogleSqlTableReference { Alias: not null }, "MATCH_RECOGNIZE without a parenthesis stays an implicit alias");
+
+            // Set-operation modes (INNER, FULL/LEFT [OUTER]) and column matching (CORRESPONDING, BY NAME ON (...)) used to
+            // fail closed as parse errors.
+            foreach (var (sql, mode, matching, columns) in new (string, int, int, int)[]
+            {
+                ("SELECT a FROM ds.t1 UNION ALL CORRESPONDING SELECT a FROM ds.t2", 0, 1, 0),
+                ("SELECT a FROM t1 FULL UNION ALL BY NAME SELECT a FROM t2", 1, 2, 0),
+                ("SELECT a FROM t1 LEFT OUTER UNION ALL BY NAME ON (a) SELECT a FROM t2", 2, 3, 1),
+                ("SELECT a FROM t1 UNION ALL STRICT CORRESPONDING BY (a) SELECT a FROM t2", 0, 3, 1),
+                ("SELECT a FROM t1 INNER UNION DISTINCT CORRESPONDING SELECT a FROM t2", 1, 1, 0),
+                ("SELECT a, b FROM t1 FULL OUTER EXCEPT DISTINCT CORRESPONDING BY (a, b) SELECT a, b FROM t2", 2, 2, 2),
+                ("SELECT 1 AS a LEFT INTERSECT DISTINCT BY NAME SELECT 1 AS a", 1, 2, 0),
+                ("SELECT a FROM t1 WHERE x = 1 FULL UNION ALL CORRESPONDING SELECT a FROM t2", 1, 1, 0),
+                ("(SELECT a FROM t1) FULL UNION ALL BY NAME (SELECT a FROM t2)", 1, 2, 0)
+            })
+            {
+                var parsed = ParseAndAssertRoundTrip(sql + "; SELECT 1 AS sibling;", sql);
+                check(!parsed.HasErrors && parsed.Statements is [GoogleSqlQueryStatement { Query: GoogleSqlSetOperationExpression setOp }, GoogleSqlQueryStatement]
+                    && (setOp.ModeKeywords?.Count ?? 0) == mode && setOp.ColumnMatchKeywords.Count == matching && (setOp.ColumnList?.Columns.Count ?? 0) == columns,
+                    $"A set operation with a mode or column matching parses: {sql}");
+            }
+            foreach (var bad in new[]
+            {
+                "SELECT a FROM t1 UNION ALL STRICT SELECT a FROM t2",
+                "SELECT a FROM t1 UNION ALL BY NAME ON () SELECT a FROM t2",
+                "SELECT a FROM t1 FULL SELECT a FROM t2"
+            })
+            {
+                var parsed = ParseAndAssertRoundTrip(bad + "; SELECT 1 AS sibling;", bad, expectClean: false);
+                check(parsed.Statements is [GoogleSqlUnparsedStatement, GoogleSqlQueryStatement], $"An incomplete set operation still fails closed: {bad}");
+            }
+            var joinStill = ParseAndAssertRoundTrip("SELECT a FROM t1 FULL OUTER JOIN t2 USING (a) LEFT JOIN t3 ON TRUE", "FULL/LEFT joins next to set-operation modes");
+            check(FromSource(joinStill) is GoogleSqlJoinTableExpression { Left: GoogleSqlJoinTableExpression }, "FULL OUTER JOIN and LEFT JOIN still parse as joins");
         }
 
         // 14. PR #958 Should fix #7: Shared lexical golden comparing GoogleSqlScanner and GoogleSqlParser

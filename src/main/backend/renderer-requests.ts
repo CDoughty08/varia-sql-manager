@@ -97,7 +97,7 @@ export function cancellableRequests<T>(
   languageRequestId?: string
 ): T | undefined {
   if (method === 'connections.connect' || method === 'connections.databases' || method === 'connections.changePassword') return connectRequestId ? channels.connections : undefined
-  if (method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' || method === 'language.resolveStatement' || method === 'language.formatSql') return languageRequestId ? channels.language : undefined
+  if (method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' || method === 'language.resolveStatement' || method === 'language.formatSql' || method === 'language.queryHints' || method === 'language.describeOutput') return languageRequestId ? channels.language : undefined
   if (method === 'queryStore.query') return channels.queryStore
   if (method === 'bigquery.windowedProfile') return channels.bigQueryProfile
   // explorer.indexStatus carries no requestId: it is a quick read with nothing to stop. explorer.search.more and
