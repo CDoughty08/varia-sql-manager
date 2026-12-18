@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### New and improved
+
+- **Each query tab remembers its results layout** across reruns until you close the tab. Switch between Tabs and Stacked, show white space, change text sorting or toggle Row size independently. You can also open and resize Column Profile and Cell Preview in one tab, filter the profile to selected columns and close the preview without clearing other tabs’ pins. Set the defaults in Options.
+
 ## [0.13.1] - 2026-12-17
 
 Query hints stay in place as you move through SQL\. Align labels across tabbed lines, select columns with the keyboard, and keep type information visible after session settings and inline joins\.

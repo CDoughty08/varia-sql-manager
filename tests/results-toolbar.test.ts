@@ -91,7 +91,7 @@ describe('ResultsToolbar progressive disclosure chips', () => {
   })
 
   it('stay compact at default and expand into tinted state chips when White space or Sort text by is non-default', async () => {
-    const { commands, settings, trigger, menu, items } = await setupToolbar()
+    const { commands, settings, trigger, menu, items, output, tab } = await setupToolbar()
     const execute = vi.spyOn(commands, 'execute')
 
     // At default: compact icon-only triggers (no label text, no data-active), White space holds the toolbar Tab stop.
@@ -112,7 +112,8 @@ describe('ResultsToolbar progressive disclosure chips', () => {
     expect(items('White space').map(item => item.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false'])
     await act(async () => { items('White space')[1].click() })
     expect(execute).toHaveBeenCalledWith('output.showSpaces', expect.objectContaining({ tabId: expect.any(String) }), 'toolbar')
-    expect(settings.getSnapshot().values['queryResults.grid.whitespace']).toBe('spaces')
+    expect(output.get(tab.id).grid?.whitespace).toBe('spaces')
+    expect(settings.getSnapshot().values['queryResults.grid.whitespace']).toBe('none')
     expect(menu('White space')).toBeNull()
     expect(trigger('White space').getAttribute('aria-label')).toBe('White space: Spaces')
     expect(trigger('White space').textContent).toBe('Spaces')

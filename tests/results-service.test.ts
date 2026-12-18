@@ -1537,7 +1537,35 @@ describe('Cell Preview lifetime without a mounted drawer', () => {
     service.dispose()
   })
 
-  it('preserves an opening request and clears every hidden drawer only on closing Cell Preview', async () => {
+  it('clears hidden pins and pending cells only in drawers that close, including changes to the default', async () => {
+    const { results, documents, commands, settings, dispose } = workbenchFixture()
+    try {
+      const [a, b] = [1, 2].map(n => {
+        const { id } = documents.create('query.sql', '', 'master')
+        results.begin(id, id)
+        results.finish(id, id, { summary: summaryOf([descriptor(n)]) })
+        const pin = snapshot(results.getSnapshot()[id].sets[0])
+        return { id, pin, request: { tabId: id, ...pin.cell } }
+      })
+      await commands.execute('output.toggleCellPreview', { tabId: a.id }, 'toolbar')
+      await settings.choose('queryResults.grid.cellPreview', true)
+      for (const { id, pin, request } of [a, b]) {
+        results.previews.pin(id, id, pin)
+        cellPreviewRequests.request(request)
+      }
+      await commands.execute('output.closeCellPreview', { tabId: b.id }, 'menu')
+      results.previews.pin(b.id, b.id, b.pin)
+      expect(results.previews.get(b.id, b.id).pinned).toBeUndefined()
+      expect(cellPreviewRequests.pending(b.id)).toBe(false)
+      await settings.choose('queryResults.grid.cellPreview', false)
+      expect(results.previews.get(a.id, a.id).pinned).toBe(a.pin)
+      expect(cellPreviewRequests.take(a.id)).toEqual(a.request)
+      await commands.execute('output.toggleCellPreview', { tabId: a.id }, 'toolbar')
+      expect(results.previews.get(a.id, a.id).pinned).toBeUndefined()
+    } finally { dispose() }
+  })
+
+  it('preserves an opening request and clears hidden drawers following the Cell Preview default', async () => {
     const { results, settings, dispose } = workbenchFixture()
     const { previews } = results
     const pins = ['t1', 't2'].map((id, i) => {
@@ -1942,6 +1970,35 @@ describe('results service sorting', () => {
     await settle()
     expect(stale.close).toHaveBeenCalledTimes(1)
     expect(service.sortOf('t1', keyAt(service, 't1', 0))).toMatchObject({ view: late, sorting: false })
+  })
+  it('re-sorts only the owning query, and only untouched queries when the default changes', async () => {
+    const { results, resultClient, documents, commands, settings, dispose } = workbenchFixture()
+    try {
+      const sorted = async (number: number) => {
+        const id = documents.create('query.sql', '', 'master').id, queryId = 'q' + number
+        results.begin(id, queryId)
+        await results.finish(id, queryId, { summary: summaryOf([descriptor(number, { index: 0 })]) })
+        const handle = resultClient.handle(number)!, key = results.getSnapshot()[id].sets[0].key
+        let viewId = 0
+        handle.sort.mockImplementation(async keys => fakeView(handle, ++viewId, keys))
+        results.sortBy(id, key, 1, 'ascending')
+        await settle()
+        return { id, key, modes: () => handle.sort.mock.calls.map(([keys]) => keys[0].mode) }
+      }
+      const a = await sorted(1), b = await sorted(2)
+      await commands.execute('output.sortTextByBytes', { tabId: a.id }, 'toolbar')
+      await settle()
+      expect(a.modes()).toEqual(['value', 'bytes'])
+      expect(b.modes()).toEqual(['value'])
+      await settings.choose('queryResults.grid.sortText', 'chars')
+      await settle()
+      expect(a.modes()).toEqual(['value', 'bytes'])
+      expect(b.modes()).toEqual(['value', 'chars'])
+      results.sortBy(a.id, a.key, 1, 'descending')
+      await settle()
+      expect(a.modes()).toEqual(['value', 'bytes', 'bytes'])
+      expect(b.modes()).toEqual(['value', 'chars'])
+    } finally { dispose() }
   })
   it('sorts a view again once its set has every row, and sorts text-sorted grids again when the text mode changes', async () => {
     let mode: ViewSortMode = 'value'
