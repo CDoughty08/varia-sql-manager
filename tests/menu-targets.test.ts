@@ -61,7 +61,7 @@ describe('menu targets', () => {
     const columns = { id: 3, lost: false, kind: 'folder', folder: 'columns', connectionId: 'c', label: 'Columns', ref: { type: 'folder', owner: { kind: 'table', database: 'd', schema: 's', name: 'n' }, folder: 'columns' }, insertable: true } as const
     expect(targetKeys({ kind: 'explorer', node: columns })).toEqual({ ...none, explorerProvider: 'sqlserver', explorerNode: 'folder', explorerFolder: 'columns', explorerFolderInsertable: true })
     // File commands act on the tab the menu is for.
-    expect(targets.map(target => argsFor(target).tabId)).toEqual(['t1', undefined, undefined, 't4', 't2', 't3', undefined, undefined, 't5', undefined, undefined, 't7', undefined, 't6', undefined, undefined, undefined, 't8', 't9', undefined, undefined])
+    expect(targets.map(target => argsFor(target).tabId)).toEqual(['t1', undefined, undefined, 't4', 't2', 't3', undefined, undefined, 't5', undefined, undefined, 't7', undefined, 't6', undefined, undefined, undefined, 't8', 't9', 't10', 't11'])
     // The results toolbar's ⋯ runs its items as the toolbar's buttons do: the query, and no target to read a grid from.
     expect(argsFor(targets[13])).toEqual({ tabId: 't6' })
     expect(argsFor(targets[6])).toEqual({ target: targets[6] })

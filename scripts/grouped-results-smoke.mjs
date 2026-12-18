@@ -61,7 +61,7 @@ try {
   await dialog.getByLabel('Authentication', { exact: true }).selectOption('windows')
   await submitConnect(connectWin, dialog)
 
-  // 1. Tabs is the default; the results toolbar's Tabs turns it off and on, and the setting keeps it.
+  // 1. The toolbar changes this editor's layout and keeps the Options default for other editors.
   await run('-- varia-fake: sets=W1*100,N1*10,W1*20')
   await enlargeOutput(page)
   await expect(resultTabs(page)).toHaveCount(1)
@@ -71,7 +71,7 @@ try {
   await expect(resultsOverflow(page)).toHaveCount(0)
   await show('Tabs').click()
   await expect(show('Tabs')).toHaveAttribute('aria-pressed', 'false')
-  await expect.poll(() => page.evaluate(() => window.varia.getSettings().then(result => result.value.values['queryResults.grid.layout']))).toBe('stacked')
+  expect(await page.evaluate(() => window.varia.getSettings().then(result => result.value.values['queryResults.grid.layout']))).toBe('tabs')
   await expect(outputPane(page).locator(part.resultStack)).toHaveCount(1)
   await expect(anyResultGrid(page)).toHaveCount(3)
   // Every group of the toolbar fits, its last one (with Tabs) clear of the status after it; report geometry and fonts if not.
@@ -90,7 +90,6 @@ try {
   await searchIn('Cells').click()
   await show('Tabs').click()
   await expect(show('Tabs')).toHaveAttribute('aria-pressed', 'true')
-  await expect.poll(() => page.evaluate(() => window.varia.getSettings().then(result => result.value.values['queryResults.grid.layout']))).toBe('tabs')
   await expect(outputPane(page).locator(part.resultStack)).toHaveCount(0)
   await expect(resultTabs(page).getByRole('tab')).toHaveText(['Result 1', 'Result 2', 'Result 3'])
   await expect(resultTab(page, 'Result 1')).toHaveAttribute('aria-selected', 'true')
@@ -650,14 +649,28 @@ try {
   await outputPosition(popout).click()
   await expect(outputSash(popout)).toHaveAttribute('aria-orientation', 'horizontal')
   await expect.poll(async () => Math.round((await outputPane(popout).boundingBox()).height)).toBeCloseTo(120, -1)
+  // These choices follow the query back to its group and through a rerun.
+  const selectedOnly = scope => columnProfile(scope).getByRole('button', { name: 'Selected Columns Only', exact: true })
+  await toggle('Profile').click()
+  await selectedOnly(popout).click()
+  await toggle('Row size').click()
   await dockQueryPopoutBack(popout)
   await expect(resultTab(page, `${name128}, Result 1`)).toBeVisible()
+  await expect(selectedOnly(page)).toHaveAttribute('aria-pressed', 'true')
   console.log('Grouped results checks: popped out, Results shows the same names, and its toolbar folds to the width of the popout with ⋯ opening there.')
 
-  // 11. One pool serves both visible editors. A focused preview keeps its model, displacing the other
-  // until a deliberate Load makes that editor active again.
+  // 11. A second editor keeps its own results controls even when both groups are visible.
   await resizeContent(application, page, 1500, 900)
   await enlargeOutput(page)
+  const tool = name => resultsToolsMenu(page).getByRole('menuitemcheckbox', { name, exact: true })
+  for (const name of ['Results as Tabs', 'Show Spaces and Tabs', 'Sort Text by Bytes']) {
+    await moreResultsTools(page).click()
+    await tool(name).click()
+  }
+  // Custom defaults fit either half of the split, so the window width doesn't clamp the values under test.
+  expect(await page.evaluate(() => window.varia.updateSettings({
+    'queryResults.grid.columnProfileWidth': 240, 'queryResults.grid.cellPreviewWidth': 280
+  }))).toMatchObject({ ok: true })
   const largeCell = '-- varia-fake: sets=L2*1'
   await run(largeCell)
   const firstId = await documentTabId(activeDocument(page))
@@ -672,6 +685,40 @@ try {
   await page.keyboard.press('ControlOrMeta+\\')
   await expect(first).toBeVisible()
   await expect(second).toBeVisible()
+  await expect(outputPane(first).locator(part.resultStack)).toBeVisible()
+  await expect(resultTabs(second)).toBeVisible()
+  await expect(selectedOnly(first)).toHaveAttribute('aria-pressed', 'true')
+  await expect(columnProfile(second)).toHaveCount(0)
+  await moreResultsTools(first).click()
+  await expect(tool('Row Size')).toHaveAttribute('aria-checked', 'false')
+  await expect(tool('Show Spaces and Tabs')).toHaveAttribute('aria-checked', 'true')
+  await expect(tool('Sort Text by Bytes')).toHaveAttribute('aria-checked', 'true')
+  await page.keyboard.press('Escape')
+  await moreResultsTools(second).click()
+  await expect(tool('Row Size')).toHaveAttribute('aria-checked', 'true')
+  await expect(tool('Show Spaces and Tabs')).toHaveAttribute('aria-checked', 'false')
+  await expect(tool('Sort Text by Bytes')).toHaveAttribute('aria-checked', 'false')
+  await expect(tool('Profile Selected Columns Only')).toHaveAttribute('aria-checked', 'false')
+  await expect(tool('Column Profile')).toHaveAttribute('aria-checked', 'false')
+  await tool('Column Profile').click()
+  await expect(selectedOnly(second)).toHaveAttribute('aria-pressed', 'false')
+  const checkWidths = async (panel, name, width) => {
+    const sash = group => panel(group).getByRole('separator', { name, exact: true })
+    await expect(sash(first)).toHaveAttribute('aria-valuenow', String(width))
+    await sash(first).press('ArrowRight')
+    await expect(sash(first)).toHaveAttribute('aria-valuenow', String(width - 16))
+    await expect(sash(second)).toHaveAttribute('aria-valuenow', String(width))
+    await sash(first).dblclick()
+    await expect(sash(first)).toHaveAttribute('aria-valuenow', String(width))
+  }
+  await checkWidths(columnProfile, 'Resize column profile', 240)
+  const closeProfile = group => columnProfile(group).getByRole('button', { name: 'Close Column Profile', exact: true }).click()
+  await closeProfile(first)
+  await expect(columnProfile(first)).toHaveCount(0)
+  await expect(columnProfile(second)).toBeVisible()
+  await closeProfile(second)
+
+  // Both previews still use one pool. A focused preview displaces the other until a deliberate Load.
   const loaded = async group => {
     const preview = cellPreview(group)
     await expect(preview.getByRole('button', { name: 'Pretty', exact: true })).toHaveAttribute('aria-pressed', 'true')
@@ -685,8 +732,6 @@ try {
     await expect(load).toBeVisible()
     return load
   }
-  // Opening Cell Preview is a shared setting. Select a value in each grid before the first link
-  // opens both drawers. The second must yield its model even if its worker finishes first.
   for (const group of [second, first]) {
     const grid = resultGrid(group), large = gridCell(grid, 0, 0)
     await expect(large).toContainText('<n><n>')
@@ -696,15 +741,22 @@ try {
     await large.hover()
     await expect(large).toHaveAttribute('title', 'Preview cell (Enter)')
   }
+  await gridCell(resultGrid(second), 0, 0).click()
+  await loaded(second)
+  await expect(cellPreview(first)).toHaveCount(0)
   await gridCell(resultGrid(first), 0, 0).click()
   await loaded(first)
   const loadSecond = await paused(second)
+  await checkWidths(cellPreview, 'Resize cell preview', 280)
   await loadSecond.click()
   await loaded(second)
   const resume = await paused(first)
   await resume.click()
   await loaded(first)
   await paused(second)
+  await cellPreview(second).getByRole('button', { name: 'Close Cell Preview', exact: true }).click()
+  await expect(cellPreview(second)).toHaveCount(0)
+  await loaded(first)
   console.log('Cell Preview protects the focused query, pauses its sibling, and loads that cell again on request.')
   expect(failures).toEqual([])
   console.log('Grouped results checks passed: tabs and view tabs with one grid, state kept across switches, Find Next across tabs, closing with focus, the Messages strip, a row too long to fit, switching from a grid with its focus kept and Stacked again.')
