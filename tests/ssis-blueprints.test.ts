@@ -468,7 +468,6 @@ describe('PR 6B UI — Solution Library Toolboxes, SolutionExplorer Blueprints &
         filter: '',
         selectedNodeKey: null,
         busy: false,
-        error: '',
         onFilterChange: vi.fn(),
         onSelectNode: vi.fn(),
         onOpenSolution: vi.fn(),
@@ -481,7 +480,6 @@ describe('PR 6B UI — Solution Library Toolboxes, SolutionExplorer Blueprints &
         onUnlockProject: vi.fn(),
         onTrustWorkspace: vi.fn(),
         onManageVault: vi.fn(),
-        onDismissError: vi.fn(),
         sharedScripts: [sampleSharedTask],
         blueprints: [sampleCfBlueprint, sampleDfBlueprint],
         onInsertBlueprint
@@ -893,7 +891,6 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
         filter: '',
         selectedNodeKey: null,
         busy: false,
-        error: '',
         onFilterChange: vi.fn(),
         onSelectNode: vi.fn(),
         onOpenSolution: vi.fn(),
@@ -906,7 +903,6 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
         onUnlockProject: vi.fn(),
         onTrustWorkspace: vi.fn(),
         onManageVault: vi.fn(),
-        onDismissError: vi.fn(),
         blueprints: [sampleCfBlueprint],
         onCheckBlueprintUpdates
       })

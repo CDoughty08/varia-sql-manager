@@ -14,6 +14,7 @@ import {
 import type { SsisPropertyTarget } from '../../../../shared/ssis-studio/properties'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import { observeResize } from '../../core/windows'
+import ModalPortal from '../../kit/ModalPortal'
 import { SplitSash } from '../../kit/ResizableSplit'
 import type { SplitSizeBounds } from '../../kit/resizable-split'
 import CanvasBindingDrawer from '../layout/CanvasBindingDrawer'
@@ -3050,6 +3051,7 @@ export default function PackageDesignerTab({
     return count
   }, [model])
 
+  const connectionsPending = connectionsLoading && !connectionsByProject[projectId ?? packageId] && !(solutionId && connectionsByProject[solutionId])
   const availableConnections = useMemo(() => {
     const key = projectId ?? packageId
     const list = connectionsByProject[key]
@@ -3873,7 +3875,7 @@ export default function PackageDesignerTab({
       testResults={testResults}
       testingIds={testingConnSet}
       trusted={projectTrusted}
-      loading={connectionsLoading}
+      loading={connectionsPending}
       collapsed={connTrayCollapsed}
       onToggleCollapse={() => setConnTrayCollapsed(prev => !prev)}
       onOpenStudioTab={() => {
@@ -3928,7 +3930,7 @@ export default function PackageDesignerTab({
       }}
     />
 
-    {perfImportOpen && <SsisPerfImportModal
+    {perfImportOpen && <ModalPortal><SsisPerfImportModal
       open={perfImportOpen}
       packageId={packageId}
       packageName={graphMeta.packageName || packageName}
@@ -3939,7 +3941,7 @@ export default function PackageDesignerTab({
       onLoadRun={handleLoadPerfRun}
       onImported={handlePerfImported}
       onClose={handleClosePerfImport}
-    />}
+    /></ModalPortal>}
 
     {editorTarget && <SsisEditorModal
       target={editorTarget}
@@ -3988,7 +3990,7 @@ export default function PackageDesignerTab({
       winFormsDisabledReason={winFormsDisabledReason}
     />}
 
-    {promoteScriptExec && <PromoteSharedScriptModal
+    {promoteScriptExec && <ModalPortal><PromoteSharedScriptModal
       scriptName={promoteScriptExec.objectName}
       kind="scriptTask"
       packageName={graphMeta.packageName}
@@ -4033,8 +4035,8 @@ export default function PackageDesignerTab({
         }
       }}
       onClose={() => setPromoteScriptExec(null)}
-    />}
-    {subTab === 'controlFlow' && saveBlueprintOpen && model && <SaveBlueprintModal
+    /></ModalPortal>}
+    {subTab === 'controlFlow' && saveBlueprintOpen && model && <ModalPortal><SaveBlueprintModal
       kind="controlFlow"
       selectedLabels={saveBlueprintIds.map(id => findExecutableById(model.executables, id)?.objectName ?? id)}
       defaultName={saveBlueprintIds.length === 1 ? (findExecutableById(model.executables, saveBlueprintIds[0]!)?.objectName ?? '') : ''}
@@ -4055,9 +4057,9 @@ export default function PackageDesignerTab({
         }
       }}
       onClose={() => setSaveBlueprintOpen(false)}
-    />}
+    /></ModalPortal>}
 
-    {subTab === 'controlFlow' && instantiateRequest && model && <BlueprintInstantiateModal
+    {subTab === 'controlFlow' && instantiateRequest && model && <ModalPortal><BlueprintInstantiateModal
       blueprint={instantiateRequest.blueprint}
       availableBlueprints={blueprints.filter(bp => bp.kind === 'controlFlow')}
       onSelectBlueprint={name => {
@@ -4113,6 +4115,6 @@ export default function PackageDesignerTab({
         setWinFormsNotice(`Inserted blueprint "${bindings.blueprintName}" (${addedExecs.length} ${addedExecs.length === 1 ? 'node' : 'nodes'}) as a single undoable operation.`)
       }}
       onClose={() => setInstantiateRequest(null)}
-    />}
+    /></ModalPortal>}
   </div>
 }

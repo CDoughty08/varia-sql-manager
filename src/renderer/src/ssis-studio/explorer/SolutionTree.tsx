@@ -5,6 +5,7 @@ import type { SsisBlueprintSummaryView } from '../../../../shared/ssis-studio/bl
 import { isElement } from '../../core/focus'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
+import Skeleton from '../../kit/Skeleton'
 import type { SsisExplorerFolderKind, SsisExplorerTarget } from '../../menus/targets'
 import { useMenuTarget } from '../../menus/useMenuTarget'
 import { getSsisCanvasController } from '../canvas/canvas-registry'
@@ -26,6 +27,7 @@ const emptySharedMap: Readonly<Record<string, readonly SsisSharedScriptIndexEntr
 const emptyBlueprintMap: Readonly<Record<string, readonly SsisBlueprintSummaryView[]>> = {}
 /** Rows whose double-click opens a document, so Enter does too. On every other row Enter clicks, like Space. */
 const enterOpens: ReadonlySet<string> = new Set(['solution', 'package', 'param', 'connection', 'script'])
+const noLibrariesLoading: readonly string[] = []
 const noopSubscribe = (): (() => void) => () => {}
 
 function StickySolutionBand({
@@ -140,6 +142,10 @@ export default function SolutionTree({
     () => ssisStudio?.getSnapshot?.().blueprintsBySolution ?? emptyBlueprintMap,
     [ssisStudio]
   )
+  const getLibrariesLoading = useCallback(
+    () => ssisStudio?.getSnapshot?.().librariesLoading ?? noLibrariesLoading,
+    [ssisStudio]
+  )
   const getFolderToggleSnapshot = useCallback(
     () => ssisStudio?.getSnapshot?.().folderToggleRequest ?? null,
     [ssisStudio]
@@ -148,6 +154,7 @@ export default function SolutionTree({
   const storeSharedBySol = useSyncExternalStore(subscribeStudio, getSharedBySolSnapshot, getSharedBySolSnapshot)
   const storeBlueprints = useSyncExternalStore(subscribeStudio, getBlueprintsSnapshot, getBlueprintsSnapshot)
   const storeBlueprintsBySol = useSyncExternalStore(subscribeStudio, getBlueprintsBySolSnapshot, getBlueprintsBySolSnapshot)
+  const librariesLoading = useSyncExternalStore(subscribeStudio, getLibrariesLoading, getLibrariesLoading)
   const folderToggleRequest = useSyncExternalStore(subscribeStudio, getFolderToggleSnapshot, getFolderToggleSnapshot)
   const lastFolderToggleSeqRef = useRef(folderToggleRequest?.seq ?? 0)
   const lastCollapseSeqRef = useRef(collapseSeq)
@@ -173,9 +180,10 @@ export default function SolutionTree({
       blueprintsBySol,
       sharedScriptsProp ?? storeSharedScripts,
       blueprintsProp ?? storeBlueprints,
-      query
+      query,
+      librariesLoading
     ),
-    [openWorkspaces, sharedBySol, blueprintsBySol, sharedScriptsProp, storeSharedScripts, blueprintsProp, storeBlueprints, query]
+    [openWorkspaces, sharedBySol, blueprintsBySol, sharedScriptsProp, storeSharedScripts, blueprintsProp, storeBlueprints, query, librariesLoading]
   )
 
   const hasAnyVisibleRow = filteredSolutions.length > 0
@@ -462,7 +470,7 @@ export default function SolutionTree({
             onTrustSolution={solId => onTrustWorkspace(solId ? { solutionId: solId } : undefined)}
             onUnlockFirstLocked={onUnlockProject}
           />
-          {solExpanded && <>
+          {solExpanded && (sol.loading ? <Skeleton label="Loading solution items" /> : <>
             {sol.filteredSharedScripts.length > 0 && <SharedScriptsSection
               entries={sol.filteredSharedScripts}
               rootId={sol.rootId}
@@ -518,7 +526,7 @@ export default function SolutionTree({
               onOpenPackage={onOpenPackage}
               onOpenScript={onOpenScript}
             />)}
-          </>}
+          </>)}
         </div>
       })}
     </div>

@@ -130,7 +130,7 @@ export default function ConnectionManagersTray({
         <Icon name="plug" />
         <span>Connection Managers</span>
         {projectName && <span className="ssis-pill info" title={`Active project: ${projectName}`}>{projectName}</span>}
-        <span className="ssis-pill neutral">{connections.length}</span>
+        <span className="ssis-pill neutral" title={loading ? 'Loading connection managers' : undefined}>{loading ? '…' : connections.length}</span>
       </div>
       <div className="ssis-conn-tray-actions">
         <button type="button" className="ui-button ssis-tray-btn" data-control-variant="secondary" onClick={onNewConnection}>
@@ -156,7 +156,7 @@ export default function ConnectionManagersTray({
     </div>
 
     <div className="ssis-conn-tray-body" hidden={isCollapsed}>
-      {loading && connections.length === 0 ? <div className="ssis-conn-tray-empty">
+      {loading ? <div className="ssis-conn-tray-empty">
         <Icon name="loading" spin />
         <span>Loading connection managers…</span>
       </div> : connections.length === 0 ? <div className="ssis-conn-tray-empty">

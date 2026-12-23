@@ -664,6 +664,26 @@
   background: var(--varia-sideBarSectionHeader-background);
 }
 
+.ssis-pane-package {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+
+.ssis-lineage-package {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  min-width: 0;
+  height: var(--varia-row);
+  padding: 0 var(--varia-space-2);
+  color: var(--varia-descriptionForeground);
+}
+
 .ssis-props-header-title {
   display: flex;
   align-items: center;

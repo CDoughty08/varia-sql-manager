@@ -23,11 +23,9 @@ export function SsisExplorerPane({ recent }: { readonly recent: readonly SsisRec
   const selectedNodeKey = useServiceSelector(ssisStudio, s => s.selectedNodeKey)
   const busy = useServiceSelector(ssisStudio, s => s.busy)
   const restoringWorkspaceName = useServiceSelector(ssisStudio, s => s.restoringWorkspaceName)
-  const error = useServiceSelector(ssisStudio, s => s.error)
   const handleFilterChange = useCallback((value: string) => ssisStudio.setFilter(value), [ssisStudio])
   const handleSelectNode = useCallback((key: string) => ssisStudio.selectNode(key), [ssisStudio])
   const handleOpenNode = useCallback((key: string) => ssisStudio.openNode(key), [ssisStudio])
-  const handleDismissError = useCallback(() => ssisStudio.clearError(), [ssisStudio])
   const handleCheckBlueprintUpdates = useCallback((f?: Parameters<typeof ssisStudio.openBlueprintUpdateModal>[0]) => ssisStudio.openBlueprintUpdateModal(f), [ssisStudio])
   return <SolutionExplorer
     platform={platform}
@@ -42,7 +40,6 @@ export function SsisExplorerPane({ recent }: { readonly recent: readonly SsisRec
     selectedNodeKey={selectedNodeKey}
     busy={busy}
     restoringWorkspaceName={restoringWorkspaceName}
-    error={error}
     onFilterChange={handleFilterChange}
     onSelectNode={handleSelectNode}
     onOpenNode={handleOpenNode}
@@ -60,7 +57,6 @@ export function SsisExplorerPane({ recent }: { readonly recent: readonly SsisRec
     onUnlockProject={shell.openUnlockModal}
     onTrustWorkspace={shell.trustWorkspace}
     onManageVault={shell.manageVault}
-    onDismissError={handleDismissError}
     onOpenPackage={shell.openPackage}
     onOpenScript={shell.openScript}
     onDeploy={shell.openDeployModal}

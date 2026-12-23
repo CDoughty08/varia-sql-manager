@@ -24,6 +24,7 @@ import {
 } from '../../../../shared/ssis-studio/extensions'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import { observeResize } from '../../core/windows'
+import ModalPortal from '../../kit/ModalPortal'
 import { SplitSash } from '../../kit/ResizableSplit'
 import type { SplitSizeBounds } from '../../kit/resizable-split'
 import CanvasBindingDrawer from '../layout/CanvasBindingDrawer'
@@ -3703,7 +3704,7 @@ export default function DataFlowView({
       </CanvasBindingDrawer>}
     </div>
 
-    {pendingScriptDrop && <SelectScriptComponentTypeModal
+    {pendingScriptDrop && <ModalPortal><SelectScriptComponentTypeModal
       defaultName={(() => {
         const names = new Set((model?.components ?? []).map(c => c.name.toLowerCase()))
         if (!names.has('script component')) return 'Script Component'
@@ -3713,7 +3714,7 @@ export default function DataFlowView({
       })()}
       onConfirm={handleConfirmScriptComponentType}
       onCancel={() => setPendingScriptDrop(null)}
-    />}
+    /></ModalPortal>}
 
     {editorTarget && <SsisEditorModal
       target={editorTarget}
@@ -3749,7 +3750,7 @@ export default function DataFlowView({
       onClose={() => setEditorTarget(null)}
     />}
 
-    {promoteScriptComp && <PromoteSharedScriptModal
+    {promoteScriptComp && <ModalPortal><PromoteSharedScriptModal
       scriptName={promoteScriptComp.name}
       kind="scriptComponent"
       packageName={packageGraph.packageName}
@@ -3805,8 +3806,8 @@ export default function DataFlowView({
         }
       }}
       onClose={() => setPromoteScriptComp(null)}
-    />}
-    {saveBlueprintOpen && model && resolvedTaskId && <SaveBlueprintModal
+    /></ModalPortal>}
+    {saveBlueprintOpen && model && resolvedTaskId && <ModalPortal><SaveBlueprintModal
       kind="dataFlow"
       selectedLabels={saveBlueprintIds.map(id => model.components.find(c => c.id === id)?.name ?? id)}
       defaultName={saveBlueprintIds.length === 1 ? (model.components.find(c => c.id === saveBlueprintIds[0]!)?.name ?? '') : ''}
@@ -3827,9 +3828,9 @@ export default function DataFlowView({
         }
       }}
       onClose={() => setSaveBlueprintOpen(false)}
-    />}
+    /></ModalPortal>}
 
-    {instantiateRequest && model && resolvedTaskId && <BlueprintInstantiateModal
+    {instantiateRequest && model && resolvedTaskId && <ModalPortal><BlueprintInstantiateModal
       blueprint={instantiateRequest.blueprint}
       availableBlueprints={blueprints.filter(bp => bp.kind === 'dataFlow')}
       onSelectBlueprint={name => {
@@ -3885,7 +3886,7 @@ export default function DataFlowView({
         })
       }}
       onClose={() => setInstantiateRequest(null)}
-    />}
+    /></ModalPortal>}
   </div>
 }
 

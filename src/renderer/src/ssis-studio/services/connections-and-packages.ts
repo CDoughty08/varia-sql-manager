@@ -60,7 +60,10 @@ import { activeWorkspacesFromSnapshot } from './workspace-collection'
  * and Project.params / package variables / expressions across all open solutions.
  */
 export class SsisConnectionsAndPackagesController {
-  private connectionsRefreshSeq = 0
+  private connectionsSeq = 0
+  /** The newest listing of each project: an older one that ends later must not overwrite it. */
+  private readonly newestConnectionsLoad = new Map<string, number>()
+  private connectionLoads = 0
   private readonly changes: PackageChangeGuard
 
   constructor(private readonly host: SsisServiceHost) {
@@ -246,34 +249,34 @@ export class SsisConnectionsAndPackagesController {
       : this.collectAllConnectionTargetIds(activeWorkspacesFromSnapshot(this.host.getSnapshot()))
     if (targetIds.length === 0) return
 
-    const seq = ++this.connectionsRefreshSeq
-    this.host.patch({ connectionsLoading: true })
-    try {
-      const results = await Promise.all(targetIds.map(async id => ({ id, res: await ssis.listConnections!(id) })))
-      if (this.host.isDisposed() || seq !== this.connectionsRefreshSeq) return
-      const fetched: Record<string, readonly SsisConnectionManagerView[]> = {}
-      for (const { id, res } of results) {
-        if (res.ok) fetched[id] = res.value
-      }
-      this.host.patch({ connectionsByProject: { ...this.host.getSnapshot().connectionsByProject, ...fetched } })
-    } finally {
-      if (!this.host.isDisposed() && seq === this.connectionsRefreshSeq) this.host.patch({ connectionsLoading: false })
-    }
+    await this.loadConnections(targetIds)
   }
 
   async refreshConnectionsForWorkspaces(workspaces: readonly SsisWorkspaceSnapshot[]): Promise<void> {
-    const ssis = this.host.api.ssisStudio
-    if (!ssis?.listConnections || this.host.isDisposed()) return
-    const ids = this.collectAllConnectionTargetIds(workspaces)
+    if (!this.host.api.ssisStudio?.listConnections || this.host.isDisposed()) return
+    await this.loadConnections(this.collectAllConnectionTargetIds(workspaces), id =>
+      this.collectAllConnectionTargetIds(activeWorkspacesFromSnapshot(this.host.getSnapshot())).includes(id))
+  }
+
+  private async loadConnections(ids: readonly string[], stillOpen: (id: string) => boolean = () => true): Promise<void> {
     if (ids.length === 0) return
-    const seq = ++this.connectionsRefreshSeq
-    const results = await Promise.all(ids.map(async id => ({ id, res: await ssis.listConnections!(id) })))
-    if (this.host.isDisposed() || seq !== this.connectionsRefreshSeq) return
-    const nextMap: Record<string, readonly SsisConnectionManagerView[]> = {}
-    for (const { id, res } of results) {
-      if (res.ok) nextMap[id] = res.value
+    const seq = ++this.connectionsSeq
+    for (const id of ids) this.newestConnectionsLoad.set(id, seq)
+    this.connectionLoads += 1
+    this.host.patch({ connectionsLoading: true })
+    try {
+      const results = await Promise.all(ids.map(async id => ({ id, res: await this.host.api.ssisStudio!.listConnections!(id) })))
+      if (this.host.isDisposed()) return
+      const fetched: Record<string, readonly SsisConnectionManagerView[]> = {}
+      for (const { id, res } of results) {
+        if (res.ok && this.newestConnectionsLoad.get(id) === seq && stillOpen(id)) fetched[id] = res.value
+      }
+      this.host.patch({ connectionsByProject: { ...this.host.getSnapshot().connectionsByProject, ...fetched } })
+    } finally {
+      this.connectionLoads -= 1
+      for (const id of ids) if (this.newestConnectionsLoad.get(id) === seq) this.newestConnectionsLoad.delete(id)
+      if (!this.host.isDisposed()) this.host.patch({ connectionsLoading: this.connectionLoads > 0 })
     }
-    this.host.patch({ connectionsByProject: nextMap })
   }
 
   async discardDraftConnectionSecret(projectId: string, ownerId: string): Promise<void> {

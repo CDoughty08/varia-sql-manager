@@ -921,7 +921,7 @@ describe('Portability UI helpers & SsisStudioService stale-result guard', () => 
       migrateBtn.click()
       await Promise.resolve()
     })
-    const modal = host.querySelector<HTMLElement>('[data-testid="ssis-tierb-migration-modal"]')!
+    const modal = document.querySelector<HTMLElement>('[data-testid="ssis-tierb-migration-modal"]')!
     expect(modal).toBeTruthy()
     const buttons = [...modal.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
     expect(buttons.length).toBeGreaterThanOrEqual(2)
@@ -935,6 +935,6 @@ describe('Portability UI helpers & SsisStudioService stale-result guard', () => 
     act(() => {
       modal.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     })
-    expect(host.querySelector('[data-testid="ssis-tierb-migration-modal"]')).toBeNull()
+    expect(document.querySelector('[data-testid="ssis-tierb-migration-modal"]')).toBeNull()
   })
 })

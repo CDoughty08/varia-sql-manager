@@ -16,6 +16,7 @@ import {
 import type { IconId } from '../../../shared/icons'
 import { windowOf } from '../core/windows'
 import Icon from '../Icon'
+import ModalPortal from '../kit/ModalPortal'
 import { trapFocus } from '../trap-focus'
 import MonacoDiffField from './MonacoDiffField'
 
@@ -657,7 +658,7 @@ export default function PortabilityDrawer({
       </>}
     </aside>
 
-    {migrationPreview && <div
+    {migrationPreview && <ModalPortal><div
       className="ssis-port-migration-backdrop"
       role="presentation"
       onClick={e => { if (e.target === e.currentTarget && !migrationApplying) setMigrationPreview(null) }}
@@ -799,6 +800,6 @@ export default function PortabilityDrawer({
           </div>
         </div>
       </div>
-    </div>}
+    </div></ModalPortal>}
   </>
 }

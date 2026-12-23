@@ -894,7 +894,7 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       expect(openModalBtn).toBeTruthy()
       act(() => { openModalBtn!.click() })
       await flushMicrotasks(2)
-      const applyReadyBtn = [...second.host.querySelectorAll('button')].find(b => b.textContent?.includes('Apply Ready')) as HTMLButtonElement | undefined
+      const applyReadyBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Apply Ready')) as HTMLButtonElement | undefined
       expect(applyReadyBtn).toBeTruthy()
       act(() => { applyReadyBtn!.click() })
       await flushMicrotasks(2)

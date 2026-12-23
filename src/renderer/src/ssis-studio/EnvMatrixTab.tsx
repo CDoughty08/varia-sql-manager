@@ -17,6 +17,7 @@ import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
+import ModalPortal from '../kit/ModalPortal'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import { trapFocus } from '../trap-focus'
 import TrustBanner from './TrustBanner'
@@ -484,7 +485,6 @@ export default function EnvMatrixTab({
   useEffect(() => {
     if (applyModalOpen) {
       applyReturnFocusRef.current = focusToReturn()
-      applyModalRef.current?.focus()
     } else if (applyReturnFocusRef.current) {
       const target = applyReturnFocusRef.current
       applyReturnFocusRef.current = null
@@ -1749,7 +1749,7 @@ export default function EnvMatrixTab({
       <span>Sensitive values never leave backend in clear</span>
     </footer>
 
-    {applyModalOpen && mergedMatrix && <div className="modal-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget && !applying) closeApplyModal() }}>
+    {applyModalOpen && mergedMatrix && <ModalPortal onOpen={() => applyModalRef.current?.focus()}><div className="modal-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget && !applying) closeApplyModal() }}>
       <div
         ref={applyModalRef}
         tabIndex={-1}
@@ -1886,6 +1886,6 @@ export default function EnvMatrixTab({
           </button>
         </div>
       </div>
-    </div>}
+    </div></ModalPortal>}
   </section>
 }

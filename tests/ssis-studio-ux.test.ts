@@ -142,7 +142,6 @@ describe('SSIS Studio lexicographical project and package ordering', () => {
         filter: '',
         selectedNodeKey: null,
         busy: false,
-        error: '',
         onFilterChange: () => {},
         onSelectNode: () => {},
         onOpenSolution: () => {},
@@ -154,8 +153,7 @@ describe('SSIS Studio lexicographical project and package ordering', () => {
         onUnloadProject: () => {},
         onUnlockProject: () => {},
         onTrustWorkspace: () => {},
-        onManageVault: () => {},
-        onDismissError: () => {}
+        onManageVault: () => {}
       })
     }))
 

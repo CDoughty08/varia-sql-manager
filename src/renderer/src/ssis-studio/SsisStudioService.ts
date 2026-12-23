@@ -264,18 +264,19 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       if (shouldBump) this.lifecycleCtrl.bumpRestoreSeq()
     }
 
-    this.patch(reconciled.patch)
+    const refreshSig = reconciled.workspaceCleared ? null : multiWorkspaceRefreshSignature(reconciled.workspaces)
+    const refresh = refreshSig !== null && refreshSig !== this.lastRefreshSignature
+    const listsLibraries = Boolean(this.api.ssisStudio?.listSharedScripts || this.api.ssisStudio?.listBlueprints)
+    const opened = refresh && listsLibraries ? reconciled.addedSolutionIds : []
+    this.patch(opened.length > 0 ? { ...reconciled.patch, librariesLoading: [...current.librariesLoading, ...opened] } : reconciled.patch)
     this.syncContextStore(!reconciled.workspaceCleared, reconciled.activeWorkspace.trusted, this.dirtyMap.size > 0)
     for (const closed of reconciled.closedEvents) {
       for (const listener of [...this.solutionClosedListeners]) listener(closed)
     }
-    if (reconciled.workspaceCleared) { this.lastRefreshSignature = null; return }
-    const refreshSig = multiWorkspaceRefreshSignature(reconciled.workspaces)
-    if (refreshSig === this.lastRefreshSignature) return
     this.lastRefreshSignature = refreshSig
+    if (!refresh) return
     if (this.api.ssisStudio?.listConnections) void this.connPkgCtrl.refreshConnectionsForWorkspaces(reconciled.workspaces)
-    if (this.api.ssisStudio?.listSharedScripts) void this.searchLibCtrl.refreshSharedScripts()
-    if (this.api.ssisStudio?.listBlueprints) void this.searchLibCtrl.refreshBlueprints()
+    if (listsLibraries) void this.searchLibCtrl.refreshLibraries(opened)
   }
 
   private async hydrate(): Promise<void> {
@@ -374,7 +375,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   setActiveTab(activeTab: 'overview' | 'connections'): void { this.patch({ activeTab }) }
   openNewPackageModal(projectId: string): void { this.workspace?.switchTo('ssis'); this.patch({ packageNameModal: { mode: 'create', projectId, initialName: '' }, error: '' }) }
   openRenamePackageModal(projectId: string, packageId: string, currentName: string): void { this.workspace?.switchTo('ssis'); this.patch({ packageNameModal: { mode: 'rename', projectId, packageId, initialName: currentName }, error: '' }) }
-  closePackageNameModal(): void { this.patch({ packageNameModal: null }) }
+  closePackageNameModal(): void { this.patch({ packageNameModal: null, error: '' }) }
   requestDeletePackage(projectId: string, packageId: string, name: string): void { this.workspace?.switchTo('ssis'); this.patch({ deleteConfirmModal: { kind: 'package', projectId, packageId, name }, error: '' }) }
   requestDeleteConnection(input: SsisDeleteConnectionManagerInput, name: string): void { this.workspace?.switchTo('ssis'); this.patch({ deleteConfirmModal: { kind: 'connection', input, name }, error: '' }) }
   closeDeleteConfirmModal(): void { this.patch({ deleteConfirmModal: null }) }

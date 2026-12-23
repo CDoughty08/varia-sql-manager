@@ -139,6 +139,7 @@ export default function PromoteSharedScriptModal({
         setSubmitError(formatPromoteError(result.error, trimmedName, result.code))
         setBusy(false)
         nameInputRef.current?.focus()
+        nameInputRef.current?.select()
         return
       }
       onClose()
@@ -148,6 +149,7 @@ export default function PromoteSharedScriptModal({
       setSubmitError(formatPromoteError(err, trimmedName))
       setBusy(false)
       nameInputRef.current?.focus()
+      nameInputRef.current?.select()
     }
   }
 
@@ -202,7 +204,8 @@ export default function PromoteSharedScriptModal({
                 type="text"
                 className="ui-field ssis-ed-mono"
                 aria-label="Shared Script Name"
-                disabled={busy}
+                // Read-only, not disabled: a disabled field drops the focus, and a failed try must land back in it.
+                readOnly={busy}
                 maxLength={64}
                 placeholder="NormalizePayload"
                 value={sharedName}

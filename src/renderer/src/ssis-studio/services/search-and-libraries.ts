@@ -46,8 +46,13 @@ import type {
   SsisSolutionSearchResult,
   SsisSymbolKind
 } from '../../../../shared/ssis-studio/search'
-import { unwrap, type SsisServiceHost } from './types'
+import { unwrap, type SsisServiceHost, type SsisStudioSnapshot } from './types'
 import { activeWorkspacesFromSnapshot, allProjectsOf, solutionKeyOf } from './workspace-collection'
+
+/** The lists that were read, by solution; a failed one is left out, so what is shown stays. */
+type LibraryLists<T> = Readonly<Record<string, readonly T[]>>
+/** The longest a solution's tree waits for its shared scripts and blueprints. */
+const libraryHoldMs = 2000
 
 /**
  * Coordinates multi-solution Search & Find References, per-solution Shared Scripts & Blueprints,
@@ -333,36 +338,63 @@ export class SsisSearchAndLibrariesController {
     })
   }
 
-  async refreshSharedScripts(solutionId?: string): Promise<readonly SsisSharedScriptIndexEntry[]> {
-    const ssis = this.host.api.ssisStudio
-    if (!ssis?.listSharedScripts || this.host.isDisposed()) return []
-    const snap = this.host.getSnapshot()
-    const workspaces = activeWorkspacesFromSnapshot(snap)
-    const targetIds = solutionId
-      ? [solutionId]
-      : workspaces.map(solutionKeyOf).filter(Boolean)
-    if (targetIds.length === 0) return []
-
-    const results = await Promise.all(targetIds.map(async sid => ({
-      sid,
-      res: await ssis.listSharedScripts!({ solutionId: sid }).catch(() => null)
-    })))
-    if (this.host.isDisposed()) return this.host.getSnapshot().sharedScripts
-
-    const latest = this.host.getSnapshot()
-    const nextMap: Record<string, readonly SsisSharedScriptIndexEntry[]> = { ...latest.sharedScriptsBySolution }
-    let anyOk = false
-    for (const { sid, res } of results) {
-      if (res && res.ok) {
-        nextMap[sid] = res.value.sharedScripts
-        anyOk = true
-      }
+  /**
+   * Lists shared scripts and blueprints for every open solution and shows both in one update, so the tree moves once.
+   * `opened` are the solutions whose tree waits for it; a slow listing stops holding them after `libraryHoldMs`.
+   */
+  async refreshLibraries(opened: readonly string[]): Promise<void> {
+    const release = () => {
+      const { librariesLoading } = this.host.getSnapshot()
+      return librariesLoading.some(id => opened.includes(id)) ? { librariesLoading: librariesLoading.filter(id => !opened.includes(id)) } : {}
     }
-    if (!anyOk) return latest.sharedScripts
-    const activeKey = latest.activeSolutionId ?? targetIds[0]!
-    const activeScripts = nextMap[activeKey] ?? []
-    this.host.patch({ sharedScriptsBySolution: nextMap, sharedScripts: activeScripts })
-    return solutionId ? (nextMap[solutionId] ?? []) : activeScripts
+    const hold = opened.length > 0 ? setTimeout(() => { if (!this.host.isDisposed()) this.host.patch(release()) }, libraryHoldMs) : undefined
+    const ids = this.openSolutionKeys()
+    const [scripts, blueprints] = await Promise.all([this.listSharedScripts(ids), this.listBlueprints(ids)])
+    clearTimeout(hold)
+    if (this.host.isDisposed()) return
+    this.host.patch({ ...this.sharedScriptsPatch(ids, scripts), ...this.blueprintsPatch(ids, blueprints), ...release() })
+  }
+
+  private openSolutionKeys(): readonly string[] {
+    return activeWorkspacesFromSnapshot(this.host.getSnapshot()).map(solutionKeyOf).filter(Boolean)
+  }
+
+  private async listSharedScripts(ids: readonly string[]): Promise<LibraryLists<SsisSharedScriptIndexEntry>> {
+    const list = this.host.api.ssisStudio?.listSharedScripts
+    if (!list) return {}
+    const results = await Promise.all(ids.map(async id => ({ id, res: await list({ solutionId: id }).catch(() => null) })))
+    return Object.fromEntries(results.flatMap(({ id, res }) => res?.ok ? [[id, res.value.sharedScripts]] : []))
+  }
+
+  private async listBlueprints(ids: readonly string[]): Promise<LibraryLists<SsisBlueprintSummaryView>> {
+    const list = this.host.api.ssisStudio?.listBlueprints
+    if (!list) return {}
+    const results = await Promise.all(ids.map(async id => ({ id, res: await list({ solutionId: id }).catch(() => null) })))
+    return Object.fromEntries(results.flatMap(({ id, res }) => res?.ok ? [[id, res.value.blueprints]] : []))
+  }
+
+  private sharedScriptsPatch(ids: readonly string[], listed: LibraryLists<SsisSharedScriptIndexEntry>): Partial<SsisStudioSnapshot> {
+    if (Object.keys(listed).length === 0) return {}
+    const latest = this.host.getSnapshot()
+    const sharedScriptsBySolution = { ...latest.sharedScriptsBySolution, ...listed }
+    return { sharedScriptsBySolution, sharedScripts: sharedScriptsBySolution[latest.activeSolutionId ?? ids[0]!] ?? [] }
+  }
+
+  private blueprintsPatch(ids: readonly string[], listed: LibraryLists<SsisBlueprintSummaryView>): Partial<SsisStudioSnapshot> {
+    if (Object.keys(listed).length === 0) return {}
+    const latest = this.host.getSnapshot()
+    const blueprintsBySolution = { ...latest.blueprintsBySolution, ...listed }
+    return { blueprintsBySolution, blueprints: blueprintsBySolution[latest.activeSolutionId ?? ids[0]!] ?? [] }
+  }
+
+  async refreshSharedScripts(solutionId?: string): Promise<readonly SsisSharedScriptIndexEntry[]> {
+    if (!this.host.api.ssisStudio?.listSharedScripts || this.host.isDisposed()) return []
+    const ids = solutionId ? [solutionId] : this.openSolutionKeys()
+    if (ids.length === 0) return []
+    const listed = await this.listSharedScripts(ids)
+    if (!this.host.isDisposed() && Object.keys(listed).length > 0) this.host.patch(this.sharedScriptsPatch(ids, listed))
+    const latest = this.host.getSnapshot()
+    return solutionId && listed[solutionId] ? listed[solutionId] : latest.sharedScripts
   }
 
   async scanScriptContract(input: SsisScriptScanContractInput): Promise<SsisScriptScanContractView> {
@@ -390,35 +422,13 @@ export class SsisSearchAndLibrariesController {
   }
 
   async refreshBlueprints(solutionId?: string): Promise<readonly SsisBlueprintSummaryView[]> {
-    const ssis = this.host.api.ssisStudio
-    if (!ssis?.listBlueprints || this.host.isDisposed()) return []
-    const snap = this.host.getSnapshot()
-    const workspaces = activeWorkspacesFromSnapshot(snap)
-    const targetIds = solutionId
-      ? [solutionId]
-      : workspaces.map(solutionKeyOf).filter(Boolean)
-    if (targetIds.length === 0) return []
-
-    const results = await Promise.all(targetIds.map(async sid => ({
-      sid,
-      res: await ssis.listBlueprints!({ solutionId: sid }).catch(() => null)
-    })))
-    if (this.host.isDisposed()) return this.host.getSnapshot().blueprints
-
+    if (!this.host.api.ssisStudio?.listBlueprints || this.host.isDisposed()) return []
+    const ids = solutionId ? [solutionId] : this.openSolutionKeys()
+    if (ids.length === 0) return []
+    const listed = await this.listBlueprints(ids)
+    if (!this.host.isDisposed() && Object.keys(listed).length > 0) this.host.patch(this.blueprintsPatch(ids, listed))
     const latest = this.host.getSnapshot()
-    const nextMap: Record<string, readonly SsisBlueprintSummaryView[]> = { ...latest.blueprintsBySolution }
-    let anyOk = false
-    for (const { sid, res } of results) {
-      if (res && res.ok) {
-        nextMap[sid] = res.value.blueprints
-        anyOk = true
-      }
-    }
-    if (!anyOk) return latest.blueprints
-    const activeKey = latest.activeSolutionId ?? targetIds[0]!
-    const activeBps = nextMap[activeKey] ?? []
-    this.host.patch({ blueprintsBySolution: nextMap, blueprints: activeBps })
-    return solutionId ? (nextMap[solutionId] ?? []) : activeBps
+    return solutionId && listed[solutionId] ? listed[solutionId] : latest.blueprints
   }
 
   async getBlueprint(name: string, solutionId?: string): Promise<SsisBlueprintGetResult> {

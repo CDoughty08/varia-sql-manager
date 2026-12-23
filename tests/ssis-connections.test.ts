@@ -458,8 +458,6 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
       testingIds: new Set<string>(),
       trusted: true,
       loading: false,
-      error: '',
-      onDismissError: () => {},
       onTrustWorkspace: () => {},
       onRefresh: () => {},
       onNewConnection: () => {},
@@ -503,6 +501,20 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     expect(trayHost.textContent).toContain('SQL Workbench')
     expect(trayHost.textContent).not.toContain('→')
     expect(trayHost.querySelector('.codicon-arrow-right')).not.toBeNull()
+  })
+
+  it('claims no connection managers in the tray only once the list has arrived', () => {
+    const tray = (loading: boolean) => mount(createElement(ConnectionManagersTray, {
+      connections: [], testResults: {}, testingIds: new Set<string>(), trusted: true, loading,
+      onOpenStudioTab: () => {}, onNewConnection: () => {}, onEditConnection: () => {}, onTestConnection: () => {},
+      onTestAll: () => {}, onOpenExpression: () => {}, onOpenInSqlWorkbench: () => {}
+    }))
+    const count = (host: HTMLElement) => host.querySelector('.ssis-conn-tray-title .ssis-pill')?.textContent
+    const loading = tray(true), loaded = tray(false)
+    expect(loading.textContent).not.toContain('No Project or Package connection managers yet')
+    expect(count(loading)).toBe('…')
+    expect(loaded.textContent).toContain('No Project or Package connection managers yet')
+    expect(count(loaded)).toBe('0')
   })
 
   it('wires fx expression chips in ConnectionManagerEditor to PR 2A expression-hook seam and keeps password write-only', async () => {
@@ -854,8 +866,6 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
       testingIds: new Set<string>(),
       trusted: true,
       loading: false,
-      error: '',
-      onDismissError: () => {},
       onTrustWorkspace: () => {},
       onRefresh: () => {},
       onNewConnection: () => {},

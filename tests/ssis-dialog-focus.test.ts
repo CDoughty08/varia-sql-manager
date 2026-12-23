@@ -94,3 +94,82 @@ describe('SSIS package name dialog focus', () => {
     document.body.replaceChildren()
   })
 })
+
+// These fields were disabled while the request ran, so focusing one on failure did nothing and typing went nowhere.
+describe('SSIS dialogs after a failed submit', () => {
+  afterEach(() => { document.body.replaceChildren() })
+
+  async function mount(element: (react: typeof import('react')) => import('react').ReactElement) {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const react = await import('react')
+    const { createRoot } = await import('react-dom/client')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await react.act(async () => { root.render(element(react)) })
+    const type = (input: HTMLInputElement, value: string) => react.act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const submit = () => react.act(async () => { document.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    return { act: react.act, type, submit, unmount: () => react.act(async () => { root.unmount() }) }
+  }
+
+  it('Unlock Project selects the rejected password and says in plain words that it was wrong', async () => {
+    const { default: UnlockModal } = await import('../src/renderer/src/ssis-studio/UnlockModal')
+    let reject: (error: Error) => void = () => {}
+    const { act, type, submit, unmount } = await mount(({ createElement }) => createElement(UnlockModal, {
+      project: { id: 'p1', name: 'Secure', protectionLevel: 'EncryptSensitiveWithPassword' } as never,
+      otherLockedCount: 0,
+      vaultAvailable: false,
+      onUnlock: () => new Promise<void>((_, fail) => { reject = fail }),
+      onUnloadInstead: async () => {},
+      onClose: vi.fn()
+    }))
+    const input = document.querySelector<HTMLInputElement>('#ssis-unlock-password')!
+    await type(input, 'not-it')
+    await submit()
+    expect(input.disabled).toBe(false)
+    expect(input.readOnly).toBe(true)
+    document.querySelector<HTMLButtonElement>('button[type="submit"]')!.focus()
+    await act(async () => { reject(Object.assign(new Error('Failed to decrypt SSIS payload; the ciphertext is corrupted.'), { code: 'SSIS_INVALID_PASSWORD' })) })
+    expect(document.activeElement).toBe(input)
+    expect(input.readOnly).toBe(false)
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 'not-it'.length])
+    expect(document.getElementById(input.getAttribute('aria-describedby')!)?.textContent).toBe('That password did not unlock the project. Check it and try again.')
+    await unmount()
+  })
+
+  it('Promote to Shared Script returns to the rejected name', async () => {
+    const { default: PromoteSharedScriptModal } = await import('../src/renderer/src/ssis-studio/PromoteSharedScriptModal')
+    let resolve: (result: { ok: boolean; error?: string }) => void = () => {}
+    const { act, submit, unmount } = await mount(({ createElement }) => createElement(PromoteSharedScriptModal, {
+      scriptName: 'Hash',
+      kind: 'scriptTask',
+      onPromote: () => new Promise<{ ok: boolean; error?: string }>(done => { resolve = done }),
+      onClose: vi.fn()
+    }))
+    const input = document.querySelector<HTMLInputElement>('[aria-label="Shared Script Name"]')!
+    await submit()
+    expect(input.disabled).toBe(false)
+    document.querySelector<HTMLButtonElement>('button[type="submit"]')!.focus()
+    await act(async () => { resolve({ ok: false, error: 'already exists' }) })
+    expect(document.activeElement).toBe(input)
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 'Hash'.length])
+    await unmount()
+  })
+
+  it('New SSIS Package reports a changed name, so a stale failure can go', async () => {
+    const { default: PackageNameModal } = await import('../src/renderer/src/ssis-studio/PackageNameModal')
+    const onNameChange = vi.fn()
+    const { type, unmount } = await mount(({ createElement }) => createElement(PackageNameModal, {
+      open: true, mode: 'create', projectName: 'OpsEtl', initialName: '', busy: false, error: 'A package with that name exists.', onSubmit: vi.fn(), onNameChange, onClose: vi.fn()
+    }))
+    // The file line keeps its place before anything is typed.
+    expect(document.querySelector('.ssis-field-hint')?.textContent).toBe('File: .dtsx')
+    await type(document.querySelector('input')!, 'Load')
+    expect(onNameChange).toHaveBeenCalledOnce()
+    expect(document.querySelector('.ssis-field-hint')?.textContent).toBe('File: Load.dtsx')
+    await unmount()
+  })
+})

@@ -157,6 +157,70 @@ function makeMockServiceApi() {
 }
 
 describe('SSIS Studio large-project startup & load performance', () => {
+  it('shows a solution just opened with its libraries in one update, and says its connections are loading until they arrive', async () => {
+    const { api, spies } = makeMockServiceApi()
+    let sendScripts: () => void = () => {}, sendConnections: () => void = () => {}
+    spies.listSharedScripts.mockImplementation(() => new Promise(resolve => { sendScripts = () => resolve({ ok: true, value: { sharedScripts: [{ name: 'Hash' }] } as never }) }))
+    spies.listBlueprints.mockImplementation(async () => ({ ok: true as const, value: { blueprints: [{ name: 'Audit' }] } as never }))
+    spies.listConnections.mockImplementation(() => new Promise(resolve => { sendConnections = () => resolve({ ok: true, value: [] }) }))
+    const svc = new SsisStudioService(api)
+    cleanups.push(() => svc.dispose())
+    await settle()
+    spies.openSolutionDialog.mockResolvedValueOnce({ ok: true, value: makeWorkspace() })
+    const loadingWhenShown: (readonly string[])[] = []
+    const stop = svc.subscribe(() => { if (svc.getSnapshot().workspace.kind !== 'none') loadingWhenShown.push(svc.getSnapshot().librariesLoading) })
+
+    await svc.openSolution()
+    await settle()
+    // No update shows the solution without also saying its libraries are on the way.
+    expect(loadingWhenShown[0]).toHaveLength(1)
+    // Blueprints are back, but they wait for the shared scripts above them.
+    expect(svc.getSnapshot().librariesLoading).toHaveLength(1)
+    expect(svc.getSnapshot().blueprints).toEqual([])
+    expect(svc.getSnapshot().connectionsLoading).toBe(true)
+    expect(svc.getSnapshot().connectionsByProject).toEqual({})
+
+    sendScripts()
+    await settle()
+    const shown = svc.getSnapshot()
+    expect([shown.librariesLoading, shown.sharedScripts.length, shown.blueprints.length]).toEqual([[], 1, 1])
+    sendConnections()
+    await settle()
+    expect(svc.getSnapshot().connectionsLoading).toBe(false)
+    expect(Object.values(svc.getSnapshot().connectionsByProject)).toEqual([[]])
+    stop()
+  })
+
+  it('stops holding the tree for a listing that hangs, and keeps other projects when one is refreshed meanwhile', async () => {
+    const { api, spies } = makeMockServiceApi()
+    spies.listSharedScripts.mockImplementation(() => new Promise(() => {}))
+    const svc = new SsisStudioService(api)
+    cleanups.push(() => svc.dispose())
+    await settle()
+    const base = makeWorkspace()
+    spies.openSolutionDialog.mockResolvedValueOnce({ ok: true, value: { ...base, projects: [base.projects[0]!, { ...base.projects[0]!, id: 'proj-2', name: 'Second', startup: false }] } })
+    const pending = new Map<string, () => void>()
+    spies.listConnections.mockImplementation(((id: string) => new Promise(resolve => { pending.set(id, () => resolve({ ok: true, value: [] })) })) as never)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await svc.openSolution()
+      expect(svc.getSnapshot().librariesLoading).toHaveLength(1)
+      vi.advanceTimersByTime(5000)
+      expect(svc.getSnapshot().librariesLoading).toEqual([])
+    } finally { vi.useRealTimers() }
+
+    const first = [...pending.values()]
+    const refreshed = svc.refreshConnections('proj-1')
+    for (const send of first) send()
+    await settle()
+    expect(Object.keys(svc.getSnapshot().connectionsByProject)).toEqual(['proj-2'])
+    expect(svc.getSnapshot().connectionsLoading).toBe(true)
+    pending.get('proj-1')!()
+    await refreshed
+    expect(Object.keys(svc.getSnapshot().connectionsByProject).sort()).toEqual(['proj-1', 'proj-2'])
+    expect(svc.getSnapshot().connectionsLoading).toBe(false)
+  })
+
   it('deduplicates post-open refreshes when onWorkspaceChanged push and IPC return deliver the identical workspace', async () => {
     const { api, emitWorkspace, spies } = makeMockServiceApi()
     const svc = new SsisStudioService(api)
@@ -288,7 +352,6 @@ describe('SSIS Studio large-project startup & load performance', () => {
             selectedNodeKey: null,
             busy: false,
             restoringWorkspaceName: 'EnterpriseDwh250.sln',
-            error: '',
             onFilterChange: () => {},
             onSelectNode: () => {},
             onOpenSolution: () => {},
@@ -300,8 +363,7 @@ describe('SSIS Studio large-project startup & load performance', () => {
             onUnloadProject: () => {},
             onUnlockProject: () => {},
             onTrustWorkspace: () => {},
-            onManageVault: () => {},
-            onDismissError: () => {}
+            onManageVault: () => {}
           }),
           createElement(StartPage, {
             platform: 'win32',

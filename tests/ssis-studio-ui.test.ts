@@ -160,7 +160,6 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
           filter: '',
           selectedNodeKey: null,
           busy: false,
-          error: '',
           onFilterChange: vi.fn(),
           onSelectNode: vi.fn(),
           onOpenSolution: vi.fn(),
@@ -172,8 +171,7 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
           onUnloadProject: onUnload,
           onUnlockProject: onUnlock,
           onTrustWorkspace: onTrust,
-          onManageVault: vi.fn(),
-          onDismissError: vi.fn()
+          onManageVault: vi.fn()
         })
       }
     ))

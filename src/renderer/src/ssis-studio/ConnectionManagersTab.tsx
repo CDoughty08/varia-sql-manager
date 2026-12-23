@@ -26,8 +26,8 @@ export interface ConnectionManagersTabProps {
   readonly testingIds: ReadonlySet<string>
   readonly trusted: boolean
   readonly loading: boolean
-  readonly error: string
-  readonly onDismissError: () => void
+  /** This project's list has not arrived yet; without it, `loading` with no rows counts as that. */
+  readonly pending?: boolean
   readonly onTrustWorkspace: (projectId?: string) => void
   readonly onRefresh: () => void
   readonly onNewConnection: () => void
@@ -83,8 +83,7 @@ export default function ConnectionManagersTab({
   testingIds,
   trusted,
   loading,
-  error,
-  onDismissError,
+  pending = loading,
   onTrustWorkspace,
   onRefresh,
   onNewConnection,
@@ -207,16 +206,8 @@ export default function ConnectionManagersTab({
       </button>
     </div>}
 
-    {error && <div className="ssis-explorer-error" role="alert">
-      <Icon name="warning" />
-      <span>{error}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={onDismissError}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
     <div className="ssis-cm-scroll">
-      {loading && connections.length === 0 ? <div className="ssis-cm-empty">
+      {pending && connections.length === 0 ? <div className="ssis-cm-empty">
         <Icon name="loading" spin />
         <strong>Loading connection managers…</strong>
       </div> : filtered.length === 0 ? <div className="ssis-cm-empty">

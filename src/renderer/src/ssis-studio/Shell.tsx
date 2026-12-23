@@ -14,6 +14,7 @@ import { createSsisTabAdapter, SsisShellActionsContext, type SsisShellActions } 
 import { SsisExplorerPane, SsisSearchPane, SsisVariablesPane } from './SsisOuterPanes'
 import SsisStudioModals from './SsisStudioModals'
 import type { SsisStartRecentEntry } from './StartPage'
+import { useSsisErrorToast } from './use-ssis-error-toast'
 import { useSsisDocumentSync } from './useSsisDocumentSync'
 
 export interface SsisStudioShellProps {
@@ -127,6 +128,8 @@ export default function SsisStudioShell({
       notifications?.dismissByKey('ssis:shell-notice', { silent: true })
     }
   }, [statusNotice, dismissNotice, notifications])
+
+  useSsisErrorToast(ssisStudio, notifications)
 
   const importSsisdbHandler = useCallback(() => {
     if (onImportSsisdb) { onImportSsisdb(); return }

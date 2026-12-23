@@ -71,7 +71,6 @@ function makeProps(overrides: Partial<SolutionExplorerProps> = {}): SolutionExpl
     filter: '',
     selectedNodeKey: null,
     busy: false,
-    error: '',
     onFilterChange: vi.fn(),
     onSelectNode: vi.fn(),
     onOpenSolution: vi.fn(),
@@ -84,7 +83,6 @@ function makeProps(overrides: Partial<SolutionExplorerProps> = {}): SolutionExpl
     onUnlockProject: vi.fn(),
     onTrustWorkspace: vi.fn(),
     onManageVault: vi.fn(),
-    onDismissError: vi.fn(),
     onOpenPackage: vi.fn(),
     onOpenScript: vi.fn(),
     onDeploy: vi.fn(),
@@ -93,10 +91,10 @@ function makeProps(overrides: Partial<SolutionExplorerProps> = {}): SolutionExpl
   }
 }
 
-function makeMockWorkbench(): Workbench {
+function makeMockWorkbench(librariesLoading: readonly string[] = []): Workbench {
   const emptyListeners = () => () => {}
   const emptyObj = {}
-  const studioSnap = { sharedScripts: [], blueprints: [], folderToggleRequest: null }
+  const studioSnap = { sharedScripts: [], blueprints: [], folderToggleRequest: null, librariesLoading }
   return {
     menuTargets: { register: vi.fn() },
     menus: {
@@ -149,6 +147,22 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     expect(footer).not.toBeNull()
     expect(footer?.textContent).toContain('Varia.SsisHost · Standby')
     expect(footer?.textContent).toContain('v16.0')
+  })
+
+  it('holds the rows of a solution whose shared scripts and blueprints are still loading, so they appear in place at once', () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+    const render = (loading: readonly string[]) => act(() => {
+      root.render(createElement(WorkbenchProvider, { workbench: makeMockWorkbench(loading), children: createElement(SolutionExplorerPane, makeProps({ workspace: { ...sampleWorkspace, solutionId: 'sol-1' } })) }))
+    })
+    render(['sol-1'])
+    expect([...host.querySelectorAll('[role="treeitem"]')].map(row => row.getAttribute('data-ssis-node-kind'))).toEqual(['solution'])
+    expect(host.querySelector('.ssis-tree-scroll [role="status"]')?.textContent).toContain('Loading solution items')
+    render([])
+    expect(host.querySelector('.ssis-tree-scroll [role="status"]')).toBeNull()
+    expect(host.querySelector('[data-ssis-package-id="pkg-1"]')).not.toBeNull()
   })
 
   it('supports Collapse All, keyboard roving focus, and package double-click opening across decomposed SolutionTree & SolutionTreeRows', () => {

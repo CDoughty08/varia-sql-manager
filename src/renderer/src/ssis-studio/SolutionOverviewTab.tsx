@@ -86,6 +86,7 @@ export default function SolutionOverviewTab({
   const connectionProjectId = isStandalone
     ? (workspace.standalonePackage?.id ?? workspace.solutionId ?? '')
     : (activeProject?.id ?? '')
+  const connectionsPending = connectionsLoading && connectionsByProject[connectionProjectId] === undefined
   const connections = connectionProjectId ? (connectionsByProject[connectionProjectId] ?? []) : []
   const testingSet = useMemo(() => new Set(testingConnectionIds), [testingConnectionIds])
   const projectTrusted = isStandalone ? workspace.trusted : (activeProject?.trusted ?? workspace.trusted)
@@ -331,7 +332,7 @@ export default function SolutionOverviewTab({
       testResults={testResults}
       testingIds={testingSet}
       trusted={projectTrusted}
-      loading={connectionsLoading}
+      loading={connectionsPending}
       collapsed={trayCollapsed}
       onToggleCollapse={() => setTrayCollapsed(prev => !prev)}
       onOpenStudioTab={() => onOpenConnections(connectionProjectId || undefined)}

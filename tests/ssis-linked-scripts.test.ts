@@ -927,7 +927,6 @@ describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTa
             filter: '',
             selectedNodeKey: null,
             busy: false,
-            error: '',
             onFilterChange: () => {},
             onSelectNode: () => {},
             onOpenSolution: () => {},
@@ -940,7 +939,6 @@ describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTa
             onUnlockProject: () => {},
             onTrustWorkspace: () => {},
             onManageVault: () => {},
-            onDismissError: () => {},
             sharedScripts: sampleSharedEntries,
             onOpenSharedScript
           })

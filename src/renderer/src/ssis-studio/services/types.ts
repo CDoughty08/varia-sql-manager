@@ -211,6 +211,8 @@ export interface SsisStudioSnapshot {
   readonly activeScriptSession: SsisScriptEditorSession | null
   readonly activeScriptDiagnostics: readonly ScriptLangDiagnosticItem[]
   readonly activeScriptBuildOutcome: SsisScriptTierABuildOutcome | null
+  /** Solutions just opened whose shared scripts and blueprints are still being listed: their tree waits, so it appears whole. */
+  readonly librariesLoading: readonly string[]
   /** Active solution's shared scripts (kept for backward-compatible callers). */
   readonly sharedScripts: readonly SsisSharedScriptIndexEntry[]
   /** Per-solution shared scripts keyed by `solutionId`. */
@@ -405,6 +407,7 @@ export function initialSsisStudioSnapshot(platform?: string): SsisStudioSnapshot
     activeScriptSession: null,
     activeScriptDiagnostics: [],
     activeScriptBuildOutcome: null,
+    librariesLoading: [],
     sharedScripts: [],
     sharedScriptsBySolution: {},
     blueprints: [],

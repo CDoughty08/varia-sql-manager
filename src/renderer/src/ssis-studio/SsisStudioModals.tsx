@@ -223,7 +223,8 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
           })
         }
       }}
-      onClose={() => { ssisStudio.clearError(); ssisStudio.closePackageNameModal() }}
+      onNameChange={() => { if (ssisStudio.getSnapshot().error) ssisStudio.clearError() }}
+      onClose={() => ssisStudio.closePackageNameModal()}
     />}
     {deleteConfirmModal && <DeleteConfirmModal
       kind={deleteConfirmModal.kind}

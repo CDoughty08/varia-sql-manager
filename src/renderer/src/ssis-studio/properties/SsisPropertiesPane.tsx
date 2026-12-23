@@ -37,6 +37,7 @@ import {
 } from './properties-store'
 import SsisProjectPasswordModal from './SsisProjectPasswordModal'
 import SsisPropertiesObjectPicker from './SsisPropertiesObjectPicker'
+import PanePackageName from './PanePackageName'
 import SsisPropertyGrid from './SsisPropertyGrid'
 import './ssis-properties.css'
 
@@ -587,6 +588,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       <div className="ssis-props-header-title">
         <Icon name="list-tree" />
         <strong>Properties</strong>
+        {target && target.kind !== 'project' && target.packageId && <PanePackageName pane="properties" packageId={target.packageId} onlyElsewhere />}
       </div>
       <div className="ssis-toolbar-grow" />
       <button

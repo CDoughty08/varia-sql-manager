@@ -1590,10 +1590,10 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     // C-05: Open Apply Sync modal -> uses standard modal-backdrop + connection-modal framing & shows apply error inline
     const applyBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Apply Sync (1)'))!
     act(() => { applyBtn.click() })
-    expect(host.querySelector('.modal-backdrop .connection-modal.ssis-modal.ssis-env-apply-modal')).not.toBeNull()
-    const confirmApply = [...host.querySelectorAll<HTMLButtonElement>('.ssis-env-apply-modal button')].find(b => b.textContent?.includes('Apply'))!
+    expect(document.querySelector('.modal-backdrop .connection-modal.ssis-modal.ssis-env-apply-modal')).not.toBeNull()
+    const confirmApply = [...document.querySelectorAll<HTMLButtonElement>('.ssis-env-apply-modal button')].find(b => b.textContent?.includes('Apply'))!
     await act(async () => { confirmApply.click(); await Promise.resolve() })
-    expect(host.querySelector('.ssis-env-apply-modal [role="alert"]')?.textContent).toContain('Sync denied by server')
+    expect(document.querySelector('.ssis-env-apply-modal [role="alert"]')?.textContent).toContain('Sync denied by server')
 
     // H-07: Remove column button is NOT blocked at length === 1
     const removeColBtn = host.querySelector<HTMLButtonElement>('button[aria-label*="Remove"]')!

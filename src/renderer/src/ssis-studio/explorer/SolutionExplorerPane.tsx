@@ -32,7 +32,6 @@ export interface SolutionExplorerProps {
   readonly selectedNodeKey: string | null
   readonly busy: boolean
   readonly restoringWorkspaceName?: string | null
-  readonly error: string
   readonly onFilterChange: (value: string) => void
   readonly onSelectNode: (key: string) => void
   readonly onOpenNode?: (key: string) => void
@@ -50,7 +49,6 @@ export interface SolutionExplorerProps {
   readonly onUnlockProject: (projectId: string) => void
   readonly onTrustWorkspace: (target?: string | { readonly projectId?: string; readonly solutionId?: string }) => void
   readonly onManageVault: () => void
-  readonly onDismissError: () => void
   readonly onOpenPackage?: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
   readonly onOpenScript?: (projectId: string, script: SsisScriptNode) => void
   readonly onDeploy?: (projectId?: string, solutionId?: string) => void
@@ -106,7 +104,6 @@ export default function SolutionExplorerPane({
   selectedNodeKey,
   busy,
   restoringWorkspaceName,
-  error,
   onFilterChange,
   onSelectNode,
   onOpenNode,
@@ -124,7 +121,6 @@ export default function SolutionExplorerPane({
   onUnlockProject,
   onTrustWorkspace,
   onManageVault,
-  onDismissError,
   onOpenPackage,
   onOpenScript,
   onDeploy,
@@ -199,14 +195,6 @@ export default function SolutionExplorerPane({
       </div>
       {workbench && <PaneMenuButton workspace="ssis" pane="solutionExplorer" />}
     </div>
-
-    {error && <div className="ssis-explorer-error" role="alert">
-      <Icon name="warning" />
-      <span>{error}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={onDismissError}>
-        <Icon name="close" />
-      </button>
-    </div>}
 
     <SolutionFavoritesBand
       recent={recent}

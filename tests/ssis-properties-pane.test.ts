@@ -27,6 +27,11 @@ import { SsisDirtyAndPanelsController } from '../src/renderer/src/ssis-studio/se
 import { emptySsisWorkspace, initialSsisStudioSnapshot, type DirtyEntry, type SsisServiceHost } from '../src/renderer/src/ssis-studio/services/types'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 
+// The stores behind the package name in the header: no documents are open.
+const never = () => () => {}, noDocumentsSnapshot = { documents: [], activeId: '', busy: false }, noGroupsSnapshot = { groups: [], activeGroup: '' }, noPanesSnapshot = {}
+const noDocuments = { subscribe: never, getSnapshot: () => noDocumentsSnapshot }, noGroups = { subscribe: never, getSnapshot: () => noGroupsSnapshot }
+const noPanes = { subscribe: never, getSnapshot: () => noPanesSnapshot, location: () => 'grid' }
+
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const cleanups: (() => void)[] = []
@@ -349,8 +354,9 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
         registerDirtyDocument,
         markDocumentClean
       },
-      ssisDocuments: { properties: store },
-      ssisPanes: { location: () => 'grid' },
+      ssisDocuments: { properties: store, ...noDocuments },
+      ssisPanes: noPanes,
+      ssisEditorGroups: noGroups,
       panes: { location: () => 'grid' },
       notifications: { notify },
       menuTargets: { register: () => {} },
@@ -760,8 +766,9 @@ describe('PR 2 round-1 review regression guards', () => {
         setActivePanel: vi.fn(),
         getProjectProperties
       },
-      ssisDocuments: { properties: store },
-      ssisPanes: { location: () => 'grid' },
+      ssisDocuments: { properties: store, ...noDocuments },
+      ssisPanes: noPanes,
+      ssisEditorGroups: noGroups,
       panes: { location: () => 'grid' },
       notifications: { notify: vi.fn() },
       menuTargets: { register: () => {} },
