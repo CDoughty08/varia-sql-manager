@@ -5,7 +5,7 @@ Varia SQL Manager renders SQL Server deadlock graphs on its shared PixiJS WebGL 
 ## Opening a deadlock graph
 
 - **`.xdl` files:** Use **File › Open**, drag and drop a `.xdl` file onto the workbench, pass it on the command line, or run **File: Open Deadlock Graph…** from the Command Palette (which defaults the file dialog filter to `Deadlock graphs (*.xdl)`). `.xml` files whose root element is `<deadlock>` or `<deadlock-list>` are also detected automatically. Multi-deadlock `<deadlock-list>` files (such as Profiler's Extract Deadlock Events) show an informational notice and a deadlock picker to step through every deadlock in the file. Each `.xdl` tab keeps its underlying Monaco XML text model for Save, AutoRecover, Hot Exit, and switching between **Graph** and **XML source**.
-- **Live recent deadlocks (`system_health`):** Click the **View Recent Deadlocks** icon button on Activity Monitor's **Memory Grants Pending** tile, choose **View › View Recent Deadlocks…**, right-click a SQL Server node in Object Explorer and select **View Recent Deadlocks…**, or run **Tools: View Recent Deadlocks…** from the Command Palette.
+- **Live recent deadlocks (`system_health`):** Click the **View Recent Deadlocks** icon button on Activity Monitor's **Memory Grants Pending** tile, choose **View › View Recent Deadlocks…**, right-click a SQL Server node in Object Explorer and select **View Recent Deadlocks…**, or run **Tools: View Recent Deadlocks…** from the Command Palette. Its tab, its commands and opened deadlock graphs share one icon.
 
 ## Live `system_health` collection & platform guards
 

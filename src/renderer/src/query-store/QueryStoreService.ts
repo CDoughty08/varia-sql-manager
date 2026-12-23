@@ -230,6 +230,9 @@ export function formatQueryStoreMetricValue(metric: QueryStoreMetric, value: num
   return Math.round(value).toLocaleString()
 }
 
+/** The tab's name. The page can change its server's plans, so it always says which server that is. */
+export const queryStoreTitle = (serverLabel: string, database: string): string => `Query Store · ${serverLabel} / ${database}`
+
 export function buildComparisonInput(
   database: string,
   serverLabel: string,
@@ -240,7 +243,7 @@ export function buildComparisonInput(
   const forced = plan.isForcedPlan ? ' (Forced)' : ''
   const label = `Query #${queryId} · Plan #${plan.planId}${forced}`
   const provenance = [
-    `Query Store · ${serverLabel} / ${database}`,
+    queryStoreTitle(serverLabel, database),
     `Query #${queryId}`,
     `Plan #${plan.planId}${forced}`,
     `${plan.executions.toLocaleString()} executions`,
@@ -550,10 +553,10 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
       }
     }
     const conn = this.deps.connections.getSnapshot().find(c => c.id === connectionId)
-    const serverLabel = conn?.server || 'SQL Server'
+    const serverLabel = conn?.displayName || conn?.server || 'SQL Server'
     const serverMajor = parseServerMajorVersion(conn?.productVersion ?? conn?.serverVersion)
     const engineEdition = conn?.engineEdition
-    const doc = this.deps.documents.openCustom('queryStore', `Query Store · ${database}`, connectionId, database)
+    const doc = this.deps.documents.openCustom('queryStore', queryStoreTitle(serverLabel, database), connectionId, database)
     const state: QueryStoreDocumentState = {
       documentId: doc.id,
       connectionId,

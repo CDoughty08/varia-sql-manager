@@ -480,10 +480,10 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `notificationsSuccess.glow` | Varia | Dark `$success/18`, Light `$success/14` | `#74d19c2e` | `#146f3b24` | Mild soft outer glow paired with notificationsSuccess.border. |
 | `quickInput.background` | VS Code | `@editorWidget.background` | `#1d2026` | `#ffffff` | Command palette and pickers (quick input). |
 | `quickInput.foreground` | VS Code | `@editorWidget.foreground` | `#d9dce3` | `#1c1f26` | Command palette text. |
-| `quickInputTitle.background` | VS Code | `$raised` | `#1c1f25` | `#f1f3f6` | Title row of pickers that have one. |
+| `quickInputTitle.background` | VS Code | `$raised` | `#1c1f25` | `#f1f3f6` | Title row of pickers. |
 | `quickInputList.focusBackground` | VS Code | `@list.activeSelectionBackground` | `#29314f` | `#d9e0fb` | Active command palette row. |
 | `quickInputList.focusForeground` | VS Code | `@list.activeSelectionForeground` | `#d9dce3` | `#1c1f26` | Text of the active command palette row. |
-| `pickerGroup.foreground` | VS Code | `$textAccent` | `#bcc5ff` | `#3240b0` | Command palette group labels, such as "recently used". |
+| `pickerGroup.foreground` | VS Code | `$textAccent` | `#bcc5ff` | `#3240b0` | Command palette group labels, such as "Recently used". |
 | `pickerGroup.border` | VS Code | `$separator` | `#30343c` | `#dcdfe5` | Line above each command palette group. |
 
 ### Status pills, chips, live views, and tiles

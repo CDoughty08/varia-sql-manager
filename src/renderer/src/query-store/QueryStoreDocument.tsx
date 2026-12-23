@@ -30,7 +30,7 @@ import { chartLimits } from '../live/ChartView'
 import PlanViewer from '../plans/PlanViewer'
 import type { PlanSource } from '../plans/sources'
 import QueryStoreChart from './QueryStoreChart'
-import { formatQueryStoreMetricValue, formatQueryStoreNumericCell, type QueryStoreDocumentState } from './QueryStoreService'
+import { formatQueryStoreMetricValue, formatQueryStoreNumericCell, queryStoreTitle, type QueryStoreDocumentState } from './QueryStoreService'
 
 function stateTone(actualState: number | undefined): StateChipTone {
   if (actualState === 2) return 'success'
@@ -183,6 +183,14 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
       {/* Single-row zero-shift toolbar */}
       <ScrollStrip className="qs-toolbar" label="Query Store controls">
         <div className="qs-toolbar-group">
+          {/* First, so a narrow pane that scrolls the controls still opens on the server they act on. */}
+          <span className="qs-db-badge" title={`${doc.serverLabel} / ${doc.database}`}>
+            <Icon name="database" />
+            <span>{doc.serverLabel}</span>
+            <span aria-hidden="true">/</span>
+            <span>{doc.database}</span>
+          </span>
+
           <label className="qs-control">
             <span className="qs-control-label">View</span>
             <select
@@ -258,11 +266,6 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
         </div>
 
         <div className="qs-toolbar-end">
-          <span className="qs-db-badge" title={`${doc.serverLabel} / ${doc.database}`}>
-            <Icon name="database" />
-            <span>{doc.database}</span>
-          </span>
-
           <StateChipPopover
             open={statusPopoverOpen}
             onOpenChange={setStatusPopoverOpen}
@@ -280,7 +283,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
             popoverAriaLabel="Query Store status details"
           >
             <div className="qs-status-popover">
-              <strong>Query Store · {doc.database}</strong>
+              <strong>{queryStoreTitle(doc.serverLabel, doc.database)}</strong>
               <p>Mode: {doc.options?.actualStateDesc ?? modeLabel}</p>
               {doc.options && (
                 <p>Storage: {doc.options.currentStorageSizeMb.toLocaleString()} / {doc.options.maxStorageSizeMb.toLocaleString()} MB</p>

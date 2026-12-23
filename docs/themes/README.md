@@ -239,6 +239,8 @@ bidirectional-text characters are removed from names, and the window chrome only
   clear button, Escape clears before it closes anything), `Segmented` for a choice of one among two to four, the
   `page-tab` class with `TabLabel` for a page's or dialog's tabs, `ZoomControls` for a graph's zoom, and `document-verb`
   for the actions in a page's header. `tests/search-field.test.ts` and `tests/page-parts.test.ts` hold the pages to them.
+- A picker (`quickInput.show`) has a title row, its `title` or else its `ariaLabel`; only quick access goes without one. A question
+  goes in the title, never the placeholder, which typing hides. Group labels are in sentence case and group several rows.
 - Sizes are not theme keys. The type scale (nothing under 11 px), spacing, radii, shadows, motion, icon sizes and bar
   heights live in `metrics.ts`, and `:root` in `styles.css` repeats them as `--varia-size-*`, `--varia-line-*`,
   `--varia-space-*`, `--varia-radius-*`, `--varia-shadow-*` (offset and blur, followed by a color key),

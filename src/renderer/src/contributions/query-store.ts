@@ -22,7 +22,7 @@ function queryStoreDatabaseItems(databases: readonly DatabaseInfo[]): QuickPickI
       id: db.name,
       label: db.name,
       icon: 'database',
-      group: db.isSnapshot ? 'database snapshots' : db.isSystem ? 'system databases' : 'databases'
+      group: db.isSnapshot ? 'Database snapshots' : db.isSystem ? 'System databases' : 'Databases'
     }))
 }
 

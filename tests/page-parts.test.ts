@@ -5,6 +5,8 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ZoomControls, ZoomStore } from '../src/renderer/src/kit/GraphZoom'
 import Tile, { failureTone, tileName } from '../src/renderer/src/kit/Tile'
+import { kindInfo } from '../src/renderer/src/documents'
+import { commandDescriptor } from '../src/shared/commands/catalog'
 import { stylesheetRules } from './fixtures/css-rules'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -31,6 +33,20 @@ const without = (files: readonly string[], part: string | RegExp) => files.filte
 const rules = stylesheetRules()
 const declared = (selector: string, property: string) => rules.filter(rule => !rule.at.length && rule.selector.split(/,\s*/).includes(selector))
   .flatMap(rule => rule.declarations).filter(declaration => declaration.property === property).at(-1)?.value
+
+describe('monitoring pages', () => {
+  it('have tab icons of their own, which the commands that open them share', () => {
+    const icon = (kind: keyof typeof kindInfo) => kindInfo[kind].icon
+    const pages = [icon('deadlocks'), icon('queryStore'), icon('activityMonitor'), icon('ssisOperations'), icon('ssisCandidate')]
+    expect(new Set(pages).size).toBe(pages.length)
+    expect(icon('xdl')).toBe(icon('deadlocks'))
+    expect((['deadlocks.recent', 'deadlocks.openFile', 'queryStore.open', 'activity.open', 'ssis.allOperations'] as const).map(id => commandDescriptor(id).icon))
+      .toEqual([icon('deadlocks'), icon('xdl'), icon('queryStore'), icon('activityMonitor'), icon('ssisOperations')])
+  })
+  it('read the same chart tooltip, whatever the chart sits in', () => {
+    expect([declared('.live-chart-tip', 'font-size'), declared('.live-chart-tip', 'line-height')]).toEqual(['var(--varia-size-xs)', 'var(--varia-line-xs)'])
+  })
+})
 
 describe('zoom controls', () => {
   it('reads out, percentage, in and fit, and the percentage resets the zoom', () => {

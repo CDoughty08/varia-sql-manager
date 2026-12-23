@@ -185,7 +185,7 @@ function ListPage({ documentId, state }: { readonly documentId: string; readonly
   const clearAll = () => { setDrafts({ folder: '', project: '', package: '', caller: '' }); setClearSeq(seq => seq + 1); service.clearFilters(documentId) }
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
   const menuTarget = useMenuTarget<HTMLDivElement>(() => ({ kind: 'ssisOperations', tabId: documentId }))
-  if (!handle) return <EmptyState className="workspace-empty" icon="pulse" title={operationsTitle} detail="This document has closed." />
+  if (!handle) return <EmptyState className="workspace-empty" icon="ssis-package" title={operationsTitle} detail="This document has closed." />
   const probe = live.probes[operationsProbe]
   const table = handle.table(operationsProbe, 0)
   const rows = table?.descriptor.rowsAvailable
@@ -242,10 +242,10 @@ function ListPage({ documentId, state }: { readonly documentId: string; readonly
           const onRow = !!root && root.ownerDocument.elementsFromPoint(event.clientX, event.clientY).some(element => root.contains(element) && gridTarget(root, element).target?.row !== undefined)
           if (onRow) void workbench.commands.execute('ssis.openExecution', { tabId: documentId }, 'toolbar')
         }}>
-          {unavailable ? <EmptyState icon="pulse" title="Operations are not available" detail={unavailable} />
+          {unavailable ? <EmptyState icon="ssis-package" title="Operations are not available" detail={unavailable} />
             : <>
               <LiveGridPane live={handle} probe={operationsProbe} label="Operations" contextMenu={false} sortable={false} state={service.gridState(documentId)} onGrid={grid => service.attachGrid(documentId, grid)} />
-              {rows === 0 && <EmptyState className="ssis-operations-empty" icon="pulse"
+              {rows === 0 && <EmptyState className="ssis-operations-empty" icon="ssis-package"
                 title={isFiltered ? 'No operations match the filters' : `No operations in the ${windowLabel(state.filters.windowHours).toLowerCase()}`}
                 detail={emptyDetail(state.filters)}
                 actions={isFiltered ? [{ label: 'Clear filters', run: clearAll, primary: true }]
@@ -1030,7 +1030,7 @@ export default function SsisOperations({ documentId }: { readonly documentId: st
   useServiceSelector(service.context, snapshot => snapshot.byDocument[documentId])
   const key = service.detailPlace(documentId)?.key
   useServiceSelector(workbench.ssisPlaces, snapshot => key ? snapshot.places[key] : undefined)
-  if (!state) return <EmptyState className="workspace-empty" icon="pulse" title={operationsTitle} detail="This document has closed." />
+  if (!state) return <EmptyState className="workspace-empty" icon="ssis-package" title={operationsTitle} detail="This document has closed." />
   const place: SsisPlace = state.trail.places[state.trail.at]!
   const run = place.kind === 'execution' ? workbench.ssisPlaces.run(place.key)?.model : undefined
   const compare = place.kind === 'compare' ? workbench.ssisPlaces.compare(place.key)?.model : undefined

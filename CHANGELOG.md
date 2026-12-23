@@ -25,6 +25,13 @@
   offer zoom out, the current percentage, zoom in and fit, in that order. Choose the percentage to go back to 100%.
 - **Clear messages when nothing is selected:** schedules, search results, BigQuery jobs, plan operators and table columns all
   say what is missing and what to choose, in the same style.
+- **Query Store says which server it is on:** its tab and the start of its toolbar name the server as well as the database,
+  so the same database on two servers is easy to tell apart. Its chart tooltip is now the same size as Activity Monitor's.
+- **Tab icons that differ:** Deadlocks, Query Store, Activity Monitor and Integration Services Operations each have their own
+  icon, in tabs, menus and the command palette.
+- **Every picker has a title:** lists that a command opens, such as Change Database and Insert Snippet, say what they are for.
+  Describe Output Schema keeps its question about sending the document in view while you type. Insert Snippet shows
+  each category beside the snippet, without a line above every row.
 
 <!-- ui-fixes:tabs -->
 

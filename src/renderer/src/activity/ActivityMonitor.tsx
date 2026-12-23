@@ -185,7 +185,7 @@ function Tiles({ documentId, connectionId, server, state, handle, readings, snap
               event.stopPropagation()
               void commands.execute('deadlocks.recent', { connectionId }, 'toolbar')
             }}>
-            <Icon name="graph" />
+            <Icon name="deadlock" />
           </button>
         )}
         <button type="button" className="activity-tile-toggle" aria-pressed={expanded} aria-label={`${tile.caption} chart`} title={expanded ? 'Hide the chart' : 'Show the chart'}

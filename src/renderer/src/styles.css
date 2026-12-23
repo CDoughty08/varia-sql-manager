@@ -3545,7 +3545,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .live-chart-legend { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 0 0 4px; padding: 0; list-style: none; }
 .live-chart-legend li { display: flex; align-items: center; gap: 4px; }
 .live-chart-swatch { flex: none; width: 16px; height: 8px; }
-.live-chart-tip { position: absolute; z-index: 2; pointer-events: none; padding: 3px 7px; white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
+.live-chart-tip { position: absolute; z-index: 2; pointer-events: none; padding: 3px 7px; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
 .live-chart-toggle { align-self: flex-end; margin-top: 4px; padding: 2px 6px; font-size: var(--varia-size-xs); }
 .live-chart-toggle[aria-pressed="true"] { border-color: var(--varia-button-border); transition: none; }
 .live-chart[data-table] .live-chart-canvas { display: none; }
@@ -14183,7 +14183,8 @@ button.ssis-port-mig-file-tab.is-active:hover:not(:disabled) {
 .qs-control-label { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .qs-search-form { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
 .qs-search-field { width: 200px; }
-.qs-db-badge { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.qs-db-badge { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-foreground); white-space: nowrap; }
+.qs-db-badge > span { max-width: 20em; overflow: hidden; text-overflow: ellipsis; }
 .qs-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .qs-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .qs-btn:disabled { opacity: 0.5; cursor: default; }

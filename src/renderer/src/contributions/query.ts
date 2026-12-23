@@ -18,7 +18,7 @@ export function serverItems(connections: readonly ConnectionInfo[], busy?: (id: 
     }
   })
 }
-const databaseGroups = ['system databases', 'databases', 'database snapshots'] as const
+const databaseGroups = ['System databases', 'Databases', 'Database snapshots'] as const
 /**
  * Database picker rows: system databases, then user databases, then snapshots, each in the server's order. The few
  * system databases come first (Object Explorer also lists them first), so a server with more databases than the picker
@@ -26,7 +26,7 @@ const databaseGroups = ['system databases', 'databases', 'database snapshots'] a
  */
 export function databaseItems(databases: readonly DatabaseInfo[], datasets = false): QuickPickItem[] {
   // A BigQuery query's datasets, with no default dataset first as a choice (the query bar's box offers it too).
-  if (datasets) return [{ id: '', label: noDefaultDataset, icon: 'circle-slash' }, ...databases.map((database): QuickPickItem => ({ id: database.name, label: database.name, icon: 'database', group: 'datasets' }))]
+  if (datasets) return [{ id: '', label: noDefaultDataset, icon: 'circle-slash' }, ...databases.map((database): QuickPickItem => ({ id: database.name, label: database.name, icon: 'database', group: 'Datasets' }))]
   const rank = (database: DatabaseInfo) => database.isSnapshot ? 2 : database.isSystem ? 0 : 1
   return [...databases].sort((a, b) => rank(a) - rank(b)).map(database => ({ id: database.name, label: database.name, icon: 'database', group: databaseGroups[rank(database)] }))
 }

@@ -569,7 +569,8 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
       root.render(createElement(WorkbenchProvider, { workbench: fakeWorkbench as never, children: createElement(QueryStoreDocument, { documentId: docId }) }))
     })
 
-    expect(host.textContent).toContain('LegacyDb')
+    // The page can change the server's plans, so the server is in its text, not only in a tooltip.
+    expect(host.querySelector('.qs-db-badge')?.textContent).toBe('SQL2016/LegacyDb')
     expect(host.textContent).toContain('Read Write')
     expect(host.textContent).toContain('32 MB')
     expect(service.availableMetrics(docId)).not.toContain('waitTime')
@@ -970,6 +971,22 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     // Because overview returned actualState === 0 (Off), refresh() must NOT issue a ranked query.
     expect(ops).toEqual(['overview'])
 
+    service.dispose()
+  })
+
+  it('names the server in the tab, so the same database on two servers opens two tabs that differ', () => {
+    const names: string[] = []
+    const service = new QueryStoreService({
+      documents: {
+        openCustom: (_kind: unknown, name: string) => { names.push(name); return { id: name } as never },
+        activate: vi.fn(), close: vi.fn(), newQuery: vi.fn() as never, focusActive: vi.fn(), registerProvider: () => ({ dispose: () => {} })
+      },
+      connections: { getSnapshot: () => [{ id: 'a', server: 'sql-a', database: 'AppData' }, { id: 'b', server: 'sql-b', displayName: 'Reporting', database: 'AppData' }] as never },
+      api: { queryStoreQuery: () => new Promise<never>(() => {}), scriptObjectAction: vi.fn(), executeObjectAction: vi.fn() }
+    })
+    service.open('a', 'AppData')
+    service.open('b', 'AppData')
+    expect(names).toEqual(['Query Store · sql-a / AppData', 'Query Store · Reporting / AppData'])
     service.dispose()
   })
 

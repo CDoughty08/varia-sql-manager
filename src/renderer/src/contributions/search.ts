@@ -34,7 +34,7 @@ export function searchContribution(workbench: Pick<Workbench, 'commands' | 'obje
     const tab = objectSearch.getSnapshot().documents[documents.getSnapshot().activeId]
     return live(tab?.connectionId) ?? live(documents.active?.connectionId) ?? live(explorer.menuNode(explorer.getSnapshot().selected)?.connectionId)
   }
-  const withServer = (placeholder: string, run: (connectionId: string) => void) => (args?: CommandArgs) => {
+  const withServer = (title: string, placeholder: string, run: (connectionId: string) => void) => (args?: CommandArgs) => {
     const report = (error: unknown) => commands.reportError(error instanceof Error ? error.message : 'Search Objects could not open.')
     const go = (id: string) => { try { run(id) } catch (error) { report(error) } }
     const connectionId = target(args)
@@ -44,7 +44,7 @@ export function searchContribution(workbench: Pick<Workbench, 'commands' | 'obje
     const choices = connections.live()
     if (choices.length === 1) return go(choices[0].id)
     if (!choices.length) return report(new Error('Connect to a server to search its objects.'))
-    quickInput.show({ ariaLabel: placeholder, placeholder, noun: 'servers', items: serverItems(choices), onDidAccept: item => go(item.id) })
+    quickInput.show({ ariaLabel: title, placeholder, noun: 'servers', items: serverItems(choices), onDidAccept: item => go(item.id) })
   }
   const hitOf = (args?: CommandArgs): FocusedHit | undefined => {
     const target = searchHitOf(args)
@@ -79,7 +79,7 @@ export function searchContribution(workbench: Pick<Workbench, 'commands' | 'obje
             : object?.kind === 'bqProject' && object.name !== undefined ? { project: object.name }
             : object?.kind === 'bqDataset' && object.project !== undefined && object.name !== undefined ? { project: object.project, dataset: object.name }
             : undefined
-          withServer('Select a server to search', id => { objectSearch.open(id, undefined, false, scope) })(args)
+          withServer('Search Objects', 'Select a server to search', id => { objectSearch.open(id, undefined, false, scope) })(args)
           return
         }
         try { objectSearch.open(undefined, undefined, true) } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Search Objects could not open.') }
@@ -90,7 +90,7 @@ export function searchContribution(workbench: Pick<Workbench, 'commands' | 'obje
       run: args => {
         const tab = objectSearch.getSnapshot().documents[documents.getSnapshot().activeId]
         if (!explorerNodeOf(args) && tab?.allServers) { for (const connection of connections.live()) objectSearch.build(connection.id); return }
-        withServer('Select a server to index', id => objectSearch.build(id))(args)
+        withServer('Rebuild Search Index', 'Select a server to index', id => objectSearch.build(id))(args)
       }
     }),
     commands.register('explorer.stopIndexing', {

@@ -347,10 +347,10 @@ const groups = {
     'notificationsSuccess.glow': ['X', pair('$success/18', '$success/14'), 'Mild soft outer glow paired with notificationsSuccess.border.', 'css'],
     'quickInput.background': ['V', '@editorWidget.background', 'Command palette and pickers (quick input).', 'css'],
     'quickInput.foreground': ['V', '@editorWidget.foreground', 'Command palette text.', 'css'],
-    'quickInputTitle.background': ['V', '$raised', 'Title row of pickers that have one.', 'css'],
+    'quickInputTitle.background': ['V', '$raised', 'Title row of pickers.', 'css'],
     'quickInputList.focusBackground': ['V', '@list.activeSelectionBackground', 'Active command palette row.', 'css'],
     'quickInputList.focusForeground': ['V', '@list.activeSelectionForeground', 'Text of the active command palette row.', 'css'],
-    'pickerGroup.foreground': ['V', '$textAccent', 'Command palette group labels, such as "recently used".', 'css'],
+    'pickerGroup.foreground': ['V', '$textAccent', 'Command palette group labels, such as "Recently used".', 'css'],
     'pickerGroup.border': ['V', '$separator', 'Line above each command palette group.', 'css']
   },
   'Status pills, chips, live views, and tiles': {

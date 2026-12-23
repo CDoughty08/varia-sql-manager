@@ -181,7 +181,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
 
   if (isEmpty) {
     return <div className="deadlock-viewer">
-      <EmptyState icon="graph" title="Empty deadlock graph" detail="This deadlock XML contains no processes or lock resources."
+      <EmptyState icon="deadlock" title="Empty deadlock graph" detail="This deadlock XML contains no processes or lock resources."
         actions={onOpenXml ? [{ label: 'Open XML', run: onOpenXml }] : []} />
     </div>
   }
