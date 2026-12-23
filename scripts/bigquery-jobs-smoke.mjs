@@ -401,7 +401,12 @@ try {
 
   step = 'all users'
   // BigQuery refuses All users here: the toggle turns back to My jobs and says why.
-  await frame().getByRole('radio', { name: 'All users', exact: true }).click()
+  // The arrow key only moves to it, since each scope is a listing of its own; Enter picks.
+  await frame().getByRole('radio', { name: 'My jobs', exact: true }).press('ArrowRight')
+  await expect(frame().getByRole('radio', { name: 'All users', exact: true })).toBeFocused()
+  await expect(frame().getByRole('radio', { name: 'My jobs', exact: true })).toHaveAttribute('aria-checked', 'true')
+  expect(listings().some(request => request.query.get('allUsers') === 'true')).toBe(false)
+  await page.keyboard.press('Enter')
   await expect(frame().getByRole('status').filter({ hasText: 'BigQuery refused listing every user\'s jobs' })).toBeVisible({ timeout: 20000 })
   await expect(frame().getByRole('radio', { name: 'My jobs', exact: true })).toHaveAttribute('aria-checked', 'true')
   expect(listings().some(request => request.query.get('allUsers') === 'true')).toBe(true)

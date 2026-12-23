@@ -687,6 +687,7 @@ export default function JobHistory({ state, model, service, onRowRender }: {
             <Segmented
               id={`agent-job-history-${state.id}-window-seg`}
               labelledBy={windowLabelId}
+              manual
               segments={windowSegments}
               value={String(windowValue)}
               onChange={next => history.setWindow(state.id, next === 'all' ? 'all' : Number(next) as 20 | 50 | 100)}

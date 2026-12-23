@@ -13,8 +13,9 @@
 - **Choices look like choices:** where a page asks for one of a few options, such as the server type in the Connect window,
   what Resource Waits, Data File I/O and TempDB & Memory show, the engine in Query History, Graph or XML source for a plan or
   deadlock, Pretty or Raw in Cell Preview, a BigQuery tab's session mode, or the script tier, comparison mode and list filters
-  in SSIS Studio, the options sit together in one control and move with the arrow keys. Picking one no longer shifts the
-  controls beside it. Where a change saves files or restarts something, such as the script tier, the arrow keys only move and
+  in SSIS Studio, the options sit together in one control that the arrow keys move through. Picking one no longer shifts the
+  controls beside it. Where a change saves files, restarts something, asks a server or rebuilds a graph, such as the
+  script tier, the source of a restore, the jobs in BigQuery Job History or Graph and XML source, the arrow keys only move and
   Enter or Space picks.
 - **Consistent page tabs:** tabs in properties pages, Activity Monitor, the Deadlock Graph Viewer, the Connect window,
   Execute Package, a package run, job comparisons, Column Lineage, the SSIS editors and SSIS Remote Execution Hosts share one size and

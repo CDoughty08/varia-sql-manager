@@ -237,9 +237,9 @@ bidirectional-text characters are removed from names, and the window chrome only
   `--varia-motion-delay` (300 ms) before it appears.
 - Controls that repeat between pages come from the same kit: `SearchField` for a search or filter box (magnifier, clear
   button, Escape clears before it closes anything; in a flex row its class says how it grows), `Segmented` for a choice of
-  one among two to four (`scroll` in a toolbar that can get narrow; `manual` where a change writes files, asks a server or
-  rebuilds the page, so the arrow keys only move focus and Enter, Space or a click chooses; `busy` while a choice is
-  applied, which keeps the focus `disabled` would lose; icon-only toggles, cards with a description and choices of more
+  one among two to four (`scroll` in a toolbar that can get narrow; `manual` where a change writes a project's
+  files, goes back to a server or rebuilds a graph, so the arrow keys only move focus and Enter, Space or a click chooses;
+  `busy` while a choice is applied, which keeps the focus `disabled` would lose; icon-only toggles, cards with a description and choices of more
   than four are drawn otherwise), the `page-tab` class for a page's or dialog's tabs, the smaller filled
   `ssis-sub-tab` for views of one thing (a package's canvases, a comparison's surfaces), both with `TabLabel`, which keeps
   the room of the selected weight, `Tile` with `failureTone` for a count of failures, `ZoomControls` for a graph's zoom, and `document-verb` for the actions in a page's header. Two kinds of box

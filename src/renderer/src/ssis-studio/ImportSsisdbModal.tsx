@@ -361,7 +361,7 @@ export default function ImportSsisdbModal({
           Stream a deployed project via <code>SSISDB.catalog.get_project</code> or unpack a local <code>.ispac</code> archive into a Clean-Git <code>.sln</code> / <code>.dtproj</code> / <code>.varia/</code> workspace (256 MiB streaming cap, Zip-Slip hardened).
         </p>
 
-        <Segmented id="ssis-import-source" label="Import source" value={source} disabled={importing} onChange={next => { setSource(next as typeof source); setError('') }}
+        <Segmented id="ssis-import-source" label="Import source" manual value={source} disabled={importing} onChange={next => { setSource(next as typeof source); setError('') }}
           segments={[{ value: 'ssisdb', label: 'SSISDB Catalog' }, { value: 'localIspac', label: 'Local .ispac File' }]} />
 
         {source === 'ssisdb' ? <>

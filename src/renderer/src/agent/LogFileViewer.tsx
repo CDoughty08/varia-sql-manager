@@ -843,7 +843,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
       {failure && <InlineError role="status" message={failure.message} code={failure.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />}
       <div className="activity-pane-tools lfv-tools" role="toolbar" aria-label="History filters">
         <span id={windowId} className="visually-hidden">Window</span>
-        <Segmented id={`${windowId}-group`} labelledBy={windowId}
+        <Segmented id={`${windowId}-group`} labelledBy={windowId} manual
           segments={historyWindows.map(window => ({ value: window.days === undefined ? 'all' : String(window.days), label: window.label }))}
           value={state.days === undefined ? 'all' : String(state.days)}
           onChange={value => service.setDays(documentId, value === 'all' ? undefined : Number(value))} />

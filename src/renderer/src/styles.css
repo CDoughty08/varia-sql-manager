@@ -1445,9 +1445,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 @media (forced-colors: active) {
   .state-chip-trigger.query-txn-chip { border-color: CanvasText; }
   .state-chip-trigger.query-txn-chip[data-state="uncommittable"] { border-width: 2px; }
-  .bigquery-session-chip, .bigquery-session-popover, .query-session-override,   .bigquery-session-chip[data-changed], .query-session-override { border-width: 2px; }
+  .bigquery-session-chip, .bigquery-session-popover, .query-session-override { border-color: CanvasText; }
+  .bigquery-session-chip[data-changed], .query-session-override { border-width: 2px; }
   .bigquery-session-chip-count { forced-color-adjust: none; background: Highlight; color: HighlightText; }
-  }
+}
 /* The editor's slot clips like a dock shell (.workbench): a scrolled slot puts the editor's first lines under the query bar. */
 .editor-container { flex: 1; min-width: 0; min-height: 0; overflow: clip; }
 .editor-loading { padding: 30px; color: var(--varia-emptyState-foreground); }
@@ -1716,7 +1717,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .cell-preview-empty .error { color: var(--varia-errorForeground); }
 .cell-preview-badge { padding: 2px 10px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); font-family: var(--varia-font-mono); font-style: italic; font-size: var(--varia-size-sm); }
 @media (forced-colors: active) {
-      .cell-preview-eol { border: 1px solid ButtonBorder; }
+  .cell-preview-eol { border: 1px solid ButtonBorder; }
   .cell-preview-banner.warn { border-bottom: 1px solid CanvasText; }
 }
 .profile-head { display: flex; flex-shrink: 0; align-items: center; gap: 8px; height: 26px; padding: 0 4px 0 8px; border-bottom: 1px solid var(--varia-panel-border); }

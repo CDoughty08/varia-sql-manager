@@ -298,7 +298,7 @@ export default function JobHistory({ documentId }: { readonly documentId: string
     state={<LivePill {...probePillStatus(live, jobHistoryProbe, probeSpec.intervalMs.default)} />}
     tools={<>
       <span id={scopeLabel} className="visually-hidden">Scope</span>
-      <Segmented id={`${documentId}-jobs-scope-group`} labelledBy={scopeLabel} segments={scopes} value={state.filters.scope} onChange={value => service.setScope(documentId, value as 'mine' | 'all')}
+      <Segmented id={`${documentId}-jobs-scope-group`} labelledBy={scopeLabel} manual segments={scopes} value={state.filters.scope} onChange={value => service.setScope(documentId, value as 'mine' | 'all')}
         {...refusedAll ? { 'aria-describedby': `${documentId}-jobs-refused` } : {}} />
       {refusedAll && <span id={`${documentId}-jobs-refused`} className="visually-hidden">{refusedAll}</span>}
       {stale && <StaleBadge updatedAt={probe?.lastSampleAt} stale={stale} />}

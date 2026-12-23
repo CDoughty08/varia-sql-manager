@@ -12,6 +12,7 @@ import BigQuerySessionChip from '../src/renderer/src/BigQuerySessionChip'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { kindInfo } from '../src/renderer/src/documents'
 import { commandDescriptor } from '../src/shared/commands/catalog'
+import { selectorParts } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -271,10 +272,25 @@ describe('a choice of one', () => {
     expect(setMode).toHaveBeenCalledWith('t', 'fresh')
     expect([document.querySelector('.bigquery-session-popover'), document.activeElement]).toEqual([null, chip])
   })
-  it('waits for a deliberate pick wherever it writes files, asks a server or rebuilds a graph', () => {
-    const quick = ['ssis-studio/ScriptEditorTab.tsx', 'ssis-studio/RemoteWinFormsModal.tsx', 'BigQuerySessionChip.tsx', 'plans/PlanDocument.tsx', 'plans/PlanViewer.tsx', 'deadlocks/DeadlockDocument.tsx']
-      .filter(file => [...sources.find(source => source.file === file)!.text.matchAll(/<Segmented [^]*?onChange/g)].some(([tag]) => !/ manual /.test(tag)))
-    expect(quick).toEqual([])
+  it('waits for a deliberate pick where it writes files, goes back to a server or rebuilds a graph', () => {
+    // Each control by its label or, where the page has others that filter what is held, by what its choice calls.
+    const costly: readonly (readonly [file: string, control: string])[] = [
+      ['ssis-studio/ScriptEditorTab.tsx', 'Script execution tier'], ['ssis-studio/ScriptEditorTab.tsx', 'Tier B runtime deployment'], ['ssis-studio/RemoteWinFormsModal.tsx', 'transport mode'],
+      ['ssis-studio/ImportSsisdbModal.tsx', 'Import source'], ['BigQuerySessionChip.tsx', 'setMode('], ['bigquery/JobHistory.tsx', 'service.setScope('], ['agent/JobHistory.tsx', 'history.setWindow('],
+      ['agent/LogFileViewer.tsx', 'service.setDays('], ['restore/RestoreDatabase.tsx', 'update({ source:'], ['restore/RestoreFiles.tsx', 'update({ source:'],
+      ['plans/PlanDocument.tsx', 'label="View"'], ['plans/PlanViewer.tsx', 'Plan shown'], ['deadlocks/DeadlockDocument.tsx', 'label="View"']
+    ]
+    const tags = (file: string) => sources.find(source => source.file === file)!.text.split(/(?=<Segmented\s)/).slice(1).map(text => text.slice(0, text.indexOf('/>')))
+    expect(costly.map(([file, control]) => [file, control, tags(file).filter(tag => tag.includes(control)).map(tag => /\smanual\s/.test(tag))]))
+      .toEqual(costly.map(([file, control]) => [file, control, [true]]))
+  })
+  it('leaves the thick border of forced colors to a BigQuery session that holds something', () => {
+    const forced = rules.filter(rule => rule.at.join(' ') === '@media (forced-colors: active)').map(rule => ({ ...rule, parts: rule.selector.split(/,\s*/) }))
+    const system = (selector: string, property: string) => forced.filter(rule => rule.parts.includes(selector)).flatMap(rule => rule.declarations).find(declaration => declaration.property === property)?.value
+    const thick = ['.bigquery-session-chip', '.bigquery-session-popover', '.bigquery-session-chip[data-changed]', '.query-session-override'].map(selector => [system(selector, 'border-color'), system(selector, 'border-width')])
+    expect(thick).toEqual([['CanvasText', undefined], ['CanvasText', undefined], [undefined, '2px'], ['CanvasText', '2px']])
+    // A selector listed twice is two rules run together, the first one's declarations lost.
+    expect(rules.map(rule => rule.selector).filter(selector => { const parts = selectorParts(selector); return new Set(parts).size < parts.length })).toEqual([])
   })
   it('keeps the room of its bold label, so a pick moves nothing beside it', () => {
     const room = '.segmented-option[data-label]::after'

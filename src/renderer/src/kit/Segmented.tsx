@@ -42,7 +42,7 @@ interface Props extends Pick<AriaAttributes, 'aria-describedby' | 'aria-invalid'
   readonly onFocus?: () => void
   readonly dataSetting?: string
   readonly disabled?: boolean
-  /** The arrow keys only move focus, and Enter, Space or a click chooses: for a choice that writes files, asks a server or rebuilds the page. */
+  /** The arrow keys only move focus, and Enter, Space or a click chooses: for a choice that writes a project's files, goes back to a server or rebuilds a graph. */
   readonly manual?: boolean
   /** A choice is being applied: dimmed and unchangeable as when disabled, but focus stays where it is. */
   readonly busy?: boolean
