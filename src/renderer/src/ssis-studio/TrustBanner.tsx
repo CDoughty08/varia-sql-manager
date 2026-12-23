@@ -20,7 +20,7 @@ export default function TrustBanner({ compact = false, folderLabel, busy = false
         <strong>Restricted Mode</strong>
         <span>
           {compact
-            ? 'Builds, scripts, and local runs are blocked until this folder is trusted.'
+            ? 'Builds, runs, deployments, and connection tests are blocked until this folder is trusted.'
             : `Workspace "${folderLabel}" is untrusted. Viewing metadata is safe, while builds, C# script compilation, COM editors, local runs, and deployments stay disabled until you trust this folder.`}
         </span>
       </div>

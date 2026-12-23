@@ -241,7 +241,7 @@ describe('SSIS Cross-Platform Plugins (Phase 8E)', () => {
     }))
     expect(restrictedHtml).toContain('Restricted Mode — Plugin Execution')
     expect(restrictedHtml).toContain('Blocked (Restricted Mode)')
-    expect(restrictedHtml).toContain('Trust Workspace')
+    expect(restrictedHtml).toContain('Trust Folder')
 
     // Self-signed plugin renders warn badge without trusting attacker-chosen publisher name;
     // tampered plugin renders Blocked (Unverified) tool status.

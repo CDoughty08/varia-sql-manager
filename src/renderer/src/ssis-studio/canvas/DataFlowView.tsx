@@ -3172,7 +3172,7 @@ export default function DataFlowView({
           onClick={() => { void ssisStudio.trustWorkspace(packageGraph.projectId) }}
         >
           <Icon name="workspace-trusted" />
-          <span>Trust Workspace</span>
+          <span>Trust Folder</span>
         </button>
       </div>}
 

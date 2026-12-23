@@ -628,7 +628,10 @@ try {
   await expect(overview).toBeVisible({ timeout: 20_000 })
   await expect(overview.getByRole('heading', { level: 1 })).toHaveText('ContosoEtl')
   // Restricted Mode by default + non-blocking locked encrypted project beside loaded Clean-Git project.
-  await expect(overview.getByText('Restricted Mode', { exact: true }).first()).toBeVisible()
+  // Solution Explorer has the notice with the button; the Overview says it in one tile.
+  const trustTile = overview.getByRole('region', { name: 'Solution summary' })
+  await expect(trustTile.getByText('Restricted', { exact: true })).toBeVisible()
+  await expect(overview.getByRole('button', { name: /Trust Folder/ })).toHaveCount(0)
   const salesCard = overview.locator('article').filter({ hasText: 'SalesEtl' }).first()
   const encCard = overview.locator('article').filter({ hasText: 'project-sensitive-aes256' }).first()
   await expect(salesCard.getByText('Loaded', { exact: true })).toBeVisible()
@@ -680,10 +683,10 @@ try {
   await clickToClose(restrictedPluginsDialog.getByRole('button', { name: 'Close', exact: true }))
   await dialogClosed(restrictedPluginsWin, 'SSIS Cross-Platform Plugins')
 
-  // Workspace Trust toggle: Restricted Mode -> Trusted Workspace, after main has asked.
+  // Workspace Trust toggle: Restricted Mode -> Trusted, after main has asked.
   await answerNext('Trust Folder')
-  await overview.getByRole('button', { name: /Trust Folder/ }).first().click()
-  await expect(overview.getByText('Trusted Workspace', { exact: true })).toBeVisible()
+  await page.getByRole('region', { name: 'Workspace trust notice' }).getByRole('button', { name: 'Trust Folder', exact: true }).click()
+  await expect(trustTile.getByText('Trusted', { exact: true })).toBeVisible()
   expect((await questionsAsked()).join()).toMatch(/Do you trust the files/)
 
   // Verify SSIS Cross-Platform Plugins modal in Trusted Mode (Install enabled, no Restricted Mode banner).

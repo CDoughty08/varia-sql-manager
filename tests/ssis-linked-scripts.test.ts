@@ -920,7 +920,6 @@ describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTa
         {
           workbench: fixture as unknown as Workbench,
           children: createElement(SolutionExplorer, {
-            platform: 'win32',
             workspace,
             recent: [],
             vault: { available: false, entries: [] },

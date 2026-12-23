@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { act, createElement, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -13,6 +13,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { MenuTargetService, type SsisExplorerTarget } from '../src/renderer/src/menus/targets'
 import { registerSsisCanvasController, type SsisCanvasCommandHandler } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
+import { ssisHostStatusText } from '../src/renderer/src/ssis-studio/host-status'
 import SolutionExplorerPane, { type SolutionExplorerProps } from '../src/renderer/src/ssis-studio/explorer/SolutionExplorerPane'
 import { SsisDocumentService } from '../src/renderer/src/ssis-studio/SsisDocumentService'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
@@ -86,7 +87,6 @@ const blueprint: SsisBlueprintSummaryView = {
 
 function makeProps(overrides: Partial<SolutionExplorerProps> = {}): SolutionExplorerProps {
   return {
-    platform: 'win32',
     workspace: sampleWorkspace,
     recent: [],
     vault: { available: true, entries: [] },
@@ -167,8 +167,46 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
 
     const footer = host.querySelector('.explorer-footer')
     expect(footer).not.toBeNull()
-    expect(footer?.textContent).toContain('Varia.SsisHost · Standby')
-    expect(footer?.textContent).toContain('v16.0')
+    // What the tree holds; the status bar has the host's state.
+    expect(footer?.textContent).toBe('1 of 1 project loaded')
+  })
+
+  it('says Restricted Mode and offers Unlock once above a single solution, and on each root when several are open', () => {
+    const project = sampleWorkspace.projects[0]!
+    const restricted = (id: string, name: string): SsisWorkspaceSnapshot => ({
+      ...sampleWorkspace, solutionId: id, name, trusted: false, projects: [{ ...project, id: `${id}-p`, name: `${name}Secure`, state: 'locked' }]
+    })
+    const first = restricted('sln-1', 'Retail'), second = restricted('sln-2', 'Finance')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+    const render = (workspaces: readonly SsisWorkspaceSnapshot[]) => act(() => {
+      root.render(createElement(WorkbenchProvider, { workbench: makeMockWorkbench(), children: createElement(SolutionExplorerPane, makeProps({ workspace: first, workspaces, activeSolutionId: 'sln-1' })) }))
+    })
+    const count = (text: string) => host.textContent!.split(text).length - 1
+    const rootButtons = () => [...host.querySelectorAll('[data-ssis-node-kind="solution"] button')].map(b => b.getAttribute('aria-label') ?? b.getAttribute('title')).filter(label => /^Trust|locked/.test(label ?? ''))
+
+    render([first])
+    expect(count('Restricted Mode')).toBe(1)
+    expect([...host.querySelectorAll('button')].filter(b => /trust/i.test(b.textContent + (b.getAttribute('aria-label') ?? '')))).toHaveLength(1)
+    expect(rootButtons()).toEqual([])
+    expect(host.querySelector('.explorer-footer')?.textContent).toBe('0 of 1 project loaded')
+
+    render([first, second])
+    expect(rootButtons()).toEqual(['Trust Retail', '1 locked project — click to unlock', 'Trust Finance', '1 locked project — click to unlock'])
+  })
+
+  it('tells the SSIS host state in the status bar, failures and installed runtimes included', () => {
+    expect(ssisHostStatusText('win32', { supported: true, status: 'standby', installedBands: ['15.0', '16.0'] })).toEqual({ label: 'Varia.SsisHost · Standby', title: 'Installed SSIS runtimes: 15.0, 16.0' })
+    expect(ssisHostStatusText('win32', { supported: true, status: 'failed' }).label).toBe('Varia.SsisHost · Unavailable')
+    expect(ssisHostStatusText('linux', { supported: false, status: 'unsupported' }).label).toBe('Varia.Ssis.Core · Cross-Platform')
+  })
+
+  it('calls the trust action Trust Folder on every SSIS surface', () => {
+    const files = readdirSync('src/renderer/src/ssis-studio', { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.tsx'))
+    expect(files.length).toBeGreaterThan(50)
+    expect(files.filter(file => /Trust Workspace\b/.test(readFileSync(`src/renderer/src/ssis-studio/${file}`, 'utf8')))).toEqual([])
   })
 
   it('holds the rows of a solution whose shared scripts and blueprints are still loading, so they appear in place at once', () => {

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -546,6 +547,10 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     const passwordInput = host.querySelector<HTMLInputElement>('#ssis-cm-password')!
     expect(passwordInput.value).toBe('')
     expect(host.textContent).toContain('Password Stored')
+    // Plain words, without the names of Varia's own parts, and badges in the case they are written in.
+    expect(host.textContent).toContain('Saved passwords are never shown again. Enter a new one to replace it.')
+    expect(host.textContent + passwordInput.placeholder).not.toMatch(/ssisStudio|write-only|backend|secret slot/i)
+    expect(readFileSync('src/renderer/src/styles.css', 'utf8')).toMatch(/^\.ssis-pill \{[^}]*text-transform: none;/m)
 
     // Click existing fx chip -> invokes PR 2A expression hook.
     const fxChip = [...host.querySelectorAll<HTMLButtonElement>('button.ssis-fx-chip')][0]

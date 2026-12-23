@@ -109,6 +109,20 @@ describe('SSIS solution overview', () => {
     expect(document.activeElement).toBe(ui.cardButton('Secure', 'Load Project'))
   })
 
+  it('tells the folder\'s trust in its tile alone, so trusting it moves nothing on the page', () => {
+    const projects = [project('a', 'Sales', 'loaded')]
+    const ui = setup(solution(projects, false))
+    const main = ui.host.querySelector('main')!
+    const shape = () => [...main.querySelectorAll('*')].map(item => item.tagName).join()
+    const before = shape()
+    expect(main.textContent!.match(/Restricted/g)).toHaveLength(1)
+    expect(ui.host.querySelector('[aria-label="Solution summary"]')?.textContent).toContain('Workspace TrustRestricted')
+    expect(ui.host.querySelector('[aria-label="Workspace trust notice"]')).toBeNull()
+    ui.publish(solution(projects))
+    expect(main.textContent!.match(/Trusted/g)).toHaveLength(1)
+    expect(shape()).toBe(before)
+  })
+
   it('fills one button at most: Build & Deploy, and not while the folder is restricted', () => {
     const projects = [project('a', 'Sales', 'loaded'), project('b', 'Secure', 'locked'), project('c', 'Old', 'unloaded')]
     const ui = setup(solution(projects))

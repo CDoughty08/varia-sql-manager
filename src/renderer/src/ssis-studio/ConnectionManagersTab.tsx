@@ -202,7 +202,7 @@ export default function ConnectionManagersTab({
       <span>Restricted Mode: Test Connection is disabled until this workspace folder is trusted.</span>
       <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => onTrustWorkspace(project?.id)}>
         <Icon name="workspace-trusted" />
-        <span>Trust Workspace</span>
+        <span>Trust Folder</span>
       </button>
     </div>}
 

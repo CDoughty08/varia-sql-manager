@@ -779,17 +779,17 @@ export default function ConnectionManagerEditor({
           </div>
         </div>}
 
-        {/* Write-Only Password Section */}
+        {/* Password: write-only, so a saved one is never read back */}
         {showPasswordRow && <div className="ssis-cm-section">
           <div className="ssis-cm-section-hdr">
-            <span>Credentials (Write-Only)</span>
+            <span>Credentials</span>
             {effectiveHasPassword
               ? <span className="ssis-pill ok"><Icon name="lock" /><span>Password Stored</span></span>
               : <span className="ssis-pill neutral">No Password</span>}
           </div>
           <div className="ssis-form-field">
             <label htmlFor="ssis-cm-password">
-              {hadStoredPassword && !clearPassword ? 'Replace stored password (leave blank to preserve)' : 'Password'}
+              {hadStoredPassword && !clearPassword ? 'New password' : 'Password'}
             </label>
             <div className="ssis-password-row">
               <input
@@ -799,7 +799,7 @@ export default function ConnectionManagerEditor({
                 disabled={saving}
                 autoComplete="new-password"
                 spellCheck={false}
-                placeholder={hadStoredPassword && !clearPassword ? 'Stored in backend memory — enter new password to replace' : 'Enter password (write-only)'}
+                placeholder={hadStoredPassword && !clearPassword ? 'Leave blank to keep the saved password' : 'Enter password'}
                 onChange={event => {
                   setPasswordInput(event.target.value)
                   if (event.target.value.length > 0) setClearPassword(false)
@@ -829,7 +829,7 @@ export default function ConnectionManagerEditor({
               </button>}
             </div>
             <p className="field-note">
-              Existing passwords are never sent back to the UI. New passwords travel exclusively over Varia&apos;s write-only secret slot (<code>ssisStudio.setSecret</code>).
+              Saved passwords are never shown again. Enter a new one to replace it.
             </p>
           </div>
         </div>}

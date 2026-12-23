@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import type {
-  SsisHostStatusView,
+  SsisProjectSummary,
   SsisRecentView,
   SsisScriptNode,
   SsisVaultListResult,
@@ -8,7 +8,6 @@ import type {
 } from '../../../../shared/ssis-studio/contracts'
 import type { SsisSharedScriptIndexEntry } from '../../../../shared/ssis-studio/scripts'
 import type { SsisBlueprintSummaryView } from '../../../../shared/ssis-studio/blueprints'
-import type { Platform } from '../../../../shared/commands/keybindings'
 import type { IconId } from '../../../../shared/icons'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
@@ -20,7 +19,6 @@ import SolutionFavoritesBand from './SolutionFavoritesBand'
 import SolutionTree from './SolutionTree'
 
 export interface SolutionExplorerProps {
-  readonly platform: Platform
   readonly workspace: SsisWorkspaceSnapshot
   readonly workspaces?: readonly SsisWorkspaceSnapshot[]
   readonly activeSolutionId?: string | null
@@ -61,23 +59,11 @@ export interface SolutionExplorerProps {
   readonly onCheckBlueprintUpdates?: (filter?: { readonly packageId?: string; readonly blueprintName?: string; readonly solutionId?: string }) => void
 }
 
-function hostFooterText(platform: Platform, hostState: SsisHostStatusView): { readonly label: string; readonly meta: string } {
-  if (platform !== 'win32' || !hostState.supported) {
-    return { label: 'Varia.Ssis.Core · Ready', meta: 'net11' }
-  }
-  const statusLabel = hostState.status === 'ready'
-    ? 'Ready'
-    : hostState.status === 'starting'
-      ? 'Starting'
-      : hostState.status === 'failed'
-        ? 'Unavailable'
-        : 'Standby'
-  const meta = hostState.installedBands?.length
-    ? `v${hostState.installedBands.join('/')}`
-    : hostState.status === 'standby'
-      ? '0 MB'
-      : 'net48'
-  return { label: `Varia.SsisHost · ${statusLabel}`, meta }
+/** What the tree holds. The SSIS host's state is the status bar's to tell. */
+function footerText(workspaces: readonly SsisWorkspaceSnapshot[], projects: readonly SsisProjectSummary[]): string {
+  if (workspaces.length === 0) return 'No solution open'
+  if (projects.length === 0) return workspaces.every(w => w.kind === 'standalone') ? 'Standalone package' : 'No projects'
+  return `${projects.filter(p => p.state === 'loaded').length} of ${projects.length} ${projects.length === 1 ? 'project' : 'projects'} loaded`
 }
 
 function recentIcon(kind: SsisRecentView['kind']): IconId {
@@ -92,7 +78,6 @@ function recentIcon(kind: SsisRecentView['kind']): IconId {
  * filter bar, multi-root ARIA `SolutionTree`, and shared `.explorer-footer`.
  */
 export default function SolutionExplorerPane({
-  platform,
   workspace,
   workspaces: workspacesProp,
   activeSolutionId,
@@ -148,7 +133,6 @@ export default function SolutionExplorerPane({
       ?? openWorkspaces.find(w => !w.trusted),
     [openWorkspaces, activeSolutionId]
   )
-  const footer = hostFooterText(platform, workspace.hostState)
 
   const anyLoaded = allProjects.some(p => p.state === 'loaded')
   const secondaryTools = <div className="explorer-toolbar explorer-inline-toolbar ssis-pane-actions" role="toolbar" aria-label="Solution Explorer actions">
@@ -333,10 +317,8 @@ export default function SolutionExplorerPane({
     </>}
 
     <div className="explorer-footer">
-      <span className="ssis-pane-footer-label">{footer.label}</span>
-      <span className="explorer-servers ssis-pane-footer-meta">
-        {openWorkspaces.length > 1 ? `${openWorkspaces.length} solutions · ${footer.meta}` : footer.meta}
-      </span>
+      <span className="ssis-pane-footer-label">{restoringWorkspaceName && !hasWorkspace ? 'Restoring…' : footerText(openWorkspaces, allProjects)}</span>
+      {openWorkspaces.length > 1 && <span className="explorer-servers ssis-pane-footer-meta">{openWorkspaces.length} solutions</span>}
     </div>
   </aside>
 }

@@ -7,7 +7,6 @@ import ConnectionManagersTray from './ConnectionManagersTray'
 import { activeWorkspacesFromSnapshot, solutionById, solutionDisplayName } from './services/workspace-collection'
 import type { SsisSolutionAppearanceTarget } from './services/types'
 import { sortSsisByName } from './sort'
-import TrustBanner from './TrustBanner'
 
 export interface SolutionOverviewTabProps {
   readonly solutionId?: string
@@ -253,10 +252,6 @@ export default function SolutionOverviewTab({
                   {workspace.alias && workspace.alias.trim() && workspace.alias.trim() !== workspace.name && (
                     <span className="ssis-pill neutral" title={`Original file: ${workspace.name}`}>{workspace.name}</span>
                   )}
-                  <span className={`ssis-pill ${workspace.trusted ? 'ok' : 'warn'}`}>
-                    <Icon name={workspace.trusted ? 'workspace-trusted' : 'warning'} />
-                    <span>{workspace.trusted ? 'Trusted Workspace' : 'Restricted Mode'}</span>
-                  </span>
                   {workspace.format && <span className="ssis-pill neutral">.{workspace.format}</span>}
                 </div>
                 <p className="ssis-overview-location">{workspace.displayLocation}</p>
@@ -333,12 +328,6 @@ export default function SolutionOverviewTab({
               </button>
             </div>
           </header>
-
-          {!workspace.trusted && <TrustBanner
-            folderLabel={displayName}
-            busy={busy}
-            onTrust={() => onTrustWorkspace(solId ? { solutionId: solId } : undefined)}
-          />}
 
           <section className="ssis-overview-metrics" aria-label="Solution summary">
             <div className="ssis-metric-card">

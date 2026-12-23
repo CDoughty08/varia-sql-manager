@@ -588,7 +588,6 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     const fixture = workbenchFixture()
     const ws = makeWorkspace()
     const makeProps = (filter = '') => ({
-      platform: 'win32' as const,
       workspace: ws,
       recent: [],
       vault: { available: true, entries: [] },

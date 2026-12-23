@@ -411,7 +411,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       root.render(createElement(WorkbenchProvider, {
         workbench: makeMockWorkbench('dark'),
         children: createElement(SolutionExplorerPane, {
-          platform: 'win32',
           workspace: solA,
           workspaces: [solA, solB],
           activeSolutionId: 'sln-a',
@@ -472,7 +471,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       root.render(createElement(WorkbenchProvider, {
         workbench: makeMockWorkbench('dark'),
         children: createElement(SolutionExplorerPane, {
-          platform: 'win32',
           workspace: prodOpen,
           workspaces: [prodOpen],
           activeSolutionId: 'sln-prod',
@@ -540,7 +538,6 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
     const onCloseSolution = vi.fn()
 
     const props: SolutionExplorerProps = {
-      platform: 'win32',
       workspace: solA,
       workspaces: [solA, solB],
       activeSolutionId: 'sln-a',

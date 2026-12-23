@@ -344,7 +344,6 @@ describe('SSIS Studio large-project startup & load performance', () => {
         workbench: fixture as unknown as Workbench,
         children: createElement('div', null,
           createElement(SolutionExplorer, {
-            platform: 'win32',
             workspace: emptyWs,
             recent: [],
             vault: { available: true, entries: [] },

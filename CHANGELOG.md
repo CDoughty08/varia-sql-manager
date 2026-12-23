@@ -76,6 +76,8 @@
 - **SSIS errors no longer push the page down:** Errors in SSIS Solution Explorer and Connection Managers show as notifications. A package name that is taken is explained only in the name dialog, and the message goes away as you type.
 - **Solutions open in one step:** The SSIS solution tree appears complete instead of jumping as shared scripts and blueprints arrive, and connection managers are only reported missing once they have been read.
 - **Properties and Column Lineage name their package:** Column Lineage shows which package it describes, and Properties does when that package is not the one in front, including when it is open in another window.
+- **Restricted Mode is said once:** Solution Explorer has the notice with the Trust Folder button, the status bar repeats it, and the solution overview shows it only in its Workspace Trust tile. The button is called Trust Folder everywhere, and Solution Explorer's footer now counts loaded projects while the status bar shows the SSIS host, including when it is unavailable.
+- **Plain words in the SSIS connection editor:** The password note and hints say what happens to a saved password, and badges in section headings are no longer in capitals.
 - **Honest SSIS start page:** The start page no longer shows the .NET SDK and the SSIS runtime as ready without having looked for them.
 
 <!-- ui-fixes:ssisdesign -->

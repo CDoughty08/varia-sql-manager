@@ -461,7 +461,6 @@ describe('PR 6B UI — Solution Library Toolboxes, SolutionExplorer Blueprints &
     const host = mount(createElement(WorkbenchProvider, {
       workbench: fixture as unknown as Workbench,
       children: createElement(SolutionExplorer, {
-        platform: 'win32',
         workspace,
         recent: [],
         vault: { available: true, entries: [] },
@@ -884,7 +883,6 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
     const host = mount(createElement(WorkbenchProvider, {
       workbench: fixture as unknown as Workbench,
       children: createElement(SolutionExplorer, {
-        platform: 'win32',
         workspace,
         recent: [],
         vault: { available: true, entries: [] },

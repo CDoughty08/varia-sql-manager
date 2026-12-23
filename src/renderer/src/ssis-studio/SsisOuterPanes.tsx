@@ -12,7 +12,7 @@ import VariablesDock from './VariablesDock'
 
 export function SsisExplorerPane({ recent }: { readonly recent: readonly SsisRecentView[] }) {
   const shell = useContext(SsisShellActionsContext)!
-  const { platform, ssisStudio } = useWorkbench()
+  const { ssisStudio } = useWorkbench()
   const workspace = useServiceSelector(ssisStudio, s => s.workspace)
   const workspaces = useServiceSelector(ssisStudio, activeWorkspacesFromSnapshot)
   const activeSolutionId = useServiceSelector(ssisStudio, s => s.activeSolutionId)
@@ -28,7 +28,6 @@ export function SsisExplorerPane({ recent }: { readonly recent: readonly SsisRec
   const handleOpenNode = useCallback((key: string) => ssisStudio.openNode(key), [ssisStudio])
   const handleCheckBlueprintUpdates = useCallback((f?: Parameters<typeof ssisStudio.openBlueprintUpdateModal>[0]) => ssisStudio.openBlueprintUpdateModal(f), [ssisStudio])
   return <SolutionExplorer
-    platform={platform}
     workspace={workspace}
     workspaces={workspaces}
     activeSolutionId={activeSolutionId}

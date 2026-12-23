@@ -136,10 +136,11 @@ export default function SolutionRootHeader({
           <Icon name="close" />
         </button>}
       </span>
-      {!workspace.trusted && onTrustSolution && <button
+      {/* With one solution open, the notices above the tree already say this and carry the buttons. */}
+      {multiRoot && !workspace.trusted && onTrustSolution && <button
         type="button"
         className="ui-button icon-button ssis-sol-root-act ssis-sol-untrusted-act"
-        title="Restricted Mode (Untrusted) — click to trust folder…"
+        title="Restricted Mode — Trust Folder…"
         aria-label={`Trust ${displayName}`}
         disabled={busy}
         onClick={event => { event.stopPropagation(); onTrustSolution(solId) }}
@@ -149,7 +150,7 @@ export default function SolutionRootHeader({
       {workspace.trusted && <span className="ssis-sol-trust-ico" title="Trusted workspace folder" aria-hidden="true">
         <Icon name="workspace-trusted" />
       </span>}
-      {lockedProjects.length > 0 && onUnlockFirstLocked && <button
+      {multiRoot && lockedProjects.length > 0 && onUnlockFirstLocked && <button
         type="button"
         className="ssis-inline-pill is-neutral"
         title={`${lockedProjects.length} locked ${lockedProjects.length === 1 ? 'project' : 'projects'} — click to unlock`}

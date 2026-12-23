@@ -153,7 +153,6 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
       {
         workbench: fixture as unknown as Workbench,
         children: createElement(SolutionExplorer, {
-          platform: 'win32',
           workspace: sampleWorkspace,
           recent: [],
           vault: sampleVault,

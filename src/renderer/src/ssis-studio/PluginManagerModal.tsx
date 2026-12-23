@@ -258,7 +258,7 @@ export default function PluginManagerModal({
             onClick={onTrustWorkspace}
           >
             <Icon name="workspace-trusted" />
-            <span>Trust Workspace</span>
+            <span>Trust Folder</span>
           </button>}
         </div>}
 

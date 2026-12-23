@@ -225,7 +225,7 @@ export default function ConnectionManagersTray({
                 <span>{primaryExpr ? primaryExpr.name : 'Expr'}</span>
               </button>
 
-              {conn.hasPassword && <span className="ssis-cm-secret-badge" title="Password stored write-only (never exposed to renderer)">
+              {conn.hasPassword && <span className="ssis-cm-secret-badge" title="Password stored. It is never shown again.">
                 <Icon name="lock" />
               </span>}
 

@@ -795,7 +795,7 @@ export default function PortabilityDrawer({
               onClick={() => { void handleApplyMigration() }}
             >
               <Icon name={migrationApplying ? 'loading' : workspaceTrusted ? 'check' : 'lock'} spin={migrationApplying} />
-              <span>{migrationApplying ? 'Applying Migration...' : workspaceTrusted ? 'Apply Tier B Migration' : 'Trust Workspace to Apply'}</span>
+              <span>{migrationApplying ? 'Applying Migration...' : workspaceTrusted ? 'Apply Tier B Migration' : 'Trust Folder to Apply'}</span>
             </button>
           </div>
         </div>

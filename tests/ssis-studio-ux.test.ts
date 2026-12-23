@@ -135,7 +135,6 @@ describe('SSIS Studio lexicographical project and package ordering', () => {
     const { host } = mount(createElement(WorkbenchProvider, {
       workbench: fixture as unknown as Workbench,
       children: createElement(SolutionExplorer, {
-        platform: 'win32',
         workspace: sampleWorkspace,
         recent: [],
         vault: { available: true, entries: [] },
