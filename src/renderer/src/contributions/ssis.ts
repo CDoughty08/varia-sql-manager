@@ -108,6 +108,9 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
       if (!id) return
       if (action === 'addReference') ssisProperties.openAddReference(id)
       else ssisProperties.askRemoveReference(id)
+      // From the palette, focus is wherever it was before: the document shows the form or question with focus in it.
+      documents.activate(id)
+      documents.focusActive()
     }
   })
   const registrations = [

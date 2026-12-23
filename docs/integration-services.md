@@ -56,8 +56,11 @@ T-SQL **Script** drawer):
 - **Execution options**: pick a project **Environment** reference (previewing environment variable values from the catalog),
   save/load/delete **Presets ▾** (persisted atomically to `<userData>/ssis-execute-presets.json` with zero plaintext secrets — sensitive parameters and secret-bearing tokens across both parameter overrides including `CM.*` and property overrides are never written to disk, and missing secrets are highlighted inline before execution), toggle **32-bit runtime** (`@use32bitruntime`), and choose whether to **Open live run monitor after starting**.
 - **Parameters** & **Connection Managers**: `CM.<Manager>.<Property>` parameters are grouped into a master-detail Connection
-  Managers tab while regular project and package parameters stay searchable with an **Overridden only** filter, missing-required
-  validation, sensitive value masking, and per-row **Reset**.
+  Managers tab while regular project and package parameters stay searchable with an **Overridden only** filter, sensitive value
+  masking, and per-row **Reset**.
+- **Missing values**: while a required parameter or a preset's secret has no value, the header shows how many are missing.
+  Choose it for the list, and choose a name to go to its field, whichever tab, filter or connection manager hides it. In a
+  short document the whole page scrolls, so the table keeps room for a few rows.
 - **Advanced**: set **Logging level** (including **Custom** levels read from `catalog.customized_logging_levels`), **Memory
   dumps** (`DUMP_ON_ERROR`, `DUMP_ON_EVENT` + `DUMP_EVENT_CODE`), **Scale Out** (`@runinscaleout`, retry count; runs on any
   available enabled worker), and arbitrary **Property overrides** (`catalog.set_execution_property_override_value`).
@@ -245,10 +248,17 @@ unquoted `<sensitive value>` placeholders and never echoes sensitive values:
 - **Project & Package Properties › Parameters**: **Edit binding…** and **Reset to default** bind any project (`object_type = 20`)
   or package (`object_type = 30`) parameter to its design default (`clearObjectParameterValue`), a typed literal (`'V'`), or a
   referenced environment variable (`'R'`) via `setObjectParameterValue`, converting typed values to the exact CLR / `sql_variant`
-  types SSISDB expects.
+  types SSISDB expects. **Reset to default**, and applying **Design default** in **Edit binding…**, ask first when they would
+  erase a stored sensitive value, which SSISDB never returns.
 - Box-server SQL Server logins remain blocked before connecting (`WINDOWS_AUTH_REQUIRED`, error 27123), while Azure SQL
   Database (`EngineEdition = 5`) and Azure SQL Managed Instance (`EngineEdition = 8`) hosting an Azure-SSIS integration
   runtime remain permitted.
+
+Each command opens its form below the toolbar with the first field focused, also when Object Explorer or the command palette
+runs it, unless you have gone elsewhere while the page was read. Choosing the command again goes back to that field with what
+you typed, also while another section of the page has a form open; choosing it for another variable or parameter starts over.
+Enter submits the form (one still held from opening it does not) and Escape closes it, back to its button. Questions (delete,
+remove, reset) open with **Cancel** focused.
 
 ## Execution comparison and SSIS Studio deep link
 
@@ -743,6 +753,8 @@ uses has no variable of that name.
 #### Create Catalog
 
 Create Catalog does what SSMS 22's `Catalog.Create` does (read from its object model), on a write connection of its own in `master`.
+A password it cannot use is marked and focused, with the reason beside **OK**; the dialog keeps one size from its first read to its
+last answer.
 Its dialog first reads `ssis.catalogSetup` on the SSIS read pool, and the write reads the same again before its first step:
 sysadmin, whether the catalog's database exists, `clr enabled` in use and `scan for startup procs` (SSMS's default for the startup
 procedure), the Integration Services folder from the registry value

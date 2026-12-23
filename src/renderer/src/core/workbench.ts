@@ -151,7 +151,7 @@ import { actionsContribution } from '../contributions/actions'
 import { designerContribution } from '../contributions/designer'
 import { notificationsContribution } from '../contributions/notifications'
 import { TableDesignerService } from '../designer/TableDesignerService'
-import { ssisFocuser } from '../ssis/focus'
+import { ssisFocuser, type SsisFocusHost } from '../ssis/focus'
 import { SsisPropertiesService } from '../ssis/SsisPropertiesService'
 import { CatalogPropertiesService } from '../ssis/CatalogPropertiesService'
 import { ssisContribution } from '../contributions/ssis'
@@ -872,10 +872,14 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   // Focus goes to the document's current section in its list, else to its first button (Refresh), once its first read
   // has drawn them.
-  const ssisFocus = ssisFocuser({ get: id => ssisProperties.get(id), subscribe: listener => ssisProperties.subscribe(listener) }, {
-    root: id => findInWindows(`[data-ssis-document="${CSS.escape(id)}"]`), activeElement: () => windows.activeElement(), body: () => windows.activeDocument()?.body ?? document.body,
-    focusHeld, frame
+  const ssisFocusHost = (attribute: string): SsisFocusHost => ({
+    root: id => findInWindows(`[${attribute}="${CSS.escape(id)}"]`), activeElement: () => windows.activeElement(), body: () => windows.activeDocument()?.body ?? document.body,
+    focusHeld, input: () => windows.inputRevision, frame
   })
+  const ssisFocus = ssisFocuser({ get: id => ssisProperties.get(id), subscribe: listener => ssisProperties.subscribe(listener) }, ssisFocusHost('data-ssis-document'))
+  const ssisCatalogFocus = ssisFocuser({
+    get: id => { const state = ssisCatalogProperties.get(id); return state && { loading: state.phase === 'loading' } }, subscribe: listener => ssisCatalogProperties.subscribe(listener)
+  }, ssisFocusHost('data-ssis-catalog'))
   const ssisProperties = new SsisPropertiesService({
     api, documents, files, connections, targetIdOf,
     notify: toast => { notifications.notify(toast) },
@@ -890,7 +894,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     notify: toast => { notifications.notify(toast) },
     refreshExplorer: connectionId => ssisTree.reload(connectionId, catalogFingerprints.filter(fp => fp.id === 'folders')),
     focusEditor: () => focusLater(() => documents.focusActive()),
-    focus: id => focusLater(() => findInWindows(`[data-ssis-catalog="${CSS.escape(id)}"] .document-nav-item[tabindex="0"], [data-ssis-catalog="${CSS.escape(id)}"] .document-actions button:not(:disabled)`)?.focus())
+    focus: id => ssisCatalogFocus.focus(id)
   })
   const properties = new DatabasePropertiesService({
     api, documents, files, connections, explorer, targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()), close: id => { void files.close(id) },
@@ -1687,6 +1691,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       // Before the documents: its prompts resolve as Cancel and its requests are cancelled while their tabs still exist.
       designers.dispose()
       ssisFocus.dispose()
+      ssisCatalogFocus.dispose()
       ssisProperties.dispose()
       ssisExecute.dispose()
       ssisCatalogProperties.dispose()

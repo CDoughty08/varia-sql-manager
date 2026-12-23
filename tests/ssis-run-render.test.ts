@@ -5,6 +5,7 @@ import { afterEach, expect, it } from 'vitest'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import SsisOperations from '../src/renderer/src/ssis/SsisOperations'
+import type { FakeLiveHandle } from './fixtures/live-handle'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -45,6 +46,18 @@ it('shows the fixed owner in Operations and lets Focus run activate it', async (
   expect(focus).toBeDefined()
   await act(async () => focus!.click())
   expect(documents.active?.id).toBe(fixed)
+})
+
+it('offers Refresh, the header\'s word, above operations whose read keeps failing', async () => {
+  const { operations, live, host, mount } = setup()
+  const id = operations.open('source', 'operations')
+  await mount([id])
+  const handle = live.handles.at(-1) as FakeLiveHandle
+  await act(async () => handle.set({ status: 'live', probes: { 'ssis.operations.list': { state: 'failing', intervalMs: 2000, effectiveIntervalMs: 2000, error: { probe: 'ssis.operations.list', code: 'TIMEOUT', message: 'The catalog did not answer in time.', retryInMs: 1000, terminal: false } } } }))
+  const banner = host.querySelector('.inline-error')!
+  expect(banner.textContent).toContain('The catalog did not answer in time.')
+  expect([...banner.querySelectorAll('button')].map(button => button.textContent)).toContain('Refresh')
+  expect(banner.textContent).not.toContain('Retry')
 })
 
 it('limits renders to the changed document when patching a tab or refreshing its place', async () => {
