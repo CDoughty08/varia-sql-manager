@@ -2416,7 +2416,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .messages-strip { position: relative; display: flex; flex: 0 0 auto; flex-direction: column; min-height: 0; max-height: 40%; border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
 .messages-strip-toggle { display: flex; flex-shrink: 0; align-items: center; gap: 2px; height: 26px; box-sizing: border-box; padding: 0 8px 0 2px; border-radius: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); text-align: left; white-space: nowrap; }
 /* Over the strip's top border, as a drawer's divider is over its side, so opening the strip moves nothing for it. */
-.messages-strip > .messages-strip-sash { position: absolute; top: -3px; left: 0; right: 0; margin: 0; }
+.messages-strip > .messages-strip-sash { position: absolute; top: -1px; left: 0; right: 0; }
 /* A closed strip shows the first error, so it can be read whatever the pane's height. */
 .messages-strip-error { flex: 1; min-width: 0; margin-left: 8px; overflow: hidden; text-overflow: ellipsis; color: var(--varia-errorForeground); }
 .messages-strip-name { color: var(--varia-foreground); font-size: var(--varia-size-sm); font-weight: 600; }

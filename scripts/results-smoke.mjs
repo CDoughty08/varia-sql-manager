@@ -812,6 +812,8 @@ try {
     const automatic = await strip()
     expect((await stripValues(page)).now).toBe(automatic)
     expect(await messagesStrip(page).evaluate(line => line.offsetTop)).toBe(0)
+    // The divider's 1 px line covers the strip's top border: its 5 px start 2 px above it.
+    expect(await messagesSash(page).evaluate(sash => sash.getBoundingClientRect().top - sash.parentElement.getBoundingClientRect().top)).toBeCloseTo(-2, 1)
     const logLines = () => messageLines(page).evaluateAll(lines => lines.filter(line => line.textContent.trim()).length)
     const fewLines = await logLines()
     await dragStrip(page, 2000)

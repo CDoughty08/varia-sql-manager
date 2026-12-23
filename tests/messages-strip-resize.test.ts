@@ -104,21 +104,22 @@ describe('the room of an open Messages strip', () => {
     const floor = minGridHeight(scrollbarSize())
     const tab = { sets: [], settled: new Map() }
     const sets = [1, 2, 3].map(n => ({ key: 'k' + n, descriptor: descriptor(n) })) as unknown as Parameters<typeof stackRoom>[0]['sets']
-    expect(stackRoom({ ...tab, sets }, new Set())).toEqual({ need: 3 * floor + 2 * g.splitter, least: floor })
+    expect(stackRoom({ ...tab, sets }, new Set())).toEqual({ need: 3 * floor + 2 * g.splitter, least: floor + g.stripHeight })
     expect(stackNeed({ ...tab, sets }, new Set())).toBe(3 * floor + 2 * g.splitter)
-    expect(stackRoom({ ...tab, sets: sets.slice(0, 1) }, new Set())).toEqual({ need: floor, least: floor })
-    expect(stackRoom({ ...tab, sets }, new Set(sets.map(entry => entry.key))).least).toBe(g.captionHeight)
+    expect(stackRoom({ ...tab, sets: sets.slice(0, 1) }, new Set())).toEqual({ need: floor, least: floor + g.stripHeight })
+    expect(stackRoom({ ...tab, sets }, new Set(sets.map(entry => entry.key))).least).toBe(g.captionHeight + g.stripHeight)
     expect(stackRoom(tab, new Set())).toEqual({ need: 0, least: 0 })
     // A lone result with few rows needs less to show them, but a stack that short would drop its caption.
     const one = { sets: sets.slice(0, 1), settled: new Map([[setKey(sets[0].descriptor), { rows: 1, strip: false }]]) }
     expect(stackRoom(one, new Set()).need).toBeLessThan(floor)
-    expect(stackRoom(one, new Set()).least).toBe(floor)
-    // A cut-off result says so under its rows, which is more than the floor holds.
-    const cut = { ...one, settled: new Map([[setKey(sets[0].descriptor), { rows: 900, strip: true }]]) }
-    expect([stackRoom(cut, new Set()).least, stackRoom(cut, new Set()).need]).toEqual([floor + g.stripHeight, floor])
+    expect(stackRoom(one, new Set()).least).toBe(floor + g.stripHeight)
+    // A lone comparison has its toolbar too. Among others its floor holds it, whatever the stack's height.
+    const compared = [{ ...sets[0], descriptor: { ...sets[0].descriptor, kind: 'diff' as const } }, ...sets.slice(1)]
+    expect(stackRoom({ ...tab, sets: compared.slice(0, 1) }, new Set())).toEqual({ need: floor, least: floor + g.stripHeight + g.comparisonBarHeight })
+    expect(stackRoom({ ...tab, sets: compared }, new Set()).least).toBe(floor + g.stripHeight)
   })
   it('leaves an open multi-server Summary band its room too', () => {
-    const floor = minGridHeight(scrollbarSize())
+    const floor = minGridHeight(scrollbarSize()) + g.stripHeight
     const tab = { sets: [{ key: 'k', descriptor: descriptor(1) }], settled: new Map(), multi: { mode: 'fireAndForget', targets: [{}, {}] } } as unknown as Parameters<typeof stackRoom>[0]
     expect(stackRoom(tab, new Set()).least).toBe(multiStackHeaderHeight + floor)
     const { least: open, need } = stackRoom(tab, new Set(), undefined, true)
@@ -186,7 +187,7 @@ describe('the Messages strip', () => {
     })
     const pane = f.mount(id), band = () => pane.host.querySelector<HTMLButtonElement>('.rs-multi-summary-toggle')!
     const grid = () => pane.host.querySelector<HTMLElement>('[data-result-grid]')
-    const floor = minGridHeight(scrollbarSize())
+    const floor = minGridHeight(scrollbarSize()) + g.stripHeight
     expect(pane.values()[2]).toBe(600 - floor - multiStackHeaderHeight)
     act(() => band().click())
     expect(pane.values()[2]).toBeLessThan(600 - floor - multiStackHeaderHeight)

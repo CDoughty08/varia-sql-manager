@@ -193,10 +193,9 @@ describe('results as tabs', () => {
     expect(tabsFold(tabsNeed({ ...tab, settled }), scrollbarSize(), false)).toBe('none')
     const empty = tabsLeast({ ...tab, settled })
     expect(tabsFold(empty, scrollbarSize(), false)).toBeUndefined()
-    // A cut-off comparison shows its toolbar and that strip around the same rows.
-    const cut = { ...tab.sets[0], descriptor: { ...tab.sets[0].descriptor, kind: 'diff' as const } }
-    settled.set(`${cut.descriptor.generation}:${cut.descriptor.resultId}`, { rows: 900, strip: true })
-    expect(tabsLeast({ ...tab, sets: [cut, ...tab.sets.slice(1)], settled })).toBe(empty + g.stripHeight + g.comparisonBarHeight)
+    // A comparison shows its toolbar over the same rows.
+    const compared = { ...tab.sets[0], descriptor: { ...tab.sets[0].descriptor, kind: 'diff' as const } }
+    expect(tabsLeast({ ...tab, sets: [compared, ...tab.sets.slice(1)], settled })).toBe(empty + g.comparisonBarHeight)
     // Result 3 has a Pivot, and diff is a comparison: both render .rt-views and need both tab rows.
     expect(tabsNeed({ ...tab, focused: three })).toBe(g.resultTabsHeight + g.viewTabsHeight + floor)
     expect(tabsNeed({ ...tab, focused: diff })).toBe(g.resultTabsHeight + g.viewTabsHeight + floor)

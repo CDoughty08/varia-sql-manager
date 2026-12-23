@@ -8,7 +8,7 @@ import { isElement, pendingFocusedWindow } from '../core/focus'
 import { observeResize, windows } from '../core/windows'
 import { gridLimits as g } from './constants'
 import ResultGrid from './ResultGrid'
-import { batchText, EntryNoticeBars, entryNoticesHeight, entryTotalBatches, FilterChips, gridBarsHeight, multiSummaryMinHeight, PivotMark, scrollbarSize, settledContent } from './ResultsStack'
+import { batchText, EntryNoticeBars, entryNoticesHeight, entryTotalBatches, FilterChips, multiSummaryMinHeight, PivotMark, scrollbarSize, settledContent } from './ResultsStack'
 import { minGridHeight } from './stack'
 import { visibleColumnCount } from './hidden-columns'
 import { groupView, pickerRequests, selectedEntry, selectedGroup, selectedItem, topItems, type TopItem } from './result-picker'
@@ -129,12 +129,11 @@ export function tabsNeed(tab: Pick<TabResults, 'sets' | 'settled' | 'focused'> &
   return g.resultTabsHeight + viewBar + Math.min(minHeight, content ?? minHeight)
 }
 
-/** The least the Tabs layout stays usable in: its rows of tabs over a grid at its minimum height, however few rows it has. In
- *  less, an empty result's tabs would fold away. */
-export function tabsLeast(tab: Parameters<typeof tabsNeed>[0]): number {
-  const entry = isSummaryActive(tab) ? undefined : selectedEntry(tab)
-  return tabsNeed({ ...tab, settled: new Map() }) + (entry ? gridBarsHeight(tab, entry) : 0)
-}
+/** The least the Tabs layout stays usable in: its rows of tabs over a grid at its minimum height, however few rows it has (in
+ *  less, an empty result's tabs would fold away). That height counts a caption Tabs does not draw, which leaves room for a
+ *  grid's strip, but not for a comparison's toolbar. */
+export const tabsLeast = (tab: Parameters<typeof tabsNeed>[0]): number =>
+  tabsNeed({ ...tab, settled: new Map() }) + (selectedEntry(tab)?.descriptor.kind === 'diff' ? g.comparisonBarHeight : 0)
 
 /**
  * How the Tabs layout folds its rows of tabs in a short pane, so the grid keeps room for its header, two rows, and any

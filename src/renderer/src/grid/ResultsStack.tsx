@@ -67,10 +67,6 @@ export function entryNoticesHeight(tab: Partial<Pick<TabResults, 'multi' | 'sets
   return entry ? entryNotices(tab, entry).length * multiNoticeHeight : 0
 }
 
-/** Height (px) of what a result's own grid shows around its rows: a comparison's toolbar, and the strip under a cut-off result. */
-export const gridBarsHeight = (tab: Pick<TabResults, 'settled'>, entry: ResultSetEntry): number =>
-  (tab.settled.get(setKey(entry.descriptor))?.strip ? g.stripHeight : 0) + (entry.descriptor.kind === 'diff' ? g.comparisonBarHeight : 0)
-
 /** Renders the notice strip(s) above a multi-server result grid, including Rebuild / Close actions for stale Combined views. */
 export const EntryNoticeBars = memo(function EntryNoticeBars({ tabId, tab, entry, running, onClose, onRebuiltFocus }: {
   readonly tabId: string
@@ -233,8 +229,8 @@ export function stackRoom(tab: Pick<TabResults, 'sets' | 'settled'> & Partial<Pi
   const multiChrome = multi ? multiStackHeaderHeight + statements : 0
   const sizing = { content, collapsed: places, ...extraMin ? { extraMin } : {} }
   const set = statements + setFloors(count, minHeight, { ...sizing, content: undefined }).reduce((most, floor) => Math.max(most, floor), 0)
-    // Several sets stay at their floors in so short a stack, so more room would not give their grids more rows.
-    + (count === 1 && !places.has(0) ? gridBarsHeight(tab, tab.sets[0]) : 0)
+    // A lone set fills the stack, and its grid may show a strip (cut off, windowed, highlights) and a comparison's toolbar.
+    + g.stripHeight + (count === 1 && tab.sets[0].descriptor.kind === 'diff' ? g.comparisonBarHeight : 0)
   return {
     need: multiChrome + stackMinimum(count, minHeight, sizing),
     least: multi && summaryOpen ? Math.min(set + multiSummaryBand.most, Math.ceil(set / (1 - multiSummaryBand.share))) : multi ? set + multiStackHeaderHeight : set
@@ -383,10 +379,7 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   const effectiveStmt = selectedStmt !== 'all' && !statementSlots.some(item => item.slot === selectedStmt) ? 'all' : selectedStmt
   // Compact summary band defaults collapsed once sets exist (pure-DDL/DML renders full MultiRunSummary above).
   const [summaryOpen, setSummaryOpen] = useState(false)
-  useLayoutEffect(() => {
-    onSummaryOpen?.(summaryOpen)
-    return () => onSummaryOpen?.(false)
-  }, [summaryOpen, onSummaryOpen])
+  useLayoutEffect(() => { onSummaryOpen?.(summaryOpen) }, [summaryOpen, onSummaryOpen])
   const sets = useMemo(() => multi ? orderedMultiSets(tab, effectiveStmt) : tab.sets, [multi, tab, effectiveStmt])
   const count = sets.length, closable = !tab.bare
   // What each entry shows of its group, for its grid's attributes and its caption.
