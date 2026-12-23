@@ -397,6 +397,7 @@ try {
   expect(childListings.map(request => request.query.get('projection'))).toEqual(childListings.map(() => 'full'))
   await details.getByRole('button', { name: 'Close details', exact: true }).click()
   await expect(details).toHaveCount(0)
+  await expect(frame().getByRole('grid', { name: /^Jobs/ })).toBeFocused()
   console.log('Details passed: Enter shows the script\'s SQL and statements, which then show under it.')
 
   step = 'all users'
