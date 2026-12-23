@@ -750,6 +750,7 @@ try {
     await expect(bulkBar()).toContainText('1 job selected')
   })
   expect(narrowPlaces, 'the list stays in place when a job is picked in a narrow window').toHaveLength(1)
+  expect(await toolbarOverlaps(bulkBar()), 'the toolbar\'s parts fit in a narrow window').toEqual([])
   // In a short window a bulk form's buttons stay in view inside it: its body scrolls, not its footer. Last, so no step runs after the resize.
   await jobCell('Nightly').click()
   await page.keyboard.press('Shift+ArrowDown')

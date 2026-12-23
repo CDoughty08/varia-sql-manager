@@ -62,11 +62,14 @@ describe('Schedules timeline and Log File Viewer', () => {
 })
 
 describe('The end of a job toolbar', () => {
-  const bar = (stacked: boolean, chips: number) => `<div class="agent-jobs-toolbar" data-fleet=""${stacked ? ' data-stacked="true"' : ''}><button class="verb"></button><div class="agent-jobs-toolbar-end"><span class="agent-bulk-count"></span>`
+  const bar = (stacked: boolean, chips: number) => `<div class="agent-jobs-toolbar" data-fleet=""${stacked ? ' data-stacked="true"' : ''}><span class="activity-filter-box"></span><div class="agent-jobs-toolbar-end"><span class="agent-bulk-count"></span>`
     + '<button class="state-chip-trigger warn" data-warns=""><i class="icon"></i><span class="chip-text"><span class="chip-word"></span></span></button>'.repeat(chips)
     + '<button class="state-chip-trigger fleet-config-chip"><span class="chip-text config"></span></button></div></div>'
-  it('asks for no width of its own on a line of its own', () => {
-    expect(winner(bar(false, 0), '.agent-jobs-toolbar-end', 'min-width')).toBe('60ch')
+  it('gives way once the filter has, however wide the font, and asks for no width on a line of its own', () => {
+    expect(winner(bar(false, 0), '.agent-jobs-toolbar-end', 'flex')).toBe('1 1 44ch')
+    expect(winner(bar(false, 0), '.agent-jobs-toolbar-end', 'flex-basis')).toBe('60ch')
+    expect(winner(bar(false, 0), '.agent-jobs-toolbar-end', 'min-width')).toBe('24ch')
+    expect(winner(bar(false, 0), '.activity-filter-box', 'flex')).toBe('1 100 120px')
     expect(winner(bar(true, 0), '.agent-jobs-toolbar-end', 'min-width')).toBe('0')
   })
   it('lets chips give way before the selection count and before they leave it', () => {
