@@ -1,11 +1,13 @@
-import { readFileSync } from 'node:fs'
+import { globSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { outcomeChartColor } from '../src/renderer/src/agent/JobHistory'
 import { deadlockSystemColors } from '../src/renderer/src/deadlocks/DeadlockCanvas'
+import { compare, specificity } from './fixtures/css-cascade'
 import { cssRules, stylesheetRules } from './fixtures/css-rules'
 
 const rules = [...stylesheetRules(), ...cssRules(readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8'))]
 const base = rules.filter(({ at }) => !at.length)
+const allRules = globSync('src/renderer/src/**/*.css').flatMap(file => cssRules(readFileSync(file, 'utf8')))
 /** The value a selector's own rules give a property outside at-rules, the last one winning. */
 const value = (selector: string, property: string) => base.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
 
@@ -36,6 +38,49 @@ describe('shared control styles', () => {
     const succeeded = base.filter(({ selector }) => /history|agent-step-track/.test(selector) && selector.includes('[data-outcome="succeeded"]'))
     expect(succeeded.map(({ selector }) => selector.split(' ')[0])).toEqual(['.ssis-history-legend', '.agent-job-history-legend'])
     for (const { declarations } of succeeded) expect(declarations).toEqual([{ property: 'background', value: 'var(--varia-charts-succeeded)' }])
+  })
+
+  it('fills every check box, option button and slider with one accent', () => {
+    expect(value('body', 'accent-color')).toBe('var(--varia-button-background)')
+    // It inherits: a copy could only differ.
+    expect(allRules.filter(({ selector, declarations }) => selector !== 'body' && declarations.some(({ property }) => property === 'accent-color')).map(({ selector }) => selector)).toEqual([])
+  })
+
+  it('styles links once: a link keeps its color and stays unfilled while hovered', () => {
+    const hover = '.link-button:hover:not(:disabled)'
+    expect(value(hover, 'background')).toBe('none')
+    expect(value(hover, 'color')).toBe(value('.link-button', 'color'))
+    expect(compare(specificity(hover), specificity('button:hover:not(:disabled)'))).toBeGreaterThan(0)
+    // A copy for one area would lack the hover rule's reach or drift from it.
+    const copies = allRules.filter(({ at, selector, declarations }) => !at.length && /\S.*\.link-button/.test(selector) && declarations.some(({ property }) => /^(?:background|font|padding|border)$/.test(property)))
+    expect(copies.map(({ selector }) => selector)).toEqual([])
+  })
+
+  it('leaves the hovered border of a shared field to the field, whose list has transparent sides', () => {
+    const hovered = base.filter(({ selector, declarations }) => /(?:^|, )(?:select|input)\S*:hover/.test(selector) && declarations.some(({ property }) => property === 'border-color'))
+    expect(hovered.length).toBeGreaterThan(0)
+    for (const { selector } of hovered) for (const part of selector.split(/, (?=select|input|textarea)/)) expect(part).toContain(':not(.ui-field')
+  })
+
+  it('gives every dialog the width its own rule asks for', () => {
+    const width = (rule: typeof base[number]) => rule.declarations.some(({ property }) => property === 'width')
+    const modal = base.findIndex(rule => rule.selector === '.connection-modal' && width(rule))
+    const dialogs = new Set(globSync('src/renderer/src/**/*.tsx').flatMap(file => [...readFileSync(file, 'utf8').matchAll(/className=["'`{]*connection-modal ([\w -]+)/g)].flatMap(match => match[1]!.trim().split(' '))))
+    expect(dialogs.size).toBeGreaterThan(20)
+    expect(base.slice(0, modal).filter(rule => width(rule) && dialogs.has(rule.selector.slice(1))).map(({ selector }) => selector)).toEqual([])
+    for (const name of ['filter', 'dependencies', 'recovery']) expect(value(`.connection-modal.${name}-dialog`, 'width'), name).toMatch(/^min\(/)
+    // The shared section's line and gap come later in the sheet; the dialog's own first section has neither.
+    expect(value('.property-section.dependencies-choice', 'margin')).toBe('0')
+  })
+
+  it('starts a dialog\'s title, text and buttons at one left edge', () => {
+    const start = (selector: string) => { const sides = value(selector, 'padding')?.split(' ') ?? []; return sides[3] ?? sides[1] }
+    const starts = ['.connection-heading', '.connection-scroll', '.connection-footer', '.sub-dialog-body', '.dialog-titlebar',
+      '.object-dialog-caption', '.object-dialog-pages > button', '.object-dialog-box dl', '.object-dialog-progress', '.object-dialog-toolbar', '.object-dialog-page']
+    expect(starts.filter(selector => start(selector) !== 'var(--varia-space-4)')).toEqual([])
+    // Their right edge meets the footer's last button.
+    for (const selector of ['.object-dialog-toolbar', '.object-dialog-page']) expect(value(selector, 'padding')?.split(' ')[1], selector).toBe('var(--varia-space-4)')
+    expect(value('.safety-guard-item', 'grid-template-columns')).toBe('subgrid')
   })
 })
 

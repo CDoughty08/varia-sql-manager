@@ -172,9 +172,10 @@ describe('domThemeTarget', () => {
     const properties = new Map<string, string>(), listeners = new Set<() => void>()
     const root = { style: { setProperty: vi.fn((name: string, value: string) => { properties.set(name, value) }), colorScheme: '' }, dataset: {} as Record<string, string> }
     const media = { matches: forced, addEventListener: vi.fn((_: string, listener: () => void) => { listeners.add(listener) }), removeEventListener: vi.fn((_: string, listener: () => void) => { listeners.delete(listener) }) }
-    const monaco = { editor: { defineTheme: vi.fn(), setTheme: vi.fn() } }
+    const forceTokenization = vi.fn(), model = { tokenization: { forceTokenization } }
+    const monaco = { editor: { defineTheme: vi.fn(), setTheme: vi.fn(), getEditors: () => [{ getModel: () => model }, { getModel: () => null }] } }
     const target = domThemeTarget(monaco, root as unknown as HTMLElement, media as unknown as MediaQueryList)
-    return { properties, root, media, monaco, target, listeners }
+    return { properties, root, media, monaco, target, listeners, forceTokenization }
   }
   it('sets one variable per registry key, never names from the payload', () => {
     const { properties, root, target, monaco } = fakeDom()
@@ -186,6 +187,12 @@ describe('domThemeTarget', () => {
     expect(root.dataset.themeType).toBe('light')
     expect(monaco.editor.defineTheme).toHaveBeenCalledWith('varia', expect.objectContaining({ base: 'vs', inherit: true }))
     expect(monaco.editor.setTheme).toHaveBeenCalledWith('varia')
+  })
+  it('tokenizes the first line of every open editor right after the switch, so a one-line query never shows without colors', () => {
+    const { monaco, target, forceTokenization } = fakeDom()
+    target.apply(resolveBuiltin('light'))
+    expect(forceTokenization.mock.calls).toEqual([[1]])
+    expect(forceTokenization.mock.invocationCallOrder[0]).toBeGreaterThan(monaco.editor.setTheme.mock.invocationCallOrder[0]!)
   })
   it('leaves Monaco on its high-contrast theme in forced colors and restores varia afterwards', () => {
     const { media, monaco, target, listeners } = fakeDom(true)

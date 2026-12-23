@@ -23,7 +23,9 @@ export interface ThemeServiceOptions {
   timeout?: number
   prefersDark?: () => boolean
 }
-type MonacoThemes = { editor: Pick<typeof Monaco.editor, 'defineTheme' | 'setTheme'> }
+type MonacoThemes = { editor: Pick<typeof Monaco.editor, 'defineTheme' | 'setTheme'> & { getEditors(): readonly { getModel(): unknown }[] } }
+/** Monaco's own per-line tokenizer, which its public types leave out. */
+type TokenizedModel = { readonly tokenization?: { forceTokenization?(line: number): void } } | null
 
 const types: readonly ThemeType[] = ['dark', 'light']
 const builtinSummaries: ThemeSummary[] = types.map(type => ({ ...builtinThemes[type], source: 'builtin', types: [type], usable: true, errors: 0, warnings: 0 }))
@@ -183,9 +185,15 @@ export class ThemeService extends SnapshotStore<ThemeState> implements Disposabl
 
 /** Applies themes to the document root (CSSOM only) and to Monaco's `varia` theme. */
 export function domThemeTarget(monaco: MonacoThemes, root: HTMLElement = document.documentElement, forcedColors: MediaQueryList = matchMedia('(forced-colors: active)')): ThemeTarget {
+  // Monaco drops every token when the theme changes and tokenizes the lines in view again at once, except where line 1 is the
+  // only one: that waits for idle time, so a one-line query would be drawn in plain text first.
+  const show = () => {
+    if (forcedColors.matches) return
+    monaco.editor.setTheme('varia')
+    for (const editor of monaco.editor.getEditors()) (editor.getModel() as TokenizedModel)?.tokenization?.forceTokenization?.(1)
+  }
   // Monaco switches to vs-dark when forced colors end instead of restoring the custom theme.
-  const restore = () => { if (!forcedColors.matches) monaco.editor.setTheme('varia') }
-  forcedColors.addEventListener('change', restore)
+  forcedColors.addEventListener('change', show)
   return {
     apply(theme) {
       // Variable names come from the registry, never from the payload.
@@ -196,8 +204,8 @@ export function domThemeTarget(monaco: MonacoThemes, root: HTMLElement = documen
         onUnexpectedError(error)
         return 'The SQL editor could not use this theme and keeps its previous colors.'
       }
-      if (!forcedColors.matches) monaco.editor.setTheme('varia')
+      show()
     },
-    dispose() { forcedColors.removeEventListener('change', restore) }
+    dispose() { forcedColors.removeEventListener('change', show) }
   }
 }

@@ -262,7 +262,11 @@ bidirectional-text characters are removed from names, and the window chrome only
   and buttons `ui-button`. They share focus, disabled treatment and the control height token. Use
   `data-control-size="dense"` for fields and actions in dense rows, and `data-control-variant="secondary"` for an
   outlined button. Use `primary` for the main action and `icon-button` with a named icon-only action. The containing
-  layout supplies widths, label placement and space for long text.
+  layout supplies widths, label placement and space for long text. Check boxes and radio buttons take the accent from
+  `body`, text links are `link-button`, and a list whose rows stay in view is `kit/ListBox.tsx`: Chromium draws the
+  selection of a native `select` with several rows in its own blue.
+- Dialog headings, bodies and footers start `--varia-space-4` from the edge. Give a dialog's width in a
+  `.connection-modal.<name>-dialog` rule; `.<name>-dialog` alone loses to the shared width.
 - Focus is one 2 px ring in `focusBorder`, inside a control, or outside one filled with the accent (a `primary` button),
   where it would not show. A selected or pressed state drawn with a fill also needs a rule under forced colors, which
   removes fills: `Highlight` with `HighlightText`, and a color key keeps its color with `forced-color-adjust: none`.
