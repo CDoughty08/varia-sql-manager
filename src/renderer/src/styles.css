@@ -5875,7 +5875,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .object-dialog-grid.ssis-exec-table th { position: sticky; top: 0; z-index: 1; border-top-width: 1px; }
 .ssis-exec-table th[data-column="word"] { width: 6em; }
 .ssis-exec-table th[data-column="source"] { width: max(7em, 34cqw - 8em); }
-.ssis-exec-table th[data-column="action"] { width: 10em; }
+.ssis-exec-table th[data-column="action"] { width: 9em; }
+.ssis-exec-table th[data-column="handling"] { width: 10em; }
 /* One row height whether a row holds a field or words, and the field beside the first line of a name whose badges wrap. */
 .ssis-exec-table td { height: calc(var(--varia-control) + var(--varia-space-2)); }
 .ssis-exec-table td:has(> .ssis-exec-input) { vertical-align: top; }

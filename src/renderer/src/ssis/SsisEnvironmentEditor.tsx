@@ -585,7 +585,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
               <th scope="col">Variable</th>
               <th scope="col" data-wrap="never" data-column="word">Type</th>
               <th scope="col">Value</th>
-              <th scope="col" data-wrap="never" data-column="action">Sensitive handling</th>
+              <th scope="col" data-wrap="never" data-column="handling">Sensitive handling</th>
             </tr>
           </thead>
           <tbody>
