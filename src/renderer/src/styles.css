@@ -5587,7 +5587,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* The run page: the summary takes the height it needs, and the messages (or details) the rest. In a short document the
    page scrolls as one, with the messages kept tall enough to use, rather than the summary scrolling on its own. */
 .ssis-run { container-type: inline-size; overflow-y: auto; }
-.ssis-run > .ssis-run-messages, .ssis-run > .ssis-run-dataflows, .ssis-run > .ssis-run-details { min-height: 320px; }
+.ssis-run > .ssis-run-messages, .ssis-run > .ssis-run-dataflows, .ssis-run > .ssis-run-details { min-height: 312px; }
 .ssis-run-messages { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 34%); gap: var(--varia-space-2); min-width: 0; }
 @container (max-width: 900px) { .ssis-run-messages { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, 1fr) minmax(160px, 45%); } }
 .ssis-message-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
