@@ -425,6 +425,8 @@ export interface GridViewState {
 export interface TabViewState {
   stackScrollTop: number; weights?: ReadonlyMap<EntryKey, number>; focused?: EntryKey
   grids: Map<EntryKey, GridViewState>; collapsed: ReadonlySet<EntryKey>
+  /** Whether a multi-server stack's Summary band is open over its grids. */
+  summaryOpen?: boolean
   /** The grid last focused in this query, even when a toolbar or a caption now has focus. */
   profiled?: { readonly entry: EntryKey; readonly ordinal?: number }
   /** One completed scan per query. Replace the map on success so neither a discarded result nor the
@@ -1865,6 +1867,12 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const view = this.viewState(tabId)
     if (view.collapsed === collapsed) return
     view.collapsed = collapsed
+    this.publishNow(tabId)
+  }
+
+  /** A multi-server stack's Summary band, published as `setCollapsed` is: the room its grids need depends on it. */
+  setSummaryOpen(tabId: string, open: boolean): void {
+    this.viewState(tabId).summaryOpen = open
     this.publishNow(tabId)
   }
 

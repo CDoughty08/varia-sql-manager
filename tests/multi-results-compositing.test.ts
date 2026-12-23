@@ -750,6 +750,9 @@ describe('Round 1 adversarial regression checks (Domain 4: Results & CSS)', () =
     // Even with failed/rolled-back targets, summary band defaults collapsed once sets exist.
     expect(summaryBand.querySelector('.rs-multi-summary-toggle')?.getAttribute('aria-expanded')).toBe('false')
     expect(summaryBand.querySelector('[data-multi-summary]')).toBeNull()
+    // The query keeps the band open, so the room its grids need is known outside the stack.
+    act(() => summaryBand.querySelector<HTMLButtonElement>('.rs-multi-summary-toggle')!.click())
+    expect(f.results.viewState(doc.id).summaryOpen).toBe(true)
 
     // setFloors / stackLayout enforce per-item extraMin so short panes (140-200px) never starve grids under notice strips.
     const min = minGridHeight(15)

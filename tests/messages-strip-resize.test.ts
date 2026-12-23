@@ -7,11 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { gridLimits as g } from '../src/renderer/src/grid/constants'
-import { scrollbarSize, stackNeed, stackRoom } from '../src/renderer/src/grid/ResultsStack'
+import { multiStackHeaderHeight, multiSummaryBand, scrollbarSize, stackNeed, stackRoom } from '../src/renderer/src/grid/ResultsStack'
 import { minGridHeight } from '../src/renderer/src/grid/stack'
 import OutputPane, { stripRoom } from '../src/renderer/src/results/OutputPane'
+import { setKey } from '../src/renderer/src/results/ResultsService'
 import { descriptor, summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
+import { stylesheetRules } from './fixtures/css-rules'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -92,7 +94,7 @@ describe('the room of an open Messages strip', () => {
     expect(stripRoom(600, 0, 500)).toEqual({ auto: 240, most: 240 })
     expect(stripRoom(0, 200, 200)).toBeUndefined()
   })
-  it('leaves a stack of several results its tallest set, not all of them', () => {
+  it('leaves a stack of several results one of them, not all', () => {
     const floor = minGridHeight(scrollbarSize())
     const tab = { sets: [], settled: new Map() }
     const sets = [1, 2, 3].map(n => ({ key: 'k' + n, descriptor: descriptor(n) })) as unknown as Parameters<typeof stackRoom>[0]['sets']
@@ -101,6 +103,21 @@ describe('the room of an open Messages strip', () => {
     expect(stackRoom({ ...tab, sets: sets.slice(0, 1) }, new Set())).toEqual({ need: floor, least: floor })
     expect(stackRoom({ ...tab, sets }, new Set(sets.map(entry => entry.key))).least).toBe(g.captionHeight)
     expect(stackRoom(tab, new Set())).toEqual({ need: 0, least: 0 })
+    // A lone result with few rows needs less to show them, but a stack that short would drop its caption.
+    const one = { sets: sets.slice(0, 1), settled: new Map([[setKey(sets[0].descriptor), { rows: 1, strip: false }]]) }
+    expect(stackRoom(one, new Set()).need).toBeLessThan(floor)
+    expect(stackRoom(one, new Set()).least).toBe(floor)
+  })
+  it('leaves an open multi-server Summary band its room too', () => {
+    const floor = minGridHeight(scrollbarSize())
+    const tab = { sets: [{ key: 'k', descriptor: descriptor(1) }], settled: new Map(), multi: { mode: 'fireAndForget', targets: [{}, {}] } } as unknown as Parameters<typeof stackRoom>[0]
+    expect(stackRoom(tab, new Set()).least).toBe(multiStackHeaderHeight + floor)
+    const { least: open, need } = stackRoom(tab, new Set(), undefined, true)
+    expect(open - Math.min(multiSummaryBand.most, open * multiSummaryBand.share)).toBeGreaterThanOrEqual(floor)
+    // What opens the strip by itself does not change with the band.
+    expect(need).toBe(stackRoom(tab, new Set()).need)
+    const band = stylesheetRules().find(rule => rule.selector === '.rs-multi-summary-band[data-open]')!
+    expect(band.declarations).toContainEqual({ property: 'max-height', value: `min(${multiSummaryBand.most}px, ${multiSummaryBand.share * 100}%)` })
   })
 })
 

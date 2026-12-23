@@ -13,7 +13,7 @@ import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { useGridSetting } from './useGridSetting'
 import { gridLimits as g } from '../grid/constants'
 import ResultsStack, { scrollbarSize, stackRoom } from '../grid/ResultsStack'
-import ResultsTabs, { selectedEntry, tabsNeed } from '../grid/ResultsTabs'
+import ResultsTabs, { selectedEntry, tabsLeast, tabsNeed } from '../grid/ResultsTabs'
 import { minGridHeight } from '../grid/stack'
 import ResultPlans from '../plans/ResultPlans'
 import EstimatedPlans from '../plans/EstimatedPlans'
@@ -515,11 +515,11 @@ function OutputPane(props: Props) {
   const showStrip = !!tab && hasSets && messages > 0 && (stripSummary!.readable || tab.strip)
   let need = 0, least = 0
   if (tab && showStrip) {
-    const { grids, collapsed } = results.viewState(tabId)
+    const { grids, collapsed, summaryOpen } = results.viewState(tabId)
     // In place of closed results is a notice, which keeps the room of a grid.
     if (!shown) least = minGridHeight(scrollbarSize())
-    else if (tabs) need = least = tabsNeed(tab, grids)
-    else ({ need, least } = stackRoom(tab, collapsed, grids))
+    else if (tabs) { need = tabsNeed(tab, grids); least = tabsLeast(tab, grids) }
+    else ({ need, least } = stackRoom(tab, collapsed, grids, summaryOpen))
   }
   const stripFits = viewHeight > 0 && viewHeight >= need + g.messagesStripOpen
   // The results tools share the views' row until the pane needs a second row to keep the controls available.
