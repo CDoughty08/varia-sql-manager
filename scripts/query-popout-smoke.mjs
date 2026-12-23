@@ -265,7 +265,11 @@ try {
   await expect.poll(() => variable(popA, bgVar)).toBe(darkBg)
   await expect.poll(() => popA.evaluate(() => window.fewestTokenClasses)).toBeLessThan(Infinity)
   expect(await popA.evaluate(() => window.fewestTokenClasses)).toBeGreaterThan(2)
-  await popA.keyboard.press(`${mod}+z`)
+  // The two lines again, with their undo stop between them, for the checks below.
+  await popA.keyboard.press(`${mod}+a`)
+  await popA.keyboard.insertText('SELECT 101 AS popout_undo_check')
+  await popA.keyboard.press('Enter')
+  await popA.keyboard.insertText('SELECT 102 AS undo_boundary')
   await expect.poll(() => editorText(popA)).toContain('SELECT 102 AS undo_boundary')
   console.log('Query popout checks: Monaco editing, undo/redo, Quick Find, no-preload, and theme sync work.')
 

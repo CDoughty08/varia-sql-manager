@@ -678,16 +678,16 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .options-nav .options-empty { margin: 8px 12px; }
 .options-dialog mark { background: transparent; color: var(--varia-list-highlightForeground); font-weight: 600; }
 .varia-split-main.options-page { overflow-y: auto; }
-.options-filter-bar { display: flex; align-items: center; padding: 10px 20px 0; }
+.options-filter-bar { display: flex; align-items: center; padding: 10px var(--varia-space-4) 0; }
 .options-back-link { display: inline-flex; align-items: center; gap: 4px; padding: 0; font-size: var(--varia-size-xs); color: var(--varia-list-highlightForeground); font-weight: 600; }
 .options-back-link:hover { text-decoration: underline; }
-.options-heading { margin: 0; padding: 14px 20px 8px; font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); font-weight: 600; color: var(--varia-settings-headerForeground); overflow-wrap: anywhere; }
+.options-heading { margin: 0; padding: 14px var(--varia-space-4) 8px; font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); font-weight: 600; color: var(--varia-settings-headerForeground); overflow-wrap: anywhere; }
 .options-filter-bar + .options-heading { padding-top: 6px; }
 .options-crumb { display: block; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; color: var(--varia-descriptionForeground); }
 .options-note { margin: 0 20px 10px; line-height: 1.5; color: var(--varia-descriptionForeground); }
 .options-note[data-tone="warning"] { display: flex; align-items: baseline; gap: var(--varia-space-2); color: var(--varia-foreground); }
 .options-note[data-tone="warning"] > [data-icon] { flex: none; color: var(--varia-warningForeground); }
-.options-form { padding: 0 20px 18px; }
+.options-form { padding: 0 var(--varia-space-4) 18px; }
 .options-search-results { display: flex; flex-direction: column; gap: var(--varia-space-4); }
 .options-search-group { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .options-search-crumb { align-self: flex-start; padding: 2px 0 4px; font-size: var(--varia-size-sm); font-weight: 600; color: var(--varia-list-highlightForeground); }
@@ -867,7 +867,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .options-row:not([data-parent]):has(:disabled) .options-row-name, .options-row :disabled:not(.ui-field) { color: var(--varia-disabledForeground); }
 /* In Options, a property-grid page keeps its grid behaviour but takes the form pages' geometry: the same margins, section
    heads with a divider, row height, indent and control column. */
-.options-dialog .options-list { padding: 0 20px 18px; }
+.options-dialog .options-list { padding: 0 var(--varia-space-4) 18px; }
 .options-dialog .options-list > [role="group"] + [role="group"] { margin-top: var(--varia-space-4); }
 .options-dialog .options-list .options-category { height: auto; padding: 0 0 var(--varia-space-1); margin-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-dialog-separatorBackground); line-height: var(--varia-line-sm); font-size: var(--varia-size-sm); }
 .options-dialog .options-list .options-row { grid-template-columns: minmax(0, 1fr) min(268px, 44%); gap: 2px var(--varia-space-4); min-height: 30px; padding: 3px 8px 3px 14px; margin: 0 -8px 0 -14px; border-radius: var(--varia-radius-sm); }
@@ -3041,7 +3041,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .connect-dialog .connection-heading, .connect-dialog .dialog-titlebar { grid-column: 1 / -1; }
 .connect-dialog .connection-heading { padding: var(--varia-space-3) var(--varia-space-4); border-bottom: 1px solid var(--varia-dialog-separatorBackground); }
 .connect-panes { display: contents; }
-.connect-sources-pane { grid-column: 1; grid-row: 2 / 4; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3) var(--varia-space-3); background: var(--varia-sideBar-background); }
+.connect-sources-pane { grid-column: 1; grid-row: 2 / 4; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3) var(--varia-space-3) var(--varia-space-4); background: var(--varia-sideBar-background); }
 .connect-sources-top { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); margin-bottom: var(--varia-space-2); }
 .connect-sources-top > .connection-tabs { margin: 0; gap: var(--varia-space-3); }
 .connect-sources-pane .connection-sources { flex: 1; height: auto; min-height: 0; border-bottom: 0; padding-bottom: 0; }
