@@ -211,7 +211,7 @@ export default function ExecuteSqlEditor({
         type="button"
         role="tab"
         aria-selected={tab === 'general'}
-        className={`ssis-ed-tab${tab === 'general' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('general')}
       >
         <Icon name="database" />
@@ -221,7 +221,7 @@ export default function ExecuteSqlEditor({
         type="button"
         role="tab"
         aria-selected={tab === 'parameters'}
-        className={`ssis-ed-tab${tab === 'parameters' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('parameters')}
       >
         <Icon name="symbol-parameter" />
@@ -232,7 +232,7 @@ export default function ExecuteSqlEditor({
         type="button"
         role="tab"
         aria-selected={tab === 'resultSet'}
-        className={`ssis-ed-tab${tab === 'resultSet' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('resultSet')}
       >
         <Icon name="table" />
@@ -243,7 +243,7 @@ export default function ExecuteSqlEditor({
         type="button"
         role="tab"
         aria-selected={tab === 'expressions'}
-        className={`ssis-ed-tab${tab === 'expressions' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('expressions')}
       >
         <Icon name="ssis-expression" />

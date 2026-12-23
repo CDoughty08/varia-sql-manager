@@ -14,7 +14,7 @@ import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-
 import {
   columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, gridCell, gridPart,
   gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, resultGrid,
-  resultsToolsMenu, statusBar, submitConnect, toastStack, toolbarButton
+  resultsToolsMenu, statusBar, serverTypeChoice, submitConnect, toastStack, toolbarButton
 } from './fixtures/ui.mjs'
 
 const project = 'varia-emulator'
@@ -337,7 +337,7 @@ try {
   await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
   await toolbarButton(page, 'Connect').click()
   const { window: connectWindow, dialog } = await connectDialogWindow(app)
-  await dialog.getByRole('group', { name: 'Server type', exact: true }).getByRole('button', { name: 'BigQuery', exact: true }).click()
+  await serverTypeChoice(dialog, 'BigQuery').click()
   await expect(dialog.getByText(/^Emulator account /)).toBeVisible({ timeout: 20000 })
   await dialog.getByLabel('Project', { exact: true }).fill(project)
   await submitConnect(connectWindow, dialog, { timeout: 30000 })

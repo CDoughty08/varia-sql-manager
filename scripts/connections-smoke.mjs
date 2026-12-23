@@ -8,7 +8,7 @@ import { explorerRow, explorerStatics } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, backendReady, clickToClose, connectDialogWindow, connectErrorDetails, connectFailure, connectFailureCopyStatus, connectFailureNote, connectFailureSentence, connectOutcome, databaseErrorDetails,
   dialogClosed, documentTab, editorGroups, editorTextbox, environmentPill, explorerLabel, localGrid, objectSearchBox, objectSearchHits, part, pressToClose, queryBar, queryServer, queryStatus, quickInput, savedConnections, selectOpenDocument,
-  memoryIndicator, memorySaved, serverRows, statusBar, submitConnect, toolbarButton, warningBanner, expectEditorShown
+  memoryIndicator, memorySaved, serverRows, statusBar, serverTypeChoice, submitConnect, toolbarButton, warningBanner, expectEditorShown
 } from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { connectionLifecycle } from './fixtures/connection-lifecycle.mjs'
@@ -1738,12 +1738,9 @@ async function bigQueryEmulator() {
   await launch({ ...launchOptions, env: { ...env, VARIA_TEST_USER_DATA: bigQueryProfile, VARIA_TEST_BIGQUERY_ENDPOINT: endpoint, ...process.platform === 'win32' ? {} : { VARIA_TEST_SAFE_STORAGE: 'test' } } })
   try {
     const dialog = await open()
-    const serverTypeGroup = dialog.getByRole('group', { name: 'Server type', exact: true })
-    const sqlServerButton = serverTypeGroup.getByRole('button', { name: 'SQL Server', exact: true })
-    const bigQueryButton = serverTypeGroup.getByRole('button', { name: 'BigQuery', exact: true })
-    await expect(sqlServerButton).toHaveAttribute('aria-pressed', 'true')
-    await bigQueryButton.click()
-    await expect(bigQueryButton).toHaveAttribute('aria-pressed', 'true')
+    await expect(serverTypeChoice(dialog, 'SQL Server')).toBeChecked()
+    await serverTypeChoice(dialog, 'BigQuery').click()
+    await expect(serverTypeChoice(dialog, 'BigQuery')).toBeChecked()
     expect(await footerFit(dialog)).toEqual(fittingFooter)
     // SQL Server's fields give way to BigQuery's, and Undo is offered.
     await expect(dialog.getByLabel('Server Name', { exact: true })).toHaveCount(0)
@@ -1776,7 +1773,7 @@ async function bigQueryEmulator() {
     await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
     // Next time, the dialog opens on the type used last, and history lists the project.
     const again = await open()
-    await expect(again.getByRole('group', { name: 'Server type', exact: true }).getByRole('button', { name: 'BigQuery', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(serverTypeChoice(again, 'BigQuery')).toBeChecked()
     await expect(savedConnections(again, 'varia-emulator').first()).toBeVisible()
     await clickToClose(again.getByRole('button', { name: 'Cancel', exact: true }))
     await dialogClosed(connectWin, 'Connect')

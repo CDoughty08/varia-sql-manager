@@ -475,7 +475,7 @@ try {
   await expect(categories.getByRole('gridcell', { name: 'Idle', exact: true })).toBeVisible(nextSample)
   // By type shows the other table of the same sample: no args change, so nothing is sent.
   const argsBefore = (await calls('live.update')).filter(call => call.params.args).length
-  await waitTools.getByRole('button', { name: 'By type', exact: true }).click()
+  await waitTools.getByRole('radio', { name: 'By type', exact: true }).click()
   const types = monitor().getByRole('grid', { name: /^Wait types/ })
   await expect(types.getByRole('gridcell', { name: 'LCK_M_S', exact: true })).toBeVisible()
   await expect(monitor().getByText('5 wait types', { exact: true })).toBeVisible()
@@ -486,7 +486,7 @@ try {
   await refreshNow.click()
   await expect(monitor().getByText('4 wait types · benign waits hidden', { exact: true })).toBeVisible(nextSample)
   await expect(types.getByRole('gridcell', { name: 'SLEEP_TASK', exact: true })).toHaveCount(0, nextSample)
-  await waitTools.getByRole('button', { name: 'By category', exact: true }).click()
+  await waitTools.getByRole('radio', { name: 'By category', exact: true }).click()
   await expect(monitor().getByText('4 wait categories · benign waits hidden', { exact: true })).toBeVisible()
   // Data File I/O reads the same probe, so showing it beside Resource Waits starts nothing new.
   const fileUpdates = (await calls('live.update')).length

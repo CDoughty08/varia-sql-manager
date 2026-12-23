@@ -346,7 +346,7 @@ it.each(['visible', 'hidden', 'Statement SQL', 'finished', 'same topology', 'no 
 
     await show(released, view !== 'hidden')
     expect(localHost.querySelector('.plan-notice')?.textContent).toContain(released.note)
-    expect(button('Fit batch').disabled).toBe(!prepared)
+    expect(localHost.querySelector<HTMLButtonElement>('button[aria-label="Fit batch"]')!.disabled).toBe(!prepared)
     expect(button('Live').disabled).toBe(true)
     expect(localHost.textContent).not.toContain('select live_only')
     expect(mocks.dispose).toHaveBeenCalledTimes(1)
@@ -627,7 +627,7 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
     // H26: rapid camera zoom ticks update the zoom button without re-rendering PlanViewer.
     const rendersBeforeZoom = viewerRenders
     const cameraChanged = mocks.canvas.mock.lastCall?.[0].cameraChanged as (camera: { x: number; y: number; scale: number }) => void
-    const zoomButton = () => localHost.querySelector<HTMLButtonElement>('button[aria-label="Reset plan zoom to 100%"]')!
+    const zoomButton = () => localHost.querySelector<HTMLButtonElement>('button[aria-label="Reset zoom to 100%"]')!
     await act(async () => {
       cameraChanged({ x: 10, y: 20, scale: 1.25 })
       cameraChanged({ x: 12, y: 24, scale: 1.5 })

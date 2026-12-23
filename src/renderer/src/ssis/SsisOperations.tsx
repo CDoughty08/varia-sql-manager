@@ -25,7 +25,7 @@ import { LivePill, StaleBadge } from '../kit/LivePill'
 import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
-import Tile, { tileName } from '../kit/Tile'
+import Tile, { failureTone, tileName } from '../kit/Tile'
 import { LiveGridPane } from '../live/LiveGridPane'
 import type { LiveSnapshot } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
@@ -217,11 +217,11 @@ function ListPage({ documentId, state }: { readonly documentId: string; readonly
             const count = state.counts?.[index]
             const value = count === null || count === undefined ? undefined : formatCount(count)
             const context = tile.lastHours ? `Last ${tile.lastHours} hours` : 'Now'
-            const pressed = tilePressed(state.filters, tile)
-            return <button key={tile.series} type="button" className="ssis-tile" aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value, context })}
+            const pressed = tilePressed(state.filters, tile), tone = tile.series === 'failed24h' ? failureTone(count) : {}
+            return <button key={tile.series} type="button" className="ssis-tile" aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value, context, ...tone })}
               title={pressed ? `Show every status` : `Show only ${tile.label.toLowerCase()} operations`} onMouseDown={preventBlur}
               onClick={() => updateWithDrafts(filters => toggleTile(filters, tile))}>
-              <Tile caption={tile.label} value={value} context={context} />
+              <Tile caption={tile.label} value={value} context={context} {...tone} />
             </button>
           })}
         </div>

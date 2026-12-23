@@ -1,6 +1,6 @@
 import { useRef, type AriaAttributes, type KeyboardEvent } from 'react'
 
-export interface Segment { readonly value: string; readonly label: string }
+export interface Segment { readonly value: string; readonly label: string; readonly title?: string }
 /** Enums with this many values or fewer show as a segmented control; longer ones keep a list (Calm Pro's rule). */
 export const segmentedMaximum = 4
 
@@ -52,7 +52,7 @@ export default function Segmented({ id, labelledBy, segments, value, onChange, o
     group.current?.querySelectorAll<HTMLElement>('[role="radio"]')[next]?.focus()
   }
   return <div ref={group} id={id} className="segmented" role="radiogroup" aria-labelledby={labelledBy} aria-disabled={disabled || undefined} data-changed={changed || undefined} {...aria} onFocusCapture={onFocus} onKeyDown={keyDown}>
-    {segments.map((segment, index) => <button key={segment.value} type="button" role="radio" className="segmented-option" aria-checked={index === chosen} disabled={disabled}
+    {segments.map((segment, index) => <button key={segment.value} type="button" role="radio" className="segmented-option" data-value={segment.value} title={segment.title} aria-checked={index === chosen} disabled={disabled}
       {...index === 0 && dataSetting ? { 'data-setting': dataSetting } : {}}
       tabIndex={index === (chosen < 0 ? 0 : chosen) ? 0 : -1} onClick={() => { if (segment.value !== value) onChange(segment.value) }}>{segment.label}</button>)}
   </div>

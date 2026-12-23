@@ -70,8 +70,8 @@ async function mount(setup: { initial?: ProviderConnectionOptions; bigQuery?: Bi
       element.dispatchEvent(new Event(element instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }))
     })
   }
-  const serverType = () => $<HTMLButtonElement>('[data-server-type][aria-pressed="true"]')?.dataset.serverType
-  const setServerType = async (type: 'sqlserver' | 'bigquery') => { await act(async () => $<HTMLButtonElement>(`[data-server-type="${type}"]`)!.click()) }
+  const serverType = () => $<HTMLButtonElement>('#connect-server-type [aria-checked="true"]')?.dataset.value
+  const setServerType = async (type: 'sqlserver' | 'bigquery') => { await act(async () => $<HTMLButtonElement>(`#connect-server-type [data-value="${type}"]`)!.click()) }
   return { ...workbench, host, $, button, click, set, serverType, setServerType, api, connect: workbench.api.connect, onConnected, onClose, library: () => bigQuery, text: () => document.body.textContent ?? '' }
 }
 

@@ -667,6 +667,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
 
     // Filter by BigQuery
     const bqBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent === 'BigQuery')!
+    expect(bqBtn.closest('[role="radiogroup"]')?.getAttribute('aria-labelledby')).toBeTruthy()
     await act(async () => { bqBtn.click(); await Promise.resolve() })
     await vi.waitFor(() => expect(container.querySelectorAll('[role="option"]')).toHaveLength(1))
     expect(container.textContent).toContain('analytics-prod')
@@ -780,7 +781,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     await vi.waitFor(() => expect(fake.entries.filter(e => e.pinned)).toHaveLength(1))
 
     const clearBtn = [...container.querySelectorAll('button')].find(btn => btn.textContent?.includes('Clear History'))!
-    expect(clearBtn.matches('.ui-button[data-control-variant="secondary"]:not(.state-chip-trigger)')).toBe(true)
+    expect(clearBtn.matches('.document-verb:not(.state-chip-trigger)')).toBe(true)
     await act(async () => { clearBtn.click(); await Promise.resolve() })
     // M1: Clear History popover portals via StateChipPopover into document.body with Cancel first and focused
     const popover = document.body.querySelector('.state-chip-popover')!

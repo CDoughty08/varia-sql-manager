@@ -444,7 +444,7 @@ export default function ScriptTaskEditor({
         type="button"
         role="tab"
         aria-selected={tab === 'script'}
-        className={`ssis-ed-tab${tab === 'script' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('script')}
       >
         <Icon name="ssis-script" />
@@ -454,7 +454,7 @@ export default function ScriptTaskEditor({
         type="button"
         role="tab"
         aria-selected={tab === 'variables'}
-        className={`ssis-ed-tab${tab === 'variables' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('variables')}
       >
         <Icon name="symbol-variable" />
@@ -465,7 +465,7 @@ export default function ScriptTaskEditor({
         type="button"
         role="tab"
         aria-selected={tab === 'references'}
-        className={`ssis-ed-tab${tab === 'references' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('references')}
       >
         <Icon name="package" />
@@ -476,7 +476,7 @@ export default function ScriptTaskEditor({
         type="button"
         role="tab"
         aria-selected={tab === 'expressions'}
-        className={`ssis-ed-tab${tab === 'expressions' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('expressions')}
       >
         <Icon name="ssis-expression" />

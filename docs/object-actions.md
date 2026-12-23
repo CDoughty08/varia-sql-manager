@@ -568,7 +568,7 @@ rather than opening a second competing Peek tab). Its header shows breadcrumbs (
 `SQL Server` tag, semantic status pills (`System-versioned`, `Partitioned`, `Memory-optimized`, `Ledger`, `Change tracking`,
 `Read-only`), a Hero KPI strip (Rows, Total Space with an inline Data vs. Index bar, Columns and Indexes & Keys counts once
 loaded, and Partitions), a collapsible/resizable right **Vitals** rail with flat Data vs. Index storage breakdown, and
-`Refresh`, `Discard`, and `Apply` (`Apply · n` with pending edits) header verbs.
+`Refresh`, `Discard Changes`, and `Apply` (`Apply · n` with pending edits) header verbs.
 
 Its canonical tabs appear in unified order, with read-only catalog tabs lazy-loaded only on tab activation so opening
 Table Properties adds zero extra SQL round-trips:

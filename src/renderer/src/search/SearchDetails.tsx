@@ -14,6 +14,7 @@ import { PeekListGrid } from '../explorer/PeekListGrid'
 import { LocalGrid } from '../grid/LocalGrid'
 import { peekMessages } from '../explorer/PeekService'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
 import { googleSqlLanguageId } from '../languages/googlesql'
 import FactGrid, { type FactItem } from '../kit/FactGrid'
 import Segmented from '../kit/Segmented'
@@ -472,7 +473,7 @@ export default function SearchDetails({ searchId }: { readonly searchId: string 
   const { searchDetails, explorer, commands, operations } = workbench
   const snapshot = useServiceSnapshot(searchDetails)
   const details = snapshot.documents[searchId]
-  if (!details) return <section className="search-details" aria-label="Details"><p className="peek-note search-details-empty">Select a result to see its definition and properties.</p></section>
+  if (!details) return <section className="search-details" aria-label="Details"><EmptyState icon="search" title="No result selected" detail="Select a result to see its definition and properties." /></section>
   const { hit } = details
   const { kind } = hit.object
   const spec = hitKindSpec(kind)

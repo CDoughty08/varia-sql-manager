@@ -165,7 +165,7 @@ try {
   if (unstackedW !== origW) await resizeContent(app, page, origW, origH)
   await showVitals.click()
   await expect(job.getByRole('button', { name: 'Hide Vitals panel', exact: true }).first()).toBeVisible()
-  await job.getByRole('button', { name: 'Fit', exact: true }).click()
+  await job.getByRole('button', { name: 'Fit to view', exact: true }).click()
   await tree.scrollIntoViewIfNeeded()
 
   step = 'drag'

@@ -565,7 +565,7 @@ export default function ScriptComponentEditor({
         type="button"
         role="tab"
         aria-selected={tab === 'script'}
-        className={`ssis-ed-tab${tab === 'script' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('script')}
       >
         <Icon name="ssis-script" />
@@ -575,7 +575,7 @@ export default function ScriptComponentEditor({
         type="button"
         role="tab"
         aria-selected={tab === 'inputColumns'}
-        className={`ssis-ed-tab${tab === 'inputColumns' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('inputColumns')}
       >
         <Icon name="list-flat" />
@@ -586,7 +586,7 @@ export default function ScriptComponentEditor({
         type="button"
         role="tab"
         aria-selected={tab === 'io'}
-        className={`ssis-ed-tab${tab === 'io' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('io')}
       >
         <Icon name="ssis-dataflow" />
@@ -597,7 +597,7 @@ export default function ScriptComponentEditor({
         type="button"
         role="tab"
         aria-selected={tab === 'connections'}
-        className={`ssis-ed-tab${tab === 'connections' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('connections')}
       >
         <Icon name="database" />
@@ -608,7 +608,7 @@ export default function ScriptComponentEditor({
         type="button"
         role="tab"
         aria-selected={tab === 'references'}
-        className={`ssis-ed-tab${tab === 'references' ? ' is-active' : ''}`}
+        className="page-tab"
         onClick={() => setTab('references')}
       >
         <Icon name="package" />

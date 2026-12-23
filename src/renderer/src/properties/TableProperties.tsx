@@ -449,7 +449,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
     ? [{ command: 'tableProperties.stop', args, emphasis: 'danger' }]
     : [
       { command: 'tableProperties.refresh', args },
-      { command: 'tableProperties.discard', args, label: 'Discard' },
+      { command: 'tableProperties.discard', args },
       { command: 'tableProperties.apply', args, label: changeCount > 0 ? `Apply · ${changeCount}` : 'Apply', emphasis: 'primary' }
     ]
   const phaseLabel = state.phase === 'loading' ? 'Reading the table…' : state.phase === 'applying' ? 'Applying the changes…' : state.phase === 'confirming' ? 'Waiting for your answer…' : undefined

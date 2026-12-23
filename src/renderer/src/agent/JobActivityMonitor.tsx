@@ -21,7 +21,7 @@ import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import { LivePill, StaleBadge } from '../kit/LivePill'
 import ResizableSplit from '../kit/ResizableSplit'
-import Tile, { tileName } from '../kit/Tile'
+import Tile, { failureTone, tileName } from '../kit/Tile'
 import SearchField from '../kit/SearchField'
 import { LocalGrid } from '../grid/LocalGrid'
 import { gridLimits } from '../grid/constants'
@@ -625,9 +625,11 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
             const raw = tileValue(tile, state.counts?.[tile.series], availability)
             const value = raw === undefined ? undefined : raw === '—' ? '—' : formatCount(raw)
             const pressed = service.tilePressed(documentId, tile.applies)
-            return <button key={tile.id} type="button" className="agent-tile" data-tone={tile.tone} aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value })}
+            // A colour says something is there to look at, so a zero has none.
+            const counted = typeof raw === 'number' && raw > 0, tone = tile.id === 'failed' && counted ? failureTone(raw) : {}
+            return <button key={tile.id} type="button" className="agent-tile" data-tone={counted ? tile.tone : undefined} aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value, ...tone })}
               title={pressed ? 'Show every job' : `Show only ${tile.label.toLowerCase()} jobs`} onClick={() => service.applyTile(documentId, tile.applies)}>
-              <Tile caption={tile.label} value={value} />
+              <Tile caption={tile.label} value={value} {...tone} />
             </button>
           })}
         </div>

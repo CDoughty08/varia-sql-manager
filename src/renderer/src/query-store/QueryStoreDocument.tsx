@@ -294,7 +294,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
 
           <button
             type="button"
-            className="qs-btn"
+            className="document-verb"
             onClick={() => void queryStore.refresh(documentId)}
             disabled={doc.disconnected || doc.loadingOverview || doc.loadingRanked}
             title={doc.disconnected ? 'Connection lost' : 'Refresh Query Store data'}

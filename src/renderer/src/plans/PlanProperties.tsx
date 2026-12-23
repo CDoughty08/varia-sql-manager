@@ -1,3 +1,4 @@
+import EmptyState from '../kit/EmptyState'
 import { useState } from 'react'
 import type { PlanNode } from '../../../shared/plans'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
@@ -223,6 +224,6 @@ export function PlanProperties({ statement, node, cost, batchCostShare, liveRunn
         ]} /><Attributes properties={thread.properties} /></details>) : <p>{diagnostic?.runtimeDetailsAvailable === false ? 'Per-thread details require captured actual XML.' : 'Unavailable in this view.'}</p>}
       </details>
       <details><summary>Operator properties</summary><Attributes properties={node.properties} /></details>
-    </> : <p>Select an operator to inspect its properties.</p>}
+    </> : <EmptyState icon="list-tree" title="No operator selected" detail="Select an operator to inspect its properties." />}
   </>
 }

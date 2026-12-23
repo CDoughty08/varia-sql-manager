@@ -235,7 +235,7 @@ function Details({ state, service, prices }: { readonly state: JobHistoryState; 
         {service.expanded(state.id, selected.jobId) ? 'Hide statements in grid' : 'Show statements in grid'}</button>}
     </div>}
     <div className="bq-jobs-details-body">
-      {!selected ? <p className="peek-note">Select a job to see its details.</p>
+      {!selected ? <EmptyState icon="history" title="No job selected" detail="Select a job to see its details." />
         : !details || details.loading || details.jobId !== selected.jobId ? <p className="peek-note">Loading the job…</p>
           : details.error ? <p className="peek-note error" role="alert">{selected.hidden && !isPerimeterRefusal(details.error.code, details.error.message) || isPermissionRefusal(details.error.code, details.error.message) ? `Details hidden by BigQuery. ${details.error.message}` : details.error.message}</p>
             : details.value && <>

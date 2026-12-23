@@ -30,7 +30,7 @@ import ResizableSplit from '../kit/ResizableSplit'
 import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
-import Tile from '../kit/Tile'
+import Tile, { failureTone } from '../kit/Tile'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
 import { jobHistoryText } from './JobHistoryService'
 import SsisExecutionLink from './SsisExecutionLink'
@@ -185,7 +185,7 @@ export function AgentHistoryTiles({ analytics }: { readonly analytics: JobHistor
       caption="Failures"
       value={failed.toLocaleString('en-US')}
       context={lastFailed ? `last ${dayOfStamp(lastFailed.started)}` : 'none'}
-      {...(failed > 0 ? { tone: 'critical' as const } : {})}
+      {...failureTone(failed)}
     />
     <Tile
       caption="Median"

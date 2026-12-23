@@ -15,7 +15,7 @@ export async function checkLargePlan({ application, page, profile, expect }) {
   const summary = viewer.getByRole('complementary', { name: 'Plan outline', exact: true }).getByRole('status')
   await expect(canvas.locator('canvas')).toHaveCount(1)
   await expect(summary).toHaveText('2000 operators')
-  await viewer.getByRole('button', { name: 'Reset plan zoom to 100%', exact: true }).click()
+  await viewer.getByRole('button', { name: 'Reset zoom to 100%', exact: true }).click()
   await viewer.getByRole('treeitem').filter({ hasText: 'Concatenation' }).click()
   await expect(viewer.getByRole('complementary', { name: 'Plan properties' })).toContainText('Concatenation')
   // Pan across changing visible sets, then zoom back out to the full wide statement.

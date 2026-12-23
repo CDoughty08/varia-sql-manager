@@ -12,6 +12,7 @@ import {
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import Segmented from '../kit/Segmented'
 import DialogFooter from '../kit/DialogFooter'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
@@ -269,7 +270,7 @@ export default function RemoteHostsModal({
           type="button"
           role="tab"
           aria-selected={view === 'list'}
-          className={`ssis-rhosts-tab${view === 'list' ? ' is-active' : ''}`}
+          className="page-tab"
           onClick={() => { setView('list'); setLocalError('') }}
         >
           <Icon name="server" />
@@ -279,7 +280,7 @@ export default function RemoteHostsModal({
           type="button"
           role="tab"
           aria-selected={view === 'pair'}
-          className={`ssis-rhosts-tab${view === 'pair' ? ' is-active' : ''}`}
+          className="page-tab"
           onClick={() => { setView('pair'); setLocalError('') }}
         >
           <Icon name="add" />
@@ -490,8 +491,9 @@ export default function RemoteHostsModal({
           </label>
 
           <div className="ssis-rhosts-pair-mode-toggle">
-            <button type="button" className="chip" aria-pressed={!manualMode} onClick={() => setManualMode(false)}>Paste Pairing URI</button>
-            <button type="button" className="chip" aria-pressed={manualMode} onClick={() => setManualMode(true)}>Enter Fields Manually</button>
+            <span id="ssis-pair-mode" className="visually-hidden">Pairing details</span>
+            <Segmented id="ssis-pair-mode-seg" labelledBy="ssis-pair-mode" value={manualMode ? 'manual' : 'uri'} onChange={value => setManualMode(value === 'manual')}
+              segments={[{ value: 'uri', label: 'Paste Pairing URI' }, { value: 'manual', label: 'Enter Fields Manually' }]} />
           </div>
 
           {!manualMode ? <div className="ssis-rhost-field">

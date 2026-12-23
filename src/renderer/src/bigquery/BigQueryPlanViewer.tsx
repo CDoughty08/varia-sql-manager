@@ -12,7 +12,7 @@ import { resolveBuiltin } from '../../../shared/theme/resolve'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import { observeResize } from '../core/windows'
 import Icon from '../Icon'
-import { ZoomButton, ZoomStore } from '../kit/GraphZoom'
+import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
 import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import { ChartView, type ChartSeries } from '../live/ChartView'
@@ -472,10 +472,8 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
       </div>
 
       <div className="bq-plan-controls">
-        <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" disabled={!showCanvas} onClick={() => canvasRef.current?.zoom(1 / 1.2)}><Icon name="zoom-out" /></button>
-        <ZoomButton store={zoomStore} disabled={!showCanvas} onReset={() => canvasRef.current?.actualSize()} />
-        <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={!showCanvas} onClick={() => canvasRef.current?.zoom(1.2)}><Icon name="zoom-in" /></button>
-        <button type="button" className="icon-button" aria-label="Fit plan to view" title="Fit to view" disabled={!showCanvas} onClick={() => canvasRef.current?.fit()}><Icon name="screen-full" /></button>
+        <ZoomControls store={zoomStore} disabled={!showCanvas} onZoom={factor => canvasRef.current?.zoom(factor)}
+          onReset={() => canvasRef.current?.actualSize()} onFit={() => canvasRef.current?.fit()} />
         <button type="button" className="icon-button" aria-label="Reload query plan" disabled={!!initialPlan && !connectionId}
           title={initialPlan && !connectionId ? statementPlanHelp : 'Reload query plan'}
           onClick={() => setReloadSeq(n => n + 1)}><Icon name="refresh" /></button>

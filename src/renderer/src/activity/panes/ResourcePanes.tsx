@@ -5,9 +5,10 @@
 // backend's filter (live.update args).
 import { fileViewNotes, fileViews, fileViewTitles, probeSpecs, tableSpecs, waitToggles, type ActivityTable, type FileView } from '../../../../shared/activity/catalog'
 import { liveProbes, type LiveTone } from '../../../../shared/live/catalog'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useWorkbench } from '../../core/WorkbenchContext'
 import { Chip, ChipGroup } from '../../kit/Chip'
+import Segmented from '../../kit/Segmented'
 import { LiveGridPane } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount, plural } from '../../results/status'
@@ -135,17 +136,21 @@ function useTable(handle: LiveHandle, snapshot: LiveSnapshot, table: ResourceTab
   }
 }
 
+const waitGroups = [
+  { value: 'waitCategories', label: 'By category', title: 'One row per wait category' },
+  { value: 'waitTypes', label: 'By type', title: 'One row per wait type' }
+] as const satisfies readonly { readonly value: WaitsFilter['table']; readonly label: string; readonly title: string }[]
+
 export function WaitsPane({ state, handle, snapshot }: { readonly state: MonitorState; readonly handle: LiveHandle; readonly snapshot: LiveSnapshot }) {
   const { activity } = useWorkbench()
   const filter = state.waits
   const { facts, problem, hasRows } = useTable(handle, snapshot, filter.table, String(filter.hideBenign), 'waitCategories')
+  const groupId = useId()
   const set = (change: Partial<WaitsFilter>) => activity.setWaitsFilter(state.id, change)
   return <div className="activity-pane-content" data-activity-grid="waits">
     <div className="activity-pane-tools one-row" role="toolbar" aria-label="Resource Waits filters">
-      <ChipGroup label="Group" dense>
-        <Chip label="By category" title="One row per wait category" pressed={filter.table === 'waitCategories'} onToggle={() => set({ table: 'waitCategories' })} />
-        <Chip label="By type" title="One row per wait type" pressed={filter.table === 'waitTypes'} onToggle={() => set({ table: 'waitTypes' })} />
-      </ChipGroup>
+      <span id={groupId} className="visually-hidden">Group</span>
+      <Segmented id={`${groupId}-seg`} labelledBy={groupId} value={filter.table} onChange={table => set({ table: table as WaitsFilter['table'] })} segments={waitGroups} />
       <span className="activity-tools-separator" aria-hidden="true" />
       <Chip label={waitToggles.hideBenign.title} title="Leave out waits for work (benign wait types and the Idle category)" pressed={filter.hideBenign} onToggle={() => set({ hideBenign: !filter.hideBenign })} />
     </div>

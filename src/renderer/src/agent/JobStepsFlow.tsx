@@ -11,6 +11,7 @@ import type { AgentJobDocumentModel, AgentJobDraft } from '../../../shared/actio
 import type { SvgIconId } from '../../../shared/icons.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { observeIntersection, observeResize, windows } from '../core/windows'
+import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
 import { SplitSash } from '../kit/ResizableSplit'
 import {
   clampSplitWidth,
@@ -136,7 +137,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   const selectedStep = service.selectedStep(state.id)
   const selected = selectedStep ? steps.indexOf(selectedStep) : -1
   const [adding, setAdding] = useState('TSQL')
-  const [zoom, setZoom] = useState(1)
+  const [zoomStore] = useState(() => new ZoomStore())
   const [focused, setFocused] = useState(false)
   const [failed, setFailed] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -258,7 +259,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
           Object.assign(marker.style, { left: `${clientX - box.left}px`, top: `${clientY - box.top}px` })
           void commands.execute(which === 'success' ? 'agentJob.pickStepOnSuccess' : 'agentJob.pickStepOnFailure', { tabId: latest.current.state.id, target: { kind: 'agentStep', tabId: latest.current.state.id, key: step.key }, anchor: marker }, 'toolbar')
         },
-        cameraChanged: camera => { cameraRef.current = camera; released.current.camera = camera; setFlowCamera(latest.current.state.id, camera); place(camera); setZoom(current => current === camera.scale ? current : camera.scale) },
+        cameraChanged: camera => { cameraRef.current = camera; released.current.camera = camera; setFlowCamera(latest.current.state.id, camera); place(camera); zoomStore.set(camera.scale) },
         failed: () => { if (!disposed) setFailed(true) }
       })
     }).catch(() => { if (!disposed) setFailed(true) })
@@ -426,10 +427,8 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
         {service.stepTypes(state.id).map(type => <option key={type} value={type}>{stepTypeShort(type)}</option>)}
       </select>
       <span className="agent-flow-spacer" />
-      <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" disabled={failed} onClick={() => canvas.current?.zoom(1 / 1.2)}><Icon name="zoom-out" /></button>
-      <span className="agent-flow-zoom" aria-live="polite">{`${Math.round(zoom * 100)}%`}</span>
-      <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={failed} onClick={() => canvas.current?.zoom(1.2)}><Icon name="zoom-in" /></button>
-      <button type="button" disabled={failed} onClick={() => canvas.current?.fit()}><Icon name="screen-full" />Fit</button>
+      <ZoomControls store={zoomStore} disabled={failed} onZoom={factor => canvas.current?.zoom(factor)}
+        onReset={() => canvas.current?.actualSize()} onFit={() => canvas.current?.fit()} />
     </div>
     <div ref={bodyRef} className="agent-flow-body" data-wide={editing || undefined} style={bodyStyle}>
       <div ref={surface} className="agent-flow-canvas">

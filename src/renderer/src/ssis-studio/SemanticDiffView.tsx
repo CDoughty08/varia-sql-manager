@@ -22,6 +22,7 @@ import type {
 import type { SsisExecutableDto, SsisExecutableKind, SsisPrecedenceConstraintDto, SsisConstraintEvalOp, SsisConstraintValue } from '../../../shared/ssis-studio/graph'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
 import { useOptionalWorkbench, useServiceSnapshot } from '../core/WorkbenchContext'
+import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
 import ResizableDock from '../kit/ResizableDock'
 import ResizableSplit from '../kit/ResizableSplit'
 import SearchField from '../kit/SearchField'
@@ -227,6 +228,7 @@ function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selec
   const engineOptionsRef = useRef<SsisCanvasOptions | null>(null)
   const prevSurfaceIdentityRef = useRef(surfaceIdentity)
   const [webglFailed, setWebglFailed] = useState(false)
+  const [zoomStore] = useState(() => new ZoomStore())
 
   const cfScene = useMemo(() => {
     if (mode !== 'controlFlow' || !controlFlow) {
@@ -342,7 +344,7 @@ function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selec
         onConnect: () => {},
         onDoubleClickNode: id => onSelectRef.current(id),
         onDoubleClickConstraint: () => {},
-        onCameraChanged: () => {},
+        onCameraChanged: camera => zoomStore.set(camera.scale),
         onFailed: () => setWebglFailed(true)
       }
       engineOptionsRef.current = options
@@ -386,15 +388,8 @@ function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selec
         <span className="ssis-diff-legend-chip is-removed"><Icon name="remove" />Removed (Ghost)</span>
       </div>
       <div className="ssis-diff-canvas-actions">
-        <button type="button" className="ui-button icon-button" title="Zoom to Fit" aria-label="Zoom Diff Canvas to Fit" onClick={() => engineRef.current?.zoomToFit()}>
-          <Icon name="screen-full" />
-        </button>
-        <button type="button" className="ui-button icon-button" title="Zoom In" aria-label="Zoom In Diff Canvas" onClick={() => engineRef.current?.zoom(1.2)}>
-          <Icon name="zoom-in" />
-        </button>
-        <button type="button" className="ui-button icon-button" title="Zoom Out" aria-label="Zoom Out Diff Canvas" onClick={() => engineRef.current?.zoom(1 / 1.2)}>
-          <Icon name="zoom-out" />
-        </button>
+        <ZoomControls store={zoomStore} disabled={webglFailed} onZoom={factor => engineRef.current?.zoom(factor)}
+          onReset={() => engineRef.current?.resetZoom()} onFit={() => engineRef.current?.zoomToFit()} />
       </div>
     </div>
     {webglFailed ? <div className="ssis-diff-canvas-fallback" data-testid="ssis-diff-canvas-fallback">

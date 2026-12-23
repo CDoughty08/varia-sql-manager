@@ -6,6 +6,7 @@ import {
   securableSpecs, toggledPermission,
   type AddObjectsChoice, type NamedSecurableType, type PermissionColumn, type PermissionState, type SecurableRef, type SecurableType
 } from '../../../../shared/actions/securables.ts'
+import TabLabel from '../../kit/TabLabel'
 import { displayText } from '../../../../shared/explorer/refs.ts'
 import { useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
@@ -291,9 +292,9 @@ export default function SecurablesPage({ open, editable }: PageProps) {
     {cascades.length > 0 && <ul className="object-dialog-warnings" aria-label="Warnings">{cascades.map(text => <li key={text}><Icon name="warning" /><span>{text}</span></li>)}</ul>}
     <p className="user-mapping-label" id="securables-permissions-label">{selected ? <>Permissions for <bdi>{securableName(model, selected)}</bdi>:</> : 'Permissions:'}</p>
     <div className="activity-pane-tabs securables-tabs" role="tablist" aria-labelledby="securables-permissions-label" onKeyDown={tabKey}>
-      <button type="button" role="tab" id="securables-tab-explicit" aria-selected={tab === 'explicit'} aria-controls="securables-panel" tabIndex={tab === 'explicit' ? 0 : -1} onClick={() => setTab('explicit')}>Explicit</button>
-      <button type="button" role="tab" id="securables-tab-effective" aria-selected={tab === 'effective'} aria-controls="securables-panel" tabIndex={tab === 'effective' ? 0 : -1} disabled={!properties}
-        title={properties ? undefined : securablesMessages.effectiveNewLogin} onClick={() => setTab('effective')}>Effective</button>
+      <button type="button" role="tab" className="page-tab" id="securables-tab-explicit" aria-selected={tab === 'explicit'} aria-controls="securables-panel" tabIndex={tab === 'explicit' ? 0 : -1} onClick={() => setTab('explicit')}><TabLabel text="Explicit" /></button>
+      <button type="button" role="tab" className="page-tab" id="securables-tab-effective" aria-selected={tab === 'effective'} aria-controls="securables-panel" tabIndex={tab === 'effective' ? 0 : -1} disabled={!properties}
+        title={properties ? undefined : securablesMessages.effectiveNewLogin} onClick={() => setTab('effective')}><TabLabel text="Effective" /></button>
     </div>
     <div className="securables-panel" id="securables-panel" role="tabpanel" aria-labelledby={`securables-tab-${tab}`}>
       {!selected ? <p className="field-note">{securablesMessages.noSecurable}</p>

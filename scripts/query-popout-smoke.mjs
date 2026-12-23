@@ -13,7 +13,7 @@ import {
   documentTab, documentTabId, editorGroupForDocument, editorGroups, focusQueryWindow, toasts, editorStatus, editorTextbox, editorViewLines, executingMark, expectEditorShown, explorerMultiBar, explorerTree, gridCell, messages, moveQueryToWindow, withHiddenWindow, outputSash, outputPosition, outputToolbar, outputView, outputViews, showOutput, editorSlotMismatches, queryServer,
   multiExecuteDialog, multiTargetPopover, multiTargetTrigger, newQueryInGroupButton, openMenus, outputPane, outputStatus,
   pinDocumentButton, pressToClose, queryBarButton, quickInput, quickInputBox, quickInputRows, resultGrid, resultIdOf, selectOpenDocument,
-  queryHintLabels, submitConnect, tabNameBox, toolbarButton,
+  queryHintLabels, serverTypeChoice, submitConnect, tabNameBox, toolbarButton,
   queryCostPrompt, queryCostPromptName, querySafetyPrompt
 } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
@@ -352,7 +352,7 @@ try {
 
   await toolbarButton(page, 'Connect').click()
   const { window: connectBqWin, dialog: connectBq } = await connectDialogWindow(application)
-  await connectBq.getByRole('group', { name: 'Server type', exact: true }).getByRole('button', { name: 'BigQuery', exact: true }).click()
+  await serverTypeChoice(connectBq, 'BigQuery').click()
   await expect(connectBq.getByText(/^Emulator account /)).toBeVisible({ timeout: 15000 })
   await connectBq.getByLabel('Project', { exact: true }).fill('bq-analytics-01')
   await submitConnect(connectBqWin, connectBq)

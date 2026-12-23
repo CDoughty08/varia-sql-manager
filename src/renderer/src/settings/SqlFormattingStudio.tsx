@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   allProfilesWithBuiltIns,
   buildDetectedFromSourceProfile,
@@ -43,6 +43,7 @@ import DialogFooter from '../kit/DialogFooter'
 import StateChipPopover from '../kit/StateChipPopover'
 import Switch from '../kit/Switch'
 import SearchField from '../kit/SearchField'
+import Segmented from '../kit/Segmented'
 import {
   applyTextOp,
   computeMinimalTextEdits,
@@ -521,6 +522,7 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
   const [folderResolution, setFolderResolution] = useState<FolderFormatResolution | null>(null)
   const [selectedProfileId, setSelectedProfileId] = useState<string>('varia-calm')
   const [tier, setTier] = useState<StudioTier>('essentials')
+  const tierId = useId()
   const [dialectFilter, setDialectFilter] = useState<DialectFilter>('all')
   const [classFilter, setClassFilter] = useState<ClassFilter>('all')
   const [modifiedOnly, setModifiedOnly] = useState(false)
@@ -1421,10 +1423,9 @@ export default function SqlFormattingStudio({ draft, theme }: SqlFormattingStudi
 
       {/* ── Filter & Style Class Toolbar ── */}
       <div className="sql-fmt-toolbar" role="toolbar" aria-label="Formatting rules filter toolbar">
-        <div className="chip-group dense" role="group" aria-label="Rule tier">
-          <button type="button" className="chip" aria-pressed={tier === 'essentials'} onClick={() => setTier('essentials')}>Essentials (12)</button>
-          <button type="button" className="chip" aria-pressed={tier === 'all'} onClick={() => setTier('all')}>Show All ({FORMAT_RULES.length})</button>
-        </div>
+        <span id={tierId} className="visually-hidden">Rule tier</span>
+        <Segmented id={`${tierId}-seg`} labelledBy={tierId} value={tier} onChange={value => setTier(value as typeof tier)}
+          segments={[{ value: 'essentials', label: 'Essentials (12)' }, { value: 'all', label: `Show All (${FORMAT_RULES.length})` }]} />
 
         <div className="sql-fmt-class-toggles" role="group" aria-label="Per-class master toggles">
           {styleClasses.map(cls => {

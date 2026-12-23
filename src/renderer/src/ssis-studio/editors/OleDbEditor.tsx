@@ -59,11 +59,11 @@ function OleDbSourceForm({ component, connections, onApply, onCancel, onDirtyCha
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-tabs" role="tablist" aria-label="OLE DB Source sections">
-      <button type="button" role="tab" aria-selected={tab === 'connection'} className={`ssis-ed-tab${tab === 'connection' ? ' is-active' : ''}`} onClick={() => setTab('connection')}>
+      <button type="button" role="tab" aria-selected={tab === 'connection'} className="page-tab" onClick={() => setTab('connection')}>
         <Icon name="database" />
         <span>Connection &amp; Query</span>
       </button>
-      <button type="button" role="tab" aria-selected={tab === 'columns'} className={`ssis-ed-tab${tab === 'columns' ? ' is-active' : ''}`} onClick={() => setTab('columns')}>
+      <button type="button" role="tab" aria-selected={tab === 'columns'} className="page-tab" onClick={() => setTab('columns')}>
         <Icon name="table" />
         <span>Output Columns</span>
         <span className="ssis-ed-badge">{config.outputColumns.length}</span>
@@ -315,11 +315,11 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, onApply
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-tabs" role="tablist" aria-label="OLE DB Destination sections">
-      <button type="button" role="tab" aria-selected={tab === 'connection'} className={`ssis-ed-tab${tab === 'connection' ? ' is-active' : ''}`} onClick={() => setTab('connection')}>
+      <button type="button" role="tab" aria-selected={tab === 'connection'} className="page-tab" onClick={() => setTab('connection')}>
         <Icon name="database" />
         <span>Connection &amp; Fast Load</span>
       </button>
-      <button type="button" role="tab" aria-selected={tab === 'mappings'} className={`ssis-ed-tab${tab === 'mappings' ? ' is-active' : ''}`} onClick={() => setTab('mappings')}>
+      <button type="button" role="tab" aria-selected={tab === 'mappings'} className="page-tab" onClick={() => setTab('mappings')}>
         <Icon name="arrow-swap" />
         <span>Column Mappings</span>
         <span className="ssis-ed-badge">{config.mappings.length}</span>

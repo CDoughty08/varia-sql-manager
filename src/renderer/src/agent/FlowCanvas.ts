@@ -266,6 +266,8 @@ export class FlowCanvas {
     if (this.options.selected >= 0) this.reveal(this.options.selected)
   }
   zoom(factor: number): void { this.zoomAbout(this.width / 2, this.height / 2, factor); this.host.requestRehydrate() }
+  /** 100%, about the middle of the view. */
+  actualSize(): void { this.zoom(1 / this.camera.scale) }
   /** Scrolls a step into view on both axes (the keyboard's selection, and its menu's anchor); a step wider than the view shows its left. */
   reveal(index: number): void {
     const node = this.options.model.layout.nodes[index]

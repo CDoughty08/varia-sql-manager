@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type MutableRefObject } from 'react'
 import type { editor } from 'monaco-editor'
 import {
   BIGQUERY_PREVIEW_SAMPLE,
@@ -20,6 +20,7 @@ import {
 import type { ThemeState } from '../../../shared/theme/types'
 import Icon from '../Icon'
 import { skippedSpansOnShownLines } from '../services/sql-formatting'
+import Segmented from '../kit/Segmented'
 import StateChipPopover from '../kit/StateChipPopover'
 
 export type PreviewSourceMode = 'tsqlSample' | 'bqSample' | 'currentEditor' | 'custom'
@@ -275,6 +276,7 @@ export default function SqlFormattingPreview({
   const [sourceMode, setSourceMode] = useState<PreviewSourceMode>(dialect === 'bigquery' ? 'bqSample' : 'tsqlSample')
   const [customSql, setCustomSql] = useState(TSQL_PREVIEW_SAMPLE)
   const [viewMode, setViewMode] = useState<PreviewViewMode>('formatted')
+  const viewId = useId()
   const [reportOpen, setReportOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [backendStatus, setBackendStatus] = useState<string>('')
@@ -718,10 +720,9 @@ export default function SqlFormattingPreview({
             <option value="currentEditor" disabled={!hasCurrentEditorOption}>Current Editor SQL</option>
             <option value="custom">Paste Custom SQL</option>
           </select>
-          <div className="chip-group dense" role="group" aria-label="Preview view mode">
-            <button type="button" className="chip" aria-pressed={viewMode === 'formatted'} onClick={() => setViewMode('formatted')}>Formatted</button>
-            <button type="button" className="chip" aria-pressed={viewMode === 'diff'} onClick={() => setViewMode('diff')}>Diff</button>
-          </div>
+          <span id={viewId} className="visually-hidden">Preview view mode</span>
+          <Segmented id={`${viewId}-seg`} labelledBy={viewId} value={viewMode} onChange={value => setViewMode(value as typeof viewMode)}
+            segments={[{ value: 'formatted', label: 'Formatted' }, { value: 'diff', label: 'Diff' }]} />
         </div>
         <div className="sql-fmt-preview-bar-group">
           <StateChipPopover

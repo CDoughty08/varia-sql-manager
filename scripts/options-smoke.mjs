@@ -692,7 +692,7 @@ try {
     const list = await ruleList.boundingBox(), preview = await studioPreview.boundingBox()
     expect(preview.y >= list.y + list.height).toBe(width === 800)
     for (const name of ['Diff', 'Formatted']) {
-      await studioPreview.getByRole('button', { name, exact: true }).click()
+      await studioPreview.getByRole('radio', { name, exact: true }).click()
       await previewOutput.scrollIntoViewIfNeeded()
       expect(await previewOutput.evaluate(el => el.clientHeight)).toBeGreaterThanOrEqual(96)
       await expect(previewOutput).toContainText('SELECT')

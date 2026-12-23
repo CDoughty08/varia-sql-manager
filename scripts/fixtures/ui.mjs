@@ -1223,6 +1223,8 @@ export const renameBox = page => explorerTree(page).getByRole('textbox', { name:
 
 // Dialogs
 
+/** One choice of the Connect dialog's Server type: 'SQL Server' or 'BigQuery'. */
+export const serverTypeChoice = (dialog, name) => dialog.getByRole('radiogroup', { name: 'Server type', exact: true }).getByRole('radio', { name, exact: true })
 /** The Connect dialog's Error details expander under a failed connect, or under the database note (Load databases). */
 export const connectErrorDetails = dialog => dialog.locator(`${part.connectFailure} > details`)
 export const databaseErrorDetails = dialog => dialog.locator('[role="status"] + details')

@@ -105,12 +105,12 @@ async function compareHistory(savedFile, actualVersusEstimate = false) {
   await expect(planCanvas(r).locator('canvas')).toHaveCount(1)
   await l.getByRole('treeitem').first().click()
   await expect(r.getByRole('treeitem', { selected: true })).toHaveCount(1)
-  await l.getByRole('button', { name: 'Zoom in plan', exact: true }).click()
-  const zoom = scope => scope.getByRole('button', { name: 'Reset plan zoom to 100%', exact: true })
+  await l.getByRole('button', { name: 'Zoom in', exact: true }).click()
+  const zoom = scope => scope.getByRole('button', { name: 'Reset zoom to 100%', exact: true })
   await expect.poll(async () => [await zoom(l).textContent(), await zoom(r).textContent()]).toEqual([await zoom(l).textContent(), await zoom(l).textContent()])
   await comparison.getByLabel('Link selection, zoom and pan', { exact: true }).uncheck()
   const prior = await zoom(r).textContent()
-  await l.getByRole('button', { name: 'Zoom in plan', exact: true }).click()
+  await l.getByRole('button', { name: 'Zoom in', exact: true }).click()
   await expect(zoom(r)).toHaveText(prior)
   if (savedFile) {
     // Editing and saving the source after Compare must not mutate either frozen comparison input.

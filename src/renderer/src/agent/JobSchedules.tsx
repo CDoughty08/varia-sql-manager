@@ -10,6 +10,7 @@ import {
   agentNextRun, formatRun, linkAnchor, freeSlotCheck, freeSlotText, freq, nextRuns, noRunsReason, sameTiming, scheduleMatches, scheduleProblems, scheduleSentence, scheduleText, scheduleWhen, type AgentMoment, type ScheduledJob
 } from '../../../shared/agent/schedule.ts'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
 import ResizableSplit from '../kit/ResizableSplit'
 import SearchField from '../kit/SearchField'
 import ScheduleEditor from './ScheduleEditor'
@@ -268,7 +269,8 @@ export default function JobSchedules(props: Props) {
       {picked ? <PickPreview {...props} record={picked} />
         : entry?.remove ? <RemovedPanel {...props} entry={entry} {...record ? { record } : {}} />
         : entry ? <EntryEditor {...props} entry={entry} {...record ? { record } : {}} />
-        : <p className="field-note">{draft.schedules.length ? 'Choose a schedule to edit it here.' : jobScheduleText.noneYet}</p>}
+        : draft.schedules.length ? <EmptyState icon="agent-schedule" title="No schedule selected" detail="Choose a schedule to edit it here." />
+        : <EmptyState icon="agent-schedule" title="No schedules yet" detail={jobScheduleText.noneYet} />}
     </div>
   </ResizableSplit>
 }

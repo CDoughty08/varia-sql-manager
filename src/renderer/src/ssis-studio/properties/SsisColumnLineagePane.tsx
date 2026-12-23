@@ -13,7 +13,7 @@ export default function SsisColumnLineagePane() {
       <EmptyState
         className="ssis-column-lineage-empty"
         icon="type-hierarchy"
-        title="No Data Flow active."
+        title="No Data Flow active"
         detail="Open a Data Flow Task to trace columns and review diagnostics."
       />
     </section>

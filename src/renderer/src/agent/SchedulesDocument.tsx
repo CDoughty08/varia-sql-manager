@@ -9,6 +9,7 @@ import { agentLimits } from '../../../shared/agent/catalog.ts'
 import { agentNextRun, formatRun, freq, nextRuns, scheduleProblems, scheduleWhen, type AgentMoment } from '../../../shared/agent/schedule.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
 import { DocumentFrameView, useHeaderVerbs, type HeaderVerb } from '../kit/DocumentFrame'
 import InlineError from '../kit/InlineError'
 import ResizableSplit from '../kit/ResizableSplit'
@@ -34,7 +35,7 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
   const [attaching, setAttaching] = useState('')
   const key = state.selected
   const draft = service.draft(state.id)
-  if (!key || !draft) return <p className="field-note agent-schedules-empty">Choose a schedule to edit it here, or New schedule.</p>
+  if (!key || !draft) return <EmptyState icon="agent-schedule" title="No schedule selected" detail="Choose a schedule to edit it here, or make one with New schedule." />
   const record = service.record(state.id, key)
   const readOnly = service.readOnly(state.id, record)
   const now = service.now(state.id)

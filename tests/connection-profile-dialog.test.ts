@@ -1105,7 +1105,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
   it('prompts only for the server type an incoming request overwrites, preserving unsaved edits on the other type', async () => {
     const view = await mount()
     // Make an unsaved BigQuery edit while leaving SQL Server clean.
-    await act(async () => view.host.querySelector<HTMLButtonElement>('[data-server-type="bigquery"]')!.click())
+    await act(async () => view.host.querySelector<HTMLButtonElement>('#connect-server-type [data-value="bigquery"]')!.click())
     await pick(view, '#connect-bq-project', 'unsaved-bq-project')
     // Incoming SQL Server Reconnect only overwrites SQL Server, so it applies without asking about BigQuery.
     const sqlTarget = { ...connectionDefaults('win32'), server: 'sql-reconnect-target', authentication: 'windows' as const }
@@ -1120,7 +1120,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     // Switching back shows BigQuery's unsaved draft is intact.
     expect(view.host.querySelector<HTMLInputElement>('#connect-bq-project')!.value).toBe('unsaved-bq-project')
     // If SQL Server ALSO has unsaved edits, an incoming SQL Server Reconnect asks ONLY about SQL Server and keeps BigQuery intact.
-    await act(async () => view.host.querySelector<HTMLButtonElement>('[data-server-type="sqlserver"]')!.click())
+    await act(async () => view.host.querySelector<HTMLButtonElement>('#connect-server-type [data-value="sqlserver"]')!.click())
     await pick(view, '#connect-server', 'unsaved-sql-draft')
     const sqlTarget2 = { ...connectionDefaults('win32'), server: 'sql-reconnect-target-2', authentication: 'windows' as const }
     await view.reopen(undefined, { raise: 3, incomingRequest: { seq: 2, kind: 'reconnect', reconnecting: id(78), options: sqlTarget2 } })

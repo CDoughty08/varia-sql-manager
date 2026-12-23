@@ -511,7 +511,7 @@ export default function RemoteExtensionEditorModal({
             type="button"
             role="tab"
             aria-selected={isSelected}
-            className={`ssis-rhosts-tab${isSelected ? ' is-active' : ''}`}
+            className="page-tab"
             title={normalizedFilter ? `Clear filter and switch to ${tab}` : tab}
             onClick={() => {
               if (normalizedFilter) setFilterText('')
