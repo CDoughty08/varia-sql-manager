@@ -130,6 +130,50 @@ describe('Execute Package missing values', () => {
     expect(document.activeElement).toBe(page)
   })
 
+  it('leaves focus with the package that had it when two side by side lose their server or one scrolls', async () => {
+    const two = async () => {
+      const fixture = workbenchFixture()
+      cleanups.push(() => fixture.dispose())
+      fixture.api.push(readyBackend())
+      fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model, elapsedMs: 1 } })
+      fixture.connect(connectionInfo('c1'))
+      const ids = [model.name, 'LoadStock.dtsx'].map(name => fixture.ssisExecute.open({ connectionId: 'c1', folder: model.folder, project: model.project, package: name }))
+      await settle()
+      const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
+      act(() => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: ids.map(documentId => createElement(SsisExecutePackageView, { key: documentId, documentId })) })) })
+      cleanups.push(() => act(() => { root.unmount() }))
+      return { fixture, pages: [...container.querySelectorAll<HTMLElement>('.ssis-exec-body')], chips: [...container.querySelectorAll<HTMLButtonElement>('.ssis-exec-needed-chip')] }
+    }
+    const listItem = () => document.querySelector<HTMLElement>('.ssis-exec-needed button')!
+    for (const index of [0, 1]) for (const inList of [false, true]) {
+      const { fixture, pages, chips } = await two()
+      expect(chips).toHaveLength(2)
+      if (inList) act(() => { chips[index].click() })
+      ;(inList ? listItem() : chips[index]).focus()
+      const focused: EventTarget[] = [], note = (event: Event) => { focused.push(event.target!) }
+      document.addEventListener('focusin', note)
+      act(() => { fixture.connections.remove('c1') })
+      document.removeEventListener('focusin', note)
+      expect(document.querySelector('.ssis-exec-needed-chip')).toBeNull()
+      expect(document.activeElement).toBe(pages[index])
+      // The other page never has it, even in passing: focus would make its tab the active one.
+      expect(focused).toEqual([pages[index]])
+    }
+
+    // The first page's Presets go out of view while the second one's list has focus.
+    const { pages, chips } = await two()
+    const trigger = pages[0].querySelector<HTMLButtonElement>('.ssis-exec-presets-trigger')!
+    pages[0].getBoundingClientRect = () => new DOMRect(0, 100, 800, 300)
+    trigger.getBoundingClientRect = () => new DOMRect(40, 60, 200, 26)
+    await act(async () => { trigger.click() })
+    act(() => { chips[1].click() })
+    const item = listItem()
+    item.focus()
+    act(() => { pages[0].dispatchEvent(new Event('scroll')) })
+    expect(document.querySelector('.ssis-exec-presets-popover')).toBeNull()
+    expect(document.activeElement).toBe(item)
+  })
+
   it('tells a screen reader how many values are missing, and shows a cut source or preset name whole in its tooltip', async () => {
     const { fixture, documentId, container } = await open()
     const status = () => container.querySelector('.ssis-exec-state [role="status"]')?.textContent

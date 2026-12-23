@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject, type UIEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject, type UIEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { catalogDatabase, loggingLevels, ssisLimits } from '../../../shared/ssis/catalog.ts'
@@ -419,14 +419,16 @@ function NeededValuesChip({ needed, open, onOpenChange, onChoose, focusLost }: {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly onChoose: (item: NeededValue) => void
-  /** Set as the chip goes while it or its list has focus, for the page to take it. */
+  /** Set as this chip goes while it or its list has focus, for its own page to take it. */
   readonly focusLost: RefObject<boolean>
 }) {
   const status = useRef<HTMLSpanElement>(null)
+  // One lost server takes the chips of every package shown side by side at once: only the one that had focus hands it on.
+  const id = useId(), own = { 'data-needed-values': id }
   useLayoutEffect(() => {
     const doc = status.current?.ownerDocument
-    return () => { if (doc?.activeElement?.closest('.ssis-exec-needed-chip, .ssis-exec-needed-popover')) focusLost.current = true }
-  }, [focusLost])
+    return () => { if (doc?.activeElement?.closest('[data-needed-values]')?.getAttribute('data-needed-values') === id) focusLost.current = true }
+  }, [focusLost, id])
   // The chip goes with its state (a refresh, the last value typed); it does not come back open.
   const close = useRef(onOpenChange)
   close.current = onOpenChange
@@ -439,7 +441,7 @@ function NeededValuesChip({ needed, open, onOpenChange, onChoose, focusLost }: {
   return <>
     <span ref={status} className="visually-hidden" role="status">{label}</span>
     <StateChipPopover open={open} onOpenChange={onOpenChange} tone="warning" placement="below" align="start" autoFocusOnKeyboard
-      triggerClassName="status-pill ssis-exec-needed-chip" triggerTitle="Show the values this package still needs"
+      triggerClassName="status-pill ssis-exec-needed-chip" triggerTitle="Show the values this package still needs" triggerDataAttributes={own} popoverDataAttributes={own}
       triggerContent={<><Icon name="warning" /><span className="status-pill-label">{label}</span><Icon name="chevron-down" /></>} popoverClassName="ssis-exec-needed-popover" popoverAriaLabel="Values needed">
       <p className="ssis-properties-note">{about}</p>
       <ul className="ssis-exec-needed" {...freshEnterOnly}>
@@ -523,13 +525,14 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
 
   // An option's popover follows its button as a short page scrolls, and goes once the button is out of the page.
   const onPageScroll = ({ currentTarget: page }: UIEvent<HTMLElement>) => {
-    const trigger = page.querySelector<HTMLElement>('.ssis-exec-quickbar button[aria-expanded="true"]')
-    if (!trigger) return
-    const view = page.getBoundingClientRect(), box = trigger.getBoundingClientRect()
-    if (box.bottom > view.top && box.top < view.bottom) return
-    if (page.ownerDocument.activeElement?.closest('.state-chip-popover')) trigger.focus({ preventScroll: true })
-    setPresetsOpen(false)
-    setPresetAlertOpen(false)
+    const view = page.getBoundingClientRect(), doc = page.ownerDocument
+    for (const trigger of page.querySelectorAll<HTMLElement>('.ssis-exec-quickbar button[aria-expanded="true"]')) {
+      const box = trigger.getBoundingClientRect()
+      if (box.bottom > view.top && box.top < view.bottom) continue
+      // Focus may be in another document's popover, which stays.
+      if (doc.getElementById(trigger.getAttribute('aria-controls') ?? '')?.contains(doc.activeElement)) trigger.focus({ preventScroll: true })
+      ;(trigger === presetsTriggerRef.current ? setPresetsOpen : setPresetAlertOpen)(false)
+    }
   }
 
   const needed = useMemo(() => state ? neededValues(state, missing, partitioned.parameters, partitioned.connectionManagers) : [], [state, missing, partitioned])
@@ -691,7 +694,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
 
   const missingEnvironment = state.draft.useEnvironment && !reference
   const onRevealed = () => setReveal(undefined)
-  const envId = `${documentId}-env-select`
+  const envId = `${documentId}-env-select`, presetsId = `${documentId}-presets`
   const body = <div ref={page} className="ssis-exec-body" tabIndex={-1} aria-label="Package settings" data-ssis-execute={documentId} onScroll={onPageScroll}>
     {!model ? (state.loading ? <Skeleton rows={8} label={`Loading ${state.package}`} /> : <EmptyState icon="play" title="Package details unavailable" detail={state.error?.message ?? 'Refresh to load package parameters.'} />) : <>
       <div className="ssis-exec-quickbar" role="group" aria-label="Execution options">
@@ -711,7 +714,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
         </select>
         <div className="ssis-exec-presets">
           <button ref={presetsTriggerRef} type="button" className="ssis-tool ssis-exec-presets-trigger" disabled={state.executing}
-            aria-haspopup="true" aria-expanded={presetsOpen} title={activePreset ? `Presets: ${activePreset.name}` : undefined}
+            aria-haspopup="true" aria-expanded={presetsOpen} aria-controls={presetsOpen ? presetsId : undefined} title={activePreset ? `Presets: ${activePreset.name}` : undefined}
             onClick={() => {
               const next = !presetsOpen
               setPresetsOpen(next)
@@ -726,7 +729,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
           </button>
           {presetsOpen && (() => {
             const portalTarget = presetsTriggerRef.current?.ownerDocument?.body ?? (typeof document !== 'undefined' ? document.body : null)
-            const popover = <div ref={presetsPopoverRef} className="state-chip-popover ssis-exec-presets-popover" role="dialog" aria-label="Parameter presets"
+            const popover = <div ref={presetsPopoverRef} id={presetsId} className="state-chip-popover ssis-exec-presets-popover" role="dialog" aria-label="Parameter presets"
               style={popoverPos ? { top: `${popoverPos.top}px`, left: `${popoverPos.left}px` } : undefined}
               onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePresets(true) } }}>
               <div className="ssis-exec-presets-save">
