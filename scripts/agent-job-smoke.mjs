@@ -176,6 +176,8 @@ try {
     await expect.poll(() => documentHeadingProblems(job('Nightly')), { message: `the ${state} job's header at 1440 px` }).toEqual([])
     await resizeContent(app, page, 1024, 900)
     await expect.poll(async () => (await documentHeadingProblems(job('Nightly'))).filter(problem => problem.includes('past the heading')), { message: `the ${state} job's header at 1024 px` }).toEqual([])
+    // The tools for another server are icons there, still named.
+    for (const name of ['Compare…', 'Copy to Server…']) expect(await job('Nightly').getByRole('button', { name, exact: true }).evaluate(button => button.firstElementChild.getBoundingClientRect().width), name).toBeGreaterThan(8)
     await resizeContent(app, page, ...size)
   }
   await headingFits('idle')

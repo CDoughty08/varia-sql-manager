@@ -6736,7 +6736,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
    technology, so the job's name and state keep their room. */
 @container (max-width: 860px) {
   .agent-job-tool { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
-  .agent-job-tool > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .agent-job-tool > .agent-job-tool-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 
 /* === AP-4: LFV & Schedules === */

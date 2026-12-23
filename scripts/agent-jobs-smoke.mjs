@@ -551,8 +551,8 @@ try {
   await errorLogs.getByRole('checkbox', { name: 'Current - 2026-11-22 14:31', exact: true }).check()
   const agentLog = liveGrid(page, 'Agent log')
   await expect(agentLog).toContainText('Step 2 of job Nightly failed')
-  // Its Message column, the last one, takes the room the others leave.
-  await expect.poll(async () => (await gridColumnPlace(agentLog, 'Message'))?.short, { message: "Agent log: Message ends at the grid's edge" }).toBeLessThanOrEqual(1)
+  // Its Message column takes the room the others leave, so the last column, Archive, ends where the grid does.
+  await expect.poll(async () => Math.abs((await gridColumnPlace(agentLog, 'Archive'))?.short ?? Infinity), { message: "Agent log: the columns end at the grid's edge" }).toBeLessThanOrEqual(1)
   expect((await calls('live.subscribe')).find(call => call.source === 'agent.errorLog')).toMatchObject({ args: { logs: [0], days: 7 }, probes: [{ probe: 'agent.errorLog.read' }] })
   await agentLog.locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^Warning$/ }) }).locator(gridPart.cell).nth(1).click()
   await expect(viewer().getByRole('region', { name: 'Log row details', exact: true })).toContainText('SQLServerAgent is running as a non-sysadmin account')

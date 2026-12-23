@@ -318,10 +318,10 @@ function StartTools({ state, service }: { readonly state: JobDocumentState; read
   const startable = service.canStart(state.id), connected = service.live(state.id), steps = state.model.steps.length
   return <>
     <button type="button" className="agent-job-tool" disabled={!connected} onClick={() => void commands.execute('agent.compareJob', { tabId: state.id }, 'toolbar')} title="Compare this job across connected Agent servers">
-      <Icon name="git-compare" /><span>Compare…</span>
+      <Icon name="git-compare" /><span className="agent-job-tool-label">Compare…</span>
     </button>
     <button type="button" className="agent-job-tool" disabled={!connected} onClick={() => void commands.execute('agent.copyJobToServer', { tabId: state.id }, 'toolbar')} title="Copy this job to another Agent server with destination preflight">
-      <Icon name="export" /><span>Copy to Server…</span>
+      <Icon name="export" /><span className="agent-job-tool-label">Copy to Server…</span>
     </button>
     <span className="agent-job-start-split">
       {state.live?.running
