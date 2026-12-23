@@ -875,6 +875,14 @@ try {
   // Verify Schema Propagation / Refresh Metadata surface & Diagnostics inspector tab on Data Flow.
   const dfToolbar = page.getByRole('toolbar', { name: 'Data Flow designer toolbar' })
   await expect(dfToolbar.getByRole('button', { name: 'Refresh Metadata', exact: true })).toBeVisible()
+  // At the right dock's narrowest both tabs fit, with room for a count on Diagnostics, so choosing one never scrolls the strip.
+  expect(await lineageInspector.evaluate(panel => {
+    const strip = panel.querySelector('[role="tablist"]')
+    panel.style.width = '260px'
+    const spare = strip.parentElement.clientWidth - 16 - [...strip.children].reduce((sum, tab) => sum + tab.getBoundingClientRect().width, 0)
+    panel.style.width = ''
+    return spare
+  })).toBeGreaterThanOrEqual(24)
   await lineageInspector.getByRole('tab', { name: /Diagnostics/ }).click()
   await expect(lineageInspector.getByRole('tab', { name: /Diagnostics/ })).toHaveAttribute('aria-selected', 'true')
   await lineageInspector.getByRole('tab', { name: /Column Lineage/ }).click()

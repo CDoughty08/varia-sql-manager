@@ -86,6 +86,10 @@ describe('SearchField', () => {
     expect([value('.search-field > .icon-button', 'width'), value('.search-field > .icon-button', 'height')]).toEqual(['20px', '20px'])
   })
 
+  it('is as tall as the fields beside it in a filter form', () => {
+    expect(stylesheetRules().find(rule => rule.selector === '.bq-jobs .ssis-filter-field > :is(input, select)')?.declarations).toEqual([expect.objectContaining({ property: 'height', value: 'var(--varia-control)' })])
+  })
+
   it('leaves out only the typed line of a picker, the labelled fields of a filter form, and the results toolbar\'s own box', () => {
     const typed = /role="combobox"|(?:aria-label|placeholder)="(?:Filter|Search|Find|Go to)\b|aria-label=\{modeSpec\.ariaLabel\}/
     const files = tsx.filter(({ text }) => [...text.matchAll(/<input\b(?:(?!\/>)[\s\S])*?\/>/g)].some(([input]) => typed.test(input)) || /<span className="ssis-filter-field">\s*<label [^\n]*\n(?:(?!<\/span>)[\s\S])*?<input\b/.test(text)).map(({ name }) => name)

@@ -142,7 +142,6 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
           className="page-tab"
           onClick={() => setPanelTab('lineage')}
         >
-          <Icon name="type-hierarchy" />
           <TabLabel text="Column Lineage" />
           <span className="ssis-sub-tab-count">{Object.keys(tracesByLineageId).length}</span>
         </button>
@@ -153,9 +152,9 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
           className="page-tab"
           onClick={() => setPanelTab('diagnostics')}
         >
-          <Icon name={errorCount > 0 ? 'error' : 'warning'} />
           <TabLabel text="Diagnostics" />
-          {diagnostics.length > 0 && <span className={`ssis-sub-tab-count${errorCount > 0 ? ' is-err' : ''}`}>
+          {diagnostics.length > 0 && <span className={`ssis-sub-tab-count${errorCount > 0 ? ' is-err' : ''}`}
+            title={`${errorCount} ${errorCount === 1 ? 'error' : 'errors'}, ${warnCount} ${warnCount === 1 ? 'warning' : 'warnings'}`}>
             {diagnostics.length}
           </span>}
         </button>

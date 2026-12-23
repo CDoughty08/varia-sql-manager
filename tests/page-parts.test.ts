@@ -255,6 +255,25 @@ describe('empty states', () => {
     expect(['flex', 'justify-content', 'align-items'].map(property => declared('.empty-state', property))).toEqual(['1', 'center', 'center'])
     expect(declared('.agent-job-schedules-main > .agent-schedule-detail:has(> .empty-state)', 'height')).toBe('100%')
   })
+  it('say it once: the pane around an empty state does not repeat its title', () => {
+    const repeated = sources.flatMap(({ file, text }) => [...text.matchAll(/<EmptyState\b[^]*?title="(No [^"]* selected)"/g)]
+      .filter(([, title]) => text.match(new RegExp(`['">]${title}['"<]`, 'g'))!.length > 1).map(() => file))
+    expect(repeated).toEqual([])
+  })
+  it('fill the SSIS comparison while a file is compared, and every class it uses is drawn', async () => {
+    const host = mount(createElement(SemanticDiffView, {
+      workspace: { ...emptySsisWorkspace(), kind: 'project', name: 'Orders', trusted: true },
+      initialContext: { isGitRepo: true, trusted: true, gitAvailable: true, ghAvailable: false, refs: [], remotes: [], changedFiles: [{ relativePath: 'Orders.dtsx', fileName: 'Orders.dtsx', fileKind: 'dtsx', status: 'modified' }] },
+      onCompare: () => new Promise<never>(() => {})
+    }))
+    await act(async () => { host.querySelector<HTMLButtonElement>('.ssis-diff-file-row')!.click() })
+    const loading = host.querySelector('.ssis-diff-main > .empty-state')!
+    expect([loading.querySelector('.empty-state-title')?.textContent, loading.querySelector('[data-icon="loading"]') !== null]).toEqual(['Computing 4-layer semantic SSIS diff…', true])
+    const css = readFileSync(base + 'styles.css', 'utf8'), view = sources.find(({ file }) => file === 'ssis-studio/SemanticDiffView.tsx')!.text
+    const names = new Set([...view.matchAll(/className=(?:"([^"]*)"|\{`([^`]*)`\})/g)].flatMap(([, plain, template]) => (plain ?? template!).match(/(?<![\w-])ssis-diff-[\w-]*\w(?![\w-])/g) ?? []))
+    expect(names.size).toBeGreaterThan(30)
+    expect([...names].filter(name => !new RegExp(`\\.${name}(?![\\w-])`).test(css))).toEqual([])
+  })
   it('style only classes that a rule still draws', () => {
     // A class of its own on a note is there for its padding; without a rule the text sits against the edge.
     const css = readFileSync(base + 'styles.css', 'utf8')

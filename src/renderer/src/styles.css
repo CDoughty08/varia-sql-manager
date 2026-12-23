@@ -3786,6 +3786,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .bq-jobs-children-title { margin: var(--varia-space-2) 0 var(--varia-space-1); font-size: var(--varia-size-sm); }
 .bq-jobs-children { margin: 0; padding-left: var(--varia-space-4); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .bq-jobs-child-sql { color: var(--varia-descriptionForeground); }
+/* As tall as the search box in the same row. */
+.bq-jobs .ssis-filter-field > :is(input, select) { height: var(--varia-control); }
 .bq-jobs .ssis-filter-field input.bq-jobs-field-medium { width: 20ch; }
 .bq-jobs .ssis-filter-field .bq-jobs-field-wide { width: 32ch; }
 /* Started from Varia: the filter labels' size, colour and baseline beside them. */
@@ -7769,6 +7771,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-lineage-panel { flex: none; display: flex; flex-direction: column; background: var(--varia-sideBar-background); min-width: 0; min-height: 0; overflow: hidden; }
 .ssis-lineage-header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); height: 34px; border-bottom: 1px solid var(--varia-panel-border); }
 .ssis-lineage-tabs { display: flex; align-self: flex-end; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+/* Both tabs, with their counts, fit the pane at its narrowest (260 px), so choosing one never scrolls them. */
+.ssis-lineage-tabs > .page-tab { padding: 0 var(--varia-space-2); }
 .ssis-sub-tab-count.is-err { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }
 
 .ssis-lineage-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }

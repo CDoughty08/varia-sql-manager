@@ -243,7 +243,9 @@ bidirectional-text characters are removed from names, and the window chrome only
   the room of the selected weight, `Tile` with `failureTone` for a count of failures, `ZoomControls` for a graph's zoom, and `document-verb` for the actions in a page's header. Two kinds of box
   are not search boxes: the typed line of a picker (the command palette, Go to Result), where Escape closes the picker, and
   the labelled fields of a filter form (Folder or Project in Integration Services Operations), where Escape puts back what
-  applies. `tests/search-field.test.ts`, which lists both, and `tests/page-parts.test.ts` hold the pages to this.
+  applies. One search box does not use the component: the results toolbar's, which holds a match count, steps and what to
+  search in the same `.search-field` frame. `tests/search-field.test.ts`, which lists all three exceptions, and
+  `tests/page-parts.test.ts` hold the pages to this.
 - A picker (`quickInput.show`) has a title row, its `title` or else its `ariaLabel`; only quick access goes without one. A question
   goes in the title, never the placeholder, which typing hides. Group labels are in sentence case and group several rows.
 - Sizes are not theme keys. The type scale (nothing under 11 px), spacing, radii, shadows, motion, icon sizes and bar

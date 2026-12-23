@@ -1539,10 +1539,7 @@ export default function SemanticDiffView({
       </>}
     >
       <main className="ssis-diff-main">
-        {diffLoading ? <div className="ssis-diff-empty-state">
-          <Icon name="loading" spin />
-          <span>Computing 4-layer semantic SSIS diff…</span>
-        </div> : !diffResult ? <EmptyState icon="git-compare" title="No SSIS file selected"
+        {diffLoading ? <EmptyState icon="loading" title="Computing 4-layer semantic SSIS diff…" /> : !diffResult ? <EmptyState icon="git-compare" title="No SSIS file selected"
           detail="Choose a changed file to compare its control flow, data flow lineage, SQL, scripts, parameters and connection managers." /> : diffResult.locked && diffResult.lockedCode === 'ENCRYPTED_PACKAGE_LOCKED' ? <div className="ssis-diff-locked-state" data-testid="ssis-diff-locked-prompt">
           <Icon name="lock" />
           <strong>Package Encrypted (EncryptAllWithPassword)</strong>

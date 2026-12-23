@@ -15,7 +15,7 @@
   and list filters in SSIS Studio, the options sit together in one control and move with the arrow keys. Picking one no
   longer shifts the controls beside it.
 - **Consistent page tabs:** tabs in properties pages, Activity Monitor, the Deadlock Graph Viewer, the Connect window,
-  Execute Package, a package run, job comparisons, the SSIS editors and SSIS Remote Execution Hosts share one size and
+  Execute Package, a package run, job comparisons, Column Lineage, the SSIS editors and SSIS Remote Execution Hosts share one size and
   style, and selecting a tab no longer shifts the ones beside it.
 - **Matching header buttons:** Refresh and its neighbours look the same at the top of the Deadlock Graph Viewer, Query Store
   and Query History, and Query History shows only their icons when the pane is narrow. Table Properties now says Discard

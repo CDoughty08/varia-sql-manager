@@ -221,7 +221,7 @@ function Details({ state, service, prices }: { readonly state: JobHistoryState; 
   const selected = state.selected, details = state.details
   return <section className="bq-jobs-details" aria-label="Job details">
     <div className="bq-jobs-details-head">
-      <strong>{selected ? selected.jobId : 'No job selected'}</strong>
+      <strong>{selected ? selected.jobId : 'Job details'}</strong>
       <button type="button" aria-label="Close details" onClick={() => service.closeDetails(state.id)}><Icon name="close" /></button>
     </div>
     {selected && <div className="bq-jobs-actions" role="group" aria-label="Job actions">

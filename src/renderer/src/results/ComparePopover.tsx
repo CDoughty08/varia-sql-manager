@@ -475,7 +475,7 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
     }
     // Enter on a checked target or on Exact text compares, as it would in a form with one button. The focus moves to Compare first,
     // where a failure is said and from where Escape returns it.
-    else if (event.key === 'Enter' && (event.target as Element).matches('input:not(.compare-search):not(.compare-baseline-rename)')) { event.preventDefault(); button.current?.focus(); void start() }
+    else if (event.key === 'Enter' && (event.target as Element).matches('input:not(.compare-search input, .compare-baseline-rename)')) { event.preventDefault(); button.current?.focus(); void start() }
   }
 
   const list = totalTargets > 1 || baselineTargets.length > 0 || otherTabTargets.length > 0 || remoteOtherTabs.length > 0 || (totalTargets === 1 && !sides)
