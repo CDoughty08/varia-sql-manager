@@ -131,9 +131,9 @@ export function tabsNeed(tab: Pick<TabResults, 'sets' | 'settled' | 'focused'> &
 
 /** The least the Tabs layout stays usable in: its rows of tabs over a grid at its minimum height, however few rows it has. In
  *  less, an empty result's tabs would fold away. */
-export function tabsLeast(tab: Parameters<typeof tabsNeed>[0], grids?: ReadonlyMap<EntryKey, GridViewState>): number {
+export function tabsLeast(tab: Parameters<typeof tabsNeed>[0]): number {
   const entry = isSummaryActive(tab) ? undefined : selectedEntry(tab)
-  return tabsNeed({ ...tab, settled: new Map() }, grids) + (entry ? gridBarsHeight(tab, entry) : 0)
+  return tabsNeed({ ...tab, settled: new Map() }) + (entry ? gridBarsHeight(tab, entry) : 0)
 }
 
 /**

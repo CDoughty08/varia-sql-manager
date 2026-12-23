@@ -9,7 +9,7 @@ import { basename, join, resolve } from 'node:path'
 import { shapes } from '../tests/fixtures/backend/shapes.mjs'
 import { connectLive, liveColumns, liveRow, liveRowsSql } from './fixtures/live-rows.mjs'
 import { checkClientStatistics } from './fixtures/client-statistics.mjs'
-import { dragStrip, enlargeOutput, pinStackedResults, sizeResultStack, stripSize, stripValues } from './fixtures/results-pane.mjs'
+import { dragStrip, enlargeOutput, pinStackedResults, sizeResultStack, stripSize, stripValues, sizeOutput } from './fixtures/results-pane.mjs'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionFits, cellPreview, inactiveGridState, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
@@ -852,10 +852,11 @@ try {
     }))
     await page.emulateMedia({ colorScheme: null, forcedColors: null })
     // A pane with less room shows less of it, still over a usable grid, and gives the height back with the room.
-    await outputSash(page).dblclick()
+    // This much still fits the grid and a few lines: in less, a strip the user did not open in this run closes.
+    await sizeOutput(page, 336)
     await expect.poll(strip).toBeLessThan(chosen)
     await stripValues(page)
-    await expect.poll(() => rowsShown()).toBeGreaterThanOrEqual(1)
+    await expect.poll(() => rowsShown()).toBeGreaterThanOrEqual(4)
     await enlargeOutput(page)
     await expect.poll(strip).toBe(chosen)
     // Several results: the stack may shrink to its tallest set and scroll to the others.
@@ -867,6 +868,9 @@ try {
     await messagesSash(page).dblclick()
     await expect.poll(strip).toBe(automatic)
     await stripValues(page)
+    // Later runs start with it closed again, as before this step.
+    await messagesStrip(page).click()
+    await expect(messagesStrip(page)).toHaveAttribute('aria-expanded', 'false')
     console.log('Results checks: the divider over the Messages strip resizes it by pointer and keyboard, keeps the grid usable, and its height stays with the query.')
   }
 

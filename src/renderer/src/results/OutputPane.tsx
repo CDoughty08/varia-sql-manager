@@ -519,7 +519,7 @@ function OutputPane(props: Props) {
     const { grids, collapsed } = results.viewState(tabId)
     // In place of closed results is a notice, which keeps the room of a grid.
     if (!shown) least = minGridHeight(scrollbarSize())
-    else if (tabs) { need = tabsNeed(tab, grids); least = tabsLeast(tab, grids) }
+    else if (tabs) { need = tabsNeed(tab, grids); least = tabsLeast(tab) }
     else ({ need, least } = stackRoom(tab, collapsed, grids, summaryOpen))
   }
   const stripFits = viewHeight > 0 && viewHeight >= need + g.messagesStripOpen

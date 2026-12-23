@@ -721,7 +721,7 @@ The **Messages** tab holds the run's log. A query that returns results also show
 | Returns results and other SQL Server messages, such as warnings or `SET STATISTICS` output | Also in the strip, closed to one line. |
 
 A multi-server run always has a Summary under **Results**, and a run whose results were discarded says so there. Their
-messages follow the same rules as those of a run with results. A run that returns only an execution plan opens
+messages follow the same rules as those of a run with results. A successful run with no results but an actual plan opens
 **Execution plan**.
 
 Click the strip's line to open or close it. Closing it lasts for this run. Opening it also applies to later runs, even
@@ -730,8 +730,9 @@ a run with only row counts, closing the strip removes its line, and the messages
 
 Drag the divider at the top of an open strip to resize it, or focus the divider and press **Up** and **Down** (with
 **Shift** for larger steps, **End** for the tallest). By itself the strip shows a few lines. You can make it taller, as
-long as a grid keeps its header and about four rows. Double-click the divider, or press **Home**, to return to automatic sizing.
-The height belongs to the query tab. A pane too short for it shows a shorter strip until there is room again.
+long as a grid keeps its header and about four rows. Double-click the divider, or press **Home**, to return to automatic
+sizing. The height belongs to the query tab, and returns when a pane too short for it has room again. Until then the
+strip is shorter, or closes to its line if you didn't open it in this run.
 
 The full **Messages** log and the strip under **Results** remember separate selections, scroll positions
 and server filters for the current run. You can read an earlier error in the strip while the full log follows

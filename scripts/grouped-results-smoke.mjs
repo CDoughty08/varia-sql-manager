@@ -773,7 +773,7 @@ try {
   }
   const strip = async scope => (await stripSize(scope)).strip
   const untouched = await strip(second)
-  await dragStrip(first, 60)
+  await dragStrip(first, 20)
   const chosen = (await stripValues(first)).now
   expect(chosen).toBeGreaterThan(untouched)
   expect(await strip(second)).toBe(untouched)
@@ -796,15 +796,15 @@ try {
   await editorTextbox(first).focus()
   const own = await moveQueryToWindow(application, activeDocument(page))
   own.on('pageerror', error => failures.push(error.message))
-  // A new query window is only as tall as the screen allows, which can be too short for the chosen height.
-  await popoutSize(own, 1000, 880)
+  // A new query window can be too short for a taller strip. Windows CI's screen has room for this one, within its frame.
+  await popoutSize(own, 900, Math.min(880, await own.evaluate(() => screen.availHeight) - 60))
   await expect.poll(() => strip(own)).toBe(chosen)
-  await dragStrip(own, 30)
-  expect((await stripValues(own)).now).toBe(chosen + 30)
+  await dragStrip(own, 10)
+  expect((await stripValues(own)).now).toBe(chosen + 10)
   await messagesSash(own).press('ArrowDown')
-  await expect.poll(() => strip(own)).toBe(chosen + 14)
+  await expect.poll(() => strip(own)).toBe(chosen - 6)
   await dockQueryPopoutBack(own)
-  await expect.poll(() => strip(editorGroupForDocument(page, { id: firstId }))).toBe(chosen + 14)
+  await expect.poll(() => strip(editorGroupForDocument(page, { id: firstId }))).toBe(chosen - 6)
   console.log('Grouped results checks: each query keeps the height of its Messages strip beside another query, in its own window and back in a group.')
   expect(failures).toEqual([])
   console.log('Grouped results checks passed: tabs and view tabs with one grid, state kept across switches, Find Next across tabs, closing with focus, the Messages strip, a row too long to fit, switching from a grid with its focus kept and Stacked again.')
