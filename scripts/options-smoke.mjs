@@ -581,7 +581,7 @@ try {
   await expect(confirmRewrite).toBeChecked()
   const rewriteToggle = dialog().getByRole('group', { name: 'Per-class master toggles', exact: true }).getByRole('button', { name: /Rewrite/ })
   if (await rewriteToggle.getAttribute('aria-pressed') !== 'true') await rewriteToggle.click()
-  await dialog().getByRole('button', { name: /^Show All \(/ }).click()
+  await dialog().getByRole('radio', { name: /^Show All \(/ }).click()
   await dialog().getByRole('searchbox', { name: 'Search formatting rules', exact: true }).fill('WHERE anchor')
   await dialog().getByRole('combobox', { name: 'WHERE anchor', exact: true }).selectOption('1=1')
   await expect(previewOutput).toContainText('WHERE 1 = 1 AND status = 1;')
