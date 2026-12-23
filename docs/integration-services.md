@@ -236,8 +236,8 @@ SSISDB properties tabs also edit folders, environments, environment variables, a
 through the single `ssis.execute` write path (`SsisActionService`), with a live docked **Script** drawer that emits
 unquoted `<sensitive value>` placeholders and never echoes sensitive values:
 
-Each command opens its form below the toolbar with the first field focused: Enter submits it and Escape closes it, back to
-the button. Questions (delete, remove, reset) open with **Cancel** focused.
+Each command, from the toolbar, Object Explorer or the command palette, opens its form below the toolbar with the first field
+focused: Enter submits it and Escape closes it, back to its button. Questions (delete, remove, reset) open with **Cancel** focused.
 
 - **Folder Properties**: **New folder…** (`createFolder`) and **New environment…** (`createEnvironment`).
 - **Environment Properties › Variables**: **Add variable** (`createEnvironmentVariable`), **Edit value**

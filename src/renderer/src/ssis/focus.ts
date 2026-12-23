@@ -13,8 +13,22 @@ export interface SsisFocusHost {
 }
 interface Documents { get(id: string | undefined): SsisPropertiesState | undefined; subscribe(listener: () => void): () => void }
 
-/** A document's first control: its current section in the list, else its first enabled button (Refresh). */
-const target = (root: HTMLElement) => root.querySelector<HTMLElement>('.document-nav-item[tabindex="0"]') ?? root.querySelector<HTMLElement>('button:not(:disabled)')
+/** A catalog form's or question's first control: its first field (a radio group's chosen option, as Tab enters it), else its first button (Cancel). */
+export function panelTarget(panel: HTMLElement): HTMLElement | null {
+  const field = panel.querySelector<HTMLElement>(':is(input, select, textarea):not(:disabled)')
+  return (field?.matches('[type="radio"]') ? panel.querySelector<HTMLElement>('input[type="radio"]:checked') : null) ?? field ?? panel.querySelector<HTMLElement>('button:not(:disabled)')
+}
+/**
+ * Where focus belongs while a document has a form or question open: where it is if already in it, else its first control. A
+ * command that opens one in a document already on screen also shows the document, whose own first control must not win.
+ */
+export function openPanelTarget(root: HTMLElement, active: Element | null): HTMLElement | null {
+  const panel = root.querySelector<HTMLElement>('[data-catalog-panel]')
+  return panel && (panel.contains(active) ? active as HTMLElement : panelTarget(panel))
+}
+
+/** A document's first control: its open form's, else its current section in the list, else its first enabled button (Refresh). */
+const target = (root: HTMLElement, active: Element | null) => openPanelTarget(root, active) ?? root.querySelector<HTMLElement>('.document-nav-item[tabindex="0"]') ?? root.querySelector<HTMLElement>('button:not(:disabled)')
 
 /**
  * Focuses a properties document as it opens or is shown. While its first read runs it has neither a section list nor an
@@ -35,7 +49,7 @@ export function ssisFocuser(documents: Documents, host: SsisFocusHost): { readon
       const active = host.activeElement()
       // A later attempt focuses only if nothing else took focus meanwhile.
       if (from !== undefined && active !== from && active !== host.body() && active !== null) return
-      const control = target(root)
+      const control = target(root, active)
       if (control) { control.focus(); return }
       if (from !== undefined || !documents.get(id)?.loading) return
       const unsubscribe = documents.subscribe(() => {

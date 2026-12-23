@@ -397,9 +397,8 @@ function AdvancedTab({ state, model, service, reveal, onRevealed }: RevealProps 
  * value and goes to its field. The rows mark themselves too, so nothing in the page's flow comes or goes as the last value
  * is typed.
  */
-function NeededValuesChip({ needed, secrets, open, onOpenChange, onChoose }: {
+function NeededValuesChip({ needed, open, onOpenChange, onChoose }: {
   readonly needed: readonly NeededValue[]
-  readonly secrets: number
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly onChoose: (item: NeededValue) => void
@@ -408,8 +407,11 @@ function NeededValuesChip({ needed, secrets, open, onOpenChange, onChoose }: {
   const close = useRef(onOpenChange)
   close.current = onOpenChange
   useEffect(() => () => close.current(false), [])
-  const label = secrets > 0 ? `${secrets} preset secret${secrets === 1 ? '' : 's'} needed` : `${needed.length} required`
-  const about = secrets > 0 ? 'The loaded preset leaves out secrets. Enter them, or skip those that may use the default, before executing.' : 'These parameters need a value before the package can run.'
+  // The count is always the list's: a preset's secrets and other required parameters may be missing at once.
+  const count = needed.length, plural = count === 1 ? '' : 's', secrets = needed.filter(item => item.secret).length
+  const label = secrets === 0 ? `${count} required` : secrets === count ? `${count} preset secret${plural} needed` : `${count} value${plural} needed`
+  const about = secrets === 0 ? 'These parameters need a value before the package can run.'
+    : `The loaded preset leaves out secrets. Enter them, or skip those that may use the default, before executing.${secrets === count ? '' : ' The required parameters need a value too.'}`
   return <>
     <span className="visually-hidden" role="status">{label}</span>
     <StateChipPopover open={open} onOpenChange={onOpenChange} tone="warning" placement="below" align="start" autoFocusOnKeyboard
@@ -490,8 +492,6 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     ownerDoc.addEventListener('pointerdown', onPointerDown)
     return () => { ownerDoc.removeEventListener('pointerdown', onPointerDown) }
   }, [presetsOpen])
-
-  const missingPresetSecretCount = (state?.pendingPresetSecrets.length ?? 0) + (state?.pendingPresetPropertySecretIds.length ?? 0)
 
   const needed = useMemo(() => state ? neededValues(state, missing, partitioned.parameters, partitioned.connectionManagers) : [], [state, missing, partitioned])
 
@@ -601,7 +601,7 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     : state.disconnected ? <StatusPill tone="warning" label="Disconnected" />
     : state.error ? <StatusPill tone="critical" label="Failed" title={state.error.message} />
     : state.draft.useEnvironment && !reference ? <StatusPill tone="warning" label="Choose or clear Environment" />
-    : needed.length > 0 ? <NeededValuesChip needed={needed} secrets={missingPresetSecretCount} open={neededOpen} onOpenChange={setNeededOpen}
+    : needed.length > 0 ? <NeededValuesChip needed={needed} open={neededOpen} onOpenChange={setNeededOpen}
       onChoose={item => { setNeededOpen(false); service.setActiveTab(documentId, item.tab); setReveal(item) }} />
     : <StatusPill tone="neutral" label="Ready" />
 

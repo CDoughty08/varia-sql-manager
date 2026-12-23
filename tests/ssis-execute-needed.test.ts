@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SsisPackageExecuteModel, SsisParameter } from '../src/shared/ssis/schema'
 import { parameterOverrideKey } from '../src/shared/ssis/execute-script'
+import type { SsisExecutePreset } from '../src/shared/ssis/presets'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import SsisExecutePackageView from '../src/renderer/src/ssis/SsisExecutePackage'
@@ -26,7 +27,18 @@ const model: SsisPackageExecuteModel = {
   references: [], environmentVariables: [], customizedLoggingLevels: [], truncated: false
 }
 
-async function open() {
+/** Loads a saved preset that leaves out these sensitive parameters' values. */
+async function loadPreset(fixture: ReturnType<typeof workbenchFixture>, documentId: string, sensitiveOverrides: readonly string[]) {
+  const preset: SsisExecutePreset = {
+    id: '6f0c2f0e-7f0a-4b55-9d0e-1c2d3e4f5a6b', name: 'Nightly', folder: model.folder, project: model.project, package: model.name, updatedAt: '2026-10-21T14:05:06.000Z', useEnvironment: false, use32bit: false,
+    runInScaleOut: false, useAnyWorker: true, retryCount: 0, openLiveMonitor: true, loggingLevel: 1, dumpOnError: false, dumpOnEvent: false, overrides: {}, sensitiveOverrides, strippedSecretOverrides: [], propertyOverrides: []
+  }
+  fixture.api.listSsisExecutePresets.mockResolvedValue({ ok: true, value: [preset] })
+  await fixture.ssisExecute.loadPresets(documentId)
+  fixture.ssisExecute.applyPreset(documentId, preset.id)
+}
+
+async function open(secrets: readonly string[] = []) {
   const fixture = workbenchFixture()
   cleanups.push(() => fixture.dispose())
   fixture.api.push(readyBackend())
@@ -34,6 +46,7 @@ async function open() {
   fixture.connect(connectionInfo('c1'))
   const documentId = fixture.ssisExecute.open({ connectionId: 'c1', folder: model.folder, project: model.project, package: model.name })
   await settled()
+  if (secrets.length) await loadPreset(fixture, documentId, secrets)
   const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
   act(() => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SsisExecutePackageView, { documentId }) })) })
   cleanups.push(() => act(() => { root.unmount() }))
@@ -82,5 +95,19 @@ describe('Execute Package missing values', () => {
     })
     expect(chip()).toBeNull()
     expect(document.activeElement?.id).toBe(`${documentId}-cm-20-CM.Warehouse.Password`)
+  })
+
+  it('counts every value it lists, whether a loaded preset left it out or the package requires it', async () => {
+    const { fixture, documentId, chip } = await open([parameterOverrideKey(20, 'CM.Warehouse.Password')])
+    const kinds = () => { act(() => { chip()!.click() }); const list = [...document.querySelectorAll('.ssis-exec-needed-kind')].map(item => item.textContent), note = document.querySelector('.state-chip-popover .ssis-properties-note')!.textContent!; act(() => { chip()!.click() }); return { list, note } }
+    expect(chip()!.textContent).toBe('2 values needed')
+    expect(kinds().list).toEqual(['Required', 'Secret'])
+    expect(kinds().note).toMatch(/preset leaves out secrets.*required parameters/)
+    act(() => { fixture.ssisExecute.setOverride(documentId, parameterOverrideKey(30, 'ApiKey'), 'key') })
+    expect(chip()!.textContent).toBe('1 preset secret needed')
+    expect(kinds().note).not.toContain('required')
+    act(() => { fixture.ssisExecute.setOverride(documentId, parameterOverrideKey(30, 'ApiKey'), undefined) })
+    act(() => { fixture.ssisExecute.setOverride(documentId, parameterOverrideKey(20, 'CM.Warehouse.Password'), 'secret') })
+    expect(chip()!.textContent).toBe('1 required')
   })
 })

@@ -2,12 +2,14 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { SsisEnvironmentModel, SsisProjectModel } from '../src/shared/ssis/schema'
+import type { SsisCatalogModel, SsisEnvironmentModel, SsisFolderModel, SsisProjectModel } from '../src/shared/ssis/schema'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { GridViewState } from '../src/renderer/src/results/ResultsService'
 import { listTable, parameterSource, parameterValue, sensitiveMask, yesNo } from '../src/renderer/src/ssis/properties-view'
-import SsisEnvironmentEditor, { SsisParameterBindings } from '../src/renderer/src/ssis/SsisEnvironmentEditor'
+import CatalogProperties from '../src/renderer/src/ssis/CatalogProperties'
+import { ssisFocuser } from '../src/renderer/src/ssis/focus'
+import SsisEnvironmentEditor, { SsisFolderActions, SsisParameterBindings } from '../src/renderer/src/ssis/SsisEnvironmentEditor'
 import { deferred } from './fixtures/documents'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -162,7 +164,11 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     // Mark DbToken as Skip -> now Clone becomes enabled!
     const skipCheckboxes = [...clonePanel.querySelectorAll<HTMLInputElement>('tbody tr td:last-child input[type="checkbox"]')]
     expect(skipCheckboxes).toHaveLength(2)
+    // What is left to do is one line above the buttons whatever is chosen, so Skip moves neither.
+    const notes = () => [...clonePanel.children].filter(item => item.matches('.ssis-exec-table-wrap ~ .ssis-properties-note')).map(item => item.textContent)
+    expect(notes()).toEqual(['Enter values for 1 sensitive variable or mark them Skip before cloning.'])
     act(() => { skipCheckboxes[1].click() })
+    expect(notes()).toEqual(['2 variables will be copied; 1 sensitive variable will be skipped.'])
     expect(cloneSubmitBtn().disabled).toBe(false)
 
     // 4. Start Clone and verify Stop button appears in toolbar while writing and calls cancelSsis, then partial clone failure offers Delete partial target in popover.
@@ -316,26 +322,40 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
       { name: 'Token', dataType: 'String', required: false, sensitive: true, variable: 'Token', valueType: 'R', valueSet: true }
     ]
   }
-  async function openEditor(view: 'environment' | 'project') {
+  const folder: SsisFolderModel = { view: 'folder', id: 3, name: 'Finance', createdBy: 'CONTOSO\\etl', created: '2026-10-21T14:05:06+00:00', projects: 1, environments: 1 }
+  const catalog: SsisCatalogModel = {
+    view: 'catalog', name: 'SSISDB', folders: 1, properties: [{ name: 'SCHEMA_VERSION', value: '8' }], truncated: false,
+    profile: {
+      band: 17, cloud: false, hostPlatform: 'Windows', auth: 'integrated', rcsi: false,
+      features: { customizedLoggingLevels: true, scaleOut: true, eventMessageGuid: true, executedCount: true, operationLogSize: true, checkSchemaVersion: true },
+      roles: { sysadmin: true, admin: true, ssisAdmin: false, ssisLogreader: false }
+    }
+  }
+  type View = 'environment' | 'project' | 'folder' | 'catalog'
+  async function openEditor(view: View) {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
     fixture.connect(connectionInfo('c1'))
-    const model = view === 'environment' ? environment : project
+    const model = { environment, project, folder, catalog }[view]
     fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model, elapsedMs: 1 } })
     fixture.api.executeSsis.mockResolvedValue({ ok: true, value: { steps: [{ status: 'done', title: 'Done' }], elapsedMs: 1 } })
-    const kind = view === 'environment' ? 'ssisEnvironment' as const : 'ssisProject' as const
-    const documentId = fixture.ssisProperties.open({ id: 1, connectionId: 'c1', lost: false, kind, label: model.name, ref: { type: 'object', object: { kind, ssisFolder: 'Finance', name: model.name } } })
+    const kind = ({ environment: 'ssisEnvironment', project: 'ssisProject', folder: 'ssisFolder', catalog: 'ssisCatalog' } as const)[view]
+    const owner = view === 'environment' || view === 'project' ? { ssisFolder: 'Finance' } : {}
+    const documentId = (view === 'catalog' ? fixture.ssisCatalogProperties : fixture.ssisProperties)
+      .open({ id: 1, connectionId: 'c1', lost: false, kind, label: model.name, ref: { type: 'object', object: { kind, ...owner, name: model.name } } })
     await settled()
-    const names = view === 'environment' ? environment.variables.map(item => item.name) : project.parameters.map(item => item.name)
+    const names = view === 'environment' ? environment.variables.map(item => item.name) : view === 'project' ? project.parameters.map(item => item.name) : []
     const props = { documentId, label: 'List', table: listTable(names, [{ title: 'Name', value: name => name }]), empty: 'None', suggestedName: 'List', state: gridState() }
     const { container } = mount(createElement(WorkbenchProvider, {
       workbench: fixture as unknown as Workbench,
-      children: view === 'environment' ? createElement(SsisEnvironmentEditor, { ...props, model: environment }) : createElement(SsisParameterBindings, { ...props, model: project })
+      children: view === 'environment' ? createElement(SsisEnvironmentEditor, { ...props, model: environment })
+        : view === 'project' ? createElement(SsisParameterBindings, { ...props, model: project })
+          : view === 'folder' ? createElement(SsisFolderActions, { documentId, model: folder }) : createElement(CatalogProperties, { documentId })
     }))
     const choose = (name: string) => act(() => { [...container.querySelectorAll<HTMLButtonElement>('[data-row-index]')].find(item => item.textContent === name)!.click() })
     const open = (command: string) => { const trigger = button(container, command); act(() => { trigger.focus(); trigger.click() }); return trigger }
-    return { fixture, container, choose, open }
+    return { fixture, documentId, container, choose, open }
   }
 
   it.each([
@@ -344,15 +364,85 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     ['environment', 'Edit property', '[aria-label="Edit variable property"]', 'select'],
     ['environment', 'Clone Environment…', '[aria-label="Clone environment"]', 'input'],
     ['environment', 'Delete environment', '[aria-label="Delete environment"]', 'button'],
-    ['project', 'Edit binding…', '[aria-label="Edit parameter binding"]', 'input:checked']
+    ['project', 'Edit binding…', '[aria-label="Edit parameter binding"]', 'input:checked'],
+    ['folder', 'New environment…', '[aria-label="New environment"]', 'input'],
+    ['folder', 'New folder…', '[aria-label="New folder"]', 'input'],
+    ['catalog', 'New folder…', '[aria-label="New folder"]', 'input']
   ] as const)('opens the %s panel of %s with focus in it, and Escape returns focus to the button', async (view, command, panel, field) => {
     const { container, choose, open } = await openEditor(view)
-    choose(view === 'environment' ? 'Port' : 'Server')
+    if (view === 'environment' || view === 'project') choose(view === 'environment' ? 'Port' : 'Server')
     const trigger = open(command), opened = container.querySelector(panel)!
     expect(document.activeElement).toBe(opened.querySelector(field))
     press(document.activeElement!, 'Escape')
     expect(container.querySelector(panel)).toBeNull()
     expect(document.activeElement).toBe(trigger)
+  })
+
+  // The menu and the palette open the panel and then show the document, whose own first control must not take focus from it.
+  it.each([
+    ['environment', 'ssis.cloneEnvironment', 'Clone environment', 'Clone Environment…'],
+    ['folder', 'ssis.newEnvironment', 'New environment', 'New environment…'],
+    ['folder', 'ssis.newFolder', 'New folder', 'New folder…'],
+    ['project', 'ssis.editParameterBinding', 'Edit parameter binding', 'Edit binding…'],
+    ['catalog', 'ssis.newFolder', 'New folder', 'New folder…']
+  ] as const)('keeps focus in the panel when %s runs %s on the document already open', async (view, command, label, opener) => {
+    const { fixture, documentId, container, choose } = await openEditor(view)
+    if (view === 'project') choose('Server')
+    const nav = container.appendChild(document.createElement('button'))
+    nav.className = 'document-nav-item'
+    nav.tabIndex = 0
+    const frames: (() => void)[] = []
+    const focuser = ssisFocuser(fixture.ssisProperties, {
+      root: () => container, activeElement: () => document.activeElement, body: () => document.body, focusHeld: () => false, frame: callback => { frames.push(callback); return () => {} }
+    })
+    const show = () => { focuser.focus(documentId); frames.splice(0).forEach(frame => frame()) }
+    show()
+    expect(document.activeElement?.className).toContain('document-nav-item')
+    const field = () => { const panel = container.querySelector(`[aria-label="${label}"]`)!; return panel.querySelector('input[type="radio"]:checked') ?? panel.querySelector('input') }
+    for (const moved of [() => {}, () => nav.focus()]) {
+      await act(async () => { await fixture.commands.execute(command, { tabId: documentId }, 'palette'); await settled() })
+      moved()
+      show()
+      expect(document.activeElement).toBe(field())
+    }
+    // Focus already elsewhere in the panel stays where it is.
+    const cancel = button(container, 'Cancel')
+    cancel.focus()
+    show()
+    expect(document.activeElement).toBe(cancel)
+    press(cancel, 'Escape')
+    expect(container.querySelector(`[aria-label="${label}"]`)).toBeNull()
+    expect(document.activeElement).toBe(button(container, opener))
+  })
+
+  it.each([
+    ['folder', 'New environment…', 'Create environment', { verb: 'createEnvironment', folder: 'Finance', environment: 'Nightly' }],
+    ['folder', 'New folder…', 'Create folder', { verb: 'createFolder', folder: 'Nightly' }],
+    ['catalog', 'New folder…', 'Create folder', { verb: 'createFolder', folder: 'Nightly' }]
+  ] as const)('creates from the %s page\'s %s form on submit, keeping focus in it while the write runs', async (view, command, submit, action) => {
+    const { fixture, container, open } = await openEditor(view)
+    const write = deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>()
+    fixture.api.executeSsis.mockReturnValueOnce(write.promise)
+    open(command)
+    const form = container.querySelector('form')!, field = form.querySelector('input')!
+    act(() => { setInputValue(field, 'Nightly') })
+    act(() => { button(form, submit).focus(); button(form, submit).click() })
+    expect(fixture.api.executeSsis.mock.calls[0][0].action).toMatchObject(action)
+    // The write disables the button that had focus, which would leave it on the page's body.
+    expect(button(form, submit).disabled).toBe(true)
+    expect(document.activeElement).toBe(field)
+    await act(async () => { write.resolve({ ok: true, value: { steps: [{ status: 'done', title: 'Done' }], elapsedMs: 1 } }); await settled() })
+    expect(container.querySelector('form')).toBeNull()
+  })
+
+  it('moves focus from a question\'s answer to Cancel while its write runs', async () => {
+    const { fixture, container, open } = await openEditor('environment')
+    fixture.api.executeSsis.mockReturnValueOnce(deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>().promise)
+    open('Delete environment')
+    const question = container.querySelector('[role="alertdialog"]')!, answer = button(question, 'Delete environment')
+    act(() => { answer.focus(); answer.click() })
+    expect(answer.disabled).toBe(true)
+    expect(document.activeElement).toBe(button(question, 'Cancel'))
   })
 
   it('submits a panel as a form, so Enter in a field runs its command, and never an incomplete one', async () => {

@@ -149,7 +149,7 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
   const supplied = choice ? suppliedBy(model, choice.folder, choice.environment) : []
   const covers = choice ? unsupplied(model, model.references).filter(binding => supplied.includes(binding)) : []
   const listId = `${documentId}-ref-list`
-  return <div className="ssis-references-panel" role="group" aria-label="Add reference" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); service.closeReferencePanels(documentId) } }}>
+  return <div className="ssis-references-panel" data-catalog-panel role="group" aria-label="Add reference" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); service.closeReferencePanels(documentId) } }}>
     <h3>Add reference</h3>
     <div className="ssis-references-field">
       <label htmlFor={`${documentId}-ref-filter`}>Environment</label>

@@ -202,7 +202,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
   const [cloneDescription, setCloneDescription] = useState(model.description ?? '')
   const [cloneVars, setCloneVars] = useState<readonly CloneVarDraft[]>([])
 
-  const { barRef, triggerRef } = usePanelToolbar(panel.kind !== 'none', canWrite)
+  const { barRef, triggerRef, opener } = usePanelToolbar(panel.kind !== 'none', canWrite)
 
   const selectedVar = useMemo(
     () => selectedName === undefined ? undefined : model.variables.find(item => item.name === selectedName),
@@ -282,7 +282,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
   useEffect(() => {
     if (editor.pendingPanel !== 'cloneEnv') return
     service.consumePendingPanel(documentId)
-    openClone(null)
+    openClone(opener('cloneEnv'))
   }, [editor.pendingPanel, service, documentId])
 
   const includedCloneCount = cloneVars.filter(item => item.include && !(item.sensitive && item.skipSensitive)).length
@@ -404,6 +404,11 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
     [preview.action]
   )
   const overClonePayloadLimit = estimatedCloneBytes > cloneEnvironmentMaxPayloadBytes
+  const variables = (count: number, kind = '') => `${count} ${kind}variable${count === 1 ? '' : 's'}`
+  const cloneStatus = overCloneCap ? `Select at most ${ssisLimits.cloneVariables} variables before cloning (currently ${includedCloneCount}).`
+    : overClonePayloadLimit ? `Estimated request payload (${(estimatedCloneBytes / (1024 * 1024)).toFixed(2)} MiB) exceeds the 4 MiB request frame limit; deselect variables or shorten values before cloning.`
+    : missingSensitiveClone.length > 0 ? `Enter values for ${variables(missingSensitiveClone.length, 'sensitive ')} or mark them Skip before cloning.`
+    : `${variables(includedCloneCount)} will be copied${skippedSensitiveClone.length > 0 ? `; ${variables(skippedSensitiveClone.length, 'sensitive ')} will be skipped` : ''}.`
 
   const submitAction = async (action: SsisAction | undefined, title: string) => {
     if (!action) return
@@ -421,7 +426,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
         triggerRef.current = event.currentTarget
         setPanel({ kind: 'deleteVar', variableName: selectedVar.name })
       }}><Icon name="trash" />Delete variable</button>
-      <button type="button" disabled={!canWrite} onClick={event => openClone(event.currentTarget)}><Icon name="copy" />Clone Environment…</button>
+      <button type="button" data-opens="cloneEnv" disabled={!canWrite} onClick={event => openClone(event.currentTarget)}><Icon name="copy" />Clone Environment…</button>
       <button type="button" className="danger" disabled={!canWrite} onClick={event => {
         triggerRef.current = event.currentTarget
         setPanel({ kind: 'deleteEnv' })
@@ -612,15 +617,8 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
           </tbody>
         </table>
       </div>}
-      {overCloneCap && <p className="ssis-properties-note">Select at most {ssisLimits.cloneVariables} variables before cloning (currently {includedCloneCount}).</p>}
-      {overClonePayloadLimit && <p className="ssis-properties-note">
-        Estimated request payload ({(estimatedCloneBytes / (1024 * 1024)).toFixed(2)} MiB) exceeds the 4 MiB request frame limit; deselect variables or shorten values before cloning.
-      </p>}
-      {skippedSensitiveClone.length > 0 && <p className="ssis-properties-note">Warning: {skippedSensitiveClone.length} sensitive variable{skippedSensitiveClone.length === 1 ? '' : 's'} will be skipped ({skippedSensitiveClone.map(v => displayText(v.name)).join(', ')}).</p>}
-      {/* Always one line, so entering the last value moves nothing. */}
-      {sensitiveCloneItems.length > 0 && <p className="ssis-properties-note">{missingSensitiveClone.length > 0
-        ? `Enter values for ${missingSensitiveClone.length} sensitive variable${missingSensitiveClone.length === 1 ? '' : 's'} or mark them Skip before cloning.`
-        : 'Every sensitive variable has a new value or is skipped.'}</p>}
+      {/* Always one line, so neither Skip nor the last value moves the buttons. The rows say which variables it is about. */}
+      {cloneVars.length > 0 && <p className="ssis-properties-note">{cloneStatus}</p>}
     </CatalogPanel>}
 
     <div className="ssis-properties-grid">
@@ -651,7 +649,7 @@ function SsisFolderActionsInner({ documentId, model }: { readonly documentId: st
 
   // Counts the openings, so choosing the open panel's button again focuses it again.
   const [opened, setOpened] = useState(0)
-  const { barRef, triggerRef } = usePanelToolbar(mode !== 'none', canWrite)
+  const { barRef, triggerRef, opener } = usePanelToolbar(mode !== 'none', canWrite)
 
   const openPanel = (next: 'folder' | 'environment', button: HTMLButtonElement | null) => {
     triggerRef.current = button
@@ -665,10 +663,10 @@ function SsisFolderActionsInner({ documentId, model }: { readonly documentId: st
   useEffect(() => {
     if (editor.pendingPanel === 'newFolder') {
       service.consumePendingPanel(documentId)
-      openPanel('folder', null)
+      openPanel('folder', opener('newFolder'))
     } else if (editor.pendingPanel === 'newEnvironment') {
       service.consumePendingPanel(documentId)
-      openPanel('environment', null)
+      openPanel('environment', opener('newEnvironment'))
     }
   }, [editor.pendingPanel, service, documentId])
 
@@ -704,8 +702,8 @@ function SsisFolderActionsInner({ documentId, model }: { readonly documentId: st
 
   return <div className="ssis-references ssis-folder-actions">
     <div className="ssis-references-bar" role="toolbar" aria-label="Folder actions" tabIndex={-1} ref={barRef}>
-      <button type="button" disabled={!canWrite} onClick={event => openPanel('environment', event.currentTarget)}><Icon name="add" />New environment…</button>
-      <button type="button" disabled={!canWrite} onClick={event => openPanel('folder', event.currentTarget)}><Icon name="folder-library" />New folder…</button>
+      <button type="button" data-opens="newEnvironment" disabled={!canWrite} onClick={event => openPanel('environment', event.currentTarget)}><Icon name="add" />New environment…</button>
+      <button type="button" data-opens="newFolder" disabled={!canWrite} onClick={event => openPanel('folder', event.currentTarget)}><Icon name="folder-library" />New folder…</button>
       <CatalogWriteStatusChip documentId={documentId} notice={editor.notice} writing={editor.writing} canWrite={canWrite} />
       {readOnly && <span className="ssis-properties-note">{readOnly}</span>}
     </div>
@@ -790,7 +788,7 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
     }
   }, [editingParamName, editingParam, resettingName, resettingParam, service, documentId])
 
-  const { barRef, triggerRef } = usePanelToolbar(!!editingParam || !!resettingParam, canWrite)
+  const { barRef, triggerRef, opener } = usePanelToolbar(!!editingParam || !!resettingParam, canWrite)
 
   const variableSuggestions = useMemo(() => {
     if (model.view !== 'project') return []
@@ -829,7 +827,7 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
     if (editor.pendingPanel !== 'editBinding') return
     service.consumePendingPanel(documentId)
     const target = selectedParam ?? model.parameters[0]
-    if (target) openEditorFor(target, null)
+    if (target) openEditorFor(target, opener('editBinding'))
   }, [editor.pendingPanel, selectedParam, model.parameters, service, documentId])
 
   const closeEditor = () => {
@@ -933,7 +931,7 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
 
   return <div className="ssis-references ssis-param-bindings">
     <div className="ssis-references-bar" role="toolbar" aria-label="Parameter bindings" tabIndex={-1} ref={barRef}>
-      <button type="button" disabled={!canWrite || !selectedParam} onClick={event => openEditor(event.currentTarget)}><Icon name="edit" />Edit binding…</button>
+      <button type="button" data-opens="editBinding" disabled={!canWrite || !selectedParam} onClick={event => openEditor(event.currentTarget)}><Icon name="edit" />Edit binding…</button>
       <button type="button" disabled={!canWrite || !selectedParam?.valueSet} onClick={event => void resetToDefault(event.currentTarget)}><Icon name="discard" />Reset to default</button>
       <CatalogWriteStatusChip documentId={documentId} notice={editor.notice} writing={editor.writing} canWrite={canWrite} />
       {readOnly && <span className="ssis-properties-note">{readOnly}</span>}

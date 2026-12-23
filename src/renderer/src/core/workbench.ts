@@ -151,7 +151,7 @@ import { actionsContribution } from '../contributions/actions'
 import { designerContribution } from '../contributions/designer'
 import { notificationsContribution } from '../contributions/notifications'
 import { TableDesignerService } from '../designer/TableDesignerService'
-import { ssisFocuser } from '../ssis/focus'
+import { openPanelTarget, ssisFocuser } from '../ssis/focus'
 import { SsisPropertiesService } from '../ssis/SsisPropertiesService'
 import { CatalogPropertiesService } from '../ssis/CatalogPropertiesService'
 import { ssisContribution } from '../contributions/ssis'
@@ -890,7 +890,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     notify: toast => { notifications.notify(toast) },
     refreshExplorer: connectionId => ssisTree.reload(connectionId, catalogFingerprints.filter(fp => fp.id === 'folders')),
     focusEditor: () => focusLater(() => documents.focusActive()),
-    focus: id => focusLater(() => findInWindows(`[data-ssis-catalog="${CSS.escape(id)}"] .document-nav-item[tabindex="0"], [data-ssis-catalog="${CSS.escape(id)}"] .document-actions button:not(:disabled)`)?.focus())
+    focus: id => focusLater(() => {
+      const root = findInWindows(`[data-ssis-catalog="${CSS.escape(id)}"]`)
+      if (root) (openPanelTarget(root, windows.activeElement()) ?? root.querySelector<HTMLElement>('.document-nav-item[tabindex="0"], .document-actions button:not(:disabled)'))?.focus()
+    })
   })
   const properties = new DatabasePropertiesService({
     api, documents, files, connections, explorer, targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()), close: id => { void files.close(id) },

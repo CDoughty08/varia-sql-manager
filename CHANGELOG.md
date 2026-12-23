@@ -59,13 +59,13 @@
 - **Clone and property override tables are visible:** Clone Environment shows its variables, with the fields for sensitive values and Skip, and Execute Package's Property overrides show their rows. Both were collapsed to nothing.
 - **Execute Package holds still while you type:** The bar about missing values is gone. The header says how many values are missing; choose it to list them and go straight to a field. Ticking Environment, the first override and a long preset name no longer move anything either.
 - **Descriptions no longer cover the field:** In property pages, the description of the field you point at or focus has its own place under the page instead of lying over the last rows.
-- **Catalog forms work from the keyboard:** Add variable, Edit value, Edit property, Clone Environment, New environment, New folder and Edit binding open with the first field focused. Enter submits, and Escape closes the form and returns to its button.
+- **Catalog forms work from the keyboard:** Add variable, Edit value, Edit property, Clone Environment, New environment, New folder and Edit binding open with the first field focused, from the page, Object Explorer or the command palette. Enter submits, and Escape closes the form and returns to its button.
 - **Resetting a secret asks first:** Reset to default on a parameter with a stored sensitive value asks before erasing it, because the value cannot be read back.
 - **Questions open in full view:** Removing a reference and the other catalog questions scroll into view, and Escape returns to the button you used.
 - **Even text sizes:** Values in property pages and the options on Execute Package's Advanced tab match the text around them.
 - **Create Catalog points at the password:** When the passwords are empty or differ, the field to correct is marked and focused, and the reason shows beside OK. The dialog keeps its size and place whatever the answer.
-- **One look for options you cannot change:** The label of a disabled checkbox or radio button is grey in every dialog and page.
-- **Catalog errors in one place:** Catalog Properties and Operations show why the catalog cannot be read in the middle of the page, with one way to try again.
+- **One look for options you cannot change:** The label of a disabled checkbox or radio button is grey in Create Catalog, Restore, Execute Package and the login, delete and detach dialogs.
+- **Catalog errors in one place:** Catalog Properties and Operations show why the catalog cannot be read in the middle of the page, with one way to try again where that can help.
 - **A clearer Execute Package table:** The column headers stay while you scroll, parameters that need a value are as readable as the rest, the Required and Sensitive badges line up, and the tabs keep their width. The page no longer gets a white outline when opened from the keyboard.
 
 #### SSIS Studio

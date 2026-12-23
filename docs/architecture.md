@@ -1448,7 +1448,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
     presses, modals, menus, and `CloseWatcher`.
   - **Tier 3 (Empty or unusable surfaces):** Render centered `InlineError` inside the empty surface until it recovers.
-    SSIS Catalog pages do it through `ssis/CatalogProblem.tsx`, which names a missing catalog and a refused login.
+    Catalog Properties and Operations do it through `ssis/CatalogProblem.tsx`, which names a missing catalog and a refused login.
   - **A question one document must answer before its work goes on** (a query's safety confirmation, Run Mode prompt or
     BigQuery cost prompt: `QueryPrompts` in `query-prompts.tsx`): draw it in that document, absolutely over its editor and
     output (`SubDialog` `inline` or `MultiExecuteDialogModal` `inline`, `.document-prompt-layer` in `.query-split-host`),

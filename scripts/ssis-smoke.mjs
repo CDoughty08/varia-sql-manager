@@ -261,6 +261,22 @@ try {
   await clonePanel.getByRole('textbox').first().press('Escape')
   await expect(clonePanel).toHaveCount(0)
   await expect(cloneButton).toBeFocused()
+  // From Object Explorer's menu with the document already open, the form has focus too, not the document's own first control.
+  const opensFocused = async (path, item, title, form) => {
+    await menuOn(path, item)
+    const panel = frame(title).getByRole('group', { name: form, exact: true })
+    await expect(panel.getByRole('textbox').first()).toBeFocused()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(panel.getByRole('textbox').first()).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(panel).toHaveCount(0)
+  }
+  await opensFocused([...finance, 'Environments', 'Test'], 'Clone Environment…', 'Test', 'Clone environment')
+  await opensFocused(finance, 'New Environment…', 'Finance', 'New environment')
+  await menuOn(finance.slice(0, -1), 'Properties')
+  await expect(frame('SSISDB').getByRole('button', { name: 'New folder…', exact: true })).toBeEnabled()
+  await opensFocused(finance.slice(0, -1), 'New Folder…', 'SSISDB', 'New folder')
+  await closeDocumentButton(page, 'Catalog Properties - SSISDB').click()
   console.log('SSIS checks: Enter on a package and a double-click on an environment open their Properties.')
 
   // 4. Each tab keeps its section across switches, and its lists their sort; opening the folder again shows its tab and

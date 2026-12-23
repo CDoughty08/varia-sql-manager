@@ -206,6 +206,8 @@ describe('property sheet styles', () => {
     // covers none; a page where no row has a description has no blank band.
     expect([valueOf('.field-hint-dock', 'position'), valueOf('.field-hint-dock', 'flex'), valueOf('.field-hint-dock', 'pointer-events'), valueOf('.field-hint-dock', 'height')])
       .toEqual(['relative', 'none', 'none', 'calc(var(--field-hint-lines) * var(--varia-line-xs) + 2 * var(--varia-space-1) + 1px)'])
+    // A narrower document wraps a description over more lines, and the place is as tall as they need.
+    expect([[], ...[760, 520, 400].map(width => [`@container (max-width: ${width}px)`])].map(at => valueOf('.field-hint-dock', '--field-hint-lines', at))).toEqual(['2', '3', '4', '5'])
     expect(valueOf('.document-frame:not(:has(.property-field-description)) > .field-hint-dock', 'display')).toBe('none')
     expect([valueOf('.field-hint', 'position'), valueOf('.field-hint', 'bottom'), valueOf('.field-hint', 'overflow-wrap'), valueOf('.field-hint:empty', 'display')]).toEqual(['absolute', '0', 'anywhere', 'none'])
     expect(valueOf('.field-hint', 'background')).toBe('var(--varia-editor-background)')

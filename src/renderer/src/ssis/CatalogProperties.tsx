@@ -120,8 +120,8 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
         {group.rows.map(row => <PropertyRow key={row.name} state={state} row={row} editable={editable} problems={problems} customizedLevels={customizedLevels} service={service} />)}
         {group.section === 'general' && <div className="ssis-references ssis-folder-actions">
           <div className="ssis-references-bar" role="toolbar" aria-label="Catalog actions" tabIndex={-1} ref={barRef}>
-            <button type="button" disabled={!editable || !!state.creatingFolderBusy}
-              onClick={event => { triggerRef.current = event.currentTarget; setNewFolderName(''); setFolderOpened(count => count + 1); service.setCreatingFolder(state.id, true) }}>
+            <button type="button" ref={triggerRef} disabled={!editable || !!state.creatingFolderBusy}
+              onClick={() => { setNewFolderName(''); setFolderOpened(count => count + 1); service.setCreatingFolder(state.id, true) }}>
               <Icon name="folder-library" />New folder…
             </button>
           </div>

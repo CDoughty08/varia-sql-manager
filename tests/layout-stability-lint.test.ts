@@ -182,7 +182,12 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(css).toMatch(/\n\.ssis-exec-table-wrap \{ flex: none; max-height: [^;]+; overflow: auto;/)
     expect(css).toMatch(/\.ssis-exec-panel > \.ssis-exec-table-wrap, \.ssis-exec-cm-detail > \.ssis-exec-table-wrap \{ flex: 1 1 0;[^}]*max-height: none;/)
     expect(css).toMatch(/\.properties-table > \.ssis-exec-table \{ table-layout: fixed;/)
-    expect(css).toMatch(/\.ssis-exec-presets-trigger \{[^}]*max-width:/)
+    // Its scrollbar comes and goes with a filter, and its fields shrink with their column rather than run under its edge.
+    expect(css).toMatch(/\.ssis-exec-cm-detail > \.ssis-exec-table-wrap \{[^}]*scrollbar-gutter: stable;/)
+    expect(css).toMatch(/\.ssis-exec-input \{ width: 100%; min-width: 0; \}/)
+    expect(css).toMatch(/\.ssis-exec-table td > \.checkbox-label \{ display: flex; \}/)
+    expect(css).toMatch(/\.ssis-exec-presets-trigger \{[^}]*[ ;]width: \d+px;/)
+    expect(css).toMatch(/\.state-chip-trigger\.ssis-exec-needed-chip:is\(:hover, \[aria-expanded="true"\]\) \{ background: var\(--varia-statusPill-warningBackground\); color: var\(--varia-statusPill-warningForeground\); \}/)
     // The header stays while the rows scroll, over lines of its cells' own, and a field reached from the keyboard stops below it.
     expect(css).toMatch(/\.object-dialog-grid\.ssis-exec-table th \{ position: sticky; top: 0;/)
     expect(css).toMatch(/\.object-dialog-grid\.ssis-exec-table \{ border-collapse: separate; border-spacing: 0; \}/)

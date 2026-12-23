@@ -5861,9 +5861,9 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 /* Among other content (a panel's form, the Advanced page) the table is as tall as its rows, to a limit; where it is what the
    page is for, it takes the height that is left. */
 .ssis-exec-table-wrap { flex: none; max-height: calc(var(--varia-row) * 14); overflow: auto; scroll-padding-top: calc(var(--varia-row) + var(--varia-space-1)); }
-.ssis-exec-panel > .ssis-exec-table-wrap, .ssis-exec-cm-detail > .ssis-exec-table-wrap { flex: 1 1 0; min-height: 0; max-height: none; }
+.ssis-exec-panel > .ssis-exec-table-wrap, .ssis-exec-cm-detail > .ssis-exec-table-wrap { flex: 1 1 0; min-height: 0; max-height: none; scrollbar-gutter: stable; }
 /* Fixed column widths, so a value's source, an environment's names or a filter never move the Value column: the names, values
-   and sources share what the columns of a word or a button leave. Narrower than they need, the wrapper scrolls. */
+   and sources share what the columns of a word or a button leave. Narrower than they need, the wrapper scrolls; where the table fills the page, room is kept for its scrollbar, which a filter can take away. */
 .properties-table > .ssis-exec-table { table-layout: fixed; width: 100%; min-width: 58em; }
 /* The header stays while the rows scroll. Each cell draws its own right and bottom line: collapsed lines are the table's and
    would scroll away from under it. */
@@ -5877,6 +5877,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
    may take a line of the name with it. */
 .ssis-exec-table td { height: calc(var(--varia-control) + var(--varia-space-2)); }
 .ssis-exec-table td:has(> .ssis-exec-input) { vertical-align: top; }
+/* A flex box, not an inline one on the text's baseline, so the box is centred as the row's other controls are. */
+.ssis-exec-table td > .checkbox-label { display: flex; }
 .ssis-exec-table td > button { height: var(--varia-control); padding-block: 0; }
 .properties-table > .ssis-exec-table td[data-column="source"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-exec-table tr[data-overridden] { background: var(--varia-list-hoverBackground); }
@@ -5885,7 +5887,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-exec-param-name { font-weight: 500; }
 .ssis-exec-badge { display: inline-flex; align-items: center; gap: var(--varia-space-0); padding: 0 var(--varia-space-1); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .ssis-exec-badge[data-tone="critical"] { border-color: var(--varia-errorForeground); color: var(--varia-errorForeground); }
-.ssis-exec-input { width: 100%; min-width: 140px; }
+.ssis-exec-input { width: 100%; min-width: 0; }
 .ssis-exec-cm { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); gap: var(--varia-space-3); }
 .ssis-exec-cm-list { display: flex; flex-direction: column; gap: var(--varia-space-0); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); padding: var(--varia-space-1); overflow: auto; }
 .ssis-exec-cm-item { display: flex; align-items: center; gap: var(--varia-space-1); width: 100%; padding: var(--varia-space-1) var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-foreground); font-size: var(--varia-size-sm); text-align: left; cursor: pointer; }
@@ -5899,8 +5901,9 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-exec-section { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .ssis-exec-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
 .ssis-exec-presets { position: relative; display: inline-flex; align-items: center; }
-.ssis-exec-presets-trigger { display: inline-flex; align-items: center; gap: var(--varia-space-1); max-width: 240px; }
-.ssis-exec-presets-trigger > span:not(.codicon) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* One width with or without a preset's name, so choosing one moves nothing after it and wraps nothing. */
+.ssis-exec-presets-trigger { display: inline-flex; align-items: center; gap: var(--varia-space-1); width: 200px; }
+.ssis-exec-presets-trigger > span:not(.codicon) { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; }
 .state-chip-popover.ssis-exec-presets-popover { width: 340px; max-width: min(380px, calc(100vw - 16px)); }
 .ssis-exec-presets-save { display: flex; align-items: center; gap: var(--varia-space-1); }
 .ssis-exec-presets-save > input { flex: 1 1 0; min-width: 0; }
@@ -5913,6 +5916,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .ssis-exec-preset-meta { flex: none; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
 .ssis-env-status-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .ssis-env-status-popover { display: flex; flex-direction: column; gap: var(--varia-space-2); max-width: 420px; max-height: 280px; overflow: auto; }
+.state-chip-trigger.ssis-exec-needed-chip:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .ssis-exec-needed-chip:hover { filter: brightness(1.06); }
 .ssis-exec-needed-chip:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: 1px; }
 .ssis-exec-needed { list-style: none; margin: 0; padding: 0; max-height: calc(var(--varia-row) * 10); overflow: auto; }
