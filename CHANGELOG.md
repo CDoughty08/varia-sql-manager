@@ -66,6 +66,13 @@
 - **Readable names in SSIS Solution Explorer:** Row buttons appear over the row on hover instead of reserving space, so project and package names are cut far less often.
 - **Variables follow the open package:** The SSIS Variables pane shows the package whose tab is active. With unsaved edits it stays and highlights which package it belongs to until you save or discard them.
 - **SQL and script comparisons keep their height:** The code comparison in SSIS Semantic Diff no longer shrinks to a sliver after you switch tabs.
+- **Fresh blueprints are not Local Edits:** Checking for blueprint updates right after inserting a blueprint no longer reports local edits. Only real changes to the inserted tasks or components count.
+- **Try a rejected password again at once:** After a wrong SSIS project password, the field keeps the focus with the text selected and the message says what happened. A rejected name in Promote to Shared Script does the same.
+- **SSIS dialogs cover the whole window:** Blueprint, shared script, environment and similar dialogs opened from a package or script now dim and block the whole window, not just their own pane.
+- **SSIS errors no longer push the page down:** Errors in SSIS Solution Explorer and Connection Managers show as notifications. A package name that is taken is explained only in the name dialog, and the message goes away as you type.
+- **Solutions open in one step:** The SSIS solution tree appears complete instead of jumping as shared scripts and blueprints arrive, and connection managers are only reported missing once they have been read.
+- **Properties and Column Lineage name their package:** Column Lineage shows which package it describes, and Properties does when that package is not the one in front, including when it is open in another window.
+- **Honest SSIS start page:** The start page no longer shows the .NET SDK and the SSIS runtime as ready without having looked for them.
 
 <!-- ui-fixes:ssisdesign -->
 

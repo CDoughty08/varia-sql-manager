@@ -49,7 +49,7 @@ function readinessCards(platform: Platform): readonly ReadinessCard[] {
       id: 'dotnet-sdk',
       title: '.NET 11 SDK (MSBuild)',
       state: 'info',
-      detail: 'Checked when a project opens. Packs .ispac files and compiles C# script projects on every platform, without Visual Studio or VSTA.'
+      detail: 'Not checked by Varia. A build outside Varia uses it to pack .ispac files and compile C# script projects, without Visual Studio or VSTA.'
     },
     {
       id: 'ssis-host',
@@ -64,7 +64,7 @@ function readinessCards(platform: Platform): readonly ReadinessCard[] {
       title: 'SQL 2019–2025 SSIS Runtime',
       state: 'info',
       detail: isWindows
-        ? 'Checked when a project opens. ManagedDTS v15.0–v17.0 is used for full COM validation and local package runs.'
+        ? 'Not checked yet: Varia looks for ManagedDTS v15.0–v17.0 when you validate or run a package on this computer.'
         : 'Configure an SSIS reference assembly folder to compile C# Script Tasks and Script Components off Windows.'
     }
   ]

@@ -673,6 +673,13 @@
   color: var(--varia-descriptionForeground);
 }
 
+.ssis-props-header-lines {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: var(--varia-line-xs);
+}
+
 .ssis-lineage-package {
   flex: none;
   display: flex;

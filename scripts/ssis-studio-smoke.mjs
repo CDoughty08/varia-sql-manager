@@ -645,7 +645,14 @@ try {
   const unlockWin = await dialogWindow(application, 'Unlock Encrypted SSIS Project')
   const unlockDialog = unlockWin.getByRole('dialog', { name: 'Unlock Encrypted SSIS Project' })
   await expect(unlockDialog).toBeVisible()
-  await unlockDialog.getByLabel('Project password', { exact: true }).fill(fixturePassword)
+  const unlockPassword = unlockDialog.getByLabel('Project password', { exact: true })
+  // A rejected password keeps the focus and is selected, so typing replaces it.
+  await unlockPassword.fill(`not-${fixturePassword}`)
+  await unlockPassword.press('Enter')
+  await expect(unlockDialog.getByRole('alert')).toContainText('That password did not unlock the project.', { timeout: 15_000 })
+  await expect(unlockPassword).toBeFocused()
+  expect(await unlockPassword.evaluate(input => [input.selectionStart, input.selectionEnd === input.value.length])).toEqual([0, true])
+  await unlockPassword.fill(fixturePassword)
   const rememberBox = unlockDialog.getByRole('checkbox', { name: /Remember in Varia encrypted storage/ })
   await expect(rememberBox).toBeChecked()
   await clickToClose(unlockDialog.getByRole('button', { name: 'Unlock Project', exact: true }))
@@ -934,6 +941,9 @@ try {
   await bpItem.dblclick()
   const bpDialog = page.getByRole('dialog', { name: 'Insert Blueprint' })
   await expect(bpDialog).toBeVisible()
+  // The dialog opens from the package's pane, but its backdrop covers the whole window.
+  expect(await bpDialog.evaluate(dialog => { const { x, y, width, height } = dialog.parentElement.getBoundingClientRect(); return [x, y, width, height] }))
+    .toEqual(await page.evaluate(() => [0, 0, innerWidth, innerHeight]))
   await bpDialog.getByRole('button', { name: 'Insert Blueprint', exact: true }).click()
   await expect(bpDialog).toBeHidden()
   // Verify Ctrl+Z / Ctrl+Y keyboard undo & redo directly on Control Flow canvas.

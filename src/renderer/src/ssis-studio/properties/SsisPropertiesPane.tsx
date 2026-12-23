@@ -587,8 +587,10 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     <div className="ssis-props-header" role="toolbar" aria-label="Properties toolbar">
       <div className="ssis-props-header-title">
         <Icon name="list-tree" />
-        <strong>Properties</strong>
-        {target && target.kind !== 'project' && target.packageId && <PanePackageName pane="properties" packageId={target.packageId} onlyElsewhere />}
+        <span className="ssis-props-header-lines">
+          <strong>Properties</strong>
+          {target && target.kind !== 'project' && target.packageId && <PanePackageName pane="properties" packageId={target.packageId} onlyElsewhere />}
+        </span>
       </div>
       <div className="ssis-toolbar-grow" />
       <button

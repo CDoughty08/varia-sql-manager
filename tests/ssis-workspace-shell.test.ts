@@ -440,7 +440,7 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
     expect(text).toContain('.NET 11 SDK (MSBuild)')
     expect(text).toContain('Varia.SsisHost (net48 x64)')
     // Nothing has looked for the SDK or the runtime yet, so neither card claims to be ready.
-    expect(text.match(/Checked when a project opens/g)).toHaveLength(2)
+    expect(text.match(/Not checked/g)).toHaveLength(2)
     expect(host.querySelector('.ssis-env-dot.state-ready')).toBeNull()
     expect(text).toContain('2 live connections ready')
 
