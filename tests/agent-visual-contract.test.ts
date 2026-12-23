@@ -61,6 +61,22 @@ describe('Schedules timeline and Log File Viewer', () => {
   })
 })
 
+describe('The popovers of the job monitors and documents', () => {
+  it('sets the counts of a restore apart, wider between the pairs than within one', () => {
+    const counts = '<dl class="agent-suspend-diff-counts"><div><dt></dt><dd></dd></div><div><dt></dt><dd></dd></div></dl>'
+    expect(winner(counts, 'dl', 'grid-template-columns')).toBe('repeat(2, minmax(0, 1fr))')
+    expect(winner(counts, 'dl', 'gap')).toBe('var(--varia-space-1) var(--varia-space-5)')
+    expect(winner(counts, 'div', 'gap')).toBe('var(--varia-space-1)')
+  })
+  it('gives Compare with source the width of its three columns, inside the window', () => {
+    expect(winner('<div class="state-chip-popover agent-copy-compare"></div>', 'div', 'max-width')).toBe('min(880px, calc(100vw - 16px))')
+  })
+  it('cuts the path inside its own box in every document', () => {
+    expect(winner('<div class="document-heading"><nav class="document-crumbs"></nav></div>', 'nav', 'overflow')).toBe('hidden')
+    expect(rules.filter(rule => rule.selector.includes('.document-crumbs') && !rule.selector.includes('.document-crumbs ') && rule.declarations.some(item => item.property === 'overflow'))).toHaveLength(1)
+  })
+})
+
 describe('The end of a job toolbar', () => {
   const bar = (stacked: boolean, chips: number) => `<div class="agent-jobs-toolbar" data-fleet=""${stacked ? ' data-stacked="true"' : ''}><span class="activity-filter-box"></span><div class="agent-jobs-toolbar-end"><span class="agent-bulk-count"></span>`
     + '<button class="state-chip-trigger warn" data-warns=""><i class="icon"></i><span class="chip-text"><span class="chip-word"></span></span></button>'.repeat(chips)

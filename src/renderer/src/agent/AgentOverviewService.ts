@@ -16,7 +16,7 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import { documentOwner, type LiveHandle, type LiveService, type LiveTable } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
-import { DocumentFeedback, type DocumentNotices } from './document-feedback'
+import { DocumentFeedback, namedNotice, type DocumentNotices } from './document-feedback'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import type { EditorGroupService } from '../services/editor-groups'
@@ -225,7 +225,7 @@ export class AgentOverviewService extends SnapshotStore<AgentOverviewSnapshot> i
   /** Runs a check's fix through its owning surface. */
   async fix(id: string, action: OverviewFix): Promise<void> {
     const connectionId = this.live(id) ? this.get(id)?.connectionId : undefined
-    if (!connectionId) { this.feedback.say(id, agentOverviewText.notConnected, 'warning'); return }
+    if (!connectionId) { this.say(id, agentOverviewText.notConnected); return }
     const fixes = this.options.fixes
     try {
       switch (action.kind) {
@@ -237,27 +237,27 @@ export class AgentOverviewService extends SnapshotStore<AgentOverviewSnapshot> i
         case 'schedules': fixes.schedules(connectionId); break
         case 'startAgent': await fixes.startAgent(connectionId); break
       }
-    } catch (failure) { this.feedback.say(id, failure instanceof Error ? failure.message : String(failure), 'warning') }
+    } catch (failure) { this.say(id, failure instanceof Error ? failure.message : String(failure)) }
   }
   /** A named object's link: a job opens its document, a schedule the Schedules document. */
   openObject(id: string, object: OverviewObject): void {
     const connectionId = this.live(id) ? this.get(id)?.connectionId : undefined
-    if (!connectionId) { this.feedback.say(id, agentOverviewText.notConnected, 'warning'); return }
+    if (!connectionId) { this.say(id, agentOverviewText.notConnected); return }
     try {
       if (object.kind === 'job') this.options.fixes.openJob(connectionId, object.name)
       else this.options.fixes.schedules(connectionId)
-    } catch (failure) { this.feedback.say(id, failure instanceof Error ? failure.message : String(failure), 'warning') }
+    } catch (failure) { this.say(id, failure instanceof Error ? failure.message : String(failure)) }
   }
   /** The header's Properties: SQL Server Agent Properties. */
   properties(id: string): void {
     const connectionId = this.live(id) ? this.get(id)?.connectionId : undefined
-    if (!connectionId) { this.feedback.say(id, agentOverviewText.notConnected, 'warning'); return }
-    try { this.options.fixes.agentProperties(connectionId) } catch (failure) { this.feedback.say(id, failure instanceof Error ? failure.message : String(failure), 'warning') }
+    if (!connectionId) { this.say(id, agentOverviewText.notConnected); return }
+    try { this.options.fixes.agentProperties(connectionId) } catch (failure) { this.say(id, failure instanceof Error ? failure.message : String(failure)) }
   }
   /** A KPI tile clicked: opens Job Activity Monitor (all, failed, or running) or Operators and Notifications. */
   openTile(id: string, tileId: OverviewTile['id']): void {
     const connectionId = this.live(id) ? this.get(id)?.connectionId : undefined
-    if (!connectionId) { this.feedback.say(id, agentOverviewText.notConnected, 'warning'); return }
+    if (!connectionId) { this.say(id, agentOverviewText.notConnected); return }
     try {
       switch (tileId) {
         case 'jobs': this.options.fixes.jobsView?.(connectionId, 'all'); break
@@ -265,9 +265,10 @@ export class AgentOverviewService extends SnapshotStore<AgentOverviewSnapshot> i
         case 'running': this.options.fixes.jobsView?.(connectionId, 'running'); break
         case 'alerts': this.options.fixes.alerts?.(connectionId); break
       }
-    } catch (failure) { this.feedback.say(id, failure instanceof Error ? failure.message : String(failure), 'warning') }
+    } catch (failure) { this.say(id, failure instanceof Error ? failure.message : String(failure)) }
   }
 
+  private say(id: string, message: string): void { this.feedback.say(id, namedNotice(this.options.documents.get(id)?.name, message), 'warning') }
   private live(id: string): boolean {
     const connectionId = this.get(id)?.connectionId
     return this.targetBindings.matchesConnection(id, connectionId) && this.options.connections.getSnapshot().some(connection => connection.id === connectionId && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected'))

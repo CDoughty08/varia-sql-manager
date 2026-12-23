@@ -18,8 +18,8 @@ export const keptNotice = (state: { readonly restored?: true; readonly server: s
 
 /**
  * An Agent document's state in its header: the object's own, or that it waits for its server or a Reload, and beside it what
- * the document is doing. The progress has a place of its own whether or not anything runs, in the room the header has left or
- * the crumbs give, so a read or a save moves neither the title nor anything below, and the empty place never cuts the title.
+ * the document is doing. The progress is drawn in the room the header has left over, or as its spinner alone in the gap before
+ * the controls, so a read or a save moves neither the title nor anything below, and an idle header gives nothing up for it.
  */
 export default function DocumentState({ progress, unread, kept, children }: Props) {
   return <>
@@ -32,11 +32,12 @@ export default function DocumentState({ progress, unread, kept, children }: Prop
 }
 
 /** What a document waits for, as a chip in its header whose popover says it in full: nothing below the header moves. */
-export function NoticeChip({ label, about, text }: { readonly label: string; readonly about: string; readonly text: string }) {
+export function NoticeChip({ label, about, text, action }: { readonly label: string; readonly about: string; readonly text: string; readonly action?: { readonly label: string; readonly run: () => void } }) {
   const [open, setOpen] = useState(false)
   return <StateChipPopover open={open} onOpenChange={setOpen} tone="warning" placement="below" triggerClassName="document-kept-chip" triggerTitle={text}
     popoverAriaLabel={about} autoFocusOnKeyboard
     triggerContent={<><Icon name="warning" /><span>{label}</span></>}>
     <div className="agent-suspend-pop-head"><Icon name="warning" className="state-chip-popover-icon" /><p className="agent-suspend-pop-summary">{text}</p></div>
+    {action && <div className="agent-suspend-pop-actions"><button type="button" onClick={() => { setOpen(false); action.run() }}>{action.label}</button></div>}
   </StateChipPopover>
 }

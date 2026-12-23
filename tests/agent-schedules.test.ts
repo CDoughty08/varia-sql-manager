@@ -488,8 +488,8 @@ describe('the Schedules document', () => {
     const said = vi.spyOn(notifications, 'notify')
     expect(await schedules.save(id)).toBe(false)
     // One refused save says one thing, once the schedule was read again.
-    expect(said.mock.calls.map(([toast]) => toast.message)).toEqual([schedulesText.staleKept])
-    expect(documentToast(notifications, id)).toBe(schedulesText.staleKept)
+    expect(said.mock.calls.map(([toast]) => toast.message)).toEqual([`Schedules on c1.example: ${schedulesText.staleKept}`])
+    expect(documentToast(notifications, id)).toBe(`Schedules on c1.example: ${schedulesText.staleKept}`)
     expect(executes()[0]).toMatchObject({ agentSchedule: { op: 'update', schedule: { id: 1, version: 3 }, name: 'Mine' } })
     expect(executes()[0]).not.toHaveProperty('agentSchedule.timing')
     await settled()
@@ -537,7 +537,7 @@ describe('the Schedules document', () => {
     schedules.newSchedule(id)
     schedules.duplicate(id)
     expect(schedules.draft(id)?.fields.name).toBe('Month end')
-    expect(documentToast(notifications, id)).toContain(schedulesText.newPending)
+    expect(documentToast(notifications, id)).toBe(`Schedules on c1.example: ${schedulesText.newPending}`)
     setModel(schedulesModel({ jobs: [jobA, { ...jobB, version: 10 }] }))
     answers.push({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'STALE', message: 'Changed.', retryable: false } } })
     expect(await schedules.save(id)).toBe(false)
@@ -619,7 +619,7 @@ describe('the Schedules document', () => {
     schedules.toggleJob(id, jobB.id, true)
     schedules.saveAsNew(id)
     expect(schedules.get(id)).toMatchObject({ selected: newScheduleKey })
-    expect(documentToast(notifications, id)).toContain(schedulesText.newPending)
+    expect(documentToast(notifications, id)).toBe(`Schedules on c1.example: ${schedulesText.newPending}`)
     expect(schedules.get(id)!.drafts['1'].fields.activeStartTime).toBe(40000)
   })
   it('keeps the job changes Save as new leaves behind guarded by the schedule as their edit began, so a change made since is STALE', async () => {

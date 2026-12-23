@@ -3730,10 +3730,14 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .document-kept-chip > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* The gap before it, inside it so that it goes with it. */
 .document-subtitle::before { content: ''; display: inline-block; width: var(--varia-space-2); }
-/* The same place with and without progress in it: the room left over, or the spinner's own out of the crumbs. Where they have none
-   left it goes before the subtitle and the title do, the gap before it included, so an idle header loses no word to an empty place. */
-.document-progress { display: flex; flex: 1 1e9 calc(var(--varia-control) + var(--varia-space-2)); align-self: center; min-width: 0; height: 20px; margin-inline-start: calc(-1 * var(--varia-space-2)); overflow: hidden; }
+/* Only the room the header has left over, whatever the progress says: an idle header keeps its whole path, and nothing moves as
+   progress comes and goes. Without room for the pill the spinner stands alone in the gap before the controls. */
+.document-progress { container: document-progress / inline-size; position: relative; display: flex; flex: 1 1 0; align-self: center; min-width: 0; height: 20px; margin-inline-start: calc(-1 * var(--varia-space-2)); }
 .document-progress > .status-pill { flex: 0 1 auto; margin-inline-start: var(--varia-space-2); }
+@container document-progress (max-width: 35px) {
+  .document-progress > .status-pill { position: absolute; inset-inline-start: var(--varia-space-0); max-width: none; margin: 0; padding: 0; border: 0; background: transparent; }
+  .document-progress .status-pill-label { display: none; }
+}
 .document-actions { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); margin-left: auto; }
 .document-verb { display: inline-flex; align-items: center; gap: 6px; height: var(--varia-control); padding: 0 10px; }
 /* Secondary verbs are borderless, as Calm Pro's are; an outline verb (and a danger one) has the neutral button border. */
@@ -4118,8 +4122,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 @container (max-width: 640px) {
   .document-header, .document-heading, .document-crumbs ol { flex-wrap: wrap; }
   .document-heading { flex: 1 1 auto; }
-  /* Never a line of its own. */
-  .document-progress { flex-basis: 0; }
   .document-body { flex-direction: column; }
   /* Thinner than the standard bar, so the horizontal strip does not crowd the current section's underline. */
   .document-nav { flex: none; flex-direction: row; overflow-x: auto; overflow-y: hidden; padding: 0 var(--varia-space-2); border-right: 0; border-bottom: 1px solid var(--varia-panel-border); }
@@ -6753,7 +6755,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .document-frame[data-lfv] .lfv-tools > .activity-filter-box { min-width: 60px; }
 }
 .document-body.lfv { flex: 1; flex-direction: column; min-height: 0; height: auto; padding: 0; gap: 0; overflow: hidden; }
-.lfv-banners { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); }
 .lfv-body { flex: 1; min-height: 0; gap: 0; }
 .varia-split-rail.lfv-sources { flex: 0 0 auto; overflow: hidden; border: 0; background: var(--varia-sideBar-background); color: var(--varia-foreground); }
 .lfv-sources-inner { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; font-size: var(--varia-size-sm); }
@@ -6871,7 +6872,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 
 /* === AP-5: Operators, Alerts, Proxies & Props === */
 .inspector-pane-flow[hidden], .inspector-pane-fill[hidden] { display: none; }
-.inspector-frame:is([data-agent-operators], [data-agent-alert], [data-agent-operator], [data-agent-proxy], [data-credential]) .document-crumbs { overflow: hidden; }
 .inspector-frame:is([data-agent-operators], [data-agent-alert], [data-agent-operator], [data-agent-proxy], [data-credential]) .field-note:has(> .codicon, > .icon) { display: flex; align-items: flex-start; gap: var(--varia-space-1); }
 .inspector-frame:is([data-agent-operators], [data-agent-alert], [data-agent-operator], [data-agent-proxy], [data-credential]) .field-note > .codicon { flex: none; font-size: var(--varia-size-sm); margin-top: 2px; }
 .inspector-frame:is([data-agent-operators], [data-agent-alert], [data-agent-operator], [data-agent-proxy], [data-credential]) .field-note > .icon { margin-top: 2px; }

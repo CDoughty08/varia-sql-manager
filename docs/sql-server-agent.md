@@ -150,15 +150,16 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   listing all active snapshots across servers, and safe per-server bulk Start, Stop, Enable, Disable (and single-server Maintenance Suspend)
   through `ActionService` with Production confirmation. The toolbar is Job Activity Monitor's (`JobToolbar.tsx`): Start, Stop,
   Enable / Disable ▾, Suspend Jobs…, View run and More actions ▾ (Open Job, View History, Create Job Like This…, Compare Job…, Copy Job to
-  Server…). So is the list's row menu (`agent.jobs.context`): it acts on the jobs selected here, each on its own server, F5 refreshes (Refresh Fleet Jobs), and an
+  Server…). So is the list's row menu (`agent.jobs.context`), which Shift+F10 opens at the picked job, or at the column headers while none is picked: it acts on the jobs selected here, each on its own server, F5 refreshes (Refresh Fleet Jobs), and an
   item that needs one job or jobs of one server says so (`contributions/agent.ts`). Production is asked about first from either
   (`FleetJobActivityService`'s `request`). Whatever chips show, the toolbar's end keeps to its own width: chips drop their words, then cut their text, before they reach the commands or the selection count. Change Category… opens its form in the Job Activity Monitor of the jobs' server. A value a server has none of reads NULL.
 - **Messages from Agent documents** (`document-feedback.ts`, `DocumentState.tsx`). Jobs, schedules, alerts, operators, proxies, credentials,
-  Agent Overview and the Log File Viewer say what a save, a switch, a send, a delete or a recycle did, and why one failed, in a notification named for the object, one per document
+  Agent Overview and the Log File Viewer say what a save, a switch, a send, a delete or a recycle did, and why one failed, in a notification named for the object (or, for a list or an object not created yet, for the document and its server), one per document
   with the newest replacing the last; an error stays until the document no longer has it, and Reload clears what it made out of date. A started job has the one notification every Start has
-  (**View activity**). Except in Agent Overview and the Log File Viewer, the header shows work in progress in a place of its own, so the title does not move. In a narrow header the path gives way first, then that place, the words after the title and the state's words, and the title last; a narrow job header draws **Compare…** and **Copy to Server…** as icons. It also shows
-  **Reload to edit** after a save whose result could not be read back, **Kept from last session** (its popover says what the document waits for) until the server connects, and in Create several **Disconnected** while its server is gone.
-  Nothing is added above the content, so grids and forms keep their place. Only an error with no content to show, and the choice a save against a changed object asks for, are in the document.
+  (**View activity**). Except in Agent Overview and the Log File Viewer, the header shows work in progress in the room it has left over, or as a spinner alone before the controls, so nothing in it moves. In a narrow header the path gives way first, then the words after the title and the state's words, and the title last; a narrow job header draws **Compare…** and **Copy to Server…** as icons. It also shows
+  **Reload to edit** after a save whose result could not be read back, **Kept from last session** (its popover says what the document waits for) until the server connects, in Create several **Disconnected** while its server is gone, and in the
+  Log File Viewer **Agent stopped** and **History not read** (with Retry) while they last. None of these is added above the content, so grids and forms keep their place. Only an error with no content to show, the choice a save against
+  a changed object asks for, and the Log File Viewer's line about removed last runs are in the document.
 - **Maintenance Suspend & Restore Snapshots** (`src/shared/agent/suspend-snapshot.ts`, `src/main/suspend-snapshot.ts`, `SuspendSnapshotChip.tsx`).
   The confirmation shows enabled and already disabled counts separately. On a Production server, **Cancel** takes focus and Enter in the snapshot label field cannot suspend jobs.
   **Suspend Jobs…** in Job Activity Monitor (or for a single-server selection in Fleet Job Activity Monitor) validates the label, re-reads fresh
@@ -599,8 +600,8 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   batch calls `sp_purge_jobhistory` once per job with `@job_id` (and `@oldest_date` from the server's own clock for "older than")
   in one transaction, checked by its own exact-shape lint (`AgentSql.LintHistoryDelete`), and reports msdb's messages. Below
   sysadmin and SQLAgentOperatorRole it is offered only with EXECUTE on `sp_purge_jobhistory`, and msdb lets such a login delete only
-  its own jobs' history; msdb's 14392 is `PERMISSION_DENIED` and Agent XPs off `AGENT_STOPPED`. While Agent cannot run jobs, a banner says why, as
-  Job Activity Monitor's does but without **Start Agent…**; with Agent stopped it says that no new job history is written.
+  its own jobs' history; msdb's 14392 is `PERMISSION_DENIED` and Agent XPs off `AGENT_STOPPED`. While Agent cannot run jobs, a chip in the header (**Agent stopped**, **Agent XPs off**)
+  says why, as Job Activity Monitor's banner does but without **Start Agent…**; with Agent stopped it says that no new job history is written.
 - **SQL Server & Agent error logs** (`server.errorLog`, `agent.errorLog`, `agent.errorLogs`). The Log File Viewer
   offers a **Log sources** checkboxes rail (`SQL Server`, `SQL Server Agent`, `Job History`) sharing the window and message
   text filters. When both SQL Server and Agent error logs are checked, their rows merge newest first by date into one error

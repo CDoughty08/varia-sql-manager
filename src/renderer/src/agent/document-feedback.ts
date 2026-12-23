@@ -13,7 +13,8 @@ interface ErrorWords {
 }
 
 export const documentToastKey = (id: string) => `agent.document:${id}`
-/** The object's name before its document's sentence: a toast is read away from the document, and several can wait. */
+/** The object's name (or, where there is none yet, the document's and its server's) before the document's sentence: a toast is read away from
+ *  the document, and several can wait. */
 export const namedNotice = (name: string | undefined, message: string) => name ? `${name}: ${message}` : message
 
 /** The error a document draws itself: only while it has no content. Any other one is a toast, so the grid and panels never move under the pointer. */

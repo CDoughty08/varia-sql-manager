@@ -260,7 +260,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     // A read that replaces the draft (Reload) ends a reopened document's wait for its first read too.
     this.rereadOn.delete(id)
     this.patch(id, { phase: 'ready', model, draft: this.initialDraft(model, current), revision: current.revision + 1, changes: 0, error: undefined, unread: undefined, restored: undefined, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined })
-    if (notice) this.feedback.say(id, namedNotice(this.objectName(state.target), notice))
+    if (notice) this.feedback.say(id, namedNotice(this.noticeName(state), notice))
     this.options.documents.setDirty(id, !this.hasObject(model))
     this.schedulePreview(id, 0)
   }
@@ -333,10 +333,11 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
   }
   /** The kept draft is back on the object as read now; where both sides changed a value the person has to look, so that stays. */
   private sayRestored(id: string, conflicts: boolean): void {
-    const name = this.objectName(this.get(id)?.target)
-    this.feedback.say(id, namedNotice(name, conflicts ? keptAgentText.conflicts(this.noun) : keptAgentText.reread(this.noun)), conflicts ? 'warning' : 'info', conflicts)
+    const state = this.get(id)
+    this.feedback.say(id, namedNotice(state && this.noticeName(state), conflicts ? keptAgentText.conflicts(this.noun) : keptAgentText.reread(this.noun)), conflicts ? 'warning' : 'info', conflicts)
   }
   private objectName(target: ObjectRef | undefined): string | undefined { return target && this.existing(target) && 'name' in target ? target.name : undefined }
+  private noticeName(state: AgentObjectDocumentState<Model, Draft>): string { return this.objectName(state.target) ?? `${this.tabName(state.target)} on ${state.server}` }
   /** Whether a refused save changed the object all the same, so the document reads it again: by default when a step was done. */
   protected partlySaved(result: ActionExecuteResult): boolean { return result.steps.some(step => step.status === 'done') }
   /** Empties a document's password fields (a credential that will not be sent after all). */
@@ -507,7 +508,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
     this.put(next)
     this.feedback.follow(id, errorInDocument(next) ? undefined : next.error, () => ({
-      name: this.objectName(next.target), ...next.error?.field ? { field: this.fieldLabel(next.error.field) ?? next.error.field } : {}, context: `${this.tabName(next.target)} on ${next.server}`,
+      name: this.noticeName(next), ...next.error?.field ? { field: this.fieldLabel(next.error.field) ?? next.error.field } : {}, context: `${this.tabName(next.target)} on ${next.server}`,
       ...next.unread || next.error?.code === 'NOT_FOUND' ? { actions: [{ label: 'Reload', run: () => this.reload(id) }] } : {}
     }))
   }

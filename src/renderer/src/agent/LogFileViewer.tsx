@@ -1,5 +1,5 @@
 // The Log File Viewer for job history (AG-5a, docs/sql-server-agent.md): the header (where, the live pill, Refresh and Delete
-// History), Agent's banner while it cannot run jobs, Select logs (the checked jobs) beside the filters, the runs grid, the selected
+// History, and a chip while Agent cannot run jobs or the history cannot be read), Select logs (the checked jobs) beside the filters, the runs grid, the selected
 // run's rows and the details pane with the whole message, and Delete History's confirmation. Both grids are LiveGridPane (the
 // results grid's GridView, no React per row). LogViewerService keeps every state; this only draws it. AG-5b adds the SQL Server Agent
 // error logs to Select logs, their rows' grid with the selected row's message, and Recycle's confirmation.
@@ -25,6 +25,7 @@ import { LiveGridPane } from '../live/LiveGridPane'
 import type { LiveSnapshot, LiveTable } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
 import { formatCount, plural } from '../results/status'
+import { NoticeChip } from './DocumentState'
 import { JobToolbarMenu, type JobMenuItem } from './JobToolbar'
 import { removedRunDetails, removedRunsText, type HistoryStep, type LogViewerState } from './LogViewerService'
 
@@ -749,7 +750,8 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const runs = handle?.table(agentHistoryProbe, 0)
   const rows = runs?.descriptor.rowsAvailable
   const end = state.hasAgent ? service.ended(documentId) : undefined
-  const banner = state.hasAgent ? agentBanner(service.availability(documentId), state.service, false, false, 'history') : undefined
+  const availability = service.availability(documentId)
+  const banner = state.hasAgent ? agentBanner(availability, state.service, false, false, 'history') : undefined
   const historyError = probe?.error?.tables?.includes(0) ? probe.error : undefined
   const failure = state.hasAgent && !end && probe?.error && !probe.error.tables && probe.error.code !== 'AGENT_DISABLED' && (probe.state === 'failing' || probe.state === 'stale') ? probe.error : undefined
   const unavailable = probe?.state === 'unavailable' ? probe.note ?? 'The Log File Viewer is not available on this server.' : undefined
@@ -843,11 +845,9 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
       title={recycleAgentWhy && recycleServerWhy ? recycleServerWhy : 'Close an error log and start a new one'} items={recycleItems} />
   </>
   const body = <div className="document-body lfv">
-    {banner && <div className="lfv-banners"><div className="agent-banner" role="status"><Icon name="warning" /><span>{banner.text}</span></div></div>}
     <ResizableSplit className="lfv-body" side="left" storageKey="agent.lfv.sources" defaultWidth={236} minWidth={188} maxWidth={380} minOtherWidth={460}
       railOpen={sourcesOpen} label="Resize Select logs" railLabel="Select logs" railClassName="lfv-sources" mainClassName="lfv-main"
       rail={<Sources documentId={documentId} state={state} railRef={railRef} onFocusCapture={handleRailFocus} onBlurCapture={handleRailBlur} />}>
-      {failure && <InlineError role="status" message={failure.message} code={failure.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />}
       <div className="activity-pane-tools lfv-tools" role="toolbar" aria-label="History filters">
         <span id={windowId} className="visually-hidden">Window</span>
         <Segmented id={`${windowId}-group`} labelledBy={windowId}
@@ -938,6 +938,12 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   </div>
   return <DocumentFrame id={`lfv-${documentId}`} title={logViewerTitle} subtitle={subtitle}
     crumbs={[{ label: state.label }, { label: crumbArea }]}
-    state={<LivePill {...pill} />}
+    state={<>
+      <LivePill {...pill} />
+      {/* They come and go while people read, so they are in the header: the filters and lists keep their place. */}
+      {banner && <NoticeChip label={availability === 'stopped' ? 'Agent stopped' : availability === 'xpsOff' ? 'Agent XPs off' : 'Agent unavailable'} about="SQL Server Agent" text={banner.text} />}
+      {failure && <NoticeChip label="History not read" about="Job history" text={failure.message} action={{ label: 'Retry', run: () => service.refresh(documentId) }} />}
+      <span className="visually-hidden" role="status">{[banner?.text, failure?.message].filter(Boolean).join(' ')}</span>
+    </>}
     tools={tools} verbs={verbs} attributes={{ 'data-lfv': documentId }} body={body} />
 }

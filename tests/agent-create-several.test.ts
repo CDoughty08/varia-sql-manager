@@ -318,7 +318,7 @@ describe('Create several: the document', () => {
     expect(jobDocuments.get(id)?.several).toMatchObject({ phase: 'table', selected: 'r1' })
     jobDocuments.pasteSeveral(id, 'ETL – Load HR\nETL – Load Payroll\nETL – Load warehouse\nETL – Load Finance\n')
     jobDocuments.setSeveralCell(id, 'r1', 'name', 'ETL – Load Ops')
-    expect(documentToast(notifications, id)).toBe(createSeveralText.pasted(4, 0))
+    expect(documentToast(notifications, id)).toBe(`${createSeveralText.tab} on c1.example: ${createSeveralText.pasted(4, 0)}`)
     const checks = jobDocuments.severalChecks(id)
     expect(checks.get('r4')?.blocking).toEqual([createSeveralText.existingName])
     jobDocuments.reviewSeveral(id)
@@ -346,7 +346,7 @@ describe('Create several: the document', () => {
     expect(enables.map(request => request.action === 'enable' ? [request.target, request.agentIdentity] : [])).toEqual([
       [{ kind: 'agentJob', name: 'ETL – Load Ops' }, { jobId: jobIds[1] }], [{ kind: 'agentJob', name: 'ETL – Load HR' }, { jobId: jobIds[2] }], [{ kind: 'agentJob', name: 'ETL – Load Payroll' }, { jobId: jobIds[3] }]
     ])
-    expect(documentToast(notifications, id)).toContain(createSeveralText.enabled(3))
+    expect(documentToast(notifications, id)).toBe(`${createSeveralText.tab} on c1.example: ${createSeveralText.enabled(3)}`)
     // Back to the table: created rows are locked; the failed and skipped rows stay to fix and retry.
     jobDocuments.severalToTable(id)
     jobDocuments.setSeveralCell(id, 'r1', 'name', 'Changed')

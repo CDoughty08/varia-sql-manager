@@ -1389,14 +1389,15 @@ export class GridView {
   }
 
   /**
-   * What a keyboard-opened menu opens below: the active cell, else the first cell in view, else the header row. A frame
-   * still pending (a click or key just moved the active cell) is painted first.
+   * What a keyboard-opened menu opens below: the active cell, else the first cell in view, else the header row. With
+   * `pickedRows` and none picked, the header row: the menu is about no row. A frame still pending (a click or key just moved
+   * the active cell) is painted first.
    */
   private menuAnchor(): Element {
     this.flushFrame()
     if (this.activeEl) return this.activeEl
     const range = this.lastRange
-    if (range && this.rowSlots.length > 0 && this.ring) {
+    if (range && this.rowSlots.length > 0 && this.ring && !this.o.pickedRows) {
       const slot = this.rowSlots[slotOf(this.ring, range.firstRow, this.rowSlots.length)]
       const first = slot.shown && slot.row === range.firstRow
         ? (slot.pinnedCells?.find(cell => cell.shown) ?? slot.cells.find(cell => cell.shown && cell.column === range.firstColumn))

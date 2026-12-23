@@ -332,7 +332,7 @@ describe('the Agent overview document', () => {
     expect(fixture.overviewFixes.openJob).toHaveBeenCalledWith('c1', 'Purge', 'notifications')
     fixture.overviewFixes.agentProperties.mockImplementationOnce(() => { throw new Error('Expand the server in Object Explorer until its SQL Server Agent node shows, then try again.') })
     await fixture.agentOverview.fix(id, { kind: 'agentProperties' })
-    expect(documentToast(fixture.notifications, id)).toMatch(/^Expand the server/)
+    expect(documentToast(fixture.notifications, id)).toMatch(/^Agent Overview - c1\.example: Expand the server/)
     // Check again asks for a sample now.
     const before = handle.refreshes
     await fixture.commands.execute('agent.refreshOverview', { tabId: id }, 'toolbar')

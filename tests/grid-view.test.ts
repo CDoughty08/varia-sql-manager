@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest'
 import type { ResultDescriptor } from '../src/shared/contracts'
-import { gridTarget } from '../src/renderer/src/grid/anchor'
+import { gridAnchor, gridTarget } from '../src/renderer/src/grid/anchor'
 import { GridView } from '../src/renderer/src/grid/GridView'
 import { gridLimits } from '../src/renderer/src/grid/constants'
 import { GridStats } from '../src/renderer/src/grid/stats'
@@ -78,10 +78,13 @@ describe('a grid whose rows are what commands act on', () => {
     await grid.frame(); await plain.frame()
     expect(plain.view.currentSelection()?.active).toEqual({ row: 0, column: 0 })
     expect(grid.view.currentSelection()).toBeUndefined()
+    // A menu from the keyboard opens below the header while no row is picked, then below the picked row's cell.
+    expect(gridAnchor(grid.root)!.contains(grid.shown('[role="columnheader"]')[0]!)).toBe(true)
     grid.key('ArrowDown')
     expect(grid.view.currentSelection()?.active).toEqual({ row: 0, column: 0 })
     grid.key('ArrowDown')
     expect(grid.view.currentSelection()?.active).toEqual({ row: 1, column: 0 })
+    expect(gridAnchor(grid.root)).toBe(grid.cellAt(1, 0))
     // A filter that leaves the picked row out leaves nothing picked, and reports it.
     grid.onSelection.mockClear()
     const next = source(2, 3)

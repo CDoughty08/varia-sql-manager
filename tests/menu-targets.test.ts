@@ -24,6 +24,12 @@ describe('menu targets', () => {
     const job = { ...agent, kind: 'agentJob', label: 'Nightly', ref: { type: 'object', object: { kind: 'agentJob', name: 'Nightly' } } } as unknown as ExplorerMenuNode
     expect(shown('explorer.context', job).filter(title => title.startsWith('Compare'))).toEqual(['Compare Job…'])
   })
+  it('draw one icon for one action: every New of an Agent object, Delete, the test e-mail and both Recycles', () => {
+    const created = ['agent.newJob', 'agent.newJobOnAgent', 'agent.newAlert', 'agent.newAlertOnAgent', 'agent.newOperator', 'agent.newOperatorOnAgent', 'agent.newProxy', 'agent.newProxyOnAgent', 'agent.newSchedule'] as const
+    expect(created.map(id => commandDescriptor(id).icon)).toEqual(created.map(() => 'add'))
+    expect(commandIds.filter(id => commandDescriptor(id).menus?.some(menu => menu.menu === 'explorer.new' && menu.group === '2_agent')).filter(id => !(created as readonly string[]).includes(id))).toEqual([])
+    expect((['explorer.delete', 'agentOperator.sendTest', 'agent.recycleErrorLog', 'server.recycleErrorLog'] as const).map(id => commandDescriptor(id).icon)).toEqual(['trash', 'mail', 'archive', 'archive'])
+  })
   it('leave no menu placement waiting on a key no target fills', () => {
     const placements = commandIds.flatMap(id => (commandDescriptor(id).menus ?? []).flatMap(menu => menu.when ? [menu.when] : []))
     expect(placements.filter(when => /\bagentRole\b/.test(when))).toEqual([])
@@ -343,6 +349,24 @@ describe('menu target service', () => {
     expect(service.outputFor(dom(active))).toMatchObject({ kind: 'output', view: 'live', live, column: 2 })
     expect(service.outputFor(dom(owner))).toBeUndefined()
     unregister()
+  })
+  it("opens a job list's keyboard menu where its grid's own would, not below the whole list", () => {
+    const doc = fakeDocument(), make = (tag: string, init?: ConstructorParameters<typeof FakeElement>[2]) => new FakeElement(doc, tag, init)
+    const active = make('div', { className: 'rg-c is-act' }), head = make('div', { className: 'rg-head' })
+    const grid = make('div', { attributes: { role: 'grid', 'data-output-view': 'live', 'aria-label': 'Jobs' } }).append(head, active), beside = make('button')
+    const list = make('div').append(grid, beside)
+    make('body').append(list)
+    let anchor = active
+    const unanchor = registerGridAnchor(dom(grid), () => dom(anchor)), service = new MenuTargetService()
+    service.register(dom(list), () => ({ kind: 'jobActivity', tabId: 't8', fleet: true }))
+    try {
+      // Focus is on the grid itself, whose picked cell the grid names; with none picked it names its header.
+      expect(service.targetFor(dom(grid))).toMatchObject({ target: { kind: 'jobActivity' }, element: list })
+      expect(service.targetFor(dom(grid))!.anchor).toBe(active)
+      anchor = head
+      expect(service.targetFor(dom(grid))!.anchor).toBe(head)
+      expect(service.targetFor(dom(beside))).not.toHaveProperty('anchor')
+    } finally { unanchor() }
   })
   it("gives a job monitor's column headers the grid's own menu, with Sort and Fit Column and no job command, and its rows the jobs'", () => {
     const doc = fakeDocument(), make = (tag: string, init?: ConstructorParameters<typeof FakeElement>[2]) => new FakeElement(doc, tag, init)

@@ -23,7 +23,7 @@ import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../serv
 import type { CustomDocumentProvider, DocumentService, KeptCustomDocument } from '../services/documents'
 import { decodeKeptState, encodeKeptState, keptAgentText } from '../../../shared/agent/kept.ts'
 import type { QueryDocument } from '../documents'
-import { DocumentFeedback, errorInDocument, type DocumentNotices } from './document-feedback'
+import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
 import { liveConnectionOn } from './kept-documents'
 
 export type SchedulesView = 'all' | 'unused' | 'disabled'
@@ -511,7 +511,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     if (!state || state.busy) return
     this.pendingNames.delete(id)
     // The editor shows only in the grid view, so New schedule (and Duplicate, and New › Schedule… on the Agent node) switches to it.
-    if (state.drafts[newScheduleKey]) { this.patch(id, { mode: 'grid', selected: newScheduleKey, confirmDelete: undefined }); this.feedback.say(id, schedulesText.newPending, 'info'); this.options.focus?.(id, 'name'); return }
+    if (state.drafts[newScheduleKey]) { this.patch(id, { mode: 'grid', selected: newScheduleKey, confirmDelete: undefined }); this.feedback.say(id, namedNotice(this.noticeName(id), schedulesText.newPending), 'info'); this.options.focus?.(id, 'name'); return }
     const fields = from ? { ...from, name: schedulesText.copyName(from.name) } : defaultSchedule(this.now(id).date)
     this.patch(id, { mode: 'grid', drafts: { ...state.drafts, [newScheduleKey]: { fields, jobs: [] } }, selected: newScheduleKey, confirmDelete: undefined, error: undefined })
     this.dirtyChanged(id)
@@ -746,13 +746,13 @@ ${scheduleId}`, pending = this.jobReads.get(key)
       if (!state.restored || !this.live(state.id) || this.requests.get(state.id)?.size) continue
       const model = state.model, kept = Object.keys(state.drafts).filter(key => key !== newScheduleKey)
       this.patch(state.id, { phase: 'loading', restored: undefined, error: undefined })
-      void this.describe(state.id, keptAgentText.reread('schedules')).then(landed => {
+      void this.describe(state.id, namedNotice(this.noticeName(state.id), keptAgentText.reread('schedules'))).then(landed => {
         const after = this.get(state.id)
         if (!landed && after && after.model === model && !this.live(state.id)) this.patch(state.id, { restored: true, ...after.phase === 'loading' ? { phase: 'ready' as const } : {} })
         else if (landed && after) {
           // Drafts of schedules deleted on the server since are dropped by the read; the notice says so rather than claiming them restored.
           const gone = kept.filter(key => !(key in after.drafts)).length
-          if (gone) this.feedback.say(state.id, keptAgentText.schedulesGone(gone), 'warning', true)
+          if (gone) this.feedback.say(state.id, namedNotice(this.noticeName(state.id), keptAgentText.schedulesGone(gone)), 'warning', true)
           this.dirtyChanged(state.id)
         }
       })
@@ -801,8 +801,10 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const next = { ...state, ...patch } as SchedulesState & Record<string, unknown>
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
     this.put(next)
-    this.feedback.follow(id, errorInDocument(next) ? undefined : next.error, () => ({ context: `Schedules on ${next.server}` }))
+    this.feedback.follow(id, errorInDocument(next) ? undefined : next.error, () => ({ name: this.noticeName(id), context: this.noticeName(id) }))
   }
+  /** What a notification about the list, or an error that names no schedule, is named for. */
+  private noticeName(id: string): string { return `${agentSchedulesTabName} on ${this.get(id)?.server ?? ''}` }
   private put(state: SchedulesState): void { this.publish({ documents: { ...this.getSnapshot().documents, [state.id]: state } }) }
   private connectionOf(id: string): string | undefined { return this.options.documents.get(id)?.connectionId }
   live(id: string): boolean {

@@ -102,16 +102,23 @@ describe('what an Agent document says about its last action', () => {
     const busy = at('Saving the proxy…')
     expect(busy).toMatch(/^<i>Enabled<\/i><span class="document-progress"><span class="status-pill"/)
     expect(busy).toContain('role="status">Saving the proxy…</span>')
-    // Its size comes from the header, never from what it says, and it gives all of it up before the title loses a letter.
-    const slot = stylesheetRules().find(rule => rule.selector === '.document-progress')!.declarations
-    const valueOf = (property: string) => slot.find(item => item.property === property)?.value
+    // Its size is the room the header has left over, never what it says: an idle header gives no word up for it.
+    const rules = stylesheetRules(), slots = rules.filter(rule => rule.selector === '.document-progress')
+    expect(slots).toHaveLength(1)
+    expect(slots[0]!.at).toEqual([])
+    const valueOf = (property: string) => slots[0]!.declarations.find(item => item.property === property)?.value
+    expect(valueOf('flex')).toBe('1 1 0')
     expect(valueOf('min-width')).toBe('0')
-    expect(valueOf('overflow')).toBe('hidden')
+    expect(valueOf('container')).toBe('document-progress / inline-size')
+    // Without room for the pill its spinner still shows, over the gap: out of flow, so it takes nothing either.
+    const bare = rules.filter(rule => rule.at.join().startsWith('@container document-progress'))
+    expect(bare.find(rule => rule.selector.endsWith('> .status-pill'))?.declarations).toContainEqual({ property: 'position', value: 'absolute' })
+    expect(bare.find(rule => rule.selector.endsWith('.status-pill-label'))?.declarations).toEqual([{ property: 'display', value: 'none' }])
     const shrink = (selector: string) => {
       const declared = stylesheetRules().filter(rule => rule.selector.split(',').some(part => part.trim() === selector)).flatMap(rule => rule.declarations)
       return Number(declared.find(item => item.property === 'flex-shrink')?.value ?? declared.find(item => item.property === 'flex')!.value.split(' ')[1])
     }
-    const order = ['.document-crumbs', '.document-progress', '.document-subtitle', '.document-heading > .status-pill', '.document-title'].map(shrink)
+    const order = ['.document-crumbs', '.document-subtitle', '.document-heading > .status-pill', '.document-title'].map(shrink)
     // Far enough apart that the next one keeps every pixel until the one before it has none left.
     for (let at = 1; at < order.length; at++) expect(order[at - 1]! / order[at]!).toBeGreaterThanOrEqual(100)
   })

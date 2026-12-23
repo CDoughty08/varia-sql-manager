@@ -314,7 +314,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
       this.patch(id, { phase: 'ready', model, base, draft: rebased.draft, revision: current.revision + 1, unread: false, error: undefined })
       // Where both sides changed a value the person has to look, so that one stays.
       const conflicts = rebased.conflicts.length > 0
-      this.feedback.say(id, namedNotice(this.objectName(state.target), conflicts ? keptAgentText.conflicts(this.spec.noun) : keptAgentText.reread(this.spec.noun)), conflicts ? 'warning' : 'info', conflicts)
+      this.feedback.say(id, namedNotice(this.noticeName(state), conflicts ? keptAgentText.conflicts(this.spec.noun) : keptAgentText.reread(this.spec.noun)), conflicts ? 'warning' : 'info', conflicts)
       this.afterDraft(id)
       return
     }
@@ -322,7 +322,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     // A read that replaces the draft (Reload) ends a reopened document's wait for its first read too.
     this.rereadOn.delete(id)
     this.patch(id, { phase: 'ready', model, base, draft, revision: current.revision + 1, changes: 0, unread: false, restored: undefined, error: undefined, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined })
-    if (notice) this.feedback.say(id, after === 'save' ? namedNotice(this.objectName(state.target), notice) : notice)
+    if (notice) this.feedback.say(id, after === 'save' || !this.objectName(state.target) ? namedNotice(this.noticeName(state), notice) : notice)
     // New Alert and New Operator stay clean until their first edit, as New Job does, so closing an untouched one asks nothing.
     this.options.documents.setDirty(id, false)
     this.schedulePreview(id, 0)
@@ -622,11 +622,12 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
     this.put(next)
     this.feedback.follow(id, errorInDocument(next) ? undefined : next.error, () => ({
-      name: this.objectName(next.target), context: `${this.spec.tabName(next.target)} on ${next.server}`,
+      name: this.noticeName(next), context: `${this.spec.tabName(next.target)} on ${next.server}`,
       ...next.unread || next.error?.code === 'NOT_FOUND' ? { actions: [{ label: 'Reload', run: () => this.reload(id) }] } : {}
     }))
   }
   private objectName(target: ObjectRef | undefined): string | undefined { return target?.kind === this.spec.kind && 'name' in target ? target.name : undefined }
+  private noticeName(state: AgentObjectState<M, D>): string { return this.objectName(state.target) ?? `${this.spec.tabName(state.target)} on ${state.server}` }
   private put(state: AgentObjectState<M, D>): void { this.publish({ documents: { ...this.getSnapshot().documents, [state.id]: state } }) }
   connectionOf(id: string): string | undefined { return this.options.documents.get(id)?.connectionId }
   live(id: string): boolean {

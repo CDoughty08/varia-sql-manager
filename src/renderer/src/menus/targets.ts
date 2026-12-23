@@ -578,6 +578,8 @@ export class MenuTargetService {
     // The focusable part that was clicked (a tab's button), else the registered element or the Dockview tab around it.
     const inner = from.closest<HTMLElement>(focusable)
     const focus = registeredFocus?.() ?? (inner && registered.contains(inner) ? inner : registered.matches(focusable) ? registered as HTMLElement : tab)
-    return { target, element: tab ?? registered, mark: tab ?? registered, ...(focus ? { focus } : {}) }
+    // An owner's menu around a grid (a job list's) opens from the keyboard where the grid's own would, not below the whole list.
+    const grid = from.closest('[role="grid"]'), anchor = grid && registered.contains(grid) ? gridAnchor(grid) : undefined
+    return { target, element: tab ?? registered, mark: tab ?? registered, ...(focus ? { focus } : {}), ...(anchor ? { anchor } : {}) }
   }
 }

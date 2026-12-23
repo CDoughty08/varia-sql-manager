@@ -306,7 +306,7 @@ describe('LogFileViewer Option A', () => {
     expect(fixture.logViewer.get(id)?.recycle).toEqual({ running: false })
   })
 
-  it('says what a stopped Agent means for job history, and drops the banner once Agent runs', async () => {
+  it('says in the header what a stopped Agent means for job history, moving nothing, and drops it once Agent runs', async () => {
     const { fixture, host } = await mountViewer()
     const service = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.jobs')!
     const sample = async (seq: number, agentXps: number, serviceState: number) => {
@@ -316,10 +316,37 @@ describe('LogFileViewer Option A', () => {
         await settled()
       })
     }
+    const text = 'SQL Server Agent is not running, so no new job history is written.'
+    const body = () => [...host.querySelector('.document-body.lfv')!.children].map(child => child.className), before = body()
+    const chip = () => host.querySelector<HTMLButtonElement>('.document-header .state-chip-trigger'), said = () => host.querySelector('.document-header [role="status"]')?.textContent
+    expect(chip()).toBeNull()
+    expect(said()).toBe('')
     await sample(1, 0, 1)
-    expect(host.querySelector('.agent-banner[role="status"]')?.textContent).toBe('SQL Server Agent is not running, so no new job history is written.')
+    expect(chip()?.textContent).toBe('Agent stopped')
+    expect(said()).toBe(text)
+    expect(body()).toEqual(before)
+    await act(async () => chip()!.click())
+    expect(document.querySelector('.state-chip-popover[aria-label="SQL Server Agent"]')?.textContent).toBe(text)
     await sample(2, 1, 4)
-    expect(host.querySelector('.agent-banner')).toBeNull()
+    expect(chip()).toBeNull()
+    expect(document.querySelector('.state-chip-popover')).toBeNull()
+  })
+
+  it('says in the header that the history could not be read, with Retry, and keeps the filters and lists in place', async () => {
+    const { fixture, host } = await mountViewer()
+    const history = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.history')!
+    const main = () => [...host.querySelector('.lfv-main')!.children].map(child => child.className), before = main()
+    await act(async () => { history.set({ probes: { [agentHistoryProbe]: { state: 'failing', intervalMs: 15_000, effectiveIntervalMs: 15_000, error: { probe: agentHistoryProbe, message: 'Lock request time out period exceeded.', code: 'SQL_ERROR', retryInMs: 0, terminal: false } } } }); await settled() })
+    const chip = host.querySelector<HTMLButtonElement>('.document-header .state-chip-trigger')!
+    expect(chip.textContent).toBe('History not read')
+    expect(main()).toEqual(before)
+    await act(async () => chip.click())
+    const popover = document.querySelector('.state-chip-popover[aria-label="Job history"]')!
+    expect(popover.textContent).toContain('Lock request time out period exceeded.')
+    const asked = history.refreshes
+    await act(async () => popover.querySelector('button')!.click())
+    expect(history.refreshes).toBe(asked + 1)
+    expect(document.querySelector('.state-chip-popover')).toBeNull()
   })
 
   it("words Delete History for one job as one job's", async () => {

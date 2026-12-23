@@ -1280,7 +1280,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       source: undefined, replace: undefined, like: undefined, promote: undefined, promotePending: undefined, promoteSsis: undefined, promoteSsisConnectionId: undefined, pendingProdConfirm: undefined,
       ...current.frame.section === jobCopySection ? { frame: { ...current.frame, section: jobSections[0]!.id } } : {}
     })
-    if (notice) this.feedback.say(id, namedNotice(this.jobName(id), notice))
+    if (notice) this.feedback.say(id, namedNotice(this.noticeName(id), notice))
     this.options.documents.setDirty(id, false)
     if (promotePending) void this.startPromote(id, promotePending)
     else if (like) void this.startCopy(id, like)
@@ -1491,7 +1491,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     // A start that already has its own notification, with the way to its activity, is not said a second time.
     this.patch(id, { verb: undefined, ...failure && !result.announced ? { error: failure } : {} })
     if (failure) return
-    if (!result.announced) this.feedback.say(id, namedNotice(this.jobName(id), done), 'info')
+    if (!result.announced) this.feedback.say(id, namedNotice(this.noticeName(id), done), 'info')
     this.views.get(id)?.handle.refresh()
   }
   /** The steps Start at step offers, in order. */
@@ -1666,7 +1666,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       const draft = rebaseAgentJobDraft(kept.model, now, kept.draft)
       this.patch(id, { phase: 'ready', model: now, draft, error: undefined, revision: current.revision + 1, step: this.stepFollowing(current, draft.steps.steps), ...this.restartScheduleReads(id) })
     }
-    if (!changed) this.feedback.say(id, namedNotice(this.jobName(id), keptAgentText.reread('job')), 'info')
+    if (!changed) this.feedback.say(id, namedNotice(this.noticeName(id), keptAgentText.reread('job')), 'info')
     this.afterDraft(id)
     if (now.job) this.follow(id, now.job.jobId)
   }
@@ -1772,7 +1772,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
           this.updateDraft(id, { schedules })
           // Not applied when the document cannot be edited now: then nothing left, and nothing is said.
           gone = this.get(id)?.draft !== draft ? draft.schedules.length - schedules.length : 0
-          if (gone && !stale) this.feedback.say(id, jobScheduleText.pickedGone(gone), 'warning', true)
+          if (gone && !stale) this.feedback.say(id, namedNotice(this.noticeName(id), jobScheduleText.pickedGone(gone)), 'warning', true)
         }
       }
       // A New Job's STALE shows its error, so what the read found goes in that message.
@@ -1917,7 +1917,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   applyReplace(id: string): void {
     const state = this.get(id), replace = state?.replace, preview = replace?.preview
     if (!state?.draft || !replace || !preview || !this.canEdit(id)) return
-    if (!this.replacePreviewCurrent(id)) { this.patch(id, { replace: { find: replace.find, with: replace.with, matchCase: replace.matchCase } }); this.feedback.say(id, createFromText.replaceStale, 'warning'); return }
+    if (!this.replacePreviewCurrent(id)) { this.patch(id, { replace: { find: replace.find, with: replace.with, matchCase: replace.matchCase } }); this.feedback.say(id, namedNotice(this.noticeName(id), createFromText.replaceStale), 'warning'); return }
     const draft = applyReplace(state.draft, replace.find, replace.with, new Set(preview.chosen), { matchCase: replace.matchCase })
     const count = preview.chosen.length
     this.patch(id, { replace: { find: replace.find, with: replace.with, matchCase: replace.matchCase } })
@@ -1925,7 +1925,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       this.updateDraft(id, { name: draft.name, steps: draft.steps, schedules: draft.schedules })
       if (this.get(id)?.promote) void this.verifyPromoteSsis(id).catch(onUnexpectedError)
     }
-    this.feedback.say(id, createFromText.applied(count))
+    this.feedback.say(id, namedNotice(this.noticeName(id), createFromText.applied(count)))
   }
   /** A source schedule's Share, Copy or Leave out. */
   setCopySchedule(id: string, scheduleId: number, choice: CopyScheduleChoice): void {
@@ -2010,14 +2010,14 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const several = this.get(id)?.several
     if (!several) return
     const full = several.table.rows.length >= createSeveralLimits.rows
-    if (full) { if (this.canEditSeveral(id)) this.feedback.say(id, createSeveralText.tooMany, 'warning'); return }
+    if (full) { if (this.canEditSeveral(id)) this.feedback.say(id, namedNotice(this.noticeName(id), createSeveralText.tooMany), 'warning'); return }
     this.editTable(id, table => addSeveralRow(table), { selected: `r${several.table.next}` })
   }
   duplicateSeveralRow(id: string, key: string): void {
     const several = this.get(id)?.several
     if (!several) return
     const full = several.table.rows.length >= createSeveralLimits.rows
-    if (full) { if (this.canEditSeveral(id)) this.feedback.say(id, createSeveralText.tooMany, 'warning'); return }
+    if (full) { if (this.canEditSeveral(id)) this.feedback.say(id, namedNotice(this.noticeName(id), createSeveralText.tooMany), 'warning'); return }
     this.editTable(id, table => duplicateSeveralRow(table, key), { selected: `r${several.table.next}` })
   }
   removeSeveralRow(id: string, key: string): void {
@@ -2043,7 +2043,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const pasted = pasteSeveralRows(several.table, text, this.severalContextOf(id))
     if (!pasted.added && !pasted.cut) return
     this.patchSeveral(id, { table: pasted.table, panel: undefined, paste: undefined, selected: pasted.table.rows.at(-1)?.key })
-    this.feedback.say(id, createSeveralText.pasted(pasted.added, pasted.cut), pasted.cut ? 'warning' : 'success')
+    this.feedback.say(id, namedNotice(this.noticeName(id), createSeveralText.pasted(pasted.added, pasted.cut)), pasted.cut ? 'warning' : 'success')
   }
   fillSeveralNames(id: string): void {
     const pattern = this.get(id)?.several?.pattern ?? ''
@@ -2192,7 +2192,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       this.patchSeveral(id, { table: { ...table, rows: table.rows.map(item => item.key === row.key ? { ...item, result } : item) } })
     }
     this.patchSeveral(id, { enabling: undefined })
-    if (enabled) this.feedback.say(id, createSeveralText.enabled(enabled))
+    if (enabled) this.feedback.say(id, namedNotice(this.noticeName(id), createSeveralText.enabled(enabled)))
   }
   /** A row's job name as it would be created (the grey name when none was typed), for the details, the review and the results. */
   severalRowName(id: string, key: string): string {
@@ -2203,7 +2203,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   openSeveralCreated(id: string, name: string): void {
     const connectionId = this.connectionOf(id)
     if (!connectionId) return
-    try { this.openJob(connectionId, name) } catch (failure) { this.feedback.say(id, failure instanceof Error ? failure.message : 'The job could not be opened.', 'warning') }
+    try { this.openJob(connectionId, name) } catch (failure) { this.feedback.say(id, namedNotice(this.noticeName(id), failure instanceof Error ? failure.message : 'The job could not be opened.'), 'warning') }
   }
   /** Close, from the results: the table's tab closes (the close prompt asks while rows are not created). */
   closeSeveral(id: string): void { this.options.documents.close(id).catch(onUnexpectedError) }
@@ -2219,15 +2219,20 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.put(next)
     // The compare of a stale save is an answer the document waits for: it is drawn there, not said.
     this.feedback.follow(id, next.stale || errorInDocument(next) ? undefined : next.error, () => {
-      const name = this.jobName(id), field = jobErrorField(next.error)
+      const field = jobErrorField(next.error)
       return {
-        ...name ? { name } : {}, context: `Job ${name ?? 'New Job'} on ${next.server}`,
+        name: this.noticeName(id), context: `Job ${this.jobName(id) ?? 'New Job'} on ${next.server}`,
         ...field ? { field: agentJobFieldLabels[field] } : {},
         ...next.error?.code === 'NOT_FOUND' ? { actions: [{ label: 'Reload', run: () => this.reload(id) }] } : {}
       }
     })
   }
   private jobName(id: string): string | undefined { const state = this.get(id); return state?.model?.job?.name ?? (state?.draft?.name || undefined) }
+  /** What the document's notifications are named for: its job, or the table or New Job and the server it is on. */
+  private noticeName(id: string): string {
+    const state = this.get(id)
+    return state?.several ? `${createSeveralText.tab} on ${state.server}` : this.jobName(id) ?? `New Job on ${state?.server ?? ''}`
+  }
   private put(state: JobDocumentState): void { this.publish({ documents: { ...this.getSnapshot().documents, [state.id]: state } }) }
   /** The selected step's key among `steps` after a read or a rebase re-keyed them: the step of the same name (step numbers move), else none. */
   private stepFollowing(state: JobDocumentState, steps: readonly { readonly key: string; readonly name: string }[]): string | undefined {

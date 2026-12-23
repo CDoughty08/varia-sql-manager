@@ -188,6 +188,8 @@ try {
   await verb('Nightly', 'Save · 2 changes').click()
   await expect(documentProgress(job('Nightly'))).toHaveText('Saving the job…')
   await headingFits('saving')
+  // The progress shows without room for its words too: its spinner at least, clear of the state before it.
+  await expect(documentProgress(job('Nightly')).getByTitle('Saving the job…', { exact: true })).toBeVisible()
   await rm(resolve(control, 'hold', 'actions.execute'))
   await seeToast(page, 'The job was saved.')
   expect((await saves()).at(-1)).toMatchObject({ target: { kind: 'agentJob', name: 'Nightly' }, agentIdentity: { jobId: 'A1B2C3D4-0000-4000-8000-000000000001' },
