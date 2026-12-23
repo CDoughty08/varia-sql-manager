@@ -8,7 +8,23 @@
 
 <!-- ui-fixes:controls -->
 
-<!-- ui-fixes:pages -->
+- **One search box everywhere:** every search and filter box now has the same look, with a magnifier, a button that clears
+  it, and Escape to empty it. A second Escape then closes the dialog or menu as before.
+- **Choices look like choices:** where a page asks for one of a few options, such as the server type in the Connect window,
+  waits by category or by type, or the engine in Query History, the options sit together in one control and move with the
+  arrow keys.
+- **Consistent page tabs:** tabs in properties pages, Activity Monitor, the Deadlock Graph Viewer, the Connect window and
+  the SSIS editors share one size and style, and selecting a tab no longer shifts the ones beside it.
+- **Matching header buttons:** Refresh and its neighbours look the same at the top of the Deadlock Graph Viewer, Query Store
+  and Query History, and Query History shows only their icons when the pane is narrow. Table Properties now says Discard
+  Changes, as Database Properties does.
+- **Red only when something failed:** the summary tiles on the SQL Server Agent and Integration Services pages stay plain
+  at zero, and a count of failures gets a red outline and an icon as well as a colour. The SSIS solution overview uses the
+  same tiles.
+- **The same zoom buttons on every graph:** execution plans, deadlock graphs, job flows and the SSIS package comparison all
+  offer zoom out, the current percentage, zoom in and fit, in that order. Choose the percentage to go back to 100%.
+- **Clear messages when nothing is selected:** schedules, search results, BigQuery jobs, plan operators and table columns all
+  say what is missing and what to choose, in the same style.
 
 <!-- ui-fixes:tabs -->
 

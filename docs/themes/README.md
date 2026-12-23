@@ -228,12 +228,17 @@ bidirectional-text characters are removed from names, and the window chrome only
   the docking compass included.
 - State is drawn with the states kit in `src/renderer/src/kit` (empty states, inline errors with Copy details, loading
   placeholders, status pills and environment tags, filter chips, live labels and metric tiles), never with ad-hoc
-  colors. A pill has one of six tones (`src/shared/theme/tones.ts`: running, success, warning, critical, info, neutral),
+  colors. A tile that counts failures takes its tone from `failureTone`, so zero stays plain. An empty state's title says
+  what is missing ("No schedule selected") without a full stop, and its detail says what to do. A pill has one of six tones (`src/shared/theme/tones.ts`: running, success, warning, critical, info, neutral),
   each with `statusPill.<tone>Background` and `Foreground` keys, and always carries a word. `contrast-pairs.ts` holds
   every tone's text to 4.5:1 over every surface pills sit on (documents, panels, dialogs, tab strips, Object Explorer
   rows hovered, selected or active, every status bar state), so pill text uses the status surface texts
   (`errorSurfaceText`, `warningSurfaceText`, `successText`). `tests/states-kit.test.ts` checks the components' markup and words, and that a placeholder waits
   `--varia-motion-delay` (300 ms) before it appears.
+- Controls that repeat between pages come from the same kit: `SearchField` for every search and filter box (magnifier,
+  clear button, Escape clears before it closes anything), `Segmented` for a choice of one among two to four, the
+  `page-tab` class with `TabLabel` for a page's or dialog's tabs, `ZoomControls` for a graph's zoom, and `document-verb`
+  for the actions in a page's header. `tests/search-field.test.ts` and `tests/page-parts.test.ts` hold the pages to them.
 - Sizes are not theme keys. The type scale (nothing under 11 px), spacing, radii, shadows, motion, icon sizes and bar
   heights live in `metrics.ts`, and `:root` in `styles.css` repeats them as `--varia-size-*`, `--varia-line-*`,
   `--varia-space-*`, `--varia-radius-*`, `--varia-shadow-*` (offset and blur, followed by a color key),

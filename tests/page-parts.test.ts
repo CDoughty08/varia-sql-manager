@@ -121,6 +121,12 @@ describe('empty states', () => {
 
 describe('header verbs', () => {
   it('draw Refresh the same way in every page header', () => {
-    expect(without(['deadlocks/RecentDeadlocksDocument.tsx', 'query-store/QueryStoreDocument.tsx', 'history/QueryHistoryPanel.tsx'], /className="document-verb"[^<]*<Icon name="refresh" \/>\s*<span>Refresh<\/span>/)).toEqual([])
+    expect(without(['deadlocks/RecentDeadlocksDocument.tsx', 'query-store/QueryStoreDocument.tsx', 'history/QueryHistoryPanel.tsx'], /className="document-verb"[^<]*<Icon name="refresh" \/>\s*<span(?: className="document-verb-label")?>Refresh<\/span>/)).toEqual([])
+  })
+
+  it('keep their names when a narrow Query History shows only their icons', () => {
+    const narrow = rules.filter(rule => rule.at.some(at => at.startsWith('@container')) && rule.selector === '.qh-header-actions .document-verb-label')
+    expect(narrow.map(rule => rule.declarations.map(entry => entry.property))).toEqual([expect.arrayContaining(['clip-path'])])
+    expect(narrow[0].declarations.some(entry => entry.property === 'display' || entry.property === 'visibility')).toBe(false)
   })
 })

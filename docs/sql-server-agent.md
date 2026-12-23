@@ -86,7 +86,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   ("Job Activity Monitor - server"), focused if open. Its view of `agent.jobs.list` (every 5 s) and `agent.jobs.service`
   (every 10 s) lists every job the login may see from `sp_help_job`, with SSMS's columns, how long a running job has run
   and a tone per row (last run failed, running, disabled). Slim KPI tiles count Running, Last run failed, Between retries and
-  Disabled, and pressing one filters to those jobs; a single grouped toolbar holds the filter box (matching the
+  Disabled, and pressing one filters to those jobs; only a failure count above zero is red, with an icon; a single grouped toolbar holds the filter box (matching the
   job's own columns, never the last run), Clear filters, selection count, Start, Stop, Enable / Disable ▾, More actions ▾
   (Change owner…, Attach schedule…, Change category…, View history, Create Job Like This…) and the right-pinned Last run drawer toggle. The Last run drawer
   shows the selected job's last run in a resizable split pane (`agent.jam.lastRunMessage`, persisted in localStorage) with the steps grid beside an inline step message preview (fetching full truncated messages via `agent.historyMessage`, with Copy, Open Job, and Log File Viewer shortcuts; `args.expand` reads the job outcome and step rows from the newest
@@ -293,7 +293,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   and On failure › with SSMS's four actions and every other step, Add step after ›, Move up, Move down, Delete step (Delete on the graph, also ⌘⌫ on macOS); on macOS, whose
   native menus show no items built when they open, On success…, On failure… and Add step after… pick from the same lists). Dragging a
   ✓ or ✗ port onto a step sets Go to step; dropping it on empty space opens that action's list; released off the canvas, or without moving, it does nothing. Steps are reordered in List or with Move
-  up and Move down, never by dragging nodes. The wheel scrolls, Ctrl+wheel zooms, and the toolbar has −, the zoom and +, and Fit. A
+  up and Move down, never by dragging nodes. The wheel scrolls, Ctrl+wheel zooms, and the toolbar has the shared zoom group (out, the percentage back to 100%, in, Fit). A
   visually hidden tree of the steps, over their nodes, keeps focus and names each step with both actions, so the keyboard and screen
   readers have the whole graph; arrows move the selection, and the selection and a keyboard menu's step come into view by moving the graph, across and up or down. A pointer menu is
   the menu of the step under the pointer; empty canvas, an edge or a pill has none. Fit goes below 25 % when a long job needs it, and takes in the chips beside the lanes. Scrolled out of view (to History, say), the

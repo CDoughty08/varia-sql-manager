@@ -14111,7 +14111,12 @@ button.ssis-port-mig-file-tab.is-active:hover:not(:disabled) {
 
 /* Local Query Execution History (QueryHistoryPanel.tsx & QueryHistoryOptionsSection.tsx). */
 .qh-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); }
-.qh-header { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: var(--varia-bar); flex-shrink: 0; padding: 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); overflow: hidden; }
+.qh-header { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: var(--varia-bar); flex-shrink: 0; padding: 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); overflow: hidden; container-type: inline-size; }
+/* A narrow history keeps its counts whole and shows its verbs as icons, named in their tooltips, as Activity Monitor does. */
+@container (max-width: 760px) {
+  .qh-header-actions .document-verb { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .qh-header-actions .document-verb-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 .qh-header-left { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2); min-width: 0; overflow: hidden; white-space: nowrap; }
 .qh-title { margin: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-foreground); flex-shrink: 0; }
 .qh-header-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }

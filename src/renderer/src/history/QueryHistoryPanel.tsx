@@ -504,7 +504,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
           title={state.recordingEnabled ? 'Pause recording new query executions' : 'Resume recording query executions'}
         >
           <Icon name={state.recordingEnabled ? 'debug-pause' : 'play'} />
-          <span>{state.recordingEnabled ? 'Pause Recording' : 'Resume Recording'}</span>
+          <span className="document-verb-label">{state.recordingEnabled ? 'Pause Recording' : 'Resume Recording'}</span>
         </button>
         <button
           type="button"
@@ -512,7 +512,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
           title="Refresh history"
           onClick={() => void queryHistory.refresh()}
         >
-          <Icon name="refresh" /><span>Refresh</span>
+          <Icon name="refresh" /><span className="document-verb-label">Refresh</span>
         </button>
         {/* M1: Clear History confirmation uses StateChipPopover for Escape, outside-click, viewport clamping, and Cancel-first focus. */}
         <StateChipPopover
@@ -523,8 +523,9 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
           align="end"
           autoFocusPopover
           triggerButton="verb"
+          triggerTitle="Clear History"
           triggerDisabled={!statusInfo || statusInfo.entryCount === 0}
-          triggerContent={<><Icon name="trash" /><span>Clear History</span></>}
+          triggerContent={<><Icon name="trash" /><span className="document-verb-label">Clear History</span></>}
           popoverClassName="qh-clear-popover"
           popoverAriaLabel="Confirm clear query history"
         >

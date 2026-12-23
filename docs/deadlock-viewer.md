@@ -19,7 +19,7 @@ Varia SQL Manager renders SQL Server deadlock graphs on its shared PixiJS WebGL 
 
 In narrow documents the event list moves above the graph. The inspector moves below it when there is too
 little room for two columns. The graph fits the available space as the document resizes until you pan or
-zoom. Choose **Fit** to restore automatic fitting. Arrows at the edges of crowded rows reveal more graph
+zoom. Choose **Fit to view** to restore automatic fitting. Arrows at the edges of crowded rows reveal more graph
 controls and nodes.
 
 - **Process nodes:** Show SPID, login, host, application, isolation level, wait time, open transactions, and a distinct **VICTIM** badge for the process SQL Server rolled back.
