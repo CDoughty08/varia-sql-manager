@@ -11,8 +11,8 @@ workbench. No UI text is smaller than 11 px; chart axis ticks, drawn on a canvas
 | Size | Line height | px | Use |
 | --- | --- | --- | --- |
 | `--varia-size-xs` | `--varia-line-xs` | 11 / 16 | Status bars, counts, captions, keys, grid headers, side-bar section titles. |
-| `--varia-size-sm` | `--varia-line-sm` | 12 / 16 | Secondary text, chips, buttons, menus, result cells. |
-| `--varia-size-md` | `--varia-line-md` | 13 / 20 | Body text, tree rows, tabs, dialog fields; the default. |
+| `--varia-size-sm` | `--varia-line-sm` | 12 / 16 | Secondary text, chips, buttons, menus, result cells; what an element without a size of its own inherits. |
+| `--varia-size-md` | `--varia-line-md` | 13 / 20 | Body text, tree rows, tabs, dialog fields. |
 | `--varia-size-lg` | `--varia-line-lg` | 15 / 20 | Document and dialog titles. |
 | `--varia-size-xl` | `--varia-line-xl` | 20 / 26 | Headline numbers in live tiles; full-page headings. |
 
@@ -20,7 +20,7 @@ These surfaces keep their earlier size until they are restyled:
 
 | Surface | Rules | Now | Planned |
 | --- | --- | --- | --- |
-| Document tabs (buttons) and dialog fields | `button`, `select, input` | `sm` | `md` |
+| Document tabs (buttons) and dialog fields | `button`, `select, input, textarea.property-input` | `sm` | `md` |
 | Results grid column headers | `.rg-ch, .rg-corner` | `sm` | `xs` |
 
 ## Spacing

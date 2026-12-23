@@ -6,7 +6,10 @@
 
 #### Workbench
 
-<!-- ui-fixes:controls -->
+- **Consistent text in forms:** Descriptions, pager days and other fields in SQL Server Agent editors now use the same text size as the fields beside them, and multi-line boxes look and behave like every other input.
+- **Clear keyboard focus:** Focus shows as the same accent ring everywhere. It is now visible on filled buttons such as **Connect** and is no longer cut off on toolbar buttons and workspace tabs. Cancelling a discard in **Recover Unsaved Queries** returns focus to **Discard Selected**.
+- **High contrast shows what is selected:** With Windows contrast themes, open tabs, pressed buttons and selected rows stand out in SSIS Studio, execution plans, deadlocks, Query Store, Connect and job properties. Connection colors, status dots and chart legends stay readable, and the deadlock graph uses your contrast colors.
+- **Colors that mean one thing:** SSIS Studio shows up-to-date blueprints in green and errors in red. Succeeded runs have the same color in SQL Server Agent and SSIS history.
 
 <!-- ui-fixes:pages -->
 

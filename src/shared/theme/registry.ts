@@ -406,6 +406,7 @@ const groups = {
     'charts.yellow': ['V', '$chart4', 'Fourth series of a chart; also the cache of unpacked pages in the Memory panel.', 'css script'],
     'charts.purple': ['V', '$chart5', 'Fifth series of a chart.', 'css script'],
     'charts.red': ['V', '$error', 'A status mark on a chart, such as a failed execution on a timeline; never the color of a series.', 'script'],
+    'charts.succeeded': ['X', '@list.highlightForeground', 'A succeeded run in a run history, for SQL Server Agent jobs and SSIS packages alike, and the band of usual durations.', 'css script'],
     'charts.gray': ['X', '$neutral', '"Other" in a stacked chart: everything the named series leave out.', 'script']
   }
 } as const satisfies Record<string, Record<string, Entry>>

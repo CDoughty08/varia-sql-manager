@@ -743,7 +743,7 @@ export class ChartView implements Disposable {
       const bandH = Math.max(0, bottomY - topY)
       if (bandH > 0) {
         if (!forced) {
-          context.fillStyle = this.color('charts.blue', 'gray', forced)
+          context.fillStyle = this.color('charts.succeeded', 'gray', forced)
           context.globalAlpha = 0.16
           context.fillRect(layout.left, topY, plotW, bandH)
           context.globalAlpha = 1

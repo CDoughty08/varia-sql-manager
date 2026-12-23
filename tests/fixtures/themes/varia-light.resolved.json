@@ -362,6 +362,7 @@
     "charts.yellow": "#a87200",
     "charts.purple": "#6250d6",
     "charts.red": "#b42229",
+    "charts.succeeded": "#4453d0",
     "charts.gray": "#6b7280"
   },
   "syntax": {

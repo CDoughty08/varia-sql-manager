@@ -2391,6 +2391,11 @@
           "description": "(VS Code) A status mark on a chart, such as a failed execution on a timeline; never the color of a series. Default $error (Dark #f39a9a, Light #b42229).",
           "markdownDescription": "(VS Code) A status mark on a chart, such as a failed execution on a timeline; never the color of a series. Default `$error` (Dark `#f39a9a`, Light `#b42229`)."
         },
+        "charts.succeeded": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) A succeeded run in a run history, for SQL Server Agent jobs and SSIS packages alike, and the band of usual durations. Default @list.highlightForeground (Dark #8f9cff, Light #4453d0).",
+          "markdownDescription": "(Varia) A succeeded run in a run history, for SQL Server Agent jobs and SSIS packages alike, and the band of usual durations. Default `@list.highlightForeground` (Dark `#8f9cff`, Light `#4453d0`)."
+        },
         "charts.gray": {
           "$ref": "#/definitions/value",
           "description": "(Varia) \"Other\" in a stacked chart: everything the named series leave out. Default $neutral (Dark #8d939f, Light #6b7280).",

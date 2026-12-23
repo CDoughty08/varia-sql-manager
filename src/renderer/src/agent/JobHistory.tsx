@@ -140,8 +140,8 @@ const outcomeLabels: Readonly<Record<JobHistoryOutcomeKind, string>> = {
   running: 'Running',
   unknown: 'Unknown'
 }
-const outcomeChartColor: Readonly<Record<JobHistoryOutcomeKind, ChartSeriesColor | ChartStatusColor>> = {
-  succeeded: 'charts.blue',
+export const outcomeChartColor: Readonly<Record<JobHistoryOutcomeKind, ChartSeriesColor | ChartStatusColor>> = {
+  succeeded: 'charts.succeeded',
   failed: 'charts.red',
   retry: 'charts.orange',
   canceled: 'charts.gray',

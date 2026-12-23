@@ -10,8 +10,8 @@ export interface TypeStep { readonly size: number; readonly line: number; readon
 /** `--varia-size-<step>` and `--varia-line-<step>`, in px. */
 export const typeScale = {
   xs: { size: 11, line: 16, use: 'Status bars, counts, captions, keys, grid headers, side-bar section titles.' },
-  sm: { size: 12, line: 16, use: 'Secondary text, chips, buttons, menus, result cells.' },
-  md: { size: 13, line: 20, use: 'Body text, tree rows, tabs, dialog fields; the default.' },
+  sm: { size: 12, line: 16, use: 'Secondary text, chips, buttons, menus, result cells; what an element without a size of its own inherits.' },
+  md: { size: 13, line: 20, use: 'Body text, tree rows, tabs, dialog fields.' },
   lg: { size: 15, line: 20, use: 'Document and dialog titles.' },
   xl: { size: 20, line: 26, use: 'Headline numbers in live tiles; full-page headings.' }
 } as const satisfies Record<string, TypeStep>
@@ -24,7 +24,7 @@ export interface PendingTypeStep { readonly what: string; readonly selectors: re
  * its planned step means removing its entry here.
  */
 export const typeScalePending: readonly PendingTypeStep[] = [
-  { what: 'Document tabs (buttons) and dialog fields', selectors: ['button', 'select, input'], now: 'sm', planned: 'md' },
+  { what: 'Document tabs (buttons) and dialog fields', selectors: ['button', 'select, input, textarea.property-input'], now: 'sm', planned: 'md' },
   { what: 'Results grid column headers', selectors: ['.rg-ch, .rg-corner'], now: 'sm', planned: 'xs' }
 ]
 

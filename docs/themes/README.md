@@ -143,7 +143,8 @@ take effect when those features ship.
 The `charts.*` keys (VS Code's names) color live charts: labels and legends (`charts.foreground`), grid lines
 (`charts.lines`), series (`charts.blue`, `charts.orange`, `charts.green`, `charts.yellow`, `charts.purple` in that order,
 the `chart1` to `chart5` slots) and a stacked chart's "Other" (`charts.gray`). `charts.red` is a status color (a failed
-execution, say), never a series color. Series colors are checked at 3:1 and chart text at 4.5:1 against the editor,
+execution, say), never a series color, and `charts.succeeded` is a succeeded run in the SQL Server Agent and SSIS run
+histories. Series colors are checked at 3:1 and chart text at 4.5:1 against the editor,
 panel, widget and tile backgrounds. Under Windows High Contrast and other forced colors, charts use system colors and
 tell series apart by dashes.
 
@@ -262,6 +263,10 @@ bidirectional-text characters are removed from names, and the window chrome only
   `data-control-size="dense"` for fields and actions in dense rows, and `data-control-variant="secondary"` for an
   outlined button. Use `primary` for the main action and `icon-button` with a named icon-only action. The containing
   layout supplies widths, label placement and space for long text.
+- Focus is one 2 px ring in `focusBorder`, inside a control, or outside one filled with the accent (a `primary` button),
+  where it would not show. A selected or pressed state drawn with a fill also needs a rule under forced colors, which
+  removes fills: `Highlight` with `HighlightText`, and a color key keeps its color with `forced-color-adjust: none`.
+  `tests/control-styles.test.ts` checks both; list a new surface's selected state there.
 - Icons come from the registry in `src/shared/icons.ts` ([`icons.md`](../icons.md)): codicons, plus Varia's own stroke
   icons for database objects, drawn on the 16 px grid. Catalogues name icons by registry id, the renderer draws them
   only through `Icon.tsx` (or `codiconClass` where Monaco takes a class), and icons take their color from theme keys

@@ -118,7 +118,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `shadow` | Shadows. | `#00000085` | `#10182824` |
 | `backdrop` | Modal scrim. | `#0a0c10b3` | `#1c1f2652` |
 
-## Color keys (360)
+## Color keys (361)
 
 ### Query hints
 
@@ -548,6 +548,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `charts.yellow` | VS Code | `$chart4` | `#c98500` | `#a87200` | Fourth series of a chart; also the cache of unpacked pages in the Memory panel. |
 | `charts.purple` | VS Code | `$chart5` | `#9085e9` | `#6250d6` | Fifth series of a chart. |
 | `charts.red` | VS Code | `$error` | `#f39a9a` | `#b42229` | A status mark on a chart, such as a failed execution on a timeline; never the color of a series. |
+| `charts.succeeded` | Varia | `@list.highlightForeground` | `#8f9cff` | `#4453d0` | A succeeded run in a run history, for SQL Server Agent jobs and SSIS packages alike, and the band of usual durations. |
 | `charts.gray` | Varia | `$neutral` | `#8d939f` | `#6b7280` | "Other" in a stacked chart: everything the named series leave out. |
 
 ## SQL syntax scopes (16)
