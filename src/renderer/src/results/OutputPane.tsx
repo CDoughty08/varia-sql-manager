@@ -513,9 +513,10 @@ function OutputPane(props: Props) {
   // only when the stack keeps room for its sets at their floors.
   const stripSummary = tab ? messagesSummary(tab.messages) : undefined
   const showStrip = !!tab && hasSets && messages > 0 && (stripSummary!.readable || tab.strip)
+  const [summaryOpen, setSummaryOpen] = useState(false)
   let need = 0, least = 0
   if (tab && showStrip) {
-    const { grids, collapsed, summaryOpen } = results.viewState(tabId)
+    const { grids, collapsed } = results.viewState(tabId)
     // In place of closed results is a notice, which keeps the room of a grid.
     if (!shown) least = minGridHeight(scrollbarSize())
     else if (tabs) { need = tabsNeed(tab, grids); least = tabsLeast(tab, grids) }
@@ -562,7 +563,7 @@ function OutputPane(props: Props) {
     shown={shownKey} pivotOpen={pivotOpen} previewOpen={previewOpen} paneVisible={resultsVisible} /> : null
   const previewPanel = drawersAllowed && previewOpen ? <CellPreviewPanel key={'preview:' + tab.queryId} tabId={tabId} tab={tab}
     shown={shownKey} profileOpen={profileOpen} pivotOpen={pivotOpen} paneVisible={resultsVisible} /> : null
-  const grids = !tab ? null : shown ? tabs ? <ResultsTabs visible={resultsVisible} key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack visible={resultsVisible} key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} />
+  const grids = !tab ? null : shown ? tabs ? <ResultsTabs visible={resultsVisible} key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack visible={resultsVisible} key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} onSummaryOpen={setSummaryOpen} />
     : discardNotice(tab, true) ? <DiscardNotice key={tab.queryId} tabId={tabId} tab={tab} />
     : <EmptyState className="output-empty" {...hasSets ? {} : { icon: 'table' as const }} detail={emptyResultsText(tab)} />
   const title = 'Query output — ' + name

@@ -67,6 +67,10 @@ export function entryNoticesHeight(tab: Partial<Pick<TabResults, 'multi' | 'sets
   return entry ? entryNotices(tab, entry).length * multiNoticeHeight : 0
 }
 
+/** Height (px) of what a result's own grid shows around its rows: a comparison's toolbar, and the strip under a cut-off result. */
+export const gridBarsHeight = (tab: Pick<TabResults, 'settled'>, entry: ResultSetEntry): number =>
+  (tab.settled.get(setKey(entry.descriptor))?.strip ? g.stripHeight : 0) + (entry.descriptor.kind === 'diff' ? g.comparisonBarHeight : 0)
+
 /** Renders the notice strip(s) above a multi-server result grid, including Rebuild / Close actions for stale Combined views. */
 export const EntryNoticeBars = memo(function EntryNoticeBars({ tabId, tab, entry, running, onClose, onRebuiltFocus }: {
   readonly tabId: string
@@ -229,6 +233,8 @@ export function stackRoom(tab: Pick<TabResults, 'sets' | 'settled'> & Partial<Pi
   const multiChrome = multi ? multiStackHeaderHeight + statements : 0
   const sizing = { content, collapsed: places, ...extraMin ? { extraMin } : {} }
   const set = statements + setFloors(count, minHeight, { ...sizing, content: undefined }).reduce((most, floor) => Math.max(most, floor), 0)
+    // Several sets stay at their floors in so short a stack, so more room would not give their grids more rows.
+    + (count === 1 && !places.has(0) ? gridBarsHeight(tab, tab.sets[0]) : 0)
   return {
     need: multiChrome + stackMinimum(count, minHeight, sizing),
     least: multi && summaryOpen ? Math.min(set + multiSummaryBand.most, Math.ceil(set / (1 - multiSummaryBand.share))) : multi ? set + multiStackHeaderHeight : set
@@ -366,7 +372,7 @@ const ResultCaption = memo(function ResultCaption({ tabId, tab, entry, collapsed
  * and comparisons last). Each grid sits under its calm caption with zero left-border accent stripes.
  */
 /** `incompleteNoted`: the host already says why the result stopped early (Preview Rows' notice), so its grid does not. */
-export default function ResultsStack({ tabId, tab, visible = true, revealFocused = false, incompleteNoted = false }: { tabId: string; tab: TabResults; visible?: boolean; revealFocused?: boolean; incompleteNoted?: boolean }) {
+export default function ResultsStack({ tabId, tab, visible = true, revealFocused = false, incompleteNoted = false, onSummaryOpen }: { tabId: string; tab: TabResults; visible?: boolean; revealFocused?: boolean; incompleteNoted?: boolean; onSummaryOpen?: (open: boolean) => void }) {
   const { results, resultsSearch } = useWorkbench()
   const view = results.viewState(tabId)
   const search = useServiceSnapshot(resultsSearch)[tabId]
@@ -376,7 +382,11 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   const [selectedStmt, setSelectedStmt] = useState<number | 'all'>('all')
   const effectiveStmt = selectedStmt !== 'all' && !statementSlots.some(item => item.slot === selectedStmt) ? 'all' : selectedStmt
   // Compact summary band defaults collapsed once sets exist (pure-DDL/DML renders full MultiRunSummary above).
-  const summaryOpen = !!results.viewState(tabId).summaryOpen
+  const [summaryOpen, setSummaryOpen] = useState(false)
+  useLayoutEffect(() => {
+    onSummaryOpen?.(summaryOpen)
+    return () => onSummaryOpen?.(false)
+  }, [summaryOpen, onSummaryOpen])
   const sets = useMemo(() => multi ? orderedMultiSets(tab, effectiveStmt) : tab.sets, [multi, tab, effectiveStmt])
   const count = sets.length, closable = !tab.bare
   // What each entry shows of its group, for its grid's attributes and its caption.
@@ -758,7 +768,7 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
 
   return <div className="rs-multi-root">
     {multiOutcome && <div className="rs-multi-summary-band" data-open={summaryOpen || undefined}>
-      <button type="button" className="rs-multi-summary-toggle" aria-expanded={summaryOpen} onClick={() => results.setSummaryOpen(tabId, !summaryOpen)}>
+      <button type="button" className="rs-multi-summary-toggle" aria-expanded={summaryOpen} onClick={() => setSummaryOpen(open => !open)}>
         <Icon name={summaryOpen ? 'chevron-down' : 'chevron-right'} />
         <span className="multi-mode-pill" data-mode={tab.multi!.mode}>{multiModeLabel(tab.multi!.mode)}</span>
         <span className="multi-outcome-badge" data-tone={multiOutcome.tone}>

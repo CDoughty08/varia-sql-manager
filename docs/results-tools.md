@@ -730,7 +730,7 @@ a run with only row counts, closing the strip removes its line, and the messages
 
 Drag the divider at the top of an open strip to resize it, or focus the divider and press **Up** and **Down** (with
 **Shift** for larger steps, **End** for the tallest). By itself the strip shows a few lines. You can make it taller, as
-long as a grid keeps its header and four rows. Double-click the divider, or press **Home**, to return to automatic sizing.
+long as a grid keeps its header and about four rows. Double-click the divider, or press **Home**, to return to automatic sizing.
 The height belongs to the query tab. A pane too short for it shows a shorter strip until there is room again.
 
 The full **Messages** log and the strip under **Results** remember separate selections, scroll positions

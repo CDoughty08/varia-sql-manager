@@ -21,7 +21,10 @@ import { stylesheetRules } from './fixtures/css-rules'
 
 const least = g.messagesStripOpen, notice = minGridHeight(scrollbarSize())
 const cleanups: (() => void)[] = []
-vi.mock('../src/renderer/src/grid/ResultGrid', () => ({ default: () => null }))
+vi.mock('../src/renderer/src/grid/ResultGrid', async () => {
+  const { createElement } = await import('react')
+  return { default: ({ entry }: { entry: { key: string } }) => createElement('div', { 'data-result-grid': '', 'data-result-entry': entry.key, tabIndex: 0 }) }
+})
 /** happy-dom has no layout: the output view's height, and an automatic strip's. */
 let view = 0, automatic = 0
 const observers = new Set<() => void>()
@@ -32,7 +35,7 @@ beforeEach(() => {
   const restore = (['clientHeight', 'offsetHeight'] as const).map(name => {
     const before = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)
     Object.defineProperty(HTMLElement.prototype, name, { configurable: true, get(this: HTMLElement) {
-      if (name === 'clientHeight') return this.classList.contains('output-content') ? view : 0
+      if (name === 'clientHeight') return this.classList.contains('output-content') ? view : this.classList.contains('rs-stack') ? 400 : 0
       if (!this.classList.contains('messages-strip')) return 0
       return this.dataset.open === undefined ? g.messagesStripLine : Number.parseFloat(this.style.height) || automatic
     } })
@@ -83,7 +86,7 @@ function fixture() {
       pointer('pointermove', 500 - by)
       if (end) pointer(end, 500 - by)
     }
-    return { strip, sash, values, key, drag, pointer, close, toggle: () => strip().querySelector<HTMLButtonElement>('.messages-strip-toggle')! }
+    return { host, strip, sash, values, key, drag, pointer, close, toggle: () => strip().querySelector<HTMLButtonElement>('.messages-strip-toggle')! }
   }
   return { ...f, query, run, mount }
 }
@@ -110,6 +113,9 @@ describe('the room of an open Messages strip', () => {
     const one = { sets: sets.slice(0, 1), settled: new Map([[setKey(sets[0].descriptor), { rows: 1, strip: false }]]) }
     expect(stackRoom(one, new Set()).need).toBeLessThan(floor)
     expect(stackRoom(one, new Set()).least).toBe(floor)
+    // A cut-off result says so under its rows, which is more than the floor holds.
+    const cut = { ...one, settled: new Map([[setKey(sets[0].descriptor), { rows: 900, strip: true }]]) }
+    expect([stackRoom(cut, new Set()).least, stackRoom(cut, new Set()).need]).toEqual([floor + g.stripHeight, floor])
   })
   it('leaves an open multi-server Summary band its room too', () => {
     const floor = minGridHeight(scrollbarSize())
@@ -167,6 +173,32 @@ describe('the Messages strip', () => {
       expect(pane.values()[2], layout).toBe(600 - (layout === 'tabs' ? tabsLeast(tab) : stackRoom(tab, new Set()).least))
       pane.close()
     }
+  })
+  it('follows the Summary band, which a new stack closes so that a grid keeps the focus across the layouts', async () => {
+    const f = fixture(), id = f.query('a.sql'), key = 'a'
+    const target = { targetKey: key, provider: 'sqlserver', label: 'Server A' } as const
+    act(() => {
+      f.output.setGridSetting(id, 'layout', 'stacked')
+      f.results.begin(id, 'multi', undefined, { multi: { mode: 'fireAndForget', targets: [{ ...target, connectionId: 'c', database: 'db' }] } })
+      f.results.finish(id, 'multi', { multiSummary: { status: 'completed', mode: 'fireAndForget', discardedResultSets: 0, messagesTruncated: false, elapsedMs: 5,
+        targets: [{ ...target, status: 'succeeded', batchesCompleted: 1, batchesTotal: 1, rowsAffected: 1, elapsedMs: 5, resultSetIds: [1] }], resultSets: [descriptor(1, { targetKey: key, statementSlot: 0 })],
+        messages: [{ text: 'A message', kind: 'error' }], budget: summaryOf([]).budget, completedAt: summaryOf([]).completedAt } })
+    })
+    const pane = f.mount(id), band = () => pane.host.querySelector<HTMLButtonElement>('.rs-multi-summary-toggle')!
+    const grid = () => pane.host.querySelector<HTMLElement>('[data-result-grid]')
+    const floor = minGridHeight(scrollbarSize())
+    expect(pane.values()[2]).toBe(600 - floor - multiStackHeaderHeight)
+    act(() => band().click())
+    expect(pane.values()[2]).toBeLessThan(600 - floor - multiStackHeaderHeight)
+    await act(() => vi.waitFor(() => expect(grid()).not.toBeNull()))
+    act(() => grid()!.focus())
+    for (const layout of ['tabs', 'stacked'] as const) {
+      act(() => f.output.setGridSetting(id, 'layout', layout))
+      await act(() => vi.waitFor(() => expect(grid()).not.toBeNull()))
+      await vi.waitFor(() => expect(document.activeElement).toBe(grid()))
+    }
+    expect(band().getAttribute('aria-expanded')).toBe('false')
+    expect(pane.values()[2]).toBe(600 - floor - multiStackHeaderHeight)
   })
 })
 
