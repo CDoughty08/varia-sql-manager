@@ -56,11 +56,11 @@
 
 <!-- ui-fixes:ssisops -->
 
-- **Clone and property override tables are visible:** Clone Environment shows its variables, with the fields for sensitive values and Skip, and Execute Package's Property overrides show their rows. Both were collapsed to nothing.
+- **Clone and property override tables are visible:** Clone Environment shows its variables, with the fields for sensitive values and Skip, and Execute Package's Property overrides show their rows. Both were collapsed to nothing. Add override goes to the new row's Property path, also in a long list.
 - **Execute Package holds still while you type:** The bar about missing values is gone. The header says how many values are missing; choose it to list them and go straight to a field. Ticking Environment, the first override, a preset's secret and a long preset name no longer move anything either.
 - **Descriptions no longer cover the field:** In property pages, the description of the field you point at or focus has its own place under the page instead of lying over the last rows.
-- **Catalog forms work from the keyboard:** Add variable, Edit value, Edit property, Clone Environment, New environment, New folder and Edit binding open with the first field focused, from the page, Object Explorer or the command palette. Enter submits, and Escape closes the form and returns to its button. A form that opens after a slow read leaves focus where you have gone meanwhile, and the form stays in place while its change is saved.
-- **Resetting a secret asks first:** Reset to default on a parameter with a stored sensitive value asks before erasing it, because the value cannot be read back.
+- **Catalog forms work from the keyboard:** Add variable, Edit value, Edit property, Clone Environment, New environment, New folder and Edit binding open with the first field focused; the last four also when you open them from Object Explorer or the command palette. Choosing the button again goes back to that field. Enter submits, and Escape closes the form and returns to its button. A form that opens after a slow read leaves focus where you have gone meanwhile, and the form stays in place while its change is saved.
+- **Resetting a secret asks first:** Reset to default, and Design default in Edit binding, ask before erasing a parameter's stored sensitive value, because the value cannot be read back.
 - **Questions open in full view:** Removing a reference and the other catalog questions scroll into view, and Escape returns to the button you used.
 - **Even text sizes:** Values in property pages and the options on Execute Package's Advanced tab match the text around them.
 - **Create Catalog points at the password:** When the passwords are empty or differ, the field to correct is marked and focused, and the reason shows beside OK. The dialog keeps its size and place whatever the answer.

@@ -191,7 +191,13 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // Its scrollbar comes and goes with a filter, and its fields shrink with their column rather than run under its edge.
     expect(css).toMatch(/\.ssis-exec-cm-detail > \.ssis-exec-table-wrap \{[^}]*scrollbar-gutter: stable;/)
     expect(css).toMatch(/\.ssis-exec-input \{ width: 100%; min-width: 0; \}/)
+    // Every control of a row is centred in it, whatever a name wraps to, and every checkbox is the shared one.
     expect(css).toMatch(/\.ssis-exec-table td > \.checkbox-label \{ display: flex; \}/)
+    expect(css).toMatch(/\.ssis-exec-table td > input\[type="checkbox"\] \{ display: block; \}/)
+    expect(css).toMatch(/\n\.checkbox-label input, \.ssis-exec-table td > input\[type="checkbox"\] \{ flex: none; width: 16px; height: 16px; margin: 0; accent-color:/)
+    expect(css).not.toMatch(/\.ssis-exec-(?:table|name)[^{\n]*\{[^}]*vertical-align/)
+    // Rows cut by the table's height end at a line, not in the air.
+    expect(css).toMatch(/\n\.ssis-exec-table-wrap::after \{[^}]*position: sticky; bottom: 0; left: 0; height: 0; margin-top: -1px; border-bottom: 1px solid var\(--varia-resultsGrid-gridlines\);/)
     expect(css).toMatch(/\.ssis-exec-presets-trigger \{[^}]*[ ;]width: \d+px;/)
     expect(css).toMatch(/\.state-chip-trigger\.ssis-exec-needed-chip:is\(:hover, \[aria-expanded="true"\]\) \{ background: var\(--varia-statusPill-warningBackground\); color: var\(--varia-statusPill-warningForeground\); \}/)
     // The header stays while the rows scroll, over lines of its cells' own, and a field reached from the keyboard stops below it.

@@ -276,6 +276,15 @@ function AdvancedTab({ state, model, service, reveal, onRevealed }: RevealProps 
   const update = (patch: Partial<ExecutePackageDraft>) => service.updateDraft(state.id, patch)
   const root = useRef<HTMLDivElement>(null)
   useRevealField(root, { reveal, onRevealed }, false, () => {})
+  // A new override's row comes last, which may be below what the table shows.
+  const adding = useRef(false)
+  useEffect(() => {
+    if (!adding.current) return
+    adding.current = false
+    const row = root.current?.querySelector('.ssis-exec-table tbody tr:last-child')
+    row?.scrollIntoView?.({ block: 'nearest' })
+    row?.querySelector('input')?.focus({ preventScroll: true })
+  }, [draft.propertyOverrides.length])
   const loggingId = `${state.id}-logging`
   const customLoggingId = `${state.id}-custom-logging`
   const dumpCodeId = `${state.id}-dump-code`
@@ -348,7 +357,7 @@ function AdvancedTab({ state, model, service, reveal, onRevealed }: RevealProps 
       <div className="ssis-exec-section-head">
         <h3 className="properties-group-title">Property overrides</h3>
         <button type="button" className="ssis-tool" disabled={state.executing || draft.propertyOverrides.length >= ssisLimits.executePropertyOverrides}
-          onClick={() => service.addPropertyOverride(state.id)}>
+          onClick={() => { adding.current = true; service.addPropertyOverride(state.id) }}>
           <Icon name="add" />Add override
         </button>
       </div>

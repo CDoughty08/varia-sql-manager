@@ -217,6 +217,8 @@ describe('property sheet styles', () => {
   })
   it('sets a plain value in the size of the controls beside it, not the body\'s', () => {
     expect([valueOf('.property-value', 'font-size'), valueOf('.property-value', 'line-height')]).toEqual(['var(--varia-size-md)', 'var(--varia-line-md)'])
+    // Among the inputs of Extended properties it has their size.
+    expect([valueOf('.properties-table .property-value', 'font-size'), valueOf('.properties-table .property-value', 'line-height')]).toEqual(['var(--varia-size-sm)', 'var(--varia-line-sm)'])
     expect(valueOf('.ssis-exec-advanced :is(.checkbox-label, .property-field-label)', 'font-size')).toBe('var(--varia-size-sm)')
   })
   it('marks the chosen segment by fill, outline and weight, at once, hovered or not, and in the selection colors under forced colors', () => {

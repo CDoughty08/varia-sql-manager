@@ -753,6 +753,9 @@ export interface SsisParameterBindingsProps {
 
 type BindingMode = 'default' | 'literal' | 'variable'
 
+/** Holds a secret of its own, which can be neither read back nor typed again from what the page shows. A binding shows its variable. */
+const storesSecret = (parameter: SsisParameter) => parameter.valueSet && parameter.sensitive && parameter.valueType !== 'R'
+
 /**
  * Project & Package Properties › Parameters editor: binds parameters to design default (clear_object_parameter_value),
  * a literal value (set_object_parameter_value 'V'), or a referenced environment variable ('R'), with live T-SQL Script drawer preview.
@@ -771,7 +774,7 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
   const [literalValue, setLiteralValue] = useState('')
   const [variableName, setVariableName] = useState('')
 
-  // The parameter Reset to default asks about, captured as the editor's is.
+  // The parameter whose stored secret the Reset question asks to erase, captured as the editor's is.
   const [resettingName, setResettingName] = useState<string | undefined>(undefined)
   // Counts the openings, so choosing the open panel's button again focuses it again.
   const [opened, setOpened] = useState(0)
@@ -897,8 +900,16 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
     service.setScriptPreview(documentId, previewAction)
   }, [service, documentId, previewAction])
 
+  const askReset = (parameter: SsisParameter) => {
+    setEditingParamName(undefined)
+    setLiteralValue('')
+    setResettingName(parameter.name)
+    setOpened(count => count + 1)
+  }
+
   const submitBinding = async () => {
     if (!previewAction || !editingParam) return
+    if (bindingMode === 'default' && storesSecret(editingParam)) return askReset(editingParam)
     const actionLabel = bindingMode === 'default'
       ? `Clear parameter ${editingParam.name}`
       : bindingMode === 'variable'
@@ -910,14 +921,9 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
 
   const resetToDefault = async (button: HTMLButtonElement) => {
     if (!selectedParam || !selectedParam.valueSet) return
-    // A stored secret cannot be read back or typed again from what the page shows, so clearing it asks first.
-    if (selectedParam.sensitive && selectedParam.valueType !== 'R') {
+    if (storesSecret(selectedParam)) {
       triggerRef.current = button
-      setEditingParamName(undefined)
-      setLiteralValue('')
-      setResettingName(selectedParam.name)
-      setOpened(count => count + 1)
-      return
+      return askReset(selectedParam)
     }
     const action: SsisAction = {
       verb: 'clearObjectParameterValue',

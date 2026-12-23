@@ -10,6 +10,7 @@ import type { GridViewState } from '../src/renderer/src/results/ResultsService'
 import { listTable, parameterSource, parameterValue, sensitiveMask, yesNo } from '../src/renderer/src/ssis/properties-view'
 import CatalogProperties from '../src/renderer/src/ssis/CatalogProperties'
 import { ssisFocuser } from '../src/renderer/src/ssis/focus'
+import SsisReferences from '../src/renderer/src/ssis/SsisReferences'
 import SsisEnvironmentEditor, { SsisFolderActions, SsisParameterBindings } from '../src/renderer/src/ssis/SsisEnvironmentEditor'
 import { deferred } from './fixtures/documents'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
@@ -332,17 +333,18 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
       roles: { sysadmin: true, admin: true, ssisAdmin: false, ssisLogreader: false }
     }
   }
-  type View = 'environment' | 'project' | 'folder' | 'catalog'
+  const referencing: SsisProjectModel = { ...project, references: [{ id: 7, type: 'R', environment: 'Test', validationStatus: 'N' }], environments: [{ folder: 'Finance', name: 'Test', variables: 2 }, { folder: 'Finance', name: 'Dev', variables: 0 }] }
+  type View = 'environment' | 'project' | 'references' | 'folder' | 'catalog'
   async function openEditor(view: View, environmentModel = environment) {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
     fixture.connect(connectionInfo('c1'))
-    const model = { environment: environmentModel, project, folder, catalog }[view]
+    const model = { environment: environmentModel, project, references: referencing, folder, catalog }[view]
     fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model, elapsedMs: 1 } })
     fixture.api.executeSsis.mockResolvedValue({ ok: true, value: { steps: [{ status: 'done', title: 'Done' }], elapsedMs: 1 } })
-    const kind = ({ environment: 'ssisEnvironment', project: 'ssisProject', folder: 'ssisFolder', catalog: 'ssisCatalog' } as const)[view]
-    const owner = view === 'environment' || view === 'project' ? { ssisFolder: 'Finance' } : {}
+    const kind = ({ environment: 'ssisEnvironment', project: 'ssisProject', references: 'ssisProject', folder: 'ssisFolder', catalog: 'ssisCatalog' } as const)[view]
+    const owner = kind === 'ssisEnvironment' || kind === 'ssisProject' ? { ssisFolder: 'Finance' } : {}
     const documentId = (view === 'catalog' ? fixture.ssisCatalogProperties : fixture.ssisProperties)
       .open({ id: 1, connectionId: 'c1', lost: false, kind, label: model.name, ref: { type: 'object', object: { kind, ...owner, name: model.name } } })
     await settled()
@@ -352,6 +354,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
       workbench: fixture as unknown as Workbench,
       children: view === 'environment' ? createElement(SsisEnvironmentEditor, { ...props, model: environmentModel })
         : view === 'project' ? createElement(SsisParameterBindings, { ...props, model: projectModel })
+          : view === 'references' ? createElement(SsisReferences, { documentId, model: referencing, state: gridState() })
           : view === 'folder' ? createElement(SsisFolderActions, { documentId, model: folder }) : createElement(CatalogProperties, { documentId })
     })
     const { container, root } = mount(page())
@@ -370,14 +373,20 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     ['environment', 'Clone Environment…', '[aria-label="Clone environment"]', 'input'],
     ['environment', 'Delete environment', '[aria-label="Delete environment"]', 'button'],
     ['project', 'Edit binding…', '[aria-label="Edit parameter binding"]', 'input:checked'],
+    ['references', 'Add reference', '[aria-label="Add reference"]', 'input'],
+    ['references', 'Remove', '[aria-label="Remove reference"]', 'button'],
     ['folder', 'New environment…', '[aria-label="New environment"]', 'input'],
     ['folder', 'New folder…', '[aria-label="New folder"]', 'input'],
     ['catalog', 'New folder…', '[aria-label="New folder"]', 'input']
-  ] as const)('opens the %s panel of %s with focus in it, and Escape returns focus to the button', async (view, command, panel, field) => {
+  ] as const)('opens the %s panel of %s with focus in it, also when it is chosen again, and Escape returns focus to the button', async (view, command, panel, field) => {
     const { container, choose, open } = await openEditor(view)
-    if (view === 'environment' || view === 'project') choose(view === 'environment' ? 'Port' : 'Server')
-    const trigger = open(command), opened = container.querySelector(panel)!
-    expect(document.activeElement).toBe(opened.querySelector(field))
+    const row = { environment: 'Port', project: 'Server', references: 'Test', folder: undefined, catalog: undefined }[view]
+    if (row) choose(row)
+    let trigger!: HTMLButtonElement
+    for (let turn = 0; turn < 2; turn++) {
+      trigger = open(command)
+      expect(document.activeElement).toBe(container.querySelector(panel)!.querySelector(field))
+    }
     press(document.activeElement!, 'Escape')
     expect(container.querySelector(panel)).toBeNull()
     expect(document.activeElement).toBe(trigger)
@@ -566,6 +575,51 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
       expect(question()).toBeNull()
     }
     expect(fixture.api.executeSsis).toHaveBeenCalledTimes(3)
+  })
+
+  it('asks the same before Edit binding applies Design default over a stored sensitive value', async () => {
+    const { fixture, documentId, container, choose, open } = await openEditor('project')
+    const question = () => container.querySelector<HTMLElement>('[role="alertdialog"][aria-label="Reset to default"]')
+    const form = () => container.querySelector<HTMLFormElement>('form[aria-label="Edit parameter binding"]')
+    const applyDefault = async () => {
+      act(() => { form()!.querySelector<HTMLInputElement>('input[type="radio"]')!.click() })
+      await act(async () => { form()!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await settled() })
+    }
+    choose('Password')
+    const trigger = open('Edit binding…')
+    // The question is about the form's parameter, not the one selected since.
+    choose('Server')
+    await applyDefault()
+    expect(form()).toBeNull()
+    expect(question()!.textContent).toContain('Password')
+    expect(document.activeElement).toBe(button(question()!, 'Cancel'))
+    expect(fixture.ssisProperties.get(documentId)?.catalogEditor?.scriptAction).toMatchObject({ verb: 'clearObjectParameterValue', parameterName: 'Password' })
+    expect(fixture.api.executeSsis).not.toHaveBeenCalled()
+    press(document.activeElement!, 'Escape')
+    expect(question()).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    // A plain value and a binding to a variable show what they were, so they are cleared at once.
+    for (const name of ['Server', 'Token']) {
+      choose(name)
+      open('Edit binding…')
+      await applyDefault()
+      expect(question()).toBeNull()
+    }
+    expect(fixture.api.executeSsis.mock.calls.map(call => call[0].action)).toEqual(['Server', 'Token'].map(parameterName => expect.objectContaining({ verb: 'clearObjectParameterValue', parameterName })))
+  })
+
+  it('shows either the Reset question or the binding form, and Apply binding never erases what the question was about', async () => {
+    const { fixture, container, choose, open } = await openEditor('project')
+    const shown = () => [...container.querySelectorAll('[data-catalog-panel]')].map(panel => panel.getAttribute('aria-label'))
+    choose('Password')
+    open('Edit binding…')
+    open('Reset to default')
+    expect(shown()).toEqual(['Reset to default'])
+    open('Edit binding…')
+    expect(shown()).toEqual(['Edit parameter binding'])
+    act(() => { setInputValue(container.querySelector('input[type="password"]')!, 'fresh') })
+    await act(async () => { button(container, 'Apply binding').click(); await settled() })
+    expect(fixture.api.executeSsis.mock.calls.map(call => call[0].action)).toEqual([expect.objectContaining({ verb: 'setObjectParameterValue', parameterName: 'Password', valueType: 'V', value: 'fresh' })])
   })
 
   it('drops the Reset question and its script when a refresh finds the parameter or its stored value gone', async () => {

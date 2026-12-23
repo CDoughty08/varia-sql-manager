@@ -29,7 +29,7 @@ export function usePanelToolbar(open: boolean, ready: boolean) {
  * from elsewhere (the tree's menu, the palette) shows the document, whose focus goes to the panel (ssisFocuser): a panel that
  * opens once a slow read ends must not take the keys from the palette, the tree or another document.
  */
-function usePanelFocus(documentId: string, opened: unknown) {
+export function usePanelFocus(documentId: string, opened: unknown) {
   const { documents } = useWorkbench()
   const panelRef = useRef<HTMLElement | null>(null)
   useEffect(() => {

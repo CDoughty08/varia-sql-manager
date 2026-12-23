@@ -82,6 +82,8 @@ export interface SsisPropertiesSnapshot { readonly documents: Readonly<Record<st
  */
 export interface ReferencesEditor {
   readonly adding: boolean
+  /** Counts the openings of the panel and the question, so choosing the open one's command again focuses it again. */
+  readonly opened: number
   readonly filter: string
   readonly choice?: ReferenceChoice
   /** The reference Remove asks about. */
@@ -91,7 +93,7 @@ export interface ReferencesEditor {
   readonly writing?: { readonly requestId: string; readonly text: string }
   readonly notice?: { readonly tone: 'success' | 'error'; readonly text: string; readonly code?: string }
 }
-export const idleReferences: ReferencesEditor = { adding: false, filter: '' }
+export const idleReferences: ReferencesEditor = { adding: false, opened: 0, filter: '' }
 /** Why the References section cannot change anything on this connection, or undefined when it can: SSISDB on a box server
  *  refuses a SQL Server login (error 27123); Azure SQL Database (5) and Managed Instance (8) host an Azure-SSIS catalog instead. */
 export const referencesReadOnlyReason = 'Changing references needs Windows authentication on this server (SSISDB refuses SQL Server logins, error 27123).'
@@ -229,7 +231,7 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
     if (state) this.patch(id, { references: change(state.references) })
   }
   /** Add reference: opens the panel (and closes the Remove question). */
-  openAddReference(id: string): void { if (this.canEditReferences(id)) this.editReferences(id, editor => ({ ...editor, adding: true, removing: undefined, filter: '', choice: undefined, notice: undefined })) }
+  openAddReference(id: string): void { if (this.canEditReferences(id)) this.editReferences(id, editor => ({ ...editor, adding: true, opened: editor.opened + 1, removing: undefined, filter: '', choice: undefined, notice: undefined })) }
   /** Cancel, Escape: closes the Add panel and the Remove question. */
   closeReferencePanels(id: string): void { this.editReferences(id, editor => ({ ...editor, adding: false, removing: undefined, choice: undefined, filter: '' })) }
   /** A filter that hides the chosen environment drops the choice, so Add never adds what the list no longer shows. */
@@ -248,7 +250,7 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
     const state = this.get(id), model = state?.model
     const target = referenceId ?? state?.references.selected
     if (!this.canEditReferences(id) || model?.view !== 'project' || !model.references.some(reference => reference.id === target)) return
-    this.editReferences(id, editor => ({ ...editor, adding: false, choice: undefined, removing: target, selected: target, notice: undefined }))
+    this.editReferences(id, editor => ({ ...editor, adding: false, opened: editor.opened + 1, choice: undefined, removing: target, selected: target, notice: undefined }))
   }
   /** Whether Remove applies: a reference is selected and a write can start. */
   canRemoveReference(id: string | undefined): boolean {

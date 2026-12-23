@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SsisPackageExecuteModel, SsisParameter } from '../src/shared/ssis/schema'
 import { parameterOverrideKey } from '../src/shared/ssis/execute-script'
 import type { SsisExecutePreset } from '../src/shared/ssis/presets'
@@ -28,10 +28,10 @@ const model: SsisPackageExecuteModel = {
 }
 
 /** Loads a saved preset that leaves out these sensitive parameters' values. */
-async function loadPreset(fixture: ReturnType<typeof workbenchFixture>, documentId: string, sensitiveOverrides: readonly string[]) {
+async function loadPreset(fixture: ReturnType<typeof workbenchFixture>, documentId: string, sensitiveOverrides: readonly string[], propertyOverrides: SsisExecutePreset['propertyOverrides'] = []) {
   const preset: SsisExecutePreset = {
     id: '6f0c2f0e-7f0a-4b55-9d0e-1c2d3e4f5a6b', name: 'Nightly', folder: model.folder, project: model.project, package: model.name, updatedAt: '2026-10-21T14:05:06.000Z', useEnvironment: false, use32bit: false,
-    runInScaleOut: false, useAnyWorker: true, retryCount: 0, openLiveMonitor: true, loggingLevel: 1, dumpOnError: false, dumpOnEvent: false, overrides: {}, sensitiveOverrides, strippedSecretOverrides: [], propertyOverrides: []
+    runInScaleOut: false, useAnyWorker: true, retryCount: 0, openLiveMonitor: true, loggingLevel: 1, dumpOnError: false, dumpOnEvent: false, overrides: {}, sensitiveOverrides, strippedSecretOverrides: [], propertyOverrides
   }
   fixture.api.listSsisExecutePresets.mockResolvedValue({ ok: true, value: [preset] })
   await fixture.ssisExecute.loadPresets(documentId)
@@ -95,6 +95,45 @@ describe('Execute Package missing values', () => {
     })
     expect(chip()).toBeNull()
     expect(document.activeElement?.id).toBe(`${documentId}-cm-20-CM.Warehouse.Password`)
+  })
+
+  it('goes to a preset\'s property override on the Advanced tab, and does not come back open once it has gone', async () => {
+    const { fixture, documentId, container, chip, choose } = await open()
+    const path = '\\Package.Properties[Password]'
+    await act(async () => { await loadPreset(fixture, documentId, [], [{ path: '\\Package.Properties[Name]', value: 'Load', sensitive: false }, { path, value: '', sensitive: true }]) })
+    choose(path)
+    expect(fixture.ssisExecute.get(documentId)!.activeTab).toBe('advanced')
+    const row = [...container.querySelectorAll('.ssis-exec-table tbody tr')].at(-1)!
+    expect(row.querySelector<HTMLInputElement>('[aria-label="Property path"]')!.value).toBe(path)
+    expect(document.activeElement).toBe(row.querySelector('[aria-label="Override value"]'))
+
+    act(() => { chip()!.click() })
+    expect(document.querySelector('.ssis-exec-needed')).not.toBeNull()
+    const keys = [parameterOverrideKey(30, 'ApiKey'), parameterOverrideKey(20, 'CM.Warehouse.Password')], fill = (value: string | undefined) => act(() => { keys.forEach(key => fixture.ssisExecute.setOverride(documentId, key, value)) })
+    act(() => { fixture.ssisExecute.updatePropertyOverride(documentId, fixture.ssisExecute.get(documentId)!.draft.propertyOverrides[1].id, { value: 'secret' }) })
+    fill('typed')
+    expect(chip()).toBeNull()
+    fill(undefined)
+    expect(chip()).not.toBeNull()
+    expect(document.querySelector('.ssis-exec-needed')).toBeNull()
+  })
+
+  it('goes to the row Add override adds, which a full table would show only once scrolled', async () => {
+    const { fixture, documentId, container } = await open()
+    act(() => { fixture.ssisExecute.setActiveTab(documentId, 'advanced') })
+    const scrolled: Element[] = []
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { scrolled.push(this) })
+    cleanups.push(() => scroll.mockRestore())
+    for (let count = 1; count <= 3; count++) {
+      act(() => { [...container.querySelectorAll('button')].find(item => item.textContent === 'Add override')!.click() })
+      const rows = [...container.querySelectorAll('.ssis-exec-table tbody tr')]
+      expect(rows).toHaveLength(count)
+      expect(scrolled.at(-1)).toBe(rows.at(-1))
+      expect(document.activeElement).toBe(rows.at(-1)!.querySelector('[aria-label="Property path"]'))
+    }
+    // Rows that a preset brings, or that go, leave focus where it is.
+    await act(async () => { await loadPreset(fixture, documentId, [], [{ path: '\\Package.Properties[Name]', value: 'Load', sensitive: false }]) })
+    expect(scrolled).toHaveLength(3)
   })
 
   it('counts every value it lists, whether a loaded preset left it out or the package requires it', async () => {

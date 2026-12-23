@@ -64,12 +64,17 @@ describe('Catalog Properties that cannot be read', () => {
 })
 
 describe('Create Catalog refusing a password', () => {
-  it('marks and focuses the field it is about, says why in the footer, and takes it back once the field changes', async () => {
+  const openDialog = async (clrEnabled: boolean) => {
     const fixture = connected()
-    fixture.api.catalogSetupSsis.mockResolvedValue({ ok: true, value: { setup: { catalog: 'SSISDB', clrEnabled: true, startupDefault: false, backupFile: 'b.bak', dataFile: 'd.mdf', logFile: 'l.ldf' }, elapsedMs: 1 } })
+    fixture.api.catalogSetupSsis.mockResolvedValue({ ok: true, value: { setup: { catalog: 'SSISDB', clrEnabled, startupDefault: false, backupFile: 'b.bak', dataFile: 'd.mdf', logFile: 'l.ldf' }, elapsedMs: 1 } })
     fixture.ssisCatalog.open({ id: 4, connectionId: 'c1', ref: { type: 'folder', owner: { kind: 'server' }, folder: 'integrationServicesCatalogs' }, kind: 'folder', folder: 'integrationServicesCatalogs', label: 'Integration Services Catalogs', lost: false })
     mount(fixture, createElement(CreateCatalogDialog))
     await settled()
+    return fixture
+  }
+
+  it('marks and focuses the field it is about, says why in the footer, and takes it back once the field changes', async () => {
+    const fixture = await openDialog(true)
     const field = (id: string) => document.getElementById(id) as HTMLInputElement
     const password = field('create-catalog-password'), retype = field('create-catalog-retype'), ok = document.querySelector<HTMLButtonElement>('.create-catalog-dialog button[type="submit"]')!
     const type = (input: HTMLInputElement, value: string) => act(() => {
@@ -98,5 +103,17 @@ describe('Create Catalog refusing a password', () => {
       expect(document.activeElement).toBe(retype)
     }
     expect(vi.mocked(fixture.api.executeSsis)).not.toHaveBeenCalled()
+  })
+
+  // So a refusal is only ever about a password: there is no OK to refuse until CLR integration is agreed to.
+  it('offers OK and the password fields only once Enable CLR Integration is ticked', async () => {
+    await openDialog(false)
+    const dialog = document.querySelector<HTMLFormElement>('.create-catalog-dialog')!, clr = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    const ok = dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!, fields = document.getElementById('create-catalog-password')!.closest('fieldset')!
+    expect([clr.checked, clr.disabled, ok.disabled, fields.disabled]).toEqual([false, false, true, true])
+    act(() => { dialog.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    expect(document.querySelector('.dialog-footer [role="alert"]')).toBeNull()
+    act(() => { clr.click() })
+    expect([clr.checked, ok.disabled, fields.disabled]).toEqual([true, false, false])
   })
 })

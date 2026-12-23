@@ -9,7 +9,7 @@ import InlineError from '../kit/InlineError'
 import type { LiveRowActions } from '../menus/targets'
 import type { GridViewState } from '../results/ResultsService'
 import { formatCount } from '../results/status'
-import { CatalogQuestion } from './CatalogPanel'
+import { CatalogQuestion, usePanelFocus } from './CatalogPanel'
 import { alreadyReferenced, bindingName, environmentKey, lostByRemoving, referenceName, referenceTree, sameChoice, suppliedBy, suppliedByReference, unsupplied, type ReferenceChoice } from './references'
 import { idleReferences } from './SsisPropertiesService'
 
@@ -126,7 +126,7 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
   const groups = useMemo(() => referenceTree(model, editor.filter), [model, editor.filter])
   const items = groups.flatMap(group => group.items.filter(item => !item.taken))
   const filterRef = useRef<HTMLInputElement>(null)
-  useEffect(() => { filterRef.current?.focus(); filterRef.current?.closest('.ssis-references')?.scrollIntoView?.({ block: 'nearest' }) }, [])
+  const panelRef = usePanelFocus(documentId, editor.opened)
   const choice = editor.choice
   // Ids by position: names may hold any character, and two folder/environment pairs can spell the same text.
   const ids = useMemo(() => new Map(groups.flatMap((group, at) => group.items.map((item, index) => [choiceKey(item.choice), `${documentId}-ref-${at}-${index}`] as const))), [groups, documentId])
@@ -149,7 +149,7 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
   const supplied = choice ? suppliedBy(model, choice.folder, choice.environment) : []
   const covers = choice ? unsupplied(model, model.references).filter(binding => supplied.includes(binding)) : []
   const listId = `${documentId}-ref-list`
-  return <div className="ssis-references-panel" data-catalog-panel role="group" aria-label="Add reference" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); service.closeReferencePanels(documentId) } }}>
+  return <div ref={element => { panelRef.current = element }} className="ssis-references-panel" data-catalog-panel role="group" aria-label="Add reference" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); service.closeReferencePanels(documentId) } }}>
     <h3>Add reference</h3>
     <div className="ssis-references-field">
       <label htmlFor={`${documentId}-ref-filter`}>Environment</label>
@@ -197,10 +197,11 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
 /** Remove's question, in the section: what the removal leaves unsupplied. The safe answer has focus, so a stray Enter removes nothing. */
 function RemoveQuestion({ documentId, model, referenceId }: { readonly documentId: string; readonly model: SsisProjectModel; readonly referenceId: number }) {
   const { ssisProperties: service } = useWorkbench()
+  const { documents } = useServiceSnapshot(service)
   const reference = model.references.find(item => item.id === referenceId)
   if (!reference) return null
   const lost = lostByRemoving(model, referenceId)
-  return <CatalogQuestion documentId={documentId} label="Remove reference" opened={referenceId} onClose={() => service.closeReferencePanels(documentId)}
+  return <CatalogQuestion documentId={documentId} label="Remove reference" opened={documents[documentId]?.references.opened} onClose={() => service.closeReferencePanels(documentId)}
     onSubmit={() => void service.confirmRemoveReference(documentId)} submitLabel="Remove reference" submitDisabled={!service.canEditReferences(documentId)}>
     <p><strong>{referencesText.removeQuestion(displayText(referenceName(reference)))}</strong></p>
     {lost.length ? <><p>{referencesText.removeLoses(lost.length)}</p><ul>{lost.map(binding => <li key={bindingName(binding)}><bdi>{displayText(bindingName(binding))}</bdi> (variable <code>{displayText(binding.variable)}</code>)</li>)}</ul><p>{referencesText.removeKeeps}</p></>
