@@ -1776,7 +1776,7 @@ Right-click a job in the list of Job Activity Monitor or Fleet Job Activity Moni
 | `4_script` | Sc**r**ipt Job as CREATE | `agent.scriptJob` | Always |
 | `5_history` | View **H**istory | `agent.viewHistory` | Always |
 | `9_view` | Re**f**resh | `agent.refreshJobs` | `activeDocumentIsJobActivity` |
-| `9_view` | Re**f**resh | `agent.refreshFleetJobs` | `activeDocumentIsFleetJobActivity` |
+| `9_view` | Re**f**resh | `agent.refreshFleetJobs` | `activeDocumentIsFleetJobActivity && !activeDocumentIsJobActivity` |
 
 #### Job step context menu (Steps › Flow) (`agent.steps.context`)
 

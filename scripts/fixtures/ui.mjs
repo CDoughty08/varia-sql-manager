@@ -1566,7 +1566,7 @@ export const fleetToolbar = frame => frame.getByRole('toolbar', { name: 'Fleet j
 export const toolbarEndFits = toolbar => toolbar.evaluate(element => {
   const end = element.lastElementChild, box = item => item.getBoundingClientRect()
   const apart = (a, b) => a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5
-  const parts = [...[...element.children].filter(item => item !== end), ...end.children].map(box).filter(item => item.width)
+  const parts = [...[...element.children].filter(item => item !== end), ...end.children].map(box).filter(item => item.width > 1) // not the hidden text for screen readers
   return element.scrollWidth <= element.clientWidth && parts.every(item => item.left >= box(element).left && item.right <= box(element).right + 0.5) && parts.every((a, i) => parts.slice(i + 1).every(b => apart(a, b)))
 })
 export const fleetServerChips = frame => frame.getByRole('group', { name: 'Filter by server', exact: true })

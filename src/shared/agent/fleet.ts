@@ -409,7 +409,7 @@ export function fleetJobActivityCommandEntries(): { readonly [K in FleetJobActiv
       precondition: 'backendReady && activeDocumentIsFleetJobActivity',
       unavailableHint: 'Open Fleet Job Activity Monitor first (SQL Server Agent: Fleet Job Activity Monitor).',
       keybindings: [refreshMonitorKey('activeDocumentIsFleetJobActivity && !activeDocumentIsJobActivity')],
-      menus: [{ menu: 'agent.jobs.context', group: '9_view', order: 2, title: 'Refresh', mnemonic: 'f', when: 'activeDocumentIsFleetJobActivity' }]
+      menus: [{ menu: 'agent.jobs.context', group: '9_view', order: 2, title: 'Refresh', mnemonic: 'f', when: 'activeDocumentIsFleetJobActivity && !activeDocumentIsJobActivity' }]
     },
     'agent.suspendJobs': {
       title: 'Suspend Jobs…',
