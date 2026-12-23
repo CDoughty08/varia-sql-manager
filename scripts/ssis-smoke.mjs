@@ -1,7 +1,7 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { expandExplorerPath, explorerRow, explorerTree } from './fixtures/explorer-tree.mjs'
+import { chooseExplorerMenuItem, expandExplorerPath, explorerRow, explorerTree } from './fixtures/explorer-tree.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { backendReady, closeDocumentButton, connectDialogWindow, documentCrumbs, documentFactValues, documentFrame, documentHeader, documentBanner, documentStaleBadge, documentState, documentSubtitle, documentTab, documentTabs, frameSection, gridCell, gridPart, localGrid, localGridFrame, menuItemNames, part, quickInputRows, sectionColumn, sectionList, selectOpenDocument, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
@@ -263,7 +263,7 @@ try {
   await expect(cloneButton).toBeFocused()
   // From Object Explorer's menu with the document already open, the form has focus too, not the document's own first control.
   const opensFocused = async (path, item, title, form) => {
-    await menuOn(path, item)
+    await chooseExplorerMenuItem(page, path, item)
     const panel = frame(title).getByRole('group', { name: form, exact: true })
     await expect(panel.getByRole('textbox').first()).toBeFocused()
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
@@ -273,9 +273,9 @@ try {
   }
   await opensFocused([...finance, 'Environments', 'Test'], 'Clone Environment…', 'Test', 'Clone environment')
   await opensFocused(finance, 'New Environment…', 'Finance', 'New environment')
-  await menuOn(finance.slice(0, -1), 'Properties')
+  await chooseExplorerMenuItem(page, catalog, 'Properties')
   await expect(frame('SSISDB').getByRole('button', { name: 'New folder…', exact: true })).toBeEnabled()
-  await opensFocused(finance.slice(0, -1), 'New Folder…', 'SSISDB', 'New folder')
+  await opensFocused(catalog, 'New Folder…', 'SSISDB', 'New folder')
   await closeDocumentButton(page, 'Catalog Properties - SSISDB').click()
   console.log('SSIS checks: Enter on a package and a double-click on an environment open their Properties.')
 
