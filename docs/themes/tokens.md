@@ -118,7 +118,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `shadow` | Shadows. | `#00000085` | `#10182824` |
 | `backdrop` | Modal scrim. | `#0a0c10b3` | `#1c1f2652` |
 
-## Color keys (361)
+## Color keys (367)
 
 ### Query hints
 
@@ -355,6 +355,12 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `editorBracketHighlight.foreground5` | VS Code | `@editorBracketHighlight.foreground2` | `#cd9ff0` | `#8338b4` | Brackets four levels in. |
 | `editorBracketHighlight.foreground6` | VS Code | `@editorBracketHighlight.foreground3` | `#74b4ef` | `#1d68ad` | Brackets five levels in. |
 | `editorBracketHighlight.unexpectedBracket.foreground` | VS Code | `$error` | `#f39a9a` | `#b42229` | A closing bracket without a matching opening one. |
+| `diffEditor.insertedLineBackground` | VS Code | `$green/4` | `#6fbf8a0a` | `#2e7d4f0a` | An added or changed line on the new side of a text comparison. Faint, so comments stay readable on it. |
+| `diffEditor.insertedTextBackground` | VS Code | `$green/6` | `#6fbf8a0f` | `#2e7d4f0f` | Added text in a text comparison, over the tint of its line. |
+| `diffEditor.removedLineBackground` | VS Code | `$red/4` | `#e667670a` | `#c42b3c0a` | A removed or changed line on the old side of a text comparison. Faint, as the added tint is. |
+| `diffEditor.removedTextBackground` | VS Code | `$red/6` | `#e667670f` | `#c42b3c0f` | Removed text in a text comparison, over the tint of its line. |
+| `diffEditorOverview.insertedForeground` | VS Code | `$success` | `#74d19c` | `#146f3b` | Added lines in the overview ruler of a text comparison, and the mark where text was added between two characters. |
+| `diffEditorOverview.removedForeground` | VS Code | `$error` | `#f39a9a` | `#b42229` | Removed lines in the overview ruler of a text comparison, and the mark where text was removed between two characters. |
 | `editorWidget.background` | VS Code | `$overlay` | `#1d2026` | `#ffffff` | Dialogs and editor widgets such as find, suggest, and hover. |
 | `editorWidget.foreground` | VS Code | `$text` | `#d9dce3` | `#1c1f26` | Text of dialogs and editor widgets. |
 | `editorWidget.border` | VS Code | Dark `$controlBorder`, Light `$borderStrong` | `#3a404d` | `#d4d8df` | Border of dialogs and editor widgets. |

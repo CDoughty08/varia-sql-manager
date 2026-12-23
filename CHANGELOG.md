@@ -15,6 +15,8 @@
 - **Colors that mean one thing:** SSIS Studio shows up-to-date blueprints in green and errors in red. Succeeded runs have the same color in SQL Server Agent and SSIS history. A short query keeps its syntax colors while the theme changes.
 - **Buttons in the same order everywhere:** The button that does the work comes first and **Cancel**, **Close** or **Back** comes last, now also in SSIS Studio, the SSIS Catalog editors, SQL formatting, query history and the results popovers.
 - **Chosen colors are clear:** The connection and solution color pickers mark the chosen color with a check mark, so it no longer looks like the focused one. The gray default swatch now shows the gray it stands for.
+- **Readable text comparisons:** Comparing scripts, job steps, query history entries and SSIS code now uses the same green and red as comparing results, in soft tints that keep comments and keywords easy to read. Colored signs in the margin, and a bar when the two sides are next to each other, show which lines were added or removed. Themes can set these colors.
+- **One look for the chosen card in Options:** **Remote Execution Host** marks the chosen mode the way the color theme and tab style cards do, and a chosen card keeps its color when you point at it.
 - **One look for headings and expanders:** Headings inside pages use one style instead of capitals on some pages only, and sections that open and close, such as **Error details** and connection folders, have Varia's chevron.
 - **One spelling:** Messages, statuses and labels now say **Canceled**, **color** and **gray** throughout, and actions that open or wait for something end with a proper ellipsis.
 

@@ -731,7 +731,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .options-theme-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--varia-space-2); margin-top: var(--varia-space-2); }
 .options-theme-card { display: flex; align-items: center; gap: 10px; padding: 8px 10px; text-align: left; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); }
 .options-theme-card:hover { background: var(--varia-list-hoverBackground); border-color: var(--varia-widget-border); }
-.options-theme-card[aria-checked="true"] { border-color: var(--varia-chip-activeBorder); background: var(--varia-chip-activeBackground); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); transition: none; }
+.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .ssis-rhost-mode-card.is-selected { border-color: var(--varia-chip-activeBorder); background: var(--varia-chip-activeBackground); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); transition: none; }
+button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .ssis-rhost-mode-card.is-selected):hover:not(:disabled) { background: var(--varia-chip-activeBackground); color: var(--varia-foreground); }
 .options-theme-card:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .options-theme-preview { flex: none; width: 42px; height: 28px; display: flex; overflow: hidden; border-radius: var(--varia-radius-sm); border: 1px solid var(--swatch-line, var(--varia-panel-border)); background: var(--swatch-bg, var(--varia-editor-background)); }
 .options-theme-rail { flex: none; width: 12px; background: var(--swatch-side, var(--varia-sideBar-background)); border-right: 1px solid var(--swatch-line, var(--varia-panel-border)); }
@@ -888,7 +889,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 @media (forced-colors: active) {
   .options-pages [aria-selected="true"], .options-row[data-focused], .options-form-row[data-focused] { outline: 1px solid CanvasText; outline-offset: -1px; }
   .options-row-dot, .options-pages [role="treeitem"][data-modified]::before { background: CanvasText; forced-color-adjust: none; }
-  .options-theme-card[aria-checked="true"] { border-color: Highlight; outline: 1px solid Highlight; outline-offset: -1px; }
+  .options-theme-card[aria-checked="true"], .ssis-rhost-mode-card.is-selected { border-color: Highlight; outline: 1px solid Highlight; outline-offset: -1px; }
   .options-row:not([data-parent]):has(:disabled) .options-row-name, .options-row :disabled:not(.ui-field), .options-form-row[data-disabled] { color: GrayText; }
   .options-dialog mark { color: Highlight; }
 }
@@ -12385,13 +12386,8 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
   color: var(--varia-foreground);
   cursor: pointer;
 }
-.ssis-rhost-mode-card:hover:not(:disabled) {
+.ssis-rhost-mode-card:hover:not(:disabled, .is-selected) {
   border-color: var(--varia-focusBorder);
-}
-.ssis-rhost-mode-card.is-selected {
-  border-color: var(--varia-focusBorder);
-  background: var(--varia-list-activeSelectionBackground);
-  color: var(--varia-list-activeSelectionForeground);
 }
 .ssis-rhost-mode-head {
   display: flex;
@@ -12404,9 +12400,6 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
   font-size: var(--varia-size-xs);
   color: var(--varia-descriptionForeground);
   line-height: 1.4;
-}
-.ssis-rhost-mode-card.is-selected p {
-  color: var(--varia-list-activeSelectionForeground);
 }
 .ssis-rhost-policy-grid {
   display: grid;
@@ -14147,8 +14140,7 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .tab-studio-sec-actions { display: flex; align-items: center; gap: var(--varia-space-2); margin-left: auto; }
 .tab-style-gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-1); }
 .tab-style-card { display: flex; flex-direction: column; align-items: stretch; gap: var(--varia-space-1); padding: 6px var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); text-align: left; white-space: normal; }
-.tab-style-card:hover:not(:disabled) { border-color: var(--varia-widget-border); background: var(--varia-list-hoverBackground); color: var(--varia-foreground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease), border-color var(--varia-motion-fast) var(--varia-motion-ease); }
-.tab-style-card.is-active { border-color: var(--varia-chip-activeBorder); background: var(--varia-chip-activeBackground); box-shadow: 0 0 0 1px var(--varia-chip-activeBorder); transition: none; }
+.tab-style-card:hover:not(:disabled, .is-active) { border-color: var(--varia-widget-border); background: var(--varia-list-hoverBackground); color: var(--varia-foreground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease), border-color var(--varia-motion-fast) var(--varia-motion-ease); }
 .tab-style-card:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .tab-style-card.is-span-2 { grid-column: span 2; }
 .tab-style-card-top { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-1); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-settings-headerForeground); }
@@ -14192,7 +14184,7 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .tab-studio-hex-input { width: 88px; font-family: var(--varia-font-mono); }
 @media (max-width: 760px) { .tab-studio-split-grid { grid-template-columns: 1fr; } .tab-studio-split-group + .tab-studio-split-group { border-left: 0; border-top: 1px solid var(--varia-editorGroup-border); } }
 @media (forced-colors: active) {
-  .tab-style-card.is-active { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .tab-style-card.is-active, button.tab-style-card.is-active:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
   .tab-style-card.is-active .tab-style-card-top, .tab-style-card.is-active .tab-style-card-sub { color: HighlightText; }
   .tab-studio-live-dot { forced-color-adjust: none; background: CanvasText; }
 }
@@ -14218,6 +14210,18 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .object-diff-body { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; position: relative; overflow: clip; }
 .object-diff-editor-slot { flex: 1; min-height: 0; min-width: 0; position: relative; overflow: clip; }
 .object-diff-monaco-host { position: absolute; inset: 0; }
+/* Text comparisons. The tints of added and removed lines are faint, so that comments stay readable on them. The kind also
+   shows in the + and - signs, in a bar in the margin as in a results comparison (side by side only: inline, the two margins
+   sit next to each other), and in a thin mark where text went in or out between two characters. A tinted line keeps the current line's highlight in the margin alone. */
+.monaco-diff-editor .view-overlays > div:has(> .line-insert, > .line-delete) > .current-line { background: none; }
+@media (forced-colors: none) {
+  .monaco-diff-editor .insert-sign { color: var(--varia-diffEditorOverview-insertedForeground); }
+  .monaco-diff-editor .delete-sign { color: var(--varia-diffEditorOverview-removedForeground); }
+  .monaco-diff-editor.side-by-side .gutter-insert { box-shadow: inset 3px 0 0 var(--varia-diffEditorOverview-insertedForeground); }
+  .monaco-diff-editor.side-by-side .gutter-delete { box-shadow: inset 3px 0 0 var(--varia-diffEditorOverview-removedForeground); }
+  .monaco-diff-editor .monaco-editor .char-insert.diff-range-empty { border-left: 2px solid var(--varia-diffEditorOverview-insertedForeground); }
+  .monaco-diff-editor .monaco-editor .char-delete.diff-range-empty { border-left: 2px solid var(--varia-diffEditorOverview-removedForeground); }
+}
 .object-diff-empty { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: var(--varia-space-4); overflow: auto; }
 @media (forced-colors: active) {
   .object-diff-btn-active { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }

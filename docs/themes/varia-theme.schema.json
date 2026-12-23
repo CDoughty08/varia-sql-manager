@@ -1576,6 +1576,36 @@
           "description": "(VS Code) A closing bracket without a matching opening one. Default $error (Dark #f39a9a, Light #b42229).",
           "markdownDescription": "(VS Code) A closing bracket without a matching opening one. Default `$error` (Dark `#f39a9a`, Light `#b42229`)."
         },
+        "diffEditor.insertedLineBackground": {
+          "$ref": "#/definitions/value",
+          "description": "(VS Code) An added or changed line on the new side of a text comparison. Faint, so comments stay readable on it. Default $green/4 (Dark #6fbf8a0a, Light #2e7d4f0a).",
+          "markdownDescription": "(VS Code) An added or changed line on the new side of a text comparison. Faint, so comments stay readable on it. Default `$green/4` (Dark `#6fbf8a0a`, Light `#2e7d4f0a`)."
+        },
+        "diffEditor.insertedTextBackground": {
+          "$ref": "#/definitions/value",
+          "description": "(VS Code) Added text in a text comparison, over the tint of its line. Default $green/6 (Dark #6fbf8a0f, Light #2e7d4f0f).",
+          "markdownDescription": "(VS Code) Added text in a text comparison, over the tint of its line. Default `$green/6` (Dark `#6fbf8a0f`, Light `#2e7d4f0f`)."
+        },
+        "diffEditor.removedLineBackground": {
+          "$ref": "#/definitions/value",
+          "description": "(VS Code) A removed or changed line on the old side of a text comparison. Faint, as the added tint is. Default $red/4 (Dark #e667670a, Light #c42b3c0a).",
+          "markdownDescription": "(VS Code) A removed or changed line on the old side of a text comparison. Faint, as the added tint is. Default `$red/4` (Dark `#e667670a`, Light `#c42b3c0a`)."
+        },
+        "diffEditor.removedTextBackground": {
+          "$ref": "#/definitions/value",
+          "description": "(VS Code) Removed text in a text comparison, over the tint of its line. Default $red/6 (Dark #e667670f, Light #c42b3c0f).",
+          "markdownDescription": "(VS Code) Removed text in a text comparison, over the tint of its line. Default `$red/6` (Dark `#e667670f`, Light `#c42b3c0f`)."
+        },
+        "diffEditorOverview.insertedForeground": {
+          "$ref": "#/definitions/value",
+          "description": "(VS Code) Added lines in the overview ruler of a text comparison, and the mark where text was added between two characters. Default $success (Dark #74d19c, Light #146f3b).",
+          "markdownDescription": "(VS Code) Added lines in the overview ruler of a text comparison, and the mark where text was added between two characters. Default `$success` (Dark `#74d19c`, Light `#146f3b`)."
+        },
+        "diffEditorOverview.removedForeground": {
+          "$ref": "#/definitions/value",
+          "description": "(VS Code) Removed lines in the overview ruler of a text comparison, and the mark where text was removed between two characters. Default $error (Dark #f39a9a, Light #b42229).",
+          "markdownDescription": "(VS Code) Removed lines in the overview ruler of a text comparison, and the mark where text was removed between two characters. Default `$error` (Dark `#f39a9a`, Light `#b42229`)."
+        },
         "editorWidget.background": {
           "$ref": "#/definitions/value",
           "description": "(VS Code) Dialogs and editor widgets such as find, suggest, and hover. Default $overlay (Dark #1d2026, Light #ffffff).",

@@ -115,6 +115,18 @@ describe('shared control styles', () => {
     expect(chosen.flatMap(({ declarations }) => declarations).filter(({ value }) => /focusBorder|Highlight/.test(value))).toEqual([])
   })
 
+  it('draws the chosen card of Options and SSIS Studio in one style, also while hovered', () => {
+    const cards = ['.options-theme-card[aria-checked="true"]', '.tab-style-card.is-active', '.ssis-rhost-mode-card.is-selected']
+    const styled = base.filter(({ selector }) => cards.some(card => selector.includes(card)) && !/tab-style-card-(?:top|sub)/.test(selector))
+    expect(styled.map(({ selector }) => selector)).toEqual([cards.join(', '), `button:is(${cards.join(', ')}):hover:not(:disabled)`])
+    expect(value(cards.join(', '), 'box-shadow')).toBe('inset 0 0 0 1px var(--varia-chip-activeBorder)')
+    for (const { declarations } of styled) expect(declarations).toContainEqual({ property: 'background', value: 'var(--varia-chip-activeBackground)' })
+  })
+
+  it('lets no current-line highlight add to the tint of an added or removed line', () => {
+    expect(value('.monaco-diff-editor .view-overlays > div:has(> .line-insert, > .line-delete) > .current-line', 'background')).toBe('none')
+  })
+
   it('leaves the Messages text to the editor\'s high-contrast colors in forced colors', () => {
     const colored = rules.filter(({ selector, declarations }) => selector.includes('.messages-monaco .monaco-editor') && declarations.some(({ property }) => /^(?:background-)?color$/.test(property)))
     expect(colored.length).toBeGreaterThan(0)
