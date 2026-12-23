@@ -605,10 +605,10 @@ try {
   const presets = form.getByRole('button', { name: 'Presets', exact: true }), saved = page.getByRole('dialog', { name: 'Parameter presets', exact: true })
   await presets.click()
   const gap = async () => { const button = await presets.boundingBox(); return Math.round((await saved.boundingBox()).y - button.y - button.height) }
-  const resting = [await gap(), (await presets.boundingBox()).y]
+  const before = [await gap(), (await presets.boundingBox()).y]
   const settings = form.getByLabel('Package settings', { exact: true })
   await settings.evaluate(element => { element.scrollTop = 12 })
-  await expect.poll(async () => [await gap(), (await presets.boundingBox()).y]).toEqual([resting[0], resting[1] - 12])
+  await expect.poll(async () => [await gap(), (await presets.boundingBox()).y]).toEqual([before[0], before[1] - 12])
   await settings.evaluate(element => { element.scrollTop = element.scrollHeight })
   await expect(saved).toHaveCount(0)
   await form.getByRole('tab', { name: 'Advanced', exact: true }).click()
