@@ -44,6 +44,10 @@ export interface FilteredProjectEntry {
   readonly paramsMatches: boolean
 }
 
+/**
+ * Every row ends in `.ssis-tree-badges`. Actions shown only on hover, focus or selection go into its `.ssis-tree-acts`,
+ * which lies over the end of the name beside the badges, so it costs no width at rest and moves no badge.
+ */
 export function TreeIndent({ depth }: { readonly depth: number }) {
   if (depth <= 0) return null
   return <span className="ssis-tree-indent" style={{ width: `${depth * 16}px` }} aria-hidden="true" />
@@ -155,6 +159,7 @@ export function ProjectTreeGroup({
   onUnloadProject,
   onUnlockProject,
   onTrustWorkspace,
+  onOpenNode,
   onOpenPackage,
   onOpenScript
 }: {
@@ -172,6 +177,7 @@ export function ProjectTreeGroup({
   readonly onUnloadProject: (projectId: string) => void
   readonly onUnlockProject: (projectId: string) => void
   readonly onTrustWorkspace: (target?: string | { readonly projectId?: string; readonly solutionId?: string }) => void
+  readonly onOpenNode?: (key: string) => void
   readonly onOpenPackage?: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
   readonly onOpenScript?: (projectId: string, script: SsisScriptNode) => void
 }) {
@@ -219,6 +225,18 @@ export function ProjectTreeGroup({
       <span className="ssis-tree-lbl">{project.name}</span>
 
       <span className="ssis-tree-badges">
+        {(isLoaded || isLocked) && <span className="ssis-tree-acts">
+          <button
+            type="button"
+            className="ui-button icon-button"
+            title="Unload Project"
+            aria-label={`Unload ${project.name}`}
+            disabled={busy}
+            onClick={event => { event.stopPropagation(); onUnloadProject(project.id) }}
+          >
+            <Icon name="circle-slash" />
+          </button>
+        </span>}
         {project.startup && !isUnloaded && <span className="ssis-tree-pill is-startup" title="Startup Project">Startup</span>}
         {project.vaultUnlocked && isLoaded && <span className="ssis-tree-pill is-vault" title="Unlocked via Varia encrypted credential storage (OS credential store)">
           <Icon name="key" />
@@ -237,11 +255,12 @@ export function ProjectTreeGroup({
         {isLocked && <button
           type="button"
           className="ssis-inline-pill is-accent"
+          title="Unlock Project…"
+          aria-label={`Unlock ${project.name}`}
           disabled={busy}
           onClick={event => { event.stopPropagation(); onUnlockProject(project.id) }}
         >
           <Icon name="unlock" />
-          <span>Unlock</span>
         </button>}
         {isUnloaded && <button
           type="button"
@@ -250,15 +269,6 @@ export function ProjectTreeGroup({
           onClick={event => { event.stopPropagation(); onLoadProject(project.id) }}
         >
           <span>Load</span>
-        </button>}
-        {(isLoaded || isLocked) && <button
-          type="button"
-          className="ssis-inline-pill is-hover-only"
-          title="Unload Project"
-          disabled={busy}
-          onClick={event => { event.stopPropagation(); onUnloadProject(project.id) }}
-        >
-          <span>Unload</span>
         </button>}
       </span>
     </div>
@@ -275,6 +285,7 @@ export function ProjectTreeGroup({
         data-ssis-project-id={project.id}
         data-ssis-relative-path={projectParamsRelativePath(project.relativePath)}
         onClick={() => onSelectNode(`params:${project.id}`)}
+        onDoubleClick={() => onOpenNode?.(`params:${project.id}`)}
       >
         <TreeIndent depth={baseDepth + 1} />
         <span className="ssis-tree-tw" aria-hidden="true" />
@@ -316,6 +327,7 @@ export function ProjectTreeGroup({
             data-ssis-connection-id={conn.id}
             title={`${conn.name} (${conn.creationName})`}
             onClick={() => onSelectNode(key)}
+            onDoubleClick={() => onOpenNode?.(key)}
           >
             <TreeIndent depth={baseDepth + 2} />
             <span className="ssis-tree-tw" aria-hidden="true" />
@@ -407,14 +419,20 @@ export function ProjectTreeGroup({
             <span className="ssis-tree-tw" aria-hidden="true" />
             <span className="ssis-tree-ico" aria-hidden="true"><Icon name={linked ? 'link' : 'ssis-script'} /></span>
             <span className="ssis-tree-lbl">{script.name}</span>
-            {linked && <span className="ssis-tree-tag is-linked-tag" title="Linked shared script">Linked</span>}
-            {onOpenScript && <button
-              type="button"
-              className="ssis-inline-pill is-hover-only"
-              onClick={ev => { ev.stopPropagation(); onOpenScript(project.id, script) }}
-            >
-              <span>Edit</span>
-            </button>}
+            <span className="ssis-tree-badges">
+              {onOpenScript && <span className="ssis-tree-acts">
+                <button
+                  type="button"
+                  className="ui-button icon-button"
+                  title="Edit Script"
+                  aria-label={`Edit ${script.name}`}
+                  onClick={ev => { ev.stopPropagation(); onOpenScript(project.id, script) }}
+                >
+                  <Icon name="edit" />
+                </button>
+              </span>}
+              {linked && <span className="ssis-tree-tag is-linked-tag" title="Linked shared script">Linked</span>}
+            </span>
           </div>
         })}
       </>}

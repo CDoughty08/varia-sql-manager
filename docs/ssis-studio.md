@@ -84,7 +84,7 @@ Every newly opened solution, project, or standalone package starts in **Restrict
 | Local (`.NET` / Windows), Remote Windows & Hybrid Execution, Data Viewers, Validate & WinForms | Blocked | Allowed |
 | Install/Pin `.varia-ssis-pkg.zip` Plugins, Load Plugin DLLs & Probe `externalTools` | Blocked (static view only) | Allowed |
 
-Trust is stored per **exact canonical folder path** and is never inherited by parent folders or newly referenced external sibling projects. Click **Trust Folder** on the workspace banner (or **Revoke Folder Trust** from Solution Explorer's context menu) to change trust at any time.
+Trust is stored per **exact canonical folder path** and is never inherited by parent folders or newly referenced external sibling projects. Click **Trust Folder** on the workspace banner (or **Revoke Folder Trust** from Solution Explorer's context menu) to change trust at any time. Trusting always asks first, naming the folder, with **Cancel** as the default answer. Once a folder is trusted, connection tests that were refused in Restricted Mode show as untested again.
 
 ---
 
@@ -131,11 +131,11 @@ Double-clicking a task, precedence constraint, or Data Flow component (or clicki
 The docked **Properties** pane inspects and edits properties across projects, packages, executables, precedence constraints, event handlers, Data Flow components and paths, and connection managers through one shared property grid:
 
 - **Docking & Data Flow coexistence:** On fresh layouts and **Reset Window Layout**, **Properties** opens docked on the right at 332 px (existing saved layouts stay unchanged). Open or focus it anytime with **F4**, **Alt+Enter** (outside Monaco and text inputs), the toolbar **Properties** toggle, **Window › Properties**, or the **Properties** item in Solution Explorer and canvas context menus. On Data Flow tabs, **Properties** and **Column Lineage** share the right dock as tabs (**Window › Column Lineage**) and can be dragged apart, split side by side, or popped out into separate OS windows.
-- **Single-click selection sync:** Single-clicking selects what the pane inspects, while double-clicking continues to open the rich editor:
+- **Single-click selection sync:** Single-clicking selects what the pane inspects and never opens a tab; double-clicking opens the rich editor:
   - **Control Flow:** empty canvas background inspects the active package; clicking a task, container, or precedence constraint inspects that item; **Ctrl+Click** multi-selects tasks or containers to edit common properties together (showing `(Multiple values)` where values differ) as a single undoable step.
   - **Event Handlers:** empty canvas background inspects the active event handler; clicking an executable or constraint inspects it.
   - **Data Flow:** empty canvas background inspects the parent Data Flow Task; clicking a component or path inspects that item.
-  - **Solution Explorer & Connection Managers Tray:** clicking a project (`.dtproj`), package (`.dtsx` — bound live when open in a designer, otherwise read from disk), connection manager (`.conmgr`), or Connection Managers Tray row inspects it immediately.
+  - **Solution Explorer & Connection Managers Tray:** clicking a project (`.dtproj`), package (`.dtsx` — bound live when open in a designer, otherwise read from disk), connection manager (`.conmgr`), or Connection Managers Tray row inspects it immediately. Double-click a package, script, connection manager or `Project.params`, or press **Enter** on it, to open its tab; a folder only expands or collapses.
 - **Navigation, filtering & expressions:** Switch targets from the **Object Picker** dropdown or **Pin** the current target while clicking elsewhere. Switch between **Categorized** and **A–Z** views, filter by search text or the **All / Modified / fx** chips, reset non-default values back to defaults, bind expression-capable properties through the inline **fx** trigger into the Expression Editor, add or edit lossless custom XML attributes where supported, and inspect XML keys, defaults, and help text in the collapsible description box.
 - **Persistence & dirty guard:** Edits on targets belonging to an open package apply live to the designer's Undo/Redo stack (`Ctrl+Z` / `Ctrl+Y`) and save with `Ctrl+S`; a package open in a designer is always edited through the designer rather than overwritten directly on disk. Disk-backed targets (`.dtproj`, `.conmgr`, and closed `.dtsx` files) buffer edits with an explicit **Save / Revert** footer and dirty close/switch guard.
 - **Project `ProtectionLevel` cascade:** Upgrading a project's `ProtectionLevel` to a password-encrypted mode (`EncryptSensitiveWithPassword` or `EncryptAllWithPassword`) prompts for a write-only password (with optional OS Vault storage) and cascades the protection change consistently across member packages, connection managers, and `Project.params`.
@@ -153,7 +153,7 @@ Every editor of a package (designer, Data Flow, Variables, Properties and connec
 ## Project Parameters, Scoped Variables & Expression Editor
 
 - **`Project.params` tab:** Manage project-level parameters (`$Project::*`), data types, Required flags, and simulated `SSISDB` environment override previews in a responsive proportional grid whose name, value, and description inputs expand across wide viewports. The toolbar's **Protection Level** pill opens **Project Properties** as the single place to view or change `.dtproj` security settings. Sensitive parameters (`SSIS:Sensitive="1"`) display as **Masked (has value)**; decrypted values are never sent from the backend to the UI, and edits travel strictly through write-only secret slots.
-- **Scoped Package Variables dock:** Filter by Package, Container, or Data Flow scope, toggle read-only `System::` variables, inspect live evaluated previews, and launch the Expression Editor on any variable via its inline **fx** button.
+- **Scoped Package Variables dock:** Shows the variables of the package whose tab is active. With unsaved edits it stays on its package, highlights the package's name, and moves on once you save or discard them. Filter by Package, Container, or Data Flow scope, toggle read-only `System::` variables, inspect live evaluated previews, and launch the Expression Editor on any variable via its inline **fx** button.
 - **Re-Imagined Expression Editor:** Opens in a resizable, maximizable OS dialog window with syntax-highlighted SSIS expression input, **live evaluation on keystroke** via `Varia.Ssis.Core`, clickable error/warning diagnostics, an **Interactive Test Overrides** sandbox (including forced `NULL` propagation checks), and a searchable 3-column double-click picker for variables/parameters, functions, and `DT_*` type casts.
 
 ---
@@ -164,7 +164,7 @@ The bottom **Connection Managers Tray** and full **Connection Managers** tab man
 
 - **Write-only credentials:** Passwords are never displayed back in the UI and travel only over write-only secret slots.
 - **Parameterized `fx` expressions:** Click **Expr** / **Add Expression** to bind `ConnectionString`, `ServerName`, `InitialCatalog`, and other properties using the SSIS Expression Editor.
-- **Test Connection (Trusted Mode):** Tests SQL Server connections cross-platform via `Microsoft.Data.SqlClient` and non-SQL Windows OLE DB/custom providers via `Varia.SsisHost`.
+- **Test Connection (Trusted Mode):** Unavailable, in the menu too, until the folder is trusted. Tests SQL Server connections cross-platform via `Microsoft.Data.SqlClient` and non-SQL Windows OLE DB/custom providers via `Varia.SsisHost`.
 - **Open in SQL Workbench:** One click jumps straight to SQL Workbench using a matching saved Varia connection without exposing connection passwords to the renderer.
 
 ---

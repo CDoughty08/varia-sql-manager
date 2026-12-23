@@ -7020,8 +7020,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 /* 22px Tree Rows with 16px Vertical Tree Guides (matches Object Explorer .oe-indent) */
 .ssis-tree-scroll { flex: 1; min-height: 0; overflow: auto; padding: 3px 0 8px; }
 .ssis-tree-row { position: relative; height: 22px; display: flex; align-items: center; gap: 4px; padding-right: 6px; font-size: var(--varia-size-sm); color: var(--varia-foreground); cursor: pointer; white-space: nowrap; user-select: none; }
-.ssis-tree-row:hover { background: var(--varia-list-hoverBackground); }
-.ssis-tree-row.is-selected { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
+.ssis-tree-row:hover { --ssis-row-background: var(--varia-list-hoverBackground); background: var(--ssis-row-background); }
+.ssis-tree-row.is-selected { --ssis-row-background: var(--varia-list-activeSelectionBackground); background: var(--ssis-row-background); color: var(--varia-list-activeSelectionForeground); }
 .ssis-tree-indent { flex: none; align-self: stretch; background-image: repeating-linear-gradient(to right, transparent 0, transparent 15px, var(--varia-tree-indentGuidesStroke) 15px, var(--varia-tree-indentGuidesStroke) 16px); }
 .ssis-tree-tw { width: 16px; height: 16px; display: grid; place-items: center; flex: none; color: var(--varia-descriptionForeground); margin-left: 4px; }
 .ssis-tree-ico { width: 16px; height: 16px; display: grid; place-items: center; flex: none; color: var(--varia-icon-foreground); }
@@ -7029,12 +7029,16 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-tree-ico.state-locked { color: var(--varia-warningForeground); }
 .ssis-tree-ico.state-error { color: var(--varia-errorForeground); }
 .ssis-tree-ico.state-unloaded { color: var(--varia-disabledForeground); }
-.ssis-tree-lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ssis-tree-lbl { flex: 1; min-width: 40px; overflow: hidden; text-overflow: ellipsis; }
 .ssis-project-row.is-startup > .ssis-tree-lbl { font-weight: 700; color: var(--varia-settings-headerForeground); }
 .ssis-project-row.is-unloaded > .ssis-tree-lbl { font-style: italic; color: var(--varia-disabledForeground); }
 .ssis-tree-meta { margin-left: auto; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; padding-left: 6px; flex: none; }
 .ssis-tree-tag { display: inline-flex; align-items: center; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); padding: 0 4px; border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); margin-left: 4px; flex: none; }
-.ssis-tree-badges { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; padding-left: 4px; flex: none; }
+.ssis-tree-badges { position: relative; align-self: stretch; display: inline-flex; align-items: center; gap: 3px; margin-left: auto; flex: none; }
+/* Lies over the end of the name, beside the badges: no width at rest, and no badge moves when it appears. */
+.ssis-tree-acts { position: absolute; top: 0; bottom: 0; right: 100%; display: inline-flex; align-items: center; gap: 2px; padding: 0 3px 0 4px; visibility: hidden; background: linear-gradient(var(--ssis-row-background, transparent), var(--ssis-row-background, transparent)), var(--varia-sideBar-background); }
+.ssis-tree-acts > .icon-button { width: 20px; height: 20px; padding: 0; flex: none; }
+.ssis-tree-row:hover .ssis-tree-acts, .ssis-tree-row:focus-within .ssis-tree-acts, .ssis-tree-row.is-selected .ssis-tree-acts { visibility: visible; }
 .ssis-tree-pill { display: inline-flex; align-items: center; gap: 3px; height: 16px; padding: 0 5px; border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); line-height: 16px; font-weight: 600; flex: none; }
 .ssis-tree-pill.is-startup { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); }
 .ssis-tree-pill.is-vault { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
@@ -7044,8 +7048,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-inline-pill.is-accent:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); }
 .ssis-inline-pill.is-warn { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .ssis-inline-pill.is-neutral { background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); border-color: var(--varia-button-border); }
-.ssis-inline-pill.is-hover-only { opacity: 0; visibility: hidden; pointer-events: none; background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); border-color: var(--varia-button-border); }
-.ssis-tree-row:hover .ssis-inline-pill.is-hover-only, .ssis-tree-row:focus-within .ssis-inline-pill.is-hover-only, .ssis-tree-row.is-selected .ssis-inline-pill.is-hover-only { opacity: 1; visibility: visible; pointer-events: auto; }
 
 .ssis-explorer-body { flex: 1; min-height: 0; overflow: auto; padding: var(--varia-space-3); display: flex; flex-direction: column; gap: var(--varia-space-3); }
 .ssis-empty-card { padding: var(--varia-space-3); border-radius: var(--varia-radius-lg); background: var(--varia-tile-background); border: 1px dashed var(--varia-editorWidget-border); display: flex; flex-direction: column; gap: var(--varia-space-2); }
@@ -7413,8 +7415,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-binding-status { display: inline-flex; align-items: center; gap: 5px; color: var(--varia-statusPill-successForeground); }
 .ssis-binding-status.is-error { color: var(--varia-errorForeground); }
 .ssis-shared-scripts-group { border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); padding-bottom: 4px; margin-bottom: 4px; }
-.ssis-shared-script-row .ssis-inline-pill.is-hover-only { opacity: 0; visibility: hidden; pointer-events: none; }
-.ssis-shared-script-row:hover .ssis-inline-pill.is-hover-only, .ssis-shared-script-row:focus-within .ssis-inline-pill.is-hover-only, .ssis-shared-script-row.is-selected .ssis-inline-pill.is-hover-only { opacity: 1; visibility: visible; pointer-events: auto; }
 .ssis-tree-ico.is-shared-folder, .ssis-tree-ico.is-shared-script { color: var(--varia-focusBorder); }
 .ssis-tree-pill.is-shared-usage { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
 .ssis-tree-tag.is-linked-tag { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
@@ -7512,7 +7512,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-dock-bar { min-height: 32px; padding: 3px var(--varia-space-3); }
 .ssis-dock-title-group { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-settings-headerForeground); font-size: var(--varia-size-sm); flex: none; }
 .ssis-dock-title { font-weight: 600; white-space: nowrap; }
-.ssis-dock-pkg-name { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; }
+.ssis-dock-pkg-name { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); font-weight: 600; white-space: nowrap; }
 .ssis-toolbar-sep { width: 1px; height: 18px; background: var(--varia-toolbar-separatorBackground); flex: none; }
 .ssis-toolbar-grow { flex: 1; min-width: 6px; }
 .ssis-toolbar-field { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; flex: none; }
@@ -8822,18 +8822,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   padding-bottom: 4px;
   margin-bottom: 4px;
 }
-.ssis-blueprint-row .is-hover-only {
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-}
-.ssis-blueprint-row:hover .is-hover-only,
-.ssis-blueprint-row:focus-within .is-hover-only,
-.ssis-blueprint-row.is-selected .is-hover-only {
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-}
 .ssis-tree-ico.is-blueprint-folder,
 .ssis-tree-ico.is-blueprint-item {
   color: var(--varia-focusBorder);
@@ -8845,11 +8833,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-tree-pill.is-bp-df {
   background: var(--varia-statusPill-okBackground, var(--varia-statusPill-runningBackground));
   color: var(--varia-statusPill-okForeground, var(--varia-successForeground));
-}
-.ssis-bp-del-btn {
-  width: 20px;
-  height: 20px;
-  padding: 0;
 }
 
 .ssis-bp-backdrop {
@@ -13642,7 +13625,8 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
   color: var(--varia-settings-headerForeground);
 }
 .ssis-sol-root-row.is-active-solution:not(.is-selected) {
-  background: var(--varia-list-inactiveSelectionBackground);
+  --ssis-row-background: var(--varia-list-inactiveSelectionBackground);
+  background: var(--ssis-row-background);
 }
 .ssis-sol-trust-ico {
   display: grid;
@@ -13659,18 +13643,6 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
   height: 20px;
   padding: 0;
   flex: none;
-}
-.ssis-sol-root-act.is-hover-only {
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-}
-.ssis-sol-root-row:hover .ssis-sol-root-act.is-hover-only,
-.ssis-sol-root-row:focus-within .ssis-sol-root-act.is-hover-only,
-.ssis-sol-root-row.is-selected .ssis-sol-root-act.is-hover-only {
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
 }
 
 .ssis-status-solution {

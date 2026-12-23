@@ -56,6 +56,20 @@ export default function SolutionRootHeader({
   const iconName = workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-package' : 'ssis-solution'
   const solId = workspace.solutionId
 
+  const favoriteButton = solId && onToggleFavorite ? <button
+    type="button"
+    className={`ui-button icon-button ssis-sol-root-act${workspace.favorite ? ' is-starred' : ''}`}
+    title={workspace.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
+    aria-label={workspace.favorite ? `Remove ${displayName} from Favorites` : `Add ${displayName} to Favorites`}
+    disabled={busy}
+    onClick={event => {
+      event.stopPropagation()
+      onToggleFavorite({ solutionId: solId, favorite: !workspace.favorite })
+    }}
+  >
+    <Icon name={workspace.favorite ? 'star-full' : 'star-empty'} />
+  </button> : null
+
   return <div
     className={`ssis-tree-row ssis-sol-root-row${selected ? ' is-selected' : ''}${active && multiRoot ? ' is-active-solution' : ''}${accent ? ' has-accent' : ''}`}
     style={accent ? ({ '--ssis-sol-accent': accent } as React.CSSProperties) : undefined}
@@ -83,10 +97,46 @@ export default function SolutionRootHeader({
     <span className="ssis-tree-lbl ssis-sol-name">{displayName}</span>
 
     <span className="ssis-tree-badges ssis-sol-root-badges">
+      <span className="ssis-tree-acts">
+        {!workspace.favorite && favoriteButton}
+        {solId && onEditAppearance && <button
+          type="button"
+          className="ui-button icon-button"
+          title="Set Color & Alias…"
+          aria-label={`Set Color and Alias for ${displayName}`}
+          disabled={busy}
+          onClick={event => {
+            event.stopPropagation()
+            onEditAppearance({
+              solutionId: solId,
+              name: workspace.name,
+              displayLocation: workspace.displayLocation,
+              alias: workspace.alias,
+              color: workspace.color,
+              favorite: workspace.favorite
+            })
+          }}
+        >
+          <Icon name="symbol-color" />
+        </button>}
+        {onCloseSolution && <button
+          type="button"
+          className="ui-button icon-button"
+          title="Close Solution"
+          aria-label={multiRoot ? `Close ${displayName}` : 'Close Solution'}
+          disabled={busy}
+          onClick={event => {
+            event.stopPropagation()
+            onCloseSolution(solId)
+          }}
+        >
+          <Icon name="close" />
+        </button>}
+      </span>
       {!workspace.trusted && onTrustSolution && <button
         type="button"
         className="ui-button icon-button ssis-sol-root-act ssis-sol-untrusted-act"
-        title="Restricted Mode (Untrusted) — click to trust folder"
+        title="Restricted Mode (Untrusted) — click to trust folder…"
         aria-label={`Trust ${displayName}`}
         disabled={busy}
         onClick={event => { event.stopPropagation(); onTrustSolution(solId) }}
@@ -106,52 +156,7 @@ export default function SolutionRootHeader({
         <Icon name="lock" />
         <span>{lockedProjects.length}</span>
       </button>}
-      {solId && onToggleFavorite && <button
-        type="button"
-        className={`ui-button icon-button ssis-sol-root-act${workspace.favorite ? ' is-starred' : ' is-hover-only'}`}
-        title={workspace.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
-        aria-label={workspace.favorite ? `Remove ${displayName} from Favorites` : `Add ${displayName} to Favorites`}
-        disabled={busy}
-        onClick={event => {
-          event.stopPropagation()
-          onToggleFavorite({ solutionId: solId, favorite: !workspace.favorite })
-        }}
-      >
-        <Icon name={workspace.favorite ? 'star-full' : 'star-empty'} />
-      </button>}
-      {solId && onEditAppearance && <button
-        type="button"
-        className="ui-button icon-button ssis-sol-root-act is-hover-only"
-        title="Set Color & Alias…"
-        aria-label={`Set Color and Alias for ${displayName}`}
-        disabled={busy}
-        onClick={event => {
-          event.stopPropagation()
-          onEditAppearance({
-            solutionId: solId,
-            name: workspace.name,
-            displayLocation: workspace.displayLocation,
-            alias: workspace.alias,
-            color: workspace.color,
-            favorite: workspace.favorite
-          })
-        }}
-      >
-        <Icon name="symbol-color" />
-      </button>}
-      {onCloseSolution && <button
-        type="button"
-        className="ui-button icon-button ssis-sol-root-act ssis-sol-close is-hover-only"
-        title="Close Solution"
-        aria-label={multiRoot ? `Close ${displayName}` : 'Close Solution'}
-        disabled={busy}
-        onClick={event => {
-          event.stopPropagation()
-          onCloseSolution(solId)
-        }}
-      >
-        <Icon name="close" />
-      </button>}
+      {workspace.favorite && favoriteButton}
     </span>
   </div>
 }

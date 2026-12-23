@@ -24,6 +24,8 @@ const emptySharedScripts: readonly SsisSharedScriptIndexEntry[] = []
 const emptyBlueprints: readonly SsisBlueprintSummaryView[] = []
 const emptySharedMap: Readonly<Record<string, readonly SsisSharedScriptIndexEntry[]>> = {}
 const emptyBlueprintMap: Readonly<Record<string, readonly SsisBlueprintSummaryView[]>> = {}
+/** Rows whose double-click opens a document, so Enter does too. On every other row Enter clicks, like Space. */
+const enterOpens: ReadonlySet<string> = new Set(['solution', 'package', 'param', 'connection', 'script'])
 const noopSubscribe = (): (() => void) => () => {}
 
 function StickySolutionBand({
@@ -61,6 +63,8 @@ export interface SolutionTreeProps {
   readonly busy: boolean
   readonly collapseSeq: number
   readonly onSelectNode: (key: string) => void
+  /** Opens the document of a node whose row only knows its key: Project.params or a connection manager. */
+  readonly onOpenNode?: (key: string) => void
   readonly onSetActiveSolution?: (solutionId: string) => void
   readonly onOpenOverview?: (solutionId?: string) => void
   readonly onCloseSolution?: (solutionId?: string) => void
@@ -95,6 +99,7 @@ export default function SolutionTree({
   busy,
   collapseSeq,
   onSelectNode,
+  onOpenNode,
   onSetActiveSolution,
   onOpenOverview,
   onCloseSolution,
@@ -343,7 +348,11 @@ export default function SolutionTree({
       else if (idx > 0) focusRow(idx - 1)
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault()
-      currentRow.click()
+      const kind = currentRow.getAttribute('data-ssis-node-kind') ?? ''
+      const opens = event.key === 'Enter' && enterOpens.has(kind)
+      // A solution row's click also folds it, which opening its Overview should not.
+      if (!opens || kind !== 'solution') currentRow.click()
+      if (opens) currentRow.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
     }
   }, [])
 
@@ -505,6 +514,7 @@ export default function SolutionTree({
               onUnloadProject={onUnloadProject}
               onUnlockProject={onUnlockProject}
               onTrustWorkspace={onTrustWorkspace}
+              onOpenNode={onOpenNode}
               onOpenPackage={onOpenPackage}
               onOpenScript={onOpenScript}
             />)}

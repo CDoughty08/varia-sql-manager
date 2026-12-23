@@ -166,6 +166,8 @@ export interface SsisStudioSnapshot {
   readonly filter: string
   readonly selectedNodeKey: string | null
   readonly nodeActivationSeq: number
+  /** Rises when the selected node's document is to open, not only its properties. */
+  readonly nodeOpenSeq: number
   readonly packageActivationSeq: number
   readonly unlockModalProjectId: string | null
   readonly vaultModalOpen: boolean
@@ -370,6 +372,7 @@ export function initialSsisStudioSnapshot(platform?: string): SsisStudioSnapshot
     filter: '',
     selectedNodeKey: null,
     nodeActivationSeq: 0,
+    nodeOpenSeq: 0,
     packageActivationSeq: 0,
     unlockModalProjectId: null,
     vaultModalOpen: false,

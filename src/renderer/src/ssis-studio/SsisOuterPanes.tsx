@@ -1,4 +1,4 @@
-import { useCallback, useContext, useMemo } from 'react'
+import { useCallback, useContext, useMemo, useSyncExternalStore } from 'react'
 import type { SsisRecentView } from '../../../shared/ssis-studio/contracts'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
@@ -9,12 +9,6 @@ import SolutionExplorer from './SolutionExplorer'
 import { SsisShellActionsContext } from './SsisDocumentPanels'
 import SsisSearchDock from './SsisSearchDock'
 import VariablesDock from './VariablesDock'
-
-export interface SsisVariablesTarget {
-  readonly projectId?: string
-  readonly packageId: string
-  readonly packageName: string
-}
 
 export function SsisExplorerPane({ recent }: { readonly recent: readonly SsisRecentView[] }) {
   const shell = useContext(SsisShellActionsContext)!
@@ -32,6 +26,7 @@ export function SsisExplorerPane({ recent }: { readonly recent: readonly SsisRec
   const error = useServiceSelector(ssisStudio, s => s.error)
   const handleFilterChange = useCallback((value: string) => ssisStudio.setFilter(value), [ssisStudio])
   const handleSelectNode = useCallback((key: string) => ssisStudio.selectNode(key), [ssisStudio])
+  const handleOpenNode = useCallback((key: string) => ssisStudio.openNode(key), [ssisStudio])
   const handleDismissError = useCallback(() => ssisStudio.clearError(), [ssisStudio])
   const handleCheckBlueprintUpdates = useCallback((f?: Parameters<typeof ssisStudio.openBlueprintUpdateModal>[0]) => ssisStudio.openBlueprintUpdateModal(f), [ssisStudio])
   return <SolutionExplorer
@@ -50,6 +45,7 @@ export function SsisExplorerPane({ recent }: { readonly recent: readonly SsisRec
     error={error}
     onFilterChange={handleFilterChange}
     onSelectNode={handleSelectNode}
+    onOpenNode={handleOpenNode}
     onOpenSolution={shell.openSolution}
     onNewProject={shell.newProject}
     onImportSsisdb={shell.importSsisdb}
@@ -75,16 +71,18 @@ export function SsisExplorerPane({ recent }: { readonly recent: readonly SsisRec
 
 export function SsisVariablesPane({
   mounted,
-  openEpoch,
-  target,
   onRequestClose
 }: {
   readonly mounted: boolean
-  readonly openEpoch: number
-  readonly target: SsisVariablesTarget | null
   readonly onRequestClose: () => void
 }) {
   const { ssisStudio, ssisDocuments } = useWorkbench()
+  const { variables } = ssisDocuments
+  const target = useSyncExternalStore(useCallback(listener => variables.subscribeTarget(listener), [variables]), () => variables.boundTarget)
+  const activePackageName = useServiceSelector(ssisDocuments, () => {
+    const doc = ssisDocuments.active
+    return doc?.kind === 'package' && doc.packageId && doc.packageId !== target?.packageId ? doc.name : undefined
+  })
   const loadVariables = useCallback((projId: string | undefined, pkgId: string) => ssisStudio.getPackageVariables(projId, pkgId), [ssisStudio])
   const saveVariables = useCallback((input: Parameters<typeof ssisStudio.savePackageVariables>[0]) => ssisStudio.savePackageVariables(input), [ssisStudio])
   const evaluateExpression = useCallback((input: Parameters<typeof ssisStudio.evaluateExpression>[0]) => ssisStudio.evaluateExpression(input), [ssisStudio])
@@ -108,10 +106,11 @@ export function SsisVariablesPane({
     </section>
   }
   return <VariablesDock
-    key={`${target.packageId}:${openEpoch}`}
+    key={target.packageId}
     projectId={target.projectId}
     packageId={target.packageId}
     packageName={target.packageName}
+    activePackageName={activePackageName}
     sessionStore={ssisDocuments.variables}
     loadVariables={loadVariables}
     saveVariables={saveVariables}

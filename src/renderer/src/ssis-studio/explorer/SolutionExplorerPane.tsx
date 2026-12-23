@@ -35,6 +35,7 @@ export interface SolutionExplorerProps {
   readonly error: string
   readonly onFilterChange: (value: string) => void
   readonly onSelectNode: (key: string) => void
+  readonly onOpenNode?: (key: string) => void
   readonly onOpenSolution: () => void
   readonly onNewProject: (solutionId?: string) => void
   readonly onImportSsisdb: () => void
@@ -108,6 +109,7 @@ export default function SolutionExplorerPane({
   error,
   onFilterChange,
   onSelectNode,
+  onOpenNode,
   onOpenSolution,
   onNewProject,
   onImportSsisdb,
@@ -270,6 +272,7 @@ export default function SolutionExplorerPane({
         busy={busy}
         collapseSeq={collapseSeq}
         onSelectNode={onSelectNode}
+        onOpenNode={onOpenNode}
         onSetActiveSolution={onSetActiveSolution}
         onOpenOverview={onOpenOverview}
         onCloseSolution={onCloseSolution}

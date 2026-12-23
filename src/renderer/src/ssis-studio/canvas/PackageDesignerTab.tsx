@@ -2011,7 +2011,7 @@ export default function PackageDesignerTab({
   const handleJumpToDiagnostic = useCallback((diag: SsisDiagnosticItem) => {
     if (!model) return
     if (diag.surface === 'connections') {
-      if (projectId) ssisStudio.selectNode(`folder:${projectId}:connections`)
+      if (projectId) ssisStudio.openNode(`folder:${projectId}:connections`)
       ssisStudio.openConnectionsTab()
       return
     }
@@ -2101,7 +2101,7 @@ export default function PackageDesignerTab({
   const handleJumpToPortabilityFinding = useCallback((finding: SsisPortabilityFinding) => {
     if (!model) return
     if (finding.surface === 'connection' || finding.surface === 'connections') {
-      if (projectId) ssisStudio.selectNode(`folder:${projectId}:connections`)
+      if (projectId) ssisStudio.openNode(`folder:${projectId}:connections`)
       ssisStudio.openConnectionsTab()
       return
     }

@@ -25,10 +25,13 @@ import {
 import { registerExpressionEditorHook } from '../src/shared/ssis-studio/expression-hook'
 import { SsisConnectionsService } from '../src/main/ssis-studio/connections'
 import type { SsisBackendClient } from '../src/main/ssis-studio/session'
+import { contextRecord } from '../src/shared/commands/context-keys'
 import type { ConnectionLibrary } from '../src/shared/connections'
 import type { SsisProjectSummary } from '../src/shared/ssis-studio/contracts'
 import { WorkspaceService } from '../src/renderer/src/services/workspace'
+import { CommandService } from '../src/renderer/src/core/commands'
 import { EventBus } from '../src/renderer/src/core/events'
+import { ssisStudioContribution } from '../src/renderer/src/contributions/ssis-studio'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import ConnectionManagersTab from '../src/renderer/src/ssis-studio/ConnectionManagersTab'
 import ConnectionManagersTray from '../src/renderer/src/ssis-studio/ConnectionManagersTray'
@@ -873,5 +876,47 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     expect(onTestAll).toHaveBeenCalledTimes(1)
     expect(onTestAll.mock.calls[0][0]).toHaveLength(1)
     expect(onTestAll.mock.calls[0][0][0].name).toBe('PartnerErrCsv')
+  })
+
+  it('drops refused connection tests once their folder is trusted, and offers no test before', async () => {
+    const connectionId = sampleConnections[0].id
+    const workspace = (trusted: boolean) => ({
+      kind: 'solution' as const, solutionId: 'sln-1', name: 'Finance.sln', displayLocation: 'Finance.sln', trusted, vaultAvailable: false,
+      hostState: { supported: true, status: 'standby' as const }, projects: [{ ...sampleProject, trusted }]
+    })
+    let status: 'untrusted' | 'failed' = 'untrusted'
+    let next = workspace(false)
+    const service = new SsisStudioService({
+      ssisStudio: {
+        testConnection: async () => ({ ok: true, value: { ok: false, status, message: 'Refused.' } }),
+        trustWorkspace: async () => ({ ok: true, value: next }),
+        listConnections: async () => ({ ok: true, value: sampleConnections }),
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {}
+      }
+    } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    cleanups.push(() => service.dispose())
+    const internals = service as unknown as { publish(snapshot: unknown): void }
+    internals.publish({ ...service.getSnapshot(), workspace: next, workspaces: [next], activeSolutionId: 'sln-1', connectionsByProject: { [sampleProject.id]: sampleConnections } })
+    const commands = new CommandService({ state: () => contextRecord('win32', { activeWorkspace: 'ssis', ssisStudioEnabled: true, ssisSolutionOpen: true }) })
+    cleanups.push(ssisStudioContribution({ commands, ssisStudio: service, ssisDocuments: {} as never }).dispose)
+    const args = { target: { kind: 'ssisExplorer' as const, nodeKind: 'connection' as const, rootId: 'sln-1', projectId: sampleProject.id, connectionId } }
+
+    expect(commands.isEnabled('ssisStudio.testConnectionManager', args)).toBe(false)
+    await service.testConnection({ projectId: sampleProject.id, scope: 'project', connectionManagerId: connectionId })
+    // Main's question was declined: the folder is still restricted, so the refusal still holds.
+    await service.trustWorkspace()
+    expect(service.getSnapshot().testResults[connectionId]?.status).toBe('untrusted')
+
+    next = workspace(true)
+    await service.trustWorkspace()
+    expect(service.getSnapshot().testResults).toEqual({})
+    expect(commands.isEnabled('ssisStudio.testConnectionManager', args)).toBe(true)
+
+    // A real failure is a result of the connection, not of the trust state.
+    status = 'failed'
+    await service.testConnection({ projectId: sampleProject.id, scope: 'project', connectionManagerId: connectionId })
+    await service.trustWorkspace()
+    expect(service.getSnapshot().testResults[connectionId]?.status).toBe('failed')
   })
 })

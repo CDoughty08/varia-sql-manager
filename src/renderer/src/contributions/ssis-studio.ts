@@ -304,7 +304,7 @@ export function ssisStudioContribution({
     commands.register('ssisStudio.openConnectionManagers', {
       run: args => {
         const id = projectIdFrom(args, ssisStudio)
-        if (id) ssisStudio.selectNode(`folder:${id}:connections`)
+        if (id) ssisStudio.openNode(`folder:${id}:connections`)
         ssisStudio.openConnectionsTab()
       }
     }),
@@ -389,6 +389,10 @@ export function ssisStudioContribution({
       }
     }),
     commands.register('ssisStudio.testConnectionManager', {
+      when: args => {
+        const target = ssisExplorerOf(args)
+        return !!target?.projectId && ssisStudio.projectById(target.projectId)?.trusted === true
+      },
       run: async args => {
         const target = ssisExplorerOf(args)
         if (!target?.projectId || !target.connectionId) return
@@ -434,7 +438,7 @@ export function ssisStudioContribution({
     commands.register('ssisStudio.openProjectParams', {
       run: args => {
         const id = projectIdFrom(args, ssisStudio)
-        if (id) ssisStudio.selectNode(`params:${id}`)
+        if (id) ssisStudio.openNode(`params:${id}`)
       }
     }),
     commands.register('ssisStudio.openProperties', {

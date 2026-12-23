@@ -260,6 +260,7 @@ describe('savePackageProperties open-designer guard (carry-over #23)', () => {
       api: { confirmClose: vi.fn(), ssisStudio: { savePackageProperties: savePackagePropertiesApi } },
       dirtyMap,
       isDisposed: () => false,
+      detectExternalChanges: () => true,
       getSnapshot: () => snapshot,
       patch: vi.fn()
     } as unknown as SsisServiceHost

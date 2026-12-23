@@ -198,7 +198,7 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
 
     // Click inline Unlock on PayrollEncrypted
     const lockedRow = host.querySelector('[data-ssis-project-id="proj-locked"]')!
-    const unlockBtn = [...lockedRow.querySelectorAll('button')].find(b => b.textContent?.includes('Unlock'))!
+    const unlockBtn = [...lockedRow.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Unlock PayrollEncrypted')!
     act(() => { unlockBtn.click() })
     expect(onUnlock).toHaveBeenCalledWith('proj-locked')
 
@@ -211,7 +211,7 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
     // Click inline Unload on EnterpriseWarehouse
     const startupRow = host.querySelector('[data-ssis-project-id="proj-startup"]')!
     expect(startupRow.className).toContain('is-startup')
-    const unloadBtn = [...startupRow.querySelectorAll('button')].find(b => b.textContent?.includes('Unload'))!
+    const unloadBtn = [...startupRow.querySelectorAll('button')].find(b => b.title === 'Unload Project')!
     act(() => { unloadBtn.click() })
     expect(onUnload).toHaveBeenCalledWith('proj-startup')
   })
@@ -277,8 +277,15 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
     expect(newHost.textContent).toContain('Enable Clean-Git defaults')
 
     // TrustBanner standalone
-    const trustHost = mount(createElement(TrustBanner, { folderLabel: 'ContosoAnalytics', onTrust: vi.fn() }))
+    const onTrust = vi.fn()
+    const trustHost = mount(createElement(TrustBanner, { folderLabel: 'ContosoAnalytics', onTrust }))
     expect(trustHost.textContent).toContain('ContosoAnalytics')
+    // The second click of a double-click whose first one moved the banner under the pointer trusts nothing.
+    const trustButton = [...trustHost.querySelectorAll('button')].find(b => b.textContent === 'Trust Folder')!
+    act(() => { trustButton.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 })) })
+    expect(onTrust).not.toHaveBeenCalled()
+    act(() => { trustButton.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })
+    expect(onTrust).toHaveBeenCalledTimes(1)
   })
 
   it('guards window close when dirty SSIS Studio documents exist (cancel, save, and discard)', async () => {

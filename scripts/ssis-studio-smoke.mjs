@@ -573,7 +573,17 @@ try {
       const next = globalThis.__ssisOpenQueue.shift()
       return next ? { canceled: false, filePaths: [next] } : { canceled: true, filePaths: [] }
     }
+    // Main's questions (trust a folder, overwrite a changed file) answer from a queue of button names, else Cancel.
+    globalThis.__ssisQuestions = { answers: [], asked: [] }
+    dialog.showMessageBox = async (_window, options) => {
+      const { answers, asked } = globalThis.__ssisQuestions
+      asked.push(options.message)
+      const button = options.buttons.indexOf(answers.shift())
+      return { response: button >= 0 ? button : options.cancelId ?? 0, checkboxChecked: false }
+    }
   }, fixture.slnPath)
+  const answerNext = button => application.evaluate((_e, name) => { globalThis.__ssisQuestions.answers.push(name) }, button)
+  const questionsAsked = () => application.evaluate(() => globalThis.__ssisQuestions.asked.splice(0))
 
   // 1. Lossless Workspace Switching (SQL Workbench <-> SSIS Studio) & Empty Start Surface.
   await editorSurface(page).first().click()
@@ -662,9 +672,11 @@ try {
   await clickToClose(restrictedPluginsDialog.getByRole('button', { name: 'Close', exact: true }))
   await dialogClosed(restrictedPluginsWin, 'SSIS Cross-Platform Plugins')
 
-  // Workspace Trust toggle: Restricted Mode -> Trusted Workspace.
+  // Workspace Trust toggle: Restricted Mode -> Trusted Workspace, after main has asked.
+  await answerNext('Trust Folder')
   await overview.getByRole('button', { name: /Trust Folder/ }).first().click()
   await expect(overview.getByText('Trusted Workspace', { exact: true })).toBeVisible()
+  expect((await questionsAsked()).join()).toMatch(/Do you trust the files/)
 
   // Verify SSIS Cross-Platform Plugins modal in Trusted Mode (Install enabled, no Restricted Mode banner).
   await overview.getByRole('button', { name: 'Plugins…', exact: true }).click()
@@ -709,6 +721,14 @@ try {
     )
     return rels.filter(name => name === 'CrossPlatformDemo.dtsx' || name === 'LoadSales.dtsx')
   }).toEqual(['CrossPlatformDemo.dtsx', 'LoadSales.dtsx'])
+
+  // Row buttons take no width at rest: names use the whole row, and the tree never scrolls sideways.
+  const treeRows = await explorerTree.evaluate(el => ({
+    overflow: el.scrollWidth - el.clientWidth,
+    cut: [...el.querySelectorAll('[role="treeitem"]')].map(row => row.querySelector('.ssis-tree-lbl')).filter(label => label && label.scrollWidth > label.clientWidth).map(label => label.textContent)
+  }))
+  expect(treeRows.overflow).toBe(0)
+  expect(treeRows.cut.filter(name => name !== 'project-sensitive-aes256')).toEqual([])
 
   // Right-click SSIS Packages folder to verify SSDT context menu & capture live screenshot.
   await salesPkgFolder.click({ button: 'right' })
@@ -1035,6 +1055,19 @@ try {
   await page.keyboard.press('ControlOrMeta+s')
   await expect(cfToolbar.getByText('.dtsx Clean', { exact: true })).toBeVisible({ timeout: 15_000 })
   expect(await readFile(fixture.dtsxPath, 'utf8')).toContain('DTS:MaxErrorCount="7"')
+  // Another program changes the package between two saves: Cancel keeps its version, Overwrite replaces it.
+  const outsideChange = `${await readFile(fixture.dtsxPath, 'utf8')}\n<!-- changed outside -->\n`
+  await writeFile(fixture.dtsxPath, outsideChange)
+  await maxErrInput.fill('8')
+  await maxErrInput.press('Enter')
+  await cfCanvasHost.focus()
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect.poll(async () => (await questionsAsked()).join()).toMatch(/LoadSales\.dtsx was changed outside/)
+  expect(await readFile(fixture.dtsxPath, 'utf8')).toBe(outsideChange)
+  await answerNext('Overwrite')
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect(cfToolbar.getByText('.dtsx Clean', { exact: true })).toBeVisible({ timeout: 15_000 })
+  expect(await readFile(fixture.dtsxPath, 'utf8')).toContain('DTS:MaxErrorCount="8"')
   // Restore default MaximumErrorCount=1 cleanly so downstream diff/execution assertions see canonical baseline.
   await maxErrInput.fill('1')
   await maxErrInput.press('Enter')
@@ -1344,6 +1377,11 @@ try {
   const diffTab = ssisDocumentTab(page, /Semantic Git Diff/).first()
   await diffTab.click()
   await expect(diffView).toBeVisible()
+  // The embedded editor fills its field again after it was laid out hidden.
+  await expect.poll(() => diffView.getByTestId('ssis-monaco-diff-field').evaluate(field => {
+    const editor = field.querySelector('.monaco-diff-editor')
+    return !!editor && editor.clientHeight > 100 && editor.clientHeight === editor.parentElement.clientHeight
+  })).toBe(true)
   await expect(diffView.getByRole('region', { name: 'Semantic changes and property inspector' })).toContainText('Prepare Staging')
   await page.keyboard.press('ControlOrMeta+Shift+w')
   await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true')

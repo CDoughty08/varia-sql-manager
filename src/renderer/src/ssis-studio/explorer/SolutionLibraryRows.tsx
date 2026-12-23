@@ -71,18 +71,22 @@ export function SharedScriptsSection({
         <span className="ssis-tree-ico is-shared-script" aria-hidden="true"><Icon name="references" /></span>
         <span className="ssis-tree-lbl">{entry.name}</span>
         <span className="ssis-tree-badges">
+          <span className="ssis-tree-acts">
+            <button
+              type="button"
+              className="ui-button icon-button"
+              title="Edit Script"
+              aria-label={`Edit ${entry.name}`}
+              onClick={ev => { ev.stopPropagation(); onOpenSharedEntry(entry) }}
+            >
+              <Icon name="edit" />
+            </button>
+          </span>
           <span className="ssis-tree-pill is-shared-usage" title={entry.usageSummary}>
             {entry.packageCount > 0
               ? `${entry.packageCount} ${entry.packageCount === 1 ? 'pkg' : 'pkgs'} / ${entry.projectCount} ${entry.projectCount === 1 ? 'proj' : 'projs'}`
               : 'Unused'}
           </span>
-          <button
-            type="button"
-            className="ssis-inline-pill is-hover-only"
-            onClick={ev => { ev.stopPropagation(); onOpenSharedEntry(entry) }}
-          >
-            <span>Edit</span>
-          </button>
         </span>
       </div>
     })}
@@ -139,16 +143,18 @@ export function BlueprintsSection({
       </span>
       <span className="ssis-tree-lbl">Blueprints</span>
       <span className="ssis-tree-badges">
+        <span className="ssis-tree-acts">
+          <button
+            type="button"
+            className="ui-button icon-button"
+            title="Check for Blueprint Updates…"
+            aria-label="Check for Blueprint Updates"
+            onClick={ev => { ev.stopPropagation(); onCheckBlueprintUpdates() }}
+          >
+            <Icon name="sync" />
+          </button>
+        </span>
         <span className="ssis-tree-meta">{blueprints.length}</span>
-        <button
-          type="button"
-          className="ssis-inline-pill is-hover-only"
-          title="Check for Blueprint Updates…"
-          aria-label="Check for Blueprint Updates"
-          onClick={ev => { ev.stopPropagation(); onCheckBlueprintUpdates() }}
-        >
-          <span>Updates</span>
-        </button>
       </span>
     </div>
     {expanded && blueprints.map(bp => {
@@ -178,35 +184,38 @@ export function BlueprintsSection({
         </span>
         <span className="ssis-tree-lbl">{bp.name}</span>
         <span className="ssis-tree-badges">
+          <span className="ssis-tree-acts">
+            <button
+              type="button"
+              className="ui-button icon-button"
+              title={`Check for updates to ${bp.name}…`}
+              aria-label={`Check updates for ${bp.name}`}
+              onClick={ev => { ev.stopPropagation(); onCheckBlueprintUpdates({ blueprintName: bp.name }) }}
+            >
+              <Icon name="sync" />
+            </button>
+            <button
+              type="button"
+              className="ui-button icon-button"
+              title={`Insert ${bp.name} into active canvas`}
+              aria-label={`Insert ${bp.name}`}
+              onClick={ev => { ev.stopPropagation(); onInsertBlueprint(bp) }}
+            >
+              <Icon name="insert" />
+            </button>
+            <button
+              type="button"
+              className="ui-button icon-button"
+              aria-label={`Delete blueprint ${bp.name}`}
+              title={`Delete blueprint ${bp.name}`}
+              onClick={ev => { ev.stopPropagation(); onDeleteBlueprint(bp.name) }}
+            >
+              <Icon name="trash" />
+            </button>
+          </span>
           <span className={`ssis-tree-pill ${bp.kind === 'controlFlow' ? 'is-bp-cf' : 'is-bp-df'}`}>
             {bp.kind === 'controlFlow' ? 'CF' : 'DF'}
           </span>
-          <button
-            type="button"
-            className="ssis-inline-pill is-hover-only"
-            title={`Check for updates to ${bp.name}…`}
-            aria-label={`Check updates for ${bp.name}`}
-            onClick={ev => { ev.stopPropagation(); onCheckBlueprintUpdates({ blueprintName: bp.name }) }}
-          >
-            <span>Updates</span>
-          </button>
-          <button
-            type="button"
-            className="ssis-inline-pill is-hover-only"
-            title={`Insert ${bp.name} into active canvas`}
-            onClick={ev => { ev.stopPropagation(); onInsertBlueprint(bp) }}
-          >
-            <span>Insert</span>
-          </button>
-          <button
-            type="button"
-            className="ui-button icon-button is-hover-only ssis-bp-del-btn"
-            aria-label={`Delete blueprint ${bp.name}`}
-            title={`Delete blueprint ${bp.name}`}
-            onClick={ev => { ev.stopPropagation(); onDeleteBlueprint(bp.name) }}
-          >
-            <Icon name="trash" />
-          </button>
         </span>
       </div>
     })}

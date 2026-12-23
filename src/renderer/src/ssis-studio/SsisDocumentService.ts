@@ -139,13 +139,18 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     if (ownerSolId) {
       this.deps.ssisStudio.setActiveSolution?.(ownerSolId)
     }
-    if (doc.kind === 'package' && doc.packageId) {
-      this.variables.followActivePackage({
-        ...(doc.projectId ? { projectId: doc.projectId } : {}),
-        packageId: doc.packageId,
-        packageName: doc.name
-      })
-    }
+    this.followActivePackage()
+  }
+
+  /** Points the Variables pane at the package whose tab is now active; a pane with unsaved edits stays where it is. */
+  private followActivePackage(): void {
+    const doc = this.active
+    if (doc?.kind !== 'package' || !doc.packageId) return
+    this.variables.followActivePackage({
+      ...(doc.projectId ? { projectId: doc.projectId } : {}),
+      packageId: doc.packageId,
+      packageName: doc.name
+    })
   }
 
   move(id: string, to: number): void {
@@ -219,13 +224,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       ...(input.initialSubTab ? { initialSubTab: input.initialSubTab } : {}),
       ...(input.navigationRequest ? { navigationRequest: input.navigationRequest } : {})
     }, input.activate ?? true)
-    if (input.activate !== false) {
-      this.variables.followActivePackage({
-        ...(input.projectId ? { projectId: input.projectId } : {}),
-        packageId: input.id,
-        packageName: input.name
-      })
-    }
+    if (input.activate !== false) this.followActivePackage()
     return doc
   }
 
@@ -480,16 +479,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       this.deps.ssisStudio.closeSemanticDiff?.()
     }
 
-    if (nextActive) {
-      const activeDoc = nextDocs.find(d => d.id === nextActive)
-      if (activeDoc?.kind === 'package' && activeDoc.packageId) {
-        this.variables.followActivePackage({
-          ...(activeDoc.projectId ? { projectId: activeDoc.projectId } : {}),
-          packageId: activeDoc.packageId,
-          packageName: activeDoc.name
-        })
-      }
-    }
+    this.followActivePackage()
     return true
   }
 
@@ -581,6 +571,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     } else if (snap.busy !== (this.openingScriptKeys.size > 0)) {
       this.publish({ ...snap, busy: this.openingScriptKeys.size > 0 })
     }
+    if (!this.variables.boundTarget || (nextSnap && nextSnap.activeId !== snap.activeId)) this.followActivePackage()
   }
 
   disposeAllSessions(): void {

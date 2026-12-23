@@ -1144,6 +1144,8 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       expect(store.isDirty('pkg-1')).toBe(true)
       expect(store.followActivePackage({ projectId: 'proj-1', packageId: 'pkg-2', packageName: 'Other.dtsx' })).toBe(false)
       expect(store.boundTarget?.packageId).toBe('pkg-1')
+      // The name of a package other than the open one stands out and says why it stays.
+      expect(first.host.querySelector('.ssis-dock-pkg-name.warn')).toBeNull()
 
       // Unmount VariablesDock -> drafts & dirty callback survive!
       first.unmount()
@@ -1154,6 +1156,7 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
         projectId: 'proj-1',
         packageId: 'pkg-1',
         packageName: 'Main.dtsx',
+        activePackageName: 'Other.dtsx',
         sessionStore: store,
         loadVariables,
         saveVariables,
@@ -1161,6 +1164,9 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
         onClose: vi.fn()
       }))
       await flushMicrotasks(4)
+      const heldName = second.host.querySelector('.ssis-dock-pkg-name.warn')
+      expect(heldName?.textContent).toBe('Main.dtsx')
+      expect(heldName?.getAttribute('title')).toContain('Other.dtsx')
       expect(loadVariables).toHaveBeenCalledTimes(1)
       const remountedInput = second.host.querySelector('input[aria-label="Value for RowCount"]') as HTMLInputElement
       expect(remountedInput.value).toBe('250')
@@ -1171,9 +1177,13 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       expect(saveVariables).toHaveBeenCalledTimes(1)
       expect(store.isDirty('pkg-1')).toBe(false)
 
-      // Now clean -> followActivePackage smoothly follows pkg-2
-      expect(store.followActivePackage({ projectId: 'proj-1', packageId: 'pkg-2', packageName: 'Other.dtsx' })).toBe(true)
+      // Saved, so the pane shows the package that became active meanwhile without another tab change.
       expect(store.boundTarget?.packageId).toBe('pkg-2')
+
+      // The designer may save the package while the pane is elsewhere, so coming back reads it again.
+      expect(store.followActivePackage({ projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Main.dtsx' })).toBe(true)
+      expect(store.get('pkg-1')?.loaded).toBe(false)
+      expect(store.followActivePackage({ projectId: 'proj-1', packageId: 'pkg-2', packageName: 'Other.dtsx' })).toBe(true)
 
       // Explicit dispose cleans up
       store.disposePackage('pkg-1')

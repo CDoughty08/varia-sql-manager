@@ -61,6 +61,11 @@
 #### SSIS Studio
 
 - **Packages keep outside changes:** Saving an SSIS package, its variables, properties, data flows or connection managers no longer silently replaces what another program wrote to the file. Varia asks whether to overwrite, reload or cancel, and also checks open packages when the window gets focus.
+- **Trusting an SSIS folder asks first:** Trust Folder now names the folder and waits for your answer, so double-clicking the favorites star can no longer trust it by accident. Connections can be tested once the folder is trusted, and refusals from before are cleared.
+- **Clicking no longer opens tabs in SSIS Solution Explorer:** A single click selects and shows properties. Double-click or press Enter to open a package, script, connection or Project.params, and folders just open and close.
+- **Readable names in SSIS Solution Explorer:** Row buttons appear over the row on hover instead of reserving space, so project and package names are cut far less often.
+- **Variables follow the open package:** The SSIS Variables pane shows the package whose tab is active. With unsaved edits it stays and highlights which package it belongs to until you save or discard them.
+- **SQL and script comparisons keep their height:** The code comparison in SSIS Semantic Diff no longer shrinks to a sliver after you switch tabs.
 
 <!-- ui-fixes:ssisdesign -->
 

@@ -223,6 +223,18 @@ function createHarness(options: {
 }
 
 describe('PR 3 — SsisDocumentService', () => {
+  it('keeps the Variables pane on the package whose tab is active', async () => {
+    const { docs } = createHarness()
+    const one = docs.openPackage({ id: 'pkg-1', name: 'Main.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
+    docs.openPackage({ id: 'pkg-2', name: 'Other.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
+    expect(docs.variables.boundTarget?.packageId).toBe('pkg-2')
+    docs.activate(one.id)
+    expect(docs.variables.boundTarget?.packageId).toBe('pkg-1')
+    // Opened behind the active tab: the pane stays.
+    docs.openPackage({ id: 'pkg-3', name: 'Third.dtsx', projectId: 'proj-1', solutionId: 'sol-1', activate: false })
+    expect(docs.variables.boundTarget?.packageId).toBe('pkg-1')
+  })
+
   it('manages ordered documents across all 7 kinds, pinning, reordering, and close-successor delegation', async () => {
     const { docs } = createHarness()
 

@@ -361,10 +361,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   activeProjectId(): string | undefined { return activeProjectIdInSnapshot(this.getSnapshot()) }
 
   setFilter(filter: string): void { this.patch({ filter }) }
-  selectNode(selectedNodeKey: string | null): void {
+  /** Selects a tree node, which Properties then shows. It never opens a document. */
+  selectNode(selectedNodeKey: string | null): void { this.patch({ selectedNodeKey, nodeActivationSeq: this.getSnapshot().nodeActivationSeq + 1 }) }
+  /** Selects a tree node and opens its document (double-click, Enter, a command). */
+  openNode(selectedNodeKey: string): void {
     const cur = this.getSnapshot()
-    const opensConnections = !!selectedNodeKey && (selectedNodeKey.includes(':connections') || selectedNodeKey.startsWith('conn:'))
-    this.patch({ selectedNodeKey, nodeActivationSeq: cur.nodeActivationSeq + 1, ...(opensConnections ? { activeTab: 'connections' } : {}) })
+    this.patch({ selectedNodeKey, nodeActivationSeq: cur.nodeActivationSeq + 1, nodeOpenSeq: cur.nodeOpenSeq + 1 })
   }
   clearError(): void { this.patch({ error: '' }) }
   clearNotice(): void { this.patch({ notice: '' }) }

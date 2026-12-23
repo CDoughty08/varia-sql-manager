@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
-import { act, createElement } from 'react'
+import { act, createElement, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
@@ -9,6 +9,8 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import SolutionExplorerPane, { type SolutionExplorerProps } from '../src/renderer/src/ssis-studio/explorer/SolutionExplorerPane'
 import { SsisDocumentService } from '../src/renderer/src/ssis-studio/SsisDocumentService'
+import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import { useSsisDocumentSync } from '../src/renderer/src/ssis-studio/useSsisDocumentSync'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -184,6 +186,94 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     const collapseBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Collapse All"]')!
     act(() => { collapseBtn.click() })
     expect(tree.querySelector('[data-ssis-package-id="pkg-1"]')).toBeNull()
+  })
+
+  it('selects on a click and opens on a double-click or Enter; Enter on a folder only folds it', () => {
+    const onOpenPackage = vi.fn()
+    const onOpenNode = vi.fn()
+    const onSelectNode = vi.fn()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: makeMockWorkbench(),
+        children: createElement(SolutionExplorerPane, makeProps({ onOpenPackage, onOpenNode, onSelectNode }))
+      }))
+    })
+    const row = (selector: string) => host.querySelector<HTMLElement>(`[role="tree"] ${selector}`)!
+    const press = (selector: string, key: string) => act(() => { row(selector).focus(); row(selector).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })) })
+    const folder = '[data-ssis-folder-kind="connections"]'
+    if (row(folder).getAttribute('aria-expanded') !== 'true') act(() => { row(folder).click() })
+
+    for (const [selector, key] of [['[data-ssis-node-kind="param"]', 'params:proj-1'], ['[data-ssis-node-kind="connection"]', 'conn:proj-1:conn-1']] as const) {
+      act(() => { row(selector).click() })
+      expect(onSelectNode).toHaveBeenLastCalledWith(key)
+      press(selector, ' ')
+      expect(onOpenNode).not.toHaveBeenCalled()
+      press(selector, 'Enter')
+      expect(onOpenNode.mock.calls).toEqual([[key]])
+      act(() => { row(selector).dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+      expect(onOpenNode).toHaveBeenCalledTimes(2)
+      onOpenNode.mockClear()
+    }
+    act(() => { row('[data-ssis-package-id="pkg-1"]').click() })
+    expect(onOpenPackage).not.toHaveBeenCalled()
+    press('[data-ssis-package-id="pkg-1"]', 'Enter')
+    expect(onOpenPackage).toHaveBeenCalledTimes(1)
+
+    press(folder, 'Enter')
+    expect(row(folder).getAttribute('aria-expanded')).toBe('false')
+    expect(onOpenNode).not.toHaveBeenCalled()
+  })
+
+  it('opens a node\'s document only when the node is opened, and shows a selected one in Properties', () => {
+    const studio = new SsisStudioService({ platform: 'win32' } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    ;(studio as unknown as { publish(next: unknown): void }).publish({ ...studio.getSnapshot(), workspace: sampleWorkspace, workspaces: [sampleWorkspace] })
+    const docs = new SsisDocumentService({ monaco: {} as never, ssisStudio: studio })
+    cleanups.push(() => { docs.dispose(); studio.dispose() })
+    const openConnections = vi.fn()
+    const openProjectParams = vi.fn()
+    const Sync = () => {
+      useSsisDocumentSync({ outerShellRef: useRef(null), openConnections, openProjectParams, openScriptTab: vi.fn(), openPackageVariables: vi.fn() })
+      return null
+    }
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    cleanups.push(() => act(() => { root.unmount() }))
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench: { ssisStudio: studio, ssisDocuments: docs } as unknown as Workbench, children: createElement(Sync) })) })
+    const before = docs.getSnapshot().documents.map(doc => doc.id)
+
+    for (const key of ['params:proj-1', 'folder:proj-1:connections', 'conn:proj-1:conn-1', 'pkg:proj-1:pkg-1']) act(() => { studio.selectNode(key) })
+    expect(openConnections).not.toHaveBeenCalled()
+    expect(openProjectParams).not.toHaveBeenCalled()
+    expect(docs.getSnapshot().documents.map(doc => doc.id)).toEqual(before)
+    expect(docs.properties.getSnapshot()).toMatchObject({ target: { kind: 'package', packageId: 'pkg-1' } })
+
+    act(() => { studio.openNode('params:proj-1') })
+    expect(openProjectParams).toHaveBeenCalledWith('proj-1')
+    act(() => { studio.openNode('conn:proj-1:conn-1') })
+    expect(openConnections).toHaveBeenCalledWith('proj-1')
+    act(() => { studio.openNode('pkg:proj-1:pkg-1') })
+    expect(docs.getSnapshot().documents.map(doc => doc.packageId)).toContain('pkg-1')
+  })
+
+  it('keeps row buttons out of the badge row, so a name gets the width they do not use', () => {
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    const actions = /\.ssis-tree-acts \{([^}]*)\}/.exec(css)?.[1] ?? ''
+    expect(actions).toContain('position: absolute')
+    expect(actions).toContain('visibility: hidden')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+    act(() => {
+      root.render(createElement(WorkbenchProvider, { workbench: makeMockWorkbench(), children: createElement(SolutionExplorerPane, makeProps()) }))
+    })
+    const unload = host.querySelector('button[aria-label="Unload DimLoad"]')
+    expect(unload?.closest('.ssis-tree-acts')).not.toBeNull()
+    expect(unload?.textContent).toBe('')
   })
 
   it('enables popouts for SSIS outer tool panes and all SSIS document tabs', () => {
