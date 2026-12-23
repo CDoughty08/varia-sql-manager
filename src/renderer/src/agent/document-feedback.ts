@@ -25,6 +25,8 @@ export class DocumentFeedback {
   private readonly errors = new Map<string, ActionError>()
   /** The documents whose shown message waits for the person: an error or a `lasting` one. */
   private readonly waiting = new Set<string>()
+  /** The documents reading again after a refusal (`hold`), with the error to show when they are done. */
+  private readonly held = new Map<string, (() => void) | undefined>()
 
   constructor(private readonly notices?: DocumentNotices) {}
 
@@ -36,6 +38,7 @@ export class DocumentFeedback {
 
   /** Follows the document's error: a new one is shown, and it goes once the document has none. */
   follow(id: string, error: ActionError | undefined, words: () => ErrorWords): void {
+    if (this.held.has(id)) { this.held.set(id, () => this.follow(id, error, words)); return }
     if (this.errors.get(id) === error) return
     if (!error) { this.clear(id); return }
     this.errors.set(id, error)
@@ -47,8 +50,18 @@ export class DocumentFeedback {
     })
   }
 
+  /** A refusal is being looked into (the object is read again): the document's error waits for `release`, so one refused save says one
+   *  thing, in its final words. */
+  hold(id: string): void { this.held.set(id, undefined) }
+  release(id: string): void {
+    const follow = this.held.get(id)
+    this.held.delete(id)
+    follow?.()
+  }
+
   /** The document moved on or closed: what waits for the person goes; an outcome leaves by itself. */
   clear(id: string): void {
+    this.held.delete(id)
     this.errors.delete(id)
     if (this.waiting.delete(id)) this.notices?.dismissByKey(documentToastKey(id), { silent: true })
   }

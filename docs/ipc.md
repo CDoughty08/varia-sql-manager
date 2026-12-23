@@ -2619,8 +2619,9 @@ and the "n new rows" button.
   their one revision. A disposed grid sends an empty list.
 - **Picked rows** (`pickedRows`, a grid whose rows its owner's commands act on: the job monitors). No first cell is selected on its own. A
   revision swaps in only once its rows' keys are read, and `pickedSelection` (`grid/swap.ts`) keeps exactly the picked rows still
-  there: one that left, muted or not, leaves the selection instead of passing it to a neighbour. A remount places them the same way
-  before it builds the grid.
+  there: one that left, muted or not, leaves the selection instead of passing it to a neighbour. A refused read is tried again, and a
+  revision gone before its keys were read is skipped, so neither unpicks a row; a newer revision waits for the one being read. A
+  remount places them the same way before it builds the grid.
 - **Column widths.** Columns the user has not sized widen when rows come with longer values (`GridViewOptions.growColumns`); they never shrink.
 - **Tones.** Each row takes `tone-error`, `tone-warning`, `tone-running` or `tone-muted` (theme keys
   `resultsGrid.row{Error,Warning,Running,Muted}{Background,Foreground}`); `toneLabel` names tones for screen readers.

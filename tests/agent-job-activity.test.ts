@@ -41,11 +41,13 @@ class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
   clear() { this.publish({ newRows: 0, following: true, lost: false } as LiveGridSnapshot) }
   /** The active row's key is not read yet, as just after a click or a swap. */
   forgetKey() { this.publish({ ...this.getSnapshot(), activeKey: undefined }) }
-  select(rows: string[][], blocks: { top: number; bottom: number }[] = [{ top: 0, bottom: rows.length - 1 }], failure?: 'error' | 'missing') {
+  select(rows: string[][], blocks: { top: number; bottom: number }[] = [{ top: 0, bottom: rows.length - 1 }], failure?: 'error' | 'missing' | 'busy') {
     const columns = 13
+    let refusals = failure === 'busy' ? 2 : 0
     const handle = {
       getWindow: async (first: number, count: number) => {
         if (failure === 'error') throw new DOMException('The table went away.', 'AbortError')
+        if (refusals-- > 0) throw Object.assign(new Error('Busy.'), { code: 'TOO_MANY_REQUESTS' })
         if (failure === 'missing' && first) return { first, count: 0, colStart: 0, colEnd: columns, text: [], flags: new Uint8Array() }
         const slice = rows.slice(first, first + count)
         return { first, count: slice.length, colStart: 0, colEnd: columns, text: slice.flatMap(row => row.slice(0, columns)), flags: new Uint8Array(slice.length * columns) }
@@ -504,6 +506,21 @@ describe('Job Activity Monitor', () => {
 })
 
 describe('The selected jobs', () => {
+  it('stay selected while the results port is too busy to read them, and a verb waits for them', async () => {
+    const { jobActivity, api } = monitor()
+    const id = jobActivity.open('c1')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    jobActivity.attachGrid(id, grid as unknown as LiveGrid)
+    vi.useFakeTimers()
+    try {
+      grid.select([row(nightly, 'Nightly')], undefined, 'busy')
+      const run = jobActivity.runBulk(id, 'startJob')
+      await vi.advanceTimersByTimeAsync(1_000)
+      await run
+    } finally { vi.useRealTimers() }
+    expect(jobActivity.get(id)?.selected.map(job => job.name)).toEqual(['Nightly'])
+    expect(api.executeObjectAction).toHaveBeenCalledTimes(1)
+  })
   it('are counted and read while the active row\'s key is not known yet, and none are once nothing is selected', async () => {
     const { jobActivity } = monitor()
     const id = jobActivity.open('c1')

@@ -55,6 +55,23 @@ describe('what an Agent document says about its last action', () => {
     expect(toasts().map(toast => toast.message)).toEqual(['Refused.'])
   })
 
+  it('holds an error back while its refusal is looked into, and says the last one then', () => {
+    const { feedback, toasts } = setup()
+    feedback.hold('a')
+    feedback.follow('a', refused, () => ({}))
+    feedback.follow('a', undefined, () => ({}))
+    feedback.follow('a', { ...refused, message: 'Changed since; your edits are kept.' }, () => ({}))
+    expect(toasts()).toEqual([])
+    feedback.release('a')
+    expect(toasts().map(toast => toast.message)).toEqual(['Changed since; your edits are kept.'])
+    // A document that closed or was reloaded meanwhile has nothing left to say.
+    feedback.hold('b')
+    feedback.follow('b', refused, () => ({}))
+    feedback.clear('b')
+    feedback.release('b')
+    expect(toasts()).toHaveLength(1)
+  })
+
   it('leaves what the person has to check until the document moves on', () => {
     const { feedback, toasts } = setup()
     feedback.say('a', 'Check your value.', 'warning', true)

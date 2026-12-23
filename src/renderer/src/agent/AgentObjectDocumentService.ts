@@ -317,10 +317,13 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
       this.patch(id, { phase: 'loading', target, changes: 0, unread: true })
       this.options.documents.setDirty(id, false)
       this.options.documents.update(id, { name: this.tabName(target) })
-      await this.describe(id)
-      // A failed re-read keeps its own words too: the document then shows the model read before the save.
-      const reread = this.get(id)?.error
-      this.patch(id, { error: { ...value.error, message: `${value.error.message} ${this.text.partlySaved}${reread ? ` ${this.text.savedUnread} ${reread.message}` : ''}` } })
+      this.feedback.hold(id)
+      try {
+        await this.describe(id)
+        // A failed re-read keeps its own words too: the document then shows the model read before the save.
+        const reread = this.get(id)?.error
+        this.patch(id, { error: { ...value.error, message: `${value.error.message} ${this.text.partlySaved}${reread ? ` ${this.text.savedUnread} ${reread.message}` : ''}` } })
+      } finally { this.feedback.release(id) }
       return false
     }
     if (value?.error) { this.patch(id, { phase: 'ready', error: value.error }); return false }

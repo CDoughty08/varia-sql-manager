@@ -33,6 +33,8 @@ import type { LiveFacet } from '../../../shared/live/schema'
 import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
+import { gridLimits } from '../grid/constants'
+import { portBusy } from '../grid/data'
 import { blockRange, type GridSelection } from '../grid/selection'
 import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
 import { documentOwner, isTransientResultError, type LiveHandle, type LiveProbeSnapshot, type LiveService, type LiveTable } from '../live/LiveService'
@@ -58,7 +60,13 @@ async function readJobs(table: GridTable, rows: readonly number[]): Promise<Sele
   for (let at = 0; at < rows.length;) {
     let end = at
     while (end + 1 < rows.length && rows[end + 1] === rows[end] + 1) end++
-    const window = await table.handle.getWindow(rows[at], end - at + 1, { colStart: 0, colEnd: readColumns, display: false })
+    let window: Awaited<ReturnType<GridTable['handle']['getWindow']>>
+    try { window = await table.handle.getWindow(rows[at], end - at + 1, { colStart: 0, colEnd: readColumns, display: false }) } catch (error) {
+      // A full results port has room a moment later, as for the grid's own reads: the jobs are still picked.
+      if (!portBusy(error)) throw error
+      await new Promise(done => setTimeout(done, gridLimits.busyRetryMs))
+      continue
+    }
     if (window.count <= 0 || window.count > end - at + 1) return []
     for (let row = 0; row < window.count; row++) {
       const cell = (column: string) => window.text[row * readColumns + columnIndex[column]] ?? ''

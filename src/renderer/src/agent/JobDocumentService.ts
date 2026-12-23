@@ -1380,9 +1380,13 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     // schedules as they are now (Reload would discard the new job), so the next Save names their versions. The message, set once that
     // read lands, says what moved or why nothing did; it names no field, so moving the picks does not clear it.
     if (!state.model.job) {
+      this.feedback.hold(id)
       this.patch(id, { phase: 'ready', error: { code: refusal.code, retryable: refusal.retryable, message: refusal.message }, ...this.restartScheduleReads(id) })
       if (this.ensureShared(id, true, refusal)) { if (this.get(id)?.shared?.state === 'loading') this.patch(id, { rebasing: true }) }
-      else this.patch(id, { error: { code: refusal.code, retryable: refusal.retryable, message: jobDocumentText.pickedUnread(jobDocumentText.closed) } })
+      else {
+        this.patch(id, { error: { code: refusal.code, retryable: refusal.retryable, message: jobDocumentText.pickedUnread(jobDocumentText.closed) } })
+        this.feedback.release(id)
+      }
       return
     }
     const requestId = this.begin(id, 'describe')
@@ -1756,7 +1760,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.patch(id, { shared: { state: 'loading' } })
     const generation = this.scheduleGeneration(id)
     void this.scheduleRead(id, { connectionId, dialog: 'agentSchedules', target: { kind: 'agent' } }).then(result => {
-      if (!this.get(id) || this.scheduleGeneration(id) !== generation) return
+      if (!this.get(id) || this.scheduleGeneration(id) !== generation) { if (stale) this.feedback.release(id); return }
       const model = result.ok ? result.value.agentSchedules : undefined
       const error = !result.ok ? result.error : result.value.error?.message
       this.patch(id, { shared: model && !error ? { state: 'ready', model } : { state: 'failed', error: error ?? jobScheduleText.listFailed }, rebasing: undefined })
@@ -1775,6 +1779,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       if (stale) {
         const message = model && !error ? `${jobDocumentText.pickedChanged}${gone ? ` ${jobScheduleText.pickedGone(gone)}` : ''}` : jobDocumentText.pickedUnread(error ?? jobScheduleText.listFailed)
         this.patch(id, { error: { code: stale.code, retryable: stale.retryable, message } })
+        this.feedback.release(id)
       }
     })
     return true

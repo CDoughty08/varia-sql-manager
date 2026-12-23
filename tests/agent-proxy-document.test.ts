@@ -170,7 +170,7 @@ describe('the proxy document', () => {
     expect(proxyDocuments.holdsSecrets).toBe(false)
   })
   it('keeps the draft and the typed password on a refusal, and reads the proxy again when only the principals step was refused', async () => {
-    const { proxyDocuments, answers, api, setProxy } = opened()
+    const { proxyDocuments, answers, api, setProxy, notifications } = opened()
     const id = proxyDocuments.openProxy('c1', 'FileShareWriter')
     await settled()
     proxyDocuments.updateDraft(id, { description: 'Mine' })
@@ -200,7 +200,9 @@ describe('the proxy document', () => {
     api.describeObject.mockImplementationOnce(async () => ({ ok: false, error: 'The connection dropped.' }))
     answers.push({ ok: true, value: { steps: [{ status: 'failed', title: proxyPrincipalsStep }], messages: [], elapsedMs: 1,
       error: { code: 'SQL_ERROR', message: 'Refused.', retryable: false, field: 'principals' } } })
+    const said = vi.spyOn(notifications, 'notify')
     expect(await proxyDocuments.save(id)).toBe(false)
+    expect(said).toHaveBeenCalledTimes(1)
     expect(proxyDocuments.get(id)?.error?.message).toBe('Refused. The rest of the proxy was saved. The proxy was saved, but reading it again failed. The connection dropped.')
     // The model is older than the server now: nothing changes until a read succeeds.
     expect(proxyDocuments.get(id)?.unread).toBe(true)

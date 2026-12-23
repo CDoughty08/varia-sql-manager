@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ResultDescriptor } from '../src/shared/contracts'
 import type { LiveTableSpec } from '../src/shared/live/catalog'
+import { gridLimits } from '../src/renderer/src/grid/constants'
 import { GridData } from '../src/renderer/src/grid/data'
 import { gridLabel, toneColumnOf, type GridViewport } from '../src/renderer/src/grid/GridView'
 import type { GridSelection } from '../src/renderer/src/grid/selection'
@@ -9,7 +10,7 @@ import { tileColumnOf, tileRowOf } from '../src/renderer/src/grid/tiles'
 import { keyOfRow, LiveGrid, liveGridText, prepareMs, readSpans, selectedRows, trackedRowMap, wantedRows, type LiveGridHooks, type LiveGridState, type LiveGridView } from '../src/renderer/src/live/LiveGrid'
 import type { AppliedTick, LiveProbeOptions, LiveStatus, LiveTable } from '../src/renderer/src/live/LiveService'
 import type { LiveTick } from '../src/shared/live/schema'
-import type { ResultHandle, RowWindow, WindowOptions } from '../src/renderer/src/results/ResultClient'
+import { ResultError, type ResultHandle, type RowWindow, type WindowOptions } from '../src/renderer/src/results/ResultClient'
 import { FLAG_CAPPED, FLAG_NULL } from '../src/renderer/src/results/worker-protocol'
 import { manualTimers } from './fixtures/workbench'
 
@@ -345,6 +346,82 @@ describe('LiveGrid', () => {
     await settle()
     expect(after.view.created).toBeDefined()
     expect(selectedRows(after.grid.getSnapshot().selection)).toEqual([1])
+  })
+
+  const pickThree: GridSelection = { entry: 'a', active: cell(2), blocks: [{ kind: 'rows', anchor: cell(0), focus: cell(2) }] }
+  /** The next reads of a table fail with these codes, one each; then it answers. */
+  const refuse = (next: ReturnType<typeof table>, ...codes: ('TOO_MANY_REQUESTS' | 'SQL_ERROR' | 'RESULT_RELEASED')[]) => {
+    const read = next.handle.getWindow.bind(next.handle)
+    next.handle.getWindow = (...args: Parameters<typeof read>) => { const code = codes.shift(); return code ? Promise.reject(new ResultError(code, code)) : read(...args) }
+    return next
+  }
+
+  it('keeps every picked row through a refused, a failed and a released read of the next revision', async () => {
+    const ids = ['10', '11', '12', '13'], { grid, view, emit, frame, timers } = harness(keySpec, { pickedRows: true })
+    emit(table({ ids }))
+    await settle()
+    frame({ selection: pickThree })
+    // A full results port answers later, however often it refuses; another failure is tried once more.
+    emit(refuse(table({ ids }), 'TOO_MANY_REQUESTS', 'TOO_MANY_REQUESTS', 'SQL_ERROR'))
+    for (let read = 0; read < 3; read++) { await settle(); expect(view.swaps).toHaveLength(0); timers.advance(gridLimits.busyRetryMs) }
+    await settle()
+    expect(view.swaps).toHaveLength(1)
+    expect(grid.getSnapshot().selection).toEqual(pickThree)
+    // A revision gone before it was read says nothing of its rows: the grid waits for the next one.
+    emit(refuse(table({ ids }), 'RESULT_RELEASED'))
+    await settle()
+    expect(view.swaps).toHaveLength(1)
+    emit(table({ ids: ['9', ...ids] }))
+    await settle()
+    expect(view.swaps).toHaveLength(2)
+    expect(selectedRows(grid.getSnapshot().selection)).toEqual([3, 1])
+  })
+
+  it('swaps in revisions whose keys take longer to read than the next one takes to come', async () => {
+    const { grid, view, emit, frame, timers } = harness(keySpec, { pickedRows: true })
+    emit(table({ ids: ['10', '11', '12'] }))
+    await settle()
+    frame({ selection: pickThree })
+    const answers: (() => void)[] = []
+    for (let next = 0; next < 6; next++) {
+      const slow = table({ ids: [String(next), '10', '11', '12'] }), read = slow.handle.getWindow.bind(slow.handle)
+      slow.handle.getWindow = async (...args: Parameters<typeof read>) => { await new Promise<void>(done => { answers.push(done) }); return read(...args) }
+      emit(slow)
+      timers.advance(prepareMs)
+      await settle()
+      // Each read is answered only after the next revision came.
+      if (next > 0) answers.shift()?.()
+      await settle()
+    }
+    expect(view.swaps.length).toBeGreaterThan(1)
+    for (const answer of answers.splice(0)) answer()
+    await settle()
+    expect(selectedRows(grid.getSnapshot().selection)).toEqual([3, 1])
+    // The newest one is shown in the end, and only one revision is read at a time.
+    timers.advance(prepareMs)
+    await settle()
+    for (const answer of answers.splice(0)) answer()
+    await settle()
+    expect(view.swaps.at(-1)!.handle).toBe(grid.shown!.handle)
+    expect(answers).toEqual([])
+  })
+
+  it('keeps a remounted grid\'s picked rows when the revision it reads is refused or gone', async () => {
+    const state: LiveGridState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true, selection: pickThree, keysIn: 'before', rowKeys: new Map([[0, '10'], [1, '11'], [2, '12']]) }
+    const { grid, view, emit, timers } = harness(keySpec, { state, pickedRows: true })
+    const gone = refuse(table({ ids: ['10', '11', '12'] }), 'RESULT_RELEASED')
+    emit(gone)
+    await settle()
+    expect(view.created).toBeUndefined()
+    gone.lose()
+    expect(grid.getSnapshot().lost).toBe(true)
+    emit(refuse(table({ ids: ['9', '10', '11', '12'] }), 'TOO_MANY_REQUESTS'))
+    await settle()
+    timers.advance(gridLimits.busyRetryMs)
+    await settle()
+    expect(view.created).toBeDefined()
+    expect(grid.getSnapshot().lost).toBe(false)
+    expect(selectedRows(grid.getSnapshot().selection)).toEqual([3, 1])
   })
 
   it('drops keys read from a revision that was swapped out while they were read', async () => {

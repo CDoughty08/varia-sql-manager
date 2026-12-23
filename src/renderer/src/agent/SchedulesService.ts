@@ -120,6 +120,8 @@ export const schedulesText = {
 } as const
 
 const sameGuard = (a: AgentScheduleRecord, b: AgentScheduleRecord) => a.version === b.version && a.modified === b.modified
+/** A save whose draft is kept on top of the schedule as read again when someone changed it first. */
+const keepsStale = (save: AgentScheduleSave) => save.op === 'update' || save.op === 'create'
 const fallback = (code: ActionError['code'], message: string): ActionError => ({ code, message, retryable: code !== 'STALE' && code !== 'NOT_FOUND' })
 /** The schedules a view and filter show, in the read's order (including loaded non-sysadmin "Used by" job names). */
 export function visibleSchedules(model: AgentSchedulesModel | undefined, view: SchedulesView, filter: string, scheduleJobs?: SchedulesState['scheduleJobs']): readonly AgentScheduleRecord[] {
@@ -589,7 +591,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const name = save.name ?? this.record(id, key)?.name ?? ''
     const outcome = await this.execute(id, 'saving', save)
     if (!outcome) {
-      if ((save.op === 'update' || save.op === 'create') && this.get(id)?.error?.code === 'STALE') await this.keepStale(id, key)
+      try { if (keepsStale(save) && this.get(id)?.error?.code === 'STALE') await this.keepStale(id, key) } finally { this.feedback.release(id) }
       return false
     }
     const current = this.get(id)
@@ -696,6 +698,8 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const value: ActionExecuteResult | undefined = result.ok ? result.value : undefined
     if (value && !value.error) return true
     if (value?.error) {
+      // Said once keepStale knows what changed (saveSelected releases it).
+      if (keepsStale(save) && value.error.code === 'STALE') this.feedback.hold(id)
       const record = save.schedule ? this.get(id)?.model?.schedules.find(item => item.id === save.schedule!.id) : undefined
       this.patch(id, { error: value.error.code === 'IN_USE' && record ? { ...value.error, message: schedulesText.inUse(record.jobCount) } : value.error })
       return false
