@@ -36,6 +36,7 @@ import 'monaco-editor/editor/contrib/codeAction/browser/codeActionContributions.
 import 'monaco-editor/features/codicon/register.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
 import App from './App'
+import { drawMonacoIcons } from './core/monaco-icons'
 import { createWorkbench } from './core/workbench'
 import { registerJson } from './languages/json'
 import { registerGoogleSql } from './languages/googlesql'
@@ -70,6 +71,7 @@ export async function start(root: Root): Promise<void> {
     ThemeService.create(window.varia, domThemeTarget(monaco)), SettingsService.create(window.varia),
     ShortcutsService.create({ api: window.varia.shortcuts, platform: toPlatform(window.varia.platform) })
   ])
+  drawMonacoIcons()
   const workbench = createWorkbench(window.varia, monaco, theme, settings, shortcuts)
   // Smoke tests drive the results API directly (backend-smoke.mjs), read the grids' counters (results-smoke.mjs), save
   // AutoRecover's copies on demand (files-smoke.mjs) and open live views and their grids (live-smoke.mjs, live-grid-smoke.mjs); main enables test mode only in

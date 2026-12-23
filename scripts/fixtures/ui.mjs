@@ -460,6 +460,11 @@ export const warningBanner = page => banner(page).and(page.locator('[data-severi
 export const backendBanner = page => page.locator(part.backendBanner)
 export const themeNotice = page => page.locator(part.themeNotice)
 export const layoutError = page => banner(page).and(page.locator('[data-toast-key="global:layout"]'))
+/** How many of the page's shown codicons have no glyph; -1 before any is shown. */
+export const blankIcons = page => page.evaluate(() => {
+  const icons = [...document.querySelectorAll('.codicon')].filter(icon => icon.checkVisibility())
+  return icons.length ? icons.filter(icon => ['none', 'normal', '""'].includes(getComputedStyle(icon, '::before').content)).length : -1
+})
 export const statusBar = page => page.getByRole('contentinfo', { name: 'Status bar', exact: true })
 /**
  * The status bar's backend segment once the backend is ready: Ready, with the runtime in its tooltip ('fake' for the
@@ -1382,11 +1387,28 @@ export const environmentPill = (scope, place) => scope.locator(`${part.environme
 export const toastStack = page => page.getByRole('region', { name: 'Notifications', exact: true })
 export const toasts = page => toastStack(page).getByRole('group')
 export const toastMessage = toast => toast.locator(part.toastMessage)
+/** Waits for the toast saying `text`, then dismisses it, so the same words from the next action are a new toast. */
+export async function seeToast(page, text, options) {
+  const toast = toasts(page).filter({ hasText: text })
+  await expect(toast).toBeVisible(options)
+  await toast.getByRole('button', { name: 'Dismiss notification', exact: true }).click()
+  await expect(toast).toHaveCount(0)
+}
 /** The header above a stack of more than one toast: how many there are (shown and waiting), and Clear all. */
 export const toastStackCount = page => toastStack(page).locator(part.toastStackCount)
 /** The line under the shown toasts saying how many more wait their turn ("1 more notification"), when any do. */
 export const toastsWaiting = page => toastStack(page).locator(part.toastsWaiting)
 export const clearAllToasts = page => toastStack(page).getByRole('button', { name: 'Clear all notifications', exact: true })
+/** Every place (`x,y`) an element is drawn at while `act` runs, frame by frame: one place when nothing pushed it. */
+export async function placesDuring(locator, act) {
+  await locator.evaluate(element => {
+    const own = element.ownerDocument.defaultView, seen = own.__places = new Set()
+    const look = () => { if (own.__places !== seen) return; const box = element.getBoundingClientRect(); seen.add(`${Math.round(box.x)},${Math.round(box.y)}`); own.requestAnimationFrame(look) }
+    look()
+  })
+  await act()
+  return locator.evaluate(element => { const own = element.ownerDocument.defaultView, seen = own.__places; own.__places = undefined; return [...seen] })
+}
 /** The live region that reads toasts politely (info and warning), or at once (errors) with `assertive`. */
 export const toastAnnouncer = (page, assertive = false) => page.locator(`${part.toastLayer} > [role="${assertive ? 'alert' : 'status'}"]`)
 
