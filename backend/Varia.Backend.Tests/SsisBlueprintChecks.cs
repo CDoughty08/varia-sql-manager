@@ -39,6 +39,7 @@ static class SsisBlueprintChecks
             RunReviewRegressionChecks(check, tempRoot);
             await RunBackendDispatcherRpcChecksAsync(check, tempRoot, json);
             await RunBlueprintUpdatePreviewAndReapplyChecksAsync(check, tempRoot, json);
+            await RunFreshInsertIsNotALocalEditChecksAsync(check, tempRoot, json);
         }
         finally
         {
@@ -2263,6 +2264,158 @@ static class SsisBlueprintChecks
             && !reappliedNested.UpdatedSidecar.Scripts.ContainsKey(oldNestedVsta)
             && reappliedNested.UpdatedSidecar.Scripts.Count == 1,
             "BlueprintUpdater Control Flow reapply cleans up nested Data Flow script bindings keyed by RefId, Id, and VstaProjectName");
+    }
+
+    /// <summary>
+    /// Inserts blueprints the way the designer does (expanded DTOs out, one save back) and asks for updates: the trip spells
+    /// the XML differently, which is not an edit.
+    /// </summary>
+    private static async Task RunFreshInsertIsNotALocalEditChecksAsync(Action<bool, string> check, string tempRoot, JsonSerializerOptions json)
+    {
+        var solRoot = Path.Combine(tempRoot, "fresh-insert");
+        Directory.CreateDirectory(solRoot);
+        var sqlNs = XNamespace.Get("www.microsoft.com/sqlserver/dts/tasks/sqltask");
+
+        var srcPkg = new DtsxPackage { ObjectName = "FreshSrc", RefId = "Package" };
+        var sqlTask = new DtsxExecutable
+        {
+            DtsId = "{93000000-0000-0000-0000-000000000001}",
+            RefId = "Package\\Audit",
+            ObjectName = "Audit",
+            CreationName = "Microsoft.ExecuteSQLTask",
+            ExecutableType = "Microsoft.ExecuteSQLTask",
+            RawObjectData = new XElement(
+                SsisNamespaces.Dts + "ObjectData",
+                new XElement(sqlNs + "SqlTaskData", new XAttribute(sqlNs + "SqlStatementSource", "EXEC dbo.Audit"))),
+        };
+        var scriptTask = CreateScriptTask("{93000000-0000-0000-0000-000000000002}", "Package\\Hash", "Hash", "ST_33333333333333333333333333333333", "// code");
+        var sort = new DtsxPipelineComponent { Id = "10", RefId = "Package\\Load\\Order Rows", Name = "Order Rows", ComponentClassId = "Microsoft.Sort" };
+        sort.Inputs.Add(new DtsxComponentInput { Id = "11", RefId = "Package\\Load\\Order Rows.Inputs[In]", Name = "In" });
+        var sortOut = new DtsxComponentOutput { Id = "12", RefId = "Package\\Load\\Order Rows.Outputs[Out]", Name = "Out" };
+        sortOut.OutputColumns.Add(new DtsxPipelineColumn { Id = "13", RefId = "Package\\Load\\Order Rows.Outputs[Out].Columns[Name]", Name = "Name", LineageId = "13", DataType = "wstr", Length = 50 });
+        sort.Outputs.Add(sortOut);
+        sort.UnknownAttributes[XName.Get("version")] = "7";
+        sort.Properties.Add(new DtsxComponentProperty { Name = "EliminateDuplicates", DataType = "System.Boolean", Value = "false" });
+        // The current package format has reference ids only.
+        const string deriveRef = "Package\\Load\\Clean Name";
+        var derive = new DtsxPipelineComponent { RefId = deriveRef, Name = "Clean Name", ComponentClassId = "Microsoft.DerivedColumn" };
+        var deriveIn = new DtsxComponentInput { RefId = $"{deriveRef}.Inputs[In]", Name = "In" };
+        deriveIn.InputColumns.Add(new DtsxPipelineColumn { RefId = $"{deriveRef}.Inputs[In].Columns[Name]", CachedName = "Name", LineageId = "13", DataType = "wstr", Length = 50 });
+        derive.Inputs.Add(deriveIn);
+        var deriveOut = new DtsxComponentOutput { RefId = $"{deriveRef}.Outputs[Out]", Name = "Out", SynchronousInputId = $"{deriveRef}.Inputs[In]" };
+        var cleanName = new DtsxPipelineColumn { RefId = $"{deriveRef}.Outputs[Out].Columns[Clean]", Name = "Clean", LineageId = $"{deriveRef}.Outputs[Out].Columns[Clean]", DataType = "wstr", Length = 50 };
+        cleanName.UnknownElements.Add(new XElement("properties", new XElement("property", new XAttribute("name", "Expression"), new XAttribute("containsID", "true"), "TRIM(#13)")));
+        deriveOut.OutputColumns.Add(cleanName);
+        derive.Outputs.Add(deriveOut);
+        var srcDft = new DtsxExecutable
+        {
+            DtsId = "{93000000-0000-0000-0000-000000000003}",
+            RefId = "Package\\Load",
+            ObjectName = "Load",
+            CreationName = "Microsoft.Pipeline",
+            DataFlow = new DtsxDataFlowPipeline { Version = "1", Components = [sort, derive], Paths = [new DtsxPipelinePath { RefId = "Package\\Load.Paths[Sorted]", Name = "Sorted", StartId = "12", EndId = $"{deriveRef}.Inputs[In]" }] },
+        };
+        var loop = new DtsxExecutable
+        {
+            DtsId = "{93000000-0000-0000-0000-000000000004}",
+            RefId = "Package\\Each File",
+            ObjectName = "Each File",
+            CreationName = "STOCK:FOREACHLOOP",
+            ExecutableType = "STOCK:FOREACHLOOP",
+        };
+        loop.UnknownElements.Add(new XElement(SsisNamespaces.Dts + "ForEachEnumerator", new XAttribute(SsisNamespaces.Dts + "CreationName", "Microsoft.ForEachFileEnumerator")));
+        loop.Executables.Add(new DtsxExecutable
+        {
+            DtsId = "{93000000-0000-0000-0000-000000000005}",
+            RefId = "Package\\Each File\\Step",
+            ObjectName = "Step",
+            CreationName = "Microsoft.ExecuteSQLTask",
+            ExecutableType = "Microsoft.ExecuteSQLTask",
+            RawObjectData = new XElement(sqlTask.RawObjectData!),
+        });
+        srcPkg.Executables.AddRange([sqlTask, scriptTask, srcDft, loop]);
+        foreach (var exported in new[]
+        {
+            BlueprintExporter.ExportControlFlow(srcPkg, [sqlTask.DtsId, scriptTask.DtsId, loop.DtsId], new BlueprintExportOptions("FreshTasks"), new VariaLayoutSidecar { PackageName = "FreshSrc" }, solRoot),
+            BlueprintExporter.ExportDataFlow(srcPkg, srcDft, [sort.RefId, derive.RefId], new BlueprintExportOptions("FreshFlow")),
+        })
+        {
+            BlueprintStore.SaveBlueprint(solRoot, exported.Manifest, exported.FragmentXml, exported.Layout, exported.EmbeddedScriptFiles);
+        }
+
+        var pkgPath = Path.Combine(solRoot, "Fresh.dtsx");
+        var target = new DtsxPackage { ObjectName = "Fresh", DtsId = "{94000000-0000-0000-0000-000000000001}", RefId = "Package", ProtectionLevel = SsisProtectionLevel.DontSaveSensitive };
+        target.Executables.Add(new DtsxExecutable
+        {
+            DtsId = "{94000000-0000-0000-0000-000000000002}",
+            RefId = "Package\\Target Flow",
+            ObjectName = "Target Flow",
+            CreationName = "Microsoft.Pipeline",
+            DataFlow = new DtsxDataFlowPipeline { Version = "1" },
+        });
+        File.WriteAllText(pkgPath, DtsxSerializer.Write(target, DtsxSaveMode.CleanGit), Utf8NoBom);
+
+        using var dispatcher = new SsisStudioDispatcher();
+        async Task<T> Send<T>(string method, object args) =>
+            (T)await dispatcher.DispatchAsync("ssisStudio." + method, JsonSerializer.SerializeToElement(args, json), json, CancellationToken.None);
+        Task<SsisStudioLoadPackageGraphResult> LoadGraph() => Send<SsisStudioLoadPackageGraphResult>("loadPackageGraph", new SsisStudioLoadPackageGraphArgs(solRoot, pkgPath));
+        async Task<bool?> LocalEdits(string blueprint)
+        {
+            var updates = await Send<SsisStudioBlueprintsCheckUpdatesResult>("blueprints.checkUpdates", new SsisStudioBlueprintsCheckUpdatesArgs(
+                RootPath: solRoot, Packages: [new SsisStudioBlueprintUpdatePackageTargetDto("fresh", "Fresh.dtsx", pkgPath)]));
+            return updates.Instances.SingleOrDefault(i => i.BlueprintName == blueprint)?.HasLocalEdits;
+        }
+
+        var graph = await LoadGraph();
+        var tasks = await Send<SsisStudioBlueprintsInstantiateResult>("blueprints.instantiate", new SsisStudioBlueprintsInstantiateArgs(solRoot, pkgPath, "FreshTasks"));
+        await Send<SsisStudioSavePackageGraphResult>("savePackageGraph", new SsisStudioSavePackageGraphArgs(
+            solRoot, pkgPath, [.. graph.Executables, .. tasks.AddedExecutables!], graph.PrecedenceConstraints, graph.EventHandlers));
+        check(await LocalEdits("FreshTasks") == false, "A Control Flow blueprint inserted in the designer and saved has no local edits");
+
+        graph = await LoadGraph();
+        await Send<SsisStudioSavePackageGraphResult>("savePackageGraph", new SsisStudioSavePackageGraphArgs(
+            solRoot, pkgPath, graph.Executables, graph.PrecedenceConstraints, graph.EventHandlers));
+        check(await LocalEdits("FreshTasks") == false, "A second save of the inserted tasks still reports no local edits");
+
+        var flow = await Send<SsisStudioBlueprintsInstantiateResult>("blueprints.instantiate", new SsisStudioBlueprintsInstantiateArgs(
+            solRoot, pkgPath, "FreshFlow", TaskId: "Package\\Target Flow", Components: [], Paths: []));
+        await Send<SsisStudioSaveDataFlowResult>("saveDataFlow", new SsisStudioSaveDataFlowArgs(
+            solRoot,
+            pkgPath,
+            "Package\\Target Flow",
+            flow.DataFlow!.Components.Select(c => new SsisStudioDataFlowComponentEditDto(
+                c.Id, c.Name, c.ComponentClassId, c.RefId, c.Description, null, c.Properties, c.Connections, c.InputDetails, c.OutputDetails)).ToList(),
+            flow.DataFlow.Paths.Select(p => new SsisStudioDataFlowPathEditDto(p.Id, p.StartId, p.EndId, p.RefId, p.Name)).ToList()));
+        check(await LocalEdits("FreshFlow") == false, "A Data Flow blueprint inserted in the designer and saved has no local edits");
+
+        var flowNow = await Send<SsisStudioLoadDataFlowResult>("loadDataFlow", new SsisStudioLoadDataFlowArgs(solRoot, pkgPath, "Package\\Target Flow"));
+        await Send<SsisStudioSaveDataFlowResult>("saveDataFlow", new SsisStudioSaveDataFlowArgs(
+            solRoot,
+            pkgPath,
+            "Package\\Target Flow",
+            flowNow.Components.Select(c => new SsisStudioDataFlowComponentEditDto(
+                c.Id, c.Name == "Clean Name" ? "Clean Name 2" : c.Name, c.ComponentClassId, c.RefId, c.Description, null, c.Properties, c.Connections, c.InputDetails, c.OutputDetails)).ToList(),
+            flowNow.Paths.Select(p => new SsisStudioDataFlowPathEditDto(p.Id, p.StartId, p.EndId, p.RefId, p.Name)).ToList()));
+        check(await LocalEdits("FreshFlow") == true, "Renaming an inserted component is a local edit");
+
+        // Hashes stored by earlier versions kept the indentation, or the extra declarations as well.
+        var saved = DtsxSerializer.Parse(File.ReadAllText(pkgPath, Encoding.UTF8));
+        var sidecar = VariaLayoutSerializer.LoadOrSeedFile(solRoot, pkgPath, saved, persistIfSeeded: false);
+        var instance = sidecar.BlueprintInstances![tasks.InstanceId];
+        foreach (var form in new[] { BlueprintUpdater.SnapshotForm.KeepIndentation, BlueprintUpdater.SnapshotForm.AsWritten })
+        {
+            var older = BlueprintUpdater.ComputeControlFlowInstanceSnapshotHash(saved, instance.MemberIds, form);
+            sidecar.BlueprintInstances[tasks.InstanceId] = instance with { InstanceSnapshotHash = older };
+            check(older != instance.InstanceSnapshotHash
+                && !BlueprintUpdater.CheckPackageUpdates(solRoot, pkgPath, saved, sidecar, "FreshTasks").Single().HasLocalEdits,
+                $"An older snapshot hash ({form}) of unchanged tasks still matches");
+        }
+
+        var edited = (await LoadGraph()).Executables;
+        var index = edited.FindIndex(e => e.ObjectDataXml?.Contains("EXEC dbo.Audit", StringComparison.Ordinal) == true);
+        edited[index] = edited[index] with { ObjectDataXml = edited[index].ObjectDataXml!.Replace("EXEC dbo.Audit", "EXEC dbo.Audit2", StringComparison.Ordinal) };
+        await Send<SsisStudioSavePackageGraphResult>("savePackageGraph", new SsisStudioSavePackageGraphArgs(solRoot, pkgPath, edited, graph.PrecedenceConstraints, graph.EventHandlers));
+        check(await LocalEdits("FreshTasks") == true, "Changing an inserted task's SQL is a local edit");
     }
 
     private static DtsxExecutable CreateScriptTask(string dtsId, string refId, string name, string vstaName, string csCode)
