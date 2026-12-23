@@ -617,6 +617,11 @@ try {
   await expect.poll(() => documentTitle(viewer()).evaluate(title => title.scrollWidth - title.clientWidth)).toBeLessThanOrEqual(0)
   expect((await documentHeader(viewer()).boundingBox()).height, 'the narrow header stays one row').toBe(wideHeader.height)
   for (const name of wideNames) await expect(documentHeader(viewer()).getByRole('button', { name, exact: true })).toBeVisible()
+  // The filters keep one row there, and the text filter is the widest box of the row.
+  const filterBox = name => viewer().getByRole('toolbar', { name: 'History filters', exact: true }).getByRole(name === 'Step' ? 'spinbutton' : 'searchbox', { name, exact: true }).boundingBox()
+  const [textFilter, stepFilter] = [await filterBox('Job, step or message contains'), await filterBox('Step')]
+  expect(textFilter.y, 'the narrow filters stay on one row').toBe(stepFilter.y)
+  expect(textFilter.width, 'the narrow text filter is wider than Step #').toBeGreaterThan(stepFilter.width)
   await resizeContent(app, page, ...fullSize)
   await page.getByRole('button', { name: 'Close Log File Viewer - server-a', exact: true }).click()
   await expect(documentTab(page, tabName)).toHaveAttribute('aria-selected', 'true')

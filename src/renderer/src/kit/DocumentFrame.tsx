@@ -11,6 +11,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { pendingReveal, restoredSection, revealBy, scrolledTo, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, resizeScript, verbTooltip, type FrameState, type SectionInfo } from './document-frame'
 import ScriptDrawer, { type ScriptDrawerProps } from './ScriptDrawer'
+import { PillTooltips } from './StatusPill'
 
 /** One step of the path to the document's object: the server (connection), a folder, a database. Its tooltip is `title`, or the label, which may be cut. */
 export interface Crumb { readonly label: string; readonly title?: string }
@@ -74,7 +75,7 @@ export function DocumentHeader({ id, title, crumbs = [], subtitle, state, tools,
       {/* The title is cut on one line where the header is narrow, so its tooltip is the whole of it. */}
       <h1 className="document-title" id={`${id}-title`} title={title}>{title}</h1>
       {subtitle && <span className="document-subtitle">{subtitle}</span>}
-      {state}
+      {state && <PillTooltips.Provider value={true}>{state}</PillTooltips.Provider>}
     </div>
     {(tools || verbs.length > 0) && <div className="document-actions" role="group" aria-label={`${title} actions`}>
       {tools}

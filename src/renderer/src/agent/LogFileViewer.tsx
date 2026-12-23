@@ -752,11 +752,13 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const end = state.hasAgent ? service.ended(documentId) : undefined
   const availability = service.availability(documentId)
   const banner = state.hasAgent ? agentBanner(availability, state.service, false, false, 'history') : undefined
-  const historyError = probe?.error?.tables?.includes(0) ? probe.error : undefined
   const failure = state.hasAgent && !end && probe?.error && !probe.error.tables && probe.error.code !== 'AGENT_DISABLED' && (probe.state === 'failing' || probe.state === 'stale') ? probe.error : undefined
   const unavailable = probe?.state === 'unavailable' ? probe.note ?? 'The Log File Viewer is not available on this server.' : undefined
   const filtersOn = service.activeFilters(documentId)
   const none = !state.hasAgent || state.checked?.length === 0
+  // With no runs to keep in place, the failed read is what the runs' area shows; after that it is a chip in the header.
+  const historyError = probe?.error?.tables?.includes(0) ? probe.error : !none && rows === undefined ? failure : undefined
+  const failureChip = failure === historyError ? undefined : failure
   const removed = !none && state.removed ? removedRunsText(state.removed, state.caps) : undefined
   // The runs grid shows (not no job, an unavailable source or a failed read): only then can a removed last run be selected.
   const runsShown = state.hasAgent && !end && !none && !unavailable && !historyError
@@ -942,8 +944,8 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
       <LivePill {...pill} />
       {/* They come and go while people read, so they are in the header: the filters and lists keep their place. */}
       {banner && <NoticeChip label={availability === 'stopped' ? 'Agent stopped' : availability === 'xpsOff' ? 'Agent XPs off' : 'Agent unavailable'} about="SQL Server Agent" text={banner.text} />}
-      {failure && <NoticeChip label="History not read" about="Job history" text={failure.message} action={{ label: 'Retry', run: () => service.refresh(documentId) }} />}
-      <span className="visually-hidden" role="status">{[banner?.text, failure?.message].filter(Boolean).join(' ')}</span>
+      {failureChip && <NoticeChip label="History not read" about="Job history" text={failureChip.message} action={{ label: 'Retry', run: () => service.refresh(documentId) }} />}
+      <span className="visually-hidden" role="status">{[banner?.text, failureChip?.message].filter(Boolean).join(' ')}</span>
     </>}
     tools={tools} verbs={verbs} attributes={{ 'data-lfv': documentId }} body={body} />
 }

@@ -301,13 +301,12 @@ function LiveState({ state }: { readonly state: JobDocumentState }) {
   const live = state.live, job = state.model?.job
   if (!job) return state.model ? <StatusPill tone="neutral" label="Not saved yet" /> : null
   if (live?.gone) return <StatusPill tone="critical" label="Deleted" />
-  // The tooltip has the words a narrow header leaves out.
   if (live?.running) {
     const running = `${live.retrying ? 'Between retries' : 'Running'}${live.step ? ` · step ${live.step}${live.steps ? ` of ${live.steps}` : ''}` : ''}`
-    return <StatusPill tone="running" label={running} title={running} />
+    return <StatusPill tone="running" label={running} />
   }
   const outcome = live?.lastOutcome ?? job.lastOutcome, label = job.enabled ? `Idle · ${outcomeWords[outcome ?? 5] ?? 'Unknown'}` : 'Disabled'
-  return <StatusPill tone={!job.enabled ? 'neutral' : outcome === 0 ? 'critical' : outcome === 1 ? 'success' : 'neutral'} label={label} title={label} />
+  return <StatusPill tone={!job.enabled ? 'neutral' : outcome === 0 ? 'critical' : outcome === 1 ? 'success' : 'neutral'} label={label} />
 }
 
 /** Start with its step menu (Start once at step), Stop, and Cross-Server Compare / Copy actions. */

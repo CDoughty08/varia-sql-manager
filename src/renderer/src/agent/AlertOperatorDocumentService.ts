@@ -303,7 +303,7 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     if (!current) return
     if (failure || !model) {
       const shown = failure ?? fallback('NOT_FOUND', agentObjectText.readFailed(this.spec.noun))
-      this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', error: notice ? { ...shown, message: `${after === 'save' ? agentObjectText.savedUnread(this.spec.noun) : agentObjectText.actionUnread(this.spec.noun)} ${shown.message}` } : shown })
+      this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', error: notice || kept ? { ...shown, message: `${kept ? keptAgentText.rereadFailed(this.spec.noun) : after === 'save' ? agentObjectText.savedUnread(this.spec.noun) : agentObjectText.actionUnread(this.spec.noun)} ${shown.message}` } : shown })
       return
     }
     const base = this.spec.initial(model)

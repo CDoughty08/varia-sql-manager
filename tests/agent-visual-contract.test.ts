@@ -56,6 +56,15 @@ describe('Schedules timeline and Log File Viewer', () => {
   it('leaves the Step # box room for its placeholder', () => {
     expect(winner('<div class="lfv-tools"><input class="property-input agent-mono lfv-step"></div>', 'input', 'width')).toBe('80px')
   })
+  it('takes the room of a narrow filter row from around the other filters\' words, not from the text filter', () => {
+    const narrow = (part: string) => rules.filter(rule => rule.at.join() === '@container (max-width: 860px)' && selectorParts(rule.selector).some(selector => selector.includes('.lfv-tools') && selector.endsWith(part))).flatMap(rule => rule.declarations)
+    expect(narrow('.activity-filter-box')).toEqual([])
+    expect(narrow('.activity-filter-box > [data-icon]')).toEqual([{ property: 'display', value: 'none' }])
+    const drawn = (part: string, padding: number) => Number.parseInt(narrow(part).find(item => item.property === 'width')!.value) - 2 * padding
+    expect(narrow('.lfv-step')).toContainEqual({ property: 'padding', value: '0 var(--varia-space-1)' })
+    expect(narrow('.lfv-outcome')).toContainEqual({ property: 'padding', value: '0 var(--varia-space-0)' })
+    expect([drawn('.lfv-step', 4), drawn('.lfv-outcome', 2)]).toEqual([60, 92])
+  })
   it('centres a log\'s box on its name', () => {
     expect(winner('<label class="lfv-source"><input type="checkbox"><span></span></label>', 'input', 'top')).toBe('1px')
   })
@@ -70,6 +79,12 @@ describe('The popovers of the job monitors and documents', () => {
   })
   it('gives Compare with source the width of its three columns, inside the window', () => {
     expect(winner('<div class="state-chip-popover agent-copy-compare"></div>', 'div', 'max-width')).toBe('min(880px, calc(100vw - 16px))')
+  })
+  it('shrinks a state in a header to its icon, and leaves one without an icon whole', () => {
+    const shrinks = (selector: string) => rules.filter(rule => !rule.at.length && selectorParts(rule.selector).includes(selector)).flatMap(rule => rule.declarations)
+    expect(shrinks('.document-heading > .status-pill')).toContainEqual({ property: 'min-width', value: '30px' })
+    const bare = '.document-heading > .status-pill:not(:has(> .icon, > .codicon))'
+    expect(rules.filter(rule => !rule.at.length && rule.selector === bare).flatMap(rule => rule.declarations)).toEqual([{ property: 'flex-shrink', value: '0' }])
   })
   it('cuts the path inside its own box in every document', () => {
     expect(winner('<div class="document-heading"><nav class="document-crumbs"></nav></div>', 'nav', 'overflow')).toBe('hidden')

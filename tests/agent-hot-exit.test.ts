@@ -10,6 +10,7 @@ import type { ConnectionAuthentication } from '../src/shared/connection-targets'
 import type { RestoredSession } from '../src/shared/contracts'
 import { sessionWriteSchema } from '../src/main/session-store'
 import { recoveryWriteSchema } from '../src/main/recovery-store'
+import { keptNotice } from '../src/renderer/src/agent/DocumentState'
 import { keptSession, restoreSession } from '../src/renderer/src/services/session'
 import { documentToast, connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -177,6 +178,79 @@ describe('hot exit for SQL Server Agent documents', () => {
     expect(f.jobDocuments.get(document.id)?.restored).toBeUndefined()
     expect(f.documents.get(document.id)?.dirty).toBe(true)
     expect(f.jobDocuments.canSave(document.id)).toBe(true)
+  })
+  it('keeps saying a job is last session\'s when the server refuses to read it again, tries once per connection, and reads it on the next', async () => {
+    const { state, name } = await keptJob()
+    const f = bench()
+    const document = f.documents.reopenKept('agentJob', { name, state, targetId })
+    const refuse = () => f.api.describeObject.mockImplementation(async () => ({ ok: true, value: { error: { code: 'SQL_ERROR', message: 'Lock request time out period exceeded.', retryable: true }, elapsedMs: 1 } }))
+    const answer = f.api.describeObject.getMockImplementation()!
+    refuse()
+    f.accept(uuid(60))
+    f.targets.attachTarget(targetId, uuid(60))
+    await settled()
+    const job = () => f.jobDocuments.get(document.id)!
+    expect(job()).toMatchObject({ phase: 'ready', restored: true, draft: { description: 'Mine' }, model: { job: { version: 7 } } })
+    expect(keptNotice(job(), 'job', f.jobDocuments.live(document.id))).toBe(keptAgentText.notReread('job'))
+    expect(documentToast(f.notifications, document.id)).toBe(`Nightly load: ${keptAgentText.rereadFailed('job')} Lock request time out period exceeded.`)
+    // Its save carries last session's version, so it cannot pass over someone else's change.
+    expect(f.jobDocuments.canSave(document.id)).toBe(true)
+    const reads = f.api.describeObject.mock.calls.length
+    f.documents.update(document.id, { name: 'Job Properties - Nightly load' })
+    f.connections.relabel(uuid(60), 'Test')
+    await settled()
+    expect(f.api.describeObject.mock.calls.length).toBe(reads)
+    // The next connection reads it.
+    f.api.describeObject.mockImplementation(answer)
+    f.connections.disconnected(uuid(60))
+    await settled()
+    expect(job().restored).toBe(true)
+    f.accept(uuid(61))
+    f.targets.attachTarget(targetId, uuid(61))
+    await settled()
+    expect(job()).toMatchObject({ phase: 'ready', draft: { description: 'Mine' } })
+    expect(job().restored).toBeUndefined()
+    // So does Reload, which leaves the changes behind.
+    const second = bench()
+    const again = second.documents.reopenKept('agentJob', { name, state, targetId })
+    const read = second.api.describeObject.getMockImplementation()!
+    second.api.describeObject.mockResolvedValueOnce({ ok: false, error: 'Busy.' })
+    second.accept(uuid(60))
+    second.targets.attachTarget(targetId, uuid(60))
+    await settled()
+    expect(second.jobDocuments.get(again.id)?.restored).toBe(true)
+    second.api.describeObject.mockImplementation(read)
+    second.jobDocuments.reload(again.id)
+    await settled()
+    expect(second.jobDocuments.get(again.id)?.restored).toBeUndefined()
+    expect(second.jobDocuments.get(again.id)?.draft?.description).toBe('Loads the warehouse')
+  })
+  it('keeps saying the schedules are last session\'s when they cannot be read again, until Refresh reads them with the draft', async () => {
+    const first = bench()
+    first.accept(uuid(50))
+    const id = first.schedules.open(uuid(50), true)
+    await settled()
+    const draft = first.schedules.get(id)!.drafts
+    const state = first.documents.keepCustom(id)!
+    const f = bench()
+    const document = f.documents.reopenKept('agentSchedules', { name: 'Schedules', state, targetId })
+    f.api.describeObject.mockResolvedValueOnce({ ok: false, error: 'Lock request time out period exceeded.' })
+    f.accept(uuid(60))
+    f.targets.attachTarget(targetId, uuid(60))
+    await settled()
+    const schedules = () => f.schedules.get(document.id)!
+    expect(schedules()).toMatchObject({ phase: 'ready', restored: true, drafts: draft })
+    expect(keptNotice(schedules(), 'schedules', f.schedules.live(document.id))).toBe(keptAgentText.notReread('schedules'))
+    // It does not claim a save: nothing was saved.
+    expect(documentToast(f.notifications, document.id)).toContain(`${keptAgentText.rereadFailed('schedules')} Lock request time out period exceeded.`)
+    const reads = f.api.describeObject.mock.calls.length
+    f.connections.relabel(uuid(60), 'Test')
+    await settled()
+    expect(f.api.describeObject.mock.calls.length).toBe(reads)
+    f.schedules.refresh(document.id)
+    await settled()
+    expect(schedules()).toMatchObject({ phase: 'ready', drafts: draft })
+    expect(schedules().restored).toBeUndefined()
   })
   it('opens the compare when the job changed on the server since it was kept', async () => {
     const { state, name } = await keptJob()
@@ -354,7 +428,7 @@ describe('hot exit for SQL Server Agent documents', () => {
     expect(reloaded.proxyDocuments.get(again.id)?.restored).toBeUndefined()
     reloaded.proxyDocuments.updateDraft(again.id, { description: 'After reload' })
     expect(reloaded.proxyDocuments.canSave(again.id)).toBe(true)
-    f.connections.remove(uuid(60))
+    f.connections.disconnected(uuid(60))
     f.accept(uuid(61), 2)
     f.targets.attachTarget(targetId, uuid(61))
     await settled()

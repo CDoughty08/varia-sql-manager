@@ -185,6 +185,8 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
   private readonly generations = new Map<string, number>()
   /** Each document's latest schedules read: an older one that answers later is dropped. */
   private readonly reads = new Map<string, number>()
+  /** The connection a reopened document last tried its first read on (AG-6g), so a failed read is tried again only on a new connection or by Refresh. */
+  private readonly rereadOn = new Map<string, string>()
   /** Each schedule's jobs read under way (below sysadmin), by document and schedule. */
   private readonly jobReads = new Map<string, Promise<void>>()
   /** A schedule name asked for before the first describe lands (Search Objects › Open in Schedules). */
@@ -252,7 +254,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     void this.describe(id)
   }
   /** Reads the schedules; true when this read landed (not failed, dropped for a later one, or closed). */
-  private async describe(id: string, notice?: string, select?: string): Promise<boolean> {
+  private async describe(id: string, notice?: string, select?: string, unread: string = schedulesText.savedUnread): Promise<boolean> {
     const connectionId = this.connectionOf(id)
     if (!this.get(id) || !connectionId) return false
     // Only the latest read lands: one started before a later one (a Refresh and then a toggle's read) is dropped.
@@ -265,7 +267,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     if (!model) {
       this.pendingNames.delete(id)
       const error = !result.ok ? fallback('SQL_ERROR', result.error) : result.value.error ?? fallback('SQL_ERROR', schedulesText.readFailed)
-      this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', error: notice ? { ...error, message: `${schedulesText.savedUnread} ${error.message}` } : error })
+      this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', error: notice ? { ...error, message: `${unread} ${error.message}` } : error })
       return false
     }
     const ids = new Set(model.schedules.map(record => String(record.id)))
@@ -278,7 +280,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     const selected = select ?? (matched ? String(matched.id) : current.selected === newScheduleKey || (current.selected && ids.has(current.selected)) ? current.selected : undefined)
     this.generations.set(id, (this.generations.get(id) ?? 0) + 1)
     this.patch(id, {
-      phase: 'ready', model, drafts, selected, scheduleJobs: undefined, error: undefined, revision: current.revision + 1,
+      phase: 'ready', restored: undefined, model, drafts, selected, scheduleJobs: undefined, error: undefined, revision: current.revision + 1,
       ...matched ? { mode: 'grid' as const, view: 'all' as const, filter: '' } : {}
     })
     if (notice) this.feedback.say(id, notice)
@@ -743,12 +745,18 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   /** Reopened documents whose target is now connected read the schedules again; drafts of schedules still there stay. */
   private readRestored(): void {
     for (const state of Object.values(this.getSnapshot().documents)) {
-      if (!state.restored || !this.live(state.id) || this.requests.get(state.id)?.size) continue
+      const connectionId = this.connectionOf(state.id)
+      if (!state.restored || !connectionId || this.requests.get(state.id)?.size) continue
+      if (!this.live(state.id)) { this.rereadOn.delete(state.id); continue }
+      if (this.rereadOn.get(state.id) === connectionId) continue
+      this.rereadOn.set(state.id, connectionId)
       const model = state.model, kept = Object.keys(state.drafts).filter(key => key !== newScheduleKey)
       this.patch(state.id, { phase: 'loading', restored: undefined, error: undefined })
-      void this.describe(state.id, namedNotice(this.noticeName(state.id), keptAgentText.reread('schedules'))).then(landed => {
+      void this.describe(state.id, namedNotice(this.noticeName(state.id), keptAgentText.reread('schedules')), undefined, keptAgentText.rereadFailed('schedules')).then(landed => {
         const after = this.get(state.id)
-        if (!landed && after && after.model === model && !this.live(state.id)) this.patch(state.id, { restored: true, ...after.phase === 'loading' ? { phase: 'ready' as const } : {} })
+        if (landed || !this.live(state.id)) this.rereadOn.delete(state.id)
+        // As kept until a read lands: the next connection's, or a Refresh.
+        if (!landed && after && after.model === model) this.patch(state.id, { restored: true, ...after.phase === 'loading' ? { phase: 'ready' as const } : {} })
         else if (landed && after) {
           // Drafts of schedules deleted on the server since are dropped by the read; the notice says so rather than claiming them restored.
           const gone = kept.filter(key => !(key in after.drafts)).length
@@ -771,6 +779,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   closed(id: string): void {
     this.feedback.clear(id)
+    this.rereadOn.delete(id)
     this.pendingNames.delete(id)
     this.cancel([...this.requests.get(id) ?? []])
     this.requests.delete(id)

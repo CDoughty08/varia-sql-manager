@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest'
 import type { ActionError } from '../src/shared/actions/schema'
 import { DocumentFeedback, documentToastKey, errorInDocument } from '../src/renderer/src/agent/document-feedback'
 import DocumentState, { keptNotice } from '../src/renderer/src/agent/DocumentState'
+import { DocumentHeader } from '../src/renderer/src/kit/DocumentFrame'
+import StatusPill from '../src/renderer/src/kit/StatusPill'
 import { NotificationService } from '../src/renderer/src/core/notifications'
 import { keptAgentText } from '../src/shared/agent/kept'
 import { stylesheetRules } from './fixtures/css-rules'
@@ -94,6 +96,15 @@ describe('what an Agent document says about its last action', () => {
     expect(html).toContain('Kept from last session')
     expect(html).toContain('title="Connect to server-a."')
     expect(html).not.toContain('<i>')
+  })
+
+  it('gives a state pill in a document header its words as its tooltip, since a narrow header may cut them', () => {
+    const header = (pill: ReturnType<typeof createElement>) => renderToStaticMarkup(createElement(DocumentHeader, { id: 'a', title: 'Nightly', state: createElement(DocumentState, {}, pill) }))
+    for (const [tone, label] of [['neutral', 'Disabled'], ['neutral', 'Not saved yet'], ['success', 'Never fired'], ['critical', 'Deleted']] as const) {
+      expect(header(createElement(StatusPill, { tone, label }))).toContain(`data-tone="${tone}" title="${label}"`)
+    }
+    expect(header(createElement(StatusPill, { tone: 'warning', label: 'Stale', title: 'Read 5 minutes ago' }))).toContain('title="Read 5 minutes ago"')
+    expect(renderToStaticMarkup(createElement(StatusPill, { tone: 'neutral', label: 'Disabled' }))).not.toContain('title=')
   })
 
   it('shows progress beside the state, in a place the header always has', () => {

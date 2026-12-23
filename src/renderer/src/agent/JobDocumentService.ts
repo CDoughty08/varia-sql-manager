@@ -280,6 +280,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   private readonly verbs = new Map<string, () => boolean>()
   /** Create several's columns, built once per table from its template. */
   private readonly contexts = new Map<string, { readonly template: AgentJobDraft; readonly context: SeveralContext }>()
+  /** The connection each reopened document last tried its first read on (AG-6g), so a failed read is tried again only on a new connection. */
+  private readonly rereadOn = new Map<string, string>()
   /** A step name asked for before the job's first describe lands (Search Objects › Open Step in Job). */
   private readonly pendingSteps = new Map<string, string>()
   /** Memoized Destination Preflight report per document so problems(), problemSections(), canSave(), UI, and Script preview share one run per revision. */
@@ -1259,7 +1261,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (failure || !model) {
       this.pendingSteps.delete(id)
       const shown = failure ?? fallback('NOT_FOUND', jobDocumentText.readFailed)
-      this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', ...current.like ? { like: undefined, copying: undefined } : {}, ...current.promotePending ? { promotePending: undefined, copying: undefined } : {}, error: notice ? { ...shown, message: `${jobDocumentText.savedUnread} ${shown.message}` } : shown })
+      this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', ...current.like ? { like: undefined, copying: undefined } : {}, ...current.promotePending ? { promotePending: undefined, copying: undefined } : {}, error: notice || kept ? { ...shown, message: `${kept ? keptAgentText.rereadFailed('job') : jobDocumentText.savedUnread} ${shown.message}` } : shown })
       return
     }
     if (model.job?.lastRun) completed?.(model.job.jobId, model.job.lastRun, current.live?.running)
@@ -1270,8 +1272,10 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const wantedStep = this.pendingSteps.get(id)
     if (wantedStep !== undefined) this.pendingSteps.delete(id)
     const matchedStep = wantedStep === undefined ? undefined : model.steps.find(step => step.name === wantedStep) ?? model.steps.find(step => step.name.toLowerCase() === wantedStep.toLowerCase())
+    // A read that replaces the draft (Reload, a save) ends a reopened document's wait for its first read too.
+    this.rereadOn.delete(id)
     this.patch(id, {
-      phase: create ? 'choosing' : 'ready', model, draft: create ? undefined : initialAgentJobDraft(model), revision: current.revision + 1, changes: 0, error: undefined, stale: undefined,
+      phase: create ? 'choosing' : 'ready', restored: undefined, model, draft: create ? undefined : initialAgentJobDraft(model), revision: current.revision + 1, changes: 0, error: undefined, stale: undefined,
       script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined, deletion: undefined, parse: undefined, stepFile: undefined,
       step: matchedStep ? `s${matchedStep.id}` : this.stepFollowing(current, model.steps.map(step => ({ key: `s${step.id}`, name: step.name }))),
       // The shared schedules and their jobs are read again when the section next asks: a save may have changed them.
@@ -1357,7 +1361,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       const created = !state.model.job
       // The name as msdb keeps it: the save trims it, as sp_add_job and sp_update_job do.
       const target: ObjectRef = { kind: 'agentJob', name: built.agentJob.name ?? state.model.job?.name ?? state.draft.name.trim() }
-      this.patch(id, { phase: 'loading', target, changes: 0, deletion: undefined })
+      this.patch(id, { phase: 'loading', restored: undefined, target, changes: 0, deletion: undefined })
       this.options.documents.setDirty(id, false)
       this.options.documents.update(id, { name: agentJobTabName(target.name) })
       await this.describe(id, created ? jobDocumentText.created : jobDocumentText.saved)
@@ -1404,7 +1408,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       this.patch(id, { phase: 'ready', error: replaced ? fallback('NOT_FOUND', jobDocumentText.replaced) : result.ok && result.value.error ? result.value.error : refusal })
       return
     }
-    this.patch(id, { phase: 'ready', error: refusal, stale: { current, rows: agentJobCompare(latest.model, current, latest.draft), keepServer: [] } })
+    this.patch(id, { phase: 'ready', restored: undefined, error: refusal, stale: { current, rows: agentJobCompare(latest.model, current, latest.draft), keepServer: [] } })
   }
   /** A conflict's choice: the server's value, or the user's (the default). */
   chooseServer(id: string, field: AgentJobField, server: boolean): void {
@@ -1643,14 +1647,20 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   /** Reopened documents whose target is now connected read their job again, keeping the draft. */
   private readRestored(): void {
     for (const state of Object.values(this.getSnapshot().documents)) {
-      if (!state.restored || !state.model || !state.draft || !this.live(state.id) || this.requests.has(state.id)) continue
+      const connectionId = this.connectionOf(state.id)
+      if (!state.restored || !state.model || !state.draft || !connectionId || this.requests.has(state.id)) continue
+      if (!this.live(state.id)) { this.rereadOn.delete(state.id); continue }
+      if (this.rereadOn.get(state.id) === connectionId) continue
+      this.rereadOn.set(state.id, connectionId)
       const kept = { model: state.model, draft: state.draft }
       this.patch(state.id, { phase: 'loading', restored: undefined, error: undefined })
       void this.describe(state.id, undefined, false, kept).finally(() => {
-        // A read the connection's loss dropped leaves the document as kept, to read again at the next connect; a read the server refused
-        // (the job is gone, say) shows its error over the kept draft.
+        // A read that did not land (the connection lost, or a refusal or failure while connected) leaves the document as kept, and says so,
+        // until the next connection reads again. Save stays: the draft carries last session's version, so it cannot pass over a change.
         const after = this.get(state.id)
-        if (after && after.model === kept.model && !after.stale && !this.live(state.id)) this.patch(state.id, { restored: true, ...after.phase === 'loading' ? { phase: 'ready' as const } : {} })
+        const asKept = !!after && after.model === kept.model && !after.stale
+        if (asKept) this.patch(state.id, { restored: true, ...after.phase === 'loading' ? { phase: 'ready' as const } : {} })
+        if (!asKept || !this.live(state.id)) this.rereadOn.delete(state.id)
       })
     }
   }
@@ -1677,6 +1687,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   closed(id: string): void {
     this.feedback.clear(id)
+    this.rereadOn.delete(id)
     this.expectedJobs.delete(id)
     this.verbs.delete(id)
     this.pendingSteps.delete(id)

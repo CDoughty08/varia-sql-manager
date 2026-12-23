@@ -402,6 +402,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   const selected = state.selected
   const bulkWhy = service.bulkUnavailable(documentId)
   const categoryWhy = service.bulkUnavailable(documentId, 'changeCategory')
+  const historyWhy = workbench.commands.unavailableReason('agent.viewHistory', { tabId: documentId })
   // Past the kept jobs the count comes from the grid's selection (to one over Change category's cap), not from the jobs read.
   const overCount = state.overCap ? state.selectionCount ?? selected.length : 0
   const selection = state.overCap ? `${overCount > agentLimits.listRows ? `More than ${formatCount(agentLimits.listRows)}` : formatCount(overCount)} jobs selected: only Change category takes more than ${formatCount(agentLimits.startJobs)}` : selected.length ? `${formatCount(selected.length)} ${plural(selected.length, 'job')} selected` : 'Select a job'
@@ -455,8 +456,8 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
       onSelect: () => void workbench.commands.execute(agentBulkCommands.changeCategory, { tabId: documentId }, 'toolbar')
     },
     {
-      id: 'viewHistory', label: 'View History', icon: 'history', separatorBefore: true, disabled: !selected.length || state.overCap,
-      title: selected.length ? 'Open the Log File Viewer with the selected jobs checked' : 'Select one or more jobs to view their history',
+      id: 'viewHistory', label: 'View History', icon: 'history', separatorBefore: true, disabled: !!historyWhy,
+      title: historyWhy ?? 'Open the Log File Viewer with the selected jobs checked',
       onSelect: () => void workbench.commands.execute('agent.viewHistory', { tabId: documentId }, 'toolbar')
     },
     {

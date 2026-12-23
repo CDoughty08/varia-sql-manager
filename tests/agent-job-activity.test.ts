@@ -871,6 +871,11 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     expect(menuItems[4]!.disabled).toBe(true)
     expect(menuItems[5]!.disabled).toBe(true)
     expect(menuItems[6]!.disabled).toBe(true)
+    // Over the cap View History says why it is greyed.
+    expect(menuItems[3]!.disabled).toBe(false)
+    await act(async () => { grid.select(Array.from({ length: agentLimits.startJobs + 1 }, (_, at) => row(`00000000-0000-0000-0000-${String(at).padStart(12, '0')}`, `Job ${at}`))); await settled() })
+    expect([menuItems[3]!.disabled, menuItems[3]!.title]).toEqual([true, bulkUnavailable(agentLimits.startJobs + 1)])
+    await act(async () => { grid.select([row(nightly, 'Nightly'), row(backup, 'Backup')]); await settled() })
     await act(async () => { moreMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(document.body.querySelector('[role="menu"][aria-label="More actions"]')).toBeNull()
 

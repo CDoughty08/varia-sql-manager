@@ -247,7 +247,7 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     const model = result.ok ? this.modelOf(result.value) : undefined
     if (failure || !model) {
       const shown = failure ?? fallback('NOT_FOUND', this.text.readFailed)
-      this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', error: notice ? { ...shown, message: `${this.text.savedUnread} ${shown.message}` } : shown })
+      this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', error: notice || kept ? { ...shown, message: `${kept ? keptAgentText.rereadFailed(this.noun) : this.text.savedUnread} ${shown.message}` } : shown })
       return
     }
     if (kept) {

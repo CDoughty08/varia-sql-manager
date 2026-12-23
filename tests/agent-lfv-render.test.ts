@@ -349,6 +349,31 @@ describe('LogFileViewer Option A', () => {
     expect(document.querySelector('.state-chip-popover')).toBeNull()
   })
 
+  it('shows a first read that failed where the runs would be, with Retry, and in no chip', async () => {
+    const { fixture, host, id } = await mountViewer()
+    const history = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.history')!
+    const runs = history.tables.get(`${agentHistoryProbe}:0`)!
+    const failing = { probes: { [agentHistoryProbe]: { state: 'failing' as const, intervalMs: 15_000, effectiveIntervalMs: 15_000, error: { probe: agentHistoryProbe, message: 'Lock request time out period exceeded.', code: 'SQL_ERROR' as const, retryInMs: 0, terminal: false } } } }
+    const chip = () => host.querySelector('.document-header .state-chip-trigger'), area = () => host.querySelector('.lfv-grid')!
+    await act(async () => { history.tables.delete(`${agentHistoryProbe}:0`); history.set(failing); await settled() })
+    expect(area().querySelector('[role="grid"]')).toBeNull()
+    expect(area().querySelector('.inline-error')?.textContent).toContain('Lock request time out period exceeded.')
+    expect(chip()).toBeNull()
+    expect(host.querySelector('.document-header [role="status"]')?.textContent).toBe('')
+    const asked = history.refreshes
+    await act(async () => { [...area().querySelectorAll('button')].find(button => button.textContent === 'Retry')!.click() })
+    expect(history.refreshes).toBe(asked + 1)
+    // With no job checked there are no runs to miss: the area asks for one, and the header has the failure.
+    await act(async () => { fixture.logViewer.toggleJob(id, undefined); history.set(failing); await settled() })
+    expect(area().textContent).toContain('No job checked')
+    expect(chip()?.textContent).toBe('History not read')
+    // Once runs were read, a failure leaves them in place.
+    await act(async () => { fixture.logViewer.toggleJob(id, undefined); history.tables.set(`${agentHistoryProbe}:0`, runs); history.set({ ...failing }); await settled() })
+    expect(area().querySelector('.inline-error')).toBeNull()
+    expect(area().querySelector('[role="grid"]')).not.toBeNull()
+    expect(chip()?.textContent).toBe('History not read')
+  })
+
   it("words Delete History for one job as one job's", async () => {
     const { fixture, host, id } = await mountViewer()
     const scope = async () => {

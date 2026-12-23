@@ -485,7 +485,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
     { id: 'viewRun', label: 'View run', icon: 'agent-activity', folds: 1, disabled: !singleSelected, title: singleSelected ? 'Show the current or last run in Job Activity Monitor' : 'Select one job to see its run', onSelect: openRunActivity }
   ]
   const folded: JobMenuItem[] = [...fold >= 2 ? enableMenuItems : [], ...foldedVerbs(oneJobVerbs, fold)]
-  const historyWhy = !state.selectedRows.length ? 'Select one or more jobs to view their history' : service.selectedServer() ? undefined : 'Select jobs from one server to view their history'
+  const historyWhy = workbench.commands.unavailableReason('agent.viewHistory', { tabId: documentId })
   const moreMenuItems: JobMenuItem[] = [
     ...folded,
     { id: 'openJob', label: 'Open Job', icon: 'go-to-file', separatorBefore: folded.length > 0, disabled: !singleSelected, title: singleSelected ? `Open ${singleSelected.name} on ${singleSelected.serverLabel}` : 'Select one job to open its properties', onSelect: run('agent.openJob') },

@@ -3725,6 +3725,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .document-heading > .status-pill, .document-heading > .live-pill, .document-heading > .state-chip-trigger { flex: none; align-self: center; }
 /* Down to its icon, so what the document is about keeps its name and the pill keeps out of the buttons. */
 .document-heading > .status-pill, .document-heading > .state-chip-trigger { flex-shrink: 1e2; min-width: 30px; }
+/* A pill without an icon would leave a cut letter, so its word or two stay whole. */
+.document-heading > .status-pill:not(:has(> .icon, > .codicon)) { flex-shrink: 0; }
 /* As tall as a state pill, so a header without buttons does not grow with it. */
 .document-heading > .state-chip-trigger.document-kept-chip { height: 20px; }
 .document-kept-chip > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -6750,9 +6752,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   .document-frame[data-lfv] .document-verb { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
   .document-frame[data-lfv] .document-verb-menu { width: auto; gap: var(--varia-space-0); padding: 0 var(--varia-space-1); }
   .document-frame[data-lfv] .document-verb-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  /* The filters keep one row beside Select logs. */
+  /* The filters keep one row beside Select logs, and the text filter takes the room the others can spare around their words. */
   .lfv-tools > .segmented > .segmented-option { padding: 0 var(--varia-space-1); }
-  .document-frame[data-lfv] .lfv-tools > .activity-filter-box { min-width: 60px; }
+  .document-frame[data-lfv] .lfv-tools > .lfv-outcome { width: 96px; padding: 0 var(--varia-space-0); }
+  .document-frame[data-lfv] .lfv-tools > .lfv-step { width: 68px; padding: 0 var(--varia-space-1); }
+  .document-frame[data-lfv] .lfv-tools > .activity-filter-box > [data-icon] { display: none; }
 }
 .document-body.lfv { flex: 1; flex-direction: column; min-height: 0; height: auto; padding: 0; gap: 0; overflow: hidden; }
 .lfv-body { flex: 1; min-height: 0; gap: 0; }
