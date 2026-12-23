@@ -23,6 +23,7 @@ import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../serv
 import type { CustomDocumentProvider, DocumentService, KeptCustomDocument } from '../services/documents'
 import { decodeKeptState, encodeKeptState, keptAgentText } from '../../../shared/agent/kept.ts'
 import type { QueryDocument } from '../documents'
+import { DocumentFeedback, errorInDocument, type DocumentNotices } from './document-feedback'
 import { liveConnectionOn } from './kept-documents'
 
 export type SchedulesView = 'all' | 'unused' | 'disabled'
@@ -51,7 +52,6 @@ export interface SchedulesState {
   /** Delete's confirmation is showing for the selected schedule. */
   readonly confirmDelete?: boolean
   readonly error?: ActionError
-  readonly notice?: string
   readonly revision: number
   /** Reopened by hot exit or AutoRecover (AG-6g) and not read since: the drafts keep the schedules they began from (their save guards). */
   readonly restored?: true
@@ -68,6 +68,8 @@ export interface SchedulesServiceOptions extends CustomDocumentTargetOptions {
   readonly api: Pick<VariaApi, 'describeObject' | 'executeObjectAction' | 'cancelObjectActions'> & Partial<Pick<VariaApi, 'agentProfile'>>
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'setDirty' | 'activate' | 'getSnapshot'> & Partial<Pick<DocumentService, 'openKeptCustom' | 'subscribe' | 'update'>>
   readonly connections: ExternalStore<readonly LiveConnection[]>
+  /** Where what the last action did, or why it failed, is said. */
+  readonly notices?: DocumentNotices
   /** Opens a job's document (the Timeline's click and Enter, AG-14); throws when it cannot. */
   readonly openJob?: (connectionId: string, name: string) => void
   /** Focus the document: its filter, or (`name`) the selected schedule's Name field, where New schedule puts the caret. */
@@ -171,6 +173,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
   readonly kind = 'agentSchedules' as const
   readonly inSaveAll = false
   private readonly newId: () => string
+  private readonly feedback: DocumentFeedback
   private readonly registration: Disposable
   private readonly stopConnections: () => void
   private readonly requests = new Map<string, Set<string>>()
@@ -187,6 +190,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
 
   constructor(private readonly options: SchedulesServiceOptions) {
     super({ documents: {} })
+    this.feedback = new DocumentFeedback(options.notices)
     this.targetBindings = new CustomDocumentTargets(options)
     this.newId = options.newId ?? (() => crypto.randomUUID())
     this.registration = options.documents.registerProvider(this)
@@ -239,7 +243,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
   /** Refresh: the schedules read again; drafts stay (a save then meets the version guard), except those of schedules that are gone. */
   refresh(id: string): void {
     if (!this.canRefresh(id)) return
-    this.patch(id, { phase: 'loading', error: undefined, notice: undefined })
+    this.patch(id, { phase: 'loading', error: undefined })
     void this.describe(id)
   }
   /** Reads the schedules; true when this read landed (not failed, dropped for a later one, or closed). */
@@ -269,9 +273,10 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     const selected = select ?? (matched ? String(matched.id) : current.selected === newScheduleKey || (current.selected && ids.has(current.selected)) ? current.selected : undefined)
     this.generations.set(id, (this.generations.get(id) ?? 0) + 1)
     this.patch(id, {
-      phase: 'ready', model, drafts, selected, scheduleJobs: undefined, error: undefined, notice, revision: current.revision + 1,
+      phase: 'ready', model, drafts, selected, scheduleJobs: undefined, error: undefined, revision: current.revision + 1,
       ...matched ? { mode: 'grid' as const, view: 'all' as const, filter: '' } : {}
     })
+    if (notice) this.feedback.say(id, notice)
     this.dirtyChanged(id)
     if (matched) this.options.focus?.(id, 'selected')
     if (current.operatorRole && this.roleReads.get(id) !== connectionId) this.patch(id, { operatorRole: undefined })
@@ -475,7 +480,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
       if (!connectionId || !this.live(id) || !this.options.openJob) throw new Error(schedulesText.disconnected)
       this.options.openJob(connectionId, name)
     } catch (error) {
-      this.patch(id, { error: fallback('SQL_ERROR', error instanceof Error ? error.message : schedulesText.openFailed), notice: undefined })
+      this.patch(id, { error: fallback('SQL_ERROR', error instanceof Error ? error.message : schedulesText.openFailed) })
     }
   }
   /** The Timeline's Open schedule: back to the grid with the schedule selected (the filter and view cleared where they would hide it). */
@@ -501,9 +506,9 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     if (!state || state.busy) return
     this.pendingNames.delete(id)
     // The editor shows only in the grid view, so New schedule (and Duplicate, and New › Schedule… on the Agent node) switches to it.
-    if (state.drafts[newScheduleKey]) { this.patch(id, { mode: 'grid', selected: newScheduleKey, confirmDelete: undefined, notice: schedulesText.newPending }); this.options.focus?.(id, 'name'); return }
+    if (state.drafts[newScheduleKey]) { this.patch(id, { mode: 'grid', selected: newScheduleKey, confirmDelete: undefined }); this.feedback.say(id, schedulesText.newPending, 'info'); this.options.focus?.(id, 'name'); return }
     const fields = from ? { ...from, name: schedulesText.copyName(from.name) } : defaultSchedule(this.now(id).date)
-    this.patch(id, { mode: 'grid', drafts: { ...state.drafts, [newScheduleKey]: { fields, jobs: [] } }, selected: newScheduleKey, confirmDelete: undefined, error: undefined, notice: undefined })
+    this.patch(id, { mode: 'grid', drafts: { ...state.drafts, [newScheduleKey]: { fields, jobs: [] } }, selected: newScheduleKey, confirmDelete: undefined, error: undefined })
     this.dirtyChanged(id)
     this.options.focus?.(id, 'name')
   }
@@ -526,7 +531,8 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     // A name the user changed is theirs to keep; an unchanged one gets "(copy)", as Duplicate names it.
     const created = this.get(id)?.drafts[newScheduleKey]
     const renamed = msdbTrim(draft.fields.name) !== (draft.base ?? record).name
-    this.patch(id, { notice: schedulesText.savedAsNew(record.name, draft.jobs.length > 0), ...created && renamed ? { drafts: { ...this.get(id)!.drafts, [newScheduleKey]: { ...created, fields: { ...created.fields, name: draft.fields.name } } } } : {} })
+    if (created && renamed) this.patch(id, { drafts: { ...this.get(id)!.drafts, [newScheduleKey]: { ...created, fields: { ...created.fields, name: draft.fields.name } } } })
+    this.feedback.say(id, schedulesText.savedAsNew(record.name, draft.jobs.length > 0), 'info')
   }
   /** Drops the selected schedule's unsaved edits (the new one's draft goes). */
   discard(id: string): void {
@@ -679,7 +685,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   private async execute(id: string, busy: NonNullable<SchedulesState['busy']>, save: AgentScheduleSave): Promise<boolean> {
     const connectionId = this.connectionOf(id)
     if (!connectionId || !this.live(id)) { this.patch(id, { error: fallback('CONNECTION_LOST', schedulesText.disconnected) }); return false }
-    this.patch(id, { busy, error: undefined, notice: undefined })
+    this.patch(id, { busy, error: undefined })
     const result = await this.request(id, requestId => this.options.api.executeObjectAction({ action: 'agentSchedule', connectionId, requestId, target: { kind: 'agent' }, agentSchedule: save }))
     if (!this.get(id)) return false
     this.patch(id, { busy: undefined })
@@ -733,14 +739,14 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     for (const state of Object.values(this.getSnapshot().documents)) {
       if (!state.restored || !this.live(state.id) || this.requests.get(state.id)?.size) continue
       const model = state.model, kept = Object.keys(state.drafts).filter(key => key !== newScheduleKey)
-      this.patch(state.id, { phase: 'loading', restored: undefined, error: undefined, notice: undefined })
+      this.patch(state.id, { phase: 'loading', restored: undefined, error: undefined })
       void this.describe(state.id, keptAgentText.reread('schedules')).then(landed => {
         const after = this.get(state.id)
         if (!landed && after && after.model === model && !this.live(state.id)) this.patch(state.id, { restored: true, ...after.phase === 'loading' ? { phase: 'ready' as const } : {} })
         else if (landed && after) {
           // Drafts of schedules deleted on the server since are dropped by the read; the notice says so rather than claiming them restored.
           const gone = kept.filter(key => !(key in after.drafts)).length
-          if (gone) this.patch(state.id, { notice: keptAgentText.schedulesGone(gone) })
+          if (gone) this.feedback.say(state.id, keptAgentText.schedulesGone(gone), 'warning', true)
           this.dirtyChanged(state.id)
         }
       })
@@ -758,6 +764,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   closed(id: string): void {
+    this.feedback.clear(id)
     this.pendingNames.delete(id)
     this.cancel([...this.requests.get(id) ?? []])
     this.requests.delete(id)
@@ -788,6 +795,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const next = { ...state, ...patch } as SchedulesState & Record<string, unknown>
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
     this.put(next)
+    this.feedback.follow(id, errorInDocument(next) ? undefined : next.error, () => ({ context: `Schedules on ${next.server}` }))
   }
   private put(state: SchedulesState): void { this.publish({ documents: { ...this.getSnapshot().documents, [state.id]: state } }) }
   private connectionOf(id: string): string | undefined { return this.options.documents.get(id)?.connectionId }

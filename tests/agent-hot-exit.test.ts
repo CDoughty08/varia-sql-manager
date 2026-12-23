@@ -11,7 +11,7 @@ import type { RestoredSession } from '../src/shared/contracts'
 import { sessionWriteSchema } from '../src/main/session-store'
 import { recoveryWriteSchema } from '../src/main/recovery-store'
 import { keptSession, restoreSession } from '../src/renderer/src/services/session'
-import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { documentToast, connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
 const cleanups: (() => void)[] = []
@@ -169,7 +169,8 @@ describe('hot exit for SQL Server Agent documents', () => {
     f.targets.attachTarget(targetId, uuid(60))
     expect(f.documents.get(document.id)?.connectionId).toBe(uuid(60))
     await settled()
-    expect(f.jobDocuments.get(document.id)).toMatchObject({ phase: 'ready', changes: 1, notice: keptAgentText.reread('job'), draft: { description: 'Mine', category: 'Database Maintenance' } })
+    expect(f.jobDocuments.get(document.id)).toMatchObject({ phase: 'ready', changes: 1, draft: { description: 'Mine', category: 'Database Maintenance' } })
+    expect(documentToast(f.notifications, document.id)).toContain(keptAgentText.reread('job'))
     expect(f.jobDocuments.get(document.id)?.restored).toBeUndefined()
     expect(f.documents.get(document.id)?.dirty).toBe(true)
     expect(f.jobDocuments.canSave(document.id)).toBe(true)
@@ -274,7 +275,8 @@ describe('hot exit for SQL Server Agent documents', () => {
     f.accept(uuid(60))
     f.targets.attachTarget(targetId, uuid(60))
     await settled()
-    expect(f.proxyDocuments.get(document.id)).toMatchObject({ phase: 'ready', draft: { description: 'Mine' }, notice: keptAgentText.reread('proxy') })
+    expect(f.proxyDocuments.get(document.id)).toMatchObject({ phase: 'ready', draft: { description: 'Mine' } })
+    expect(documentToast(f.notifications, document.id)).toContain(keptAgentText.reread('proxy'))
     expect(f.proxyDocuments.holdsSecrets).toBe(false)
   })
   it('keeps the Schedules document\'s new schedule and reads the schedules again once connected', async () => {
@@ -335,7 +337,8 @@ describe('hot exit for SQL Server Agent documents', () => {
     f.targets.attachTarget(targetId, uuid(61))
     await settled()
     expect(f.api.describeObject).toHaveBeenCalledTimes(2)
-    expect(f.proxyDocuments.get(document.id)).toMatchObject({ phase: 'ready', draft: { description: 'Mine' }, notice: keptAgentText.reread('proxy') })
+    expect(f.proxyDocuments.get(document.id)).toMatchObject({ phase: 'ready', draft: { description: 'Mine' } })
+    expect(documentToast(f.notifications, document.id)).toContain(keptAgentText.reread('proxy'))
     expect(f.proxyDocuments.get(document.id)?.restored).toBeUndefined()
     expect(f.proxyDocuments.canSave(document.id)).toBe(true)
   })
@@ -347,7 +350,8 @@ describe('hot exit for SQL Server Agent documents', () => {
     f.accept(uuid(60))
     f.targets.attachTarget(targetId, uuid(60))
     await settled()
-    expect(f.schedules.get(document.id)).toMatchObject({ phase: 'ready', notice: keptAgentText.schedulesGone(1) })
+    expect(f.schedules.get(document.id)).toMatchObject({ phase: 'ready' })
+    expect(documentToast(f.notifications, document.id)).toContain(keptAgentText.schedulesGone(1))
   })
 })
 
@@ -429,7 +433,8 @@ describe('hot exit for the alert, operator and notifications documents', () => {
     f.accept(uuid(60))
     f.targets.attachTarget(targetId, uuid(60))
     await settled()
-    expect(f.alertDocuments.get(document.id)).toMatchObject({ phase: 'ready', draft: { delay: 300, enabled: false }, base: { delay: 120 }, notice: keptAgentText.conflicts('alert') })
+    expect(f.alertDocuments.get(document.id)).toMatchObject({ phase: 'ready', draft: { delay: 300, enabled: false }, base: { delay: 120 } })
+    expect(documentToast(f.notifications, document.id)).toContain(keptAgentText.conflicts('alert'))
     expect(f.documents.get(document.id)?.dirty).toBe(true)
   })
   it('keeps the notifications grid\'s matrix, a Map, and reopens it as one', async () => {

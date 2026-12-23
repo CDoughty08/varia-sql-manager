@@ -203,7 +203,11 @@ function Results({ state, service, several, context, checks }: TableProps) {
   const left = rows.filter(row => !severalLocked(row) && checks.get(row.key)?.blocking.length).length
   const created = (row: SeveralRow) => row.result?.state === 'created' ? row.result : undefined
   return <div className="agent-several-results">
-    {several.phase === 'review' && <p role="status">{createSeveralText.reviewTitle(sending, left)}</p>}
+    {/* One line through review, creation and results, so the table keeps its place as they follow each other. */}
+    <p className="document-status" role="status">{several.phase === 'review' ? createSeveralText.reviewTitle(sending, left)
+      : several.enabling ? <><Icon name="loading" spin />{createSeveralText.enabling}</>
+      : several.phase === 'done' ? <><Icon name="info" />{severalDoneText(several.table, several.skipped?.length ?? 0)}</>
+      : <><Icon name="loading" spin />{createSeveralText.creating(several.progress?.at ?? 1, several.progress?.count ?? sending)}</>}</p>
     <table className="agent-several-table" aria-label={several.phase === 'review' ? 'Jobs to create' : 'Results'}>
       <thead><tr><th scope="col"><span className="visually-hidden">Row</span></th><th scope="col">Job</th><th scope="col">What is sent</th><th scope="col">Result</th></tr></thead>
       <tbody>{rows.map((row, index) => {
@@ -235,16 +239,10 @@ function Results({ state, service, several, context, checks }: TableProps) {
   </div>
 }
 
-/** The banner's lines for the table: what it is, progress, and what the last action said. */
+/** The banner's lines for the table: what it is, and that its server is gone. */
 export function SeveralBanner({ state, service }: Props) {
-  const several = state.several!
-  const skipped = several.skipped?.length ?? 0
   return <>
     <div className="agent-copy-banner" role="note"><Icon name="copy" /><span>{createSeveralText.banner(state.source?.base.name ?? '')}</span></div>
-    {several.phase === 'creating' && several.progress && <p className="document-status" role="status"><Icon name="loading" spin />{createSeveralText.creating(several.progress.at, several.progress.count)}</p>}
-    {several.enabling && <p className="document-status" role="status"><Icon name="loading" spin />{createSeveralText.enabling}</p>}
-    {several.phase === 'done' && <p className="document-status" role="status"><Icon name="info" />{severalDoneText(several.table, skipped)}</p>}
-    {several.notice && <p className="document-status" role="status"><Icon name="pass" />{several.notice}</p>}
     {!service.live(state.id) && <p className="property-field-error" role="alert"><Icon name="error" />The server was disconnected. Reconnect to create the jobs.</p>}
   </>
 }

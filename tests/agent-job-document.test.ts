@@ -11,7 +11,7 @@ import { commandDescriptor } from '../src/shared/commands/catalog'
 import { compileWhen, evaluateWhen } from '../src/shared/commands/when'
 import type { ApiResult } from '../src/shared/contracts'
 import { jobDocumentText, jobLive } from '../src/renderer/src/agent/JobDocumentService'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
@@ -145,7 +145,7 @@ describe('the job document', () => {
     expect(Object.values(documents.getSnapshot().documents).filter(item => item.kind === 'agentJob')).toHaveLength(1)
   })
   it('opens one tab per job, saves only the changes under the STALE guard and reads the job again', async () => {
-    const { jobDocuments, documents, executes, setModel } = opened()
+    const { jobDocuments, documents, executes, setModel, notifications } = opened()
     const id = jobDocuments.openJob('c1', 'Nightly load')
     expect(documents.active).toMatchObject({ id, kind: 'agentJob', name: 'Job Properties - Nightly load', connectionId: 'c1' })
     await settled()
@@ -161,7 +161,8 @@ describe('the job document', () => {
       action: 'agentJob', target: { kind: 'agentJob', name: 'Nightly load' }, agentIdentity: { jobId: '11111111-1111-1111-1111-111111111111' }, connectionId: 'c1', requestId: expect.any(String),
       agentJob: { version: 7, modified: '2026-11-20T14:32:07.123', description: 'Rebuilds', removeAlerts: [{ id: 11, name: 'Log full' }] }
     }])
-    expect(jobDocuments.get(id)).toMatchObject({ phase: 'ready', changes: 0, notice: jobDocumentText.saved, model: { job: { version: 8 } } })
+    expect(jobDocuments.get(id)).toMatchObject({ phase: 'ready', changes: 0, model: { job: { version: 8 } } })
+    expect(documentToast(notifications, id)).toContain(jobDocumentText.saved)
     expect(documents.get(id)?.dirty).toBe(false)
   })
   it('opens the compare on STALE, keeps the draft, and reloads keeping or discarding it', async () => {
@@ -285,7 +286,7 @@ describe('the job document', () => {
     expect(other.jobDocuments.canSave(readOnly)).toBe(false)
   })
   it('starts New Job blank or as a copy, creates it on the local server and becomes its document', async () => {
-    const { jobDocuments, documents, executes, api, setModel } = opened()
+    const { jobDocuments, documents, executes, api, setModel, notifications } = opened()
     const id = jobDocuments.newJob('c1')
     expect(documents.get(id)?.name).toBe('New Job')
     await settled()
@@ -298,7 +299,8 @@ describe('the job document', () => {
     expect(executes()[0]).toMatchObject({ action: 'agentJob', target: { kind: 'agent' }, agentJob: { name: 'Copy of Nightly load', emailLevel: 2, emailOperator: 'DBA' } })
     expect(executes()[0]).not.toHaveProperty('agentIdentity')
     expect(documents.get(id)?.name).toBe('Job Properties - Copy of Nightly load')
-    expect(jobDocuments.get(id)).toMatchObject({ target: { kind: 'agentJob', name: 'Copy of Nightly load' }, notice: jobDocumentText.created })
+    expect(jobDocuments.get(id)).toMatchObject({ target: { kind: 'agentJob', name: 'Copy of Nightly load' } })
+    expect(documentToast(notifications, id)).toContain(jobDocumentText.created)
     expect(api.describeObject.mock.calls.at(-1)?.[0]).toMatchObject({ target: { kind: 'agentJob', name: 'Copy of Nightly load' } })
   })
   it.each(['loading', 'loadFailed'] as const)('reuses and pins an Explorer tab while its first read is %s', async phase => {
@@ -343,7 +345,7 @@ describe('the job document', () => {
     expect(jobDocuments.canStart(id)).toBe(false)
   })
   it('ignores a stale Job Properties reply after its connection is lost', async () => {
-    const { jobDocuments, connections, api } = opened()
+    const { jobDocuments, connections, api, notifications } = opened()
     const id = jobDocuments.openJob('c1', 'Nightly load')
     await settled()
     let reply!: () => void
@@ -353,7 +355,7 @@ describe('the job document', () => {
     expect(jobDocuments.get(id)?.verb).toBeUndefined()
     reply()
     await pending
-    expect(jobDocuments.get(id)?.notice).toBeUndefined()
+    expect(documentToast(notifications, id)).toBeUndefined()
     expect(jobDocuments.get(id)?.error).toBeUndefined()
   })
   it('guards one-step Object Explorer starts during a saved-step launch and preserves the dirty job document', async () => {

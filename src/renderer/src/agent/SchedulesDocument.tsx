@@ -17,6 +17,7 @@ import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import { formatCount } from '../results/status'
+import { errorInDocument } from './document-feedback'
 import ScheduleEditor from './ScheduleEditor'
 import SchedulesTimeline from './SchedulesTimeline'
 import { newScheduleKey, scheduleJobNames, schedulesText, timelineFiltered, visibleSchedules, type SchedulesMode, type SchedulesService, type SchedulesState, type SchedulesView } from './SchedulesService'
@@ -152,7 +153,7 @@ const ScheduleGrid = memo(function ScheduleGrid({ documentId, rows, selected: cu
   const drafts = new Set(edited.split(',').filter(Boolean))
   const now = service.now(documentId)
   return <table className="agent-table borderless agent-schedules-grid" aria-label="Schedules" aria-rowcount={rows.length}>
-    <thead><tr><th scope="col">Name</th><th scope="col">When</th><th scope="col">Enabled</th><th scope="col" className="num">Jobs</th><th scope="col">Used by</th><th scope="col">Next Run</th><th scope="col">Owner</th></tr></thead>
+    <thead><tr><th scope="col">Name</th><th scope="col">When</th><th scope="col">Enabled</th><th scope="col" className="num">Jobs</th><th scope="col">Used by</th><th scope="col" className="agent-schedules-next">Next Run</th><th scope="col">Owner</th></tr></thead>
     <tbody>
       {rows.map(record => {
         const key = String(record.id), selected = current === key
@@ -210,6 +211,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
     <Segmented id={`${modeId}-seg`} labelledBy={modeId} value={state.mode ?? 'grid'} onChange={value => service.setMode(documentId, value as SchedulesMode)}
       segments={[{ value: 'grid', label: 'Grid' }, { value: 'timeline', label: 'Timeline' }]} />
   </>
+  const failure = errorInDocument(state)
   const body = <div className="document-body agent-schedules-doc">
     <div className="activity-pane-tools one-row agent-schedules-tools" role="toolbar" aria-label="Schedules">
       <span className="activity-filter-box">
@@ -228,10 +230,8 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
       </>}
       <span className="field-note agent-schedules-time">Times are server time</span>
     </div>
-    {state.error && <InlineError message={state.error.message} code={state.error.code} context={`Schedules on ${state.server}`} />}
-    {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
+    {failure && <InlineError message={failure.message} code={failure.code} context={`Schedules on ${state.server}`} />}
     {model?.truncated && <p className="field-note">{schedulesText.truncated}</p>}
-    {!timeline && state.view === 'unused' && <p className="field-note">{schedulesText.unusedNote}</p>}
     {state.phase === 'loading' && !model ? <Skeleton /> : model && timeline && timelineRead ? <SchedulesTimeline documentId={documentId} model={timelineRead} span={state.span ?? 'day'}
       onSpan={span => service.setSpan(documentId, span)} onOpenJob={name => service.openJob(documentId, name)} onOpenSchedule={id => service.openSchedule(documentId, id)} />
       : model && <ResizableSplit className="agent-schedules-split" mainClassName="agent-schedules-main" railClassName="agent-schedules-rail"
@@ -241,6 +241,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
           <ScheduleGrid documentId={documentId} rows={rows} {...state.selected ? { selected: state.selected } : {}} edited={Object.keys(state.drafts).sort().join(',')} busy={busy}
             service={service} model={model} operatorRole={!!state.operatorRole} jobNames={jobNames} />
           {!rows.length && <p className="field-note agent-schedules-empty">{model.schedules.length ? 'No schedule matches.' : 'This server has no schedule yet.'}</p>}
+          {state.view === 'unused' && <p className="field-note agent-schedules-empty">{schedulesText.unusedNote}</p>}
         </div>
       </ResizableSplit>}
   </div>

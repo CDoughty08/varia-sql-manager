@@ -16,7 +16,7 @@ import { factsOfRows } from '../src/renderer/src/agent/AgentOverviewService'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { LiveTable } from '../src/renderer/src/live/LiveService'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 import type { FakeLiveHandle } from './fixtures/live-handle'
 import { agentOverviewFixText, createAgentOverviewFixes } from '../src/renderer/src/agent/agent-overview-fixes'
 import { jobSections } from '../src/renderer/src/agent/JobDocumentService'
@@ -332,7 +332,7 @@ describe('the Agent overview document', () => {
     expect(fixture.overviewFixes.openJob).toHaveBeenCalledWith('c1', 'Purge', 'notifications')
     fixture.overviewFixes.agentProperties.mockImplementationOnce(() => { throw new Error('Expand the server in Object Explorer until its SQL Server Agent node shows, then try again.') })
     await fixture.agentOverview.fix(id, { kind: 'agentProperties' })
-    expect(fixture.agentOverview.get(id)!.notice).toMatch(/^Expand the server/)
+    expect(documentToast(fixture.notifications, id)).toMatch(/^Expand the server/)
     // Check again asks for a sample now.
     const before = handle.refreshes
     await fixture.commands.execute('agent.refreshOverview', { tabId: id }, 'toolbar')

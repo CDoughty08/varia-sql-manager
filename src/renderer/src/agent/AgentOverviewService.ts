@@ -16,6 +16,7 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import { documentOwner, type LiveHandle, type LiveService, type LiveTable } from '../live/LiveService'
 import type { LiveConnection } from '../services/connections'
+import { DocumentFeedback, type DocumentNotices } from './document-feedback'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import type { EditorGroupService } from '../services/editor-groups'
@@ -44,8 +45,6 @@ export interface AgentOverviewState {
   readonly facts?: OverviewFacts
   readonly checks?: readonly OverviewCheck[]
   readonly tiles?: readonly OverviewTile[]
-  /** A fix that could not run, said once below the header until the next one. */
-  readonly notice?: string
 }
 export interface AgentOverviewSnapshot { readonly documents: Readonly<Record<string, AgentOverviewState>> }
 
@@ -55,6 +54,8 @@ export interface AgentOverviewServiceOptions extends CustomDocumentTargetOptions
   readonly groups?: Pick<EditorGroupService, 'getSnapshot' | 'subscribe'>
   readonly live: Pick<LiveService, 'open'>
   readonly connections: ExternalStore<readonly LiveConnection[]>
+  /** Where a fix that could not run is said. */
+  readonly notices?: DocumentNotices
   readonly fixes: AgentOverviewFixes
   readonly focus?: (id: string) => void
 }
@@ -143,10 +144,12 @@ export class AgentOverviewService extends SnapshotStore<AgentOverviewSnapshot> i
   private readonly watches = new Map<string, () => void>()
   private readonly reads = new Map<string, number>()
   private readonly targetBindings: CustomDocumentTargets
+  private readonly feedback: DocumentFeedback
   private disposed = false
 
   constructor(private readonly options: AgentOverviewServiceOptions) {
     super({ documents: {} })
+    this.feedback = new DocumentFeedback(options.notices)
     this.targetBindings = new CustomDocumentTargets(options)
     this.registration = options.documents.registerProvider(this)
     const follow = () => { try { this.following() } catch (failure) { onUnexpectedError(failure) } }
@@ -201,7 +204,7 @@ export class AgentOverviewService extends SnapshotStore<AgentOverviewSnapshot> i
   private following(): void {
     for (const state of Object.values(this.getSnapshot().documents)) {
       const connectionId = this.options.documents.get(state.id)?.connectionId
-      if (connectionId !== state.connectionId) this.patch(state.id, { connectionId, notice: undefined })
+      if (connectionId !== state.connectionId) this.patch(state.id, { connectionId })
     }
   }
 
@@ -222,8 +225,7 @@ export class AgentOverviewService extends SnapshotStore<AgentOverviewSnapshot> i
   /** Runs a check's fix through its owning surface. */
   async fix(id: string, action: OverviewFix): Promise<void> {
     const connectionId = this.live(id) ? this.get(id)?.connectionId : undefined
-    if (!connectionId) { this.patch(id, { notice: agentOverviewText.notConnected }); return }
-    this.patch(id, { notice: undefined })
+    if (!connectionId) { this.feedback.say(id, agentOverviewText.notConnected, 'warning'); return }
     const fixes = this.options.fixes
     try {
       switch (action.kind) {
@@ -235,28 +237,27 @@ export class AgentOverviewService extends SnapshotStore<AgentOverviewSnapshot> i
         case 'schedules': fixes.schedules(connectionId); break
         case 'startAgent': await fixes.startAgent(connectionId); break
       }
-    } catch (failure) { this.patch(id, { notice: failure instanceof Error ? failure.message : String(failure) }) }
+    } catch (failure) { this.feedback.say(id, failure instanceof Error ? failure.message : String(failure), 'warning') }
   }
   /** A named object's link: a job opens its document, a schedule the Schedules document. */
   openObject(id: string, object: OverviewObject): void {
     const connectionId = this.live(id) ? this.get(id)?.connectionId : undefined
-    if (!connectionId) { this.patch(id, { notice: agentOverviewText.notConnected }); return }
+    if (!connectionId) { this.feedback.say(id, agentOverviewText.notConnected, 'warning'); return }
     try {
       if (object.kind === 'job') this.options.fixes.openJob(connectionId, object.name)
       else this.options.fixes.schedules(connectionId)
-    } catch (failure) { this.patch(id, { notice: failure instanceof Error ? failure.message : String(failure) }) }
+    } catch (failure) { this.feedback.say(id, failure instanceof Error ? failure.message : String(failure), 'warning') }
   }
   /** The header's Properties: SQL Server Agent Properties. */
   properties(id: string): void {
     const connectionId = this.live(id) ? this.get(id)?.connectionId : undefined
-    if (!connectionId) { this.patch(id, { notice: agentOverviewText.notConnected }); return }
-    try { this.options.fixes.agentProperties(connectionId) } catch (failure) { this.patch(id, { notice: failure instanceof Error ? failure.message : String(failure) }) }
+    if (!connectionId) { this.feedback.say(id, agentOverviewText.notConnected, 'warning'); return }
+    try { this.options.fixes.agentProperties(connectionId) } catch (failure) { this.feedback.say(id, failure instanceof Error ? failure.message : String(failure), 'warning') }
   }
   /** A KPI tile clicked: opens Job Activity Monitor (all, failed, or running) or Operators and Notifications. */
   openTile(id: string, tileId: OverviewTile['id']): void {
     const connectionId = this.live(id) ? this.get(id)?.connectionId : undefined
-    if (!connectionId) { this.patch(id, { notice: agentOverviewText.notConnected }); return }
-    this.patch(id, { notice: undefined })
+    if (!connectionId) { this.feedback.say(id, agentOverviewText.notConnected, 'warning'); return }
     try {
       switch (tileId) {
         case 'jobs': this.options.fixes.jobsView?.(connectionId, 'all'); break
@@ -264,7 +265,7 @@ export class AgentOverviewService extends SnapshotStore<AgentOverviewSnapshot> i
         case 'running': this.options.fixes.jobsView?.(connectionId, 'running'); break
         case 'alerts': this.options.fixes.alerts?.(connectionId); break
       }
-    } catch (failure) { this.patch(id, { notice: failure instanceof Error ? failure.message : String(failure) }) }
+    } catch (failure) { this.feedback.say(id, failure instanceof Error ? failure.message : String(failure), 'warning') }
   }
 
   private live(id: string): boolean {

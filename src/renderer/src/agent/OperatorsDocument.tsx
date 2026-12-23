@@ -16,6 +16,8 @@ import ObjectInspectorFrame, { type InspectorTab } from '../kit/ObjectInspectorF
 import ResizableSplit from '../kit/ResizableSplit'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
+import { errorInDocument } from './document-feedback'
+import DocumentState from './DocumentState'
 import { agentObjectText, type AgentObjectState, type OperatorsDocumentService } from './AlertOperatorDocumentService'
 import { methodChoices } from './AlertDocument'
 
@@ -241,10 +243,9 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
   ]
   const phaseLabel = state.phase === 'loading' ? 'Reading the operators…' : state.phase === 'saving' ? 'Saving the notifications…' : state.busy
   const recovery = state.phase === 'loadFailed' || state.unread || state.error?.code === 'NOT_FOUND' ? [{ label: 'Reload', run: () => operatorsDocuments.reload(state.id) }] : []
+  const failure = errorInDocument(state)
   const banner = <>
-    {phaseLabel && <p className="document-status" role="status"><Icon name="loading" spin />{phaseLabel}</p>}
-    {state.error && <InlineError message={state.error.message} code={state.error.code} context={`Operators on ${state.server}`} actions={recovery} />}
-    {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
+    {failure && <InlineError message={failure.message} code={failure.code} context={`Operators on ${state.server}`} actions={recovery} />}
     {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.readOnly}</p>}
   </>
   const tools = model?.sysadmin ? <span className="agent-operators-tools">
@@ -254,7 +255,7 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
   return <>
     <ObjectInspectorFrame id={`agent-operators-${state.id}`} surface="full" title="Operators and notifications" subtitle="SQL Server Agent"
       crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Operators' }]}
-      tools={tools} verbs={verbs} banner={banner} tabs={tabs} activeTab={activeTab} onSelectTab={id => setActiveTab(id as 'matrix' | 'jobs')}
+      state={<DocumentState progress={phaseLabel} unread={state.unread} />} tools={tools} verbs={verbs} banner={banner} tabs={tabs} activeTab={activeTab} onSelectTab={id => setActiveTab(id as 'matrix' | 'jobs')}
       attributes={{ 'data-agent-operators': state.id }}
       script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void operatorsDocuments.deliver(state.id, destination) }}
       scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}

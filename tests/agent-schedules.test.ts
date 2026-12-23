@@ -15,7 +15,7 @@ import { submenus } from '../src/shared/commands/menus'
 import type { ApiResult } from '../src/shared/contracts'
 import { newScheduleKey, scheduleJobNames, schedulesText, visibleSchedules } from '../src/renderer/src/agent/SchedulesService'
 import { jobDocumentText } from '../src/renderer/src/agent/JobDocumentService'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setTimeout(resolve, 0)) }
 const cleanups: (() => void)[] = []
@@ -336,7 +336,7 @@ describe('the Schedules document', () => {
     expect(visibleSchedules(model, 'all', 'unused').map(item => item.id)).toEqual([2])
   })
   it('opens one tab per connection, saves the selected schedule under its guard with job changes, and reads again', async () => {
-    const { schedules, documents, executes, setModel } = schedulesWorkbench()
+    const { schedules, documents, executes, setModel, notifications } = schedulesWorkbench()
     const id = schedules.open('c1')
     expect(documents.active).toMatchObject({ id, kind: 'agentSchedules', name: 'Schedules', connectionId: 'c1' })
     await settled()
@@ -359,7 +359,8 @@ describe('the Schedules document', () => {
       agentSchedule: { op: 'update', schedule: { id: 1, version: 3, modified: '2026-11-20T01:02:03.456' }, name: 'Nightly', jobs: [{ jobId: jobB.id, version: 9, attach: true }, { jobId: jobA.id, version: 4, attach: false }] }
     })
     await settled()
-    expect(schedules.get(id)).toMatchObject({ phase: 'ready', selected: '1', notice: schedulesText.saved('Nightly'), drafts: {} })
+    expect(schedules.get(id)).toMatchObject({ phase: 'ready', selected: '1', drafts: {} })
+    expect(documentToast(notifications, id)).toContain(schedulesText.saved('Nightly'))
     expect(documents.get(id)?.dirty).toBe(false)
   })
   it('switches back to the grid for the actions whose editor or confirmation only the grid shows, and Open schedule shows it there', async () => {
@@ -399,7 +400,7 @@ describe('the Schedules document', () => {
     expect(schedules.get(id)?.error).toMatchObject({ code: 'SQL_ERROR', message: 'The job could not open.' })
   })
   it('creates a new schedule from New › Schedule… and selects it once read', async () => {
-    const { schedules, executes, setModel } = schedulesWorkbench()
+    const { schedules, executes, setModel, notifications } = schedulesWorkbench()
     const id = schedules.open('c1', true)
     await settled()
     expect(schedules.get(id)?.selected).toBe(newScheduleKey)
@@ -410,10 +411,11 @@ describe('the Schedules document', () => {
     expect(await schedules.save(id)).toBe(true)
     expect(executes()[0]).toMatchObject({ action: 'agentSchedule', agentSchedule: { op: 'create', name: 'Month end', enabled: true } })
     await settled()
-    expect(schedules.get(id)).toMatchObject({ selected: '7', notice: schedulesText.created('Month end') })
+    expect(schedules.get(id)).toMatchObject({ selected: '7' })
+    expect(documentToast(notifications, id)).toContain(schedulesText.created('Month end'))
   })
   it('saves the Enabled box at once, refuses a schedule another login owns below sysadmin, and asks before Delete', async () => {
-    const { schedules, executes, answers } = schedulesWorkbench(schedulesModel({ sysadmin: false, login: 'sa', links: undefined }))
+    const { schedules, executes, answers, notifications } = schedulesWorkbench(schedulesModel({ sysadmin: false, login: 'sa', links: undefined }))
     const id = schedules.open('c1')
     await settled()
     await schedules.setEnabled(id, 1, false)
@@ -443,7 +445,7 @@ describe('the Schedules document', () => {
     schedules.askDelete(id)
     expect(await schedules.confirmDelete(id)).toBe(true)
     await settled()
-    expect(schedules.get(id)).toMatchObject({ notice: schedulesText.deleted('Nightly 02:30') })
+    expect(documentToast(notifications, id)).toContain(schedulesText.deleted('Nightly 02:30'))
     expect(schedules.get(id)?.selected).toBeUndefined()
   })
   it('keeps drafts across Refresh but drops those of schedules gone since, and says when the connection is lost mid-save', async () => {
@@ -522,7 +524,7 @@ describe('the Schedules document', () => {
     expect(api.agentProfile).toHaveBeenCalledTimes(1)
   })
   it('reads the chosen jobs again after a STALE Create, keeps a pending new schedule, and drops a jobs read from before a re-read', async () => {
-    const { schedules, setModel, executes, answers, api } = schedulesWorkbench()
+    const { schedules, setModel, executes, answers, api, notifications } = schedulesWorkbench()
     const id = schedules.open('c1', true)
     await settled()
     schedules.update(id, { ...schedules.draft(id)!.fields, name: 'Month end' })
@@ -531,7 +533,7 @@ describe('the Schedules document', () => {
     schedules.newSchedule(id)
     schedules.duplicate(id)
     expect(schedules.draft(id)?.fields.name).toBe('Month end')
-    expect(schedules.get(id)?.notice).toBe(schedulesText.newPending)
+    expect(documentToast(notifications, id)).toContain(schedulesText.newPending)
     setModel(schedulesModel({ jobs: [jobA, { ...jobB, version: 10 }] }))
     answers.push({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'STALE', message: 'Changed.', retryable: false } } })
     expect(await schedules.save(id)).toBe(false)
@@ -556,7 +558,7 @@ describe('the Schedules document', () => {
   })
   it('counts the jobs a shared edit changes, the unseen ones below sysadmin and pending attaches included, and Save as new keeps the shared one', async () => {
     // Below sysadmin the schedule's own read lists only Backup, while jobCount counts all three jobs that use it.
-    const { schedules } = schedulesWorkbench(schedulesModel({ sysadmin: false, links: undefined, schedules: [record(1, { jobCount: 3 }), record(2, { name: 'Unused', jobCount: 0 })] }))
+    const { schedules, notifications } = schedulesWorkbench(schedulesModel({ sysadmin: false, links: undefined, schedules: [record(1, { jobCount: 3 }), record(2, { name: 'Unused', jobCount: 0 })] }))
     const id = schedules.open('c1')
     await settled()
     schedules.select(id, '1')
@@ -580,7 +582,7 @@ describe('the Schedules document', () => {
     expect(state.selected).toBe(newScheduleKey)
     expect(state.drafts[newScheduleKey].fields.name).toBe('Nightly 03:00')
     expect(state.drafts['1']).toMatchObject({ fields: { name: record(1).name }, jobs: [{ jobId: jobA.id, attach: true }] })
-    expect(state.notice).toBe(schedulesText.savedAsNew(record(1).name, true))
+    expect(documentToast(notifications, id)).toContain(schedulesText.savedAsNew(record(1).name, true))
     // The job document's banner shows once its schedule is edited: a name, Enabled or timing change, as the save would send them.
     expect(scheduleEdited(record(1), fields())).toBe(false)
     expect(scheduleEdited(record(1), fields({ name: 'Nightly 02:30 ' }))).toBe(false)
@@ -588,7 +590,7 @@ describe('the Schedules document', () => {
     expect(scheduleEdited(record(1), fields({ enabled: false }))).toBe(true)
   })
   it('warns once a second job is attached, stops when a detach leaves one, counts an attach of a job already using it once, and waits for a pending new schedule', async () => {
-    const { schedules } = schedulesWorkbench()
+    const { schedules, notifications } = schedulesWorkbench()
     const id = schedules.open('c1')
     await settled()
     // Schedule 1 is ETL's alone: editing it does not warn until Backup is attached too.
@@ -612,7 +614,8 @@ describe('the Schedules document', () => {
     schedules.select(id, '1')
     schedules.toggleJob(id, jobB.id, true)
     schedules.saveAsNew(id)
-    expect(schedules.get(id)).toMatchObject({ selected: newScheduleKey, notice: schedulesText.newPending })
+    expect(schedules.get(id)).toMatchObject({ selected: newScheduleKey })
+    expect(documentToast(notifications, id)).toContain(schedulesText.newPending)
     expect(schedules.get(id)!.drafts['1'].fields.activeStartTime).toBe(40000)
   })
   it('keeps the job changes Save as new leaves behind guarded by the schedule as their edit began, so a change made since is STALE', async () => {
@@ -708,7 +711,7 @@ describe('the Schedules document', () => {
     expect(schedules.get(id)?.model?.schedules.map(item => item.name)).not.toContain('Stale')
   })
   it('stays busy until the read after a save lands, so neither a toggle nor an edit starts from the schedules as they were', async () => {
-    const { schedules, api, executes } = schedulesWorkbench()
+    const { schedules, api, executes, notifications } = schedulesWorkbench()
     const id = schedules.open('c1')
     await settled()
     schedules.select(id, '1')
@@ -725,7 +728,7 @@ describe('the Schedules document', () => {
     expect(schedules.get(id)?.drafts['1']).toBeUndefined()
     read({ ok: true, value: { agentSchedules: schedulesModel({ schedules: [record(1, { name: 'Renamed', version: 4 }), record(2, { name: 'Unused', jobCount: 0 })] }), elapsedMs: 1 } })
     expect(await saving).toBe(true)
-    expect(schedules.get(id)).toMatchObject({ notice: schedulesText.saved('Renamed') })
+    expect(documentToast(notifications, id)).toContain(schedulesText.saved('Renamed'))
     expect(schedules.get(id)?.busy).toBeUndefined()
     expect(schedules.canClose(id)).toBeUndefined()
   })
@@ -963,7 +966,7 @@ describe("the job document's Schedules section", () => {
     expect(executes()[1]).toMatchObject({ agentJob: { schedules: { attach: [{ id: 2, version: 6 }] } } })
   })
   it('drops a picked schedule someone deleted on Reload and keep my changes, and says so, so the save is not STALE for ever', async () => {
-    const { jobDocuments, answers, setShared } = jobWorkbench()
+    const { jobDocuments, answers, setShared, notifications } = jobWorkbench()
     const id = jobDocuments.openJob('c1', 'ETL')
     await settled()
     jobDocuments.ensureShared(id)
@@ -976,7 +979,7 @@ describe("the job document's Schedules section", () => {
     jobDocuments.reloadKeep(id)
     await settled()
     expect(jobDocuments.get(id)!.draft!.schedules.some(entry => entry.id === 2)).toBe(false)
-    expect(jobDocuments.get(id)?.notice).toBe(jobScheduleText.pickedGone(1))
+    expect(documentToast(notifications, id)).toContain(jobScheduleText.pickedGone(1))
   })
   it("reads a New Job's picked schedules again after a STALE save, so the next save names their versions instead of throwing the job away", async () => {
     const { jobDocuments, answers, setShared, executes } = jobWorkbench({ ...job, job: undefined, schedules: [] })

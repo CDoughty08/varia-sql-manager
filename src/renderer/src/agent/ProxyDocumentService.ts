@@ -18,7 +18,7 @@ export const proxySections: readonly { readonly id: ProxySection; readonly title
 export const proxyFieldSection: { readonly [F in AgentProxyField]: ProxySection } = {
   name: 'proxy', enabled: 'proxy', description: 'proxy', credential: 'proxy', subsystems: 'subsystems', principals: 'principals'
 }
-export const proxyFieldLabels: { readonly [F in AgentProxyField]: string } = {
+const proxyFieldLabels: { readonly [F in AgentProxyField]: string } = {
   name: 'Name', enabled: 'Enabled', description: 'Description', credential: 'Credential', subsystems: 'Subsystems', principals: 'Principals'
 }
 
@@ -77,6 +77,7 @@ export class ProxyDocumentService extends AgentObjectDocumentService<AgentProxyD
   }
 
   protected tabName(target: ObjectRef): string { return agentProxyTabName(target.kind === 'agentProxy' ? target.name : undefined) }
+  protected fieldLabel(field: string): string | undefined { return proxyFieldLabels[field as AgentProxyField] }
   protected existing(target: ObjectRef): boolean { return target.kind === 'agentProxy' }
   protected modelOf(result: ActionDescribeResult): AgentProxyDocumentModel | undefined { return result.agentProxyDocument }
   protected hasObject(model: AgentProxyDocumentModel): boolean { return !!model.proxy }

@@ -7,7 +7,6 @@ import {
   agentJobFieldLabels, agentJobFieldSection, agentJobFields, agentJobText, changedAgentJobFields, gateClosedText, initialAgentJobDraft, notificationGates, uncategorizedCategory,
   type AgentJobDocumentModel, type AgentJobDraft, type AgentJobField, type AgentJobProblem, type AgentNotifyLevel
 } from '../../../shared/actions/agent-job.ts'
-import { jobErrorField } from '../../../shared/actions/schema.ts'
 import { agentLimits, notifyLevels } from '../../../shared/agent/catalog.ts'
 import { createFromText } from '../../../shared/agent/create-from.ts'
 import { createSeveralText } from '../../../shared/agent/create-several.ts'
@@ -26,6 +25,8 @@ import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/Pro
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
+import { errorInDocument } from './document-feedback'
+import DocumentState from './DocumentState'
 import CreateSeveral, { SeveralBanner } from './CreateSeveral'
 import JobCopyChanges, { CopyCompare } from './JobCopyChanges'
 import { jobCopySection, type JobDocumentService, type JobDocumentState } from './JobDocumentService'
@@ -450,18 +451,16 @@ export default function JobDocument({ documentId }: { documentId: string }) {
   // Create several (AG-6f): the copy turned into a table owns the tab through DocumentFrame's full-bleed `body` slot.
   if (state.several) return <DocumentFrame id={frameId} title={createSeveralText.tab} subtitle={state.source ? `New jobs like ${state.source.base.name}` : 'New jobs'}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Jobs' }]}
-    banner={<>{state.error && <InlineError message={state.error.message} code={state.error.code} context={`Create several jobs on ${state.server}`} />}<SeveralBanner state={state} service={jobDocuments} /></>}
+    banner={<><SeveralBanner state={state} service={jobDocuments} /></>}
     attributes={{ 'data-agent-job': state.id, 'data-agent-several': '' }}
     body={<CreateSeveral state={state} service={jobDocuments} />} />
 
   const rowAt = state.row ? jobDocuments.rowNumber(state.id) : undefined, rowLinked = state.row ? jobDocuments.rowLinked(state.id) : false
   const recovery = state.phase === 'loadFailed' || state.error?.code === 'NOT_FOUND' ? [{ label: 'Reload', run: () => jobDocuments.reload(state.id) }] : []
+  const failure = errorInDocument(state)
   const banner = <>
-    {phaseLabel && <p className="document-status" role="status"><Icon name="loading" spin />{phaseLabel}</p>}
     {state.stale ? <StaleCompare state={state} service={jobDocuments} />
-      : state.error && !state.error.field && <InlineError message={state.error.message} code={state.error.code} context={`Job ${name} on ${state.server}`} actions={recovery} />}
-    {jobErrorField(state.error) && !state.stale && <p className="property-field-error" role="alert"><Icon name="error" />{`Not saved: ${agentJobFieldLabels[jobErrorField(state.error)!]}. Nothing was changed; your changes are kept.`}</p>}
-    {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
+      : failure && <InlineError message={failure.message} code={failure.code} context={`Job ${name} on ${state.server}`} actions={recovery} />}
     {state.row && <div className="agent-copy-banner" role="note"><Icon name="copy" /><span>{rowLinked && rowAt ? jobDocuments.rowPaused(state.id) ? createSeveralText.editorPaused(rowAt) : createSeveralText.editorBanner(rowAt) : createSeveralText.editorOrphan}</span>
       {rowLinked && <button type="button" className="link-button" onClick={() => jobDocuments.backToTable(state.id)}>{createSeveralText.backToTable}</button>}</div>}
     {state.source && !state.row && <div className="agent-copy-banner" role="note"><Icon name="copy" /><span>{state.promote
@@ -469,12 +468,11 @@ export default function JobDocument({ documentId }: { documentId: string }) {
         ? `Updating "${model?.job?.name ?? draft?.name ?? state.promote.sourceJobName}" on ${state.server} from "${state.promote.sourceJobName}" (${state.promote.sourceServer}). Review Destination Preflight before saving.`
         : `Copying "${state.promote.sourceJobName}" from ${state.promote.sourceServer} to ${state.server}. Review Destination Preflight before creating.`
       : createFromText.banner(state.source.base.name)}</span>
-      <button type="button" className="link-button" aria-expanded={!!state.compareOpen} onClick={() => jobDocuments.toggleCompare(state.id)}>{state.compareOpen ? createFromText.compareHide : createFromText.compare}</button></div>}
-    {state.source && state.compareOpen && <CopyCompare state={state} service={jobDocuments} />}
+      <CopyCompare state={state} service={jobDocuments} /></div>}
     {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.job ? agentJobText.readOnly(model.job.owner) : model.readOnly}</p>}
   </>
   const header = { title: name, subtitle: state.promote ? (state.promote.mode === 'update' ? `Update from ${state.promote.sourceServer}` : `Copy from ${state.promote.sourceServer}`) : state.source ? `New Job like ${state.source.base.name}` : model?.job || state.phase !== 'choosing' ? 'Job Properties' : 'New Job', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Jobs' }] }
-  if (state.phase === 'choosing') return <DocumentFrame id={frameId} {...header} banner={banner} attributes={{ 'data-agent-job': state.id }}>
+  if (state.phase === 'choosing') return <DocumentFrame id={frameId} {...header} state={<DocumentState progress={phaseLabel} />} banner={banner} attributes={{ 'data-agent-job': state.id }}>
     <StartPanel state={state} service={jobDocuments} />
   </DocumentFrame>
 
@@ -600,7 +598,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       id={frameId}
       {...header}
       surface="full"
-      state={<LiveState state={state} />}
+      state={<DocumentState progress={phaseLabel}><LiveState state={state} /></DocumentState>}
       tools={<StartTools state={state} service={jobDocuments} />}
       verbs={verbs}
       kpis={kpis}

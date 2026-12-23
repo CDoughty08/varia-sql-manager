@@ -111,7 +111,6 @@ export default function AgentOverview({ documentId }: { readonly documentId: str
     crumbs={[{ label: state.label }, { label: 'SQL Server Agent' }]}
     state={statusBadge} tools={tools} verbs={verbs} facts={factItems} attributes={{ 'data-agent-overview': documentId }}>
     <div className="agent-overview">
-      {state.notice && <InlineError role="status" message={state.notice} />}
       {unavailable ? <EmptyState icon="agent" title="The Agent overview is not available" detail={unavailable} />
         : end ? <InlineError role="status" message={end.message} code={end.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />
         : !facts ? <p className="agent-overview-reading" role="status">Checking SQL Server Agent…</p>

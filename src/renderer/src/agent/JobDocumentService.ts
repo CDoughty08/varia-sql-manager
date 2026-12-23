@@ -7,7 +7,7 @@
 import { actionLimits, dialogSpecs } from '../../../shared/actions/catalog.ts'
 import { noScriptNotice } from '../../../shared/actions/database.ts'
 import {
-  agentJobChangeCount, agentJobCompare, agentJobFieldSection, agentJobProblems, agentJobSavable, agentJobSave, agentJobTabName, agentJobText, changedAgentJobFields,
+  agentJobChangeCount, agentJobCompare, agentJobFieldLabels, agentJobFieldSection, agentJobProblems, agentJobSavable, agentJobSave, agentJobTabName, agentJobText, changedAgentJobFields,
   initialAgentJobDraft, rebaseAgentJobDraft, type AgentJobCompareRow, type AgentJobDocumentModel, type AgentJobDraft, type AgentJobField, type AgentJobProblem, type AgentJobSection, type AgentJobStep
 } from '../../../shared/actions/agent-job.ts'
 import { jobErrorField, type ActionError, type ActionExecuteResult, type ActionRequest } from '../../../shared/actions/schema.ts'
@@ -52,6 +52,7 @@ import { withRecentSsisPackage, type SsisPackageEntry } from '../../../shared/ag
 import { decodeKeptState, encodeKeptState, keptAgentText, sameShape } from '../../../shared/agent/kept.ts'
 import type { KeptCustomDocument } from '../services/documents'
 import type { QueryDocument } from '../documents'
+import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
 import { liveConnectionOn } from './kept-documents'
 import { disposeStepModels } from './step-models'
 import {
@@ -89,7 +90,6 @@ export interface JobDocumentState {
   /** "Save · n changes". */
   readonly changes: number
   readonly error?: ActionError
-  readonly notice?: string
   readonly stale?: JobStale
   readonly live?: JobLive
   /** A Start or Stop on its way. */
@@ -138,8 +138,6 @@ export interface JobDocumentState {
   readonly like?: string
   /** Replace across the copy: the texts, and the preview of the draft revision it was made on with the matches chosen. */
   readonly replace?: JobReplace
-  /** Compare with source is open. */
-  readonly compareOpen?: true
   /** Create several (AG-6f): the copy turned into a table, one row per new job. The draft stays as the template it was made from. */
   readonly several?: JobSeveral
   /** A Create several row opened in the full editor: the table's document and the row its edits go back to. */
@@ -176,7 +174,6 @@ export interface JobSeveral {
   /** Create: the row being sent, of how many. */
   readonly progress?: { readonly at: number; readonly count: number }
   readonly enabling?: true
-  readonly notice?: string
 }
 export interface JobReplace {
   readonly find: string
@@ -213,6 +210,8 @@ export interface JobDocumentServiceOptions extends CustomDocumentTargetOptions {
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'update' | 'setDirty' | 'activate' | 'getSnapshot' | 'subscribe' | 'close'> & Partial<Pick<DocumentService, 'openKeptCustom'>> & DeliverScriptDeps['documents']
   readonly files: DeliverScriptDeps['files']
   readonly connections: ExternalStore<readonly LiveConnection[]>
+  /** Where what the last action did, or why it failed, is said. */
+  readonly notices?: DocumentNotices
   readonly live?: Pick<LiveService, 'open'>
   readonly focus?: (id: string) => void
   readonly timers?: Timers
@@ -259,6 +258,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   readonly kind = 'agentJob' as const
   readonly inSaveAll = false
   private readonly newId: () => string
+  private readonly feedback: DocumentFeedback
   private readonly timers: Timers
   private readonly registration: Disposable
   private readonly unsubscribe: (() => void)[]
@@ -301,6 +301,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.targetBindings = new CustomDocumentTargets(options)
     this.newId = options.newId ?? (() => crypto.randomUUID())
     this.timers = options.timers ?? browserTimers
+    this.feedback = new DocumentFeedback(options.notices)
     this.registration = options.documents.registerProvider(this)
     const changed = () => { try { this.connectionsChanged(); this.readRestored() } catch (failure) { onUnexpectedError(failure) } }
     this.unsubscribe = [options.connections.subscribe(changed), options.documents.subscribe(changed)]
@@ -583,7 +584,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     }
     const draft = createFromDraft(source, current.model.login, current.model.sysadmin)
     // Changes from source comes first and is where the copy opens (AG-6e).
-    this.patch(id, { phase: 'ready', copying: undefined, draft, revision: current.revision + 1, edits: current.edits + 1, source: jobCopySource(source), replace: undefined, compareOpen: undefined,
+    this.patch(id, { phase: 'ready', copying: undefined, draft, revision: current.revision + 1, edits: current.edits + 1, source: jobCopySource(source), replace: undefined,
       frame: { ...current.frame, section: jobCopySection } })
     this.afterDraft(id)
   }
@@ -669,7 +670,6 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       edits: current.edits + 1,
       source: copySource,
       replace: undefined,
-      compareOpen: undefined,
       frame: { ...current.frame, section: jobCopySection }
     })
     this.afterDraft(id)
@@ -887,7 +887,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const draft = { ...state.draft, ...patch }
     const errorField = jobErrorField(state.error)
     const fieldError = errorField && changedAgentJobFields(state.draft, draft).includes(errorField)
-    this.patch(id, { draft, revision: state.revision + 1, edits: state.edits + 1, notice: undefined, ...fieldError ? { error: undefined } : {} })
+    this.patch(id, { draft, revision: state.revision + 1, edits: state.edits + 1, ...fieldError ? { error: undefined } : {} })
     this.afterDraft(id)
   }
   /** Alerts' Remove (and its undo): the alert stops running this job when the job is saved. */
@@ -1237,7 +1237,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   /** Reload: the job read again; the draft's changes go (the tab's close prompt is the guard for unsaved work). */
   reload(id: string): void {
     if (!this.canReload(id)) return
-    this.patch(id, { phase: 'loading', error: undefined, notice: undefined, stale: undefined })
+    this.patch(id, { phase: 'loading', error: undefined, stale: undefined })
     void this.describe(id)
   }
   /** With `kept` (a reopened document's first read, AG-6g), the user's draft is put on the job as read now rather than replaced. */
@@ -1271,14 +1271,15 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const matchedStep = wantedStep === undefined ? undefined : model.steps.find(step => step.name === wantedStep) ?? model.steps.find(step => step.name.toLowerCase() === wantedStep.toLowerCase())
     this.patch(id, {
       phase: create ? 'choosing' : 'ready', model, draft: create ? undefined : initialAgentJobDraft(model), revision: current.revision + 1, changes: 0, error: undefined, stale: undefined,
-      notice, script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined, deletion: undefined, parse: undefined, stepFile: undefined,
+      script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined, deletion: undefined, parse: undefined, stepFile: undefined,
       step: matchedStep ? `s${matchedStep.id}` : this.stepFollowing(current, model.steps.map(step => ({ key: `s${step.id}`, name: step.name }))),
       // The shared schedules and their jobs are read again when the section next asks: a save may have changed them.
       ...this.restartScheduleReads(id), scheduleSelected: undefined,
       // A read starts the document over: a copy's source and its Replace and Compare go with the draft (AG-6e).
-      source: undefined, replace: undefined, compareOpen: undefined, like: undefined, promote: undefined, promotePending: undefined, promoteSsis: undefined, promoteSsisConnectionId: undefined, pendingProdConfirm: undefined,
+      source: undefined, replace: undefined, like: undefined, promote: undefined, promotePending: undefined, promoteSsis: undefined, promoteSsisConnectionId: undefined, pendingProdConfirm: undefined,
       ...current.frame.section === jobCopySection ? { frame: { ...current.frame, section: jobSections[0]!.id } } : {}
     })
+    if (notice) this.feedback.say(id, namedNotice(this.jobName(id), notice))
     this.options.documents.setDirty(id, false)
     if (promotePending) void this.startPromote(id, promotePending)
     else if (like) void this.startCopy(id, like)
@@ -1345,7 +1346,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!built) return true
     const connectionId = this.connectionOf(id)!
     const requestId = this.begin(id, 'save'), request = this.requests.get(id)
-    this.patch(id, { phase: 'saving', error: undefined, notice: undefined })
+    this.patch(id, { phase: 'saving', error: undefined })
     const result = await this.call(() => this.options.api.executeObjectAction({ ...built, connectionId, requestId }))
     if (this.requests.get(id)?.id === requestId) this.requests.delete(id)
     if (this.disposed || !this.get(id) || request?.dropped) return false
@@ -1434,7 +1435,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const { current } = state.stale
     const draft = initialAgentJobDraft(current)
     this.patch(id, { model: current, draft, stale: undefined, error: undefined, revision: state.revision + 1, edits: state.edits + 1, deletion: undefined, parse: undefined, stepFile: undefined,
-      source: undefined, replace: undefined, compareOpen: undefined, like: undefined, promote: undefined, promotePending: undefined, promoteSsis: undefined, promoteSsisConnectionId: undefined, pendingProdConfirm: undefined,
+      source: undefined, replace: undefined, like: undefined, promote: undefined, promotePending: undefined, promoteSsis: undefined, promoteSsisConnectionId: undefined, pendingProdConfirm: undefined,
       ...state.frame.section === jobCopySection ? { frame: { ...state.frame, section: jobSections[0]!.id } } : {},
       step: this.stepFollowing(state, draft.steps.steps), ...this.restartScheduleReads(id) })
     this.afterDraft(id)
@@ -1473,7 +1474,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!binding || !jobId) return
     const current = () => this.verbs.get(id) === current && binding.current() && this.connectionOf(id) === connectionId && this.get(id)?.model?.job?.jobId === jobId
     this.verbs.set(id, current)
-    this.patch(id, { verb, notice: undefined, ...this.get(id)?.error?.field ? {} : { error: undefined } })
+    this.patch(id, { verb, ...this.get(id)?.error?.field ? {} : { error: undefined } })
     if (!current()) return
     const result = await this.call(() => send(connectionId))
     if (this.disposed || this.verbs.get(id) !== current) return
@@ -1481,8 +1482,10 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.verbs.delete(id)
     if (!owns) { this.patch(id, { verb: undefined }); return }
     const failure = !result.ok ? fallback('SQL_ERROR', result.error) : result.value.error
-    this.patch(id, { verb: undefined, ...failure ? { error: failure } : { notice: done } })
-    if (!failure) this.views.get(id)?.handle.refresh()
+    this.patch(id, { verb: undefined, ...failure ? { error: failure } : {} })
+    if (failure) return
+    this.feedback.say(id, namedNotice(this.jobName(id), done), 'info')
+    this.views.get(id)?.handle.refresh()
   }
   /** The steps Start at step offers, in order. */
   steps(id: string) { return this.get(id)?.model?.steps ?? [] }
@@ -1635,7 +1638,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     for (const state of Object.values(this.getSnapshot().documents)) {
       if (!state.restored || !state.model || !state.draft || !this.live(state.id) || this.requests.has(state.id)) continue
       const kept = { model: state.model, draft: state.draft }
-      this.patch(state.id, { phase: 'loading', restored: undefined, error: undefined, notice: undefined })
+      this.patch(state.id, { phase: 'loading', restored: undefined, error: undefined })
       void this.describe(state.id, undefined, false, kept).finally(() => {
         // A read the connection's loss dropped leaves the document as kept, to read again at the next connect; a read the server refused
         // (the job is gone, say) shows its error over the kept draft.
@@ -1654,8 +1657,9 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       this.patch(id, { phase: 'ready', model: kept.model, draft: kept.draft, stale: { current: now, rows: agentJobCompare(kept.model, now, kept.draft), keepServer: [] }, error: fallback('STALE', keptAgentText.jobChanged), revision: current.revision + 1 })
     } else {
       const draft = rebaseAgentJobDraft(kept.model, now, kept.draft)
-      this.patch(id, { phase: 'ready', model: now, draft, notice: keptAgentText.reread('job'), error: undefined, revision: current.revision + 1, step: this.stepFollowing(current, draft.steps.steps), ...this.restartScheduleReads(id) })
+      this.patch(id, { phase: 'ready', model: now, draft, error: undefined, revision: current.revision + 1, step: this.stepFollowing(current, draft.steps.steps), ...this.restartScheduleReads(id) })
     }
+    if (!changed) this.feedback.say(id, namedNotice(this.jobName(id), keptAgentText.reread('job')), 'info')
     this.afterDraft(id)
     if (now.job) this.follow(id, now.job.jobId)
   }
@@ -1665,6 +1669,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   closed(id: string): void {
+    this.feedback.clear(id)
     this.expectedJobs.delete(id)
     this.verbs.delete(id)
     this.pendingSteps.delete(id)
@@ -1760,10 +1765,10 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
           this.updateDraft(id, { schedules })
           // Not applied when the document cannot be edited now: then nothing left, and nothing is said.
           gone = this.get(id)?.draft !== draft ? draft.schedules.length - schedules.length : 0
-          if (gone && !stale) this.patch(id, { notice: jobScheduleText.pickedGone(gone) })
+          if (gone && !stale) this.feedback.say(id, jobScheduleText.pickedGone(gone), 'warning', true)
         }
       }
-      // A New Job's STALE: the banner shows the error, not a notice, so what the read found goes in its message.
+      // A New Job's STALE shows its error, so what the read found goes in that message.
       if (stale) {
         const message = model && !error ? `${jobDocumentText.pickedChanged}${gone ? ` ${jobScheduleText.pickedGone(gone)}` : ''}` : jobDocumentText.pickedUnread(error ?? jobScheduleText.listFailed)
         this.patch(id, { error: { code: stale.code, retryable: stale.retryable, message } })
@@ -1887,7 +1892,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const state = this.get(id)
     if (!state?.source || !state.draft || !state.replace?.find || !this.canEdit(id)) return
     const { matches, more } = replaceMatches(state.draft, state.replace.find, { matchCase: state.replace.matchCase })
-    this.patch(id, { replace: { ...state.replace, preview: { revision: state.revision, matches, more, chosen: matches.map(match => match.id) } }, notice: undefined })
+    this.patch(id, { replace: { ...state.replace, preview: { revision: state.revision, matches, more, chosen: matches.map(match => match.id) } } })
   }
   toggleReplaceMatch(id: string, matchId: string): void {
     const state = this.get(id), preview = state?.replace?.preview
@@ -1904,7 +1909,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   applyReplace(id: string): void {
     const state = this.get(id), replace = state?.replace, preview = replace?.preview
     if (!state?.draft || !replace || !preview || !this.canEdit(id)) return
-    if (!this.replacePreviewCurrent(id)) { this.patch(id, { replace: { find: replace.find, with: replace.with, matchCase: replace.matchCase }, notice: createFromText.replaceStale }); return }
+    if (!this.replacePreviewCurrent(id)) { this.patch(id, { replace: { find: replace.find, with: replace.with, matchCase: replace.matchCase } }); this.feedback.say(id, createFromText.replaceStale, 'warning'); return }
     const draft = applyReplace(state.draft, replace.find, replace.with, new Set(preview.chosen), { matchCase: replace.matchCase })
     const count = preview.chosen.length
     this.patch(id, { replace: { find: replace.find, with: replace.with, matchCase: replace.matchCase } })
@@ -1912,7 +1917,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       this.updateDraft(id, { name: draft.name, steps: draft.steps, schedules: draft.schedules })
       if (this.get(id)?.promote) void this.verifyPromoteSsis(id).catch(onUnexpectedError)
     }
-    this.patch(id, { notice: createFromText.applied(count) })
+    this.feedback.say(id, createFromText.applied(count))
   }
   /** A source schedule's Share, Copy or Leave out. */
   setCopySchedule(id: string, scheduleId: number, choice: CopyScheduleChoice): void {
@@ -1934,10 +1939,6 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!state?.source || !state.model?.sysadmin) return
     this.updateDraft(id, { owner: state.source.base.owner })
   }
-  toggleCompare(id: string): void {
-    const state = this.get(id)
-    if (state?.source) this.patch(id, { compareOpen: state.compareOpen ? undefined : true })
-  }
   /** Compare with source: every difference between the copy and the job it copies. */
   compareRows(id: string): CopyCompareRow[] {
     const state = this.get(id)
@@ -1958,7 +1959,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const state = this.get(id)
     if (!state?.source || !state.draft || !state.model || state.several || state.row || !this.canEdit(id)) return
     const context = this.severalContextOf(id, state.draft)!
-    this.patch(id, { several: { table: startSeveral(context), selected: 'r1', phase: 'table' }, notice: undefined, error: undefined, compareOpen: undefined })
+    this.patch(id, { several: { table: startSeveral(context), selected: 'r1', phase: 'table' }, error: undefined })
     this.options.documents.update(id, { name: createSeveralText.tab })
     this.options.documents.setDirty(id, true)
   }
@@ -1990,7 +1991,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const several = this.get(id)?.several, context = this.severalContextOf(id)
     if (!several || !context || !this.canEditSeveral(id)) return
     const table = change(several.table, context)
-    if (table !== several.table || Object.keys(patch).length) this.patchSeveral(id, { table, notice: undefined, ...patch })
+    if (table !== several.table || Object.keys(patch).length) this.patchSeveral(id, { table, ...patch })
   }
   setSeveralCell(id: string, key: string, columnId: string, value: string | undefined): void { this.editTable(id, (table, context) => withSeveralCell(context, table, key, columnId, value), { selected: key }) }
   selectSeveralRow(id: string, key: string | undefined): void {
@@ -2001,13 +2002,15 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const several = this.get(id)?.several
     if (!several) return
     const full = several.table.rows.length >= createSeveralLimits.rows
-    this.editTable(id, table => addSeveralRow(table), full ? { notice: createSeveralText.tooMany } : { selected: `r${several.table.next}` })
+    if (full) { if (this.canEditSeveral(id)) this.feedback.say(id, createSeveralText.tooMany, 'warning'); return }
+    this.editTable(id, table => addSeveralRow(table), { selected: `r${several.table.next}` })
   }
   duplicateSeveralRow(id: string, key: string): void {
     const several = this.get(id)?.several
     if (!several) return
     const full = several.table.rows.length >= createSeveralLimits.rows
-    this.editTable(id, table => duplicateSeveralRow(table, key), full ? { notice: createSeveralText.tooMany } : { selected: `r${several.table.next}` })
+    if (full) { if (this.canEditSeveral(id)) this.feedback.say(id, createSeveralText.tooMany, 'warning'); return }
+    this.editTable(id, table => duplicateSeveralRow(table, key), { selected: `r${several.table.next}` })
   }
   removeSeveralRow(id: string, key: string): void {
     const several = this.get(id)?.several
@@ -2031,7 +2034,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!several || !this.canEditSeveral(id)) return
     const pasted = pasteSeveralRows(several.table, text, this.severalContextOf(id))
     if (!pasted.added && !pasted.cut) return
-    this.patchSeveral(id, { table: pasted.table, panel: undefined, paste: undefined, notice: createSeveralText.pasted(pasted.added, pasted.cut), selected: pasted.table.rows.at(-1)?.key })
+    this.patchSeveral(id, { table: pasted.table, panel: undefined, paste: undefined, selected: pasted.table.rows.at(-1)?.key })
+    this.feedback.say(id, createSeveralText.pasted(pasted.added, pasted.cut), pasted.cut ? 'warning' : 'success')
   }
   fillSeveralNames(id: string): void {
     const pattern = this.get(id)?.several?.pattern ?? ''
@@ -2113,12 +2117,12 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
 
   /** Review and create: what each row sends, and the rows left out with why. Nothing is sent yet. */
   reviewSeveral(id: string): void {
-    if (this.canEditSeveral(id) && this.live(id)) this.patchSeveral(id, { phase: 'review', panel: undefined, notice: undefined })
+    if (this.canEditSeveral(id) && this.live(id)) this.patchSeveral(id, { phase: 'review', panel: undefined })
   }
   /** Back to the table from the review or the results: rows not created stay to fix and retry; created rows are locked. */
   severalToTable(id: string): void {
     const several = this.get(id)?.several
-    if (several && (several.phase === 'review' || several.phase === 'done') && !several.enabling) this.patchSeveral(id, { phase: 'table', notice: undefined, skipped: undefined })
+    if (several && (several.phase === 'review' || several.phase === 'done') && !several.enabling) this.patchSeveral(id, { phase: 'table', skipped: undefined })
   }
   /** Create: each row with no blocking problem, one after another, each its own `agentJob` save (New Job's sp_add_job in one transaction)
    *  with its own result. A lost connection stops the rest: whether the row on its way was created is unknown. */
@@ -2159,7 +2163,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const state = this.get(id), connectionId = this.connectionOf(id)
     const disabled = state?.several?.table.rows.filter(row => row.result?.state === 'created' && !row.result.enabled) ?? []
     if (!state?.several || state.several.phase !== 'done' || state.several.enabling || !disabled.length || !connectionId || !this.live(id)) return
-    this.patchSeveral(id, { enabling: true, notice: undefined })
+    this.patchSeveral(id, { enabling: true })
     const listed = await this.call(() => this.options.api.describeObject({ connectionId, requestId: this.newId(), dialog: 'agentJob', target: { kind: 'agent' } }))
     const jobs = listed.ok && !listed.value.error ? listed.value.agentJobDocument : undefined
     const failure = !listed.ok ? listed.error : listed.value.error?.message
@@ -2179,7 +2183,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       const table = this.get(id)!.several!.table
       this.patchSeveral(id, { table: { ...table, rows: table.rows.map(item => item.key === row.key ? { ...item, result } : item) } })
     }
-    this.patchSeveral(id, { enabling: undefined, notice: enabled ? createSeveralText.enabled(enabled) : undefined })
+    this.patchSeveral(id, { enabling: undefined })
+    if (enabled) this.feedback.say(id, createSeveralText.enabled(enabled))
   }
   /** A row's job name as it would be created (the grey name when none was typed), for the details, the review and the results. */
   severalRowName(id: string, key: string): string {
@@ -2190,7 +2195,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   openSeveralCreated(id: string, name: string): void {
     const connectionId = this.connectionOf(id)
     if (!connectionId) return
-    try { this.openJob(connectionId, name) } catch (failure) { this.patchSeveral(id, { notice: failure instanceof Error ? failure.message : 'The job could not be opened.' }) }
+    try { this.openJob(connectionId, name) } catch (failure) { this.feedback.say(id, failure instanceof Error ? failure.message : 'The job could not be opened.', 'warning') }
   }
   /** Close, from the results: the table's tab closes (the close prompt asks while rows are not created). */
   closeSeveral(id: string): void { this.options.documents.close(id).catch(onUnexpectedError) }
@@ -2204,7 +2209,17 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const next = { ...state, ...patch } as JobDocumentState & Record<string, unknown>
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
     this.put(next)
+    // The compare of a stale save is an answer the document waits for: it is drawn there, not said.
+    this.feedback.follow(id, next.stale || errorInDocument(next) ? undefined : next.error, () => {
+      const name = this.jobName(id), field = jobErrorField(next.error)
+      return {
+        ...name ? { name } : {}, context: `Job ${name ?? 'New Job'} on ${next.server}`,
+        ...field ? { field: agentJobFieldLabels[field] } : {},
+        ...next.error?.code === 'NOT_FOUND' ? { actions: [{ label: 'Reload', run: () => this.reload(id) }] } : {}
+      }
+    })
   }
+  private jobName(id: string): string | undefined { const state = this.get(id); return state?.model?.job?.name ?? (state?.draft?.name || undefined) }
   private put(state: JobDocumentState): void { this.publish({ documents: { ...this.getSnapshot().documents, [state.id]: state } }) }
   /** The selected step's key among `steps` after a read or a rebase re-keyed them: the step of the same name (step numbers move), else none. */
   private stepFollowing(state: JobDocumentState, steps: readonly { readonly key: string; readonly name: string }[]): string | undefined {

@@ -18,7 +18,9 @@ import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/Pro
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
-import { proxyFieldLabels, proxySections, type ProxyDocumentService, type ProxyDocumentState } from './ProxyDocumentService'
+import { errorInDocument } from './document-feedback'
+import DocumentState from './DocumentState'
+import { proxySections, type ProxyDocumentService, type ProxyDocumentState } from './ProxyDocumentService'
 
 const fieldId = (documentId: string, key: string) => `agent-proxy-${documentId}-${key}`
 
@@ -97,7 +99,7 @@ function ProxySection(props: SectionProps) {
     </PropertyField>
     {draft.credentialMode === 'existing' && model.credentialsTruncated && <p className="field-note">Only the first {model.credentials.length.toLocaleString('en-US')} credentials are listed.</p>}
     {draft.credentialMode === 'existing' && picked && <p className="field-note"><Icon name="info" />{agentProxyText.batchRight(picked.identity)}</p>}
-    {draft.credentialMode === 'new' && <NewCredential {...props} />}
+    {draft.credentialMode === 'new' && <><NewCredential {...props} /><p className="field-note"><Icon name="lock" />{credentialText.scriptSecret}</p></>}
     <PropertyField id={ids.description} label="Description" changed={changed('description')} {...description}>
       <textarea id={ids.description} className="property-input agent-proxy-description" rows={3} maxLength={agentLimits.descriptionChars + 1} spellCheck value={draft.description} disabled={!editable}
         data-changed={changed('description') || undefined} {...fieldAria(ids.description, { ...description, changed: changed('description') })}
@@ -174,7 +176,7 @@ function ReferencesSection({ model }: Pick<SectionProps, 'model'>) {
   </div>
 }
 
-/** The proxy document: header (where it is, Reload and Save), what the last action said, then the three inspector tabs and the Script drawer. */
+/** The proxy document: header (where it is, Reload and Save), then the three inspector tabs and the Script drawer. */
 export default function ProxyDocument({ documentId }: { documentId: string }) {
   const { proxyDocuments } = useWorkbench()
   const { documents } = useServiceSnapshot(proxyDocuments)
@@ -232,17 +234,13 @@ export default function ProxyDocument({ documentId }: { documentId: string }) {
   ]
   const name = model?.proxy?.name ?? (draft?.name || 'New Proxy')
   const recovery = state.phase === 'loadFailed' || state.unread || state.error?.code === 'NOT_FOUND' ? [{ label: 'Reload', run: () => proxyDocuments.reload(state.id) }] : []
-  const field = state.error?.field as AgentProxyField | undefined
+  const failure = errorInDocument(state)
   const banner = <>
-    {phaseLabel && <p className="document-status" role="status"><Icon name="loading" spin />{phaseLabel}</p>}
-    {state.error && !field && <InlineError message={state.error.message} code={state.error.code} context={`Proxy ${name} on ${state.server}`} actions={recovery} />}
-    {field && <p className="property-field-error" role="alert"><Icon name="error" />{`Not saved: ${proxyFieldLabels[field] ?? field}. ${state.error?.message ?? ''}`}</p>}
-    {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
-    {draft?.credentialMode === 'new' && <p className="field-note"><Icon name="lock" />{credentialText.scriptSecret}</p>}
+    {failure && <InlineError message={failure.message} code={failure.code} context={`Proxy ${name} on ${state.server}`} actions={recovery} />}
   </>
   const pill = model ? model.proxy ? <StatusPill tone={model.proxy.enabled ? 'success' : 'neutral'} label={model.proxy.enabled ? 'Enabled' : 'Disabled'} /> : <StatusPill tone="neutral" label="Not saved yet" /> : null
   const header = { title: name, subtitle: model?.proxy ? 'Proxy Account Properties' : 'New Proxy', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Proxies' }] }
-  return <FieldHints resetKey={activeTab}><ObjectInspectorFrame id={`agent-proxy-${state.id}`} surface="full" {...header} state={pill} verbs={verbs} banner={banner}
+  return <FieldHints resetKey={activeTab}><ObjectInspectorFrame id={`agent-proxy-${state.id}`} surface="full" {...header} state={<DocumentState progress={phaseLabel} unread={state.unread}>{pill}</DocumentState>} verbs={verbs} banner={banner}
     tabs={tabs} activeTab={activeTab} onSelectTab={id => proxyDocuments.setFrame(state.id, selectSection(state.frame, proxySections, id))}
     attributes={{ 'data-agent-proxy': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void proxyDocuments.deliver(state.id, destination) }}

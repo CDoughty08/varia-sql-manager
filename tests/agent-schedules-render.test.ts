@@ -15,7 +15,7 @@ import type { AgentScheduleRecord, AgentSchedulesModel } from '../src/shared/act
 import { freq, noEndDate, subday } from '../src/shared/agent/schedule'
 import { compare, selectorParts, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
@@ -162,7 +162,7 @@ describe('The Schedules grid', () => {
     expect(state.selected).toBe('new')
     expect(state.drafts['1']).toBeUndefined()
     expect(state.drafts.new.fields).toMatchObject({ name: 'Nightly 02:00 (copy)', activeStartTime: 33000 })
-    expect(state.notice).toContain('Nightly 02:00 keeps its settings')
+    expect(documentToast(fixture.notifications, id)).toContain('Nightly 02:00 keeps its settings')
     expect(banner()).toBeNull()
   })
 
