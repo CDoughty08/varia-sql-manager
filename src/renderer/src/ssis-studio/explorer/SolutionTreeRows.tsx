@@ -246,7 +246,7 @@ export function ProjectTreeGroup({
           </button>
         </span>}
         {project.startup && !isUnloaded && <span className="ssis-tree-pill is-startup" title="Startup Project">Startup</span>}
-        {project.vaultUnlocked && isLoaded && <span className="ssis-tree-pill is-vault" title="Unlocked via Varia encrypted credential storage (OS credential store)">
+        {project.vaultUnlocked && isLoaded && <span className="ssis-tree-pill is-vault" aria-label="Vault" title="Unlocked via Varia encrypted credential storage (OS credential store)">
           <Icon name="key" />
           <span>Vault</span>
         </span>}
@@ -254,6 +254,7 @@ export function ProjectTreeGroup({
           type="button"
           className="ssis-inline-pill is-warn"
           title="External project outside solution folder (Untrusted) — click to trust"
+          aria-label={`Trust ${project.name}`}
           disabled={busy}
           onClick={event => { event.stopPropagation(); onTrustWorkspace(project.id) }}
         >

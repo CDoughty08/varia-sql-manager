@@ -1096,9 +1096,10 @@ try {
   await page.keyboard.press('ControlOrMeta+s')
   await expect(cfToolbar.getByText('.dtsx Clean', { exact: true })).toBeVisible({ timeout: 15_000 })
   expect(await readFile(fixture.dtsxPath, 'utf8')).toContain('DTS:MaxErrorCount="8"')
-  // Saving gave the entry package its second tag; the tree still fits the pane at its narrowest.
+  // Saving gave the entry package its second tag, and the unlocked startup project has two badges; the tree still fits the pane at its narrowest.
   await expect(explorerTree.getByRole('treeitem', { name: /LoadSales\.dtsx/ }).first()).toContainText('.varia')
-  expect((await ssisTreeFit(explorerTree, 200)).overflow).toBe(0)
+  const narrowTree = await ssisTreeFit(explorerTree, 200)
+  expect({ overflow: narrowTree.overflow, wide: narrowTree.wide }).toEqual({ overflow: 0, wide: [] })
   // Restore default MaximumErrorCount=1 cleanly so downstream diff/execution assertions see canonical baseline.
   await maxErrInput.fill('1')
   await maxErrInput.press('Enter')

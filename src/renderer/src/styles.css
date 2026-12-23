@@ -7029,8 +7029,12 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-project-row.is-unloaded > .ssis-tree-lbl { font-style: italic; color: var(--varia-disabledForeground); }
 .ssis-tree-meta { margin-left: auto; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; padding-left: 6px; flex: none; }
 .ssis-tree-tag { display: inline-flex; align-items: center; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); padding: 0 4px; border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); margin-left: 4px; flex: none; }
-/* In a narrow pane the name needs the room more than the layout tag, which the row's tooltip repeats. */
-@container ssis-tree (width < 240px) { .ssis-tree-tag.is-layout { display: none; } }
+/* In a narrow pane the name needs the room more than the layout tag, which the row's tooltip repeats, and the words beside a badge's icon. */
+@container ssis-tree (width < 240px) {
+  .ssis-tree-tag.is-layout,
+  .ssis-tree-badges > .is-vault > span:not([data-icon]),
+  .ssis-tree-badges > .is-warn > span:not([data-icon]) { display: none; }
+}
 .ssis-tree-badges { position: relative; align-self: stretch; display: inline-flex; align-items: center; gap: 3px; margin-left: auto; flex: none; }
 /* Lies over the end of the name, beside the badges: no width at rest, and no badge moves when it appears. Inset by the row's outline, which it would cover. */
 .ssis-tree-acts { position: absolute; top: 1px; bottom: 1px; right: 100%; display: inline-flex; align-items: center; gap: 2px; padding: 0 3px 0 4px; visibility: hidden; background: linear-gradient(var(--ssis-row-background, transparent), var(--ssis-row-background, transparent)), var(--varia-sideBar-background); }
