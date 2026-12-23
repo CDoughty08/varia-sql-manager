@@ -2617,6 +2617,11 @@ and the "n new rows" button.
   with `track` (sent only when the list changes), `linger` counting the selected keys, and maps rows to where the backend says their keys went; an unanswered
   selected key stays pinned until a revision places it. A view at the very top stays at the top. Departed rows are muted for
   their one revision. A disposed grid sends an empty list.
+- **Picked rows** (`pickedRows`, a grid whose rows its owner's commands act on: the job monitors). No first cell is selected on its own. A
+  revision swaps in only once its rows' keys are read, and `pickedSelection` (`grid/swap.ts`) keeps exactly the picked rows still
+  there: one that left, muted or not, leaves the selection instead of passing it to a neighbour. A remount places them the same way
+  before it builds the grid.
+- **Column widths.** Columns the user has not sized widen when rows come with longer values (`GridViewOptions.growColumns`); they never shrink.
 - **Tones.** Each row takes `tone-error`, `tone-warning`, `tone-running` or `tone-muted` (theme keys
   `resultsGrid.row{Error,Warning,Running,Muted}{Background,Foreground}`); `toneLabel` names tones for screen readers.
 - **Append segments.** At the last row the view follows; scrolled up it stays and counts new rows ("n new rows · Jump to

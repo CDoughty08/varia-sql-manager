@@ -12,6 +12,7 @@ import { compileWhen, evaluateWhen } from '../src/shared/commands/when'
 import { liveArgsSchemas } from '../src/shared/live/schema'
 import { liveProbes } from '../src/shared/live/catalog'
 import { limits } from '../src/shared/ipc/wire/protocol'
+import FleetJobActivity from '../src/renderer/src/agent/FleetJobActivity'
 import JobActivityMonitor from '../src/renderer/src/agent/JobActivityMonitor'
 import { AgentBulkResults } from '../src/renderer/src/agent/AgentBulkResults'
 import { SnapshotStore } from '../src/renderer/src/core/store'
@@ -38,6 +39,8 @@ const row = (id: string, name: string, status = 'Idle', lastRun = '2026-11-15 02
 /** A LiveGrid stand-in whose selection is rows of jobs. */
 class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
   clear() { this.publish({ newRows: 0, following: true, lost: false } as LiveGridSnapshot) }
+  /** The active row's key is not read yet, as just after a click or a swap. */
+  forgetKey() { this.publish({ ...this.getSnapshot(), activeKey: undefined }) }
   select(rows: string[][], blocks: { top: number; bottom: number }[] = [{ top: 0, bottom: rows.length - 1 }], failure?: 'error' | 'missing') {
     const columns = 13
     const handle = {
@@ -498,6 +501,25 @@ describe('Job Activity Monitor', () => {
   })
 })
 
+describe('The selected jobs', () => {
+  it('are counted and read while the active row\'s key is not known yet, and none are once nothing is selected', async () => {
+    const { jobActivity } = monitor()
+    const id = jobActivity.open('c1')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    jobActivity.attachGrid(id, grid as unknown as LiveGrid)
+    grid.select([row(nightly, 'Nightly'), row(backup, 'Backup')])
+    grid.forgetKey()
+    await settled()
+    expect(jobActivity.selectedCount(id)).toBe(2)
+    expect(jobActivity.get(id)?.selected.map(job => job.name)).toEqual(['Nightly', 'Backup'])
+    expect(jobActivity.bulkUnavailable(id)).toBeUndefined()
+    grid.clear()
+    await settled()
+    expect(jobActivity.selectedCount(id)).toBe(0)
+    expect(jobActivity.get(id)?.selected).toEqual([])
+  })
+})
+
 describe("The status bar's running job", () => {
   it('says the outcome is unknown for a Start answered after its connection was lost, and opens no view', () => {
     const { agentJobs, handles, connections } = monitor()
@@ -887,7 +909,74 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     expect(logViewerSpy).toHaveBeenCalledWith('c1', { jobs: [nightly] })
   })
 
-  it('moves focus to the first enabled menuitem when ArrowDown is pressed on a mouse-opened JamToolbarMenu trigger', async () => {
+  it('folds verbs into More actions by the toolbar\'s width alone, keeps the count after them, and opens a form under the list', async () => {
+    const show = async (width: number) => {
+      const measured = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width)
+      const fixture = workbenchFixture({ windowsClient: true })
+      fixture.api.push(readyBackend())
+      fixture.connect(connectionInfo('c1'))
+      const id = fixture.jobActivity.open('c1'), grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+      const host = document.createElement('div')
+      document.body.append(host)
+      const root = createRoot(host)
+      cleanups.push(() => { act(() => root.unmount()); host.remove(); fixture.dispose() })
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(JobActivityMonitor, { documentId: id }) })) })
+      measured.mockRestore()
+      fixture.jobActivity.attachGrid(id, grid as unknown as LiveGrid)
+      const bar = host.querySelector<HTMLElement>('[role="toolbar"][aria-label="Job actions"]')!
+      const verbs = () => [...bar.querySelectorAll('button')].map(button => button.getAttribute('aria-label') ?? button.textContent!)
+      const none = verbs()
+      await act(async () => { grid.select([row(nightly, 'Nightly'), row(backup, 'Backup')]); await settled() })
+      expect(verbs()).toEqual(none)
+      await act(async () => { bar.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click() })
+      const more = [...[...document.body.querySelectorAll('[role="menu"][aria-label="More actions"]')].at(-1)!.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)
+      return { fixture, id, host, bar, verbs: none.slice(2), more }
+    }
+    const wide = await show(1300)
+    expect(wide.verbs).toEqual(['Start', 'Stop', 'Enable / Disable', 'Suspend Jobs…', 'More actions', 'Last run'])
+    expect(wide.more[0]).toBe('Change owner…')
+    // The count is after every verb, so its text moves none of them.
+    const count = [...wide.bar.querySelectorAll('span')].find(item => item.textContent === '2 jobs selected')!
+    expect(wide.bar.querySelector('button[aria-label="More actions"]')!.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const middle = await show(1000)
+    expect(middle.verbs).toEqual(['Start', 'Stop', 'Enable / Disable', 'More actions', 'Last run'])
+    expect(middle.more.slice(0, 2)).toEqual(['Suspend Jobs…', 'Change owner…'])
+    const narrow = await show(900)
+    expect(narrow.verbs).toEqual(['Start', 'Stop', 'More actions', 'Last run'])
+    expect(narrow.more.slice(0, 4)).toEqual(['Enable', 'Disable', 'Suspend Jobs…', 'Change owner…'])
+
+    // A form comes after the list, so the jobs it is for stay where they are.
+    await act(async () => { void wide.fixture.jobActivity.openForm(wide.id, 'changeOwner'); await settled() })
+    const form = wide.host.querySelector('[data-bulk-form="changeOwner"]')!, list = wide.host.querySelector('.agent-jobs-grid')!
+    expect(list.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('folds the Fleet toolbar\'s verbs the same way, its chips and count at the right end', async () => {
+    const shown = async (width: number) => {
+      const measured = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width)
+      const fixture = workbenchFixture({ windowsClient: true })
+      fixture.api.push(readyBackend())
+      fixture.connect(connectionInfo('c1'))
+      const id = fixture.fleetJobActivity.open()
+      const host = document.createElement('div')
+      document.body.append(host)
+      const root = createRoot(host)
+      cleanups.push(() => { act(() => root.unmount()); host.remove(); fixture.dispose() })
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(FleetJobActivity, { documentId: id }) })) })
+      measured.mockRestore()
+      const bar = host.querySelector<HTMLElement>('[role="toolbar"][aria-label="Fleet job actions"]')!
+      return { bar, verbs: [...bar.querySelectorAll('button')].slice(1).map(button => button.getAttribute('aria-label') ?? button.textContent!) }
+    }
+    const all = ['Start', 'Stop', 'Enable', 'Disable', 'Suspend Jobs…', 'Open Job', 'View run', 'Compare…', 'Copy to Server…', 'History']
+    const wide = await shown(1700)
+    expect(wide.verbs.slice(0, -1)).toEqual(all)
+    expect(wide.bar.lastElementChild!.textContent).toMatch(/^Select jobs/)
+    expect((await shown(1500)).verbs.slice(0, -1)).toEqual([...all.slice(0, 8), 'More actions'])
+    expect((await shown(1100)).verbs.slice(0, -1)).toEqual([...all.slice(0, 4), 'More actions'])
+    expect((await shown(1000)).verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'More actions'])
+  })
+
+  it('moves focus to the first enabled menuitem when ArrowDown is pressed on a mouse-opened toolbar menu trigger', async () => {
     const fixture = workbenchFixture({ windowsClient: true })
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())

@@ -5245,7 +5245,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Create Job Like This (AG-6e): the copy banner, Changes from source and Compare with source. */
 .agent-copy-banner { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4); font-size: var(--varia-size-sm); border-left: 2px solid var(--varia-focusBorder); }
 .agent-copy-banner .link-button, .agent-copy .link-button { padding: 0; border: 0; background: none; color: var(--varia-list-highlightForeground); font: inherit; text-decoration: underline; cursor: pointer; }
-.agent-copy-banner .link-button { margin-left: auto; }
+.agent-copy-banner > button { flex: none; margin-left: auto; }
 .agent-copy { display: flex; flex-direction: column; gap: var(--varia-space-3); }
 .agent-copy-group { display: flex; flex-direction: column; gap: var(--varia-space-2); padding-bottom: var(--varia-space-3); border-bottom: 1px solid var(--varia-widget-border); }
 .agent-copy-group > h3 { display: flex; align-items: baseline; gap: var(--varia-space-2); margin: 0; font-size: var(--varia-size-md); font-weight: 600; }
@@ -5265,7 +5265,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-copy-warn { display: flex; align-items: center; gap: var(--varia-space-1); }
 .agent-copy-more summary { cursor: pointer; font-weight: 600; }
 .agent-copy-more p { margin: var(--varia-space-1) 0 0; color: var(--varia-descriptionForeground); }
-.agent-copy-compare { padding: var(--varia-space-2) var(--varia-space-4); max-height: 40vh; overflow: auto; }
+.state-chip-popover.agent-copy-compare { max-width: min(880px, calc(100vw - 16px)); max-height: 60vh; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 @media (forced-colors: active) { .agent-copy-banner .link-button, .agent-copy .link-button { color: LinkText; } }
 /* Unified Object Inspector kit (OP-0): ObjectInspectorFrame, FactGrid, CapabilityChips, RatioBar and Vitals rail.
    Single 16 px left alignment rail, strict zero scroll-within-a-scroll flow/fill archetypes, and Calm Pro tokens. */
@@ -6548,9 +6548,16 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-jobs .agent-tile[data-tone="muted"] .tile-value { color: var(--varia-descriptionForeground); }
 .agent-jobs .agent-tile[aria-pressed="true"] { transition: none; }
 .agent-jobs .agent-tile[aria-pressed="true"] .tile { border-color: var(--varia-chip-activeBorder); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); }
-.agent-jobs-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-1) 0; border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); }
+/* One row whatever is selected: verbs fold into More actions by the bar's width, and its right end keeps a width of its own. */
+.agent-jobs-toolbar { display: flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-1) 0; border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); }
 .agent-jobs-toolbar .activity-filter-box { margin-left: 0; flex: 1 1 120px; max-width: 210px; min-width: 110px; }
-.agent-jobs-toolbar .agent-bulk-count { margin-right: var(--varia-space-1); white-space: nowrap; }
+.agent-jobs-toolbar-end { display: flex; flex: 1 1 0; align-items: center; justify-content: flex-end; gap: var(--varia-space-1); min-width: 44ch; }
+.agent-jobs-toolbar[data-fleet] .agent-jobs-toolbar-end { min-width: 60ch; }
+.agent-jobs-toolbar .agent-category-tool { flex: 0 1 auto; min-width: 12ch; }
+.agent-jobs-toolbar-end > :not(.agent-bulk-count) { flex: none; }
+.agent-jobs-toolbar-end .agent-bulk-count { flex: 1 1 0; min-width: 0; margin: 0 var(--varia-space-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-jobs-toolbar[data-stacked] { flex-wrap: wrap; }
+.agent-jobs-toolbar[data-stacked] .agent-jobs-toolbar-end { flex-basis: 100%; }
 .agent-jobs-toolbar-sep { flex: none; width: 1px; height: var(--varia-space-4); background: var(--varia-panel-border); }
 .agent-jobs-toolbar .activity-tool { border-color: var(--varia-button-border); background: transparent; color: var(--varia-foreground); }
 .agent-jobs-toolbar .activity-tool:hover:not(:disabled) { border-color: var(--varia-descriptionForeground); background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease), border-color var(--varia-motion-fast) var(--varia-motion-ease); }
@@ -6673,7 +6680,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .fleet-server-chip[data-issue] { border-color: var(--varia-notificationsWarning-border); }
 .fleet-server-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fleet-server-chip-count { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.fleet-toolbar-spacer { flex: 1 1 8px; }
 .fleet-outcome-select { height: 24px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); }
 .fleet-config-row { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); font-size: var(--varia-size-xs); }
 .fleet-config-row > select { padding: 2px var(--varia-space-1); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
@@ -6755,10 +6761,12 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-schedules-tools { padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); }
 .agent-schedules-tools > .activity-filter-box { margin-left: 0; flex: 0 1 220px; min-width: 140px; }
 .agent-schedules-tools button.danger { color: var(--varia-errorForeground); border-color: var(--varia-button-border); }
-.agent-schedules-doc > .inline-error, .agent-schedules-doc > .document-status, .agent-schedules-doc > .field-note { margin: var(--varia-space-2) var(--varia-space-3) 0; }
+.agent-schedules-doc > .inline-error, .agent-schedules-doc > .field-note { margin: var(--varia-space-2) var(--varia-space-3) 0; }
 .agent-schedules-split { flex: 1; min-height: 0; }
 .agent-schedules-grid-wrap { flex: 1; min-width: 0; min-height: 0; overflow: auto; border: 0; }
 .agent-schedules-grid th { font-weight: 600; }
+/* As wide as a run's date and time, so switching a schedule off or on does not move the columns before it. */
+.agent-schedules-grid .agent-schedules-next { min-width: 22ch; }
 @media (forced-colors: none) {
   .agent-schedules-grid tbody tr[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); transition: none; }
   .agent-schedules-grid tbody tr[data-disabled]:not([aria-selected="true"]) { color: var(--varia-descriptionForeground); }

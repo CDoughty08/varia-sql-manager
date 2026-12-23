@@ -3,7 +3,7 @@
 // document's view chip, filter box and column value filters, the expanded job whose last run shows in place, the grid's kept
 // state and selection, the tiles' counts, Agent's state from the service probe, and the bulk verbs (Start, Stop, Enable,
 // Disable), which send one AG-2 job verb per selected job, one after another, each with its own result line. Change owner and Attach
-// schedule (AG-3b) first ask for a login or a shared schedule in a form below the bulk bar, then go the same way. Failures are values
+// schedule (AG-3b) first ask for a login or a shared schedule in a form under the list, then go the same way. Failures are values
 // in the snapshot; nothing throws into React.
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import type { ActionExecuteResult } from '../../../shared/actions/schema'
@@ -678,8 +678,8 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const state = this.get(id)
     // Past the kept jobs a verb that takes more (Change category) reads the whole selection now, up to its cap.
     if (!entry || !state?.overCap || bulkCap(verb) <= keptCap) return state?.selected ?? []
-    const { table, selection, activeKey } = entry.grid.getSnapshot()
-    if (!table || !selection || activeKey === undefined) return []
+    const { table, selection } = entry.grid.getSnapshot()
+    if (!table || !selection) return []
     const read = entry.read
     try {
       const jobs = await readJobs(table, selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, bulkCap(verb)))
@@ -699,8 +699,8 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   selectedCount(id: string, verb?: BulkRunVerb): number {
     const entry = this.grids.get(id)
     if (!entry) return this.get(id)?.selected.length ?? 0
-    const { table, selection, activeKey } = entry.grid.getSnapshot()
-    if (!table || !selection || activeKey === undefined) return 0
+    const { table, selection } = entry.grid.getSnapshot()
+    if (!table || !selection) return 0
     return selectionRows(selection, table.descriptor.rowsAvailable, table.descriptor.columns.length, bulkCap(verb) + 1).length
   }
 
@@ -709,7 +709,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     if (!entry) return
     const snapshot = entry.grid.getSnapshot()
     const table = snapshot.table, selection = snapshot.selection
-    if (!table || !selection || snapshot.activeKey === undefined) {
+    if (!table || !selection) {
       // A read still in flight is for a selection that is gone: it must not bring it back.
       entry.read++
       if (this.get(id)?.selected.length || this.get(id)?.selectionCount) this.patch(id, { selected: [], overCap: false, selectionCount: 0 })

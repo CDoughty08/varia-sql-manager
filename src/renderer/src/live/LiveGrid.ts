@@ -1,7 +1,7 @@
 // A live table in a grid (docs/ipc.md, Live subscriptions, LiveGrid): GridView over the result a LiveService view's
 // table holds now. A snapshot table's next revision swaps in place and keeps the user's rows (the active cell, each
 // block and the first row shown follow their keys, which the backend tracks for the grid); a selected row that left the
-// source stays one revision, muted. An append table grows in place and follows its tail while the view is at the end;
+// source stays one revision, muted (with `pickedRows` it leaves the selection at once). An append table grows in place and follows its tail while the view is at the end;
 // when the user scrolls up, the rows that arrive since are counted for a "n new rows" button. A roll or restart swaps to
 // the new segment. Copy reads the revision the grid shows (the backend leases it, so a retire mid-copy loses nothing);
 // Save writes the table's newest revision once the file is chosen, since the samples retire the one shown while the
@@ -18,7 +18,7 @@ import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable } from '../core/types'
 import type { GridViewport, HeaderSortKey } from '../grid/GridView'
 import { copyPlan, hasOverlappingCopyBlocks, isSingleCellSelection, isSingleColumnSelection, overlappingSelectionMessage, type GridSelection } from '../grid/selection'
-import type { RowMap } from '../grid/swap'
+import { pickedSelection, type RowMap } from '../grid/swap'
 import type { ResultHandle, RowWindow } from '../results/ResultClient'
 import type { GridViewState } from '../results/ResultsService'
 import { FLAG_CAPPED, FLAG_ERROR, FLAG_NULL } from '../results/worker-protocol'
@@ -70,6 +70,8 @@ export interface LiveGridState extends GridViewState {
   /** The selected rows' keys, so a remount over a newer revision follows the same rows. */
   keys?: readonly (readonly [number, string])[]
   keysIn?: string
+  /** `pickedRows`: every row's key in that result, so a remount over a newer one keeps exactly the picked rows. */
+  rowKeys?: ReadonlyMap<number, string>
 }
 export interface LiveGridOptions {
   readonly live: Pick<LiveHandle, 'table' | 'onTick' | 'track' | 'setProbe' | 'probeOptions' | 'subscribe' | 'getSnapshot'>
@@ -78,6 +80,12 @@ export interface LiveGridOptions {
   readonly table?: number
   /** The table's catalogue entry; the shipped catalogue's by default. */
   readonly spec?: LiveTableSpec
+  /**
+   * The rows are what the owner's commands act on (Job Activity Monitor; GridView's `pickedRows`, which the created view has
+   * too). A snapshot revision then swaps in only once its rows' keys are read, so every picked row is placed by its own key,
+   * and one that left the source leaves the selection at once, also while it is still shown muted.
+   */
+  readonly pickedRows?: boolean
   /** Kept by the owner across remounts; the grid writes where it is into it. */
   readonly state?: LiveGridState
   /** Builds the grid once the table's first result is there (a GridView over the shell's root in the app). */
@@ -202,8 +210,13 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
   private viewRows = 0
   /** The shown table's handle this grid listens to (its state: lost, released), and how to stop. */
   private watched: { readonly handle: LiveTable['handle']; readonly stop: () => void } | undefined
-  /** A snapshot revision whose first rows are being read before it swaps in. */
-  private pending: { readonly table: LiveTable; readonly abort: AbortController; timer: unknown } | undefined
+  /** A snapshot revision whose first rows are being read before it swaps in (`due`: read, or waited for long enough), and
+   *  with `pickedRows` its rows' keys, which it always waits for. */
+  private pending: { readonly table: LiveTable; readonly abort: AbortController; timer: unknown; due?: boolean; keys?: ReadonlyMap<number, string> } | undefined
+  /** `pickedRows`: the shown revision's keys being read (a revision's are read after the ones before it). */
+  private keysRead: Promise<unknown> = Promise.resolve()
+  /** `pickedRows`: the result a remounted grid is reading the keys of, to place its kept selection, before it is built. */
+  private resuming: string | undefined
   private readonly timers: Timers
   private readonly stopTick: Disposable
   private readonly stopLive: () => void
@@ -391,6 +404,7 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
     const latest = this.pending?.table ?? this.table
     if (!next || next === latest) return
     if (!this.view) {
+      if (this.resumes(next)) return
       this.table = next
       this.restore(next)
       this.view = this.o.createView(next, { onViewport: viewport => this.viewportChanged(viewport), onSelection: selection => this.selectionChanged(selection) })
@@ -398,6 +412,7 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
       this.selection = this.view.currentSelection()
       this.changed()
       this.updateTracking()
+      if (this.o.pickedRows && this.known.size === 0) this.readShownKeys(next)
       return
     }
     const same = (table: LiveTable | undefined) => table !== undefined && table.descriptor.generation === next.descriptor.generation && table.descriptor.resultId === next.descriptor.resultId
@@ -406,11 +421,17 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
       else { this.table = next; this.changed() }
       return
     }
-    if (next.mode === 'snapshot' && !this.pending) {
+    if (next.mode === 'snapshot' && (!this.pending || this.o.pickedRows)) {
+      this.cancelPending()
       const map = trackedRowMap(this.intent(), next.tracked), viewport = this.view.lastViewport()
       const top = !viewport || viewport.firstRow === 0 ? 0 : map(viewport.firstRow) >= 0 ? map(viewport.firstRow) : viewport.firstRow
       const pending = { table: next, abort: new AbortController(), timer: undefined as unknown }
       this.pending = pending
+      if (this.o.pickedRows) this.readKeys(next).then(keys => {
+        if (this.pending?.abort !== pending.abort) return
+        this.pending = { ...this.pending, keys }
+        if (this.pending.due) this.commitPending(pending.abort)
+      }, onUnexpectedError)
       pending.timer = this.timers.setTimeout(() => this.commitPending(pending.abort), prepareMs)
       this.view.prepare(next.handle, top, pending.abort.signal).then(() => this.commitPending(pending.abort), () => this.commitPending(pending.abort))
       return
@@ -426,6 +447,7 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
     if (!state) return
     const here = resultKey(first)
     if (!this.following && state.seenIn === here) this.seenRows = state.seenRows ?? 0
+    if (this.o.pickedRows) { if (state.keysIn === here && state.rowKeys) this.known = new Map(state.rowKeys); return }
     const into = state.keysIn === here ? this.known : this.pinned
     for (const [row, key] of state.keys ?? []) into.set(row, key)
   }
@@ -434,8 +456,60 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
   private commitPending(abort: AbortController): void {
     const pending = this.pending
     if (this.disposed || pending?.abort !== abort) return
+    if (this.o.pickedRows && !pending.keys) { this.pending = { ...pending, due: true }; return }
     this.cancelPending()
-    this.swapTo(pending.table)
+    this.swapTo(pending.table, pending.keys)
+  }
+
+  /** Every row's key in a revision, for `pickedRows`. Rows whose key cannot be read (a retired revision) are left out: a
+   *  selection cannot follow them, so it drops them. */
+  private readKeys(table: LiveTable): Promise<ReadonlyMap<number, string>> {
+    const read = async () => {
+      const keys = new Map<number, string>(), rows = table.handle.getSnapshot().rowsAvailable
+      if (this.keyColumns.length === 0) return keys
+      const colStart = Math.min(...this.keyColumns), colEnd = Math.max(...this.keyColumns) + 1
+      try {
+        for (let first = 0; first < rows && !this.disposed;) {
+          const window = await table.handle.getWindow(first, Math.min(4096, rows - first), { colStart, colEnd, display: false, maxCellChars: limits.live.keyCharacters + 1 })
+          if (window.count <= 0) break
+          for (let row = first; row < first + window.count; row++) { const key = keyOfRow(window, row, this.keyColumns); if (key !== undefined) keys.set(row, key) }
+          first += window.count
+        }
+      } catch { /* The shell says when a result is gone. */ }
+      return keys
+    }
+    const keys = this.keysRead.then(read)
+    this.keysRead = keys
+    return keys
+  }
+  private readShownKeys(table: LiveTable): void {
+    const revision = this.revision
+    this.readKeys(table).then(keys => {
+      if (this.disposed || revision !== this.revision) return
+      this.known = new Map(keys)
+      this.changed()
+      this.updateTracking()
+    }, onUnexpectedError)
+  }
+  /** Whether a remounted grid waits to be built: its kept selection is of another result than the one there now, so where its
+   *  rows went is read first. Built at once, it would show, and hand to its owner, whatever rows sit at the old places. */
+  private resumes(next: LiveTable): boolean {
+    const state = this.o.state, here = resultKey(next)
+    if (!this.o.pickedRows || !state?.selection || state.keysIn === here) return false
+    if (this.resuming === here) return true
+    this.resuming = here
+    const before = state.rowKeys ?? new Map<number, string>()
+    this.readKeys(next).then(keys => {
+      if (this.disposed || this.view || this.resuming !== here) return
+      const places = new Map([...keys].map(([row, key]) => [key, row]))
+      state.selection = pickedSelection(state.selection, row => places.get(before.get(row) ?? '') ?? -1, before.size, next.handle.getSnapshot().rowsAvailable, this.shownColumns(next))
+      state.drawnSelection = undefined
+      state.keys = undefined
+      state.rowKeys = keys
+      state.keysIn = here
+      this.sync()
+    }, onUnexpectedError)
+    return true
   }
   private cancelPending(): void {
     const pending = this.pending
@@ -445,11 +519,23 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
     pending.abort.abort()
   }
 
-  private swapTo(next: LiveTable): void {
+  /** `keys`: every row's key in `next`, with `pickedRows`. */
+  private swapTo(next: LiveTable, keys?: ReadonlyMap<number, string>): void {
     const view = this.view
     if (!view) return
     this.table = next
-    if (next.mode === 'snapshot') {
+    if (next.mode === 'snapshot' && keys) {
+      const gone = new Set(next.departed), places = new Map<string, number>(), before = this.known
+      for (const [row, key] of keys) if (!gone.has(row)) places.set(key, row)
+      this.known = new Map(keys)
+      this.revision++
+      this.swapping = true
+      try {
+        view.swap(next.handle, next.descriptor, row => { const key = before.get(row); return key === undefined ? -1 : places.get(key) ?? -1 }, next.departed ? { muted: next.departed } : {})
+      } finally { this.swapping = false }
+      this.selection = view.currentSelection()
+      this.updateTracking()
+    } else if (next.mode === 'snapshot') {
       const intent = this.intent()
       const map = trackedRowMap(intent, next.tracked)
       // The tracked keys are where the backend put them; other rows are read again when wanted. Known before the swap, so
@@ -615,6 +701,7 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
     state.seenIn = here
     if (this.spec.mode !== 'snapshot') return
     const rows = selectedRows(this.selection)
+    if (this.o.pickedRows) state.rowKeys = this.known
     state.keys = rows.flatMap(row => { const key = this.keyAt(row); return key === undefined ? [] : [[row, key] as const] })
     // A pinned key is not the key of the row at its index here: a remount pins them all again rather than know them.
     state.keysIn = rows.some(row => this.pinned.has(row)) ? undefined : here

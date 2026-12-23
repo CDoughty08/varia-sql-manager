@@ -87,8 +87,10 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   (every 10 s) lists every job the login may see from `sp_help_job`, with SSMS's columns, how long a running job has run
   and a tone per row (last run failed, running, disabled). Slim KPI tiles count Running, Last run failed, Between retries and
   Disabled, and pressing one filters to those jobs; a single grouped toolbar holds the filter box (matching the
-  job's own columns, never the last run), Clear filters, selection count, Start, Stop, Enable / Disable ▾, More actions ▾
-  (Change owner…, Attach schedule…, Change category…, View history, Create Job Like This…) and the right-pinned Last run drawer toggle. The Last run drawer
+  job's own columns, never the last run), Clear filters, Category, Start, Stop, Enable / Disable ▾, Suspend Jobs…, More actions ▾
+  (Change owner…, Attach schedule…, Change category…, View history, Create Job Like This…) and, at the right end, the selection count, the Suspended chip and
+  the Last run drawer toggle. The bar never moves its buttons or the list as jobs are picked (`JobToolbar.tsx`): its right end has a width of its own, and verbs move
+  into More actions ▾ by the bar's width alone. The Last run drawer
   shows the selected job's last run in a resizable split pane (`agent.jam.lastRunMessage`, persisted in localStorage) with the steps grid beside an inline step message preview (fetching full truncated messages via `agent.historyMessage`, with Copy, Open Job, and Log File Viewer shortcuts; `args.expand` reads the job outcome and step rows from the newest
   `lastRunRows` rows of `sp_help_jobhistory`; when that read stops inside the run, the panel says only its newest steps
   show, or that no finished run is among those rows; a job that left the list says so).
@@ -106,11 +108,15 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   job. While following a run, each refresh reads up to 10,000 history rows for that job and returns the selected
   run and its steps. The drawer releases the read when the run finishes, you hide the drawer or a tab takes over.
 
+  No job is selected until you pick one (a click, or an arrow key for the first job in view), and the selection holds only
+  those jobs: a job that leaves the list, because a filter hides it or it was deleted, leaves the selection too, and no other
+  job takes its place. Fleet works the same. Columns widen when a sample brings longer values, unless you sized them, and never shrink.
+
   Start, Stop, Enable and Disable act on the selected jobs (at most `startJobs`), one AG-2 request per job in turn with
   the job's identity from the list, and list one result line per job. **Cancel remaining** skips queued starts.
   **Stop** on the results for other actions sends no more. A login msdb
   refuses sees "No access to SQL Server Agent" with the roles that grant it; Change owner… and Attach schedule… (AG-3b)
-  open a form below the bulk bar for the jobs selected then. Change owner reads New Job's describe for the logins (a login
+  open a form under the list, where the results then show, for the jobs selected then, so the list keeps its place. Change owner reads New Job's describe for the logins (a login
   that is not sysadmin is told msdb lets only sysadmin change an owner, and Change stays off) and sends one `changeJobOwner`
   per job: AG-2's identity guard, then `sp_update_job @owner_login_name` as a parameter (`AgentSql.ChangeOwner`, under the
   write lint); a job the list already shows with that owner gets "Already owned by …" and no request. Attach schedule reads
@@ -143,6 +149,11 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   chips, deferred search and outcome filters, double-click/Enter to open a server's native Job Document, a global **`Suspended (N)`** chip
   listing all active snapshots across servers, and safe per-server bulk Start, Stop, Enable, Disable (and single-server Maintenance Suspend)
   through `ActionService` with Production confirmation.
+- **Messages from Agent documents** (`document-feedback.ts`, `DocumentState.tsx`). Jobs, schedules, alerts, operators, proxies, credentials and
+  Agent Overview say what a save, a switch or a send did, and why one failed, in a notification named for the object, one per document
+  with the newest replacing the last; an error stays until the document no longer has it. The header shows work in progress, and
+  **Reload to edit** after a save whose result could not be read back. Nothing is added above the content, so grids and forms keep their
+  place. Only an error with no content to show, and the choice a save against a changed object asks for, are in the document.
 - **Maintenance Suspend & Restore Snapshots** (`src/shared/agent/suspend-snapshot.ts`, `src/main/suspend-snapshot.ts`, `SuspendSnapshotChip.tsx`).
   The confirmation shows enabled and already disabled counts separately. On a Production server, **Cancel** takes focus and Enter in the snapshot label field cannot suspend jobs.
   **Suspend Jobs…** in Job Activity Monitor (or for a single-server selection in Fleet Job Activity Monitor) validates the label, re-reads fresh
@@ -162,7 +173,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   see in each (`sysjobs_view` filters by role; SQLAgentUserRole may read both). Job Activity Monitor's toolbar has a
   **Category** button after Clear filters that opens the Category column's funnel (the same filter as Alt+Down on that column)
   and shows the category filtered on. **Change category…** (More actions ▾, the row menu, or the palette's Change Job
-  Category…) opens a form below the bulk bar for the selected jobs: a category picker with each category's job count and a
+  Category…) opens a form under the list for the selected jobs: a category picker with each category's job count and a
   preview that lists every job with its current category → the new one, so nothing is sent until Change N jobs is pressed. A
   job already in the chosen category shows "Already in this category" and gets no request; the others get one
   `changeJobCategory` each: AG-2's identity guard, then `sp_update_job @category_name` as a parameter (`AgentSql.ChangeCategory`,
@@ -348,7 +359,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   SSIS step's package and environment, any other type's command) with Edit command and Change package going to Steps, and an SSIS
   step whose package differs from the source's reads that package so its required parameters without a value show with Set it now;
   each schedule's Share, Copy or Leave out; then what else is copied and what is not. Fields that differ from the source are marked
-  Changed, and **Compare with source** in the banner lists every difference (the job's fields, each step added, removed, moved or
+  Changed, and **Compare with source** in the banner opens a popover with every difference (the job's fields, each step added, removed, moved or
   edited, and each schedule copied, left out or new). The copy saves through New Job's own save; no backend write was added. A source
   with more steps than Varia reads (`stepsPerJob`) cannot be copied from here (Script Job As › CREATE copies it whole). The save batches have
   their own exact-shape lint, `AgentSql.LintJobSave`. **Steps** save inside the same transaction after the job and its

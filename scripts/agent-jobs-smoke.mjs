@@ -4,7 +4,7 @@
 // and end their view when collapsed, a view chip and Clear filters narrow and restore the list through live.update, two selected jobs get Start
 // as one request each with a result line per job, the status bar follows the newest started job to its outcome, the Last run
 // chevron shows the selected job's last run in place, the list's row menu and F5 refresh it (AG-10), Change owner and Attach schedule (AG-3b) send one request per job from their
-// forms below the bulk bar (Escape closes one), View history opens the Log File Viewer (AG-5a) with the selected job
+// forms under the list (Escape closes one), View history opens the Log File Viewer (AG-5a) with the selected job
 // checked, whose sources, outcome filter, selected run, whole message and Delete History work against the fake history, the
 // SQL Server Agent error log (AG-5b) shows its rows and a row's message and Recycle asks first (Enter cancels), closing
 // ends the view, and Enter on the Job Activity Monitor node opens it again. Screenshots in Dark and Light go to artifacts/.
@@ -12,7 +12,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { chooseJamMoreAction, closeDocumentButton, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, statusBar, statusChips, submitConnect, toolbarButton, waitingChips } from './fixtures/ui.mjs'
+import { chooseJamMoreAction, closeDocumentButton, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, placesDuring, statusBar, statusChips, submitConnect, toolbarButton, waitingChips } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 
@@ -48,6 +48,7 @@ const calls = async method => parseCalls(await readFile(resolve(control, 'calls.
 const views = () => page.evaluate(() => window.__variaLive.snapshot().handles.filter(handle => handle.source === 'agent.jobs'))
 const tile = name => jamTile(frame(), name)
 const bulkBar = () => jamToolbar(frame())
+const startVerb = () => bulkBar().getByRole('button', { name: 'Start', exact: true })
 const jobCell = name => grid().locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: new RegExp(`^${name}$`) }) }).locator(gridPart.cell).nth(2)
 async function connect(server) {
   await toolbarButton(page, 'Connect').click()
@@ -128,15 +129,28 @@ try {
   console.log('Tree passed: the Jobs folder shows each job\'s state chip, lists a job created elsewhere without Refresh, and ends its view when collapsed.')
 
   step = 'filters'
+  // Nothing is picked until the user picks a job; picking one moves no verb, and a job that leaves the list leaves the selection.
+  await expect(bulkBar()).toContainText('Select a job')
+  await expect(startVerb()).toBeDisabled()
+  const startPlaces = await placesDuring(startVerb(), async () => {
+    await jobCell('Nightly').click()
+    await expect(bulkBar()).toContainText('1 job selected')
+    await page.keyboard.press('Shift+ArrowDown')
+    await expect(bulkBar()).toContainText('2 jobs selected')
+  })
+  expect(startPlaces, 'Start stays in place as jobs are picked').toHaveLength(1)
   // A KPI tile asks the backend for that view; Clear filters shows every job again.
   await tile('Disabled').click()
   await expect(tile('Disabled')).toHaveAttribute('aria-pressed', 'true')
   await expect.poll(async () => (await rows()).map(row => row.name)).toEqual(['Purge'])
+  await expect(bulkBar()).toContainText('Select a job')
+  await expect(startVerb()).toBeDisabled()
   expect((await calls('live.update')).some(update => update.probes?.some(probe => probe.probe === 'agent.jobs.list' && probe.view === 'disabled'))).toBe(true)
   await frame().getByRole('button', { name: 'Clear filters', exact: true }).click()
   await expect(tile('Disabled')).toHaveAttribute('aria-pressed', 'false')
   await expect.poll(async () => (await rows()).map(row => row.name)).toEqual(['Nightly', 'Backup', 'Purge'])
-  console.log('Filters passed: a KPI tile narrows the list and Clear filters restores it.')
+  await expect(bulkBar()).toContainText('Select a job')
+  console.log('Filters passed: a KPI tile narrows the list and drops the jobs it hides from the selection, and Clear filters restores the list.')
 
   step = 'inspect the failed SSIS step from the existing drawer'
   await jobCell('Nightly').click()
@@ -311,8 +325,12 @@ try {
   await jobCell('Nightly').click()
   await page.keyboard.press('Shift+ArrowDown')
   await expect(bulkBar()).toContainText('2 jobs selected')
-  await chooseJamMoreAction(page, frame(), 'Change owner…')
   const ownerForm = frame().getByRole('region', { name: 'Change the owner of 2 jobs', exact: true })
+  const listPlaces = await placesDuring(grid(), async () => {
+    await chooseJamMoreAction(page, frame(), 'Change owner…')
+    await expect(ownerForm).toBeVisible()
+  })
+  expect(listPlaces, 'the jobs stay in place while a form opens').toHaveLength(1)
   await expect(ownerForm).toContainText('Nightly, Backup')
   await expect(ownerForm.getByRole('button', { name: 'Change owner', exact: true })).toBeDisabled()
   await ownerForm.getByLabel('New owner', { exact: true }).press('Escape')
@@ -560,11 +578,13 @@ try {
   expect(cancelBox.y).toBe(suspendBox.y)
   expect(cancelBox.width).toBeGreaterThanOrEqual(78)
   await snapshotLabel.fill('Patch window')
+  const beforeChip = await startVerb().boundingBox()
   await suspendJobs.click()
   await expect(suspendDialog).toHaveCount(0)
   await frame().getByRole('region', { name: 'Disable Jobs', exact: true }).getByRole('button', { name: 'Close', exact: true }).click()
   const suspendChip = jamSuspendChip(frame(), 2)
   await expect(suspendChip).toBeVisible()
+  expect((await startVerb().boundingBox()).x, 'the Suspended chip moves no verb').toBe(beforeChip.x)
   await expect.poll(async () => (await rows()).map(row => `${row.name}:${row.tone}`)).toEqual(['Nightly:muted', 'Backup:muted', 'Purge:muted'])
   // Apply a filter before opening Restore: Restore button must be disabled until Clear filters & re-check runs.
   await tile('Disabled').click()
@@ -605,6 +625,15 @@ try {
   await expect(fleetFrame.getByRole('grid', { name: /^Fleet Agent jobs/ })).toContainText('server-a')
   await expect(fleetFrame.getByRole('grid', { name: /^Fleet Agent jobs/ })).toContainText('server-b')
   await expect(fleetFrame.getByRole('grid', { name: /^Fleet Agent jobs/ })).toContainText('Nightly')
+  // Picking a job and then listing another server's jobs leaves nothing picked: a verb never reaches a job that is not shown.
+  const fleetGrid = fleetFrame.getByRole('grid', { name: /^Fleet Agent jobs/ })
+  await expect(fleetToolbar(fleetFrame)).toContainText('Select jobs')
+  await fleetGrid.locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^server-a$/ }) }).locator(gridPart.cell).nth(2).click()
+  await expect(fleetToolbar(fleetFrame)).toContainText('1 job across 1 server')
+  await fleetServerChips(fleetFrame).getByRole('button', { name: /server-b/ }).click()
+  await expect(fleetGrid).not.toContainText('server-a')
+  await expect(fleetToolbar(fleetFrame)).toContainText('Select jobs')
+  await expect(fleetToolbar(fleetFrame).getByRole('button', { name: 'Start', exact: true })).toBeDisabled()
   await page.getByRole('button', { name: 'Close Fleet Job Activity Monitor', exact: true }).click()
   await expect(documentTab(page, 'Fleet Job Activity Monitor')).toHaveCount(0)
   await documentTab(page, tabName).click()
@@ -666,6 +695,14 @@ try {
   await expect.poll(async () => (await rows()).length).toBe(3)
 
   step = 'short window'
+  // In a narrower window verbs fold into More actions, so picking a job wraps nothing and the list stays where it is.
+  await resizeContent(app, page, 1230, 800)
+  await expect(bulkBar().getByRole('button', { name: 'Enable / Disable', exact: true })).toHaveCount(0)
+  const narrowPlaces = await placesDuring(grid(), async () => {
+    await jobCell('Nightly').click()
+    await expect(bulkBar()).toContainText('1 job selected')
+  })
+  expect(narrowPlaces, 'the list stays in place when a job is picked in a narrow window').toHaveLength(1)
   // In a short window a bulk form's buttons stay in view inside it: its body scrolls, not its footer. Last, so no step runs after the resize.
   await jobCell('Nightly').click()
   await page.keyboard.press('Shift+ArrowDown')

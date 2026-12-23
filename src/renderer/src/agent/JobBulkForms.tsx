@@ -1,4 +1,4 @@
-// Job Activity Monitor's Change owner, Attach schedule and Change category forms (AG-3b, docs/sql-server-agent.md): below the bulk bar, for the jobs
+// Job Activity Monitor's Change owner, Attach schedule and Change category forms (AG-3b, docs/sql-server-agent.md): under the list, for the jobs
 // selected when the form opened. Change owner takes a login (the logins New Job's describe lists, for a sysadmin); Attach schedule picks
 // a shared schedule as the job document's Schedules section does (search by name or by when, then its sentence, owner, next runs and
 // jobs); Change category picks a job category and lists every job with its current and new category before anything is sent. Change or Attach closes the form and sends one request per job, each with its own result line. JobActivityService keeps every

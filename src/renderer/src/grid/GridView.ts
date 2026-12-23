@@ -25,7 +25,7 @@ import { RowSizes } from './row-sizes'
 import { applyWheel, ensureVisible, normalizeWheel, offsetsDropped, onNativeScroll, rebaseRow, remap, rowsContainerY, rowTop, scrollCap, scrollModel, topRowOf, type ScrollModel } from './scroll'
 import { columnSelection, columnTitle, covered, dragSelection, navigate, pressButton, pressSelection, rotateSelection, selectAll, windowRanges, type CellRange, type GridHit, type GridSelection, withinCap } from './selection'
 import type { GridStats } from './stats'
-import { remapSelection, remapTop, sameSelection, type RowMap } from './swap'
+import { pickedSelection, remapSelection, remapTop, sameSelection, type RowMap } from './swap'
 import { colorAt, highlightColors, type RowHighlights } from './highlights'
 import { tableTiles, tileKey, transposedTiles, type TileShape } from './tiles'
 import { whitespaceRuns, type WhitespaceMode } from './whitespace'
@@ -216,6 +216,15 @@ export interface GridViewOptions {
   onOpenValue?(row: number, column: number): void
   /** Previews any cell (double-click on a data cell) in the Cell Preview side panel. */
   onPreviewCell?(row: number, column: number): void
+  /**
+   * The rows are what the owner's commands act on (a job monitor's Start, Disable): only a press or a key picks one. No
+   * first cell becomes current on its own, and a swap keeps exactly the picked rows still there (swap.ts, pickedSelection)
+   * where another grid moves on to a neighbour of a row that left.
+   */
+  readonly pickedRows?: boolean
+  /** The rows change while the grid is open (a live table): a column the user has not sized grows when rows come with wider
+   *  values, up to the width a first measure gives. It never shrinks, so samples do not make columns jump. */
+  readonly growColumns?: boolean
   /** A live table's log (LiveGrid): when the view is at the last row as rows arrive, it stays at the last row. */
   readonly followTail?: boolean
   /** A fitted grid sized to all its rows inside an ancestor scroll container: virtualizes painted rows against the
@@ -435,6 +444,8 @@ export class GridView {
   private resultCount: number
   private measuring: AbortController | undefined
   private measureRetry: ReturnType<typeof setTimeout> | undefined
+  /** `growColumns`: how many rows of the result shown have been measured for wider values. */
+  private grownTo = 0
   /** The click count of the last press (a double-click's second press opens no second value tab). */
   private clicks = 0
   private status: GridStatus = {}
@@ -572,7 +583,15 @@ export class GridView {
           // column's value in the last row drawn.
           const rows = this.drawnRows(), columns = this.drawnColumns()
           if (rows <= 0 || columns <= 0) return true
-          const current = this.selection() ?? firstCell(this.o.entry)
+          const chosen = this.selection()
+          if (!chosen && this.o.pickedRows && action.type === 'move' && ['up', 'down', 'left', 'right'].includes(action.move)) {
+            // Nothing is picked: the first arrow picks the first row in view rather than the one after it.
+            const row = Math.min(this.viewport?.firstRow ?? 0, rows - 1)
+            this.select(cellSelection(this.o.entry, row, 0))
+            this.reveal(row, 0)
+            return true
+          }
+          const current = chosen ?? firstCell(this.o.entry)
           const pageHeight = this.o.outerScroll && this.outerViewportHeight > 0 ? Math.min(this.viewportHeight, this.outerViewportHeight) : this.viewportHeight
           const next = navigate(current, action, { rows, columns, pageRows: pageStep(pageHeight - g.headerHeight) })
           this.select(next)
@@ -974,8 +993,10 @@ export class GridView {
     this.stopHandle()
     this.pendingMatch = undefined
     this.data.dispose()
+    const before = this.handle.getSnapshot().rowsAvailable
     this.handle = handle
     this.descriptor = descriptor
+    this.grownTo = 0
     this.types = descriptor.columns.map(sqlTypeLabel)
     this.links = this.linksOf(descriptor)
     this.numeric = this.numericOf(descriptor)
@@ -987,12 +1008,13 @@ export class GridView {
     const selection = this.sourceSelection()
     if (selection) {
       const nextRows = handle.getSnapshot().rowsAvailable
+      const moved = (from: GridSelection | undefined, columns: number) => this.o.pickedRows ? pickedSelection(from, mapRow, before, nextRows, columns) : remapSelection(from, mapRow, nextRows, columns)
       if (!this.rotated && !this.columnView.isDefault && state.drawnSelection?.entry === this.o.entry) {
-        const remappedDrawn = remapSelection(state.drawnSelection, mapRow, nextRows, this.columnView.visibleCount)
+        const remappedDrawn = moved(state.drawnSelection, this.columnView.visibleCount)
         state.drawnSelection = remappedDrawn
         state.selection = remappedDrawn ? mapSelectionToDescriptor(remappedDrawn, this.columnView) : undefined
       } else {
-        state.selection = remapSelection(selection, mapRow, nextRows, this.columns)
+        state.selection = moved(selection, this.columns)
         state.drawnSelection = undefined
       }
       // The owner hears of a moved or cleared selection as of any other (CellPreviewPanel, details pane, Kill, the active row's key).
@@ -2061,6 +2083,7 @@ export class GridView {
   /** The first frame after rows arrive sizes columns the user has not sized, or one shared width when transposed. */
   private measureColumns(rows: number, revision: number | undefined): void {
     const state = this.o.state, kept = this.rotated ? state.transposed! : state
+    if (kept.sized && this.o.growColumns && !this.rotated) { this.growWidths(rows); return }
     if (kept.sized || this.measuring || this.measureRetry !== undefined || rows <= 0 || this.columns === 0) return
     const abort = new AbortController()
     this.measuring = abort
@@ -2100,6 +2123,42 @@ export class GridView {
       // The type hints stay; a released or lost result is shown as such by its shell.
       kept.sized = true
       if ((error as Error)?.name !== 'AbortError') this.schedule()
+    })
+  }
+
+  /** `growColumns`: measures the rows not measured yet, at most a first measure's worth (of a long list, those in view on), and
+   *  widens the columns the user has not sized whose values need it. */
+  private growWidths(rows: number): void {
+    if (rows <= this.grownTo || this.measuring || this.measureRetry !== undefined || this.columns === 0) return
+    const last = Math.max(0, rows - g.measureInitialRows)
+    const from = this.grownTo > 0 ? Math.max(this.grownTo, last) : Math.min(this.viewport?.firstRow ?? 0, last)
+    const abort = new AbortController()
+    this.measuring = abort
+    const current = () => {
+      if (this.measuring !== abort) return false
+      this.measuring = undefined
+      return !abort.signal.aborted && !this.disposed
+    }
+    this.handle.measure(from, Math.min(g.measureInitialRows, rows - from), 0, this.columns, abort.signal).then(({ rows: measured, widths }) => {
+      if (!current()) return
+      this.grownTo = rows
+      const state = this.o.state
+      let grew = false
+      for (let column = 0; column < this.columns; column++) {
+        const display = this.displayCol(column)
+        if (display < 0 || state.userSized?.has(column)) continue
+        const width = initialWidth(this.headerTextWidth(column), (widths[column] ?? 0) + this.decorationExtraChars(column, from + measured, from), this.charWidth)
+        if (width <= this.layout.width(display)) continue
+        this.layout.setWidth(display, width)
+        grew = true
+      }
+      // The next frame lays the columns out again, and measures the rows that came meanwhile.
+      if (grew || this.rows() > rows) this.schedule()
+    }, error => {
+      if (!current()) return
+      if (portBusy(error)) { this.measureShortly(); return }
+      // A lost or released result is shown as such by its shell; the widths stay.
+      this.grownTo = rows
     })
   }
 
@@ -2313,7 +2372,7 @@ export class GridView {
     const pinnedSpan = nextPinnedCount > 0 ? { count: nextPinnedCount, width: nextPinnedWidth } : undefined
     // SSMS's current cell: once rows arrive, the first cell is selected until another is chosen, so Copy, Shift+click
     // and the keys start from it and screen readers hear it. It is not announced as a selection change.
-    if (drawnRows > 0 && drawnColumns > 0 && !this.sourceSelection()) {
+    if (drawnRows > 0 && drawnColumns > 0 && !this.o.pickedRows && !this.sourceSelection()) {
       const initial = firstCell(this.o.entry)
       if (!this.rotated && !this.columnView.isDefault) {
         state.drawnSelection = initial
@@ -2820,12 +2879,12 @@ export class GridView {
     }
   }
   /** Extra character cells reserved for cellDecorator's dot and/or badge so short labels do not clip. */
-  private decorationExtraChars(column: number, rowCount: number): number {
+  private decorationExtraChars(column: number, rowCount: number, first = 0): number {
     const decorator = this.o.cellDecorator
     if (!decorator || rowCount <= 0) return 0
-    const limit = Math.min(rowCount, g.measureInitialRows)
+    const limit = Math.min(rowCount, first + g.measureInitialRows)
     let extra = 0
-    for (let row = 0; row < limit; row++) {
+    for (let row = first; row < limit; row++) {
       const decor = decorator(row, column)
       if (!decor) continue
       const needed = (decor.dotColor ? 2 : 0) + (decor.badgeText ? decor.badgeText.length + 2 : 0)

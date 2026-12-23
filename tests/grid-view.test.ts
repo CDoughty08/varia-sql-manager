@@ -49,7 +49,7 @@ function source(rows: number, columns: number) {
 const descriptor = (handle: ResultHandle): ResultDescriptor => ({ generation: 1, resultId: 1, index: 0, batchNumber: 1, iteration: 1, kind: 'rows', columns: [...handle.columns], rowsRead: 0, rowsStored: 0, rowsAvailable: 0, bytesStored: 0, truncatedCells: 0, state: 'complete', incomplete: false } as unknown as ResultDescriptor)
 const cells = (a: [number, number], b: [number, number] = a): GridSelection => ({ entry: 'e1', active: { row: b[0], column: b[1] }, blocks: [{ kind: 'cells', anchor: { row: a[0], column: a[1] }, focus: { row: b[0], column: b[1] } }] })
 
-function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; visible?: boolean; rowSize?: boolean; transposed?: boolean; before?: (handle: ResultHandle) => void }) {
+function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; visible?: boolean; rowSize?: boolean; transposed?: boolean; pickedRows?: boolean; growColumns?: boolean; before?: (handle: ResultHandle) => void }) {
   const made = source(o.rows, o.columns)
   o.before?.(made.handle)
   // `on` builds this view on an earlier view's root and scroller, as a shell rebuilds its view (GridShell's mountKey).
@@ -61,7 +61,7 @@ function mount(o: { rows: number; columns: number; state?: GridViewState; widths
   const state: GridViewState = o.state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: !o.unsized, ...o.widths ? { widths: Float64Array.from(o.widths) } : {} }
   const onSelection = vi.fn(), onOpenValue = vi.fn(), onSort = vi.fn(), onFirstCell = vi.fn()
   const view = new GridView({
-    root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
+    root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, pickedRows: o.pickedRows, growColumns: o.growColumns, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
     onSelection, onFirstCell, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }, onOpenValue, onSort, onFilter: () => {}
   })
   /** The reads answered and the frame after them painted. */
@@ -71,6 +71,45 @@ function mount(o: { rows: number; columns: number; state?: GridViewState; widths
   const cellAt = (row: number, col: number) => root.querySelector<HTMLElement>(`[role="row"][aria-rowindex="${row + 2}"] > [role="gridcell"][aria-colindex="${col + 2}"]`)
   return { ...made, root, scroller, state, view, frame, key, shown, cellAt, onSelection, onFirstCell, onOpenValue, onSort }
 }
+
+describe('a grid whose rows are what commands act on', () => {
+  it('selects nothing until a row is picked, and the first arrow picks the first row in view', async () => {
+    const grid = mount({ rows: 5, columns: 3, pickedRows: true }), plain = mount({ rows: 5, columns: 3 })
+    await grid.frame(); await plain.frame()
+    expect(plain.view.currentSelection()?.active).toEqual({ row: 0, column: 0 })
+    expect(grid.view.currentSelection()).toBeUndefined()
+    grid.key('ArrowDown')
+    expect(grid.view.currentSelection()?.active).toEqual({ row: 0, column: 0 })
+    grid.key('ArrowDown')
+    expect(grid.view.currentSelection()?.active).toEqual({ row: 1, column: 0 })
+    // A filter that leaves the picked row out leaves nothing picked, and reports it.
+    grid.onSelection.mockClear()
+    const next = source(2, 3)
+    grid.view.swap(next.handle, descriptor(next.handle), () => -1)
+    await grid.frame()
+    expect(grid.view.currentSelection()).toBeUndefined()
+    expect(grid.onSelection).toHaveBeenLastCalledWith(undefined)
+    grid.view.dispose(); plain.view.dispose()
+  })
+
+  it('widens a column when rows come with longer values, never narrows one, and leaves a width the user set', async () => {
+    const grid = mount({ rows: 0, columns: 3, unsized: true, growColumns: true })
+    const show = async (rows: number, chars: number) => {
+      const next = source(rows, 3)
+      vi.mocked(next.handle.measure).mockImplementation(async (_first, count, colStart, colEnd) => ({ rows: count, widths: Uint16Array.from({ length: colEnd - colStart }, () => chars) }))
+      grid.view.swap(next.handle, descriptor(next.handle), row => row)
+      await grid.frame(); await grid.frame()
+      return [...grid.state.widths!]
+    }
+    const narrow = await show(1, 6)
+    grid.state.userSized = new Set([1])
+    const wide = await show(2, 40)
+    expect(wide[0]).toBeGreaterThan(narrow[0]!)
+    expect(wide[1]).toBe(narrow[1])
+    expect(await show(3, 6)).toEqual(wide)
+    grid.view.dispose()
+  })
+})
 
 describe('the grid\'s seams', () => {
   it('sizes as new only the widths a rebuilt Pivot could not carry (NaN), keeping the rest', () => {

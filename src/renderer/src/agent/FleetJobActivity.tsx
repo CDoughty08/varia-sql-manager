@@ -26,7 +26,7 @@ import type { GridView, HeaderSortKey } from '../grid/GridView'
 import { localDescriptor, LocalSource, sortOrder, type LocalSortKey } from '../grid/local-source'
 import { copyPlan, hasOverlappingCopyBlocks, isSingleCellSelection, overlappingSelectionMessage, type GridSelection } from '../grid/selection'
 import { cycleSortKeys, sortKeysBy } from '../grid/sort-keys'
-import { remapSelection } from '../grid/swap'
+import { pickedSelection } from '../grid/swap'
 import Icon from '../Icon'
 import SubDialog from '../dialogs/SubDialog'
 import DocumentFrame from '../kit/DocumentFrame'
@@ -38,9 +38,12 @@ import type { GridViewState } from '../results/ResultsService'
 import { formatCount, plural } from '../results/status'
 import { AgentBulkResults } from './AgentBulkResults'
 import { selectionRows, type SelectedJob } from './JobActivityService'
+import { foldedVerbs, JobToolbarEnd, JobToolbarMenu, JobToolbarVerbs, useToolbarFold, type JobToolbarVerb } from './JobToolbar'
 import { FleetSuspendSnapshotsChip, SuspendJobsDialog } from './SuspendSnapshotChip'
 
 const maxSortKeys = 4
+/** The toolbar widths under which verbs move into More actions, two at a time, then its right end takes a row of its own. */
+const toolbarWidths = [1560, 1460, 1270, 1060, 900] as const
 const localCopyBytes = Math.min(maxClipboardText, wire.jobs.copyBytes)
 const unsorted: readonly LocalSortKey[] = []
 const toneWords: Partial<Record<LiveTone, string>> = { error: 'last run failed', running: 'running', warning: 'between retries', muted: 'disabled' }
@@ -129,10 +132,16 @@ export function buildBoundedFleetTable(rows: readonly FleetJobRow[]): BoundedFle
   return { bound, displayedRows, totalRows: rows.length, hiddenRows, hiddenByServer }
 }
 
+/** What the service keeps of the grid across remounts, with the rows it last showed: a grid built again over newer rows keeps
+ *  exactly the picked jobs. */
+export interface FleetGridState extends GridViewState {
+  shown?: { readonly source: LocalSource; readonly rows: readonly FleetJobRow[] }
+}
+
 interface FleetGridProps {
   readonly bound: ReturnType<typeof boundTable>
   readonly rows: readonly FleetJobRow[]
-  readonly state: GridViewState
+  readonly state: FleetGridState
   readonly onSelection: (selected: readonly FleetJobRow[]) => void
   readonly onActivate: (row: FleetJobRow) => void
 }
@@ -208,9 +217,13 @@ function FleetGridBody({ bound, rows, state, onSelection, onActivate }: FleetGri
   }, [])
 
   const mount = (create: (spec: GridSpec) => GridView) => {
-    if (state.selection) state.selection = remapSelection(state.selection, row => row, bound.rows.length, visibleColumns)
     const source = new LocalSource(bound, sortOrder(bound, keys), bound.cutCells, bound.cut)
-    dataRef.current = { source, rows }
+    const { shown } = state
+    if (state.selection) {
+      state.selection = shown && pickedSelection(state.selection, buildFleetRowRemap(shown.rows, row => shown.source.rowOf(row), rows, row => source.rowOf(row), false), shown.rows.length, rows.length, visibleColumns)
+      state.drawnSelection = undefined
+    }
+    dataRef.current = state.shown = { source, rows }
     sourceKeys.current = keys
     const view = create({
       handle: source,
@@ -223,6 +236,8 @@ function FleetGridBody({ bound, rows, state, onSelection, onActivate }: FleetGri
       showTypes: false,
       clipboardKeys: false,
       sortable: true,
+      pickedRows: true,
+      growColumns: true,
       toneLabel,
       cellDecorator: decorateCell,
       onSelection: selection => reportSelection(dataRef.current.source, dataRef.current.rows, selection),
@@ -242,10 +257,10 @@ function FleetGridBody({ bound, rows, state, onSelection, onActivate }: FleetGri
     sourceKeys.current = keys
     const next = new LocalSource(bound, order, bound.cutCells, bound.cut)
     const mapRow = buildFleetRowRemap(oldRows, row => old.rowOf(row), rows, row => next.rowOf(row), sameTable)
-    dataRef.current = { source: next, rows }
+    dataRef.current = state.shown = { source: next, rows }
     view.swap(next, fleetDescriptor(bound, bound.cutCells), mapRow)
     reportSelection(next, rows, view.currentSelection())
-  }, [bound, keys, rows, reportSelection])
+  }, [bound, keys, rows, state, reportSelection])
 
   const sortBy = useCallback((column: number | undefined, descending = false, add = false) =>
     setKeys(current => column === undefined ? unsorted : sortKeysBy(current, column, descending ? 'descending' : 'ascending', add, maxSortKeys, desc => ({ column, descending: desc }))), [])
@@ -407,6 +422,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
   const workbench = useWorkbench()
   const service = workbench.fleetJobActivity
   const state = useServiceSnapshot(service)
+  const { ref: toolbar, fold } = useToolbarFold(toolbarWidths)
   const [capOpen, setCapOpen] = useState(false)
   const [truncOpen, setTruncOpen] = useState(false)
   const [configOpen, setConfigOpen] = useState(false)
@@ -499,13 +515,55 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
     })
   }
 
+  const openRunActivity = () => {
+    if (!singleSelected) return
+    try { workbench.jobActivity.viewRunActivity(singleSelected.connectionId, singleSelected.jobId, singleSelected.name) }
+    catch (error) { workbench.commands.reportError(error instanceof Error ? error.message : 'Could not open job activity.') }
+  }
+
+  const selection = bulkPlan.totalJobs > 0
+    ? `${formatCount(bulkPlan.totalJobs)} ${plural(bulkPlan.totalJobs, 'job')} across ${formatCount(bulkPlan.groups.length)} ${plural(bulkPlan.groups.length, 'server')}`
+    : 'Select jobs'
+  const verbs: JobToolbarVerb[] = [
+    { id: 'startJob', label: 'Start', icon: 'play', disabled: !!bulkWhy, title: bulkWhy ?? 'Start selected jobs', onSelect: () => triggerBulk('startJob') },
+    { id: 'stopJob', label: 'Stop', icon: 'debug-stop', disabled: !!bulkWhy, title: bulkWhy ?? 'Stop selected jobs', onSelect: () => triggerBulk('stopJob') },
+    { id: 'enable', label: 'Enable', icon: 'check', folds: 4, disabled: !!bulkWhy, title: bulkWhy ?? 'Enable selected jobs', onSelect: () => triggerBulk('enable') },
+    { id: 'disable', label: 'Disable', icon: 'circle-slash', folds: 4, disabled: !!bulkWhy, title: bulkWhy ?? 'Disable selected jobs', onSelect: () => triggerBulk('disable') },
+    {
+      id: 'suspendJobs', label: 'Suspend Jobs…', icon: 'circle-slash', folds: 3, disabled: !singleServerGroup || !!bulkWhy, onSelect: openSuspendModal,
+      title: singleServerGroup ? `Suspend enabled jobs on ${singleServerGroup.serverLabel} with a restore snapshot` : 'Select jobs from a single server to record a maintenance suspend snapshot'
+    },
+    {
+      id: 'openJob', label: 'Open Job', icon: 'go-to-file', folds: 3, disabled: !singleSelected, onSelect: () => { if (singleSelected) handleActivate(singleSelected) },
+      title: singleSelected ? `Open ${singleSelected.name} on ${singleSelected.serverLabel}` : 'Select one job to open its properties'
+    },
+    { id: 'viewRun', label: 'View run', icon: 'agent-activity', folds: 2, disabled: !singleSelected, title: 'Inspect current or last run in Job Activity Monitor', onSelect: openRunActivity },
+    {
+      id: 'compareJob', label: 'Compare…', icon: 'git-compare', folds: 2, disabled: state.selectedRows.length !== 1 && state.selectedRows.length !== 2,
+      title: state.selectedRows.length === 2
+        ? `Compare ${state.selectedRows[0]!.name} (${state.selectedRows[0]!.serverLabel}) with ${state.selectedRows[1]!.name} (${state.selectedRows[1]!.serverLabel})`
+        : singleSelected ? `Compare ${singleSelected.name} across connected Agent servers` : 'Select one job to pick a comparison target, or two jobs to compare directly',
+      onSelect: () => void workbench.commands.execute('agent.compareJob', { tabId: documentId }, 'toolbar')
+    },
+    {
+      id: 'copyJobToServer', label: 'Copy to Server…', icon: 'export', folds: 1, disabled: !singleSelected,
+      title: singleSelected ? `Copy ${singleSelected.name} to another Agent server with destination preflight` : 'Select one job to copy to another server',
+      onSelect: () => void workbench.commands.execute('agent.copyJobToServer', { tabId: documentId }, 'toolbar')
+    },
+    {
+      id: 'history', label: 'History', icon: 'history', folds: 1, disabled: !singleServerGroup, onSelect: openSelectedHistory,
+      title: singleServerGroup ? `Open Log File Viewer on ${singleServerGroup.serverLabel}` : 'Select jobs from one server to view history'
+    }
+  ]
+  const folded = foldedVerbs(verbs, fold)
+
   const allPaused = state.servers.length > 0 && state.servers.every(server => server.status === 'paused')
   const pill = <span className="live-pill" data-state={allPaused ? 'paused' : state.servers.length > 0 ? 'live' : 'paused'}>
     <Icon name={allPaused ? 'debug-pause' : 'pulse'} />
     <span>{state.servers.length > 0 ? `${formatCount(state.servers.length)} ${plural(state.servers.length, 'server')} · ${pollSeconds}s` : 'No Agent servers'}</span>
   </span>
 
-  const verbs = [{ command: 'agent.refreshFleetJobs' as const, args: { tabId: documentId }, label: 'Refresh' }]
+  const headerVerbs = [{ command: 'agent.refreshFleetJobs' as const, args: { tabId: documentId }, label: 'Refresh' }]
 
   return <DocumentFrame
     id={`agent-fleet-${documentId}`}
@@ -513,7 +571,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
     subtitle="SQL Server Agent"
     crumbs={[{ label: 'Fleet' }, { label: 'SQL Server Agent' }]}
     state={pill}
-    verbs={verbs}
+    verbs={headerVerbs}
     attributes={{ 'data-agent-fleet': documentId }}
   >
     <div className="agent-jobs fleet-jobs">
@@ -584,7 +642,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
         )}
       </div>}
 
-      <div className="agent-jobs-toolbar" role="toolbar" aria-label="Fleet job actions">
+      <div ref={toolbar} className="agent-jobs-toolbar" data-fleet="" data-stacked={fold > 4 || undefined} role="toolbar" aria-label="Fleet job actions">
         <span className="activity-filter-box">
           <Icon name="search" />
           <label htmlFor={searchId} className="visually-hidden">Filter fleet jobs</label>
@@ -616,61 +674,10 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
         </button>
 
         <span className="agent-jobs-toolbar-sep" aria-hidden="true" />
-        <span className="agent-bulk-count">
-          {bulkPlan.totalJobs > 0
-            ? `${formatCount(bulkPlan.totalJobs)} ${plural(bulkPlan.totalJobs, 'job')} across ${formatCount(bulkPlan.groups.length)} ${plural(bulkPlan.groups.length, 'server')}`
-            : 'Select jobs'}
-        </span>
-        <button type="button" className="activity-tool" disabled={!!bulkWhy} title={bulkWhy ?? 'Start selected jobs'}
-          onClick={() => triggerBulk('startJob')}><Icon name="play" />Start</button>
-        <button type="button" className="activity-tool" disabled={!!bulkWhy} title={bulkWhy ?? 'Stop selected jobs'}
-          onClick={() => triggerBulk('stopJob')}><Icon name="debug-stop" />Stop</button>
-        <button type="button" className="activity-tool" disabled={!!bulkWhy} title={bulkWhy ?? 'Enable selected jobs'}
-          onClick={() => triggerBulk('enable')}><Icon name="check" />Enable</button>
-        <button type="button" className="activity-tool" disabled={!!bulkWhy} title={bulkWhy ?? 'Disable selected jobs'}
-          onClick={() => triggerBulk('disable')}><Icon name="circle-slash" />Disable</button>
-        <button type="button" className="activity-tool"
-          disabled={!singleServerGroup || !!bulkWhy}
-          title={singleServerGroup ? `Suspend enabled jobs on ${singleServerGroup.serverLabel} with a restore snapshot` : 'Select jobs from a single server to record a maintenance suspend snapshot'}
-          onClick={openSuspendModal}>
-          <Icon name="circle-slash" />Suspend Jobs…
-        </button>
-        <button type="button" className="activity-tool" disabled={!singleSelected}
-          title={singleSelected ? `Open ${singleSelected.name} on ${singleSelected.serverLabel}` : 'Select one job to open its properties'}
-          onClick={() => { if (singleSelected) handleActivate(singleSelected) }}>
-          <Icon name="go-to-file" />Open Job
-        </button>
-        <button type="button" className="activity-tool" disabled={!singleSelected}
-          title="Inspect current or last run in Job Activity Monitor"
-          onClick={() => {
-            if (!singleSelected) return
-            try { workbench.jobActivity.viewRunActivity(singleSelected.connectionId, singleSelected.jobId, singleSelected.name) }
-            catch (error) { workbench.commands.reportError(error instanceof Error ? error.message : 'Could not open job activity.') }
-          }}>
-          <Icon name="agent-activity" />View run
-        </button>
-        <button type="button" className="activity-tool" disabled={state.selectedRows.length !== 1 && state.selectedRows.length !== 2}
-          title={state.selectedRows.length === 2
-            ? `Compare ${state.selectedRows[0]!.name} (${state.selectedRows[0]!.serverLabel}) with ${state.selectedRows[1]!.name} (${state.selectedRows[1]!.serverLabel})`
-            : singleSelected
-              ? `Compare ${singleSelected.name} across connected Agent servers`
-              : 'Select one job to pick a comparison target, or two jobs to compare directly'}
-          onClick={() => void workbench.commands.execute('agent.compareJob', { tabId: documentId }, 'toolbar')}>
-          <Icon name="git-compare" />Compare…
-        </button>
-        <button type="button" className="activity-tool" disabled={!singleSelected}
-          title={singleSelected ? `Copy ${singleSelected.name} to another Agent server with destination preflight` : 'Select one job to copy to another server'}
-          onClick={() => void workbench.commands.execute('agent.copyJobToServer', { tabId: documentId }, 'toolbar')}>
-          <Icon name="export" />Copy to Server…
-        </button>
-        <button type="button" className="activity-tool" disabled={!singleServerGroup}
-          title={singleServerGroup ? `Open Log File Viewer on ${singleServerGroup.serverLabel}` : 'Select jobs from one server to view history'}
-          onClick={openSelectedHistory}>
-          <Icon name="history" />History
-        </button>
+        <JobToolbarVerbs verbs={verbs} fold={fold} />
+        {folded.length > 0 && <JobToolbarMenu label="More actions" disabled={!state.selectedRows.length} title={state.selectedRows.length ? 'More actions for the selected jobs' : 'Select one or more jobs'} items={folded} />}
 
-        <span className="fleet-toolbar-spacer" aria-hidden="true" />
-
+        <JobToolbarEnd selection={selection}>
         <FleetSuspendSnapshotsChip />
 
         {(fleetTable.hiddenRows > 0 || truncatedServers.length > 0) && <StateChipPopover
@@ -790,6 +797,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
             {formatCount(state.excludedCount)} connected non-Agent {plural(state.excludedCount, 'server')} (Express, Azure SQL DB, Synapse, Fabric, or BigQuery) excluded automatically.
           </p>}
         </StateChipPopover>
+        </JobToolbarEnd>
       </div>
 
       <div className="agent-jobs-grid">
