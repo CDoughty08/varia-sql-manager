@@ -488,6 +488,8 @@ try {
   }
   const measuredWidth = async () => (await outputPane(popout).boundingBox()).width
   const checkWidth = async width => {
+    // A window just widened moves the output beside the editor a frame later; sized before that, its height is taken for its width.
+    await expect(outputSash(popout)).toHaveAttribute('aria-orientation', 'vertical')
     await sizeOutput(popout, width)
     await expect.poll(measuredWidth).toBe(width)
     await expect(hideOutput(popout)).toBeInViewport({ ratio: 1 })
