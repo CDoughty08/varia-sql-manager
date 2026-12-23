@@ -4,7 +4,7 @@
 // and end their view when collapsed, a view chip and Clear filters narrow and restore the list through live.update, two selected jobs get Start
 // as one request each with a result line per job, the status bar follows the newest started job to its outcome, the Last run
 // chevron shows the selected job's last run in place, the list's row menu and F5 refresh it (AG-10), Change owner and Attach schedule (AG-3b) send one request per job from their
-// forms under the list (Escape closes one), View history opens the Log File Viewer (AG-5a) with the selected job
+// forms under the list (Escape closes one), View History opens the Log File Viewer (AG-5a) with the selected job
 // checked, whose sources, outcome filter, selected run, whole message and Delete History work against the fake history, the
 // SQL Server Agent error log (AG-5b) shows its rows and a row's message and Recycle asks first (Enter cancels), closing
 // ends the view, and Enter on the Job Activity Monitor node opens it again. Screenshots in Dark and Light go to artifacts/.
@@ -12,7 +12,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { chooseJamMoreAction, closeDocumentButton, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, placesDuring, statusBar, statusChips, submitConnect, toolbarButton, waitingChips } from './fixtures/ui.mjs'
+import { chooseJamMoreAction, chooseRecycle, closeDocumentButton, documentHeader, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, placesDuring, statusBar, statusChips, submitConnect, toolbarButton, waitingChips } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 
@@ -328,7 +328,7 @@ try {
   await expect(bulkBar()).toContainText('2 jobs selected')
   const ownerForm = frame().getByRole('region', { name: 'Change the owner of 2 jobs', exact: true })
   const listPlaces = await placesDuring(grid(), async () => {
-    await chooseJamMoreAction(page, frame(), 'Change owner…')
+    await chooseJamMoreAction(page, frame(), 'Change Owner…')
     await expect(ownerForm).toBeVisible()
   })
   expect(listPlaces, 'the jobs stay in place while a form opens').toHaveLength(1)
@@ -336,7 +336,7 @@ try {
   await expect(ownerForm.getByRole('button', { name: 'Change owner', exact: true })).toBeDisabled()
   await ownerForm.getByLabel('New owner', { exact: true }).press('Escape')
   await expect(ownerForm).toHaveCount(0)
-  await chooseJamMoreAction(page, frame(), 'Change owner…')
+  await chooseJamMoreAction(page, frame(), 'Change Owner…')
   await ownerForm.getByLabel('New owner', { exact: true }).fill('ops')
   await ownerForm.getByLabel('New owner', { exact: true }).press('Enter')
   const ownerResults = frame().getByRole('log', { name: 'Change Job Owner results', exact: true })
@@ -354,7 +354,7 @@ try {
   await jobCell('Nightly').click()
   await page.keyboard.press('Shift+ArrowDown')
   await expect(bulkBar()).toContainText('2 jobs selected')
-  await chooseJamMoreAction(page, frame(), 'Change category…')
+  await chooseJamMoreAction(page, frame(), 'Change Category…')
   const categoryForm = frame().getByRole('region', { name: 'Change the category of 2 jobs', exact: true })
   await expect(categoryForm.getByRole('button', { name: 'Change category', exact: true })).toBeDisabled()
   await categoryForm.getByLabel('New category', { exact: true }).selectOption('ETL')
@@ -415,7 +415,7 @@ try {
   await page.keyboard.press('Shift+ArrowDown')
   await page.keyboard.press('Shift+ArrowDown')
   await expect(bulkBar()).toContainText('3 jobs selected')
-  await chooseJamMoreAction(page, frame(), 'Attach schedule…')
+  await chooseJamMoreAction(page, frame(), 'Attach Schedule…')
   const scheduleForm = frame().getByRole('region', { name: 'Attach a schedule to 3 jobs', exact: true })
   await scheduleForm.getByRole('searchbox', { name: 'Search shared schedules', exact: true }).fill('nightly')
   await scheduleForm.getByRole('list', { name: 'Shared schedules', exact: true }).getByRole('button', { name: /^Nightly 02:30/ }).click()
@@ -433,7 +433,7 @@ try {
   console.log('Attach schedule passed: the picked shared schedule is attached with one guarded save per job, skipping a job already on it.')
 
   step = 'history'
-  // View history opens the Log File Viewer with the selected job checked; All jobs, the outcome filter, a run's rows and its
+  // View History opens the Log File Viewer with the selected job checked; All jobs, the outcome filter, a run's rows and its
   // whole message, and Delete History behind its confirmation.
   const nightlyId = 'a1b2c3d4-0000-4000-8000-000000000001'
   const viewer = () => documentFrame(page, 'Log File Viewer')
@@ -445,11 +445,14 @@ try {
   }, { grid: runsSelector, row: gridPart.row, cell: gridPart.cell })
   await jobCell('Nightly').click()
   await expect(bulkBar()).toContainText('1 job selected')
-  await chooseJamMoreAction(page, frame(), 'View history')
+  await chooseJamMoreAction(page, frame(), 'View History')
   await expect(documentTab(page, 'Log File Viewer - server-a')).toHaveAttribute('aria-selected', 'true')
   await expect.poll(runs).toEqual(['Nightly Failed', 'Nightly Succeeded'])
   expect((await calls('live.subscribe')).filter(call => call.source === 'agent.history').at(-1)).toMatchObject({ args: { jobs: [nightlyId], days: 7 }, probes: [{ probe: 'agent.history.list' }] })
   const sources = viewer().getByRole('region', { name: 'Select logs', exact: true })
+  // The header's buttons keep their places whatever is checked.
+  const headerPlaces = () => documentHeader(viewer()).getByRole('button').evaluateAll(buttons => buttons.map(button => `${button.getAttribute('aria-label') ?? button.textContent}:${Math.round(button.getBoundingClientRect().x)}`))
+  const historyPlaces = await headerPlaces()
   await expect(sources.getByRole('checkbox', { name: 'Nightly', exact: true })).toBeChecked()
   await sources.getByRole('checkbox', { name: 'All jobs', exact: true }).check()
   await expect.poll(runs).toEqual(['Nightly Failed', 'Backup Succeeded', 'Nightly Succeeded'])
@@ -491,7 +494,7 @@ try {
   await expect(viewer().getByRole('status').filter({ hasText: 'Deleted the history of 3 jobs.' })).toBeVisible()
   expect((await calls('actions.execute')).filter(call => call.action === 'deleteJobHistory').at(-1)).toMatchObject({ target: { kind: 'agent' }, agentHistory: { all: true } })
   await expect.poll(runs).toEqual([])
-  console.log("History passed: View history opens the Log File Viewer on the selected job; sources, filters, each run's rows and message, and Delete History work.")
+  console.log("History passed: View History opens the Log File Viewer on the selected job; sources, filters, each run's rows and message, and Delete History work.")
 
   step = 'error logs'
   // Select logs lists the Agent error logs (sysadmin); Current's rows show newest first with a row's whole message, and Recycle
@@ -504,15 +507,16 @@ try {
   await agentLog.locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^Warning$/ }) }).locator(gridPart.cell).nth(1).click()
   await expect(viewer().getByRole('region', { name: 'Log row details', exact: true })).toContainText('SQLServerAgent is running as a non-sysadmin account')
   await page.screenshot({ path: 'artifacts/agent-error-log-dark.png' })
+  expect(await headerPlaces(), 'the header keeps its buttons in place when a log is checked').toEqual(historyPlaces)
   const recycleCalls = async () => (await calls('actions.execute')).filter(call => call.action === 'recycleAgentErrorLog')
-  await viewer().getByRole('button', { name: 'Recycle…', exact: true }).click()
+  await chooseRecycle(page, viewer(), 'Agent log…')
   const recycle = page.getByRole('alertdialog', { name: 'Recycle SQL Server Agent Error Log', exact: true })
   await expect(recycle).toContainText('the oldest archive is deleted')
   await expect(recycle.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(recycle).toHaveCount(0)
   expect(await recycleCalls()).toEqual([])
-  await viewer().getByRole('button', { name: 'Recycle…', exact: true }).click()
+  await chooseRecycle(page, viewer(), 'Agent log…')
   await recycle.getByRole('button', { name: 'Recycle', exact: true }).click()
   await expect(recycle).toHaveCount(0)
   await expect(viewer().getByRole('status').filter({ hasText: 'Started a new SQL Server Agent error log' })).toBeVisible()
@@ -538,13 +542,13 @@ try {
   await expect(serverLogGrid).toContainText('SQL Server is terminating because of a system shutdown.')
   expect((await calls('live.subscribe')).find(call => call.source === 'server.errorLog')).toMatchObject({ args: { logs: [1], days: 7 }, probes: [{ probe: 'server.errorLog.read' }] })
   const serverRecycleCalls = async () => (await calls('actions.execute')).filter(call => call.action === 'recycleServerErrorLog')
-  await viewer().getByRole('button', { name: 'Recycle SQL Server Log…', exact: true }).click()
+  await chooseRecycle(page, viewer(), 'SQL Server log…')
   const serverRecycle = page.getByRole('alertdialog', { name: 'Recycle SQL Server Error Log', exact: true })
   await expect(serverRecycle.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(serverRecycle).toHaveCount(0)
   expect(await serverRecycleCalls()).toEqual([])
-  await viewer().getByRole('button', { name: 'Recycle SQL Server Log…', exact: true }).click()
+  await chooseRecycle(page, viewer(), 'SQL Server log…')
   await serverRecycle.getByRole('button', { name: 'Recycle', exact: true }).click()
   await expect(serverRecycle).toHaveCount(0)
   await expect(viewer().getByRole('status').filter({ hasText: 'Started a new SQL Server error log' })).toBeVisible()
@@ -631,6 +635,12 @@ try {
   await expect(fleetToolbar(fleetFrame)).toContainText('Select jobs')
   await fleetGrid.locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^server-a$/ }) }).locator(gridPart.cell).nth(2).click()
   await expect(fleetToolbar(fleetFrame)).toContainText('1 job across 1 server')
+  // The list has Job Activity Monitor's row menu, and it says what it needs when a command is for one server's jobs.
+  await fleetGrid.locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^server-a$/ }) }).locator(gridPart.cell).nth(2).click({ button: 'right' })
+  const fleetMenu = page.getByRole('menu', { name: 'Fleet Job Activity Monitor', exact: true })
+  for (const name of [/^Start Job/, /^Stop Job/, /^View History/, /^Suspend Jobs…/, /^Refresh/]) await expect(fleetMenu.getByRole('menuitem', { name })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(fleetMenu).toHaveCount(0)
   await fleetServerChips(fleetFrame).getByRole('button', { name: /server-b/ }).click()
   await expect(fleetGrid).not.toContainText('server-a')
   await expect(fleetToolbar(fleetFrame)).toContainText('Select jobs')
@@ -708,7 +718,7 @@ try {
   await jobCell('Nightly').click()
   await page.keyboard.press('Shift+ArrowDown')
   await expect(bulkBar()).toContainText('2 jobs selected')
-  await chooseJamMoreAction(page, frame(), 'Change category…')
+  await chooseJamMoreAction(page, frame(), 'Change Category…')
   const shortForm = frame().getByRole('region', { name: 'Change the category of 2 jobs', exact: true })
   await shortForm.getByLabel('New category', { exact: true }).selectOption('Database Maintenance')
   await resizeContent(app, page, 860, 640)

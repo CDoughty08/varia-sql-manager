@@ -118,7 +118,7 @@ function SidePane({ state, model, operator, service, onDelete }: { readonly stat
     ]} />
     <p className="agent-operators-side-actions">
       <button type="button" disabled={!connectionId} onClick={() => { if (connectionId) reported(commands, () => operatorDocuments.open(connectionId, { kind: 'agentOperator', name: operator.name }), 'The operator could not be opened.') }}><Icon name="go-to-file" />Open Operator</button>
-      <button type="button" title={testBlocked} disabled={!!testBlocked || !service.canReload(state.id)} onClick={() => void service.sendTest(state.id, operator)}><Icon name="agent-operator" />Send test e-mail</button>
+      <button type="button" title={testBlocked} disabled={!!testBlocked || !service.canReload(state.id)} onClick={() => void service.sendTest(state.id, operator)}><Icon name="mail" />Send test e-mail</button>
       {model.sysadmin && <button type="button" className="danger" disabled={!service.canReload(state.id) || !!deleteBlocked(state.changes, model)} title={deleteBlocked(state.changes, model)} onClick={onDelete}><Icon name="trash" />Delete &amp; reassign…</button>}
     </p>
     {testBlocked && <p className="field-note">{testBlocked}</p>}

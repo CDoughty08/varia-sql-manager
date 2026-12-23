@@ -52,8 +52,11 @@
 - **Job counts and commands agree:** the number of selected jobs no longer reads as none for a moment after a click or a refresh.
 - **Columns fit what arrives later:** columns in the live monitors widen when longer values come in and keep any width you set, and a value that is still cut ends with an ellipsis.
 - **Steady job toolbars:** buttons and the job list stay in place as you select jobs or suspend them. In narrower windows, commands move into **More actions** instead of wrapping to a second line.
-- **Bulk changes keep the list in view:** Change owner, Attach schedule and Change category now open under the job list, so the jobs you are changing no longer slide down.
+- **Bulk changes keep the list in view:** Change Owner, Attach Schedule and Change Category now open under the job list, so the jobs you are changing no longer slide down.
 - **Agent messages no longer push the page:** saving or switching jobs, schedules, alerts, operators, proxies and credentials reports its result in a notification, and progress shows in the header.
+- **The same commands in both job monitors:** Fleet Job Activity Monitor now has the toolbar, right-click menu and names of Job Activity Monitor, writes empty values as NULL, and calls its settings **Refresh every** and **Servers read at once**.
+- **A steadier Log File Viewer:** **Recycle** is now one menu that names the Agent and SQL Server logs, buttons stay put as you choose logs, the title stays readable in small windows, and messages use the free width of the list.
+- **Agent menus and wording that agree:** **New** on SQL Server Agent also offers **Alert…** and **Operator…**, jobs have a single **Compare Job…**, and icons, dates, button order and the Schedules list are consistent.
 - **Icons after a restart:** Varia no longer starts without icons when it reopens straight into a job or another tab without an editor.
 
 <!-- ui-fixes:agentjob -->

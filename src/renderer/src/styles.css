@@ -3713,7 +3713,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
    read, so the header's height must not follow them. The crumbs give way first, then the subtitle, then the title. */
 .document-header { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-2) var(--varia-space-3); flex: none; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-2); }
 .document-heading { display: flex; flex-wrap: nowrap; align-items: baseline; gap: var(--varia-space-0) var(--varia-space-2); flex: 1 1 0; min-width: 0; }
-.document-crumbs { flex: 0 100 auto; min-width: 0; margin-inline-end: calc(var(--varia-space-0) - var(--varia-space-2)); }
+.document-crumbs { flex: 0 100 auto; min-width: 0; overflow: hidden; margin-inline-end: calc(var(--varia-space-0) - var(--varia-space-2)); }
 /* Each chevron sits as far from the crumb before it as from what follows it, the title included. */
 .document-crumbs ol { display: flex; flex-wrap: nowrap; align-items: baseline; column-gap: var(--varia-space-0); margin: 0; padding: 0; list-style: none; }
 .document-crumbs li { display: inline-flex; align-items: center; gap: var(--varia-space-0); min-width: 0; max-width: 32ch; color: var(--varia-breadcrumb-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
@@ -5046,7 +5046,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .lfv-running { color: var(--varia-descriptionForeground); }
 .lfv-main { display: flex; flex: 1; flex-direction: column; gap: var(--varia-space-2); min-width: 0; min-height: 0; }
 .lfv-select { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
-.lfv-step { width: 64px; }
 .lfv-grid { position: relative; display: flex; flex: 1; min-height: 140px; border: 1px solid var(--varia-panel-border); }
 .lfv-empty { position: absolute; inset: var(--varia-space-5) 0 0; background: var(--varia-resultsGrid-background); }
 .lfv-ended { display: flex; flex: 1; flex-direction: column; justify-content: center; min-height: 0; }
@@ -5148,6 +5147,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-schedules-grid { width: 100%; border-collapse: collapse; font-size: var(--varia-size-sm); }
 .agent-schedules-grid th { position: sticky; top: 0; padding: 0 var(--varia-space-2); text-align: left; font-weight: normal; color: var(--varia-descriptionForeground); background: var(--varia-panel-background); line-height: var(--varia-row); }
 .agent-schedules-grid td { padding: 0 var(--varia-space-2); line-height: var(--varia-row); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 32ch; }
+/* The switch sits on the letters' middle, and the monospaced cells' text, which its font draws higher, on the row's one baseline. */
+.agent-schedules-grid td > .switch-field { position: relative; top: -1px; vertical-align: middle; }
+.agent-schedules-grid th.num { padding-top: 2px; line-height: calc(var(--varia-row) - 2px); }
+.agent-schedules-grid tbody td:is(.num, .agent-mono) { padding-top: 4px; line-height: calc(var(--varia-row) - 3px); }
 .agent-schedules-grid tbody tr:hover { background: var(--varia-list-hoverBackground); }
 .agent-schedules-grid tr[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); }
 .agent-schedules-grid tr[data-disabled] { color: var(--varia-descriptionForeground); }
@@ -5489,6 +5492,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-timeline-zoom { display: inline-flex; align-items: center; justify-content: center; }
 .agent-timeline-zoom[aria-disabled="true"], .agent-timeline-scroll[aria-disabled="true"] { opacity: .4; cursor: default; pointer-events: none; }
 .agent-timeline-scroll { flex: 0 1 200px; min-width: 80px; }
+/* The whole window shows, so there is nothing to scroll: the slider keeps its place without a thumb that will not move. */
+.agent-timeline-scroll[aria-disabled="true"] { visibility: hidden; }
 .agent-timeline-hint { flex: 1 1 260px; min-width: 0; }
 .agent-timeline { position: relative; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overflow-x: hidden; font-size: var(--varia-size-sm); background: var(--varia-editor-background); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
 .agent-timeline-row { display: flex; flex: none; height: calc(var(--varia-row) + var(--varia-space-1)); border-bottom: 1px solid var(--varia-panel-border); }
@@ -6666,7 +6671,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-suspend-list-title { font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }
 .agent-suspend-list-block > ul { margin: 0; padding: var(--varia-space-1) var(--varia-space-2); list-style: none; max-height: 120px; overflow: auto; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); }
 .agent-suspend-list-block li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-suspend-diff-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-1) var(--varia-space-2); margin: 0; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); font-size: var(--varia-size-xs); }
+.agent-suspend-diff-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-1) var(--varia-space-5); margin: 0; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); font-size: var(--varia-size-xs); }
 .agent-suspend-diff-counts > div { display: flex; justify-content: space-between; align-items: baseline; gap: var(--varia-space-1); }
 .agent-suspend-diff-counts dt { color: var(--varia-descriptionForeground); }
 .agent-suspend-diff-counts dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -6706,6 +6711,17 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 
 /* === AP-4: LFV & Schedules === */
 /* Log File Viewer Option A */
+/* The viewer's name is short and always whole: in a narrow document the verbs show as their icons (their words kept in the
+   tooltip and for assistive technology), and the path before the name gives way. */
+.document-frame[data-lfv] .document-title { flex-shrink: 0; }
+@container (max-width: 860px) {
+  .document-frame[data-lfv] .document-verb { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .document-frame[data-lfv] .document-verb-menu { width: auto; gap: var(--varia-space-0); padding: 0 var(--varia-space-1); }
+  .document-frame[data-lfv] .document-verb-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  /* The filters keep one row beside Select logs. */
+  .lfv-tools > .segmented > .segmented-option { padding: 0 var(--varia-space-1); }
+  .document-frame[data-lfv] .lfv-tools > .activity-filter-box { min-width: 60px; }
+}
 .document-body.lfv { flex: 1; flex-direction: column; min-height: 0; height: auto; padding: 0; gap: 0; overflow: hidden; }
 .lfv-banners { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-1); padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); }
 .lfv-body { flex: 1; min-height: 0; gap: 0; }
@@ -6716,6 +6732,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .lfv-rail-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--varia-space-1) 0; }
 .lfv-source-kinds { display: flex; flex-direction: column; gap: 2px; padding: var(--varia-space-1) var(--varia-space-2) var(--varia-space-2); margin-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-panel-border); }
 .lfv-source-kind { display: flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-sm); font-weight: 500; cursor: default; }
+/* Centred on the letters, not on the line's box, which leaves room above them. */
+.lfv-source > input, .lfv-source-kind > input { position: relative; top: 1px; }
 .lfv-source-kind:has(input:disabled) { color: var(--varia-disabledForeground); }
 .lfv-rail-scroll > ul { margin: 0; padding: 0 0 var(--varia-space-1) var(--varia-space-4); list-style: none; }
 .lfv-rail-scroll > .inline-error, .lfv-rail-scroll > .lfv-note { margin: var(--varia-space-1) var(--varia-space-2); }
@@ -6730,7 +6748,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .lfv-tools .segmented-option { padding: 0 var(--varia-space-2); }
 .lfv-outcome { width: 108px; max-width: 100%; text-overflow: ellipsis; }
 .lfv-tools > .activity-filter-box { flex: 1 1 76px; min-width: 72px; max-width: 240px; margin-left: 0; }
-.lfv-step { width: 64px; }
+.lfv-step { width: 80px; }
 .lfv-grid { border: 0; flex: 1 1 88px; min-height: 88px; }
 .lfv-main > .lfv-note { padding: var(--varia-space-1) var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); }
 /* Removed last runs: one warning line under the filters, wrapping on narrow panes; the action keeps its size at the line's end. */

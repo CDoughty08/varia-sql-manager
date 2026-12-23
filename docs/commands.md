@@ -673,19 +673,19 @@ keys it uses are listed below.
 | Command | Id | Windows | Linux | macOS | Available when | Menus |
 | --- | --- | --- | --- | --- | --- | --- |
 | Job Activity Monitor | `agent.jobActivity` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Job Activity Monitor; View › Job Activity Monitor |
-| Refresh Jobs | `agent.refreshJobs` | F5 (`activeDocumentIsJobActivity && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobActivity && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobActivity && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Refresh |
-| Start Jobs | `agent.startJobs` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Start Job |
-| Stop Jobs | `agent.stopJobs` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Stop Job |
-| Enable Jobs | `agent.enableJobs` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Enable Job |
-| Disable Jobs | `agent.disableJobs` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Disable Job |
-| Script Job as CREATE | `agent.scriptJob` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Script Job as CREATE |
+| Refresh Jobs | `agent.refreshJobs` | F5 (`activeDocumentIsJobActivity && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`), F5 (`activeDocumentIsFleetJobActivity && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobActivity && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`), F5 (`activeDocumentIsFleetJobActivity && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | F5 (`activeDocumentIsJobActivity && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`), F5 (`activeDocumentIsFleetJobActivity && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`) | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Refresh |
+| Start Jobs | `agent.startJobs` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Start Job |
+| Stop Jobs | `agent.stopJobs` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Stop Job |
+| Enable Jobs | `agent.enableJobs` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Enable Job |
+| Disable Jobs | `agent.disableJobs` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Disable Job |
+| Script Job as CREATE | `agent.scriptJob` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Script Job as CREATE |
 | Change Job Owner… | `agent.changeJobOwner` | — | — | — | `backendReady && activeDocumentIsJobActivity` | — |
 | Attach Schedule to Jobs… | `agent.attachJobSchedule` | — | — | — | `backendReady && activeDocumentIsJobActivity` | — |
 | Fleet Job Activity Monitor | `agent.fleetJobActivity` | — | — | — | `backendReady && hasConnection` | View › Fleet Job Activity Monitor; Object Explorer context menu › Open Fleet Job Activity… |
 | Refresh Fleet Jobs | `agent.refreshFleetJobs` | — | — | — | `backendReady && activeDocumentIsFleetJobActivity` | — |
-| Suspend Jobs… | `agent.suspendJobs` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Suspend Jobs… |
+| Suspend Jobs… | `agent.suspendJobs` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Suspend Jobs… |
 | Manage Maintenance Suspend Snapshots… | `agent.manageSuspendSnapshots` | — | — | — | `backendReady` | — |
-| Change Job Category… | `agent.changeJobCategory` | — | — | — | `backendReady && activeDocumentIsJobActivity` | Job Activity Monitor context menu › Change Category… |
+| Change Job Category… | `agent.changeJobCategory` | — | — | — | `backendReady && (activeDocumentIsJobActivity \|\| activeDocumentIsFleetJobActivity)` | Job Activity Monitor context menu › Change Category… |
 | Change Category… (not in the palette) | `explorer.changeJobCategory` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › Change Category… |
 | Open Job… | `agent.openJob` | Enter (`activeDocumentIsJobActivity && liveGridFocus`) | Enter (`activeDocumentIsJobActivity && liveGridFocus`) | ↩ (`activeDocumentIsJobActivity && liveGridFocus`) | `backendReady && hasConnection` | Job Activity Monitor context menu › Open |
 | New Job… | `agent.newJob` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › New Job… |
@@ -1123,7 +1123,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `0_new` | **N**ew Login… | `explorer.newLogin` | `((explorerNode == 'folder' && explorerFolder == 'logins') \|\| explorerNode == 'login') && !explorerServerLost && (explorerServerEngine == 'box' \|\| explorerServerEngine == 'managedInstance')` |
 | `0_new` | **N**ew Operator… | `agent.newOperator` | `((explorerNode == 'folder' && explorerFolder == 'agentOperators') \|\| explorerNode == 'agentOperator') && !explorerServerLost` |
 | `0_new` | **N**ew Proxy… | `agent.newProxy` | `((explorerNode == 'folder' && (explorerFolder == 'agentProxies' \|\| explorerFolder == 'agentUnassignedProxies')) \|\| explorerNode == 'agentProxySubsystem' \|\| explorerNode == 'agentProxy') && !explorerServerLost` |
-| `0_new` | Add **R**ecommended Alerts… | `agent.addRecommendedAlerts` | `explorerNode == 'folder' && explorerFolder == 'agentAlerts' && agentRole == 'sysadmin' && !explorerServerLost` |
+| `0_new` | Add **R**ecommended Alerts… | `agent.addRecommendedAlerts` | `explorerNode == 'folder' && explorerFolder == 'agentAlerts' && !explorerServerLost` |
 | `0_new` | **A**ttach… | `explorer.attachDatabase` | `explorerActionAttach != '' && explorerNode == 'folder'` |
 | `0_new` | Crea**t**e Catalog… | `explorer.createCatalog` | `explorerNode == 'folder' && explorerFolder == 'integrationServicesCatalogs' && !explorerServerLost` |
 | `0_new` | **C**reate Job Like This… | `agent.createJobLike` | `explorerNode == 'agentJob' && !explorerServerLost` |
@@ -1176,7 +1176,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `2_parameters` | Edit Parameter **B**inding… | `ssis.editParameterBinding` | `(explorerNode == 'ssisProject' \|\| explorerNode == 'ssisPackage') && !explorerServerLost` |
 | `2_script` | **S**cript … as › | Submenu: Object Explorer context menu › Script … as | `explorerScriptTitle != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_script` | View **D**ependencies | `explorer.viewDependencies` | `explorerNodeDependencies && !explorerServerLost` |
-| `2_script` | **C**ompare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled' && explorerNode != 'background' && !explorerMultiSelected && !explorerServerLost` |
+| `2_script` | **C**ompare With… | `explorer.compareWith` | `explorerScriptCreate == 'enabled' && explorerNode != 'background' && explorerNode != 'agentJob' && !explorerMultiSelected && !explorerServerLost` |
 | `2_service` | **S**tart | `explorer.startAgent` | `explorerActionStartAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_service` | S**t**op | `explorer.stopAgent` | `explorerActionStopAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_service` | R**e**start | `explorer.restartAgent` | `explorerActionRestartAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
@@ -1217,8 +1217,8 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `1_security` | **L**ogin… | `explorer.newLoginOnSecurity` | `explorerFolder == 'serverSecurity' && (explorerServerEngine == 'box' \|\| explorerServerEngine == 'managedInstance')` |
 | `1_table` | **T**able… | `explorer.newTable` | `explorerFolder == 'tables'` |
 | `2_agent` | **J**ob… | `agent.newJobOnAgent` | `explorerNode == 'agent' && !explorerServerLost` |
-| `2_agent` | **A**lert… | `agent.newAlertOnAgent` | `explorerNode == 'agent' && agentRole == 'sysadmin' && explorerServerEngine == 'box' && !explorerServerLinux && !explorerServerLost` |
-| `2_agent` | **O**perator… | `agent.newOperatorOnAgent` | `explorerNode == 'agent' && agentRole == 'sysadmin' && !explorerServerLost` |
+| `2_agent` | **A**lert… | `agent.newAlertOnAgent` | `explorerNode == 'agent' && explorerServerEngine == 'box' && !explorerServerLinux && !explorerServerLost` |
+| `2_agent` | **O**perator… | `agent.newOperatorOnAgent` | `explorerNode == 'agent' && !explorerServerLost` |
 | `2_agent` | **P**roxy… | `agent.newProxyOnAgent` | `explorerNode == 'agent' && explorerServerEngine == 'box'` |
 | `2_agent` | **S**chedule… | `agent.newSchedule` | `explorerNode == 'agent' && !explorerServerLost` |
 
@@ -1759,7 +1759,7 @@ Right-click the execution plan's Properties pane, or press Shift+F10 or the cont
 
 #### Job Activity Monitor context menu (`agent.jobs.context`)
 
-Right-click a job in Job Activity Monitor's list (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the jobs selected there: Open, Create Job Like This and Script Job as CREATE on the one job selected, Start, Stop, Enable and Disable as the monitor's bar runs them, View History on the selected jobs, and Refresh.
+Right-click a job in the list of Job Activity Monitor or Fleet Job Activity Monitor (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the jobs selected there: Open, Create Job Like This and Script Job as CREATE on the one job selected, Start, Stop, Enable and Disable as the monitor's bar runs them, View History on the selected jobs, and Refresh. In Fleet each job is reached on its own server, and an item that takes the jobs of one server is greyed and says so when more are selected.
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |

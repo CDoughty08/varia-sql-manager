@@ -81,7 +81,7 @@ describe('The Schedules grid', () => {
     // DocumentFrame header & body (no .document-content outer scroller)
     expect(host.querySelector('.document-frame > .document-header .document-title')?.textContent).toBe('Schedules')
     expect(host.querySelector('.document-frame > .document-content')).toBeNull()
-    expect(host.querySelector('.document-frame > .document-header')?.textContent).toContain('2 shared')
+    expect(host.querySelector('.document-frame > .document-header')?.textContent).toContain('2 schedules')
     expect(host.querySelectorAll('.document-header [role="radiogroup"] [role="radio"]').length).toBe(2)
 
     // Grid columns include Next Run & tabular Jobs

@@ -54,9 +54,12 @@ export interface JobMenuItem {
   readonly onSelect: () => void
 }
 
-/** A toolbar button that opens a menu of verbs, placed in the window it is in. */
-export function JobToolbarMenu({ label, disabled, title, items }: {
+/** A toolbar or document header (`verb`) button that opens a menu of verbs, placed in the window it is in. */
+export function JobToolbarMenu({ label, icon, verb, disabled, title, items }: {
   readonly label: string
+  readonly icon?: IconId
+  /** Drawn as a document header's verb, whose words a narrow document hides. */
+  readonly verb?: boolean
   readonly disabled?: boolean
   readonly title?: string
   readonly items: readonly JobMenuItem[]
@@ -169,13 +172,13 @@ export function JobToolbarMenu({ label, disabled, title, items }: {
 
   const host = open ? trigger.current?.ownerDocument.body : undefined
   return <>
-    <button ref={trigger} type="button" className="activity-tool" aria-label={label} aria-haspopup="menu" aria-expanded={open}
+    <button ref={trigger} type="button" className={verb ? 'document-verb document-verb-menu' : 'activity-tool'} aria-label={label} aria-haspopup="menu" aria-expanded={open}
       aria-controls={open ? menuId : undefined} disabled={disabled} title={title} onKeyDown={triggerKeyDown}
       onClick={event => {
         if (open) close(event.detail === 0)
         else openMenu(event.detail === 0 ? 'first' : false)
       }}>
-      {label}<Icon name="chevron-down" />
+      {icon && <Icon name={icon} />}{verb ? <span className="document-verb-label">{label}</span> : label}<Icon name="chevron-down" />
     </button>
     {open && host && createPortal(
       <div ref={menu} id={menuId} className="agent-jobs-menu" role="menu" aria-label={label}

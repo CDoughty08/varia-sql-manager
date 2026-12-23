@@ -5,7 +5,7 @@ import { environmentPreset } from '../environments.ts'
 import type { ProviderId } from '../providers.ts'
 import { localTableLimits } from '../results/local-table.ts'
 import { agentLimits, agentPlatform, type AgentPlatform } from './catalog.ts'
-import type { AgentAvailability, AgentBulkVerb, AgentJobView } from './jobs.ts'
+import { inEitherMonitor, type AgentAvailability, type AgentBulkVerb, type AgentJobView } from './jobs.ts'
 
 /**
  * Budget-protecting Fleet live-subscription bounds: caps active servers at 16 (max 24) out of
@@ -414,7 +414,7 @@ export function fleetJobActivityCommandEntries(): { readonly [K in FleetJobActiv
       category: 'SQL Server Agent',
       icon: 'circle-slash',
       keywords: ['agent', 'job', 'jobs', 'suspend', 'maintenance', 'snapshot', 'disable', 'restore'],
-      precondition: 'backendReady && activeDocumentIsJobActivity',
+      precondition: inEitherMonitor,
       unavailableHint: 'Select jobs in Job Activity Monitor first.',
       menus: [{ menu: 'agent.jobs.context', group: '3_state', order: 4, title: 'Suspend Jobs…', mnemonic: 'u' }]
     },

@@ -848,7 +848,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     const moreMenu = document.body.querySelector<HTMLElement>('[role="menu"][aria-label="More actions"]')!
     expect(moreMenu).not.toBeNull()
     const menuItems = Array.from(moreMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
-    expect(menuItems.map(item => item.textContent)).toEqual(['Change owner…', 'Attach schedule…', 'Change category…', 'View history', 'Create Job Like This…', 'Compare Job…', 'Copy Job to Server…'])
+    expect(menuItems.map(item => item.textContent)).toEqual(['Change Owner…', 'Attach Schedule…', 'Change Category…', 'View History', 'Create Job Like This…', 'Compare Job…', 'Copy Job to Server…'])
     expect(menuItems[4]!.disabled).toBe(true)
     expect(menuItems[5]!.disabled).toBe(true)
     expect(menuItems[6]!.disabled).toBe(true)
@@ -934,16 +934,16 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     }
     const wide = await show(1300)
     expect(wide.verbs).toEqual(['Start', 'Stop', 'Enable / Disable', 'Suspend Jobs…', 'More actions', 'Last run'])
-    expect(wide.more[0]).toBe('Change owner…')
+    expect(wide.more[0]).toBe('Change Owner…')
     // The count is after every verb, so its text moves none of them.
     const count = [...wide.bar.querySelectorAll('span')].find(item => item.textContent === '2 jobs selected')!
     expect(wide.bar.querySelector('button[aria-label="More actions"]')!.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     const middle = await show(1000)
     expect(middle.verbs).toEqual(['Start', 'Stop', 'Enable / Disable', 'More actions', 'Last run'])
-    expect(middle.more.slice(0, 2)).toEqual(['Suspend Jobs…', 'Change owner…'])
+    expect(middle.more.slice(0, 2)).toEqual(['Suspend Jobs…', 'Change Owner…'])
     const narrow = await show(900)
     expect(narrow.verbs).toEqual(['Start', 'Stop', 'More actions', 'Last run'])
-    expect(narrow.more.slice(0, 4)).toEqual(['Enable', 'Disable', 'Suspend Jobs…', 'Change owner…'])
+    expect(narrow.more.slice(0, 4)).toEqual(['Enable', 'Disable', 'Suspend Jobs…', 'Change Owner…'])
 
     // A form comes after the list, so the jobs it is for stay where they are.
     await act(async () => { void wide.fixture.jobActivity.openForm(wide.id, 'changeOwner'); await settled() })
@@ -967,12 +967,10 @@ describe('JobActivityMonitor UI (AP-3)', () => {
       const bar = host.querySelector<HTMLElement>('[role="toolbar"][aria-label="Fleet job actions"]')!
       return { bar, verbs: [...bar.querySelectorAll('button')].slice(1).map(button => button.getAttribute('aria-label') ?? button.textContent!) }
     }
-    const all = ['Start', 'Stop', 'Enable', 'Disable', 'Suspend Jobs…', 'Open Job', 'View run', 'Compare…', 'Copy to Server…', 'History']
-    const wide = await shown(1700)
-    expect(wide.verbs.slice(0, -1)).toEqual(all)
+    const wide = await shown(1300)
+    expect(wide.verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'Enable / Disable', 'Suspend Jobs…', 'View run', 'More actions'])
     expect(wide.bar.lastElementChild!.textContent).toMatch(/^Select jobs/)
-    expect((await shown(1500)).verbs.slice(0, -1)).toEqual([...all.slice(0, 8), 'More actions'])
-    expect((await shown(1100)).verbs.slice(0, -1)).toEqual([...all.slice(0, 4), 'More actions'])
+    expect((await shown(1130)).verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'Enable / Disable', 'More actions'])
     expect((await shown(1000)).verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'More actions'])
   })
 

@@ -20,6 +20,8 @@ import { fakeLive } from './fixtures/live-handle'
 import { documentFixture } from './fixtures/documents'
 import { PaneService } from '../src/renderer/src/services/panes'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { contextCommandIds } from '../src/shared/commands/menus'
+import { argsFor, contextMenuLabel, menuForTarget } from '../src/renderer/src/menus/targets'
 
 const jobCols = liveProbes[agentJobsProbe].tables![0]!.columns
 
@@ -631,6 +633,72 @@ describe('FleetJobActivityService live subscriptions and per-server bulk executi
     } finally {
       fixture.dispose()
     }
+  })
+
+  it('runs the row menu of Job Activity Monitor on the Fleet jobs, each on its own server', async () => {
+    const fixture = workbenchFixture()
+    try {
+      const { api, commands, documents, fleetJobActivity, jobActivity, logViewer, jobDocuments } = fixture
+      api.push(readyBackend())
+      await Promise.resolve()
+      for (const server of ['test', 'prod']) {
+        fixture.connections.add({ ...connectionInfo(server), server, displayName: server, engineEdition: 3, ...server === 'prod' ? { environment: 'Production' } : {} }, connectionOptions)
+      }
+      const tabId = fleetJobActivity.open()
+      const target = { kind: 'jobActivity', tabId, fleet: true } as const, args = argsFor(target)
+      expect(args.tabId).toBe(tabId)
+      expect(contextMenuLabel(menuForTarget[target.kind], target)).toBe('Fleet Job Activity Monitor')
+      const job = (connectionId: string, name: string, at: number) => makeFleetRow({ connectionId, serverLabel: connectionId, name, jobId: `00000000-0000-4000-8000-00000000000${at}`,
+        targetId: fixture.connections.get(connectionId)?.targetId, ...connectionId === 'prod' ? { serverEnvironment: 'Production' } : {} })
+      const nightly = job('test', 'Nightly', 1), backup = job('test', 'Backup', 2), live = job('prod', 'Nightly', 3)
+      const items = contextCommandIds('agent.jobs.context')
+      expect(items.length).toBeGreaterThan(10)
+      const enabled = () => items.filter(id => commands.isEnabled(id, args))
+      const without = (...ids: string[]) => items.filter(id => !ids.includes(id))
+
+      // Nothing picked: only Refresh runs. One job: every item does.
+      expect(enabled()).toEqual(['agent.refreshJobs'])
+      fleetJobActivity.setSelection([nightly])
+      expect(enabled()).toEqual(items)
+      // Two servers' jobs: what needs one job, or one server, waits, and says why.
+      fleetJobActivity.setSelection([nightly, live])
+      expect(enabled()).toEqual(without('agent.openJob', 'agent.createJobLike', 'agent.copyJobToServer', 'agent.scriptJob', 'agent.changeJobCategory', 'agent.suspendJobs', 'agent.viewHistory'))
+      expect(commands.unavailableReason('agent.viewHistory', args)).toBe('Select jobs from one server to view their history.')
+
+      const openJob = vi.spyOn(jobDocuments, 'openJob').mockReturnValue(''), openLog = vi.spyOn(logViewer, 'open').mockReturnValue('')
+      fleetJobActivity.setSelection([live])
+      await commands.execute('agent.openJob', args, 'menu')
+      expect(openJob).toHaveBeenCalledWith('prod', 'Nightly')
+      await commands.execute('agent.viewHistory', args, 'menu')
+      expect(openLog).toHaveBeenCalledWith('prod', { jobs: [live.jobId] })
+
+      // Production is asked about first, and Cancel sends nothing.
+      api.executeObjectAction.mockResolvedValue({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+      await commands.execute('agent.disableJobs', args, 'menu')
+      expect(fleetJobActivity.getSnapshot().request).toMatchObject({ kind: 'bulk', verb: 'disable' })
+      fleetJobActivity.closeRequest(false)
+      expect(fleetJobActivity.getSnapshot().request).toBeUndefined()
+      expect(api.executeObjectAction).not.toHaveBeenCalled()
+      fleetJobActivity.setSelection([nightly, backup])
+      await commands.execute('agent.disableJobs', args, 'menu')
+      expect(api.executeObjectAction.mock.calls.map(([request]) => [request.connectionId, request.action, request.target.name])).toEqual([['test', 'disable', 'Nightly'], ['test', 'disable', 'Backup']])
+      await commands.execute('agent.suspendJobs', args, 'menu')
+      expect(fleetJobActivity.getSnapshot().request).toMatchObject({ kind: 'suspend', group: { connectionId: 'test' }, selected: [{ name: 'Nightly' }, { name: 'Backup' }] })
+      fleetJobActivity.closeRequest(false)
+
+      // Change Category opens its form where Object Explorer's does: the Job Activity Monitor of the jobs' server.
+      const openForm = vi.spyOn(jobActivity, 'openForm').mockResolvedValue(undefined)
+      await commands.execute('agent.changeJobCategory', args, 'menu')
+      expect(documents.active).toMatchObject({ kind: 'agentJobActivity', connectionId: 'test' })
+      expect(openForm).toHaveBeenCalledWith(documents.active!.id, 'changeCategory', [expect.objectContaining({ id: nightly.jobId }), expect.objectContaining({ id: backup.jobId })])
+    } finally {
+      fixture.dispose()
+    }
+  })
+
+  it('shows a value a server has none of as NULL, as Job Activity Monitor does', () => {
+    const [cells] = buildBoundedFleetTable([makeFleetRow({ step: '', elapsed: '', nextRun: '' })]).bound.rows
+    expect([cells![4], cells![7], cells![8], cells![15]]).toEqual([null, null, null, ''])
   })
 
   it('explicitly tracks >10,000 merged Fleet rows truncation and surfaces per-server hidden counts without dropping filtered servers', () => {

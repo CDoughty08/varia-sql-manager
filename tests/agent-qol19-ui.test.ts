@@ -267,6 +267,18 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
 
     const enabledRestoreBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.includes('Restore 2 jobs')) as HTMLButtonElement
     expect(enabledRestoreBtn.disabled).toBe(false)
+    // The time is written as the monitor writes one, and each view puts its main button first and the way out last, as dialogs do.
+    expect(popover.querySelector('.agent-suspend-pop-title > span')?.textContent).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/)
+    const actions = () => [...popover.querySelectorAll('.agent-suspend-pop-actions > button')].map(button => button.textContent)
+    const choose = async (name: string) => { await act(async () => { [...popover.querySelectorAll('button')].find(button => button.textContent === name)!.click(); await settled() }) }
+    expect(actions()).toEqual(['Restore 2 jobs', 'Cancel'])
+    await choose('Cancel')
+    expect(actions()).toEqual(['Restore Jobs…', 'Inspect Snapshot', 'Dismiss'])
+    await choose('Inspect Snapshot')
+    expect(actions()).toEqual(['Restore Jobs…', 'Back'])
+    await choose('Back')
+    await choose('Dismiss')
+    expect(actions()).toEqual(['Dismiss Snapshot', 'Cancel'])
   })
 
   it.each(['run', 'invalidate', 'cancel'])('returns focus to the Fleet grid on Production confirmation dismissal (%s)', async action => {
@@ -285,7 +297,8 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
     await vi.waitFor(() => expect(fleetJobActivity.getSnapshot().rows).toHaveLength(1))
     const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId }))
     await act(async () => { fleetJobActivity.setSelection(fleetJobActivity.getSnapshot().rows) })
-    const disable = [...host.querySelectorAll('button')].find(item => item.textContent.trim() === 'Disable')!
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Enable / Disable"], button[aria-label="More actions"]')!.click() })
+    const disable = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === 'Disable')!
     await act(async () => { disable.click() })
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
     const details = dialog.querySelector<HTMLElement>('[role="region"][aria-label="Target servers"]')!
@@ -368,11 +381,12 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
       fixture.fleetJobActivity.setMaxServers(10)
       await settled()
     })
-    const cfgChip = host.querySelector('button[title*="Configure Fleet poll interval"]') as HTMLButtonElement
+    const cfgChip = host.querySelector('button[title^="How often each server is read"]') as HTMLButtonElement
     expect(cfgChip.textContent).toContain('45s · max 10')
     await act(async () => { cfgChip.click(); await settled() })
-    const cfgPopover = document.body.querySelector('[aria-label="Fleet polling settings"]') as HTMLElement
+    const cfgPopover = document.body.querySelector('[aria-label="Fleet refresh settings"]') as HTMLElement
     expect(cfgPopover).toBeTruthy()
+    expect([...cfgPopover.querySelectorAll('label > span')].map(label => label.textContent)).toEqual(['Refresh every', 'Servers read at once'])
     const selects = [...cfgPopover.querySelectorAll('select')]
     expect(selects[0]?.value).toBe('45000')
     expect(selects[1]?.value).toBe('10')

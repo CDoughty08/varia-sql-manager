@@ -61,6 +61,8 @@ export interface LiveGridPaneProps {
   /** The rows are what the owner's commands act on (Job Activity Monitor): none is picked but by the user, and a picked row
    *  that leaves leaves the selection (LiveGridOptions). Read when the grid is built. */
   readonly pickedRows?: boolean
+  /** The column (its index in the probe's table) that takes the room the others leave: a log's message. Read when the grid is built. */
+  readonly fillColumn?: number
   /** Find in Results (Ctrl+F) in this grid: the owner's own filter box, since a live view has no Find. */
   onFind?(): void
   /** The owner's actions on the active row, offered in Query Output's menu and by their commands (an Activity Monitor
@@ -85,7 +87,7 @@ const indexesOf = (ids: readonly string[], columns: readonly { readonly id: stri
  * the source's args, and the grid says so when its rows are gone. This adds the "n new rows" button. Until the view's
  * first sample the grid area is empty.
  */
-function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRowsLabel = defaultNewRows, onGrid, filters, contextMenu = true, sortable = true, pickedRows = false, onFind, rows: rowActions, onOpenLink, onFunnelOpener }: LiveGridPaneProps) {
+function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRowsLabel = defaultNewRows, onGrid, filters, contextMenu = true, sortable = true, pickedRows = false, fillColumn, onFind, rows: rowActions, onOpenLink, onFunnelOpener }: LiveGridPaneProps) {
   const { commands, settings } = useWorkbench()
   const columns = liveProbes[probe]?.tables?.[table]?.columns ?? []
   const [grid, setGrid] = useState<LiveGrid>()
@@ -106,7 +108,7 @@ function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRows
         // ("nvarchar(max)"), and live views follow SSMS's monitors, whose headers are names alone.
         entry: 'live', resultNumber: 1, resultCount: 1, label, followTail: first.mode === 'append', showTypes: false,
         // With Query Output's menu its keys are the catalogue's (outputGridFocus); without, the grid serves its own.
-        clipboardKeys: !contextMenu, pickedRows, growColumns: true,
+        clipboardKeys: !contextMenu, pickedRows, growColumns: true, fillColumn,
         // The header sorts a snapshot table as a results grid's does; the backend sorts each sample (the probe's sort).
         sortable: sortable && first.mode === 'snapshot',
         onSelection: hooks.onSelection, onViewport: hooks.onViewport,

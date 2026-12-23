@@ -1,8 +1,9 @@
 import { agentLimits } from '../../../shared/agent/catalog'
 import { isFleetEligibleConnection } from '../../../shared/agent/fleet'
-import { agentBulkCommands, agentBulkFormVerbs, agentBulkVerbs, bulkUnavailable } from '../../../shared/agent/jobs'
+import { agentBulkCommands, agentBulkFormVerbs, agentBulkVerbs, bulkUnavailable, type AgentBulkFormVerb } from '../../../shared/agent/jobs'
 import { snapshotMatchesServer, snapshotServerDisplay } from '../../../shared/agent/suspend-snapshot'
 import { serverEngineOf } from '../../../shared/explorer/catalog'
+import { fleetSelectedJob } from '../agent/FleetJobActivityService'
 import type { LogViewerOpen } from '../agent/LogViewerService'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
@@ -18,7 +19,7 @@ import { serverItems } from './query'
  * document's, else the selected node's, else the one live connection or the one picked from several. Refresh and the bulk
  * verbs act on the monitor whose header or bar runs them (`tabId`), else the active document. View History (AG-5a) opens the Log
  * File Viewer, one per connection, on the same server: a job's menu checks that job, Job Activity Monitor (its tab active or its
- * bar's button) the jobs selected there, and the Agent node, the Jobs folder and the palette every job. Refresh History and
+ * bar's button) the jobs selected there, the Fleet monitor its jobs of one server, and the Agent node, the Jobs folder and the palette every job. Refresh History and
  * Delete History act on the viewer whose header runs them, else the active document. The Error Logs folder's and its logs' View Agent Log
  * (AG-5b) opens the viewer on that log (Current from the folder) with no job checked, and their Recycle opens it on Current with Recycle's
  * confirmation; Recycle from the palette or the viewer's header asks in the viewer it runs on.
@@ -41,6 +42,9 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
     const node = explorerNodeOf(args)
     if (node) return node.kind === 'agentJob' ? { jobName: node.label } : {}
     const monitor = monitorOf(args)
+    const fleet = node || monitor ? undefined : fleetOf(args)
+    const group = fleet && fleetJobActivity.selectedServer()
+    if (group) return { jobs: group.jobs.map(job => job.jobId) }
     // The rows a click just before selected (a right-click on another job) are read first.
     const selected = monitor ? await jobActivity.settledSelection(monitor) : []
     return selected.length ? { jobs: selected.map(job => job.id) } : {}
@@ -48,10 +52,16 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
   /** From Job Activity Monitor's own bar and row menu (which name its tab), View History needs its selection: one job up to the bulk
    *  cap (the over-cap rows are not all read). The palette keeps opening every job when none is selected. */
   const historyUnavailable = (args?: CommandArgs): string | undefined => {
-    const id = explorerNodeOf(args) || !args?.tabId ? undefined : monitorOf(args)
-    if (!id) return undefined
-    const count = jobActivity.selectedCount(id)
+    if (explorerNodeOf(args) || !args?.tabId) return undefined
+    const id = monitorOf(args), fleet = id ? undefined : fleetOf(args)
+    if (!id && !fleet) return undefined
+    const count = id ? jobActivity.selectedCount(id) : fleet!.selectedRows.length
+    if (fleet && count > 0 && !fleetJobActivity.selectedServer()) return 'Select jobs from one server to view their history.'
     return count === 0 ? 'Select one or more jobs to view their history.' : count > agentLimits.startJobs ? bulkUnavailable(count) : undefined
+  }
+  const fleetFormUnavailable = (verb: AgentBulkFormVerb): string | undefined => {
+    const count = fleetJobActivity.getSnapshot().selectedRows.length
+    return bulkUnavailable(count, verb) ?? (fleetJobActivity.selectedServer() ? undefined : 'Select jobs from one server to change them.')
   }
   const viewerOf = (args?: CommandArgs): string | undefined => { const id = args?.tabId ?? documents.getSnapshot().activeId; return logViewer.get(id) ? id : undefined }
   /** The error log an Error Logs menu names: a log node's archive number, else Current (the folder). */
@@ -61,8 +71,20 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
     return Number.isInteger(archive) && archive >= 0 ? archive : 0
   }
   const monitorOf = (args?: CommandArgs): string | undefined => { const id = args?.tabId ?? documents.getSnapshot().activeId; return jobActivity.get(id) ? id : undefined }
+  /** The Fleet monitor a command is run from: its bar's or row menu's tab, else the active one. */
+  const fleetOf = (args?: CommandArgs) => explorerNodeOf(args) ? undefined : fleetJobActivity.get(args?.tabId ?? documents.getSnapshot().activeId)
   // Run from Job Activity Monitor, a one-job verb (Open, Create Job Like This) needs exactly one job selected there (AG-10, its row menu).
-  const oneInMonitor = (args?: CommandArgs): boolean => { const id = explorerNodeOf(args) ? undefined : monitorOf(args); return !id || jobActivity.selectedCount(id) === 1 }
+  // So it does from the Fleet monitor's bar and row menu, which name its tab; the palette there still asks for a server and a job.
+  const oneInMonitor = (args?: CommandArgs): boolean => {
+    const id = explorerNodeOf(args) ? undefined : monitorOf(args)
+    if (id) return jobActivity.selectedCount(id) === 1
+    const fleet = args?.tabId ? fleetOf(args) : undefined
+    return !fleet || fleet.selectedRows.length === 1
+  }
+  /** Compare Job also takes two of the Fleet monitor's jobs, one against the other. */
+  const comparableInMonitor = (args?: CommandArgs): boolean => oneInMonitor(args) || fleetOf(args)?.selectedRows.length === 2
+  /** The one job selected in the Fleet monitor, on its own server's connection. */
+  const oneInFleet = (args?: CommandArgs) => { const rows = fleetOf(args)?.selectedRows; return rows?.length === 1 ? rows[0] : undefined }
   // The job document (AG-6a): Open Job and New Job on a server picked as Job Activity Monitor's is, and the document's verbs on the
   // job document whose header runs them, else the active one.
   const withServer = (args: CommandArgs | undefined, title: string, then: (connectionId: string) => void) => {
@@ -243,9 +265,9 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
       run: () => fleetJobActivity.refreshAll()
     }),
     commands.register('agent.suspendJobs', {
-      when: args => { const id = monitorOf(args); return !!id && jobActivity.canBulk(id, 'disable') },
-      unavailable: args => { const id = monitorOf(args); return id ? jobActivity.bulkUnavailable(id, 'disable') : undefined },
-      run: args => { const id = monitorOf(args); if (id) jobActivity.setSuspendOpen(id, true) }
+      when: args => { const id = monitorOf(args); return id ? jobActivity.canBulk(id, 'disable') : !!fleetOf(args) && !fleetJobActivity.suspendUnavailable() },
+      unavailable: args => { const id = monitorOf(args); return id ? jobActivity.bulkUnavailable(id, 'disable') : fleetOf(args) ? fleetJobActivity.suspendUnavailable() : undefined },
+      run: args => { const id = monitorOf(args); if (id) jobActivity.setSuspendOpen(id, true); else if (fleetOf(args)) fleetJobActivity.askSuspend() }
     }),
     commands.register('agent.manageSuspendSnapshots', {
       run: async () => {
@@ -315,7 +337,7 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
       unavailable: historyUnavailable,
       run: async args => {
         const where = await historyWhere(args)
-        const connectionId = target(args)
+        const connectionId = (monitorOf(args) || !fleetOf(args) ? undefined : fleetJobActivity.selectedServer()?.connectionId) ?? target(args)
         if (connectionId) return openHistory(connectionId, where)
         const choices = connections.liveSqlServer()
         if (choices.length === 1) return openHistory(choices[0].id, where)
@@ -377,19 +399,29 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
       run: args => { const id = viewerOf(args); if (id) logViewer.askDelete(id) }
     }),
     commands.register('agent.refreshJobs', {
-      when: args => { const id = monitorOf(args); return !!id && jobActivity.isLive(id) },
-      run: args => { const id = monitorOf(args); if (id) jobActivity.refresh(id) }
+      when: args => { const id = monitorOf(args); return id ? jobActivity.isLive(id) : !!fleetOf(args) },
+      run: args => { const id = monitorOf(args); if (id) jobActivity.refresh(id); else if (fleetOf(args)) fleetJobActivity.refreshAll() }
     }),
     ...agentBulkVerbs.map(verb => commands.register(agentBulkCommands[verb], {
-      when: args => { const id = monitorOf(args); return !!id && jobActivity.canBulk(id) },
-      unavailable: args => { const id = monitorOf(args); return id ? jobActivity.bulkUnavailable(id) : undefined },
-      run: async args => { const id = monitorOf(args); if (id) await jobActivity.runBulk(id, verb) }
+      when: args => { const id = monitorOf(args); return id ? jobActivity.canBulk(id) : !!fleetOf(args) && !fleetJobActivity.bulkUnavailable(verb) },
+      unavailable: args => { const id = monitorOf(args); return id ? jobActivity.bulkUnavailable(id) : fleetOf(args) ? fleetJobActivity.bulkUnavailable(verb) : undefined },
+      run: async args => { const id = monitorOf(args); if (id) await jobActivity.runBulk(id, verb); else if (fleetOf(args)) await fleetJobActivity.askBulk(verb) }
     })),
     // AG-3b: Change owner and Attach schedule open their form for the selected jobs.
     ...agentBulkFormVerbs.map(verb => commands.register(agentBulkCommands[verb], {
-      when: args => { const id = monitorOf(args); return !!id && jobActivity.canBulk(id, verb) },
-      unavailable: args => { const id = monitorOf(args); return id ? jobActivity.bulkUnavailable(id, verb) : undefined },
-      run: async args => { const id = monitorOf(args); if (id) await jobActivity.openForm(id, verb) }
+      when: args => { const id = monitorOf(args); return id ? jobActivity.canBulk(id, verb) : !!fleetOf(args) && !fleetFormUnavailable(verb) },
+      unavailable: args => { const id = monitorOf(args); return id ? jobActivity.bulkUnavailable(id, verb) : fleetOf(args) ? fleetFormUnavailable(verb) : undefined },
+      run: async args => {
+        const id = monitorOf(args)
+        if (id) { await jobActivity.openForm(id, verb); return }
+        // From the Fleet monitor, as from Object Explorer: the form opens in the Job Activity Monitor of the jobs' server.
+        const group = fleetOf(args) ? fleetJobActivity.selectedServer() : undefined
+        if (!group) return
+        try {
+          const refused = await jobActivity.openForm(jobActivity.open(group.connectionId), verb, group.jobs.map(fleetSelectedJob))
+          if (refused) commands.reportError(refused)
+        } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Job Activity Monitor could not open.') }
+      }
     }))
     ,
     commands.register('agent.openJob', {
@@ -406,6 +438,8 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
           if (!state?.connectionId || !job) { commands.reportError('Select one job to open it.'); return }
           return openJob(state.connectionId, job.name)
         }
+        const picked = oneInFleet(args)
+        if (picked) return openJob(picked.connectionId, picked.name)
         const node = explorerNodeOf(args)
         if (node?.ref.type === 'object' && node.ref.object.kind === 'agentJob' && node.ref.object.name !== undefined) return openJob(node.connectionId, node.ref.object.name)
         withServer(args, 'Open Job', pickJob)
@@ -414,10 +448,11 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
     // Script Job as CREATE (AG-10, the monitor's row menu): the one job selected there, through Object Explorer's Script As (ScriptingService), which
     // need not have loaded the job's node; it opens a new query window, as Script Job as › CREATE To › New Query Editor Window does.
     commands.register('agent.scriptJob', {
-      when: args => { const id = monitorOf(args), state = id ? jobActivity.get(id) : undefined; return !!scripting && !!state?.connectionId && connections.isLiveSqlServer(state.connectionId) && !!id && jobActivity.selectedCount(id) === 1 },
-      unavailable: args => { const id = monitorOf(args), state = id ? jobActivity.get(id) : undefined; return id && state && jobActivity.selectedCount(id) !== 1 ? 'Select one job to script it.' : undefined },
+      when: args => { const id = monitorOf(args), state = id ? jobActivity.get(id) : undefined; if (!id && fleetOf(args)) { const picked = oneInFleet(args); return !!scripting && !!picked && connections.isLiveSqlServer(picked.connectionId) } return !!scripting && !!state?.connectionId && connections.isLiveSqlServer(state.connectionId) && !!id && jobActivity.selectedCount(id) === 1 },
+      unavailable: args => { const id = monitorOf(args), state = id ? jobActivity.get(id) : undefined; return (id ? state && jobActivity.selectedCount(id) !== 1 : fleetOf(args) && !oneInFleet(args)) ? 'Select one job to script it.' : undefined },
       run: async args => {
-        const monitor = monitorOf(args)
+        const monitor = monitorOf(args), picked = monitor ? undefined : oneInFleet(args)
+        if (picked && scripting) { await scripting.run('create', 'newQuery', explorer.objectNode(picked.connectionId, { kind: 'agentJob', name: picked.name }, picked.name)); return }
         if (!monitor || !scripting) return
         const selected = await jobActivity.settledSelection(monitor)
         const state = jobActivity.get(monitor), job = selected.length === 1 ? selected[0] : undefined
@@ -446,6 +481,8 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
           if (!state?.connectionId || !job) { commands.reportError('Select one job to create a job like it.'); return }
           return like(state.connectionId, job.name)
         }
+        const picked = oneInFleet(args)
+        if (picked) return like(picked.connectionId, picked.name)
         const open = jobOf(args), job = open ? jobDocuments.get(open)?.model?.job : undefined, openConnection = open ? jobDocuments.connectionId(open) : undefined
         if (job && openConnection && connections.isLiveSqlServer(openConnection)) return like(openConnection, job.name)
         withServer(args, 'Create Job Like This', connectionId => quickInput.show({
@@ -464,10 +501,11 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
           return !node.lost && !!conn && isFleetEligibleConnection(conn)
         }
         if (monitorOf(args)) return oneInMonitor(args)
+        if (!comparableInMonitor(args)) return false
         return connections.live().some(isFleetEligibleConnection)
       },
       unavailable: args => {
-        if (!explorerNodeOf(args) && monitorOf(args) && !oneInMonitor(args)) return 'Select one job to compare it across servers.'
+        if (!comparableInMonitor(args)) return monitorOf(args) ? 'Select one job to compare it across servers.' : 'Select one job to compare across servers, or two to compare with each other.'
         if (!connections.live().some(isFleetEligibleConnection)) return 'Connect to an Agent-capable SQL Server first.'
         return undefined
       },
@@ -485,8 +523,7 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
           jobDiff.pickAndCompare({ connectionId: state.connectionId, jobName: job.name })
           return
         }
-        const activeId = args?.tabId ?? documents.getSnapshot().activeId
-        const fleet = fleetJobActivity.get(activeId)
+        const fleet = fleetOf(args)
         if (fleet) {
           if (fleet.selectedRows.length === 2) {
             const [first, second] = fleet.selectedRows
@@ -537,10 +574,11 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
           return !node.lost && !!conn && isFleetEligibleConnection(conn)
         }
         if (monitorOf(args)) return oneInMonitor(args)
+        if (!oneInMonitor(args)) return false
         return connections.live().some(isFleetEligibleConnection)
       },
       unavailable: args => {
-        if (!explorerNodeOf(args) && monitorOf(args) && !oneInMonitor(args)) return 'Select one job to copy to another server.'
+        if (!oneInMonitor(args)) return 'Select one job to copy to another server.'
         if (!connections.live().some(isFleetEligibleConnection)) return 'Connect to an Agent-capable SQL Server first.'
         return undefined
       },
@@ -576,10 +614,8 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
           pickDestination(state.connectionId, job.name)
           return
         }
-        const activeId = args?.tabId ?? documents.getSnapshot().activeId
-        const fleet = fleetJobActivity.get(activeId)
-        if (fleet && fleet.selectedRows.length === 1) {
-          const picked = fleet.selectedRows[0]!
+        const picked = oneInFleet(args)
+        if (picked) {
           pickDestination(picked.connectionId, picked.name)
           return
         }

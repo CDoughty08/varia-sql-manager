@@ -16,7 +16,7 @@ import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
-import { formatCount } from '../results/status'
+import { formatCount, plural } from '../results/status'
 import { errorInDocument } from './document-feedback'
 import ScheduleEditor from './ScheduleEditor'
 import SchedulesTimeline from './SchedulesTimeline'
@@ -247,6 +247,6 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
   </div>
   return <DocumentFrameView id={`agent-schedules-${documentId}`} title="Schedules"
     crumbs={[{ label: state.server }, { label: 'SQL Server Agent' }]}
-    state={model && <StatusPill tone="neutral" icon={null} label={`${formatCount(model.schedules.length)} shared`} />}
+    state={model && <StatusPill tone="neutral" icon={null} label={`${formatCount(model.schedules.length)} ${plural(model.schedules.length, 'schedule')}`} />}
     tools={tools} verbs={[...refreshVerbs, newScheduleVerb]} attributes={{ 'data-agent-schedules': documentId }} body={body} />
 }

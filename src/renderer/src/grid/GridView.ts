@@ -226,6 +226,9 @@ export interface GridViewOptions {
    *  values, up to the width a first measure gives. It never shrinks, so samples do not make columns jump. A value still cut
    *  ends with an ellipsis. */
   readonly growColumns?: boolean
+  /** The descriptor column (a log's message) that takes the width the others leave free, and never less than its values ask
+   *  for. A width the user gives it stays. */
+  readonly fillColumn?: number
   /** A live table's log (LiveGrid): when the view is at the last row as rows arrive, it stays at the last row. */
   readonly followTail?: boolean
   /** A fitted grid sized to all its rows inside an ancestor scroll container: virtualizes painted rows against the
@@ -468,7 +471,7 @@ export class GridView {
     // The gutter's look (styles.css): a comparison's row headers draw its kind bar and mark.
     if (this.diff) o.root.dataset.gutter = 'diff'
     else delete o.root.dataset.gutter
-    o.root.toggleAttribute('data-grow-columns', o.growColumns === true)
+    o.root.toggleAttribute('data-grow-columns', o.growColumns === true || o.fillColumn !== undefined)
     this.resultCount = o.resultCount
     // A follow-tail grid built over a kept state that had left the tail opens where it was, not at the newest rows.
     this.atEnd = o.state.following ?? true
@@ -504,6 +507,7 @@ export class GridView {
       if (!o.state.widths || o.state.widths.length !== this.columns) {
         o.state.widths = Float64Array.from(o.descriptor.columns.slice(0, this.columns), (column, index) => initialWidth(this.headerTextWidth(index), typeHintChars(column), this.charWidth))
         o.state.sized = false
+        delete o.state.fillBase
       } else if (o.state.widths.some(Number.isNaN)) {
         // A rebuilt Pivot keeps the widths of the columns it shares with the old one by name; the rest start as new.
         o.state.widths = o.state.widths.map((width, index) => Number.isNaN(width) ? initialWidth(this.headerTextWidth(index), typeHintChars(o.descriptor.columns[index]), this.charWidth) : width)
@@ -2117,6 +2121,7 @@ export class GridView {
         }
       }
       kept.sized = true
+      delete state.fillBase
       this.schedule()
     }, error => {
       if (!current()) return
@@ -2150,8 +2155,10 @@ export class GridView {
         const display = this.displayCol(column)
         if (display < 0 || state.userSized?.has(column)) continue
         const width = initialWidth(this.headerTextWidth(column), (widths[column] ?? 0) + this.decorationExtraChars(column, from + measured, from), this.charWidth)
-        if (width <= this.layout.width(display)) continue
-        this.layout.setWidth(display, width)
+        const fills = column === this.o.fillColumn
+        if (width <= ((fills ? state.fillBase : undefined) ?? this.layout.width(display))) continue
+        if (fills) state.fillBase = width
+        this.layout.setWidth(display, Math.max(width, this.layout.width(display)))
         grew = true
       }
       // The next frame lays the columns out again, and measures the rows that came meanwhile.
@@ -2162,6 +2169,18 @@ export class GridView {
       // A lost or released result is shown as such by its shell; the widths stay.
       this.grownTo = rows
     })
+  }
+
+  /** `fillColumn`: gives the column the room the others leave in this frame's viewport. True when its width changed. */
+  private fillWidth(rowHeader: number, viewportWidth: number): boolean {
+    const column = this.o.fillColumn, state = this.o.state
+    if (column === undefined || this.rotated || !state.sized || state.userSized?.has(column)) return false
+    const display = this.displayCol(column)
+    if (display < 0) return false
+    const width = this.layout.width(display)
+    state.fillBase ??= width
+    const free = Math.floor(viewportWidth - rowHeader - (this.layout.total - width))
+    return this.layout.setWidth(display, Math.max(state.fillBase, free)) !== width
   }
 
   /** First measures that read no rows so far (bounded by g.measureRetries). */
@@ -2279,6 +2298,7 @@ export class GridView {
     this.resizeStep()
     // A name column sized in a wider pane still leaves a drawn column in view in this one; the saved width is kept.
     const rowHeader = this.rowHeaderFor(rows, width)
+    let columnsMoved = this.fillWidth(rowHeader, width)
     if (this.pendingMatch) {
       const target = this.offsetsFor(this.pendingMatch.row, this.pendingMatch.column, rowHeader)
       this.pendingMatch = undefined
@@ -2301,7 +2321,6 @@ export class GridView {
     this.pendingTop = undefined
 
     // Then writes: sizes, scroll offsets, the row container.
-    let columnsMoved = false
     if (rowHeader !== this.rowHeader) {
       this.rowHeader = rowHeader
       this.root.style.setProperty('--rg-rhw', rowHeader + 'px')

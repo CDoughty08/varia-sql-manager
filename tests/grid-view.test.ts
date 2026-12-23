@@ -49,7 +49,7 @@ function source(rows: number, columns: number) {
 const descriptor = (handle: ResultHandle): ResultDescriptor => ({ generation: 1, resultId: 1, index: 0, batchNumber: 1, iteration: 1, kind: 'rows', columns: [...handle.columns], rowsRead: 0, rowsStored: 0, rowsAvailable: 0, bytesStored: 0, truncatedCells: 0, state: 'complete', incomplete: false } as unknown as ResultDescriptor)
 const cells = (a: [number, number], b: [number, number] = a): GridSelection => ({ entry: 'e1', active: { row: b[0], column: b[1] }, blocks: [{ kind: 'cells', anchor: { row: a[0], column: a[1] }, focus: { row: b[0], column: b[1] } }] })
 
-function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; visible?: boolean; rowSize?: boolean; transposed?: boolean; pickedRows?: boolean; growColumns?: boolean; before?: (handle: ResultHandle) => void }) {
+function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; visible?: boolean; rowSize?: boolean; transposed?: boolean; fillColumn?: number; pickedRows?: boolean; growColumns?: boolean; before?: (handle: ResultHandle) => void }) {
   const made = source(o.rows, o.columns)
   o.before?.(made.handle)
   // `on` builds this view on an earlier view's root and scroller, as a shell rebuilds its view (GridShell's mountKey).
@@ -61,7 +61,7 @@ function mount(o: { rows: number; columns: number; state?: GridViewState; widths
   const state: GridViewState = o.state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: !o.unsized, ...o.widths ? { widths: Float64Array.from(o.widths) } : {} }
   const onSelection = vi.fn(), onOpenValue = vi.fn(), onSort = vi.fn(), onFirstCell = vi.fn()
   const view = new GridView({
-    root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, pickedRows: o.pickedRows, growColumns: o.growColumns, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
+    root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, pickedRows: o.pickedRows, growColumns: o.growColumns, ...o.fillColumn === undefined ? {} : { fillColumn: o.fillColumn }, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
     onSelection, onFirstCell, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }, onOpenValue, onSort, onFilter: () => {}
   })
   /** The reads answered and the frame after them painted. */
@@ -109,6 +109,31 @@ describe('a grid whose rows are what commands act on', () => {
     expect(await show(3, 6)).toEqual(wide)
     expect(grid.root.hasAttribute('data-grow-columns')).toBe(true)
     grid.view.dispose()
+  })
+
+  it("gives one column the room the others leave, never less than its values ask for, until the user sizes it", async () => {
+    const root = document.createElement('div'), scroller = document.createElement('div')
+    let width = 900
+    Object.defineProperties(scroller, { clientWidth: { get: () => width }, offsetWidth: { get: () => width }, clientHeight: { value: 300 } })
+    const grid = mount({ rows: 3, columns: 3, widths: [100, 120, 80], fillColumn: 1, on: { root, scroller } })
+    const spacer = () => parseFloat(scroller.querySelector<HTMLElement>('.rg-spacer')!.style.width)
+    await grid.frame()
+    const wide = [...grid.state.widths!]
+    expect([wide[0], wide[2]]).toEqual([100, 80])
+    expect(wide[1]).toBeGreaterThan(600)
+    expect(spacer()).toBe(900)
+    // A narrower pane takes the room back, down to what its values ask for.
+    width = 700
+    await grid.frame()
+    expect(spacer()).toBe(700)
+    width = 200
+    await grid.frame()
+    expect([...grid.state.widths!]).toEqual([100, 120, 80])
+    grid.state.userSized = new Set([1])
+    width = 900
+    await grid.frame()
+    expect([...grid.state.widths!]).toEqual([100, 120, 80])
+    grid.view.dispose(); root.remove()
   })
 })
 

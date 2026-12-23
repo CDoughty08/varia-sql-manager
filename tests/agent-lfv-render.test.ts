@@ -148,13 +148,13 @@ describe('LogFileViewer Option A', () => {
     expect(host.querySelector('.document-frame > .document-content')).toBeNull()
     expect(host.querySelector('.document-frame > .document-body.lfv')).not.toBeNull()
 
-    // Header actions: Sources toggle, Refresh, Delete History…, Recycle…
+    // Header actions: Sources toggle, Recycle menu, Refresh, Delete History…
     const sourcesBtn = host.querySelector<HTMLButtonElement>('.document-header .lfv-sources-toggle')!
     expect(sourcesBtn).not.toBeNull()
     expect(sourcesBtn.getAttribute('aria-pressed')).toBe('true')
     expect(sourcesBtn.textContent).toContain('Sources')
     expect(host.querySelector('.document-header')?.textContent).toContain('Delete History…')
-    expect(host.querySelector('.document-header')?.textContent).toContain('Recycle…')
+    expect([...host.querySelectorAll('.document-actions > button')].map(button => button.textContent)).toEqual(['Sources', 'Recycle', 'Refresh', 'Delete History…'])
 
     // Single Select logs region (no duplicate region) + group eyebrow counts + retention footer
     expect(host.querySelectorAll('[role="region"][aria-label="Select logs"]')).toHaveLength(1)
@@ -286,6 +286,37 @@ describe('LogFileViewer Option A', () => {
     await act(async () => { copyBtn.click(); await settled() })
     expect(copyBtn.textContent).toBe('Copied')
     expect(copyBtn.hasAttribute('data-copied')).toBe(true)
+  })
+
+  it('keeps its header buttons as logs are checked, and Recycle names each log with an icon that is not Refresh', async () => {
+    const { fixture, host, id } = await mountViewer()
+    const buttons = () => [...host.querySelectorAll('.document-actions > button')].map(button => button.textContent)
+    const before = buttons()
+    await act(async () => { fixture.logViewer.toggleLog(id, 0); fixture.logViewer.toggleServerLog(id, 0); await settled() })
+    expect(fixture.logViewer.get(id)).toMatchObject({ logs: [0], serverLogs: [0] })
+    expect(buttons()).toEqual(before)
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Recycle"]')!
+    expect(trigger.disabled).toBe(false)
+    expect(trigger.querySelector('.codicon-refresh')).toBeNull()
+    await act(async () => trigger.click())
+    const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Recycle"] [role="menuitem"]')]
+    expect(items.map(item => [item.textContent, item.disabled])).toEqual([['Agent log…', false], ['SQL Server log…', false]])
+    await act(async () => items[0]!.click())
+    expect(fixture.logViewer.get(id)?.recycle).toEqual({ running: false })
+  })
+
+  it("words Delete History for one job as one job's", async () => {
+    const { fixture, host, id } = await mountViewer()
+    const scope = async () => {
+      await act(async () => { fixture.logViewer.askDelete(id); await settled() })
+      const text = document.querySelector('.lfv-delete-scope label')!.textContent!.trim()
+      await act(async () => fixture.logViewer.cancelDelete(id))
+      return text
+    }
+    expect(host.isConnected).toBe(true)
+    expect(await scope()).toBe('All of their history')
+    await act(async () => { fixture.logViewer.toggleJob(id, backup); await settled() })
+    expect(await scope()).toBe('All of its history')
   })
 
   it('does not count stale or missing error log archive IDs in ErrorLogSources count', async () => {

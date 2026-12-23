@@ -1553,6 +1553,11 @@ export async function chooseJamMoreAction(page, frame, name) {
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click()
   await jamMenu(page, 'More actions').getByRole('menuitem', named(name)).click()
 }
+/** Picks a log in the Log File Viewer's Recycle menu. */
+export async function chooseRecycle(page, frame, name) {
+  await documentHeader(frame).getByRole('button', { name: 'Recycle', exact: true }).click()
+  await page.getByRole('menu', named('Recycle')).getByRole('menuitem', named(name)).click()
+}
 export const jamSuspendChip = (frame, count) => jamToolbar(frame).getByRole('button', { name: `Suspended (${count}) maintenance snapshots`, exact: true })
 export const jamSuspendDialog = page => page.getByRole('dialog', { name: 'Suspend Jobs for Maintenance', exact: true })
 export const jamSuspendPopover = page => page.getByRole('dialog', { name: 'Maintenance suspend snapshot', exact: true })

@@ -1319,12 +1319,6 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     return serverRecycleUnavailable({ role: state.hasAgent ? this.role(id) : undefined, live: this.live(id), engine, hasAgent: state.hasAgent })
   }
   canServerRecycle(id: string): boolean { return this.serverRecycleUnavailable(id) === undefined }
-  canShowServerRecycle(id: string): boolean {
-    const state = this.get(id)
-    if (!state || state.engine !== 'box') return false
-    if (state.profile.status === 'ready' && state.profile.profile.platform === 'managedInstance') return false
-    return !state.hasAgent || (this.role(id) === 'sysadmin' && state.serverLogs.length > 0)
-  }
 
   askServerRecycle(id: string): void {
     const state = this.get(id)

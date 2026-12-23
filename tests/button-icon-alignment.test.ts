@@ -204,7 +204,7 @@ describe('button-icon alignment DOM structure', () => {
     expect(directIcon(button).map(el => el.getAttribute('data-icon'))).toEqual(['warning'])
   })
 
-  it('renders direct-child SVG .icon on OperatorsDocument Send test e-mail button', async () => {
+  it('renders a direct-child envelope codicon on OperatorsDocument Send test e-mail button', async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
@@ -218,9 +218,8 @@ describe('button-icon alignment DOM structure', () => {
     const sendButton = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(btn => btn.textContent?.includes('Send test e-mail'))!
     const icons = directIcon(sendButton)
     expect(icons).toHaveLength(1)
-    expect(icons[0].tagName.toLowerCase()).toBe('svg')
-    expect(icons[0].classList.contains('icon')).toBe(true)
-    expect(icons[0].getAttribute('data-icon')).toBe('agent-operator')
+    expect(icons[0].classList.contains('codicon')).toBe(true)
+    expect(icons[0].getAttribute('data-icon')).toBe('mail')
   })
 
   it('keeps TitleBar mnemonic buttons free of direct-child icons', async () => {

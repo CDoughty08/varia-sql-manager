@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import { contextMenuIds } from '../src/shared/commands/menus'
-import { argsFor, contextMenuLabels, editableText, inputTarget, isEditableText, menuForTarget, MenuTargetService, registerLiveOutput, targetKeys, type LiveOutput, type MenuTarget } from '../src/renderer/src/menus/targets'
+import { commandDescriptor, commandIds } from '../src/shared/commands/catalog'
+import { contextRecord } from '../src/shared/commands/context-keys'
+import { buildMenuModel, contextMenuIds, type MenuId } from '../src/shared/commands/menus'
+import { evaluateWhen } from '../src/shared/commands/when'
+import { argsFor, contextMenuLabels, editableText, inputTarget, isEditableText, menuForTarget, MenuTargetService, registerLiveOutput, targetKeys, type ExplorerMenuNode, type LiveOutput, type MenuTarget } from '../src/renderer/src/menus/targets'
 import { registerGridAnchor, registerGridTarget, type GridTarget } from '../src/renderer/src/grid/anchor'
 import { fakeDocument, FakeElement } from './fixtures/elements'
 
@@ -9,6 +12,22 @@ const document = fakeDocument()
 const dom = (value: FakeElement) => value as unknown as Element
 
 describe('menu targets', () => {
+  it('offer every Agent object under New on the SQL Server Agent node, and one Compare on a job', () => {
+    const shown = (menu: MenuId, node: ExplorerMenuNode) => {
+      const keys = { ...contextRecord('win32'), ...targetKeys({ kind: 'explorer', node }), explorerScriptCreate: 'enabled' }
+      return buildMenuModel(menu, 'win32').flatMap(entry => entry.kind === 'command' && (!entry.when || evaluateWhen(entry.when, keys)) ? [entry.title] : [])
+    }
+    const agent = { id: 1, lost: false, kind: 'agent', engine: 'box', connectionId: 'c', label: 'SQL Server Agent', ref: { type: 'object', object: { kind: 'agent' } } } as unknown as ExplorerMenuNode
+    expect(shown('explorer.new', agent)).toEqual(['Job…', 'Alert…', 'Operator…', 'Proxy…', 'Schedule…'])
+    // Agent alerts are SQL Server on Windows only.
+    expect(shown('explorer.new', { ...agent, linux: true })).toEqual(['Job…', 'Operator…', 'Proxy…', 'Schedule…'])
+    const job = { ...agent, kind: 'agentJob', label: 'Nightly', ref: { type: 'object', object: { kind: 'agentJob', name: 'Nightly' } } } as unknown as ExplorerMenuNode
+    expect(shown('explorer.context', job).filter(title => title.startsWith('Compare'))).toEqual(['Compare Job…'])
+  })
+  it('leave no menu placement waiting on a key no target fills', () => {
+    const placements = commandIds.flatMap(id => (commandDescriptor(id).menus ?? []).flatMap(menu => menu.when ? [menu.when] : []))
+    expect(placements.filter(when => /\bagentRole\b/.test(when))).toEqual([])
+  })
   it('map every kind of target to its context menu and keys', () => {
     const input = inputTarget(element('input', { value: 'a' }).dom, () => true)
     const hitObject = { kind: 'table', database: 'd', schema: 'dbo', name: 'Orders' } as const

@@ -171,7 +171,7 @@ async function captureAp1(outDir, profile) {
 
     // 1. Log File Viewer layout (.lfv-* namespace after collision split).
     await jobCell('Nightly').click()
-    await chooseJamMoreAction(page, documentFrame(page, 'Job Activity Monitor'), 'View history')
+    await chooseJamMoreAction(page, documentFrame(page, 'Job Activity Monitor'), 'View History')
     await expect(documentTab(page, 'Log File Viewer - server-a')).toHaveAttribute('aria-selected', 'true')
     const viewer = documentFrame(page, 'Log File Viewer')
     const runs = liveGrid(page, 'Runs')

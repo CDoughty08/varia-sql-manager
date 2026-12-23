@@ -237,7 +237,7 @@ export function ownerCheck(facts: OverviewFacts): OverviewCheck {
     + (bad.length > 3 ? ` And ${bad.length - 3} more.` : '') + ' A job whose owner cannot log in fails when it starts.'
   return {
     id: 'owners', severity: 'warning', title, detail, objects: bad.map(job => ({ kind: 'job', name: job.name })),
-    fix: { label: 'Change owner…', action: { kind: 'changeOwner', jobs: bad.map(job => ({ id: job.id, name: job.name, owner: job.owner })) } }
+    fix: { label: 'Change Owner…', action: { kind: 'changeOwner', jobs: bad.map(job => ({ id: job.id, name: job.name, owner: job.owner })) } }
   }
 }
 

@@ -43,6 +43,7 @@ export function explorerContribution({ commands, documents, connections, explore
   api: Pick<VariaApi, 'writeClipboardText'> & Partial<Pick<VariaApi, 'bigQueryConnectionProjects' | 'explorerChildren' | 'explorerCancel' | 'loadConnectionLibrary' | 'connect' | 'acceptConnectionRequest' | 'cancelConnectionRequests'>>): Disposable {
   const nodeOf = (args?: CommandArgs): ExplorerMenuNode | undefined => args?.target && args.target.kind !== 'explorerTools' ? explorerNodeOf(args) : explorer.menuNode(explorer.getSnapshot().selected)
   const live = (node: ExplorerMenuNode | undefined): node is ExplorerMenuNode => !!node && !node.lost && connections.isLive(node.connectionId)
+  const isAgentJob = (node: Pick<ExplorerMenuNode, 'kind'> | undefined): boolean => node?.kind === 'agentJob'
   const queryNode = (args?: CommandArgs) => { const node = nodeOf(args); return live(node) && (node.kind === 'server' || node.kind === 'database') ? node : undefined }
   // A BigQuery Search Objects result: New Query opens on its connection.
   const bigQueryHit = (args?: CommandArgs) => {
@@ -405,8 +406,10 @@ export function explorerContribution({ commands, documents, connections, explore
     commands.register('explorer.compareWith', {
       when: args => {
         const target = args?.target?.kind === 'searchHit' ? objectNodeOf(args) : nodeOf(args)
-        return !!objectDiff?.canCompare(target)
+        return !isAgentJob(target) && !!objectDiff?.canCompare(target)
       },
+      // The object index holds no jobs, so its picker would offer none; Compare Job… has a picker of its own.
+      unavailable: args => isAgentJob(nodeOf(args)) ? 'Choose Compare Job… to compare a SQL Server Agent job.' : undefined,
       run: args => {
         const target = args?.target?.kind === 'searchHit' ? objectNodeOf(args) : nodeOf(args)
         objectDiff?.pickAndCompare(target)

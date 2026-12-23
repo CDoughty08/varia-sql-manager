@@ -182,8 +182,8 @@ export type MenuTarget =
   /** `row`: the grid row pressed, when it is not the active row (a right-click inside a multi-row selection keeps the
    *  selection): the menu's row actions act on that row's job. */
   | { readonly kind: 'jobHistory'; readonly tabId: string; readonly row?: number }
-  /** Job Activity Monitor's list (AG-10); its commands act on the jobs selected there. */
-  | { readonly kind: 'jobActivity'; readonly tabId: string }
+  /** Job Activity Monitor's list (AG-10), or the Fleet monitor's (`fleet`); its commands act on the jobs selected there. */
+  | { readonly kind: 'jobActivity'; readonly tabId: string; readonly fleet?: true }
   | OutputTarget
   /** A panel's tab or ⋯ button; `popout` when the panel is in a window of its own. */
   | { readonly kind: 'dockTab'; readonly pane: PaneId | SsisPaneId; readonly popout: boolean; readonly workspace?: WorkspaceId }
@@ -261,6 +261,7 @@ export const contextMenuLabels: Readonly<Record<ContextMenuId, string>> = {
 /** Accessible name for `menu`, workspace-aware for shared document tabs. */
 export function contextMenuLabel(menu: ContextMenuId, target?: MenuTarget): string {
   if (menu === 'documentTab.context' && target?.kind === 'documentTab' && target.workspace === 'ssis') return 'Document tab'
+  if (target?.kind === 'jobActivity' && target.fleet) return 'Fleet Job Activity Monitor'
   return contextMenuLabels[menu]
 }
 
@@ -290,7 +291,7 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     explorerNodePinned: target?.kind === 'explorer' && !!target.node?.pinned,
     explorerPinnedFolder: target?.kind === 'explorer' && !!target.node?.pinnedFolder,
     explorerConnectionFolder: target?.kind === 'explorer' && !!target.node?.connectionFolder,
-    // No Agent node is served before AG-1 (docs/agent-plan.md › Object Explorer).
+    // The renderer holds no node's role yet, so no menu placement may ask for one (tests/menu-targets.test.ts).
     agentRole: '',
     outputView: target?.kind === 'output' ? target.view : '',
     outputGridTransposable: target?.kind === 'output' && target.view === 'grid' && turnableKinds.has(target.resultKind ?? ''),

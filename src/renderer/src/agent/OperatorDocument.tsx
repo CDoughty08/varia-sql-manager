@@ -75,7 +75,7 @@ function GeneralSection({ state, model, draft, editable, problems, changed, serv
         <div className="agent-field-stack">
           <span className="agent-operator-email">
             <input id={ids.email} className="property-input" type="text" maxLength={agentLimits.addressChars + 1} spellCheck={false} value={draft.email} disabled={!editable} data-changed={isChanged('email') || undefined} {...fieldAria(ids.email, { ...email, changed: isChanged('email') })} onChange={event => update({ email: event.target.value })} />
-            <button type="button" title={blocked} disabled={!!blocked || !service.canReload(state.id)} onClick={() => void service.sendTest(state.id, model.operator!)}><Icon name="agent-operator" />Send test e-mail</button>
+            <button type="button" title={blocked} disabled={!!blocked || !service.canReload(state.id)} onClick={() => void service.sendTest(state.id, model.operator!)}><Icon name="mail" />Send test e-mail</button>
           </span>
           {blocked && model.operator && <p className="field-note">{blocked}</p>}
         </div>

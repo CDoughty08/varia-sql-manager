@@ -207,7 +207,7 @@ describe("the operator document's and grid's shared rules", () => {
   })
   it('needs no release gate for any command (AG-9), and Properties on an alert or operator a document', () => {
     for (const [id, entry] of Object.entries({ ...agentAlertCommandEntries(), ...agentOperatorCommandEntries() })) expect(entry.precondition, id).not.toContain('agentEnabled')
-    expect(commandDescriptor('agent.newAlertOnAgent').menus?.some(menu => menu.menu === 'explorer.new' && menu.when?.includes("agentRole == 'sysadmin'") && menu.when.includes('!explorerServerLinux'))).toBe(true)
+    expect(commandDescriptor('agent.newAlertOnAgent').menus?.some(menu => menu.menu === 'explorer.new' && menu.when?.includes('!explorerServerLinux'))).toBe(true)
     expect(commandDescriptor('agent.newOperatorOnAgent').menus?.some(menu => menu.menu === 'explorer.new')).toBe(true)
     expect(commandDescriptor('agent.newAlert').menus?.some(menu => menu.menu === 'explorer.context' && menu.when?.includes("explorerFolder == 'agentAlerts'"))).toBe(true)
     expect(actionMenuState({ kind: 'agentAlert' })).toMatchObject({ properties: 'enabled', rename: 'enabled', delete: 'enabled', disable: 'enabled' })

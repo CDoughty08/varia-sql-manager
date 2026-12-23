@@ -453,7 +453,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
       onSelect: () => void workbench.commands.execute(agentBulkCommands.changeCategory, { tabId: documentId }, 'toolbar')
     },
     {
-      id: 'viewHistory', label: 'View history', icon: 'history', separatorBefore: true, disabled: !selected.length || state.overCap,
+      id: 'viewHistory', label: 'View History', icon: 'history', separatorBefore: true, disabled: !selected.length || state.overCap,
       title: selected.length ? 'Open the Log File Viewer with the selected jobs checked' : 'Select one or more jobs to view their history',
       onSelect: () => void workbench.commands.execute('agent.viewHistory', { tabId: documentId }, 'toolbar')
     },

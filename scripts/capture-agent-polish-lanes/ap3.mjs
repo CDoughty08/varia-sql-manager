@@ -66,7 +66,7 @@ export async function captureAp3(outDir, profile, { launchMainApp, connectFakeSe
     // Verify More actions menu works in Electron as well before exit.
     await documentTab(page, 'Job Activity Monitor - server-a').click()
     await jobCell('Nightly').click()
-    await chooseJamMoreAction(page, frame, 'Change owner…')
+    await chooseJamMoreAction(page, frame, 'Change Owner…')
     await expect(frame.getByRole('region', { name: 'Change the owner of 1 job', exact: true })).toBeVisible()
     await frame.getByRole('button', { name: 'Cancel', exact: true }).click()
   } finally {

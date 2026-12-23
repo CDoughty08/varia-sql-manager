@@ -142,9 +142,9 @@ export const agentBulkTitles: { readonly [V in AgentBulkVerb | AgentBulkFormVerb
   stopJob: { button: 'Stop', dialog: 'Stop Jobs', line: 'Stop' },
   enable: { button: 'Enable', dialog: 'Enable Jobs', line: 'Enable' },
   disable: { button: 'Disable', dialog: 'Disable Jobs', line: 'Disable' },
-  changeOwner: { button: 'Change owner…', dialog: 'Change Job Owner', line: 'Change owner' },
-  attachSchedule: { button: 'Attach schedule…', dialog: 'Attach Schedule', line: 'Attach schedule' },
-  changeCategory: { button: 'Change category…', dialog: 'Change Job Category', line: 'Change category' }
+  changeOwner: { button: 'Change Owner…', dialog: 'Change Job Owner', line: 'Change owner' },
+  attachSchedule: { button: 'Attach Schedule…', dialog: 'Attach Schedule', line: 'Attach schedule' },
+  changeCategory: { button: 'Change Category…', dialog: 'Change Job Category', line: 'Change category' }
 }
 /** The most jobs one bulk verb may name: Change category takes every job the list can hold (agentLimits.listRows); the others
  *  agentLimits.startJobs, as they start, stop or rewrite jobs. */
@@ -298,6 +298,8 @@ export interface JobActivityCommandEntry {
   readonly menus?: readonly { readonly menu: 'explorer.context' | 'view' | 'agent.jobs.context'; readonly title?: string; readonly group: string; readonly order: number; readonly mnemonic?: string; readonly when?: string }[]
   readonly keybindings?: readonly { readonly key: string; readonly when: string }[]
 }
+/** A verb of the row menu Job Activity Monitor and Fleet Job Activity Monitor share. */
+export const inEitherMonitor = 'backendReady && (activeDocumentIsJobActivity || activeDocumentIsFleetJobActivity)'
 const openJobActivity = 'Open Job Activity Monitor first (SQL Server Agent: Job Activity Monitor).'
 /**
  * Job Activity Monitor's commands: the
@@ -307,7 +309,7 @@ const openJobActivity = 'Open Job Activity Monitor first (SQL Server Agent: Job 
 export function jobActivityCommandEntries(): { readonly [K in JobActivityCommandId]: JobActivityCommandEntry } {
   const bulk = (verb: AgentBulkVerb | AgentBulkFormVerb, icon: JobActivityCommandEntry['icon'], keywords: readonly string[], row?: { readonly title: string; readonly group: string; readonly order: number; readonly mnemonic: string }): JobActivityCommandEntry => ({
     title: agentBulkTitles[verb].dialog, category: 'SQL Server Agent', icon, keywords: ['agent', 'job', 'jobs', ...keywords],
-    precondition: 'backendReady && activeDocumentIsJobActivity', unavailableHint: 'Select jobs in Job Activity Monitor first.',
+    precondition: row ? inEitherMonitor : 'backendReady && activeDocumentIsJobActivity', unavailableHint: 'Select jobs in Job Activity Monitor first.',
     // AG-10: the list's row menu runs the bar's verb on the selected jobs, in SSMS's words for its Job Activity Monitor menu.
     ...row ? { menus: [{ menu: 'agent.jobs.context' as const, ...row }] } : {}
   })
@@ -321,11 +323,13 @@ export function jobActivityCommandEntries(): { readonly [K in JobActivityCommand
         { menu: 'view', group: '2_monitor', order: 3, mnemonic: 'b' }
       ]
     },
-    // F5 refreshes the active monitor (AG-10), as in SSMS's Job Activity Monitor and Varia's other live documents; Refresh ends the row menu.
+    // F5 refreshes the active monitor, the Fleet one too (AG-10), as in SSMS's Job Activity Monitor and Varia's other live documents; Refresh ends the row menu.
     'agent.refreshJobs': {
       title: 'Refresh Jobs', category: 'SQL Server Agent', icon: 'refresh', keywords: ['agent', 'jobs', 'activity', 'reload', 'now'],
-      precondition: 'backendReady && activeDocumentIsJobActivity', unavailableHint: openJobActivity,
-      keybindings: [{ key: 'f5', when: "activeDocumentIsJobActivity && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus" }],
+      precondition: inEitherMonitor, unavailableHint: openJobActivity,
+      keybindings: (['activeDocumentIsJobActivity', 'activeDocumentIsFleetJobActivity'] as const).map(monitor => ({
+        key: 'f5', when: `${monitor} && !activeDocumentIsJobHistory && !activeDocumentIsSsisOperations && !activeDocumentIsSsis && activePanel != 'explorer' && !editorFocus && !queryBarFocus && !activityMonitorFocus && !peekFocus && !peekTabFocus`
+      })),
       menus: [{ menu: 'agent.jobs.context', group: '9_view', order: 1, title: 'Refresh', mnemonic: 'f' }]
     },
     'agent.startJobs': bulk('startJob', 'play', ['start', 'run', 'execute'], { title: 'Start Job', group: '2_run', order: 1, mnemonic: 's' }),
@@ -335,7 +339,7 @@ export function jobActivityCommandEntries(): { readonly [K in JobActivityCommand
     // AG-10: the one job selected in the monitor, scripted as Object Explorer's Script Job as › CREATE To › New Query Editor Window does.
     'agent.scriptJob': {
       title: 'Script Job as CREATE', category: 'SQL Server Agent', icon: 'code', keywords: ['agent', 'job', 'script', 'create', 'sql', 'tsql'],
-      precondition: 'backendReady && activeDocumentIsJobActivity', unavailableHint: 'Select one job in Job Activity Monitor first.',
+      precondition: inEitherMonitor, unavailableHint: 'Select one job in Job Activity Monitor first.',
       menus: [{ menu: 'agent.jobs.context', group: '4_script', order: 1, mnemonic: 'r' }]
     },
     // AG-3b: each asks for its value in the monitor, then sends one request per job.
