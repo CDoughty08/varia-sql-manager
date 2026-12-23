@@ -5,7 +5,7 @@ import { shardBudgetSeconds, shardSuites, smokeSuites, suiteSeconds } from '../s
 
 // CI's own contract (docs/ci.md, Layout): validation jobs start together after scope detection, so one run reports every suite it reaches, the
 // smoke suites run in shards that cover test:smoke exactly and stay within their time budget, and every pull request runs
-// every platform in few enough jobs that two runs fit GitHub's concurrency for a public repository. The workflow is plain
+// Linux and Windows (main pushes add macOS) in few enough jobs that two runs fit GitHub's concurrency for a public repository. The workflow is plain
 // YAML in a fixed layout, so its jobs and steps are read by indentation.
 
 interface Step { name: string; id?: string; if?: string; run: string; timeout?: number }
@@ -49,6 +49,7 @@ function jobs(path: string): Map<string, Job> {
 const smoke = (step: Step) => !step.run.includes('--has-suite') && /test:smoke|-smoke\.mjs|smoke-shards\.mjs/.test(step.run)
 const bench = (step: Step) => /npm run bench|check-bench/.test(step.run)
 const runAlways = "needs.scope.outputs.mode == 'full'"
+const matrixSize = (job: Job) => [...job.matrix.values()].reduce((product, axis) => product * axis.split(',').length, 1)
 const liveGroups = Number(/CiGroups = (\d+);/.exec(readFileSync('backend/Varia.Backend.Tests/LiveGroups.cs', 'utf8'))?.[1])
 
 describe('CI workflow', () => {
@@ -171,15 +172,17 @@ describe('CI workflow', () => {
     expect(matrix).toContain("MSSQL_AGENT_ENABLED: 'true'")
     expect(matrix).toContain("VARIA_TEST_SQL_AGENT: '1'")
   })
-  it('runs every platform on every code-changing pull request, drafts included, in at most 12 validation jobs', () => {
+  it('runs Linux and Windows on every code-changing pull request, drafts included, and macOS on main, in at most 12 validation jobs', () => {
     expect([...workflow.values()].map(job => job.if ?? '').filter(condition => /draft/.test(condition))).toEqual([])
     for (const [name, job] of own) expect(job.if, name).toBe(runAlways)
     const pullRequest = own.filter(([, job]) => job.if === runAlways)
     const platforms = new Set(pullRequest.flatMap(([, job]) => job.runsOn === '${{ matrix.os }}' ? job.matrix.get('os')!.split(', ') : [job.runsOn!]))
     expect([...platforms].sort()).toEqual(['macos-latest', 'ubuntu-24.04', 'windows-latest'])
+    // Only a pull request leaves macOS out. The main push runs it, and the release gate needs that run's CI result.
+    const excludes = [...readFileSync('.github/workflows/ci.yml', 'utf8').matchAll(/\n {8}exclude:\n((?: {10}.*\n)+)/g)].map(match => match[1])
+    expect(excludes).toEqual(["          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}\n"])
     // Three smoke shards per platform and two live jobs (groups 2/3 & 3/3 side by side) stay well below GitHub's 20-job cap.
-    const size = (job: Job) => [...job.matrix.values()].reduce((product, axis) => product * axis.split(',').length, 1)
-    expect(pullRequest.reduce((sum, [, job]) => sum + size(job), 0)).toBeLessThanOrEqual(12)
+    expect(pullRequest.reduce((sum, [, job]) => sum + matrixSize(job), 0)).toBeLessThanOrEqual(12)
     // Linux repeats at 1024x768 only on main: the Windows shards run those suites at that size on every pull request.
     for (const step of workflow.get('smoke-linux')!.steps.filter(step => /1024x768x24/.test(step.run))) expect(step.if, step.name).toMatch(/github\.event_name == 'push'/)
   })
@@ -238,8 +241,8 @@ describe('CI workflow', () => {
     expect(yaml).toContain("VARIA_CHECK_SKIP: ${{ matrix.os != 'ubuntu-24.04' && 'typecheck,build' || '' }}")
     expect(yaml).toContain("VARIA_CHECK_SCOPE: ${{ matrix.os != 'ubuntu-24.04' && 'os' || '' }}")
     expect(workflow.get('check')!.matrix.get('os')!.split(', ')).toContain('ubuntu-24.04')
-    const size = (job: Job) => [...job.matrix.values()].reduce((product, axis) => product * axis.split(',').length, 1)
-    const count = own.filter(([, job]) => job.if === runAlways).reduce((sum, [, job]) => sum + size(job), 0)
+    // A pull request leaves out the one macOS job.
+    const count = own.filter(([, job]) => job.if === runAlways).reduce((sum, [, job]) => sum + matrixSize(job), 0) - 1
     expect(yaml).toContain(`runs ${count + 2} jobs: ${count} validation jobs plus scope and result.`)
   })
   it('retries transient Docker pulls and surfaces persistent failures', async () => {
