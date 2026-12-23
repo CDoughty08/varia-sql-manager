@@ -1,4 +1,4 @@
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult, ReloadAnswer } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
@@ -62,6 +62,8 @@ export async function confirmSsisFileOverwrite(
   const { files } = await deps.session.requestTrackedBackend('ssisStudio.checkPackageFiles', {
     files: [{ rootPath: file.rootPath, packagePath: file.path, known: [] }]
   })
+  // Overwriting a version nobody could read would replace it unseen.
+  if (files[0]?.state === 'unreadable') throw new Error(`${basename(file.path)} could not be read. Another program may have it open.`)
   const answer = await deps.fileChangePrompts.overwrite(file.path)
   const fileSha256 = files[0]?.fileSha256
   return { answer, ...(fileSha256 ? { fileSha256 } : {}) }

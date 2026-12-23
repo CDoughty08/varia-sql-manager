@@ -74,14 +74,10 @@ export default function RecoveryDialog() {
           </tr>
         })}</tbody>
       </table>
-      {confirming && <div className="recovery-confirm" role="alert">
-        <span>Discard {count}? This cannot be undone.</span>
-        <button type="button" className="primary" disabled={busy} autoFocus onClick={() => void discard()}>Discard</button>
-        <button type="button" disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
-      </div>}
       {error && <p className="connect-error" role="alert">{error}</p>}
     </div>
     <DialogFooter
+      confirm={confirming ? { message: `Discard ${count}? This cannot be undone.`, keepLabel: 'Cancel', discardLabel: 'Discard', disabled: busy, onKeep: () => setConfirming(false), onDiscard: () => void discard() } : undefined}
       leading={<button type="button" disabled={!chosen.length || busy} onClick={() => { setError(''); setConfirming(true) }}>Discard Selected</button>}
       trailing={<>
         <button className="primary" type="button" autoFocus disabled={!chosen.length || busy} onClick={recover}>Recover Selected</button>

@@ -7,6 +7,9 @@ import { z } from 'zod'
  */
 export const ssisFileChangedCode = 'SSIS_FILE_CHANGED'
 
+/** Shown when the user kept another program's version of the file, where nothing else says that the save did not happen. */
+export const ssisNotSavedMessage = 'Not saved: the file was changed outside Varia SQL Manager.'
+
 export const ssisPackageFileLimits = {
   /** Packages compared in one check. */
   maxFiles: 256,
@@ -16,7 +19,8 @@ export const ssisPackageFileLimits = {
 
 export const ssisFileSha256Schema = z.string().regex(/^[0-9a-f]{64}$/)
 
-export type SsisPackageFileState = 'unchanged' | 'changed' | 'missing'
+/** `unreadable`: the file exists but could not be opened, for example while another program holds it. */
+export type SsisPackageFileState = 'unchanged' | 'changed' | 'missing' | 'unreadable'
 
 export interface SsisCheckPackageFilesInput {
   readonly packages: readonly { readonly packageId: string; readonly known: readonly string[] }[]
@@ -38,6 +42,9 @@ export interface SsisFileOverwriteAnswer {
   readonly answer: 'overwrite' | 'reload' | 'cancel'
   readonly fileSha256?: string
 }
+
+/** The answers that leave another program's version in place. */
+export type SsisOutsideChangeAnswer = Exclude<SsisFileOverwriteAnswer['answer'], 'overwrite'>
 
 export interface SsisPackageReloadPrompt {
   readonly packageId: string

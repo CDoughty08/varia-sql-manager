@@ -1,5 +1,3 @@
-import { promisify } from 'node:util'
-import { gzip } from 'node:zlib'
 import { basename } from 'node:path'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
@@ -11,13 +9,11 @@ import type {
 } from '../../shared/ssis-studio/remote-hosts.ts'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisExecutionRouter } from './execution-router'
+import { savePackageXml, type SsisOutsideChangeCheck } from './package-xml-save'
 import { materializeProjectStream } from './project-stream'
 import type { SsisStudioSessionService } from './session'
 
-const gzipAsync = promisify(gzip)
-
 const INLINE_THRESHOLD_BYTES = 1_500_000
-const GZIP_APPLY_THRESHOLD_BYTES = 1_500_000
 
 export class SsisRemoteExtensionUntrustedError extends Error {
   readonly code = 'SSIS_UNTRUSTED_WORKSPACE'
@@ -32,6 +28,7 @@ export interface SsisRemoteExtensionEditorServiceDeps {
     & Partial<Pick<SsisStudioSessionService, 'getUnlockedProjectPassword' | 'resolveConnectionProject'>>
   readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly router: SsisExecutionRouter
+  readonly outsideChanges?: SsisOutsideChangeCheck
 }
 
 function targetBandFor(version: SsisTargetServerVersion | undefined): SsisHostTargetBand {
@@ -231,41 +228,20 @@ export class SsisRemoteExtensionEditorService {
         }, { targetBand })
       }
 
-      let executableCount: number | undefined
-      if (applyResult.ok && applyResult.changed && applyResult.updatedXml) {
-        const outBytes = Buffer.from(applyResult.updatedXml, 'utf8')
-        let gzBytes: Buffer | undefined
-        try {
-          const useGzip = outBytes.byteLength > GZIP_APPLY_THRESHOLD_BYTES
-          gzBytes = useGzip ? await gzipAsync(outBytes) : undefined
-          const persisted = await this.deps.session.invokeBackend('ssisStudio.applyPackageXml', {
-            ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
-            ...(target.projectKey ? { projectKey: target.projectKey } : {}),
-            rootPath: target.canonicalRoot,
-            packagePath: target.canonicalPath,
-            ...(gzBytes
-              ? { packageXmlGzipBase64: gzBytes.toString('base64') }
-              : { packageXml: applyResult.updatedXml }),
-            cleanGitMode: effectiveCleanGit,
-            ...(provider.kind === 'localWindows' ? { allowUserKeyForLocalHost: true } : {})
+      const { executableCount, outsideChange } = applyResult.ok && applyResult.changed && applyResult.updatedXml
+        ? await savePackageXml(this.deps, target, applyResult.updatedXml, {
+            baseSha256: readRes.fileSha256, cleanGitMode: effectiveCleanGit, allowUserKeyForLocalHost: provider.kind === 'localWindows'
           })
-          executableCount = persisted.executableCount
-          this.deps.session.updatePackageMetadata(target.packageId, {
-            executableCount: persisted.executableCount
-          })
-        } finally {
-          gzBytes?.fill(0)
-          outBytes.fill(0)
-        }
-      }
+        : {}
 
       // Never return raw updatedXml back to renderer; renderer reloads the package graph cleanly.
       const { updatedXml: _redactedXml, ...safeApply } = applyResult
       return {
         supported: true,
         targetId: provider.targetId,
-        apply: safeApply,
-        ...(executableCount !== undefined ? { executableCount } : {})
+        apply: outsideChange ? { ...safeApply, changed: false } : safeApply,
+        ...(executableCount !== undefined ? { executableCount } : {}),
+        ...(outsideChange ? { outsideChange } : {})
       }
     } catch (error) {
       if (stagedId && stagedGen !== undefined) {

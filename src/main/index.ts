@@ -18,7 +18,7 @@ import { ssisDeletePresetSchema, ssisListPresetsFilterSchema } from '../shared/s
 import { SsisWorkspaceRegistry, type RegisteredSsisHandle } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
-import { GitDiffRunner, HybridExecutionCoordinator, LocalCrossPlatformExecutionProvider, LocalWindowsExecutionProvider, LocalWindowsRemoteHostManager, RemoteHostRegistry, RemoteWinFormsClient, ScriptBuildRunner, SsisConnectionsService, SsisDeployCoordinator, SsisDiagnosticsService, SsisDiffService, SsisExecutionRouter, SsisExecutionService, SsisExtensionsService, SsisPluginsService, SsisPortabilityService, SsisRemoteExtensionEditorService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, createRoutedSsisHostTransport, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc, syncRemoteHostsToRouter } from './ssis-studio'
+import { GitDiffRunner, HybridExecutionCoordinator, LocalCrossPlatformExecutionProvider, LocalWindowsExecutionProvider, LocalWindowsRemoteHostManager, RemoteHostRegistry, RemoteWinFormsClient, ScriptBuildRunner, SsisConnectionsService, SsisDeployCoordinator, SsisDiagnosticsService, SsisDiffService, SsisExecutionRouter, SsisExecutionService, SsisExtensionsService, SsisPluginsService, SsisPortabilityService, SsisRemoteExtensionEditorService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, confirmSsisFileOverwrite, createRoutedSsisHostTransport, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc, syncRemoteHostsToRouter, type SsisOutsideChangeCheck, type SsisTrustRequest } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings, legacyIndexStoreFolder } from './backend/index-store'
@@ -667,6 +667,16 @@ async function askSsisOverwrite(path: string): Promise<'overwrite' | 'reload' | 
     buttons: ['Overwrite', 'Reload', 'Cancel'], defaultId: 2, cancelId: 2, noLink: true, signal
   }), { response: 2, checkboxChecked: false }, true)
   return response === 0 ? 'overwrite' : response === 1 ? 'reload' : 'cancel'
+}
+
+/** Before an SSIS folder leaves Restricted Mode. Cancel is the default: Enter or a second click may land on a dialog that has just opened. */
+async function askTrustFolder({ name, folder }: SsisTrustRequest): Promise<boolean> {
+  const { response } = await pageDialog((window, signal) => dialog.showMessageBox(window, {
+    type: 'warning', title: 'Trust Folder', message: `Do you trust the files in the folder of "${name}"?`,
+    detail: `${folder}\n\nTrusting it lets Varia build and run its packages, compile its C# scripts and test its connections. Trust a folder only if you know where its files come from.`,
+    buttons: ['Trust Folder', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal
+  }), { response: 1, checkboxChecked: false }, true)
+  return response === 0
 }
 
 /** Visual Studio's question about an open file another program changed; the "All" answers cover the rest of one check. */
@@ -1552,16 +1562,23 @@ app.whenReady().then(async () => {
     stateFilePath: join(app.getPath('userData'), 'ssis-local-remote-host.json'),
     smokeProfile
   })
+  const ssisFileChangePrompts = { overwrite: askSsisOverwrite, reload: askReload }
+  const outsideChanges: SsisOutsideChangeCheck = {
+    detect: async () => (await settings.load().catch(() => ({ values: settings.current() }))).values['environment.documents.detectExternalChanges'],
+    ask: packageId => confirmSsisFileOverwrite({ session: ssisStudioSession!, connections: ssisConnections, fileChangePrompts: ssisFileChangePrompts }, { packageId })
+  }
   const ssisRemoteExtensionEditor = new SsisRemoteExtensionEditorService({
     session: ssisStudioSession,
     trust: ssisTrust,
-    router: ssisExecutionRouter
+    router: ssisExecutionRouter,
+    outsideChanges
   })
   const ssisRemoteWinForms = new RemoteWinFormsClient({
     session: ssisStudioSession,
     trust: ssisTrust,
     router: ssisExecutionRouter,
     registry: remoteHostRegistry,
+    outsideChanges,
     onEvent: event => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-remote-winforms-event', event)
     }
@@ -1573,7 +1590,8 @@ app.whenReady().then(async () => {
     coordinator: winFormsCoordinator,
     hostSupported: () => ssisHost?.supported ?? false,
     router: ssisExecutionRouter,
-    remoteWinForms: ssisRemoteWinForms
+    remoteWinForms: ssisRemoteWinForms,
+    outsideChanges
   })
   void syncRemoteHostsToRouter(remoteHostRegistry, ssisExecutionRouter).catch(() => {})
   const routedSsisHost = createRoutedSsisHostTransport(ssisExecutionRouter)
@@ -1672,7 +1690,8 @@ app.whenReady().then(async () => {
     bundledSdkDir: ssisBundledSdkDir,
     hostMetadata: ssisHostMetadata,
     providerOfConnection: id => backend.providerOf(id),
-    fileChangePrompts: { overwrite: askSsisOverwrite, reload: askReload }
+    fileChangePrompts: ssisFileChangePrompts,
+    confirmTrust: askTrustFolder
   })
   ssisDeployCoordinator = deployCoordinator
   registerSsisScriptLangIpc({ ipcMain, trusted, host: ssisScriptEditorHost })

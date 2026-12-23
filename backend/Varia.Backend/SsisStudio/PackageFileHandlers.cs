@@ -44,14 +44,16 @@ internal sealed class CheckPackageFilesHandler(SsisStudioWorkspaceState state) :
             if (file.Known is null || file.Known.Count > MaxKnownPerFile)
                 throw new RequestException("INVALID_PARAMS", $"At most {MaxKnownPerFile} versions of a file can be checked.");
             foreach (var known in file.Known) SsisStudioLimits.RequireBounded(known, "known", SsisFileRevisions.Sha256HexChars);
-            states.Add(await CheckAsync(file, token).ConfigureAwait(false));
+            try { states.Add(await CheckAsync(file, token).ConfigureAwait(false)); }
+            // One file another program holds, or a link the path guard refuses, must not hide the other packages' answers.
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or SsisCoreException) { states.Add(new("unreadable")); }
         }
         return new SsisStudioCheckPackageFilesResult(states);
     }
 
     private async Task<SsisStudioPackageFileStateDto> CheckAsync(SsisStudioPackageFileDto file, CancellationToken token)
     {
-        // A workspace folder that is gone, or a drive that is offline, must not hide the other packages' answers.
+        // A workspace folder that is gone, or a drive that is offline.
         if (!Directory.Exists(file.RootPath)) return new("missing");
         var path = SsisPathGuard.ResolveContainedPath(SsisPathGuard.CanonicalizeRoot(file.RootPath), file.PackagePath);
         if (!path.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase) && !path.EndsWith(".conmgr", StringComparison.OrdinalIgnoreCase))

@@ -95,7 +95,7 @@ function ProjectCard({
       {locked && <span className="ssis-pill warn"><Icon name="lock" />Locked</span>}
       {project.state === 'unloaded' && <span className="ssis-pill neutral">Unloaded</span>}
       {loaded && !project.vaultUnlocked && <span className="ssis-pill info">Loaded</span>}
-      <span className="ssis-pill neutral">{formatTargetVersion(project.targetServerVersion)}</span>
+      <span className="ssis-pill neutral is-version">{formatTargetVersion(project.targetServerVersion)}</span>
     </div>
     <p className="ssis-project-card-meta" title={meta}>{meta}</p>
     {project.error && <p className="ssis-project-card-error">{project.error}</p>}

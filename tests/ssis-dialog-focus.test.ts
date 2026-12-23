@@ -159,17 +159,28 @@ describe('SSIS dialogs after a failed submit', () => {
     await unmount()
   })
 
-  it('New SSIS Package reports a changed name, so a stale failure can go', async () => {
+  it('New SSIS Package shows a failure in the line that names the file, and lets it go when the name changes', async () => {
     const { default: PackageNameModal } = await import('../src/renderer/src/ssis-studio/PackageNameModal')
-    const onNameChange = vi.fn()
-    const { type, unmount } = await mount(({ createElement }) => createElement(PackageNameModal, {
-      open: true, mode: 'create', projectName: 'OpsEtl', initialName: '', busy: false, error: 'A package with that name exists.', onSubmit: vi.fn(), onNameChange, onClose: vi.fn()
+    let fail: (message: string) => void = () => {}
+    const { act, type, unmount } = await mount(({ createElement, useState }) => createElement(function Dialog() {
+      const [error, setError] = useState('')
+      fail = setError
+      return createElement(PackageNameModal, {
+        open: true, mode: 'create', projectName: 'OpsEtl', initialName: '', busy: false, error, onSubmit: vi.fn(), onNameChange: () => setError(''), onClose: vi.fn()
+      })
     }))
-    // The file line keeps its place before anything is typed.
-    expect(document.querySelector('.ssis-field-hint')?.textContent).toBe('File: .dtsx')
-    await type(document.querySelector('input')!, 'Load')
-    expect(onNameChange).toHaveBeenCalledOnce()
-    expect(document.querySelector('.ssis-field-hint')?.textContent).toBe('File: Load.dtsx')
+    const input = document.querySelector('input')!, body = document.querySelector('.ssis-modal-body')!
+    const line = () => document.getElementById(input.getAttribute('aria-describedby')!)!.textContent
+    const parts = body.querySelectorAll('.ssis-form-field > *').length + body.children.length
+    expect(line()).toBe('File: .dtsx')
+    await act(async () => { fail('A package with that name exists.') })
+    expect(line()).toBe('A package with that name exists.')
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    // The message takes the line's place, which is two lines tall either way: the dialog keeps its height.
+    expect(body.querySelectorAll('.ssis-form-field > *').length + body.children.length).toBe(parts)
+    await type(input, 'Load')
+    expect(line()).toBe('File: Load.dtsx')
+    expect(input.hasAttribute('aria-invalid')).toBe(false)
     await unmount()
   })
 })

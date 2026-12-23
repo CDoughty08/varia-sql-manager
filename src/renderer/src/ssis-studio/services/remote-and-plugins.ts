@@ -6,6 +6,7 @@ import type {
   SsisPluginsRemoveInput,
   SsisPluginsSnapshot
 } from '../../../../shared/ssis-studio/plugins'
+import { ssisNotSavedMessage } from '../../../../shared/ssis-studio/package-files'
 import type { SsisRemoteWinFormsMode } from '../../../../shared/ssis-studio/portability'
 import type {
   SsisRemoteExtApplyInput,
@@ -59,7 +60,9 @@ export class SsisRemoteAndPluginsController {
         message: 'Native Windows WinForms editor bridge is unavailable in this session.'
       }
     }
-    return unwrap(await ssis.openWinFormsEditor(input))
+    const result = unwrap(await ssis.openWinFormsEditor(input))
+    if (result.supported && result.outsideChange === 'reload') this.host.reloadPackage(input.packageId)
+    return result
   }
 
   async bringWinFormsToFront(): Promise<SsisWinFormsBringToFrontResult> {
@@ -290,6 +293,14 @@ export class SsisRemoteAndPluginsController {
         }
       })
     }
+    if (res.outsideChange) {
+      if (res.outsideChange === 'reload') {
+        // The dialog still shows the values of the version that is gone.
+        this.closeRemoteExtensionEditor()
+        this.host.reloadPackage(active.input.packageId)
+      }
+      return { ok: false, message: ssisNotSavedMessage, diagnostics: [] }
+    }
     return { ok: res.apply.ok, message: res.apply.message, diagnostics: res.apply.diagnostics }
   }
 
@@ -380,6 +391,7 @@ export class SsisRemoteAndPluginsController {
             }
           })
         }
+        if (res.outsideChange === 'reload') this.host.reloadPackage(origin.input.packageId)
         const live = this.host.getSnapshot().remoteWinFormsSession
         if (live && live.sessionId === sessionId) {
           this.host.patch({

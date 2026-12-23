@@ -138,6 +138,7 @@ export function StandalonePackageRow({
     data-ssis-node-kind="package"
     data-ssis-package-id={pkg.id}
     data-ssis-relative-path={pkg.relativePath}
+    title={`${pkg.relativePath}${pkg.hasLayoutSidecar ? '\nIts layout is saved in .varia' : ''}`}
     onClick={() => onSelectNode(key)}
     onDoubleClick={() => onOpenPackage?.({ id: pkg.id, name: pkg.name })}
   >
@@ -145,7 +146,7 @@ export function StandalonePackageRow({
     <span className="ssis-tree-tw" aria-hidden="true" />
     <span className="ssis-tree-ico" aria-hidden="true"><Icon name="ssis-package" /></span>
     <span className="ssis-tree-lbl">{pkg.name}</span>
-    {pkg.hasLayoutSidecar && <span className="ssis-tree-tag">.varia</span>}
+    {pkg.hasLayoutSidecar && <span className="ssis-tree-tag is-layout">.varia</span>}
   </div>
 }
 
@@ -378,7 +379,7 @@ export function ProjectTreeGroup({
             data-ssis-package-id={pkg.id}
             data-ssis-package-entry-point={pkg.entryPoint ? 'true' : 'false'}
             data-ssis-relative-path={pkg.relativePath}
-            title={`${pkg.relativePath} (${pkg.executableCount} executables)`}
+            title={`${pkg.relativePath} (${pkg.executableCount} executables)${pkg.hasLayoutSidecar ? '\nIts layout is saved in .varia' : ''}`}
             onClick={() => onSelectNode(key)}
             onDoubleClick={() => onOpenPackage?.({ id: pkg.id, name: pkg.name, projectId: project.id })}
           >
@@ -387,7 +388,7 @@ export function ProjectTreeGroup({
             <span className="ssis-tree-ico" aria-hidden="true"><Icon name="ssis-package" /></span>
             <span className="ssis-tree-lbl">{pkg.name}</span>
             {pkg.entryPoint && <span className="ssis-tree-tag">Entry</span>}
-            {pkg.hasLayoutSidecar && <span className="ssis-tree-tag">.varia</span>}
+            {pkg.hasLayoutSidecar && <span className="ssis-tree-tag is-layout">.varia</span>}
           </div>
         })}
       </>}

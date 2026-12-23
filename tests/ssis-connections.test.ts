@@ -23,6 +23,7 @@ import {
   ssisSaveConnectionSchema,
   ssisTestConnectionSchema
 } from '../src/shared/ssis-studio/connection-schemas'
+import type { SsisSaveConnectionManagerInput } from '../src/shared/ssis-studio/connections'
 import { registerExpressionEditorHook } from '../src/shared/ssis-studio/expression-hook'
 import { SsisConnectionsService } from '../src/main/ssis-studio/connections'
 import type { SsisBackendClient } from '../src/main/ssis-studio/session'
@@ -562,6 +563,30 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     await act(async () => { testBtn.click() })
     expect(onTest).toHaveBeenCalledTimes(1)
     expect(host.textContent).toContain('Connected.')
+  })
+
+  it.each([
+    ['the project connection it was opened with', 0, 'project', undefined, 'version'],
+    ['the package connection it was opened with', 1, 'package', undefined, 'version'],
+    ['a connection moved to another scope', 0, 'package', undefined, undefined],
+    ['a connection moved to another package', 1, 'package', 'other', undefined]
+  ] as const)('saves %s on the file version it was read from, if that is still its file', async (_case, index, scope, otherPackage, baseSha256) => {
+    const onSave = vi.fn(async (_input: SsisSaveConnectionManagerInput) => {})
+    const project = { ...sampleProject, packages: [...sampleProject.packages, { ...sampleProject.packages[0]!, id: 'other', name: 'Other.dtsx' }] }
+    const host = mount(createElement(ConnectionManagerEditor, {
+      mode: 'edit', project, initialConnection: { ...sampleConnections[index]!, fileSha256: 'version' }, trusted: true, onSave,
+      onTest: vi.fn(async (): Promise<SsisTestConnectionResult> => ({ ok: true, status: 'succeeded', engine: 'sqlclient', elapsedMs: 1, message: '' })), onClose: () => {}
+    }))
+    const choose = (selector: string, value: string) => act(async () => {
+      const select = host.querySelector<HTMLSelectElement>(selector)!
+      select.value = value
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    if (sampleConnections[index]!.scope !== scope) await choose('#ssis-cm-scope', scope)
+    if (otherPackage) await choose('#ssis-cm-package', otherPackage)
+    await act(async () => { host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    expect(onSave).toHaveBeenCalledOnce()
+    expect(onSave.mock.calls[0]![0].baseSha256).toBe(baseSha256)
   })
 
   it('switches workspace cleanly from SSIS Studio to SQL Workbench and emits sanitized bridge plan on openInSqlWorkbench', async () => {

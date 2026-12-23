@@ -372,19 +372,30 @@ describe('PR 3 SSIS Audit Main/Execution/Security Regression Suite', () => {
       expect(store.getBuffer('run-1', 'dv-2')).toBeUndefined()
     })
 
-    it('trusts a folder only after main has asked, and does not ask about one already trusted', async () => {
+    it('asks about trust in the window the user is in, and takes a dialog a reload closed as Cancel', async () => {
+    const main = await readFile('src/main/index.ts', 'utf8')
+    const ask = main.slice(main.indexOf('async function askTrustFolder'), main.indexOf('async function askReload'))
+    expect(ask).toContain('pageDialog((window, signal) => dialog.showMessageBox(window, {')
+    expect(ask).toContain("buttons: ['Trust Folder', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal")
+    expect(ask).toContain('{ response: 1, checkboxChecked: false }, true)')
+    expect(main).toContain('confirmTrust: askTrustFolder')
+  })
+
+  it('trusts a folder only after main has asked, and does not ask about one already trusted', async () => {
       const { ipcMain, invoke } = makeIpcHarness()
       let trustedFolder = false
       let answer = false
-      const trustWorkspace = vi.fn(async () => { trustedFolder = true; return { kind: 'solution', trusted: true } })
-      const confirmTrust = vi.fn(async () => answer)
+      let active = '/work/contoso'
+      const trustWorkspace = vi.fn(async (_folder: string) => { trustedFolder = true; return { kind: 'solution', trusted: true } })
+      // Another solution becomes the active one while the question is open.
+      const confirmTrust = vi.fn(async () => { if (answer) active = '/work/other'; return answer })
       registerSsisStudioIpc({
         ipcMain,
         trusted: () => true,
         getWindow: () => null,
         confirmTrust,
         session: {
-          trustTarget: async () => ({ name: 'Contoso', folder: '/work/contoso', trusted: trustedFolder }),
+          trustTarget: async () => ({ name: 'Contoso', folder: active, trusted: trustedFolder }),
           getWorkspace: async () => ({ kind: 'solution', trusted: trustedFolder }),
           trustWorkspace
         } as unknown as SsisStudioSessionService
@@ -397,6 +408,7 @@ describe('PR 3 SSIS Audit Main/Execution/Security Regression Suite', () => {
 
       answer = true
       expect(await trust()).toMatchObject({ ok: true, value: { trusted: true } })
+      expect(trustWorkspace.mock.calls).toEqual([['/work/contoso']])
       await trust()
       expect(confirmTrust).toHaveBeenCalledTimes(2)
     })

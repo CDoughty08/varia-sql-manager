@@ -5,7 +5,7 @@ import type { QuickInputService } from '../quickinput/QuickInputService'
 import { getSsisCanvasController, triggerSsisDataViewerFind } from '../ssis-studio/canvas/canvas-registry'
 import type { SsisDocumentService } from '../ssis-studio/SsisDocumentService'
 import type { SsisStudioService } from '../ssis-studio/SsisStudioService'
-import { activeWorkspacesFromSnapshot, allProjectsOf, sharedScriptForNodeKey, sharedScriptOpenRequest } from '../ssis-studio/services/workspace-collection'
+import { activeWorkspacesFromSnapshot, allProjectsOf, librariesAvailable, sharedScriptForNodeKey, sharedScriptOpenRequest } from '../ssis-studio/services/workspace-collection'
 
 function projectIdFrom(args: CommandArgs | undefined, ssisStudio: SsisStudioService): string | undefined {
   const target = ssisExplorerOf(args)
@@ -49,6 +49,13 @@ function solutionIdFrom(args: CommandArgs | undefined, ssisStudio: SsisStudioSer
   if (target?.projectId) return ssisStudio.solutionForProject(target.projectId)?.solutionId
   if (target?.packageId) return ssisStudio.solutionForPackage(target.packageId)?.solutionId
   return ssisStudio.getSnapshot().activeSolutionId ?? ssisStudio.getSnapshot().workspace.solutionId
+}
+
+/** Whether the blueprint or Blueprints folder a menu was opened for can be used: its solution has a loaded project. */
+function blueprintsUsable(args: CommandArgs | undefined, ssisStudio: SsisStudioService): boolean {
+  const target = ssisExplorerOf(args)
+  const solution = target && ssisStudio.solutionById(target.rootId)
+  return !solution || librariesAvailable(solution)
 }
 
 /** The Solution Explorer key of the script a menu was opened for; undefined when no loaded project can open it. */
@@ -457,9 +464,9 @@ export function ssisStudioContribution({
       }
     }),
     commands.register('ssisStudio.insertBlueprint', {
-      when: () => {
+      when: args => {
         const ctrl = getSsisCanvasController()
-        return !!ctrl?.insertBlueprint && !ctrl.isEventHandlerScope?.()
+        return !!ctrl?.insertBlueprint && !ctrl.isEventHandlerScope?.() && blueprintsUsable(args, ssisStudio)
       },
       run: args => {
         const name = ssisExplorerOf(args)?.blueprintName
@@ -467,6 +474,7 @@ export function ssisStudioContribution({
       }
     }),
     commands.register('ssisStudio.deleteBlueprint', {
+      when: args => blueprintsUsable(args, ssisStudio),
       run: args => {
         const name = ssisExplorerOf(args)?.blueprintName
         const solutionId = solutionIdFrom(args, ssisStudio)
@@ -842,6 +850,7 @@ export function ssisStudioContribution({
     }),
     // SSIS Studio Opt-in Blueprint Update Check & Semantic Diff Preview (PR 8D)
     commands.register('ssisStudio.checkBlueprintUpdates', {
+      when: args => blueprintsUsable(args, ssisStudio),
       run: args => {
         const target = ssisExplorerOf(args)
         const solId = target ? solutionIdFrom(args, ssisStudio) : undefined

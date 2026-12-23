@@ -895,17 +895,19 @@ internal static class SsisStudioChecks
 
             async Task<T> Send<T>(string method, object args) =>
                 (T)await dispatcher.DispatchAsync(method, JsonSerializer.SerializeToElement(args, args.GetType(), json), json, CancellationToken.None);
-            async Task<string> Refusal(string method, object args)
+            async Task<string> Refusal(string method, object args, string? file = null)
             {
-                var before = File.ReadAllBytes(pkgPath);
+                file ??= pkgPath;
+                var before = File.ReadAllBytes(file);
                 try { await Send<object>(method, args); return "saved"; }
-                catch (RequestException error) { return File.ReadAllBytes(pkgPath).SequenceEqual(before) ? error.Code : "changed the file"; }
+                catch (RequestException error) { return File.ReadAllBytes(file).SequenceEqual(before) ? error.Code : "changed the file"; }
             }
 
             var graph = await Send<SsisStudioLoadPackageGraphResult>("ssisStudio.loadPackageGraph", new SsisStudioLoadPackageGraphArgs(tempDir, pkgPath));
             var variables = await Send<SsisStudioPackageVariablesResult>("ssisStudio.getPackageVariables", new { solutionSessionId = "s", rootPath = tempDir, packagePath = pkgPath });
             var opened = graph.FileSha256;
-            check(opened is { Length: 64 } && variables.FileSha256 == opened, "loads of a package return the version they read");
+            var native = await Send<SsisStudioReadPackageXmlResult>("ssisStudio.readPackageXml", new SsisStudioReadPackageXmlArgs(tempDir, pkgPath));
+            check(opened is { Length: 64 } && variables.FileSha256 == opened && native.FileSha256 == opened, "loads of a package return the version they read");
 
             object Graph(string? version) => new SsisStudioSavePackageGraphArgs(tempDir, pkgPath, graph.Executables, graph.PrecedenceConstraints, graph.EventHandlers, BaseSha256: version);
             object Variables(string? version) => new { solutionSessionId = "s", rootPath = tempDir, packagePath = pkgPath, variables = Array.Empty<object>(), baseSha256 = version };
@@ -917,10 +919,11 @@ internal static class SsisStudioChecks
                 originalDtsId = "{50000000-0000-0000-0000-000000000011}", name = "Files", creationName = "FILE", delayValidation = false, retainSameConnection = false,
                 connectionString = "data", propertyExpressions = Array.Empty<object>(), baseSha256 = version
             };
+            object NativeEditor(string? version) => new SsisStudioApplyPackageXmlArgs(tempDir, pkgPath, PackageXml: native.PackageXml, CleanGitMode: native.CleanGitMode, BaseSha256: version);
             var saves = new (string Method, Func<string?, object> Args)[]
             {
                 ("ssisStudio.savePackageGraph", Graph), ("ssisStudio.savePackageVariables", Variables), ("ssisStudio.savePackageProperties", Properties),
-                ("ssisStudio.saveDataFlow", DataFlow), ("ssisStudio.saveConnection", Connection)
+                ("ssisStudio.saveDataFlow", DataFlow), ("ssisStudio.saveConnection", Connection), ("ssisStudio.applyPackageXml", NativeEditor)
             };
 
             var saved = await Send<SsisStudioSavePackageGraphResult>("ssisStudio.savePackageGraph", Graph(opened));
@@ -947,8 +950,39 @@ internal static class SsisStudioChecks
                 "after an overwrite the replaced version counts as known, and the one before the outside change does not");
             check(await Refusal("ssisStudio.savePackageGraph", Graph(null)) == "saved", "a save that names no version is not checked");
 
+            // A file that cannot be read says so for itself; the others keep their answers.
+            var heldPath = Path.Combine(tempDir, "Held.dtsx");
+            File.WriteAllText(heldPath, dtsx, new System.Text.UTF8Encoding(false));
+            Directory.CreateDirectory(Path.Combine(tempDir, "Folder.dtsx"));
+            using (File.Open(heldPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                var mixed = await Send<SsisStudioCheckPackageFilesResult>("ssisStudio.checkPackageFiles", new SsisStudioCheckPackageFilesArgs(
+                    [new(tempDir, heldPath, [latest]), new(tempDir, "Folder.dtsx", [latest]), new(tempDir, "../Elsewhere.dtsx", [latest]), new(tempDir, pkgPath, [latest])]));
+                var states = mixed.Files.ConvertAll(file => file.State);
+                // Only Windows keeps other readers out of an open file.
+                check((!OperatingSystem.IsWindows() || states[0] == "unreadable") && states[1] == "unreadable" && states[2] == "unreadable" && states[3] == "changed",
+                    $"files that cannot be read do not hide a change to another one (got {string.Join(", ", states)})");
+            }
+
             File.Delete(pkgPath);
             check((await State(latest)).State == "missing", "a deleted package is reported as missing");
+
+            // Connection managers of a project: one in its own .conmgr file, one inside a package.
+            var project = await Send<SsisStudioCreateProjectResult>("ssisStudio.createProject", new SsisStudioCreateProjectArgs(
+                tempDir, "Outside", "Project", "SQLServer2022", "DontSaveSensitive", CleanGitMode: true, SolutionName: "Outside"));
+            foreach (var (scope, file) in new[] { ("project", "Warehouse.conmgr"), ("package", "Package.dtsx") })
+            {
+                var path = Path.Combine(Path.GetDirectoryName(project.ProjectPath)!, file);
+                SsisStudioSaveConnectionArgs InProject(string connection, SsisStudioConnectionDetailDto? edited = null, string? version = null) => new(
+                    project.SolutionSessionId, tempDir, project.ProjectPath, project.ProjectGuid, scope, "Warehouse", "FILE", false, false, connection, [],
+                    PackageRelativePath: scope == "package" ? file : null, OriginalDtsId: edited?.DtsId, OriginalRelativePath: edited?.RelativePath, BaseSha256: version);
+                var added = (await Send<SsisStudioSaveConnectionResult>("ssisStudio.saveConnection", InProject("first"))).Connection;
+                check(added.FileSha256 == SsisFileRevisions.HashFile(path), $"a {scope} connection manager carries the version of {file}");
+                File.AppendAllText(path, "<!-- outside -->");
+                var refused = await Refusal("ssisStudio.saveConnection", InProject("second", added, added.FileSha256), path);
+                check(refused == "SSIS_FILE_CHANGED", $"a {scope} connection manager does not replace an outside change to {file} (got {refused})");
+                check(await Refusal("ssisStudio.saveConnection", InProject("second", added, SsisFileRevisions.HashFile(path)), path) == "saved", $"a {scope} connection manager replaces the version of {file} the user was asked about");
+            }
         }
         finally { try { Directory.Delete(tempDir, true); } catch { } }
     }

@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApiResult, ReloadAnswer } from '../src/shared/contracts'
+import { registerExpressionEditorHook } from '../src/shared/ssis-studio/expression-hook'
 import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
 import type { SsisCheckPackageFilesInput, SsisFileOverwriteAnswer, SsisPackageFileCheck } from '../src/shared/ssis-studio/package-files'
 import { checkSsisPackageFiles, confirmSsisFileOverwrite } from '../src/main/ssis-studio/package-files'
+import { savePackageXml } from '../src/main/ssis-studio/package-xml-save'
 import { SsisDocumentService } from '../src/renderer/src/ssis-studio/SsisDocumentService'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import { ControlFlowHistory } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
@@ -45,6 +47,7 @@ function studioOver(options: { detect?: boolean; autoReload?: boolean } = {}) {
       savePackageProperties: save('properties', { saved: true, packageName: 'Sales', dtsId: '{P}', refId: 'Package', properties, fileSha256: written }),
       saveConnection: save('connection', { ...connection, fileSha256: written }),
       savePackageLayout: vi.fn(async () => ({ ok: true, value: { saved: true } })), listConnections: vi.fn(async () => ({ ok: true, value: [connection] })),
+      openWinFormsEditor: async () => ({ ok: true, value: { supported: true, changed: false, cancelled: false, dialogResult: 'OK', outsideChange: 'reload' } }),
       getPackageVariables, confirmFileOverwrite, confirmPackageReload, checkPackageFiles
     }
   }
@@ -148,6 +151,28 @@ describe('saving over a change another program made', () => {
     await vi.waitFor(() => expect(h.documents.variables.fileVersion('pkg')).toBe(outside))
   })
 
+  // Solution Explorer lists a project connection manager under an id of its own; the tray uses the one of the listing.
+  it.each([['project', '3e8f1a05'], ['project', 'proj:{C}'], ['package', 'proj:{C}']])('drops the Properties edits to a %s connection manager selected as %s', async (scope, connectionId) => {
+    const h = studioOver()
+    const view = { ...h.connection, scope, ...(scope === 'package' ? { packageId: 'closed' } : {}) }
+    const key = h.draft(`conn:proj:${connectionId}`, { kind: 'connection', projectId: 'proj', connectionId, connectionName: 'Warehouse' }, view)
+    h.draft('conn:proj:other', { kind: 'connection', projectId: 'proj', connectionId: 'other', connectionName: 'Other' }, { ...h.connection, id: 'other' })
+    h.change(outside)
+    h.answerOverwrite('reload')
+    expect(await h.documents.properties.saveDraft(key)).toBe(false)
+    expect(h.dirty()).toEqual(['ssis-props:conn:proj:other'])
+    expect(h.documents.properties.draft(key)).toMatchObject({ dirty: false, saving: false })
+  })
+
+  it('checks a connection expression saved from the tray, and stays quiet when the user declines', async () => {
+    const h = studioOver()
+    cleanups.push(registerExpressionEditorHook(async () => ({ accepted: true, expression: '@[User::Server]' })))
+    h.change(outside)
+    await h.studio.editConnectionExpression(h.connection, 'ServerName', '')
+    expect(h.saves).toEqual([{ method: 'connection', baseSha256: opened }])
+    expect(h.studio.getSnapshot().error).toBe('')
+  })
+
   it('does not check while Tools › Options has detection off', async () => {
     const h = studioOver({ detect: false })
     h.open()
@@ -193,6 +218,36 @@ describe('checking open packages when the window gets focus', () => {
     expect(h.studio.getSnapshot().packageReloadSeqByPackage).toEqual({ clean: 1, one: 1, two: 1 })
   })
 
+  it('does not ask again about a reloaded package whose hidden tab has not read the file yet', async () => {
+    const h = studioOver()
+    for (const id of ['one', 'two']) h.open(id)
+    await h.documents.variables.load('proj', 'two', 'two.dtsx')
+    h.change(outside)
+    h.answerReload('yes', 'yes')
+    await h.documents.checkExternalChanges()
+    h.open('one') // Only the tab in front reads its package again.
+    await h.documents.checkExternalChanges()
+    await h.documents.checkExternalChanges()
+    expect(h.confirmPackageReload).toHaveBeenCalledTimes(2)
+  })
+
+  it('counts edits to a connection manager inside the package as unsaved changes to it', async () => {
+    const h = studioOver({ autoReload: true })
+    h.open('clean')
+    h.draft('conn:proj:proj:{C}', { kind: 'connection', projectId: 'proj', connectionId: 'proj:{C}', connectionName: 'Files' }, { ...h.connection, scope: 'package', packageId: 'clean' })
+    h.change(outside)
+    await h.documents.checkExternalChanges()
+    expect(h.confirmPackageReload.mock.calls).toEqual([[{ packageId: 'clean', dirty: true, more: false }]])
+    expect(h.dirty()).toEqual(['ssis-props:conn:proj:proj:{C}'])
+  })
+
+  it('checks more open packages than one request may name', async () => {
+    const h = studioOver()
+    const open = Array.from({ length: 257 }, (_, index) => ({ packageId: `p${index}`, name: `p${index}`, known: [opened] }))
+    await h.studio.checkExternalChanges(open, { autoReload: false, deleted: vi.fn() })
+    expect(h.checkPackageFiles.mock.calls.map(([input]) => input.packages.length)).toEqual([256, 1])
+  })
+
   it('reports a deleted package once and keeps its tab', async () => {
     const h = studioOver()
     h.open()
@@ -228,5 +283,36 @@ describe('main\'s side of the check', () => {
     expect(await confirmSsisFileOverwrite(deps, { projectId: 'proj', connectionManagerId: 'known' })).toEqual({ answer: 'overwrite', fileSha256: outside })
     expect(overwrite.mock.calls.map(([path]: string[]) => path!.replaceAll('\\', '/'))).toEqual(['C:/etl/pkg.dtsx', '/etl/Warehouse.conmgr'])
     expect(await confirmSsisFileOverwrite(deps, { projectId: 'proj', connectionManagerId: 'gone' })).toEqual({ answer: 'cancel' })
+    await expect(confirmSsisFileOverwrite({ ...deps, session: session([{ state: 'unreadable' }]) }, { packageId: 'pkg' })).rejects.toThrow('pkg.dtsx could not be read')
+    expect(overwrite).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['overwrite', 'reload', 'cancel'] as const)('asks before a native editor replaces an outside change, and answers %s', async answer => {
+    const bases: unknown[] = []
+    const invokeBackend = vi.fn(async (_method: string, params: { baseSha256?: string }) => {
+      bases.push(params.baseSha256)
+      if (params.baseSha256 && params.baseSha256 !== outside) throw Object.assign(new Error('changed'), { code: 'SSIS_FILE_CHANGED' })
+      return { saved: true, executableCount: 3, protectionLevel: 'DontSaveSensitive' }
+    })
+    const ask = vi.fn(async () => ({ answer, fileSha256: outside }))
+    const save = (detect: boolean) => savePackageXml(
+      { session: { invokeBackend, updatePackageMetadata: vi.fn() } as never, outsideChanges: { detect: async () => detect, ask } },
+      { packageId: 'pkg', canonicalRoot: '/etl', canonicalPath: '/etl/pkg.dtsx', relativePath: 'pkg.dtsx' } as never, '<x/>', { baseSha256: opened, cleanGitMode: true }
+    )
+    expect(await save(true)).toEqual(answer === 'overwrite' ? { executableCount: 3 } : { outsideChange: answer })
+    expect(ask).toHaveBeenCalledWith('pkg')
+    expect(bases.splice(0)).toEqual(answer === 'overwrite' ? [opened, outside] : [opened])
+    // Tools › Options has detection off.
+    expect(await save(false)).toEqual({ executableCount: 3 })
+    expect(bases).toEqual([undefined])
+    expect(ask).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads the package again when the user keeps the outside version over a native editor\'s changes', async () => {
+    const h = studioOver()
+    h.open()
+    await h.studio.openWinFormsEditor({ packageId: 'pkg', targetKind: 'task', taskName: 'Load', targetTypeLabel: 'Data Flow Task' })
+    expect(h.documents.packages.get('pkg')!.loaded).toBe(false)
+    expect(h.studio.getSnapshot().packageReloadSeqByPackage).toEqual({ pkg: 1 })
   })
 })

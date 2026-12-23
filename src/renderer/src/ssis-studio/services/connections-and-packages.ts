@@ -51,9 +51,9 @@ import type {
   SsisSaveProjectPropertiesInput,
   SsisSaveProjectPropertiesResult
 } from '../../../../shared/ssis-studio/properties'
-import { PackageChangeGuard } from './changed-files'
+import { PackageChangeGuard, SsisSaveDeclinedError } from './changed-files'
 import { unwrap, type SsisConnectionEditorState, type SsisServiceHost } from './types'
-import { activeWorkspacesFromSnapshot } from './workspace-collection'
+import { activeWorkspacesFromSnapshot, connectionViewFor } from './workspace-collection'
 
 /**
  * Handles package CRUD, package/dataflow graph persistence, connection manager operations,
@@ -71,6 +71,9 @@ export class SsisConnectionsAndPackagesController {
   }
 
   checkExternalChanges(...args: Parameters<PackageChangeGuard['check']>): Promise<void> { return this.changes.check(...args) }
+
+  /** The user kept another program's version of a package that a native editor also changed. */
+  reloadPackage(packageId: string): void { this.changes.reload(packageId) }
 
   async refreshProject(projectId: string): Promise<void> {
     const ssis = this.host.api.ssisStudio
@@ -188,20 +191,7 @@ export class SsisConnectionsAndPackagesController {
   }
 
   async resolveConnectionView(projectId: string, connectionSummaryId: string): Promise<SsisConnectionManagerView | undefined> {
-    const matchFromList = (list: readonly SsisConnectionManagerView[]): SsisConnectionManagerView | undefined => {
-      const direct = list.find(c => c.id === connectionSummaryId)
-      if (direct) return direct
-      const project = this.host.projectById(projectId)
-      const summary = project?.connectionManagers.find(c => c.id === connectionSummaryId)
-      if (!summary) return undefined
-      const relLower = summary.relativePath.replaceAll('\\', '/').toLowerCase()
-      return list.find(c =>
-        c.scope === 'project' && (
-          (c.relativePath && c.relativePath.replaceAll('\\', '/').toLowerCase() === relLower)
-          || c.name.toLowerCase() === summary.name.toLowerCase()
-        )
-      )
-    }
+    const matchFromList = (list: readonly SsisConnectionManagerView[]) => connectionViewFor(list, this.host.projectById(projectId), connectionSummaryId)
     const existing = this.host.getSnapshot().connectionsByProject[projectId]
     if (existing) {
       const found = matchFromList(existing)
@@ -412,10 +402,11 @@ export class SsisConnectionsAndPackagesController {
         retainSameConnection: conn.retainSameConnection,
         connectionString: conn.sanitizedConnectionString,
         secretSlotOwnerId: conn.secretSlotOwnerId,
-        propertyExpressions: nextExpressions
+        propertyExpressions: nextExpressions,
+        ...(conn.fileSha256 ? { baseSha256: conn.fileSha256 } : {})
       })
     } catch (error) {
-      if (!this.host.isDisposed()) {
+      if (!this.host.isDisposed() && !(error instanceof SsisSaveDeclinedError)) {
         this.host.patch({ error: error instanceof Error ? error.message : 'Failed to save connection expression.' })
       }
     }

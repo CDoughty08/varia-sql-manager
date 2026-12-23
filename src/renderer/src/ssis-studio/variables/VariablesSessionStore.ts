@@ -466,7 +466,8 @@ export class VariablesSessionStore implements Disposable {
 
   /** The file version the package's variables were read from or last wrote. */
   fileVersion(packageId: string): string | undefined {
-    return this.sessions.get(packageId)?.snapshot?.fileSha256
+    const session = this.sessions.get(packageId)
+    return session?.loaded ? session.snapshot?.fileSha256 : undefined
   }
 
   /** Reads the package's variables from disk again in place, losing unsaved edits. */
@@ -474,6 +475,8 @@ export class VariablesSessionStore implements Disposable {
     const session = this.sessions.get(packageId)
     if (!session || session.disposed) return
     session.dirty = false
+    // The version it was read from no longer counts, even if this read fails.
+    session.loaded = false
     this.syncDirty(session)
     await this.load(session.projectId, packageId, session.packageName, { force: true })
   }

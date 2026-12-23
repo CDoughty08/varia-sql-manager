@@ -76,7 +76,10 @@ export interface SsisStudioIpcDeps {
   readonly trusted: (event: IpcMainInvokeEvent) => boolean
   readonly getWindow: () => BrowserWindow | null
   readonly session: SsisStudioSessionService
-  /** Asks before a folder is trusted; the native question unless a test answers it. */
+  /**
+   * Asks before a folder leaves Restricted Mode. Main asks, so no click, menu item or renderer call trusts a folder
+   * alone; without it no folder can be trusted.
+   */
   readonly confirmTrust?: (request: SsisTrustRequest) => Promise<boolean>
   readonly connections?: SsisConnectionsService
   readonly winforms?: SsisWinFormsService
@@ -129,38 +132,12 @@ export async function promptExternalProjectAuthorization(
 }
 
 /**
- * Asks before a folder leaves Restricted Mode. Main asks, so no click, menu item or renderer call trusts a folder alone;
- * Cancel is the default because Enter or a second click may land on a dialog that has just opened.
- */
-export async function promptWorkspaceTrust(
-  getWindow: () => BrowserWindow | null,
-  request: Pick<SsisTrustRequest, 'name' | 'folder'>
-): Promise<boolean> {
-  const win = getWindow()
-  const options = {
-    type: 'warning' as const,
-    title: 'Trust Folder',
-    message: `Do you trust the files in the folder of "${request.name}"?`,
-    detail: `${request.folder}\n\nTrusting it lets Varia build and run its packages, compile its C# scripts and test its connections. Trust a folder only if you know where its files come from.`,
-    buttons: ['Trust Folder', 'Cancel'],
-    defaultId: 1,
-    cancelId: 1,
-    noLink: true
-  }
-  const { response } = win && !win.isDestroyed()
-    ? await dialog.showMessageBox(win, options)
-    : await dialog.showMessageBox(options)
-  return response === 0
-}
-
-/**
  * Modular registration seam for all `varia:ssis-studio-*` IPC channels.
  * Every channel verifies `trusted(event)` and validates inputs with strict zod schemas accepting opaque IDs only.
  */
 export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deployCoordinator: SsisDeployCoordinator } {
   const { ipcMain, trusted, getWindow, session } = deps
   const deployCoordinator = registerSsisStudioDeployIpc(deps)
-  const confirmTrust = deps.confirmTrust ?? (request => promptWorkspaceTrust(getWindow, request))
 
   const register = <T>(channel: string, action: (arg: unknown) => Promise<T> | T, fallback: string): void => {
     ipcMain.handle(channel, async (event, arg): Promise<ApiResult<T>> => {
@@ -311,8 +288,8 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
   register('varia:ssis-studio-trust-workspace', async arg => {
     const { projectId, solutionId } = ssisOptionalProjectIdSchema.parse(arg ?? {})
     const target = await session.trustTarget(projectId, solutionId)
-    if (!target.trusted && !await confirmTrust(target)) return session.getWorkspace()
-    return session.trustWorkspace(projectId, solutionId)
+    if (!target.trusted && !await deps.confirmTrust?.(target)) return session.getWorkspace()
+    return session.trustWorkspace(target.folder)
   }, 'Could not trust SSIS workspace folder.')
 
   register('varia:ssis-studio-revoke-trust', async arg => {

@@ -1,4 +1,5 @@
 import type { SsisBlueprintSummaryView } from '../../../../shared/ssis-studio/blueprints'
+import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisProjectSummary, SsisWorkspaceSnapshot } from '../../../../shared/ssis-studio/contracts'
 import type { SsisSharedScriptIndexEntry } from '../../../../shared/ssis-studio/scripts'
 import { emptySsisWorkspace, type SsisSolutionClosedEvent, type SsisStudioSnapshot } from './types'
@@ -12,15 +13,21 @@ export function solutionDisplayName(ws: Pick<SsisWorkspaceSnapshot, 'name' | 'al
   return alias || ws.name
 }
 
-/** How a shared script opens: through a project that uses it, else its solution's first loaded project; none when neither exists. */
+/** Whether a solution's shared scripts and blueprints can be listed and used: both are read through a loaded project. */
+export function librariesAvailable(ws: Pick<SsisWorkspaceSnapshot, 'projects'>): boolean {
+  return ws.projects.length === 0 || ws.projects.some(project => project.state === 'loaded')
+}
+
+/** How a shared script opens: through a loaded project that uses it, else its solution's first loaded one; undefined when none is loaded. */
 export function sharedScriptOpenRequest(ws: Pick<SsisWorkspaceSnapshot, 'projects'>, entry: SsisSharedScriptIndexEntry): {
   readonly projectId: string
   readonly sourcePath: string
   readonly scriptName: string
   readonly packageName?: string
 } | undefined {
-  const usage = entry.usages[0]
-  const projectId = usage?.projectId ?? ws.projects.find(p => p.state === 'loaded')?.id
+  const loaded = ws.projects.filter(p => p.state === 'loaded')
+  const usage = entry.usages.find(item => loaded.some(p => p.id === item.projectId))
+  const projectId = usage?.projectId ?? loaded[0]?.id
   if (!projectId) return undefined
   return { projectId, sourcePath: entry.sourcePath, scriptName: entry.name, ...(usage ? { packageName: usage.packageName } : {}) }
 }
@@ -168,6 +175,21 @@ export function projectByIdInWorkspaces(
     if (found) return found
   }
   return undefined
+}
+
+/** The listed connection manager for an id from the list itself or from Solution Explorer, whose project summary has its own ids. */
+export function connectionViewFor(
+  listed: readonly SsisConnectionManagerView[] | undefined,
+  project: Pick<SsisProjectSummary, 'connectionManagers'> | undefined,
+  connectionId: string
+): SsisConnectionManagerView | undefined {
+  const direct = listed?.find(view => view.id === connectionId)
+  const summary = direct ? undefined : project?.connectionManagers.find(item => item.id === connectionId)
+  if (!listed || !summary) return direct
+  const pathOf = (relativePath: string) => relativePath.replaceAll('\\', '/').toLowerCase()
+  const inProject = listed.filter(view => view.scope === 'project')
+  return inProject.find(view => view.relativePath && pathOf(view.relativePath) === pathOf(summary.relativePath))
+    ?? inProject.find(view => view.name.toLowerCase() === summary.name.toLowerCase())
 }
 
 export function activeProjectIdInSnapshot(snap: Pick<SsisStudioSnapshot, 'workspace' | 'workspaces' | 'selectedNodeKey'>): string | undefined {

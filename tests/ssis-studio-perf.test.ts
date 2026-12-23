@@ -221,6 +221,31 @@ describe('SSIS Studio large-project startup & load performance', () => {
     expect(svc.getSnapshot().connectionsLoading).toBe(false)
   })
 
+  it('keeps the last listed shared scripts and blueprints while every project is unloaded', async () => {
+    const { api, emitWorkspace, spies } = makeMockServiceApi()
+    // Main lists both through a loaded project, so it answers with nothing once there is none.
+    let loaded = true
+    spies.listSharedScripts.mockImplementation(async () => ({ ok: true as const, value: { sharedScripts: loaded ? [{ name: 'Hash' }] : [] } as never }))
+    spies.listBlueprints.mockImplementation(async () => ({ ok: true as const, value: { blueprints: loaded ? [{ name: 'Audit' }] : [] } as never }))
+    const svc = new SsisStudioService(api)
+    cleanups.push(() => svc.dispose())
+    await settle()
+    const opened = makeWorkspace()
+    spies.openSolutionDialog.mockResolvedValueOnce({ ok: true, value: opened })
+    await svc.openSolution()
+    await settle()
+    const shown = () => { const { sharedScripts, blueprints, sharedScriptsBySolution, blueprintsBySolution } = svc.getSnapshot(); return [sharedScripts, blueprints, ...Object.values(sharedScriptsBySolution), ...Object.values(blueprintsBySolution)].map(list => list.length) }
+    expect(shown()).toEqual([1, 1, 1, 1])
+
+    loaded = false
+    emitWorkspace({ ...opened, projects: [{ ...opened.projects[0]!, state: 'unloaded' }] })
+    await settle()
+    await svc.refreshBlueprints()
+    await svc.refreshSharedScripts()
+    expect(shown()).toEqual([1, 1, 1, 1])
+    expect(svc.getSnapshot().librariesLoading).toEqual([])
+  })
+
   it('deduplicates post-open refreshes when onWorkspaceChanged push and IPC return deliver the identical workspace', async () => {
     const { api, emitWorkspace, spies } = makeMockServiceApi()
     const svc = new SsisStudioService(api)

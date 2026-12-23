@@ -640,6 +640,19 @@ try {
   // Load / Unload project toggle.
   await salesCard.getByRole('button', { name: 'Unload', exact: true }).click()
   await expect(salesCard.getByText('Unloaded', { exact: true })).toBeVisible()
+  // At any width the page can have, a card names its project and keeps its badges inside.
+  for (const width of [360, 470, 640, 800]) {
+    await overview.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
+    const cards = await overview.locator('article').evaluateAll(items => items.map(card => {
+      const name = card.querySelector('strong'), edge = card.getBoundingClientRect().right
+      return { name: name.scrollWidth > name.clientWidth ? name.clientWidth : 70, outside: [...name.parentElement.children].filter(item => item.getBoundingClientRect().right > edge).length }
+    }))
+    for (const card of cards) {
+      expect(card.name, `project name at ${width} px`).toBeGreaterThanOrEqual(70)
+      expect(card.outside, `badges at ${width} px`).toBe(0)
+    }
+  }
+  await overview.evaluate(node => { node.style.removeProperty('width') })
   await salesCard.getByRole('button', { name: 'Load Project', exact: true }).click()
   await expect(salesCard.getByText('Loaded', { exact: true })).toBeVisible()
 
@@ -1083,6 +1096,9 @@ try {
   await page.keyboard.press('ControlOrMeta+s')
   await expect(cfToolbar.getByText('.dtsx Clean', { exact: true })).toBeVisible({ timeout: 15_000 })
   expect(await readFile(fixture.dtsxPath, 'utf8')).toContain('DTS:MaxErrorCount="8"')
+  // Saving gave the entry package its second tag; the tree still fits the pane at its narrowest.
+  await expect(explorerTree.getByRole('treeitem', { name: /LoadSales\.dtsx/ }).first()).toContainText('.varia')
+  expect((await ssisTreeFit(explorerTree, 200)).overflow).toBe(0)
   // Restore default MaximumErrorCount=1 cleanly so downstream diff/execution assertions see canonical baseline.
   await maxErrInput.fill('1')
   await maxErrInput.press('Enter')

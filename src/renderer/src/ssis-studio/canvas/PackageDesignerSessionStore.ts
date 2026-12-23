@@ -514,10 +514,10 @@ export class PackageDesignerSessionStore implements Disposable {
     return this.flushAllDirtyDataFlows(packageId)
   }
 
-  /** The file versions the package's designer and data flows were read from or last wrote. */
+  /** The file versions the package's designer and data flows were read from or last wrote; none while it waits to be read again. */
   fileVersions(packageId: string): readonly string[] {
     const session = this.sessions.get(packageId)
-    if (!session) return []
+    if (!session?.loaded) return []
     return [session.graphMeta?.fileSha256, ...[...session.dataFlows.values()].map(task => task.fileSha256)].filter(version => version !== undefined)
   }
 

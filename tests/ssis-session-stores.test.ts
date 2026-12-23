@@ -1146,6 +1146,8 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       expect(store.boundTarget?.packageId).toBe('pkg-1')
       // The name of a package other than the open one stands out and says why it stays.
       expect(first.host.querySelector('.ssis-dock-pkg-name.warn')).toBeNull()
+      // A pill in both states, so standing out does not push the toolbar aside.
+      expect(first.host.querySelector('.ssis-dock-pkg-name')?.className).toBe('ssis-pill ssis-dock-pkg-name')
 
       // Unmount VariablesDock -> drafts & dirty callback survive!
       first.unmount()

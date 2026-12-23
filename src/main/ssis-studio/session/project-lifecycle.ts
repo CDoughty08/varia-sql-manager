@@ -162,12 +162,9 @@ export class SsisProjectLifecycle {
     return { name: project ? project.record.name : solution!.name, folder, trusted: await this.host.deps.trust.isTrusted(folder) }
   }
 
-  async trustWorkspace(projectId?: string, solutionId?: string): Promise<SsisWorkspaceSnapshot> {
-    const root = projectId
-      ? requireProjectWithSolution(this.host.sessions, projectId).record.handle.canonicalRoot
-      : resolveSolutionById(this.host.sessions, this.host.getActiveSolutionId(), solutionId, solutionId !== undefined)?.canonicalRoot
-    if (!root) throw new Error('No SSIS workspace is currently open.')
-    await this.host.deps.trust.trust(root)
+  /** Trusts exactly the folder `trustTarget` named: which solution is active may have changed since the question. */
+  async trustWorkspace(folder: string): Promise<SsisWorkspaceSnapshot> {
+    await this.host.deps.trust.trust(folder)
     await this.refreshTrustStates()
     return this.host.emitWorkspaceChanged()
   }

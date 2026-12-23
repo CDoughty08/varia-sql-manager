@@ -336,6 +336,38 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     expect(studio.getSnapshot().error).toBe('The blueprint folder is read-only.')
   })
 
+  it('lists shared scripts and blueprints without a loaded project, with their actions disabled', () => {
+    const workspace = { ...libraryWorkspace, projects: libraryWorkspace.projects.map(project => ({ ...project, state: 'unloaded' as const })) }
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const insertBlueprint = vi.fn()
+    cleanups.push(() => { act(() => { root.unmount() }) }, registerSsisCanvasController({ packageId: 'pkg-1', insertBlueprint } as unknown as SsisCanvasCommandHandler, { activate: true }))
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: makeMockWorkbench() as unknown as Workbench,
+        children: createElement(SolutionExplorerPane, makeProps({ workspace, sharedScriptsBySolution: { 'sln-1': [sharedScript] }, blueprintsBySolution: { 'sln-1': [blueprint] } }))
+      }))
+    })
+    const libraryRows = [...host.querySelectorAll<HTMLElement>('.ssis-shared-scripts-group [role="treeitem"], .ssis-blueprints-group [role="treeitem"]')]
+    expect(libraryRows.map(row => row.querySelector('.ssis-tree-lbl')!.textContent)).toEqual(['Shared Scripts', 'AuditLogger', 'Blueprints', 'AuditStage'])
+    const buttons = libraryRows.flatMap(row => [...row.querySelectorAll('button')])
+    expect(buttons).toHaveLength(5)
+    expect(buttons.every(button => button.disabled && button.title === 'Load a project first.')).toBe(true)
+    act(() => { libraryRows[3]!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    expect(insertBlueprint).not.toHaveBeenCalled()
+
+    const studio = new SsisStudioService({ platform: 'win32', ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {} } } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    ;(studio as unknown as { publish(next: unknown): void }).publish({ ...studio.getSnapshot(), workspace, workspaces: [workspace], activeSolutionId: 'sln-1', sharedScriptsBySolution: { 'sln-1': [sharedScript] } })
+    const docs = new SsisDocumentService({ monaco: {} as never, ssisStudio: studio })
+    const commands = new CommandService()
+    const registered = ssisStudioContribution({ commands, ssisStudio: studio, ssisDocuments: docs })
+    cleanups.push(() => { registered.dispose(); docs.dispose(); studio.dispose() })
+    const row = (extra: Partial<SsisExplorerTarget>) => ({ target: { kind: 'ssisExplorer', nodeKind: 'blueprint', rootId: 'sln-1', blueprintName: 'AuditStage', ...extra } as SsisExplorerTarget })
+    for (const id of ['ssisStudio.insertBlueprint', 'ssisStudio.deleteBlueprint', 'ssisStudio.checkBlueprintUpdates'] as const) expect(commands.canRun(id, row({})), id).toBe(false)
+    expect(commands.canRun('ssisStudio.openScript', row({ nodeKind: 'script', blueprintName: undefined, relativePath: sharedScript.sourcePath }))).toBe(false)
+  })
+
   it('styles the filter strip and the Run bar with names no other surface uses, and gives rows the list focus outline', () => {
     const css = readFileSync('src/renderer/src/styles.css', 'utf8')
     // A result row of Find in Solution sizes itself to its two lines, and only the row paints its hover.

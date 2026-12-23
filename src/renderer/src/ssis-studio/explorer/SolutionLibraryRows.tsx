@@ -14,7 +14,8 @@ export function SharedScriptsSection({
   tabIndexFor,
   onSelectNode,
   onToggleNode,
-  onOpenSharedEntry
+  onOpenSharedEntry,
+  unavailable
 }: {
   readonly entries: readonly SsisSharedScriptIndexEntry[]
   readonly rootId?: string
@@ -26,6 +27,8 @@ export function SharedScriptsSection({
   readonly onSelectNode: (key: string) => void
   readonly onToggleNode: (key: string) => void
   readonly onOpenSharedEntry: (entry: SsisSharedScriptIndexEntry) => void
+  /** Why nothing here can be opened, when the solution has no loaded project. */
+  readonly unavailable?: string
 }) {
   const rowMenuRef = useRowMenuTarget()
   return <div className="ssis-tree-group ssis-shared-scripts-group" role="group">
@@ -79,7 +82,8 @@ export function SharedScriptsSection({
             <button
               type="button"
               className="ui-button icon-button"
-              title="Edit Script"
+              title={unavailable ?? 'Edit Script'}
+              disabled={unavailable !== undefined}
               aria-label={`Edit ${entry.name}`}
               onClick={ev => { ev.stopPropagation(); onOpenSharedEntry(entry) }}
             >
@@ -109,7 +113,8 @@ export function BlueprintsSection({
   onToggleNode,
   onInsertBlueprint,
   onDeleteBlueprint,
-  onCheckBlueprintUpdates
+  onCheckBlueprintUpdates,
+  unavailable
 }: {
   readonly blueprints: readonly SsisBlueprintSummaryView[]
   readonly rootId?: string
@@ -123,6 +128,8 @@ export function BlueprintsSection({
   readonly onInsertBlueprint: (bp: SsisBlueprintSummaryView) => void
   readonly onDeleteBlueprint: (name: string) => void
   readonly onCheckBlueprintUpdates: (filter?: { readonly packageId?: string; readonly blueprintName?: string }) => void
+  /** Why nothing here can be used, when the solution has no loaded project. */
+  readonly unavailable?: string
 }) {
   const rowMenuRef = useRowMenuTarget()
   return <div className="ssis-tree-group ssis-blueprints-group" role="group" aria-label="Blueprints">
@@ -153,7 +160,8 @@ export function BlueprintsSection({
           <button
             type="button"
             className="ui-button icon-button"
-            title="Check for Blueprint Updates…"
+            title={unavailable ?? 'Check for Blueprint Updates…'}
+            disabled={unavailable !== undefined}
             aria-label="Check for Blueprint Updates"
             onClick={ev => { ev.stopPropagation(); onCheckBlueprintUpdates() }}
           >
@@ -182,7 +190,7 @@ export function BlueprintsSection({
         data-ssis-blueprint-name={bp.name}
         title={`${bp.name} (v${bp.version}) · ${bp.kind === 'controlFlow' ? 'Control Flow' : 'Data Flow'} · ${bp.nodeCount} ${bp.nodeCount === 1 ? 'node' : 'nodes'}${slotTotal > 0 ? ` · ${slotTotal} ${slotTotal === 1 ? 'slot' : 'slots'}` : ''}${bp.description ? ` — ${bp.description}` : ''}`}
         onClick={() => onSelectNode(key)}
-        onDoubleClick={() => onInsertBlueprint(bp)}
+        onDoubleClick={() => { if (!unavailable) onInsertBlueprint(bp) }}
       >
         <TreeIndent depth={baseDepth + 1} />
         <span className="ssis-tree-tw" aria-hidden="true" />
@@ -195,7 +203,8 @@ export function BlueprintsSection({
             <button
               type="button"
               className="ui-button icon-button"
-              title={`Check for updates to ${bp.name}…`}
+              title={unavailable ?? `Check for updates to ${bp.name}…`}
+              disabled={unavailable !== undefined}
               aria-label={`Check updates for ${bp.name}`}
               onClick={ev => { ev.stopPropagation(); onCheckBlueprintUpdates({ blueprintName: bp.name }) }}
             >
@@ -204,7 +213,8 @@ export function BlueprintsSection({
             <button
               type="button"
               className="ui-button icon-button"
-              title={`Insert ${bp.name} into active canvas`}
+              title={unavailable ?? `Insert ${bp.name} into active canvas`}
+              disabled={unavailable !== undefined}
               aria-label={`Insert ${bp.name}`}
               onClick={ev => { ev.stopPropagation(); onInsertBlueprint(bp) }}
             >
@@ -214,7 +224,8 @@ export function BlueprintsSection({
               type="button"
               className="ui-button icon-button"
               aria-label={`Delete blueprint ${bp.name}`}
-              title={`Delete blueprint ${bp.name}`}
+              title={unavailable ?? `Delete blueprint ${bp.name}`}
+              disabled={unavailable !== undefined}
               onClick={ev => { ev.stopPropagation(); onDeleteBlueprint(bp.name) }}
             >
               <Icon name="trash" />

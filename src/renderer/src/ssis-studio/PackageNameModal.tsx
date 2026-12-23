@@ -136,15 +136,18 @@ export default function PackageNameModal({
             maxLength={128}
             placeholder="LoadCustomers"
             disabled={busy}
+            aria-invalid={displayError ? true : undefined}
+            aria-describedby={`${fieldId}-status`}
             onChange={event => {
               setValue(event.target.value)
               if (validationError) setValidationError('')
               onNameChange?.()
             }}
           />
-          <span className="ssis-field-hint">File: <code>{normalizedPreview || '.dtsx'}</code></span>
+          <span id={`${fieldId}-status`} className="ssis-field-hint is-status">
+            {displayError ? <span className="ssis-field-hint is-error" role="alert">{displayError}</span> : <>File: <code>{normalizedPreview || '.dtsx'}</code></>}
+          </span>
         </div>
-        {displayError && <p className="connect-error" role="alert">{displayError}</p>}
       </div>
       <div className="connection-footer dialog-footer">
         <span />

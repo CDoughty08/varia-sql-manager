@@ -728,6 +728,8 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
         id: docId,
         name: draft.label,
         ...(projectId ? { projectId } : {}),
+        // The target may name the connection by Solution Explorer's id for it; the value holds the listed one.
+        ...(draft.target.kind === 'connection' ? { connection: connectionOf(draft.value as SsisConnectionManagerView) } : {}),
         revision: rev
       }, () => this.saveDraft(key))
       this.dirtyDisposers.set(key, { revision: rev, dispose: () => disp.dispose() })
@@ -754,6 +756,10 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     const snap = this.getSnapshot()
     this.publish({ ...snap, draftsRev: snap.draftsRev + 1 })
   }
+}
+
+function connectionOf({ id, packageId }: SsisConnectionManagerView): NonNullable<SsisDirtyDocument['connection']> {
+  return { id, ...(packageId ? { packageId } : {}) }
 }
 
 function splitTargetKey(key: string): readonly [string, string] {

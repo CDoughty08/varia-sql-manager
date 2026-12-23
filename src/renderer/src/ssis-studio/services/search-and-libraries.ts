@@ -46,8 +46,9 @@ import type {
   SsisSolutionSearchResult,
   SsisSymbolKind
 } from '../../../../shared/ssis-studio/search'
+import type { ApiResult } from '../../../../shared/contracts'
 import { unwrap, type SsisServiceHost, type SsisStudioSnapshot } from './types'
-import { activeWorkspacesFromSnapshot, allProjectsOf, solutionKeyOf } from './workspace-collection'
+import { activeWorkspacesFromSnapshot, allProjectsOf, blueprintsForSolution, librariesAvailable, sharedScriptsForSolution, solutionKeyOf } from './workspace-collection'
 
 /** The lists that were read, by solution; a failed one is left out, so what is shown stays. */
 type LibraryLists<T> = Readonly<Record<string, readonly T[]>>
@@ -359,18 +360,27 @@ export class SsisSearchAndLibrariesController {
     return activeWorkspacesFromSnapshot(this.host.getSnapshot()).map(solutionKeyOf).filter(Boolean)
   }
 
-  private async listSharedScripts(ids: readonly string[]): Promise<LibraryLists<SsisSharedScriptIndexEntry>> {
-    const list = this.host.api.ssisStudio?.listSharedScripts
-    if (!list) return {}
-    const results = await Promise.all(ids.map(async id => ({ id, res: await list({ solutionId: id }).catch(() => null) })))
-    return Object.fromEntries(results.flatMap(({ id, res }) => res?.ok ? [[id, res.value.sharedScripts]] : []))
+  private listSharedScripts(ids: readonly string[]): Promise<LibraryLists<SsisSharedScriptIndexEntry>> {
+    return this.listLibrary(ids, this.host.api.ssisStudio?.listSharedScripts, value => value.sharedScripts)
   }
 
-  private async listBlueprints(ids: readonly string[]): Promise<LibraryLists<SsisBlueprintSummaryView>> {
-    const list = this.host.api.ssisStudio?.listBlueprints
+  private listBlueprints(ids: readonly string[]): Promise<LibraryLists<SsisBlueprintSummaryView>> {
+    return this.listLibrary(ids, this.host.api.ssisStudio?.listBlueprints, value => value.blueprints)
+  }
+
+  /** Leaves out a solution whose projects are all unloaded: it would list nothing, and the tree keeps what it last listed. */
+  private async listLibrary<R, T>(
+    ids: readonly string[],
+    list: ((input: { readonly solutionId: string }) => Promise<ApiResult<R>>) | undefined,
+    itemsOf: (value: R) => readonly T[]
+  ): Promise<LibraryLists<T>> {
     if (!list) return {}
-    const results = await Promise.all(ids.map(async id => ({ id, res: await list({ solutionId: id }).catch(() => null) })))
-    return Object.fromEntries(results.flatMap(({ id, res }) => res?.ok ? [[id, res.value.blueprints]] : []))
+    const available = (id: string) => {
+      const solution = this.host.solutionById(id)
+      return !solution || librariesAvailable(solution)
+    }
+    const results = await Promise.all(ids.filter(available).map(async id => ({ id, res: await list({ solutionId: id }).catch(() => null) })))
+    return Object.fromEntries(results.flatMap(({ id, res }) => res?.ok && available(id) ? [[id, itemsOf(res.value)]] : []))
   }
 
   private sharedScriptsPatch(ids: readonly string[], listed: LibraryLists<SsisSharedScriptIndexEntry>): Partial<SsisStudioSnapshot> {
@@ -394,7 +404,7 @@ export class SsisSearchAndLibrariesController {
     const listed = await this.listSharedScripts(ids)
     if (!this.host.isDisposed() && Object.keys(listed).length > 0) this.host.patch(this.sharedScriptsPatch(ids, listed))
     const latest = this.host.getSnapshot()
-    return solutionId && listed[solutionId] ? listed[solutionId] : latest.sharedScripts
+    return sharedScriptsForSolution(latest, solutionId)
   }
 
   async scanScriptContract(input: SsisScriptScanContractInput): Promise<SsisScriptScanContractView> {
@@ -428,7 +438,7 @@ export class SsisSearchAndLibrariesController {
     const listed = await this.listBlueprints(ids)
     if (!this.host.isDisposed() && Object.keys(listed).length > 0) this.host.patch(this.blueprintsPatch(ids, listed))
     const latest = this.host.getSnapshot()
-    return solutionId && listed[solutionId] ? listed[solutionId] : latest.blueprints
+    return blueprintsForSolution(latest, solutionId)
   }
 
   async getBlueprint(name: string, solutionId?: string): Promise<SsisBlueprintGetResult> {

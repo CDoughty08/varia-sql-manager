@@ -1,6 +1,7 @@
 // Shared contracts & strict zod schemas for Windows WinForms IDtsTaskUI / IDtsComponentUI hosting (PR 3C-2).
 import { z } from 'zod'
 import type { SsisHostTargetBandView } from './contracts.ts'
+import type { SsisOutsideChangeAnswer } from './package-files.ts'
 
 export const ssisWinFormsTargetKinds = ['task', 'component'] as const
 export type SsisWinFormsTargetKind = typeof ssisWinFormsTargetKinds[number]
@@ -51,6 +52,8 @@ export type SsisWinFormsOpenResult =
       readonly forced?: boolean
       readonly dialogResult: string
       readonly executableCount?: number
+      /** The editor's changes were not saved, because the user kept another program's version of the file. */
+      readonly outsideChange?: SsisOutsideChangeAnswer
       readonly warnings?: readonly string[]
       readonly errors?: readonly string[]
     }
@@ -102,6 +105,7 @@ export interface SsisStudioWinFormsMainMethods {
       readonly protectionLevel: string
       readonly cleanGitMode: boolean
       readonly packageXml: string
+      readonly fileSha256?: string
     }
   }
   'ssisStudio.applyPackageXml': {
@@ -115,6 +119,7 @@ export interface SsisStudioWinFormsMainMethods {
       readonly cleanGitMode?: boolean
       readonly allowUserKeyForLocalHost?: boolean
       readonly allowUserKeyForRemoteApp?: boolean
+      readonly baseSha256?: string
     }
     result: {
       readonly saved: boolean

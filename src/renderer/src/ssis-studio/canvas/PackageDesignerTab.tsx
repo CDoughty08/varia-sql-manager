@@ -11,6 +11,7 @@ import {
   type SsisPackageGraphDto,
   type SsisPrecedenceConstraintDto
 } from '../../../../shared/ssis-studio/graph'
+import { ssisNotSavedMessage } from '../../../../shared/ssis-studio/package-files'
 import type { SsisPropertyTarget } from '../../../../shared/ssis-studio/properties'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import { observeResize } from '../../core/windows'
@@ -2429,6 +2430,7 @@ export default function PackageDesignerTab({
         setWinFormsNotice('Windows SSIS host was force-closed. Package XML was left unchanged.')
         return
       }
+      if (result.outsideChange === 'cancel') setWinFormsNotice(ssisNotSavedMessage)
       if (result.changed) {
         await reloadPackageGraph()
         if (!mountedRef.current) return

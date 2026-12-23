@@ -9,7 +9,7 @@ import Skeleton from '../../kit/Skeleton'
 import type { SsisExplorerFolderKind, SsisExplorerTarget } from '../../menus/targets'
 import { useMenuTarget } from '../../menus/useMenuTarget'
 import { getSsisCanvasController } from '../canvas/canvas-registry'
-import { allProjectsOf, sharedScriptOpenRequest, solutionDisplayName } from '../services/workspace-collection'
+import { allProjectsOf, librariesAvailable, sharedScriptOpenRequest, solutionDisplayName } from '../services/workspace-collection'
 import type { SsisSolutionAppearanceTarget } from '../services/types'
 import { useOptionalConnectionAccent } from './solution-accent'
 import { buildFilteredSolutions, collectVisibleRowKeys } from './solution-tree-model'
@@ -460,6 +460,7 @@ export default function SolutionTree({
         const solExpanded = query ? true : (expanded[solKey] ?? true)
         const sharedKey = `folder:${sol.rootId}:shared-scripts`
         const bpKey = `folder:${sol.rootId}:blueprints`
+        const unavailable = librariesAvailable(sol.workspace) ? undefined : 'Load a project first.'
         const isSolActive = Boolean(activeSolutionId && sol.workspace.solutionId === activeSolutionId)
         return <div key={sol.rootId} className="ssis-sol-group" data-ssis-solution-group={sol.rootId} data-ssis-root-id={sol.rootId} role="group">
           <SolutionRootHeader
@@ -496,6 +497,7 @@ export default function SolutionTree({
               onSelectNode={onSelectNode}
               onToggleNode={toggleNode}
               onOpenSharedEntry={entry => handleOpenSharedEntry(sol.workspace, entry)}
+              unavailable={unavailable}
             />}
             {(sol.filteredBlueprints.length > 0 || (!query && sol.blueprints.length > 0)) && <BlueprintsSection
               blueprints={sol.filteredBlueprints}
@@ -510,6 +512,7 @@ export default function SolutionTree({
               onInsertBlueprint={handleInsertBlueprintEntry}
               onDeleteBlueprint={name => handleDeleteBlueprintEntry(name, sol.workspace.solutionId)}
               onCheckBlueprintUpdates={filterInput => handleCheckBlueprintUpdates(filterInput, sol.workspace.solutionId)}
+              unavailable={unavailable}
             />}
             {sol.standaloneMatches && sol.workspace.standalonePackage && <StandalonePackageRow
               pkg={sol.workspace.standalonePackage}

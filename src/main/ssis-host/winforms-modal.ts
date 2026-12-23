@@ -11,6 +11,7 @@ import type {
   SsisWinFormsOpenResult,
   SsisWinFormsTargetKind
 } from '../../shared/ssis-studio/winforms'
+import type { PackageXmlSaveResult } from '../ssis-studio/package-xml-save'
 import type { SsisHostRequestOptions } from './supervisor'
 
 /**
@@ -54,7 +55,7 @@ export interface WinFormsModalOpenParams {
   readonly allowUserKey?: boolean
   readonly packageXml: string
   /** Called ONLY when the user clicks OK in WinForms; routes updated XML to Varia.Ssis.Core canonical save. */
-  readonly applyUpdatedXml: (updatedXml: string) => Promise<{ readonly executableCount?: number }>
+  readonly applyUpdatedXml: (updatedXml: string) => Promise<PackageXmlSaveResult>
 }
 
 export interface WinFormsOwnerBounds {
@@ -296,10 +297,11 @@ export class WinFormsModalCoordinator {
       const applied = await params.applyUpdatedXml(outcome.updatedXml)
       return {
         supported: true,
-        changed: true,
+        changed: !applied.outsideChange,
         cancelled: false,
         dialogResult: outcome.dialogResult,
         ...(applied.executableCount !== undefined ? { executableCount: applied.executableCount } : {}),
+        ...(applied.outsideChange ? { outsideChange: applied.outsideChange } : {}),
         ...(outcome.warnings ? { warnings: outcome.warnings } : {}),
         ...(outcome.errors ? { errors: outcome.errors } : {})
       }

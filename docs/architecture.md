@@ -1151,10 +1151,12 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     editor keeps it with the state it adopted, and every save sends it back as `baseSha256`. The backend compares inside the
     file lock and refuses with `SSIS_FILE_CHANGED`; `SsisFileRevisions` (fed by `SsisAtomicFile`) lets editors that are only
     behind Varia's own writes through. In the renderer every such save goes through `saveUnlessChanged`; a new editor of a
-    package adds its version to `SsisDocumentService.checkExternalChanges` and reloads on `onDidReloadPackage`.
+    package adds its version to `SsisDocumentService.checkExternalChanges` and reloads on `onDidReloadPackage`. The native
+    Windows editors, whose package main holds, save only through `savePackageXml` (`src/main/ssis-studio/package-xml-save.ts`),
+    which asks the same question.
   - **Exact-root Workspace Trust & `safeStorage` project vault.** `SsisWorkspaceTrustStore` (`ssis-workspace-trust.json`)
     keys trust strictly by exact canonical `realpath` (never inherited by parent or external sibling folders) and honors
-    `profilePathsRefused(smokeProfile)`. Main asks before it trusts a folder (`promptWorkspaceTrust`), so no renderer call or
+    `profilePathsRefused(smokeProfile)`. Main asks before it trusts a folder (`askTrustFolder`) and trusts exactly the folder it named, so no renderer call or
     stray click trusts one alone. Newly opened workspaces default to Restricted Mode, blocking script builds, Test
     Connection, Metadata Refresh, `.ispac` build/deploy, local runs, and WinForms editors. `SsisProjectVault`
     (`ssis-project-passwords.json`, 0600, atomic, quarantined if corrupt) reuses `SecretCipher` (async `safeStorage`,

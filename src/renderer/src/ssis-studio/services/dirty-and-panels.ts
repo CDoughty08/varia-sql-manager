@@ -176,7 +176,7 @@ export class SsisDirtyAndPanelsController {
           if (scope instanceof Set && doc.projectId && scope.has(doc.projectId)) return true
           if (options?.packageIds) {
             for (const pkgId of options.packageIds) {
-              if (isPackageDirtyDoc(doc.id, pkgId)) return true
+              if (isPackageDirtyDoc(doc, pkgId)) return true
             }
           }
           return false

@@ -343,7 +343,7 @@ export class SsisStudioSessionService {
   unlockProject(input: SsisUnlockProjectInput): Promise<SsisUnlockProjectResult> { return this.projectLifecycle.unlockProject(input) }
   setStartupProject(projectId: string): Promise<SsisWorkspaceSnapshot> { return this.projectLifecycle.setStartupProject(projectId) }
   trustTarget(projectId?: string, solutionId?: string): Promise<SsisTrustRequest> { return this.projectLifecycle.trustTarget(projectId, solutionId) }
-  trustWorkspace(projectId?: string, solutionId?: string): Promise<SsisWorkspaceSnapshot> { return this.projectLifecycle.trustWorkspace(projectId, solutionId) }
+  trustWorkspace(folder: string): Promise<SsisWorkspaceSnapshot> { return this.projectLifecycle.trustWorkspace(folder) }
   revokeTrust(projectId?: string, solutionId?: string): Promise<SsisWorkspaceSnapshot> { return this.projectLifecycle.revokeTrust(projectId, solutionId) }
   listVault(): Promise<SsisVaultListResult> { return this.deps.vault.list() }
   forgetProjectPassword(entryId: string): Promise<SsisWorkspaceSnapshot> { return this.projectLifecycle.forgetProjectPassword(entryId) }

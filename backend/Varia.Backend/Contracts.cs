@@ -2624,7 +2624,7 @@ internal sealed record SsisStudioSavePackageGraphResult(
 /// <summary>The versions of one open package its editors hold, to compare with the file on disk.</summary>
 internal sealed record SsisStudioPackageFileDto(string RootPath, string PackagePath, List<string> Known);
 internal sealed record SsisStudioCheckPackageFilesArgs(List<SsisStudioPackageFileDto> Files);
-/// <summary><c>State</c> is <c>unchanged</c>, <c>changed</c> (outside Varia) or <c>missing</c>.</summary>
+/// <summary><c>State</c> is <c>unchanged</c>, <c>changed</c> (outside Varia), <c>missing</c> or <c>unreadable</c>.</summary>
 internal sealed record SsisStudioPackageFileStateDto(string State, string? FileSha256 = null);
 internal sealed record SsisStudioCheckPackageFilesResult(List<SsisStudioPackageFileStateDto> Files);
 internal sealed record SsisStudioSavePackageLayoutArgs(string RootPath, string PackagePath, SsisStudioLayoutSidecarDto Layout);
@@ -2715,7 +2715,8 @@ internal sealed record SsisStudioReadPackageXmlResult(
     string PackageName,
     string ProtectionLevel,
     bool CleanGitMode,
-    string PackageXml);
+    string PackageXml,
+    string? FileSha256 = null);
 internal sealed record SsisStudioApplyPackageXmlArgs(
     string RootPath,
     string PackagePath,
@@ -2725,7 +2726,8 @@ internal sealed record SsisStudioApplyPackageXmlArgs(
     string? PackageXmlGzipBase64 = null,
     bool? CleanGitMode = null,
     bool AllowUserKeyForLocalHost = false,
-    bool AllowUserKeyForRemoteApp = false);
+    bool AllowUserKeyForRemoteApp = false,
+    string? BaseSha256 = null);
 internal sealed record SsisStudioApplyPackageXmlResult(
     bool Saved,
     int ExecutableCount,

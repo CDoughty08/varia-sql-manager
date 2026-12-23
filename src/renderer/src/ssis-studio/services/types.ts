@@ -308,6 +308,8 @@ export interface SsisServiceHost {
   detectExternalChanges(): boolean
   discardDirtyDocument(docId: string): void
   emitPackageReload(packageId: string): void
+  /** Reads a package again in every open editor, losing their unsaved edits to it. */
+  reloadPackage(packageId: string): void
   confirmDirty(scope?: string | ReadonlySet<string>, options?: { readonly commitDiscard?: boolean; readonly packageIds?: ReadonlySet<string> }): Promise<boolean>
   confirmDirtyDocs(docs: readonly SsisDirtyDocument[], options?: { readonly commitDiscard?: boolean }): Promise<boolean>
   confirmActiveExecutions(scope?: { readonly projectId?: string; readonly projectIds?: ReadonlySet<string>; readonly packageIds?: ReadonlySet<string> }): Promise<boolean>
