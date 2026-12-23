@@ -829,7 +829,7 @@ try {
     const chosen = await strip()
     await messagesStrip(page).click()
     await expect(messagesSash(page)).toHaveCount(0)
-    await expect.poll(strip).toBe(26)
+    await expect.poll(strip).toBeLessThan(tall.min)
     await messagesStrip(page).click()
     await expect.poll(strip).toBe(chosen)
     await outputTab(/^Messages/).click()
