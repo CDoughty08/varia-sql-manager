@@ -311,7 +311,7 @@ describe('SSIS Studio horizontal ResizableDock surfaces', () => {
     expect(dock.classList.contains('varia-split-dock')).toBe(true)
     expect(dock.style.height).toBe('286px')
 
-    pressKey(sash, 'ArrowUp', true) // +24 -> 340
+    pressKey(sash, 'ArrowUp', true) // +24 -> 310
     pressKey(sash, 'ArrowUp', true) // +24 -> 334
     expect(dock.style.height).toBe('334px')
     expect(localStorage.getItem('varia.split.ssis.pkg.outputDock')).toBe('334')
@@ -655,13 +655,13 @@ describe('SSIS Studio vertical rails, ScriptEditorTab, SemanticDiffView & scoped
     const inspectorSection = host.querySelector<HTMLElement>('section.ssis-diff-inspector-split[aria-label="Semantic changes and property inspector"]')!
     expect(inspectorSection).toBeTruthy()
     const treePane = inspectorSection.querySelector<HTMLElement>('.ssis-diff-tree-pane')!
-    expect(treePane.style.width).toBe('310px')
+    expect(treePane.style.width).toBe('340px')
 
     const treeSash = inspectorSection.querySelector<HTMLElement>('[role="separator"][aria-label="Resize Semantic changes tree"]')!
     expect(treeSash.getAttribute('aria-orientation')).toBe('vertical')
     pressKey(treeSash, 'ArrowRight', true)
-    expect(treePane.style.width).toBe('334px')
-    expect(localStorage.getItem('varia.split.ssis.diff.tree')).toBe('334')
+    expect(treePane.style.width).toBe('364px')
+    expect(localStorage.getItem('varia.split.ssis.diff.tree')).toBe('364')
   })
 
   it('Toolbox, DataFlowToolbox, ColumnLineagePanel, and PortabilityDrawer apply controlled width inline to their <aside>', () => {
@@ -698,7 +698,7 @@ describe('SSIS Studio vertical rails, ScriptEditorTab, SemanticDiffView & scoped
 })
 
 describe('Single-pass stacked bottom docks & dual rails via useFlexPanes', () => {
-  const dataViewerBounds: SplitSizeBounds = { defaultSize: 340, minSize: 160, maxSize: 760, minOtherSize: 160, maxShare: 0.72 }
+  const dataViewerBounds: SplitSizeBounds = { defaultSize: 310, minSize: 160, maxSize: 760, minOtherSize: 160, maxShare: 0.72 }
   const outputDockBounds: SplitSizeBounds = { defaultSize: 286, minSize: 140, maxSize: 720, minOtherSize: 160, maxShare: 0.72 }
   const connTrayBounds: SplitSizeBounds = { defaultSize: 158, minSize: 96, maxSize: 420, minOtherSize: 160, maxShare: 0.45 }
   const toolboxBounds: SplitSizeBounds = { defaultSize: 224, minSize: 168, maxSize: 420, minOtherSize: 280, maxShare: 0.4 }
