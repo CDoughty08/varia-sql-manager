@@ -9,6 +9,8 @@ import { SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/
 import { emptySsisWorkspace, initialSsisStudioSnapshot } from '../src/renderer/src/ssis-studio/services/types'
 import { panePackagePlace } from '../src/renderer/src/ssis-studio/properties/pane-package'
 
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
 const documents = [{ id: 'pkg:sales', packageId: 'sales' }, { id: 'pkg:demo', packageId: 'demo' }, { id: 'script:sales', packageId: 'sales' }, { id: 'overview' }]
 const main = (active: string, ids = ['overview', 'pkg:demo']) => ({ id: 'g1', documents: ids, active })
 const place = (groups: Parameters<typeof panePackagePlace>[2]['groups'], ownWindow = false, activeGroup = '') => panePackagePlace('sales', documents, { groups, activeGroup }, ownWindow)
