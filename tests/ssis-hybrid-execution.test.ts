@@ -896,7 +896,7 @@ describe('PR 8F-1 — Live Hybrid UI Badges (ExecutionOutputLog, ExecutionTimeli
     expect(badges).toContain('[Remote: WIN-ETL-01]')
 
     // Toggle to Flat mode and verify per-entry host-origin pills render too.
-    const flatBtn = Array.from(host.querySelectorAll('button[role="tab"]'))
+    const flatBtn = Array.from(host.querySelectorAll('button[role="radio"]'))
       .find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
     expect(flatBtn).toBeTruthy()
     act(() => { flatBtn.click() })

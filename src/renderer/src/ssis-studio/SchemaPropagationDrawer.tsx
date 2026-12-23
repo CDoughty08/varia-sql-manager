@@ -1,6 +1,6 @@
 // One-Click Downstream Schema Propagation review drawer for SSIS Studio Data Flow (PR 7A).
 // Zero inline <svg>, zero Unicode arrows/symbols (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import type {
   SsisSchemaPropagationChangeDto,
   SsisSchemaPropagationChangeKind,
@@ -8,6 +8,7 @@ import type {
   SsisSchemaPropagationSeverity
 } from '../../../shared/ssis-studio/dataflow'
 import ResizableDock from '../kit/ResizableDock'
+import Segmented from '../kit/Segmented'
 import Icon from '../Icon'
 
 export interface SchemaPropagationDrawerProps {
@@ -105,6 +106,7 @@ export default function SchemaPropagationDrawer({
   onFocusComponent
 }: SchemaPropagationDrawerProps) {
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => buildDefaultSelectedChangeIds(plan))
+  const filterId = useId()
   const [severityFilter, setSeverityFilter] = useState<'all' | SsisSchemaPropagationSeverity>('all')
   const [confirmHiddenApply, setConfirmHiddenApply] = useState(false)
 
@@ -294,40 +296,12 @@ export default function SchemaPropagationDrawer({
     </div>}
 
     <div className="ssis-prop-toolbar">
-      <div className="ssis-prop-filters" role="group" aria-label="Filter propagation changes by severity">
-        <button
-          type="button"
-          className={`ssis-prop-filter-btn${severityFilter === 'all' ? ' is-active' : ''}`}
-          aria-pressed={severityFilter === 'all'}
-          onClick={() => { setSeverityFilter('all'); setConfirmHiddenApply(false) }}
-        >
-          All ({plan.totalCount})
-        </button>
-        <button
-          type="button"
-          className={`ssis-prop-filter-btn${severityFilter === 'safe' ? ' is-active' : ''}`}
-          aria-pressed={severityFilter === 'safe'}
-          onClick={() => { setSeverityFilter('safe'); setConfirmHiddenApply(false) }}
-        >
-          Safe ({plan.safeCount})
-        </button>
-        <button
-          type="button"
-          className={`ssis-prop-filter-btn${severityFilter === 'warning' ? ' is-active' : ''}`}
-          aria-pressed={severityFilter === 'warning'}
-          onClick={() => { setSeverityFilter('warning'); setConfirmHiddenApply(false) }}
-        >
-          Warnings ({plan.warningCount})
-        </button>
-        <button
-          type="button"
-          className={`ssis-prop-filter-btn${severityFilter === 'breaking' ? ' is-active' : ''}`}
-          aria-pressed={severityFilter === 'breaking'}
-          onClick={() => { setSeverityFilter('breaking'); setConfirmHiddenApply(false) }}
-        >
-          Breaking ({plan.breakingCount})
-        </button>
-      </div>
+      <Segmented id={filterId} label="Filter propagation changes by severity" scroll value={severityFilter} segments={[
+        { value: 'all', label: `All (${plan.totalCount})` },
+        { value: 'safe', label: `Safe (${plan.safeCount})` },
+        { value: 'warning', label: `Warnings (${plan.warningCount})` },
+        { value: 'breaking', label: `Breaking (${plan.breakingCount})` }
+      ]} onChange={next => { setSeverityFilter(next as typeof severityFilter); setConfirmHiddenApply(false) }} />
 
       <div className="ssis-prop-bulk-actions">
         <button type="button" className="ssis-lineage-clear-link" onClick={selectSafeOnly}>

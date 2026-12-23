@@ -13,6 +13,7 @@ import { liveArgsSchemas } from '../src/shared/live/schema'
 import { liveProbes } from '../src/shared/live/catalog'
 import { limits } from '../src/shared/ipc/wire/protocol'
 import JobActivityMonitor from '../src/renderer/src/agent/JobActivityMonitor'
+import FleetJobActivity from '../src/renderer/src/agent/FleetJobActivity'
 import { AgentBulkResults } from '../src/renderer/src/agent/AgentBulkResults'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -777,6 +778,25 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     buttons.forEach(button => button.click())
     for (const handler of [activity, current, review]) expect(handler).toHaveBeenCalledTimes(1)
   })
+  it('keeps a Fleet tile plain at zero, and marks failures as every page does', async () => {
+    const fixture = workbenchFixture({ windowsClient: true })
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.fleetJobActivity.open()
+    const state = fixture.fleetJobActivity.getSnapshot(), id = fixture.documents.active!.id
+    const tones = async (count: number) => {
+      vi.spyOn(fixture.fleetJobActivity, 'getSnapshot').mockReturnValue({ ...state, kpis: { ...state.kpis, running: count, failed: count, disabled: count, serversWithIssues: 0 } })
+      const host = document.createElement('div'), root = createRoot(host)
+      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(FleetJobActivity, { documentId: id }) })) })
+      const tiles = Array.from(host.querySelectorAll('.agent-tiles .agent-tile')).slice(0, 3).map(tile => [tile.getAttribute('data-tone'), tile.querySelector('.tile')!.hasAttribute('data-failed')])
+      act(() => root.unmount())
+      return tiles
+    }
+    expect(await tones(0)).toEqual([[null, false], [null, false], [null, false]])
+    expect(await tones(2)).toEqual([['accent', false], ['error', true], ['muted', false]])
+    vi.restoreAllMocks()
+  })
   it('renders 4 KPI tiles without duplicate View chips, a single grouped toolbar with portal menus, and a split Last Run drawer', async () => {
     const fixture = workbenchFixture({ windowsClient: true })
     fixture.panes.set({ ...fixture.panes.getSnapshot(), editor: true })
@@ -800,6 +820,17 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     expect(host.querySelector('[role="group"][aria-label="View"]')).toBeNull()
     const tiles = Array.from(host.querySelectorAll<HTMLButtonElement>('.agent-tiles .agent-tile'))
     expect(tiles).toHaveLength(4)
+
+    // A zero is a plain number; only a count above zero takes its tile's colour, and a failed one the shared failure treatment.
+    const tones = () => Array.from(host.querySelectorAll('.agent-tiles .agent-tile'), tile => [tile.getAttribute('data-tone'), tile.querySelector('.tile')!.hasAttribute('data-failed')])
+    const count = (seq: number, metrics: number[]) => act(async () => {
+      handle.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.jobs.list', costMs: 1, effectiveIntervalMs: 5000, metrics }] } as never)
+    })
+    await count(1, [0, 0, 0, 0, 0])
+    expect(tones()).toEqual(tiles.map(() => [null, false]))
+    await count(2, [2, 2, 2, 2, 2])
+    expect(tones()).toEqual(agentJobTiles.map(tile => [tile.tone, tile.id === 'failed']))
+
     const toolbar = host.querySelector('[role="toolbar"][aria-label="Job actions"]')!
     expect(toolbar).not.toBeNull()
     expect(toolbar.textContent).toContain('Select a job')

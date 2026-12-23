@@ -10,6 +10,7 @@ import type {
 } from '../../../../shared/ssis-studio/dataflow'
 import Icon from '../../Icon'
 import SearchField from '../../kit/SearchField'
+import TabLabel from '../../kit/TabLabel'
 
 export interface ColumnLineagePanelProps {
   readonly taskKey?: string
@@ -138,22 +139,22 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
           type="button"
           role="tab"
           aria-selected={panelTab === 'lineage'}
-          className={`ssis-lineage-tab${panelTab === 'lineage' ? ' is-active' : ''}`}
+          className="page-tab"
           onClick={() => setPanelTab('lineage')}
         >
           <Icon name="type-hierarchy" />
-          <span>Column Lineage</span>
+          <TabLabel text="Column Lineage" />
           <span className="ssis-sub-tab-count">{Object.keys(tracesByLineageId).length}</span>
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={panelTab === 'diagnostics'}
-          className={`ssis-lineage-tab${panelTab === 'diagnostics' ? ' is-active' : ''}`}
+          className="page-tab"
           onClick={() => setPanelTab('diagnostics')}
         >
           <Icon name={errorCount > 0 ? 'error' : 'warning'} />
-          <span>Diagnostics</span>
+          <TabLabel text="Diagnostics" />
           {diagnostics.length > 0 && <span className={`ssis-sub-tab-count${errorCount > 0 ? ' is-err' : ''}`}>
             {diagnostics.length}
           </span>}

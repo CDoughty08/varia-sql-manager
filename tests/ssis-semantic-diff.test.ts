@@ -1172,7 +1172,7 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     expect(langSelect.value).toBe('googlesql')
 
     // Set changeFilter to 'added' (hiding TaskInB which is 'modified')
-    const addedPill = [...container.querySelectorAll<HTMLButtonElement>('.ssis-diff-filter-pill')].find(b => b.textContent === 'added')!
+    const addedPill = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === 'Added')!
     act(() => { addedPill.click() })
     expect(container.textContent).toContain('No semantic changes in this view.')
 
@@ -1188,12 +1188,12 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     expect(langSelectAfter.value).toBe('sql')
 
     // 3. Mode switch partitions state: switching to Branch vs Branch clears Working Tree diff; switching back restores it
-    const branchTab = [...container.querySelectorAll<HTMLButtonElement>('.ssis-diff-mode-btn')].find(b => b.textContent?.includes('Branch vs Branch'))!
+    const branchTab = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent?.includes('Branch vs Branch'))!
     act(() => { branchTab.click() })
     expect(container.textContent).not.toContain('FreshTaskInA')
-    expect(container.textContent).toContain('Select a changed SSIS file')
+    expect(container.textContent).toContain('No SSIS file selected')
 
-    const wtTab = [...container.querySelectorAll<HTMLButtonElement>('.ssis-diff-mode-btn')].find(b => b.textContent?.includes('Working Tree'))!
+    const wtTab = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent?.includes('Working Tree'))!
     act(() => { wtTab.click() })
     expect(container.textContent).toContain('FreshTaskInA')
   })
@@ -1266,7 +1266,7 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     }, { timeout: 10_000, interval: 25 })
 
     // Filter to 'added' only -> 'Modified Task' is filtered out
-    const addedPill = [...container.querySelectorAll<HTMLButtonElement>('.ssis-diff-filter-pill')].find(b => b.textContent === 'added')!
+    const addedPill = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === 'Added')!
     act(() => { addedPill.click() })
     expect(container.querySelector('.ssis-diff-detail-hdr strong')?.textContent).toBe('Added Task')
 

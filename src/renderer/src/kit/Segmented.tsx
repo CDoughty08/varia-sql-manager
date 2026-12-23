@@ -1,7 +1,13 @@
 import { useRef, type AriaAttributes, type KeyboardEvent } from 'react'
 import { scrollRow } from './Chip'
 
-export interface Segment { readonly value: string; readonly label: string; readonly title?: string }
+export interface Segment {
+  readonly value: string
+  readonly label: string
+  /** The spoken name, where the label is an abbreviation. */
+  readonly name?: string
+  readonly title?: string
+}
 /** Enums with this many values or fewer show as a segmented control; longer ones keep a list (Calm Pro's rule). */
 export const segmentedMaximum = 4
 
@@ -41,8 +47,9 @@ interface Props extends Pick<AriaAttributes, 'aria-describedby' | 'aria-invalid'
 
 /**
  * A short enum as one row of segments (a radio group): one tab stop, on the chosen value, and the arrow keys choose as
- * they move, as radio buttons do. The chosen segment is filled, outlined and bold, so the choice is not colour alone. A
- * value no segment has (one SQL Server reports that the list does not offer) leaves none chosen.
+ * they move, as radio buttons do. The chosen segment is filled, outlined and bold, so the choice is not colour alone; each
+ * keeps the room its bold label takes (`data-label`), so choosing one moves nothing beside it. A value no segment has (one
+ * SQL Server reports that the list does not offer) leaves none chosen.
  */
 export default function Segmented({ id, labelledBy, label, segments, value, onChange, onFocus, dataSetting, disabled, changed, scroll, ...aria }: Props) {
   const group = useRef<HTMLDivElement>(null)
@@ -57,7 +64,7 @@ export default function Segmented({ id, labelledBy, label, segments, value, onCh
     group.current?.querySelectorAll<HTMLElement>('[role="radio"]')[next]?.focus()
   }
   return <div ref={group} id={id} className={scroll ? 'segmented scroll' : 'segmented'} role="radiogroup" aria-labelledby={labelledBy} aria-label={label} aria-disabled={disabled || undefined} data-changed={changed || undefined} {...aria} onFocusCapture={onFocus} onKeyDown={keyDown} onWheel={scroll ? scrollRow : undefined}>
-    {segments.map((segment, index) => <button key={segment.value} type="button" role="radio" className="segmented-option" data-value={segment.value} title={segment.title} aria-checked={index === chosen} disabled={disabled}
+    {segments.map((segment, index) => <button key={segment.value} type="button" role="radio" className="segmented-option" data-value={segment.value} data-label={segment.label} aria-label={segment.name} title={segment.title} aria-checked={index === chosen} disabled={disabled}
       {...index === 0 && dataSetting ? { 'data-setting': dataSetting } : {}}
       tabIndex={index === (chosen < 0 ? 0 : chosen) ? 0 : -1} onClick={() => { if (segment.value !== value) onChange(segment.value) }}>{segment.label}</button>)}
   </div>

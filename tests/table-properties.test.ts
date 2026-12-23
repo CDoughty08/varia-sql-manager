@@ -508,6 +508,8 @@ describe('Table Properties unified inspector helpers and view', () => {
     const dirtyHtml = render()
     expect(dirtyHtml).toContain('Apply · 1')
     expect(dirtyHtml).toContain('(modified)')
+    // The header button says what it discards, with no shorter label of its own.
+    expect(dirtyHtml.match(/(?<=>)Discard[^<]*(?=<)/g)).toEqual(['Discard Changes'])
 
     // Permissions & RLS renders its 20-row grid at natural height (22 + 20 * 20 + 2 = 424px), never capped at 12 rows.
     fixture.tableProperties.selectTab(fixture.id, 'permissions')

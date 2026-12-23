@@ -19,6 +19,7 @@ import {
   saveSplitWidth,
   type SplitBounds
 } from '../kit/resizable-split'
+import TabLabel from '../kit/TabLabel'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import Icon from '../Icon'
 import type { Camera } from '../plans/geometry'
@@ -416,7 +417,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
         {([['targets', 'Steps'], ['last', 'Run'], ['live', 'Live run']] as const).map(([value, label]) => <button key={value} type="button" role="radio" className="segmented-option" data-show={value}
           aria-checked={shown === value} tabIndex={shown === value ? 0 : -1} disabled={value !== 'targets' && unsaved || value === 'live' && !running}
           title={value !== 'targets' && unsaved ? 'A new job has no runs to draw: save it first.' : value === 'live' && !running ? 'Live run shows while the job runs; it turns on by itself when the job starts.' : undefined}
-          onClick={() => service.setFlowOverlay(state.id, value)}>{value === 'live' && running && <Icon name="play" />}{label}</button>)}
+          onClick={() => service.setFlowOverlay(state.id, value)}>{value === 'live' && running && <Icon name="play" />}<TabLabel text={label} /></button>)}
       </span>
       <span className="visually-hidden" role="status">{showNotice}</span>
       {shown === 'last' && <RunPicker state={state} service={service} />}

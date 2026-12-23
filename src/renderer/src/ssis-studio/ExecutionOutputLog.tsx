@@ -2,7 +2,7 @@
 // Grouped/foldable task & iteration tree + Flat chronological mode + Auto-Scroll Follow lock + Click-to-Pan + Copy Output.
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts),
 // zero navigator.clipboard calls (uses window.varia.writeClipboardText via preload, tests/keyboard-lint.test.ts).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type {
   SsisExecutionLogEntry,
   SsisExecutionLogLevel,
@@ -18,6 +18,7 @@ import type { IconId } from '../../../shared/icons'
 import { observeResize, windowOf } from '../core/windows'
 import Icon from '../Icon'
 import SearchField from '../kit/SearchField'
+import Segmented from '../kit/Segmented'
 
 export type OutputFilter = 'all' | 'error' | 'warning' | 'info' | 'rows'
 export type OutputViewMode = 'grouped' | 'flat'
@@ -646,6 +647,7 @@ export default function ExecutionOutputLog({
   onCopyText,
   onClear
 }: ExecutionOutputLogProps) {
+  const modeId = useId()
   const [viewMode, setViewMode] = useState<OutputViewMode>(defaultViewMode)
   const [filter, setFilter] = useState<OutputFilter>('all')
   const [search, setSearch] = useState('')
@@ -898,30 +900,10 @@ export default function ExecutionOutputLog({
 
   return <div className="ssis-exec-log-view">
     <div className="ssis-exec-log-toolbar" role="toolbar" aria-label="Execution output controls">
-      <div className="ssis-exec-mode-group" role="tablist" aria-label="Output view mode">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={viewMode === 'grouped'}
-          className={`ssis-exec-mode-btn${viewMode === 'grouped' ? ' is-active' : ''}`}
-          title="Group streaming events by Executable / Task with status, duration, and row counts"
-          onClick={() => setViewMode('grouped')}
-        >
-          <Icon name="list-tree" />
-          <span>Grouped</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={viewMode === 'flat'}
-          className={`ssis-exec-mode-btn${viewMode === 'flat' ? ' is-active' : ''}`}
-          title="Show flat chronological event stream"
-          onClick={() => setViewMode('flat')}
-        >
-          <Icon name="list-flat" />
-          <span>Flat</span>
-        </button>
-      </div>
+      <Segmented id={modeId} label="Output view mode" value={viewMode} onChange={next => setViewMode(next as OutputViewMode)} segments={[
+        { value: 'grouped', label: 'Grouped', title: 'Group streaming events by Executable / Task with status, duration, and row counts' },
+        { value: 'flat', label: 'Flat', title: 'Show flat chronological event stream' }
+      ]} />
 
       {viewMode === 'grouped' && <>
         <button

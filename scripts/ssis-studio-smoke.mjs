@@ -1019,7 +1019,7 @@ try {
   await expect(propsPane.getByRole('combobox', { name: 'Inspected SSIS object', exact: true }).locator('option:checked')).toContainText('LoadSales (Package)')
   const maxErrInput = propsPane.getByRole('textbox', { name: 'MaximumErrorCount', exact: true })
   await expect(maxErrInput).toBeVisible()
-  await expect(propsPane.getByRole('button', { name: /^Modified\s+0$/ })).toBeVisible()
+  await expect(propsPane.getByRole('radio', { name: 'Modified 0', exact: true })).toBeVisible()
   if (process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR) {
     await dismissNotifications(page)
     await page.screenshot({ path: join(process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR, 'ssis-properties-package-dark.png') })
@@ -1211,10 +1211,10 @@ try {
   await expect(scriptSection.locator('.monaco-editor').first()).toBeVisible()
   // Wait for real Varia.Ssis.ScriptLangHost Roslyn diagnostics to settle with 0 errors.
   await expect(scriptSection.getByRole('status')).toHaveText('Roslyn: 0 errors', { timeout: 30000 })
-  // Switch to Tier B (modern .NET Proxy) and verify tier button pressed state & $Project::ProxyPath delivery pill.
-  const tierBBtn = scriptSection.getByRole('button', { name: `Tier B · ${variaScriptSdkDisplayName} Proxy` })
+  // Switch to Tier B (modern .NET Proxy) and verify the tier chosen & $Project::ProxyPath delivery pill.
+  const tierBBtn = scriptSection.getByRole('radio', { name: `Tier B · ${variaScriptSdkDisplayName} Proxy` })
   await tierBBtn.click()
-  await expect(tierBBtn).toHaveAttribute('aria-pressed', 'true')
+  await expect(tierBBtn).toHaveAttribute('aria-checked', 'true')
   await expect(scriptSection.getByRole('button', { name: /\$Project::ProxyPath/ })).toBeVisible()
   await scriptSection.getByRole('button', { name: 'Close Script Editor', exact: true }).click()
   console.log(`SSIS Studio smoke [8/12]: Inline Monaco C# Script Editor, Roslyn ScriptLangHost & Tier B ${variaScriptSdkDisplayName} verified.`)
@@ -1321,7 +1321,7 @@ try {
   await overview.getByRole('button', { name: /Git Diff/ }).click()
   const diffView = page.getByLabel('Semantic SSIS Git Diff')
   await expect(diffView).toBeVisible()
-  await diffView.getByRole('tablist', { name: 'Diff comparison mode' }).getByRole('tab', { name: 'Local File', exact: true }).click()
+  await diffView.getByRole('radiogroup', { name: 'Diff comparison mode' }).getByRole('radio', { name: 'Local File', exact: true }).click()
   await application.evaluate((_e, beforePath) => {
     globalThis.__ssisOpenQueue = [beforePath]
   }, fixture.beforeDtsxPath)

@@ -293,7 +293,7 @@ schedule sample. Parity with SSMS 2022 is recorded below (Parity with SSMS).
   and On failure › with SSMS's four actions and every other step, Add step after ›, Move up, Move down, Delete step (Delete on the graph, also ⌘⌫ on macOS); on macOS, whose
   native menus show no items built when they open, On success…, On failure… and Add step after… pick from the same lists). Dragging a
   ✓ or ✗ port onto a step sets Go to step; dropping it on empty space opens that action's list; released off the canvas, or without moving, it does nothing. Steps are reordered in List or with Move
-  up and Move down, never by dragging nodes. The wheel scrolls, Ctrl+wheel zooms, and the toolbar has the shared zoom group (out, the percentage back to 100%, in, Fit). A
+  up and Move down, never by dragging nodes. The wheel scrolls, Ctrl+wheel zooms, and the toolbar has the shared zoom group (out, the percentage back to 100%, in, Fit to view). A
   visually hidden tree of the steps, over their nodes, keeps focus and names each step with both actions, so the keyboard and screen
   readers have the whole graph; arrows move the selection, and the selection and a keyboard menu's step come into view by moving the graph, across and up or down. A pointer menu is
   the menu of the step under the pointer; empty canvas, an edge or a pill has none. Fit goes below 25 % when a long job needs it, and takes in the chips beside the lanes. Scrolled out of view (to History, say), the

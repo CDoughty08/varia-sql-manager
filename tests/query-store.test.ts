@@ -986,7 +986,9 @@ describe('Query Store Round 1 adversarial regressions (H4, H5, H6, M2, M5, M6, L
     })
     service.open('a', 'AppData')
     service.open('b', 'AppData')
-    expect(names).toEqual(['Query Store · sql-a / AppData', 'Query Store · Reporting / AppData'])
+    // The database leads: a tab cuts the end of a long name, and two databases of one server must still differ.
+    service.open('a', 'SalesArchive')
+    expect(names).toEqual(['AppData · sql-a - Query Store', 'AppData · Reporting - Query Store', 'SalesArchive · sql-a - Query Store'])
     service.dispose()
   })
 

@@ -15,6 +15,8 @@ interface Props {
   readonly tone?: TileTone
   /** What the tone says out loud, where the value is a count that crossed no threshold. */
   readonly toneText?: string
+  /** The value counts failures, so its figure is drawn in the error colour too. */
+  readonly failed?: boolean
   /** The sparkline or chart slot (L4's ChartView). */
   readonly children?: ReactNode
 }
@@ -29,12 +31,12 @@ export function tileName({ caption, value, unit, context, tone, toneText }: Omit
 }
 
 /** A count of failures is drawn as a problem only when there is one. */
-export const failureTone = (count: number | null | undefined): Pick<Props, 'tone' | 'toneText'> => count ? { tone: 'critical', toneText: 'needs attention' } : {}
+export const failureTone = (count: number | null | undefined): Pick<Props, 'tone' | 'toneText' | 'failed'> => count ? { tone: 'critical', toneText: 'needs attention', failed: true } : {}
 
 /** A metric tile: caption, headline value and unit, a context line and a chart slot, outlined in its tone past a threshold. */
 export default function Tile(props: Props) {
-  const { caption, value, unit, context, tone, children } = props
-  return <div className="tile" role="group" aria-label={tileName(props)} data-tone={tone}>
+  const { caption, value, unit, context, tone, failed, children } = props
+  return <div className="tile" role="group" aria-label={tileName(props)} data-tone={tone} data-failed={failed || undefined}>
     <div className="tile-caption" aria-hidden="true">
       {tone && <Icon name={toneGlyphs[tone]} />}
       <span className="tile-caption-text">{caption}</span>

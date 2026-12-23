@@ -63,7 +63,7 @@ try {
   const regressedNode = await revealExplorerRow(page, 'qs-smoke-sql', 'Databases', 'AppData', 'Query Store', 'Regressed Queries')
   await regressedNode.dblclick()
 
-  const qsTab = documentTabs(page).getByRole('tab', { name: 'Query Store · qs-smoke-sql / AppData', exact: true })
+  const qsTab = documentTabs(page).getByRole('tab', { name: 'AppData · qs-smoke-sql - Query Store', exact: true })
   await expect(qsTab).toBeVisible()
   await expect(qsTab).toHaveAttribute('aria-selected', 'true')
 
@@ -135,14 +135,14 @@ try {
   await expect(planActions.getByRole('button', { name: /Scroll .* right$/ })).toHaveCount(0)
 
   // 6. Close tab and reopen Query Store Dashboard from the Command Palette (F1).
-  await closeDocumentButton(page, 'Query Store · qs-smoke-sql / AppData').click()
+  await closeDocumentButton(page, 'AppData · qs-smoke-sql - Query Store').click()
   await expect(qsTab).toHaveCount(0)
 
   await page.keyboard.press('F1')
   await expect(quickInputBox(page)).toHaveValue('>')
   await page.keyboard.type('Query Store')
   await quickInputRows(page).filter({ hasText: /Query Store/ }).first().click()
-  await expect(documentTabs(page).getByRole('tab', { name: /^Query Store · /, exact: false })).toBeVisible()
+  await expect(documentTabs(page).getByRole('tab', { name: / - Query Store$/ })).toBeVisible()
 
   expect(failures).toEqual([])
   console.log('Query Store smoke checks passed.')

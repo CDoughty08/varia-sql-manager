@@ -30,7 +30,7 @@ import { chartLimits } from '../live/ChartView'
 import PlanViewer from '../plans/PlanViewer'
 import type { PlanSource } from '../plans/sources'
 import QueryStoreChart from './QueryStoreChart'
-import { formatQueryStoreMetricValue, formatQueryStoreNumericCell, queryStoreTitle, type QueryStoreDocumentState } from './QueryStoreService'
+import { formatQueryStoreMetricValue, formatQueryStoreNumericCell, queryStoreSource, type QueryStoreDocumentState } from './QueryStoreService'
 
 function stateTone(actualState: number | undefined): StateChipTone {
   if (actualState === 2) return 'success'
@@ -283,7 +283,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
             popoverAriaLabel="Query Store status details"
           >
             <div className="qs-status-popover">
-              <strong>{queryStoreTitle(doc.serverLabel, doc.database)}</strong>
+              <strong>{queryStoreSource(doc.serverLabel, doc.database)}</strong>
               <p>Mode: {doc.options?.actualStateDesc ?? modeLabel}</p>
               {doc.options && (
                 <p>Storage: {doc.options.currentStorageSizeMb.toLocaleString()} / {doc.options.maxStorageSizeMb.toLocaleString()} MB</p>

@@ -6,11 +6,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import Segmented from '../src/renderer/src/kit/Segmented'
 import { ZoomControls, ZoomStore } from '../src/renderer/src/kit/GraphZoom'
 import Tile, { failureTone, tileName } from '../src/renderer/src/kit/Tile'
+import SemanticDiffView from '../src/renderer/src/ssis-studio/SemanticDiffView'
+import { emptySsisWorkspace } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import { kindInfo } from '../src/renderer/src/documents'
 import { commandDescriptor } from '../src/shared/commands/catalog'
 import { stylesheetRules } from './fixtures/css-rules'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+// The comparison's canvas needs WebGL; its zoom controls only need what they call and what the camera reports.
+const diffEngine = vi.hoisted(() => ({ camera: undefined as ((camera: { x: number; y: number; scale: number }) => void) | undefined, zoom: vi.fn(), resetZoom: vi.fn(), zoomToFit: vi.fn() }))
+vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
+  SsisCanvasEngine: class {
+    zoom = diffEngine.zoom; resetZoom = diffEngine.resetZoom; zoomToFit = diffEngine.zoomToFit
+    constructor(options: { onCameraChanged: NonNullable<typeof diffEngine.camera> }) { diffEngine.camera = options.onCameraChanged }
+    update() {} updateDataFlow() {} colors() {} dispose() {}
+  }
+}))
 
 const cleanups: (() => void)[] = []
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
@@ -50,6 +62,26 @@ describe('monitoring pages', () => {
 })
 
 describe('zoom controls', () => {
+  it('follow the zoom of an SSIS comparison, and the percentage takes it back to 100%', async () => {
+    const host = mount(createElement(SemanticDiffView, {
+      workspace: { ...emptySsisWorkspace(), kind: 'project', name: 'Orders', trusted: true },
+      initialContext: { isGitRepo: true, trusted: true, gitAvailable: true, ghAvailable: false, refs: [], remotes: [], changedFiles: [] },
+      initialResult: {
+        fileKind: 'dtsx', fileStatus: 'modified', hintsLoaded: false, wasEncrypted: false, locked: false, lockedCode: null, lockedMessage: null, addedCount: 1, modifiedCount: 0, removedCount: 0,
+        relativePath: 'Orders.dtsx', beforeLabel: 'HEAD', afterLabel: 'Working Tree', dataFlowCanvases: [], codeDocument: null,
+        items: [{ id: 'exec:a', category: 'executable', name: 'Load', changeKind: 'added', objectType: 'ExecuteSQL', parentId: null, canvasNodeId: '{A}', dataFlowTaskId: null, summary: 'added', properties: [] }],
+        controlFlowCanvas: { nodes: [{ id: '{A}', name: 'Load', kind: 'ExecuteSQL', creationName: 'SQL', isContainer: false, parentId: null, disabled: false, diffStatus: 'added' }], edges: [], overlays: { '{A}': 'added' } }
+      }
+    }))
+    await vi.waitFor(async () => { await act(async () => { await Promise.resolve() }); expect(diffEngine.camera).toBeDefined() }, { timeout: 10_000, interval: 25 })
+    const button = (name: string) => host.querySelector<HTMLButtonElement>(`.ssis-diff-canvas-actions button[aria-label="${name}"]`)!
+    act(() => diffEngine.camera!({ x: 0, y: 0, scale: 0.5 }))
+    expect(button('Reset zoom to 100%').textContent).toBe('50%')
+    act(() => ['Zoom out', 'Zoom in', 'Reset zoom to 100%', 'Fit to view'].forEach(name => button(name).click()))
+    expect(diffEngine.zoom.mock.calls.map(([factor]) => factor > 1)).toEqual([false, true])
+    expect(diffEngine.resetZoom).toHaveBeenCalledOnce()
+    expect(diffEngine.zoomToFit).toHaveBeenLastCalledWith()
+  })
   it('reads out, percentage, in and fit, and the percentage resets the zoom', () => {
     const store = new ZoomStore(0.66), zoom = vi.fn(), reset = vi.fn(), fit = vi.fn()
     const host = mount(createElement(ZoomControls, { store, disabled: false, fitLabel: 'Fit batch', onZoom: zoom, onReset: reset, onFit: fit }))
@@ -63,12 +95,26 @@ describe('zoom controls', () => {
     expect(zoom.mock.calls.map(([factor]) => factor > 1)).toEqual([false, true])
     expect([reset.mock.calls.length, fit.mock.calls.length]).toEqual([1, 1])
   })
+  it('is called what its button says in the Getting Started guides', () => {
+    expect(without(['help/guides/activity-monitor.tsx'], '<strong>Fit to view</strong>')).toEqual([])
+    expect(sources.filter(({ file, text }) => file.startsWith('help/') && /<strong>Fit<\/strong>/.test(text)).map(({ file }) => file)).toEqual([])
+  })
   it('is what every diagram in a page uses; only the SSIS canvases float theirs, and the timeline zooms a time axis', () => {
     expect(sources.filter(({ text }) => text.includes('name="zoom-out"')).map(({ file }) => file).sort()).toEqual([
       'agent/SchedulesTimeline.tsx', 'kit/GraphZoom.tsx', 'ssis-studio/canvas/ControlFlowCanvasView.tsx', 'ssis-studio/canvas/DataFlowView.tsx'
     ])
     const own = sources.filter(({ text }) => text.includes('name="zoom-out"') && text.includes('name="zoom-in"'))
     for (const { file, text } of own) expect(text.indexOf('name="zoom-out"'), file).toBeLessThan(text.indexOf('name="zoom-in"'))
+  })
+})
+
+describe('summary tiles', () => {
+  it('go to two columns by the page\'s own width, before a caption is cut', () => {
+    const grid = rules.filter(({ selector }) => selector === '.ssis-overview-metrics')
+    expect(grid.map(({ at, declarations }) => [at, declarations.find(({ property }) => property === 'grid-template-columns')?.value])).toEqual([
+      [[], 'repeat(4, minmax(0, 1fr))'], [['@container ssis-start (max-width: 600px)'], 'repeat(2, minmax(0, 1fr))']
+    ])
+    expect(declared('.ssis-start-inner', 'container')).toBe('ssis-start / inline-size')
   })
 })
 
@@ -81,16 +127,30 @@ describe('failure counts', () => {
     const none = mount(createElement(Tile, { caption: 'Failed', value: '0', ...failureTone(0) })), some = mount(createElement(Tile, { caption: 'Failed', value: '3', ...failureTone(3) }))
     expect([none, some].map(host => host.querySelector('.tile')!.getAttribute('data-tone'))).toEqual([null, 'critical'])
     expect(some.querySelector('.tile-caption .codicon')).not.toBeNull()
+    expect([none, some].map(host => host.querySelector('.tile')!.hasAttribute('data-failed'))).toEqual([false, true])
+  })
+  it('color the digit in one rule, so every page reads the same', () => {
+    expect(declared('.tile[data-failed] > .tile-value', 'color')).toBe('var(--varia-errorForeground)')
+    expect(rules.filter(({ selector, declarations }) => /\.tile-value\b/.test(selector) && declarations.some(({ property, value }) => property === 'color' && /error/i.test(value))).map(({ selector }) => selector)).toEqual(['.tile[data-failed] > .tile-value'])
   })
   it('use the one treatment on every page that counts failures', () => {
     expect(without(['agent/AgentOverview.tsx', 'agent/FleetJobActivity.tsx', 'agent/JobActivityMonitor.tsx', 'agent/JobHistory.tsx', 'ssis/RunHistory.tsx', 'ssis/SsisOperations.tsx'], 'failureTone(')).toEqual([])
   })
 })
 
+const buttonsOf = (text: string) => [...text.matchAll(/<button\b[^]*?<\/button>/g)].map(([button]) => button)
 /** The markup of each button that is a tab. */
-const tabButtons = (text: string) => [...text.matchAll(/<button\b[^]*?<\/button>/g)].map(([button]) => button).filter(button => button.includes('role="tab"'))
+const tabButtons = (text: string) => buttonsOf(text).filter(button => button.includes('role="tab"'))
+const sharedTab = /className=(?:"[^"]*\bpage-tab\b|\{`(?:ssis-sub-tab|ssis-dock-tab)(?![\w-]))/
 
 describe('tabs', () => {
+  it('are one of the two shared styles in every file', () => {
+    // Tabs of another kind: a result's or a peek card's own, the workspace switch, and rows of more than four filters.
+    const own = ['explorer/PeekCard.tsx', 'grid/ResultsTabs.tsx', 'results/CompareNotice.tsx', 'ssis-studio/ExecutionOutputLog.tsx', 'ssis-studio/ExpressionEditorModal.tsx', 'ssis-studio/PortabilityDrawer.tsx', 'ssis-studio/WorkspaceSwitcher.tsx']
+    expect(sources.filter(({ text }) => tabButtons(text).some(button => !sharedTab.test(button))).map(({ file }) => file).sort()).toEqual(own)
+    // The migrated script's files are tabs of the shared kind beside that drawer's filters.
+    expect(sources.find(({ file }) => file === 'ssis-studio/PortabilityDrawer.tsx')!.text).toMatch(/className=\{`ssis-sub-tab/)
+  })
   it('between the sections of a page share one height, size and weight', () => {
     expect(['height', 'font-size', 'font-weight', 'padding'].map(property => declared('.page-tab', property))).toEqual(['32px', 'var(--varia-size-sm)', '400', '0 var(--varia-space-3)'])
     expect(declared('.page-tab[aria-selected="true"]', 'font-weight')).toBe('600')
@@ -110,9 +170,10 @@ describe('tabs', () => {
     expect(declared('.tab-label::after', 'font-weight')).toBe('600')
     expect(declared('.tab-label::after', 'visibility')).toBe('hidden')
     // Every tab that turns bold holds its words in the label that keeps the room.
-    const bold = sources.flatMap(({ file, text }) => tabButtons(text).filter(button => /className=(?:"[^"]*\bpage-tab\b|\{`(?:ssis-sub-tab|ssis-dock-tab)(?![\w-]))/.test(button)).map(button => ({ file, button })))
-    expect(new Set(bold.map(({ file }) => file)).size).toBeGreaterThanOrEqual(15)
+    const bold = sources.flatMap(({ file, text }) => tabButtons(text).filter(button => sharedTab.test(button)).map(button => ({ file, button })))
+    expect(new Set(bold.map(({ file }) => file)).size).toBeGreaterThanOrEqual(20)
     expect(bold.filter(({ button }) => !/<TabLabel |\btab-label\b/.test(button)).map(({ file }) => file)).toEqual([])
+    expect(without(['results/OutputPane.tsx'], 'className="output-tab-label tab-label" data-label=')).toEqual([])
   })
   it('between views of one thing are filled, at one size and weight', () => {
     for (const tab of ['.output-views button', '.ssis-sub-tab', '.ssis-dock-tab']) {
@@ -123,6 +184,41 @@ describe('tabs', () => {
 })
 
 describe('a choice of one', () => {
+  it('has no filled switch of its own: a file that presses one of several values is listed here with its reason', () => {
+    const pressed = sources.filter(({ text }) => {
+      const values = new Map<string, Set<string>>()
+      for (const button of buttonsOf(text)) for (const [, name, value] of button.matchAll(/aria-(?:pressed|checked|selected)=\{([\w.]+) === '([\w-]+)'/g)) values.set(name!, (values.get(name!) ?? new Set()).add(value!))
+      return [...values.values()].some(set => set.size > 1) && buttonsOf(text).some(button => /aria-(?:pressed|checked)=\{[\w.]+ === '/.test(button))
+    }).map(({ file }) => file).sort()
+    expect(pressed).toEqual([
+      'CrossEngineEditor.tsx', // toolbar toggles beside its other icon buttons
+      'agent/FleetJobActivity.tsx', // summary tiles
+      'designer/TableDesigner.tsx', // icons only
+      'help/SsisGuideVisuals.tsx', // a guide's sample
+      'history/QueryHistoryPanel.tsx', // five statuses
+      'plans/PlanViewer.tsx', // one of the two can be unavailable
+      'settings/SsisRemoteHostSection.tsx', // cards with a description
+      'ssis-studio/RemoteHostsModal.tsx', // cards with a description
+      'ssis-studio/canvas/ControlFlowCanvasView.tsx', // icons only
+      'ssis-studio/canvas/DataFlowView.tsx', // icons only
+      'ssis-studio/editors/ScriptTaskEditor.tsx', // cards with a description
+      'ssis-studio/properties/SsisPropertyGrid.tsx' // icons only
+    ])
+    expect(without(['ssis-studio/ScriptEditorTab.tsx', 'ssis-studio/ConnectionManagersTab.tsx', 'ssis-studio/SemanticDiffView.tsx', 'ssis-studio/ExecutionOutputLog.tsx', 'ssis-studio/ProblemsPanel.tsx', 'ssis-studio/SchemaPropagationDrawer.tsx', 'ssis-studio/properties/SsisPropertyGrid.tsx',
+      'ssis-studio/RemoteWinFormsModal.tsx', 'ssis-studio/ImportSsisdbModal.tsx', 'ssis-studio/NewProjectModal.tsx', 'ssis-studio/editors/ScriptTaskEditor.tsx', 'ssis-studio/editors/ScriptComponentEditor.tsx', 'ssis-studio/editors/SelectScriptComponentTypeModal.tsx'], '<Segmented')).toEqual([])
+  })
+  it('keeps the room of its bold label, so a pick moves nothing beside it', () => {
+    const room = '.segmented-option[data-label]::after'
+    // Its own weight, so one in a bold heading still shows which is chosen.
+    expect(declared('.segmented-option', 'font-weight')).toBe('400')
+    expect([declared('.segmented-option[aria-checked="true"]', 'font-weight'), declared(room, 'font-weight'), declared(room, 'content'), declared(room, 'visibility')]).toEqual(['600', '600', "attr(data-label) / ''", 'hidden'])
+    const host = mount(createElement(Segmented, { id: 'state', label: 'State', value: 'all', onChange: () => {}, segments: [{ value: 'all', label: 'All 3' }, { value: 'fx', label: 'fx 1', name: 'Expressions (1)' }] }))
+    expect([...host.querySelectorAll('.segmented-option')].map(option => [option.getAttribute('data-label'), option.getAttribute('aria-label')])).toEqual([['All 3', null], ['fx 1', 'Expressions (1)']])
+    // Segments drawn by hand, for an icon or a wrapping label, keep it too.
+    const drawn = sources.flatMap(({ file, text }) => buttonsOf(text).filter(button => button.includes('segmented-option')).map(button => ({ file, button })))
+    expect(drawn.length).toBeGreaterThan(4)
+    expect(drawn.filter(({ button }) => !/<TabLabel |data-label=/.test(button)).map(({ file }) => file)).toEqual([])
+  })
   it('is a segmented control, never a pair of chips that turn each other off', () => {
     const pairs = sources.flatMap(({ file, text }) => [...text.matchAll(/className="chip"[^>]*?aria-pressed=\{!(\w+)\}/g)]
       .filter(([, name]) => new RegExp(`className="chip"[^>]*?aria-pressed=\\{${name}\\}`).test(text)).map(() => file))
@@ -154,6 +250,10 @@ describe('empty states', () => {
     expect(without(['agent/SchedulesDocument.tsx', 'agent/JobSchedules.tsx', 'search/SearchDetails.tsx', 'bigquery/JobHistory.tsx', 'plans/PlanProperties.tsx', 'designer/TableDesigner.tsx', 'ssis-studio/properties/SsisPropertiesPane.tsx',
       'agent/JobHistory.tsx', 'agent/JobDiffDocument.tsx', 'agent/SsisCandidate.tsx', 'bigquery/BigQueryPlanViewer.tsx', 'ssis/SsisOperations.tsx', 'ssis-studio/SemanticDiffView.tsx', 'ssis-studio/BlueprintUpdateModal.tsx',
       'results/CellPreviewPanel.tsx'], /<EmptyState[^]*?title="No \w+( \w+)? selected"/)).toEqual([])
+  })
+  it('stand in the middle of the pane they fill', () => {
+    expect(['flex', 'justify-content', 'align-items'].map(property => declared('.empty-state', property))).toEqual(['1', 'center', 'center'])
+    expect(declared('.agent-job-schedules-main > .agent-schedule-detail:has(> .empty-state)', 'height')).toBe('100%')
   })
   it('style only classes that a rule still draws', () => {
     // A class of its own on a note is there for its padding; without a rule the text sits against the edge.

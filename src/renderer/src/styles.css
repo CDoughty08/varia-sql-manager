@@ -1501,6 +1501,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .output-views { display: inline-flex; flex-shrink: 0; gap: 2px; }
 .output-views:empty { display: none; }
 .output-views button { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px; border-radius: var(--varia-radius-sm); color: var(--varia-panelTitle-inactiveForeground); font-size: var(--varia-size-sm); }
+.output-views .output-tab-label { display: block; }
 .output-views button.active { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); font-weight: 600; transition: none; }
 .output-views .badge { min-width: 16px; box-sizing: border-box; padding: 0 5px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font: 600 var(--varia-size-xs)/16px var(--varia-font-ui); text-align: center; }
 /* One run summary: how it went, rows, time and when it ended; the icon carries the outcome's colour. */
@@ -3679,6 +3680,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .tile[data-tone="warning"] .tile-caption > .codicon { color: var(--varia-tile-warningBorder); }
 .tile[data-tone="critical"] .tile-caption > .codicon { color: var(--varia-tile-criticalBorder); }
 .tile-value { margin: 0; font-size: var(--varia-size-xl); line-height: var(--varia-line-xl); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tile[data-failed] > .tile-value { color: var(--varia-errorForeground); }
 .tile-unit { margin-left: 2px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); font-weight: 400; }
 .tile-context { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; }
 .tile-chart { min-width: 0; min-height: 0; }
@@ -4322,9 +4324,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .switch[data-changed] + .switch-state { font-weight: 600; }
 /* A segmented control: one outlined row; the chosen segment is filled, outlined in the accent and bold. */
 .segmented { display: inline-flex; max-width: 100%; min-height: var(--varia-control); padding: 1px; gap: 1px; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); }
-.segmented-option { flex: 0 1 auto; min-width: 0; padding: 0 var(--varia-space-2); overflow: hidden; text-overflow: ellipsis; border-radius: var(--varia-radius-sm); }
+.segmented-option { flex: 0 1 auto; min-width: 0; padding: 0 var(--varia-space-2); overflow: hidden; text-overflow: ellipsis; font-weight: 400; border-radius: var(--varia-radius-sm); }
 .segmented-option[aria-checked="true"], .segmented-option[aria-checked="true"]:hover:not(:disabled) { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); font-weight: 600; transition: none; }
+.segmented-option[data-label]::after { content: attr(data-label) / ''; display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 .segmented-option:focus-visible { outline-offset: 0; }
+.ssis-ed-field > .segmented, .ssis-modal-body > .segmented { align-self: flex-start; }
 /* In a narrow toolbar (Segmented scroll) the row gives way and scrolls; its focus ring stays inside, where it is not cut. */
 .segmented.scroll { min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .segmented.scroll > .segmented-option { flex: none; white-space: nowrap; }
@@ -5276,7 +5280,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .page-tab[aria-selected="true"] { border-bottom-color: var(--varia-panelTitle-activeBorder); color: var(--varia-panelTitle-activeForeground); font-weight: 600; transition: none; }
 .page-tab:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
 .tab-label { display: inline-grid; }
-.tab-label::after { content: attr(data-label) / ''; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+.tab-label::after { content: attr(data-label) / ''; display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 .inspector-tab-count { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; font-variant-numeric: tabular-nums; }
 .inspector-tab-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--varia-panelTitle-activeBorder); }
 .inspector-tab-idx { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 var(--varia-space-0); border: 1px solid var(--varia-keybindingLabel-border); border-radius: var(--varia-radius-sm); background: var(--varia-commandCenter-background); color: var(--varia-commandCenter-foreground); font-size: var(--varia-size-xs); line-height: 1; font-variant-numeric: tabular-nums; opacity: 0; }
@@ -5577,12 +5581,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-timeline-more { margin-top: var(--varia-space-1); padding: 0; border: 0; background: none; color: var(--varia-list-highlightForeground); font: inherit; font-size: var(--varia-size-sm); cursor: pointer; }
 .ssis-timeline-more:hover { text-decoration: underline; }
 .ssis-callout-first { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-run-tabs { flex: none; display: flex; }
 .ssis-run-bar { align-items: center; }
-.ssis-view-switch { display: inline-flex; flex: none; border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); overflow: hidden; }
-.ssis-view-switch > button { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-3); height: var(--varia-control); border: 0; border-radius: 0; background: none; color: var(--varia-foreground); font-size: var(--varia-size-sm); }
-.ssis-view-switch > button + button { border-left: 1px solid var(--varia-button-border); }
-.ssis-view-switch > button[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; transition: none; }
-.ssis-view-switch > button:hover:not([aria-selected="true"]) { background: var(--varia-toolbar-hoverBackground); }
 /* Messages: the grid and, beside it, the selected message whole (below it in a narrow document). */
 /* The run page: the summary takes the height it needs, and the messages (or details) the rest. In a short document the
    page scrolls as one, with the messages kept tall enough to use, rather than the summary scrolling on its own. */
@@ -5827,7 +5827,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-exec-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: var(--varia-space-3); padding: var(--varia-space-3) var(--varia-space-4); overflow: hidden; }
 .ssis-exec-quickbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2) var(--varia-space-4); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); font-size: var(--varia-size-sm); }
 .ssis-exec-env { min-width: 200px; max-width: 340px; }
-.ssis-exec-tabs { align-self: flex-start; }
+.ssis-exec-tabs { flex: none; display: flex; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--varia-panel-border); }
 .ssis-exec-tab-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
 .ssis-exec-panel { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .ssis-exec-toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
@@ -6025,7 +6025,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Tiles stretch to the row's height, so a tile without a subline lines up with the rest. */
 .agent-overview-tile { display: flex; min-width: 0; }
 .agent-overview-tile > .tile { flex: 1; }
-.agent-overview-tile[data-tone="error"] .tile-value { color: var(--varia-errorForeground); }
 .agent-overview-tile[data-tone="accent"] .tile-value { color: var(--varia-focusBorder); }
 .agent-overview-reading, .agent-checks-hint { margin: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 .agent-checks { padding: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-panel-background); }
@@ -6420,6 +6419,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-schedules-fill .agent-schedule-item[aria-current] { transition: none; }
 .agent-job-schedules-fill .agent-schedule-item:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; transition: none; }
 .agent-job-schedules-fill .agent-job-schedules-main { container-type: inline-size; container-name: job-schedules-main; overflow-y: auto; padding: var(--varia-space-3) var(--varia-space-4); }
+.agent-job-schedules-main > .agent-schedule-detail:has(> .empty-state) { height: 100%; }
 .agent-job-schedules-main .property-field { grid-template-columns: minmax(156px, 28%) minmax(0, 1fr); column-gap: 0; min-height: var(--varia-control); padding: var(--varia-space-1) 0; }
 .agent-job-schedules-main .property-field-label { padding-right: var(--varia-space-4); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 @container job-schedules-main (max-width: 440px) {
@@ -6520,7 +6520,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-jobs .agent-tile .tile { min-height: 52px; padding: var(--varia-space-1) var(--varia-space-3); gap: 0; justify-content: center; }
 .agent-jobs .agent-tile .tile-value { font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
 .agent-jobs .agent-tile[data-tone="accent"] .tile-value { color: var(--varia-focusBorder); }
-.agent-jobs .agent-tile[data-tone="error"] .tile-value { color: var(--varia-errorForeground); }
 .agent-jobs .agent-tile[data-tone="warning"] .tile-value { color: var(--varia-tile-warningBorder); }
 .agent-jobs .agent-tile[data-tone="muted"] .tile-value { color: var(--varia-descriptionForeground); }
 .agent-jobs .agent-tile[aria-pressed="true"] { transition: none; }
@@ -7102,7 +7101,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-start-hero p.ssis-overview-location { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); word-break: break-all; }
 .ssis-overview-actions { display: inline-flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
 .ssis-overview-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--varia-space-3); }
-@media (max-width: 1020px) { .ssis-overview-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container ssis-start (max-width: 600px) { .ssis-overview-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .ssis-project-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-3); }
 @media (max-width: 960px) { .ssis-project-cards { grid-template-columns: 1fr; } }
 .ssis-project-card { padding: var(--varia-space-3); border-radius: var(--varia-radius-lg); background: var(--varia-tile-background); border: 1px solid var(--varia-editorWidget-border); display: flex; flex-direction: column; gap: var(--varia-space-2); }
@@ -7146,9 +7145,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-vault-hint { margin-top: -6px; padding-left: 22px; }
 .ssis-inline-warning { margin: 0; padding: var(--varia-space-2) var(--varia-space-3); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-size: var(--varia-size-xs); }
 
-.ssis-mode-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-2); }
-.ssis-mode-tab { display: inline-flex; align-items: center; justify-content: center; gap: var(--varia-space-2); height: 32px; padding: 0 var(--varia-space-3); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-input-border); background: var(--varia-input-background); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); font-weight: 500; box-sizing: border-box; }
-.ssis-mode-tab.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); font-weight: 600; transition: none; }
 
 .ssis-vault-status { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); font-weight: 500; }
 .ssis-vault-status.is-ok { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
@@ -7335,11 +7331,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-script-title { font-size: var(--varia-size-md); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .ssis-script-actions { display: inline-flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
 .ssis-pill.error { background: var(--varia-banner-errorBackground, var(--varia-statusPill-warningBackground)); color: var(--varia-errorForeground); }
-.ssis-tier-switch { display: inline-flex; align-items: center; padding: 2px; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-editorGroup-border); background: var(--varia-editor-background); gap: 2px; }
-.ssis-tier-btn { border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; padding: 2px 7px; line-height: 18px; cursor: pointer; white-space: nowrap; }
-.ssis-tier-btn:hover:not(:disabled) { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); }
-.ssis-tier-btn.is-active { background: var(--varia-button-background); color: var(--varia-button-foreground); font-weight: 600; }
-.ssis-tier-btn:disabled { opacity: 0.6; cursor: default; }
 .ssis-delivery-pill { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--varia-editorGroup-border); border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); font-size: var(--varia-size-xs); font-weight: 500; padding: 2px 8px; line-height: 18px; cursor: pointer; white-space: nowrap; }
 .ssis-delivery-pill:hover:not(:disabled) { border-color: var(--varia-focusBorder); color: var(--varia-foreground); }
 .ssis-delivery-pill:disabled { opacity: 0.6; cursor: default; }
@@ -7440,10 +7431,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-script-monaco { flex: 1; min-height: 130px; position: relative; overflow: hidden; }
 
 .ssis-script-bottom { flex: none; display: flex; flex-direction: column; background: var(--varia-sideBar-background); }
-.ssis-script-bottom-bar { flex: none; height: 30px; display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
-.ssis-script-bottom-tab { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 var(--varia-space-2); border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; cursor: pointer; }
-.ssis-script-bottom-tab:hover { color: var(--varia-foreground); }
-.ssis-script-bottom-tab.is-active { color: var(--varia-settings-headerForeground); border-bottom-color: var(--varia-focusBorder); font-weight: 600; }
+.ssis-script-bottom-bar { flex: none; display: flex; align-items: center; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
 .ssis-script-bottom-status { margin-left: auto; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .ssis-script-problems, .ssis-script-build-panel { flex: 1; min-height: 0; overflow: auto; }
@@ -7636,10 +7624,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-cm-toolbar { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }
 .ssis-cm-toolbar-spacer { flex: 1; min-width: var(--varia-space-2); }
 .ssis-cm-security-note { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.ssis-cm-seg { display: inline-flex; align-items: center; gap: 2px; padding: 2px; background: var(--varia-input-background); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); }
-.ssis-cm-seg button { height: 22px; padding: 0 var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; cursor: pointer; }
-.ssis-cm-seg button:hover { color: var(--varia-foreground); }
-.ssis-cm-seg button.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; }
 .ssis-cm-kind-select { height: 26px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-input-border); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
 .ssis-cm-search { flex: 1 1 190px; min-width: 190px; max-width: 260px; }
 .ssis-cm-trust-strip { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
@@ -7784,10 +7768,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 /* Right-side Interactive Column Lineage & Diagnostics Inspector */
 .ssis-lineage-panel { flex: none; display: flex; flex-direction: column; background: var(--varia-sideBar-background); min-width: 0; min-height: 0; overflow: hidden; }
 .ssis-lineage-header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-1); padding: 0 var(--varia-space-2); height: 34px; border-bottom: 1px solid var(--varia-panel-border); }
-.ssis-lineage-tabs { display: flex; align-items: stretch; gap: 2px; height: 100%; }
-.ssis-lineage-tab { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; cursor: pointer; }
-.ssis-lineage-tab:hover { color: var(--varia-foreground); }
-.ssis-lineage-tab.is-active { color: var(--varia-settings-headerForeground); border-bottom-color: var(--varia-focusBorder); font-weight: 600; }
+.ssis-lineage-tabs { display: flex; align-self: flex-end; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .ssis-sub-tab-count.is-err { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }
 
 .ssis-lineage-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
@@ -7874,10 +7855,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-prop-error { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px var(--varia-space-3); background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
 
 .ssis-prop-toolbar { flex: none; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--varia-space-2); padding: 5px var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
-.ssis-prop-filters { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-.ssis-prop-filter-btn { height: 22px; padding: 0 8px; border-radius: var(--varia-radius-pill); border: 1px solid var(--varia-panel-border); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; cursor: pointer; }
-.ssis-prop-filter-btn:hover { color: var(--varia-foreground); border-color: var(--varia-focusBorder); }
-.ssis-prop-filter-btn.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
 .ssis-prop-bulk-actions { display: inline-flex; align-items: center; gap: 10px; }
 
 .ssis-prop-body { flex: 1; min-height: 0; overflow: auto; padding: var(--varia-space-2) var(--varia-space-3); display: flex; flex-direction: column; gap: var(--varia-space-2); }
@@ -7940,11 +7917,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 
 .ssis-script-ed-shared-panel { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: 10px var(--varia-space-3); border-radius: var(--varia-radius-sm); background: var(--varia-sideBar-background); border: 1px solid var(--varia-panel-border); }
 
-.ssis-script-ed-tier-switch { display: inline-flex; align-items: center; padding: 2px; gap: 2px; border-radius: var(--varia-radius-sm); background: var(--varia-input-background); border: 1px solid var(--varia-input-border); height: 30px; box-sizing: border-box; width: fit-content; max-width: 100%; }
-.ssis-script-ed-tier-btn { height: 24px; padding: 0 9px; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; cursor: pointer; white-space: nowrap; }
-.ssis-script-ed-tier-btn:hover:not(:disabled) { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); }
-.ssis-script-ed-tier-btn.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; }
-.ssis-script-ed-tier-btn:disabled { opacity: 0.5; cursor: default; }
 
 .ssis-script-ed-var-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-3); flex: 1; min-height: 0; }
 @media (max-width: 720px) { .ssis-script-ed-var-grid { grid-template-columns: 1fr; } }
@@ -8158,10 +8130,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-exec-output-pkg { font-size: var(--varia-size-xs); font-weight: 400; color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ssis-exec-log-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ssis-exec-log-toolbar { flex: none; min-height: 30px; display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; padding: 3px 8px 3px 10px; background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); overflow-x: auto; }
-.ssis-exec-mode-group { display: inline-flex; align-items: center; gap: 1px; padding: 1px; border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); border: 1px solid var(--varia-panel-border); flex: none; }
-.ssis-exec-mode-btn { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; cursor: pointer; white-space: nowrap; }
-.ssis-exec-mode-btn:hover { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
-.ssis-exec-mode-btn.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; }
 .ssis-exec-tool-icon { flex: none; height: 22px; width: 22px; padding: 0; }
 .ssis-exec-action-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; cursor: pointer; white-space: nowrap; flex: none; }
 .ssis-exec-action-btn:hover:not(:disabled) { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
@@ -9680,36 +9648,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   scrollbar-width: none;
 }
 .ssis-dv-tabs::-webkit-scrollbar { display: none; }
-.ssis-dv-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 6px;
-  border-radius: var(--varia-radius-sm);
-  border: 1px solid var(--varia-editorGroup-border);
-  background: var(--varia-tile-background);
-  color: var(--varia-descriptionForeground);
-  font-size: var(--varia-size-xs);
-  cursor: pointer;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-.ssis-dv-tab:hover { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); }
-.ssis-dv-tab.is-active {
-  color: var(--varia-list-activeSelectionForeground);
-  border-color: var(--varia-focusBorder);
-  background: var(--varia-list-activeSelectionBackground);
-}
-.ssis-dv-tab-name { max-width: 112px; overflow: hidden; text-overflow: ellipsis; }
-.ssis-dv-tab-count {
-  padding: 0 5px;
-  border-radius: var(--varia-radius-pill);
-  background: var(--varia-badge-background);
-  color: var(--varia-badge-foreground);
-  font-size: var(--varia-size-xs);
-  font-weight: 600;
-}
+.ssis-dv-tab-name { display: block; max-width: 112px; overflow: hidden; text-overflow: ellipsis; }
 .ssis-dv-metrics {
   font-size: var(--varia-size-xs);
   color: var(--varia-descriptionForeground);
@@ -9815,38 +9754,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   gap: 8px;
   font-size: var(--varia-size-md);
   color: var(--varia-settings-headerForeground);
-}
-.ssis-diff-mode-tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--varia-radius-sm);
-  background: var(--varia-editor-background);
-  border: 1px solid var(--varia-panel-border);
-}
-.ssis-diff-mode-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 10px;
-  border: none;
-  border-radius: var(--varia-radius-sm);
-  background: transparent;
-  color: var(--varia-descriptionForeground);
-  font-size: var(--varia-size-xs);
-  font-weight: 500;
-  cursor: pointer;
-}
-.ssis-diff-mode-btn:hover {
-  color: var(--varia-foreground);
-  background: var(--varia-list-hoverBackground);
-}
-.ssis-diff-mode-btn.is-active {
-  background: var(--varia-list-activeSelectionBackground);
-  color: var(--varia-list-activeSelectionForeground);
-  font-weight: 600;
 }
 .ssis-diff-controls-row {
   display: flex;
@@ -10113,25 +10020,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   background: var(--varia-sideBar-background);
   overflow-x: auto;
 }
-.ssis-diff-surface-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: var(--varia-radius-sm);
-  background: transparent;
-  color: var(--varia-descriptionForeground);
-  font-size: var(--varia-size-xs);
-  cursor: pointer;
-}
-.ssis-diff-surface-tab.is-active {
-  background: var(--varia-list-activeSelectionBackground);
-  color: var(--varia-list-activeSelectionForeground);
-  border-color: var(--varia-focusBorder);
-  font-weight: 600;
-}
 .ssis-diff-canvas-wrap {
   position: relative;
   flex: 1;
@@ -10224,6 +10112,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 }
 .ssis-diff-tree-hdr {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
@@ -10232,25 +10121,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   font-weight: 600;
   border-bottom: 1px solid var(--varia-panel-border);
   background: var(--varia-sideBar-background);
-}
-.ssis-diff-filter-pills {
-  display: inline-flex;
-  gap: 3px;
-}
-.ssis-diff-filter-pill {
-  padding: 2px 6px;
-  border: 1px solid var(--varia-panel-border);
-  border-radius: var(--varia-radius-pill);
-  background: transparent;
-  color: var(--varia-descriptionForeground);
-  font-size: var(--varia-size-xs);
-  text-transform: capitalize;
-  cursor: pointer;
-}
-.ssis-diff-filter-pill.is-active {
-  background: var(--varia-list-activeSelectionBackground);
-  color: var(--varia-list-activeSelectionForeground);
-  border-color: var(--varia-focusBorder);
 }
 .ssis-diff-tree-list {
   flex: 1;
@@ -10635,33 +10505,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   flex-wrap: wrap;
   flex-shrink: 0;
 }
-.ssis-diff-code-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 9px;
-  border: 1px solid var(--varia-panel-border);
-  border-radius: var(--varia-radius-pill);
-  background: var(--varia-sideBar-background);
-  color: var(--varia-descriptionForeground);
-  font-size: var(--varia-size-xs);
-  font-weight: 500;
-  cursor: pointer;
-}
-.ssis-diff-code-tab:hover {
-  color: var(--varia-foreground);
-  background: var(--varia-list-hoverBackground);
-}
-.ssis-diff-code-tab.is-active {
-  background: var(--varia-list-activeSelectionBackground);
-  color: var(--varia-list-activeSelectionForeground);
-  border-color: var(--varia-focusBorder);
-  font-weight: 600;
-}
-.ssis-diff-code-tab.is-manual {
-  cursor: default;
-}
 .ssis-diff-code-tab-lang {
   padding: 0 5px;
   border-radius: var(--varia-radius-pill);
@@ -10796,7 +10639,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   white-space: pre-wrap;
   word-break: break-word;
 }
-.ssis-diff-empty-state,
 .ssis-diff-locked-state {
   flex: 1;
   display: flex;
@@ -10808,12 +10650,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   text-align: center;
   color: var(--varia-descriptionForeground);
 }
-.ssis-diff-empty-state strong,
 .ssis-diff-locked-state strong {
   color: var(--varia-settings-headerForeground);
   font-size: var(--varia-size-md);
 }
-.ssis-diff-empty-state p,
 .ssis-diff-locked-state p {
   max-width: 460px;
   margin: 0;
@@ -10950,29 +10790,19 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 }
 /* P2-07: Preserve active/pressed colors on SSIS Studio pills, tabs, and chips under pointer hover
    (outranks the global button:hover:not(:disabled) (0,2,1) rule without altering SQL Workbench rules). */
-button.ssis-mode-tab.is-active:hover:not(:disabled),
 button.ssis-sub-tab.is-active:hover:not(:disabled),
 button.ssis-hud-btn.is-active:hover:not(:disabled),
 button.ssis-cat-chip.is-active:hover:not(:disabled),
 button.ssis-lineage-item.is-active:hover:not(:disabled),
-button.ssis-prop-filter-btn.is-active:hover:not(:disabled),
 button.ssis-run-btn.is-pressed:hover:not(:disabled),
-button.ssis-exec-mode-btn.is-active:hover:not(:disabled),
 button.ssis-exec-filter-btn.is-active:hover:not(:disabled),
 button.ssis-filter-pill.is-active:hover:not(:disabled),
 button.ssis-search-flag.is-active:hover:not(:disabled),
 button.ssis-search-cat-pill.is-active:hover:not(:disabled),
-button.ssis-diff-mode-btn.is-active:hover:not(:disabled),
-button.ssis-diff-filter-pill.is-active:hover:not(:disabled),
 button.ssis-diff-inspect-btn.is-active:hover:not(:disabled),
 button.ssis-port-count-chip.is-active:hover:not(:disabled) {
   background: var(--varia-list-activeSelectionBackground);
   color: var(--varia-list-activeSelectionForeground);
-  transition: none;
-}
-button.ssis-tier-btn.is-active:hover:not(:disabled) {
-  background: var(--varia-button-hoverBackground);
-  color: var(--varia-button-foreground);
   transition: none;
 }
 button.ssis-exec-follow-btn.is-following:hover:not(:disabled) {
@@ -10980,19 +10810,9 @@ button.ssis-exec-follow-btn.is-following:hover:not(:disabled) {
   color: var(--varia-statusPill-runningForeground);
   transition: none;
 }
-button.ssis-dock-tab.is-active:hover:not(:disabled),
-button.ssis-dv-tab.is-active:hover:not(:disabled) {
+button.ssis-dock-tab.is-active:hover:not(:disabled) {
   background: var(--varia-editor-background);
   color: var(--varia-foreground);
-  transition: none;
-}
-button.ssis-script-bottom-tab.is-active:hover:not(:disabled),
-button.ssis-lineage-tab.is-active:hover:not(:disabled),
-button.ssis-diff-surface-tab.is-active:hover:not(:disabled),
-button.ssis-diff-code-tab.is-active:hover:not(:disabled),
-button.ssis-port-mig-file-tab.is-active:hover:not(:disabled) {
-  background: transparent;
-  color: var(--varia-settings-headerForeground);
   transition: none;
 }
 .ssis-gantt-ruler-row {
@@ -12125,26 +11945,6 @@ button.ssis-port-mig-file-tab.is-active:hover:not(:disabled) {
   gap: 4px;
   flex-wrap: wrap;
 }
-.ssis-port-mig-file-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: var(--varia-radius-sm);
-  border: 1px solid var(--varia-panel-border);
-  background: var(--varia-sideBar-background);
-  color: var(--varia-foreground);
-  font-family: var(--varia-font-mono);
-  font-size: var(--varia-size-xs);
-  cursor: pointer;
-}
-.ssis-port-mig-file-tab.is-active {
-  background: var(--varia-list-activeSelectionBackground);
-  color: var(--varia-list-activeSelectionForeground);
-  border-color: var(--varia-focusBorder);
-  font-weight: 600;
-}
 .ssis-port-mig-changed-dot {
   width: 6px;
   height: 6px;
@@ -12864,11 +12664,6 @@ button.ssis-port-mig-file-tab.is-active:hover:not(:disabled) {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-}
-.ssis-rwf-mode-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 .ssis-rwf-warning {
   display: flex;
@@ -14411,11 +14206,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .agent-job-diff-ver { font-weight: 400; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .agent-job-diff-promote-btn { color: var(--varia-list-highlightForeground); font-weight: 500; }
 .agent-job-diff-subbar { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); height: var(--varia-bar); flex-shrink: 0; padding: 0 var(--varia-space-2); background: var(--varia-panel-background); border-bottom: 1px solid var(--varia-editorGroup-border); overflow-x: auto; overflow-y: hidden; }
-.agent-job-diff-tabs { display: flex; align-items: center; gap: var(--varia-space-1); height: 100%; }
-.agent-job-diff-tab { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 100%; padding: 0 var(--varia-space-2); border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; white-space: nowrap; cursor: pointer; }
-.agent-job-diff-tab:hover:not(:disabled) { color: var(--varia-foreground); }
-.agent-job-diff-tab:disabled { opacity: 0.45; cursor: default; }
-.agent-job-diff-tab[aria-selected="true"] { color: var(--varia-foreground); border-bottom-color: var(--varia-focusBorder); }
+.agent-job-diff-tabs { display: flex; align-self: flex-end; }
 .agent-job-diff-badge { padding: 0 5px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
 .agent-job-diff-subtools { display: flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
 .agent-job-diff-scroll { flex: 1; min-height: 0; overflow: auto; padding: var(--varia-space-3) var(--varia-space-4); display: flex; flex-direction: column; gap: var(--varia-space-2); }

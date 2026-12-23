@@ -532,6 +532,25 @@ describe('saving connection details', () => {
     expect(view.saveConnectionProfile).not.toHaveBeenCalled()
   })
 
+  it('stops the attempt when Escape is pressed in the filter box, and keeps the filter', async () => {
+    const view = await mount()
+    await view.choose('Off profile')
+    await pick(view, 'input[aria-label="Filter connections"]', 'Off')
+    const filter = view.host.querySelector<HTMLInputElement>('input[aria-label="Filter connections"]')!
+    const escape = () => act(async () => { filter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    const answer = deferred<Awaited<ReturnType<VariaApi['connect']>>>()
+    view.api.connect.mockImplementationOnce(() => answer.promise)
+    await act(async () => view.button('Connect').click())
+    const cancels = view.api.cancelConnectionRequests.mock.calls.length
+    await escape()
+    expect(view.api.cancelConnectionRequests.mock.calls.length).toBe(cancels + 1)
+    expect(filter.value).toBe('Off')
+    await act(async () => answer.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' }))
+    // With nothing to stop, Escape clears the box.
+    await escape()
+    expect(filter.value).toBe('')
+  })
+
   it('holds Stop and Escape while Connect writes the changed labels to History', async () => {
     const view = await mount()
     await view.choose('Off profile')

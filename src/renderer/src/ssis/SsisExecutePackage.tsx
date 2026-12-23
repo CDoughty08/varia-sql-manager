@@ -20,6 +20,7 @@ import Skeleton from '../kit/Skeleton'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
 import SearchField from '../kit/SearchField'
+import TabLabel from '../kit/TabLabel'
 import { samePackage, unconfirmedStartMessage } from './launch-outcome'
 import { referenceFolder, sensitiveMask } from './properties-view'
 import type { ExecutePackageDraft, ExecutePackageTab, SsisExecutePackageService, SsisExecutePackageState } from './SsisExecutePackageService'
@@ -692,10 +693,10 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
         </label>
       </div>
 
-      <div className="ssis-view-switch ssis-exec-tabs" role="tablist" aria-label="Execute Package sections">
-        {tabs.map(tab => <button key={tab.id} type="button" role="tab" aria-selected={state.activeTab === tab.id}
+      <div className="ssis-exec-tabs" role="tablist" aria-label="Execute Package sections">
+        {tabs.map(tab => <button key={tab.id} type="button" role="tab" className="page-tab" aria-selected={state.activeTab === tab.id}
           onClick={() => service.setActiveTab(documentId, tab.id)}>
-          {tab.label}{tab.count !== undefined && <span className="chip-count">{tab.count}</span>}
+          <TabLabel text={tab.label} />{tab.count !== undefined && <span className="chip-count">{tab.count}</span>}
         </button>)}
       </div>
 

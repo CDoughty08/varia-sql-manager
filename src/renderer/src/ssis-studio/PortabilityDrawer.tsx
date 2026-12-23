@@ -17,6 +17,7 @@ import type { IconId } from '../../../shared/icons'
 import { windowOf } from '../core/windows'
 import Icon from '../Icon'
 import SearchField from '../kit/SearchField'
+import TabLabel from '../kit/TabLabel'
 import { trapFocus } from '../trap-focus'
 import MonacoDiffField from './MonacoDiffField'
 
@@ -736,11 +737,11 @@ export default function PortabilityDrawer({
                 type="button"
                 role="tab"
                 aria-selected={idx === migrationFileIdx}
-                className={`ssis-port-mig-file-tab${idx === migrationFileIdx ? ' is-active' : ''}`}
+                className={`ssis-sub-tab${idx === migrationFileIdx ? ' is-active' : ''}`}
                 onClick={() => setMigrationFileIdx(idx)}
               >
                 <Icon name="file-code" />
-                <span>{file.relativePath}</span>
+                <TabLabel text={file.relativePath} />
                 {file.changed && <span className="ssis-port-mig-changed-dot" title="Modified by Roslyn migrator" />}
               </button>
             ))}

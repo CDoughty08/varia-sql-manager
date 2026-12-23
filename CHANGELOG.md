@@ -11,24 +11,25 @@
 - **One search box:** search and filter boxes across pages, panels and dialogs now have the same look, with a magnifier, a
   button that clears them, and Escape to empty them. A second Escape then closes the dialog or menu as before.
 - **Choices look like choices:** where a page asks for one of a few options, such as the server type in the Connect window,
-  what Resource Waits, Data File I/O and TempDB & Memory show, the engine in Query History, or Find in Solution and Find All
-  References in SSIS Studio, the options sit together in one control and move with the arrow keys.
-- **Consistent page tabs:** tabs in properties pages, Activity Monitor, the Deadlock Graph Viewer, the Connect window, the
-  SSIS editors and SSIS Remote Execution Hosts share one size and style, and selecting a tab no longer shifts the ones
-  beside it.
+  what Resource Waits, Data File I/O and TempDB & Memory show, the engine in Query History, or the script tier, comparison mode
+  and list filters in SSIS Studio, the options sit together in one control and move with the arrow keys. Picking one no
+  longer shifts the controls beside it.
+- **Consistent page tabs:** tabs in properties pages, Activity Monitor, the Deadlock Graph Viewer, the Connect window,
+  Execute Package, a package run, job comparisons, the SSIS editors and SSIS Remote Execution Hosts share one size and
+  style, and selecting a tab no longer shifts the ones beside it.
 - **Matching header buttons:** Refresh and its neighbours look the same at the top of the Deadlock Graph Viewer, Query Store
   and Query History, and Query History shows only their icons when the pane is narrow. Table Properties now says Discard
   Changes, as Database Properties does.
 - **Red only when something failed:** the summary tiles on the SQL Server Agent and Integration Services pages stay plain
-  at zero, and a count of failures gets a red outline and an icon as well as a colour. The SSIS solution overview uses the
+  at zero, and a count of failures is red, with a red outline and an icon. The SSIS solution overview uses the
   same tiles.
 - **The same zoom buttons on every graph:** execution plans, deadlock graphs, job flows and the SSIS package comparison all
   offer zoom out, the current percentage, zoom in and fit, in that order. Choose the percentage to go back to 100%.
 - **Clear messages when nothing is selected:** schedules, job runs and compared steps, search results, BigQuery jobs and plan
   stages, plan operators, table columns, Integration Services messages, SSIS comparisons and Cell Preview all say what is
   missing and what to choose, in the same style. A schedule filter that matches nothing offers to clear it.
-- **Query Store says which server it is on:** its tab and the start of its toolbar name the server as well as the database,
-  so the same database on two servers is easy to tell apart. Its chart tooltip is now the same size as Activity Monitor's.
+- **Query Store says which server it is on:** its tab names the database and then the server, and the start of its toolbar names
+  both, so the same database on two servers is easy to tell apart. Its chart tooltip is now the same size as Activity Monitor's.
 - **Tab icons that differ:** Deadlocks, Query Store, Activity Monitor and Integration Services Operations each have their own
   icon, in tabs, menus and the command palette.
 - **Every picker has a title:** lists that a command opens, such as Change Database and Insert Snippet, say what they are for.

@@ -520,7 +520,7 @@ function OutputPane(props: Props) {
     <div className="output-toolbar" role="toolbar" aria-label={title}>
       {views.length > 0 && <div className="output-views" role="tablist" aria-label={'Query output views — ' + name} onKeyDown={tabKey}>
         {/* The badges are drawn; the names say what they mean ("!" alone is not spoken). */}
-        {views.map(view => <button key={view} {...tabProps(view)} aria-label={labels[view]}><span className="output-tab-label">{viewNames[view]}</span>{badges[view]}</button>)}
+        {views.map(view => <button key={view} {...tabProps(view)} aria-label={labels[view]}><span className="output-tab-label tab-label" data-label={viewNames[view]}>{viewNames[view]}</span>{badges[view]}</button>)}
       </div>}
       {showTools && <ResultsToolbar tabId={tabId} />}
       {pane === 'plan' && <PlanHistoryButton />}

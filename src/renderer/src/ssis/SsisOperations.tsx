@@ -25,6 +25,7 @@ import { LivePill, StaleBadge } from '../kit/LivePill'
 import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
+import TabLabel from '../kit/TabLabel'
 import Tile, { failureTone, tileName } from '../kit/Tile'
 import { LiveGridPane } from '../live/LiveGridPane'
 import type { LiveSnapshot } from '../live/LiveService'
@@ -812,10 +813,10 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
       </RunSection>
     </div>
     <div className="ssis-filter-row ssis-run-bar">
-      <div className="ssis-view-switch" role="tablist" aria-label="Run view">
-        <button type="button" role="tab" aria-selected={view === 'messages'} onClick={() => operations.setRunView(documentId, undefined)}>Messages <span className="chip-count">{formatCount(total)}</span></button>
-        <button type="button" role="tab" aria-selected={view === 'dataFlows'} onClick={() => operations.setRunView(documentId, 'dataFlows')}>Data Flows{flowList.length > 0 && <span className="chip-count">{formatCount(flowList.length)}</span>}</button>
-        <button type="button" role="tab" aria-selected={view === 'details'} onClick={() => operations.setRunView(documentId, 'details')}>Details</button>
+      <div className="ssis-run-tabs" role="tablist" aria-label="Run view">
+        <button type="button" role="tab" className="page-tab" aria-selected={view === 'messages'} onClick={() => operations.setRunView(documentId, undefined)}><TabLabel text="Messages" /><span className="chip-count">{formatCount(total)}</span></button>
+        <button type="button" role="tab" className="page-tab" aria-selected={view === 'dataFlows'} onClick={() => operations.setRunView(documentId, 'dataFlows')}><TabLabel text="Data Flows" />{flowList.length > 0 && <span className="chip-count">{formatCount(flowList.length)}</span>}</button>
+        <button type="button" role="tab" className="page-tab" aria-selected={view === 'details'} onClick={() => operations.setRunView(documentId, 'details')}><TabLabel text="Details" /></button>
       </div>
       {view === 'messages' && <ChipGroup label="Message events" scroll>
         <Chip label="All" count={total} pressed={place.types === undefined} disabled={!canFilter(undefined, place.source)} onToggle={() => set({ types: null })} />

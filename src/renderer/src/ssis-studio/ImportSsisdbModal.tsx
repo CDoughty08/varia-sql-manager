@@ -14,6 +14,7 @@ import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
 import SearchField from '../kit/SearchField'
+import Segmented from '../kit/Segmented'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
@@ -98,7 +99,7 @@ export default function ImportSsisdbModal({
     if (!formEl) return
     const target =
       formEl.querySelector<HTMLElement>('#ssis-import-conn:not(:disabled)')
-      ?? formEl.querySelector<HTMLElement>('.ssis-mode-tab[aria-checked="true"]:not(:disabled)')
+      ?? formEl.querySelector<HTMLElement>('.segmented-option[aria-checked="true"]:not(:disabled)')
       ?? formEl.querySelector<HTMLElement>('.ssis-modal-body input:not(:disabled), .ssis-modal-body select:not(:disabled), .ssis-modal-body button:not(:disabled)')
     ;(target ?? formEl).focus()
   }, [formEl])
@@ -360,30 +361,8 @@ export default function ImportSsisdbModal({
           Stream a deployed project via <code>SSISDB.catalog.get_project</code> or unpack a local <code>.ispac</code> archive into a Clean-Git <code>.sln</code> / <code>.dtproj</code> / <code>.varia/</code> workspace (256 MiB streaming cap, Zip-Slip hardened).
         </p>
 
-        <div className="ssis-mode-tabs" role="radiogroup" aria-label="Import source">
-          <button
-            type="button"
-            role="radio"
-            aria-checked={source === 'ssisdb'}
-            className={`ssis-mode-tab${source === 'ssisdb' ? ' is-active' : ''}`}
-            disabled={importing}
-            onClick={() => { setSource('ssisdb'); setError('') }}
-          >
-            <Icon name="database" />
-            <span>SSISDB Catalog</span>
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={source === 'localIspac'}
-            className={`ssis-mode-tab${source === 'localIspac' ? ' is-active' : ''}`}
-            disabled={importing}
-            onClick={() => { setSource('localIspac'); setError('') }}
-          >
-            <Icon name="package" />
-            <span>Local .ispac File</span>
-          </button>
-        </div>
+        <Segmented id="ssis-import-source" label="Import source" value={source} disabled={importing} onChange={next => { setSource(next as typeof source); setError('') }}
+          segments={[{ value: 'ssisdb', label: 'SSISDB Catalog' }, { value: 'localIspac', label: 'Local .ispac File' }]} />
 
         {source === 'ssisdb' ? <>
           <div className="ssis-form-grid">

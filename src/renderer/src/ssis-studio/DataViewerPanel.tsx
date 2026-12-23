@@ -313,12 +313,12 @@ export default function DataViewerPanel({
             type="button"
             role="tab"
             aria-selected={isSelected}
-            className={`ssis-dv-tab${isSelected ? ' is-active' : ''}`}
+            className={`ssis-sub-tab${isSelected ? ' is-active' : ''}`}
             title={`Data Viewer on path ${entry.pathName}`}
             onClick={() => setSelectedViewerId(entry.viewerId)}
           >
-            <span className="ssis-dv-tab-name">{entry.pathName}</span>
-            <span className="ssis-dv-tab-count">{rowsCount.toLocaleString()}</span>
+            <span className="ssis-dv-tab-name tab-label" data-label={entry.pathName}>{entry.pathName}</span>
+            <span className="ssis-sub-tab-count">{rowsCount.toLocaleString()}</span>
           </button>
         })}
       </div>

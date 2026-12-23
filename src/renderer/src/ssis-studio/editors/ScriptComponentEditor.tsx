@@ -2,7 +2,7 @@
 // Fixed-height 5-tab editor: Script & Role (with safety lock when paths connected or externalized),
 // Input Columns (hidden for Source), Inputs & Outputs (Sync/Async + output column grid),
 // Connections (this.Connections.<Name>), and References (NuGet + Verify + Shared Libraries).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type {
   SsisDataFlowColumnDto,
@@ -36,6 +36,7 @@ import {
 import Icon from '../../Icon'
 import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
+import Segmented from '../../kit/Segmented'
 import TabLabel from '../../kit/TabLabel'
 
 export interface ScriptComponentEditorProps {
@@ -98,6 +99,7 @@ export default function ScriptComponentEditor({
   // Live backend inspection state
   const [inspected, setInspected] = useState<SsisScriptInspectTargetView | null>(null)
   const [inspectLoading, setInspectLoading] = useState(false)
+  const tierId = useId()
   const [tier, setTier] = useState<SsisScriptTier>(initialTier)
   const [packages, setPackages] = useState<readonly SsisScriptNuGetPackageRef[]>([])
   const [sharedLibraries, setSharedLibraries] = useState<readonly SsisScriptSharedLibraryRef[]>([])
@@ -158,6 +160,7 @@ export default function ScriptComponentEditor({
   }, [refreshInspection])
 
   const isExternalized = Boolean(inspected?.externalized)
+  const tierLock = isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined
   const isLinked = Boolean(inspected?.isLinked)
   const isVisualBasic = config.language.trim().toLowerCase() === 'visualbasic'
   const roleLocked = hasConnectedPaths || isExternalized
@@ -736,35 +739,10 @@ export default function ScriptComponentEditor({
 
           <div className="ssis-ed-field">
             <span className="ssis-ed-label">Execution Tier</span>
-            <div
-              className="ssis-script-ed-tier-switch"
-              role="radiogroup"
-              aria-label="Script Component Execution Tier"
-              title={isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined}
-            >
-              <button
-                type="button"
-                role="radio"
-                aria-checked={tier === 'tierA'}
-                disabled={isVisualBasic || isExternalized}
-                title={isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined}
-                className={`ssis-script-ed-tier-btn${tier === 'tierA' ? ' is-active' : ''}`}
-                onClick={() => { setTier('tierA'); onDirtyChange?.(true) }}
-              >
-                Tier A · {defaultTierATargetFramework}
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={tier === 'tierB'}
-                disabled={isVisualBasic || isExternalized}
-                title={isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined}
-                className={`ssis-script-ed-tier-btn${tier === 'tierB' ? ' is-active' : ''}`}
-                onClick={() => { setTier('tierB'); onDirtyChange?.(true) }}
-              >
-                Tier B · {defaultTierBDisplayName}
-              </button>
-            </div>
+            <Segmented id={tierId} label="Script Component Execution Tier" value={tier} disabled={isVisualBasic || isExternalized} onChange={next => { setTier(next as SsisScriptTier); onDirtyChange?.(true) }} segments={[
+              { value: 'tierA', label: `Tier A · ${defaultTierATargetFramework}`, title: tierLock },
+              { value: 'tierB', label: `Tier B · ${defaultTierBDisplayName}`, title: tierLock }
+            ]} />
             {isExternalized && !isVisualBasic && <span className="ssis-script-ed-lock-hint">
               <Icon name="lock" />
               <span>Switch Execution Tier in the C# Script Editor (Edit Script…)</span>

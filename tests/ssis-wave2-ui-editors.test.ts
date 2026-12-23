@@ -972,16 +972,16 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter changed SSIS files"]')!
     act(() => { setFieldValue(filterInput, 'zzz-no-match') })
     expect(host.textContent).toContain('No changed files match "zzz-no-match".')
-    const branchTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('Branch vs Branch'))!
+    const branchTab = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent?.includes('Branch vs Branch'))!
     act(() => { branchTab.click() })
     expect(filterInput.value).toBe('')
 
     // Back to workingTree and change baseRef to dev (empty changedFiles) -> clears stale diffResult
-    const wtTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('Working Tree'))!
+    const wtTab = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent?.includes('Working Tree'))!
     act(() => { wtTab.click() })
     const baseSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Working tree base revision"]')!
     await act(async () => { setFieldValue(baseSelect, 'dev'); await Promise.resolve() })
-    expect(host.textContent).toContain('Select a changed SSIS file')
+    expect(host.textContent).toContain('No SSIS file selected')
   })
 
   it('M-06 & M-28: SsisRemoteHostSection keeps form mounted & preserves policy drafts during armPairing and confirms client Revoke', async () => {
@@ -1481,7 +1481,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     }))
     const breakingFilter = [...spMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Breaking'))!
     act(() => { breakingFilter.click() })
-    expect(breakingFilter.getAttribute('aria-pressed')).toBe('true')
+    expect(breakingFilter.getAttribute('aria-checked')).toBe('true')
 
     act(() => {
       spMount.root.render(createElement(SchemaPropagationDrawer, {
@@ -1494,7 +1494,7 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
       }))
     })
     const allFilter = [...spMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('All'))!
-    expect(allFilter.getAttribute('aria-pressed')).toBe('true')
+    expect(allFilter.getAttribute('aria-checked')).toBe('true')
   })
 
   it('C-05, H-07, M-16: EnvMatrixTab uses modal-backdrop framing, allows removing last column, and scopes Select Syncable to filtered rows', async () => {

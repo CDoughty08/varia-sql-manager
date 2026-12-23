@@ -27,6 +27,8 @@ import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
 import ResizableDock from '../kit/ResizableDock'
 import ResizableSplit from '../kit/ResizableSplit'
 import SearchField from '../kit/SearchField'
+import Segmented, { type Segment } from '../kit/Segmented'
+import TabLabel from '../kit/TabLabel'
 import Icon from '../Icon'
 import { buildControlFlowScene } from './canvas/ControlFlowGraph'
 import { buildDataFlowScene } from './canvas/DataFlowGraph'
@@ -441,6 +443,19 @@ function categoryLabel(cat: string): string {
     default: return cat
   }
 }
+
+const diffModes: readonly Segment[] = [
+  { value: 'workingTree', label: 'Working Tree' },
+  { value: 'branchToBranch', label: 'Branch vs Branch' },
+  { value: 'prLink', label: 'PR Link' },
+  { value: 'localFile', label: 'Local File' }
+]
+const changeFilters: readonly Segment[] = [
+  { value: 'all', label: 'All' },
+  { value: 'added', label: 'Added' },
+  { value: 'modified', label: 'Modified' },
+  { value: 'removed', label: 'Removed' }
+]
 
 const CODE_DIFF_LINE_THRESHOLD = 120
 
@@ -1282,24 +1297,7 @@ export default function SemanticDiffView({
           {diffResult?.wasEncrypted && <span className="ssis-pill warn" title="Sensitive values redacted"><Icon name="lock" />Secrets Redacted</span>}
         </div>
         <div className="ssis-diff-header-actions">
-          <div className="ssis-diff-mode-tabs" role="tablist" aria-label="Diff comparison mode">
-            <button type="button" role="tab" aria-selected={mode === 'workingTree'} className={`ssis-diff-mode-btn${mode === 'workingTree' ? ' is-active' : ''}`} onClick={() => handleSwitchMode('workingTree')}>
-              <Icon name="git-compare" />
-              <span>Working Tree</span>
-            </button>
-            <button type="button" role="tab" aria-selected={mode === 'branchToBranch'} className={`ssis-diff-mode-btn${mode === 'branchToBranch' ? ' is-active' : ''}`} onClick={() => handleSwitchMode('branchToBranch')}>
-              <Icon name="arrow-swap" />
-              <span>Branch vs Branch</span>
-            </button>
-            <button type="button" role="tab" aria-selected={mode === 'prLink'} className={`ssis-diff-mode-btn${mode === 'prLink' ? ' is-active' : ''}`} onClick={() => handleSwitchMode('prLink')}>
-              <Icon name="link" />
-              <span>PR Link</span>
-            </button>
-            <button type="button" role="tab" aria-selected={mode === 'localFile'} className={`ssis-diff-mode-btn${mode === 'localFile' ? ' is-active' : ''}`} onClick={() => handleSwitchMode('localFile')}>
-              <Icon name="file-code" />
-              <span>Local File</span>
-            </button>
-          </div>
+          <Segmented id={`${refsListId}-mode`} label="Diff comparison mode" scroll value={mode} segments={diffModes} onChange={next => handleSwitchMode(next as SsisDiffMode)} />
           {onClose && <button
             type="button"
             className="ui-button"
@@ -1544,11 +1542,8 @@ export default function SemanticDiffView({
         {diffLoading ? <div className="ssis-diff-empty-state">
           <Icon name="loading" spin />
           <span>Computing 4-layer semantic SSIS diff…</span>
-        </div> : !diffResult ? <div className="ssis-diff-empty-state">
-          <Icon name="git-compare" />
-          <strong>Select a changed SSIS file to inspect semantic changes</strong>
-          <p>Compare Control Flow, Data Flow lineage, Execute SQL, BigQuery GoogleSQL, C# scripts, Project.params, and Connection Managers without raw XML noise.</p>
-        </div> : diffResult.locked && diffResult.lockedCode === 'ENCRYPTED_PACKAGE_LOCKED' ? <div className="ssis-diff-locked-state" data-testid="ssis-diff-locked-prompt">
+        </div> : !diffResult ? <EmptyState icon="git-compare" title="No SSIS file selected"
+          detail="Choose a changed file to compare its control flow, data flow lineage, SQL, scripts, parameters and connection managers." /> : diffResult.locked && diffResult.lockedCode === 'ENCRYPTED_PACKAGE_LOCKED' ? <div className="ssis-diff-locked-state" data-testid="ssis-diff-locked-prompt">
           <Icon name="lock" />
           <strong>Package Encrypted (EncryptAllWithPassword)</strong>
           <p>{diffResult.lockedMessage || 'Unlock this project to decrypt the package in memory and view its semantic diff (inner sensitive values stay redacted).'}</p>
@@ -1610,17 +1605,17 @@ export default function SemanticDiffView({
               minOtherSize={160}
               maxShare={0.55}
             >
-              <div className="ssis-diff-surface-tabs" role="tablist">
+              <div className="ssis-diff-surface-tabs" role="tablist" aria-label="Compared design surfaces">
                 {diffResult.controlFlowCanvas && <button
                   type="button"
                   role="tab"
                   aria-selected={effectiveCanvasSurface === 'controlFlow'}
-                  className={`ssis-diff-surface-tab${effectiveCanvasSurface === 'controlFlow' ? ' is-active' : ''}`}
+                  className={`ssis-sub-tab${effectiveCanvasSurface === 'controlFlow' ? ' is-active' : ''}`}
                   onClick={() => setCanvasSurface('controlFlow')}
                 >
                   <Icon name="ssis-controlflow" />
-                  <span>Control Flow</span>
-                  <span className="ssis-pill neutral">{Object.keys(diffResult.controlFlowCanvas.overlays).length}</span>
+                  <TabLabel text="Control Flow" />
+                  <span className="ssis-sub-tab-count">{Object.keys(diffResult.controlFlowCanvas.overlays).length}</span>
                 </button>}
                 {diffResult.dataFlowCanvases.map(df => (
                   <button
@@ -1628,12 +1623,12 @@ export default function SemanticDiffView({
                     type="button"
                     role="tab"
                     aria-selected={effectiveCanvasSurface === df.taskId}
-                    className={`ssis-diff-surface-tab${effectiveCanvasSurface === df.taskId ? ' is-active' : ''}`}
+                    className={`ssis-sub-tab${effectiveCanvasSurface === df.taskId ? ' is-active' : ''}`}
                     onClick={() => setCanvasSurface(df.taskId)}
                   >
                     <Icon name="ssis-dataflow" />
-                    <span>{df.taskName}</span>
-                    <span className="ssis-pill neutral">{Object.keys(df.overlays).length}</span>
+                    <TabLabel text={df.taskName} />
+                    <span className="ssis-sub-tab-count">{Object.keys(df.overlays).length}</span>
                   </button>
                 ))}
               </div>
@@ -1662,18 +1657,7 @@ export default function SemanticDiffView({
                 rail={<>
                   <div className="ssis-diff-tree-hdr">
                     <span>Semantic Changes</span>
-                    <div className="ssis-diff-filter-pills">
-                      {(['all', 'added', 'modified', 'removed'] as const).map(kind => (
-                        <button
-                          key={kind}
-                          type="button"
-                          className={`ssis-diff-filter-pill${changeFilter === kind ? ' is-active' : ''}`}
-                          onClick={() => setChangeFilter(kind)}
-                        >
-                          {kind === 'all' ? 'All' : kind}
-                        </button>
-                      ))}
-                    </div>
+                    <Segmented id={`${refsListId}-changes`} label="Filter semantic changes" scroll value={changeFilter} segments={changeFilters} onChange={next => setChangeFilter(next as typeof changeFilter)} />
                   </div>
                   <div className="ssis-diff-tree-list" role="tree" aria-label="Semantic change list">
                     {filteredItems.length === 0 ? <div className="ssis-diff-empty-list">No semantic changes in this view.</div>
@@ -1804,18 +1788,18 @@ export default function SemanticDiffView({
                           type="button"
                           role="tab"
                           aria-selected={isActive}
-                          className={`ssis-diff-code-tab${isActive ? ' is-active' : ''}`}
+                          className={`ssis-sub-tab${isActive ? ' is-active' : ''}`}
                           onClick={() => {
                             setManualMonacoPropPath(null)
                             setActiveCodePropPath(prop.path)
                           }}
                         >
                           <Icon name="code" />
-                          <span>{leaf}</span>
+                          <TabLabel text={leaf} />
                           <span className="ssis-diff-code-tab-lang">{shortLanguageLabel(prop.language)}</span>
                         </button>
                       })}
-                      {manualMonacoProp && <span className="ssis-diff-code-tab is-active is-manual">
+                      {manualMonacoProp && <span className="ssis-sub-tab is-active">
                         <Icon name="git-compare" />
                         <span>{splitPropertyLabel(manualMonacoProp.label).leaf}</span>
                         <span className="ssis-diff-code-tab-lang">Property</span>

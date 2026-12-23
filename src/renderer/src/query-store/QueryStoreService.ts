@@ -230,8 +230,10 @@ export function formatQueryStoreMetricValue(metric: QueryStoreMetric, value: num
   return Math.round(value).toLocaleString()
 }
 
-/** The tab's name. The page can change its server's plans, so it always says which server that is. */
-export const queryStoreTitle = (serverLabel: string, database: string): string => `Query Store · ${serverLabel} / ${database}`
+/** Where a page reads from. It can change that server's plans, so it always says which server it is. */
+export const queryStoreSource = (serverLabel: string, database: string): string => `Query Store · ${serverLabel} / ${database}`
+/** The tab's name: the database, then the server, then the page, as a tab is too narrow for all three and cuts the end. */
+export const queryStoreTitle = (serverLabel: string, database: string): string => `${database} · ${serverLabel} - Query Store`
 
 export function buildComparisonInput(
   database: string,
@@ -243,7 +245,7 @@ export function buildComparisonInput(
   const forced = plan.isForcedPlan ? ' (Forced)' : ''
   const label = `Query #${queryId} · Plan #${plan.planId}${forced}`
   const provenance = [
-    queryStoreTitle(serverLabel, database),
+    queryStoreSource(serverLabel, database),
     `Query #${queryId}`,
     `Plan #${plan.planId}${forced}`,
     `${plan.executions.toLocaleString()} executions`,
