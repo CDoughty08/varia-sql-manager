@@ -450,17 +450,21 @@ describe('hot exit for SQL Server Agent documents', () => {
     expect(f.proxyDocuments.canSave(document.id)).toBe(true)
   })
   it('says when a kept schedule draft was dropped because its schedule was deleted on the server', async () => {
-    const [gone, reverted] = [keptSchedule(9, 'Gone'), keptSchedule(10, 'Reverted')]
-    const state = encodeKeptState({ version: 1, kind: 'agentSchedules', target: { kind: 'agent' }, server: 'server-a', model: { ...schedulesModel(), schedules: [gone, reverted] } as unknown as Record<string, unknown>,
-      draft: { 9: { base: gone, fields: { ...scheduleFieldsOf(gone), name: 'Gone mine' }, jobs: [] }, 10: { base: reverted, fields: scheduleFieldsOf(reverted), jobs: [] } }, extra: { view: 'all', filter: '' } })!
+    const [gone, reverted, still] = [keptSchedule(9, 'Gone'), keptSchedule(10, 'Reverted'), keptSchedule(11, 'Still there')]
+    const state = encodeKeptState({ version: 1, kind: 'agentSchedules', target: { kind: 'agent' }, server: 'server-a', model: { ...schedulesModel(), schedules: [gone, reverted, still] } as unknown as Record<string, unknown>,
+      draft: { 9: { base: gone, fields: { ...scheduleFieldsOf(gone), name: 'Gone mine' }, jobs: [] }, 10: { base: reverted, fields: scheduleFieldsOf(reverted), jobs: [] },
+        11: { base: still, fields: scheduleFieldsOf(still), jobs: [] } }, extra: { view: 'all', filter: '' } })!
     const f = bench()
+    f.models.schedules = { ...schedulesModel(), schedules: [still] }
     const document = f.documents.reopenKept('agentSchedules', { name: 'Schedules', state, targetId })
     f.accept(uuid(60))
     f.targets.attachTarget(targetId, uuid(60))
     await settled()
     expect(f.schedules.get(document.id)).toMatchObject({ phase: 'ready' })
+    expect(Object.keys(f.schedules.get(document.id)!.drafts)).toEqual(['11'])
     // Only changes count: the draft put back to its schedule's own values lost nothing.
     expect(documentLoss(f.notifications, document.id)).toBe('Schedules on server-a: Your unsaved changes to one schedule were dropped, because it was deleted on the server since last session.')
+    // Nor is the one left, on a schedule still there with its own values, said to be restored.
     expect(documentToast(f.notifications, document.id)).toBeUndefined()
     f.schedules.refresh(document.id)
     expect(documentLoss(f.notifications, document.id)).toBeUndefined()
