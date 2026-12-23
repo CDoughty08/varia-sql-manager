@@ -3,7 +3,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { ActionError } from '../src/shared/actions/schema'
-import { DocumentFeedback, documentToastKey, errorInDocument } from '../src/renderer/src/agent/document-feedback'
+import { DocumentFeedback, documentLossKey, documentToastKey, errorInDocument } from '../src/renderer/src/agent/document-feedback'
 import DocumentState, { keptNotice } from '../src/renderer/src/agent/DocumentState'
 import { DocumentHeader } from '../src/renderer/src/kit/DocumentFrame'
 import StatusPill from '../src/renderer/src/kit/StatusPill'
@@ -72,6 +72,17 @@ describe('what an Agent document says about its last action', () => {
     feedback.clear('b')
     feedback.release('b')
     expect(toasts()).toHaveLength(1)
+  })
+
+  it('says dropped changes beside the outcome, where later outcomes and errors leave them until the document moves on', () => {
+    const { feedback, toasts } = setup()
+    feedback.sayLost('a', 'One draft was dropped.')
+    feedback.say('a', 'Saved.')
+    feedback.follow('a', refused, () => ({}))
+    feedback.follow('a', undefined, () => ({}))
+    expect(toasts()).toMatchObject([{ key: documentLossKey('a'), severity: 'warning', message: 'One draft was dropped.', autoHide: false }])
+    feedback.clear('a')
+    expect(toasts()).toEqual([])
   })
 
   it('leaves what the person has to check until the document moves on', () => {

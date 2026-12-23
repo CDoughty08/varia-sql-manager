@@ -13,6 +13,8 @@ interface ErrorWords {
 }
 
 export const documentToastKey = (id: string) => `agent.document:${id}`
+/** What a read dropped is said beside that toast, so the outcome of the save the read followed does not take its place. */
+export const documentLossKey = (id: string) => `agent.document.lost:${id}`
 /** The object's name (or, where there is none yet, the document's and its server's) before the document's sentence: a toast is read away from
  *  the document, and several can wait. */
 export const namedNotice = (name: string | undefined, message: string) => name ? `${name}: ${message}` : message
@@ -26,6 +28,8 @@ export class DocumentFeedback {
   private readonly errors = new Map<string, ActionError>()
   /** The documents whose shown message waits for the person: an error or a `lasting` one. */
   private readonly waiting = new Set<string>()
+  /** The documents that say what a read dropped. */
+  private readonly losses = new Set<string>()
   /** The documents reading again after a refusal (`hold`), with the error to show when they are done. */
   private readonly held = new Map<string, (() => void) | undefined>()
 
@@ -37,11 +41,17 @@ export class DocumentFeedback {
     this.notices?.notify({ key: documentToastKey(id), severity, message, ...lasting ? { autoHide: false } : {} })
   }
 
+  /** Unsaved changes a read had to drop: a warning of its own that later outcomes and errors leave standing, until it is dismissed or `clear`. */
+  sayLost(id: string, message: string): void {
+    this.losses.add(id)
+    this.notices?.notify({ key: documentLossKey(id), severity: 'warning', message, autoHide: false })
+  }
+
   /** Follows the document's error: a new one is shown, and it goes once the document has none. */
   follow(id: string, error: ActionError | undefined, words: () => ErrorWords): void {
     if (this.held.has(id)) { this.held.set(id, () => this.follow(id, error, words)); return }
     if (this.errors.get(id) === error) return
-    if (!error) { this.clear(id); return }
+    if (!error) { this.settle(id); return }
     this.errors.set(id, error)
     this.waiting.add(id)
     const { name, field, context, actions } = words()
@@ -63,6 +73,10 @@ export class DocumentFeedback {
   /** The document moved on or closed: what waits for the person goes; an outcome leaves by itself. */
   clear(id: string): void {
     this.held.delete(id)
+    this.settle(id)
+    if (this.losses.delete(id)) this.notices?.dismissByKey(documentLossKey(id), { silent: true })
+  }
+  private settle(id: string): void {
     this.errors.delete(id)
     if (this.waiting.delete(id)) this.notices?.dismissByKey(documentToastKey(id), { silent: true })
   }

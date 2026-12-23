@@ -185,7 +185,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
   private readonly generations = new Map<string, number>()
   /** Each document's latest schedules read: an older one that answers later is dropped. */
   private readonly reads = new Map<string, number>()
-  /** The connection a reopened document last tried its first read on (AG-6g), so a failed read is tried again only on a new connection or by Refresh. */
+  /** The connection a reopened document last tried its first read on (AG-6g), until a read lands: a failed one is tried again only on a new connection or by Refresh. */
   private readonly rereadOn = new Map<string, string>()
   /** Each schedule's jobs read under way (below sysadmin), by document and schedule. */
   private readonly jobReads = new Map<string, Promise<void>>()
@@ -251,10 +251,11 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     if (!this.canRefresh(id)) return
     this.feedback.clear(id)
     this.patch(id, { phase: 'loading', error: undefined })
-    void this.describe(id)
+    void this.describe(id, undefined, undefined, !!this.get(id)?.restored)
   }
-  /** Reads the schedules; true when this read landed (not failed, dropped for a later one, or closed). */
-  private async describe(id: string, notice?: string, select?: string, unread: string = schedulesText.savedUnread): Promise<boolean> {
+  /** Reads the schedules; true when this read landed (not failed, dropped for a later one, or closed). With `reread`, it is there to put
+   *  a reopened document's kept drafts on the schedules as read now (AG-6g), and says so. */
+  private async describe(id: string, notice?: string, select?: string, reread = false): Promise<boolean> {
     const connectionId = this.connectionOf(id)
     if (!this.get(id) || !connectionId) return false
     // Only the latest read lands: one started before a later one (a Refresh and then a toggle's read) is dropped.
@@ -267,7 +268,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     if (!model) {
       this.pendingNames.delete(id)
       const error = !result.ok ? fallback('SQL_ERROR', result.error) : result.value.error ?? fallback('SQL_ERROR', schedulesText.readFailed)
-      this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', error: notice ? { ...error, message: `${unread} ${error.message}` } : error })
+      this.patch(id, { phase: current.model ? 'ready' : 'loadFailed', error: reread || notice ? { ...error, message: `${reread ? keptAgentText.rereadFailed('schedules') : schedulesText.savedUnread} ${error.message}` } : error })
       return false
     }
     const ids = new Set(model.schedules.map(record => String(record.id)))
@@ -278,11 +279,17 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
       ? model.schedules.find(record => record.name === wantedName) ?? model.schedules.find(record => record.name.toLowerCase() === wantedName.toLowerCase())
       : undefined
     const selected = select ?? (matched ? String(matched.id) : current.selected === newScheduleKey || (current.selected && ids.has(current.selected)) ? current.selected : undefined)
+    // Kept drafts wait for the first read that lands, whatever asked for it: a Refresh or the read after a save as much as the reconnect's.
+    const kept = !!current.restored || this.rereadOn.has(id)
+    this.rereadOn.delete(id)
+    const gone = kept ? Object.keys(current.drafts).filter(key => !(key in drafts)).length : 0
     this.generations.set(id, (this.generations.get(id) ?? 0) + 1)
     this.patch(id, {
       phase: 'ready', restored: undefined, model, drafts, selected, scheduleJobs: undefined, error: undefined, revision: current.revision + 1,
       ...matched ? { mode: 'grid' as const, view: 'all' as const, filter: '' } : {}
     })
+    if (gone) this.feedback.sayLost(id, namedNotice(this.noticeName(id), keptAgentText.schedulesGone(gone)))
+    else if (reread && Object.keys(drafts).length) this.feedback.say(id, namedNotice(this.noticeName(id), keptAgentText.reread('schedules')))
     if (notice) this.feedback.say(id, notice)
     this.dirtyChanged(id)
     if (matched) this.options.focus?.(id, 'selected')
@@ -750,19 +757,13 @@ ${scheduleId}`, pending = this.jobReads.get(key)
       if (!this.live(state.id)) { this.rereadOn.delete(state.id); continue }
       if (this.rereadOn.get(state.id) === connectionId) continue
       this.rereadOn.set(state.id, connectionId)
-      const model = state.model, kept = Object.keys(state.drafts).filter(key => key !== newScheduleKey)
+      const model = state.model
       this.patch(state.id, { phase: 'loading', restored: undefined, error: undefined })
-      void this.describe(state.id, namedNotice(this.noticeName(state.id), keptAgentText.reread('schedules')), undefined, keptAgentText.rereadFailed('schedules')).then(landed => {
+      void this.describe(state.id, undefined, undefined, true).then(landed => {
         const after = this.get(state.id)
-        if (landed || !this.live(state.id)) this.rereadOn.delete(state.id)
+        if (!this.live(state.id)) this.rereadOn.delete(state.id)
         // As kept until a read lands: the next connection's, or a Refresh.
         if (!landed && after && after.model === model) this.patch(state.id, { restored: true, ...after.phase === 'loading' ? { phase: 'ready' as const } : {} })
-        else if (landed && after) {
-          // Drafts of schedules deleted on the server since are dropped by the read; the notice says so rather than claiming them restored.
-          const gone = kept.filter(key => !(key in after.drafts)).length
-          if (gone) this.feedback.say(state.id, namedNotice(this.noticeName(state.id), keptAgentText.schedulesGone(gone)), 'warning', true)
-          this.dirtyChanged(state.id)
-        }
       })
     }
   }

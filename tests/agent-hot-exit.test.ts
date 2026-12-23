@@ -3,8 +3,9 @@ import { initialAgentJobDraft, uncategorizedCategory, type AgentJobDocumentModel
 import type { AgentProxyDocumentModel, CredentialDocumentModel } from '../src/shared/actions/agent-proxy'
 import { notifyEmail, type AgentAlertDocumentModel, type AgentAlertRecord } from '../src/shared/actions/agent-alert'
 import { withCell, type AgentOperatorsModel } from '../src/shared/actions/agent-operator'
-import type { AgentSchedulesModel } from '../src/shared/actions/agent-schedule'
+import { scheduleFieldsOf, type AgentScheduleRecord, type AgentSchedulesModel } from '../src/shared/actions/agent-schedule'
 import type { ActionDescribeResult } from '../src/shared/actions/schema'
+import { defaultSchedule } from '../src/shared/agent/schedule'
 import { decodeKeptState, encodeKeptState, keptAgentLimits, keptAgentText, keptJson, rebaseKeptDraft, sameShape } from '../src/shared/agent/kept'
 import type { ConnectionAuthentication } from '../src/shared/connection-targets'
 import type { RestoredSession } from '../src/shared/contracts'
@@ -12,7 +13,7 @@ import { sessionWriteSchema } from '../src/main/session-store'
 import { recoveryWriteSchema } from '../src/main/recovery-store'
 import { keptNotice } from '../src/renderer/src/agent/DocumentState'
 import { keptSession, restoreSession } from '../src/renderer/src/services/session'
-import { documentToast, connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { documentLoss, documentToast, connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
 const cleanups: (() => void)[] = []
@@ -247,10 +248,18 @@ describe('hot exit for SQL Server Agent documents', () => {
     f.connections.relabel(uuid(60), 'Test')
     await settled()
     expect(f.api.describeObject.mock.calls.length).toBe(reads)
+    // A Refresh that is refused too leaves it at that, in the same words.
+    f.api.describeObject.mockResolvedValueOnce({ ok: false, error: 'Still locked.' })
+    f.schedules.refresh(document.id)
+    await settled()
+    expect(schedules()).toMatchObject({ phase: 'ready', restored: true, drafts: draft })
+    expect(documentToast(f.notifications, document.id)).toContain(`${keptAgentText.rereadFailed('schedules')} Still locked.`)
     f.schedules.refresh(document.id)
     await settled()
     expect(schedules()).toMatchObject({ phase: 'ready', drafts: draft })
     expect(schedules().restored).toBeUndefined()
+    expect(documentToast(f.notifications, document.id)).toContain(keptAgentText.reread('schedules'))
+    expect(documentLoss(f.notifications, document.id)).toBeUndefined()
   })
   it('opens the compare when the job changed on the server since it was kept', async () => {
     const { state, name } = await keptJob()
@@ -408,6 +417,7 @@ describe('hot exit for SQL Server Agent documents', () => {
     f.targets.attachTarget(targetId, uuid(60))
     await settled()
     expect(f.proxyDocuments.get(document.id)).toMatchObject({ phase: 'ready', restored: true, draft: { description: 'Mine' } })
+    expect(documentToast(f.notifications, document.id)).toContain(`${keptAgentText.rereadFailed('proxy')} The read timed out.`)
     expect(f.proxyDocuments.canSave(document.id)).toBe(false)
     expect(await f.proxyDocuments.save(document.id)).toBe(false)
     expect(f.api.executeObjectAction).not.toHaveBeenCalled()
@@ -447,9 +457,44 @@ describe('hot exit for SQL Server Agent documents', () => {
     f.targets.attachTarget(targetId, uuid(60))
     await settled()
     expect(f.schedules.get(document.id)).toMatchObject({ phase: 'ready' })
-    expect(documentToast(f.notifications, document.id)).toContain(keptAgentText.schedulesGone(1))
-    f.schedules.refresh(document.id)
+    expect(documentLoss(f.notifications, document.id)).toContain(keptAgentText.schedulesGone(1))
     expect(documentToast(f.notifications, document.id)).toBeUndefined()
+    f.schedules.refresh(document.id)
+    expect(documentLoss(f.notifications, document.id)).toBeUndefined()
+  })
+  it('says so too when the first read was refused and a Refresh or the read after a save finds the schedule gone', async () => {
+    const schedule = (id: number, name: string): AgentScheduleRecord => ({ ...defaultSchedule(20261122), id, name, owner: 'sa', jobCount: 0, version: 3, modified: '2026-11-20T14:32:07.123' })
+    const [first, second, gone] = [schedule(1, 'First'), schedule(2, 'Second'), schedule(9, 'Gone')]
+    const drafts = Object.fromEntries([first, second, gone].map(record => [record.id, { base: record, fields: { ...scheduleFieldsOf(record), name: `${record.name} mine` }, jobs: [] }]))
+    const state = encodeKeptState({ version: 1, kind: 'agentSchedules', target: { kind: 'agent' }, server: 'server-a', model: { ...schedulesModel(), schedules: [first, second, gone] } as unknown as Record<string, unknown>,
+      draft: drafts, extra: { view: 'all', filter: '' } })!
+    const refusedOnce = async () => {
+      const f = bench()
+      f.models.schedules = { ...schedulesModel(), schedules: [first, second] }
+      const { id } = f.documents.reopenKept('agentSchedules', { name: 'Schedules', state, targetId })
+      f.api.describeObject.mockResolvedValueOnce({ ok: false, error: 'Lock request time out period exceeded.' })
+      f.accept(uuid(60))
+      f.targets.attachTarget(targetId, uuid(60))
+      await settled()
+      expect(Object.keys(f.schedules.get(id)!.drafts)).toEqual(['1', '2', '9'])
+      expect(documentLoss(f.notifications, id)).toBeUndefined()
+      return { ...f, id }
+    }
+    const refreshed = await refusedOnce()
+    refreshed.schedules.refresh(refreshed.id)
+    await settled()
+    expect(Object.keys(refreshed.schedules.get(refreshed.id)!.drafts)).toEqual(['1', '2'])
+    expect(documentLoss(refreshed.notifications, refreshed.id)).toContain(keptAgentText.schedulesGone(1))
+    // It is not also said that all of them were restored.
+    expect(documentToast(refreshed.notifications, refreshed.id)).toBeUndefined()
+    // File › Save saves both others: the first one's read drops the draft, and the second one's outcome leaves the warning up.
+    const saved = await refusedOnce()
+    saved.api.executeObjectAction.mockImplementation(async () => ({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }))
+    expect(await saved.schedules.save(saved.id)).toBe(true)
+    expect(saved.api.executeObjectAction).toHaveBeenCalledTimes(2)
+    expect(saved.schedules.get(saved.id)!.drafts).toEqual({})
+    expect(documentLoss(saved.notifications, saved.id)).toContain(keptAgentText.schedulesGone(1))
+    expect(documentToast(saved.notifications, saved.id)).toContain('Second mine')
   })
 })
 
@@ -539,6 +584,15 @@ describe('hot exit for the alert, operator and notifications documents', () => {
     expect(documentToast(f.notifications, document.id)).toBeUndefined()
     await settled()
     expect(f.alertDocuments.get(document.id)).toMatchObject({ phase: 'ready', draft: { delay: 120 } })
+    // A refused first read is said as that, not as a save that could not be read back.
+    const refused = bench()
+    const again = refused.documents.reopenKept('agentAlert', { name: 'Alert Properties - Severity 017', state, targetId })
+    refused.api.describeObject.mockResolvedValueOnce({ ok: false, error: 'The read timed out.' })
+    refused.accept(uuid(70))
+    refused.targets.attachTarget(targetId, uuid(70))
+    await settled()
+    expect(refused.alertDocuments.get(again.id)).toMatchObject({ phase: 'ready', restored: true, draft: { delay: 300 } })
+    expect(documentToast(refused.notifications, again.id)).toContain(`${keptAgentText.rereadFailed('alert')} The read timed out.`)
   })
   it('keeps the notifications grid\'s matrix, a Map, and reopens it as one', async () => {
     const first = bench()

@@ -1,5 +1,5 @@
 import { vi } from 'vitest'
-import { documentToastKey } from '../../src/renderer/src/agent/document-feedback'
+import { documentLossKey, documentToastKey } from '../../src/renderer/src/agent/document-feedback'
 import type { BackendState, ConnectionInfo, ConnectionOptions, ExplorerChildrenResult, ExplorerNode as WireNode, QueryResult, RecentFile, RecoveredDocument, RecoveryEntry, RecoveryWrite, VariaApi } from '../../src/shared/contracts'
 import { folderSpecs, kindSpecs, type FolderId } from '../../src/shared/explorer/catalog'
 import type { ExplorerChildrenParams, ObjectRef } from '../../src/shared/explorer/refs'
@@ -1171,3 +1171,6 @@ export const createTestWorkbench = workbenchFixture
 /** What an Agent document's toast says now, if one shows. */
 export const documentToast = (notifications: Pick<NotificationService, 'getSnapshot'>, id: string): string | undefined =>
   notifications.getSnapshot().visible.find(toast => toast.key === documentToastKey(id))?.message
+/** What it says beside that about unsaved changes a read dropped. */
+export const documentLoss = (notifications: Pick<NotificationService, 'getSnapshot'>, id: string): string | undefined =>
+  notifications.getSnapshot().visible.find(toast => toast.key === documentLossKey(id))?.message

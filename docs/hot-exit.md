@@ -78,7 +78,7 @@ query, following the setting and the pinned shelf as a query does; a clean one i
   document's own values win and the notice asks to check them before saving; a job changed since opens the job document's
   field-by-field comparison, with Reload and keep my changes.
   If that read fails, a notification says why, the chip stays, and the changes stay on last session's read: a proxy's, credential's, alert's or operator's Save waits
-  until a later connection reads the object again, and a job's or schedule's save is still refused if the object changed. Refresh in Schedules reads them at once and keeps the drafts. A schedule draft whose schedule was deleted on the server is dropped, and the notice says so.
+  until a later connection reads the object again, and a job's or schedule's save is still refused if the object changed. Refresh in Schedules reads them at once and keeps the drafts. A schedule draft whose schedule was deleted on the server is dropped by the first read that lands (the reconnect's, a Refresh or the one after a save), and a warning of its own says so.
   A Create Job Like This copy comes back as a New Job with its changes; its link to the source job (Changes from
   source, Compare with source) is not kept. A Create several jobs table is not kept, so closing it asks; a row's full
   editor is clean while its row takes its edits, and comes back as a New Job only once it is a copy of its own.
