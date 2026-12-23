@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import Segmented from '../src/renderer/src/kit/Segmented'
 import { ZoomControls, ZoomStore } from '../src/renderer/src/kit/GraphZoom'
 import Tile, { failureTone, tileName } from '../src/renderer/src/kit/Tile'
 import { kindInfo } from '../src/renderer/src/documents'
@@ -86,6 +87,9 @@ describe('failure counts', () => {
   })
 })
 
+/** The markup of each button that is a tab. */
+const tabButtons = (text: string) => [...text.matchAll(/<button\b[^]*?<\/button>/g)].map(([button]) => button).filter(button => button.includes('role="tab"'))
+
 describe('tabs', () => {
   it('between the sections of a page share one height, size and weight', () => {
     expect(['height', 'font-size', 'font-weight', 'padding'].map(property => declared('.page-tab', property))).toEqual(['32px', 'var(--varia-size-sm)', '400', '0 var(--varia-space-3)'])
@@ -98,14 +102,17 @@ describe('tabs', () => {
     for (const { file, text } of sources) for (const strip of strips) {
       const at = text.search(new RegExp(`className="${strip}[" ]`))
       if (at < 0) continue
-      const tabs = text.slice(at).split('role="tab"').length - 1
-      expect(tabs, file).toBeGreaterThan(0)
-      expect(text.slice(at).includes('page-tab'), file).toBe(true)
+      expect(tabButtons(text.slice(at)).length, file).toBeGreaterThan(0)
+      expect(tabButtons(text.slice(at)).every(button => button.includes('page-tab')), file).toBe(true)
     }
   })
   it('keep the room of their selected weight, so choosing one moves nothing', () => {
     expect(declared('.tab-label::after', 'font-weight')).toBe('600')
     expect(declared('.tab-label::after', 'visibility')).toBe('hidden')
+    // Every tab that turns bold holds its words in the label that keeps the room.
+    const bold = sources.flatMap(({ file, text }) => tabButtons(text).filter(button => /className=(?:"[^"]*\bpage-tab\b|\{`(?:ssis-sub-tab|ssis-dock-tab)(?![\w-]))/.test(button)).map(button => ({ file, button })))
+    expect(new Set(bold.map(({ file }) => file)).size).toBeGreaterThanOrEqual(15)
+    expect(bold.filter(({ button }) => !/<TabLabel |\btab-label\b/.test(button)).map(({ file }) => file)).toEqual([])
   })
   it('between views of one thing are filled, at one size and weight', () => {
     for (const tab of ['.output-views button', '.ssis-sub-tab', '.ssis-dock-tab']) {
@@ -120,7 +127,20 @@ describe('a choice of one', () => {
     const pairs = sources.flatMap(({ file, text }) => [...text.matchAll(/className="chip"[^>]*?aria-pressed=\{!(\w+)\}/g)]
       .filter(([, name]) => new RegExp(`className="chip"[^>]*?aria-pressed=\\{${name}\\}`).test(text)).map(() => file))
     expect(pairs).toEqual([])
-    expect(without(['activity/panes/ResourcePanes.tsx', 'history/QueryHistoryPanel.tsx', 'ConnectDialog.tsx', 'settings/SqlFormattingPreview.tsx', 'settings/SqlFormattingStudio.tsx', 'ssis-studio/RemoteHostsModal.tsx'], '<Segmented')).toEqual([])
+    expect(without(['activity/panes/ResourcePanes.tsx', 'history/QueryHistoryPanel.tsx', 'ConnectDialog.tsx', 'settings/SqlFormattingPreview.tsx', 'settings/SqlFormattingStudio.tsx', 'ssis-studio/RemoteHostsModal.tsx', 'activity/panes/TempDbMemoryPane.tsx', 'ssis-studio/SsisSearchDock.tsx'], '<Segmented')).toEqual([])
+  })
+  it('is no chip row in a pane where one value is always on', () => {
+    // A row of up to four values, each pressed when it is the state's one value.
+    expect(['activity/panes/ResourcePanes.tsx', 'activity/panes/TempDbMemoryPane.tsx'].filter(file => /<ChipGroup\b/.test(sources.find(source => source.file === file)!.text))).toEqual([])
+  })
+  it('gives way in a narrow toolbar by scrolling, as chips do, not by running past the edge', () => {
+    const host = mount(createElement(Segmented, { id: 'view', label: 'View', scroll: true, value: 'all', onChange: () => {}, segments: [{ value: 'all', label: 'All' }, { value: 'log', label: 'Log' }] }))
+    const row = host.querySelector<HTMLElement>('[role="radiogroup"]')!
+    expect(row.className).toBe('segmented scroll')
+    expect([declared('.segmented.scroll', 'min-width'), declared('.segmented.scroll', 'overflow-x'), declared('.segmented.scroll > .segmented-option', 'flex')]).toEqual(['0', 'auto', 'none'])
+    Object.defineProperties(row, { scrollWidth: { value: 400 }, clientWidth: { value: 200 } })
+    act(() => { row.dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, deltaY: 40 })) })
+    expect(row.scrollLeft).toBe(40)
   })
 })
 
@@ -131,7 +151,16 @@ describe('empty states', () => {
     expect(titles.filter(({ title }) => title.endsWith('.'))).toEqual([])
   })
   it('say that nothing is selected on every page with a detail pane', () => {
-    expect(without(['agent/SchedulesDocument.tsx', 'agent/JobSchedules.tsx', 'search/SearchDetails.tsx', 'bigquery/JobHistory.tsx', 'plans/PlanProperties.tsx', 'designer/TableDesigner.tsx', 'ssis-studio/properties/SsisPropertiesPane.tsx'], /<EmptyState[^]*?title="No \w+( \w+)? selected"/)).toEqual([])
+    expect(without(['agent/SchedulesDocument.tsx', 'agent/JobSchedules.tsx', 'search/SearchDetails.tsx', 'bigquery/JobHistory.tsx', 'plans/PlanProperties.tsx', 'designer/TableDesigner.tsx', 'ssis-studio/properties/SsisPropertiesPane.tsx',
+      'agent/JobHistory.tsx', 'agent/JobDiffDocument.tsx', 'agent/SsisCandidate.tsx', 'bigquery/BigQueryPlanViewer.tsx', 'ssis/SsisOperations.tsx', 'ssis-studio/SemanticDiffView.tsx', 'ssis-studio/BlueprintUpdateModal.tsx',
+      'results/CellPreviewPanel.tsx'], /<EmptyState[^]*?title="No \w+( \w+)? selected"/)).toEqual([])
+  })
+  it('style only classes that a rule still draws', () => {
+    // A class of its own on a note is there for its padding; without a rule the text sits against the edge.
+    const css = readFileSync(base + 'styles.css', 'utf8')
+    const notes = sources.flatMap(({ file, text }) => [...text.matchAll(/className="field-note ([\w-]+-(?:empty|same|note|more))"/g)].map(([, name]) => ({ file, name: name! })))
+    expect(notes.length).toBeGreaterThan(3)
+    expect(notes.filter(({ name }) => !new RegExp(`\\.${name}(?![\\w-])`).test(css))).toEqual([])
   })
 })
 

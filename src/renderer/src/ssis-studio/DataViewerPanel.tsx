@@ -485,7 +485,8 @@ export default function DataViewerPanel({
           if (event.key === 'Enter' && findMatchCount > 0) {
             event.preventDefault()
             setFindMatchIndex(i => (event.shiftKey ? i - 1 : i + 1))
-          } else if (event.key === 'Escape') {
+          } else if (event.key === 'Escape' && !findQuery) {
+            // With text in it, the box clears itself first.
             event.preventDefault()
             setFindOpen(false)
           }

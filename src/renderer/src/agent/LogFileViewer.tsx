@@ -119,7 +119,7 @@ const toneLabel = (tone: LiveTone): string | undefined => toneWords[tone]
 /** The details pane's heading: the step whose message shows (the run's first row with none selected). */
 const detailsHeading = (step: HistoryStep | undefined): string => !step ? 'Message' : step.stepId === '0' ? 'Job outcome' : `Step ${step.stepId}: ${step.name}`
 
-/** The text filter (the job's name, a step name or a message, and the error logs' messages): sent when typing pauses, on Enter, or on leaving it; Escape puts back what was sent. */
+/** The text filter (the job's name, a step name or a message, and the error logs' messages): sent when typing pauses, on Enter, or on leaving it; Escape clears it. */
 function TextBox({ id, value, clearSeq, onCommit, onDraft }: {
   readonly id: string
   readonly value: string

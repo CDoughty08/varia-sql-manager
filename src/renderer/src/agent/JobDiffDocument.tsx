@@ -308,7 +308,7 @@ function StepsDiffView({ view, onSelectStep }: { readonly view: JobDiffView; rea
           version={view.version}
         />
       </div>
-    </div> : <p className="field-note agent-job-diff-same">Select a step to compare its metadata and command text.</p>}
+    </div> : <EmptyState icon="git-compare" title="No step selected" detail="Select a step to compare its metadata and command text." />}
   </ResizableSplit>
 }
 

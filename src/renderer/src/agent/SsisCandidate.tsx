@@ -29,7 +29,7 @@ function CatalogMessages({ detail, documentId }: { readonly detail: NonNullable<
     </div>
     <p className="field-note">{truncated && `Only the newest ${messages.length.toLocaleString('en-US')} messages are available. `}{executionText.cut}</p>
     <section className="ssis-candidate-message" aria-label="Selected candidate message" tabIndex={0}>
-      {selected ? <pre>{selected.message}</pre> : <span className="field-note">Select a message to read it here.</span>}
+      {selected ? <pre>{selected.message}</pre> : <EmptyState icon="output" title="No message selected" detail="Select a message to read it here." />}
     </section>
   </>
 }

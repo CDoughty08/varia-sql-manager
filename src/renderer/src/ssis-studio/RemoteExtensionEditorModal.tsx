@@ -16,6 +16,7 @@ import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
 import Switch from '../kit/Switch'
 import SearchField from '../kit/SearchField'
+import TabLabel from '../kit/TabLabel'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
@@ -519,7 +520,7 @@ export default function RemoteExtensionEditorModal({
             }}
           >
             <Icon name={tab === 'Query & Script' ? 'code' : tab === 'Security' ? 'shield' : 'settings-gear'} />
-            <span>{tab}</span>
+            <TabLabel text={tab} />
           </button>
         })}
         {normalizedFilter && <span className="ssis-rhost-pill is-info" data-testid="ssis-ext-cross-tab-badge">

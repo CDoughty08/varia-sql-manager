@@ -219,7 +219,7 @@ export default function SolutionExplorerPane({
 
     {hasWorkspace ? <>
       <div className="ssis-search-row">
-        <SearchField label="Filter solution items" placeholder="Filter solutions, projects, packages…" value={filter} onChange={onFilterChange} />
+        <SearchField className="ssis-explorer-search" label="Filter solution items" placeholder="Filter solutions, projects, packages…" value={filter} onChange={onFilterChange} />
         {secondaryTools}
       </div>
 

@@ -14,6 +14,7 @@ import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import Segmented from '../kit/Segmented'
 import DialogFooter from '../kit/DialogFooter'
+import TabLabel from '../kit/TabLabel'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
@@ -274,7 +275,7 @@ export default function RemoteHostsModal({
           onClick={() => { setView('list'); setLocalError('') }}
         >
           <Icon name="server" />
-          <span>Paired Hosts ({snapshot.hosts.length})</span>
+          <TabLabel text={`Paired Hosts (${snapshot.hosts.length})`} />
         </button>
         <button
           type="button"
@@ -284,7 +285,7 @@ export default function RemoteHostsModal({
           onClick={() => { setView('pair'); setLocalError('') }}
         >
           <Icon name="add" />
-          <span>Pair New Host</span>
+          <TabLabel text="Pair New Host" />
         </button>
       </div>
 

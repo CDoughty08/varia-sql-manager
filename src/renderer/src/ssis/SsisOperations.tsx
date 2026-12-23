@@ -378,7 +378,7 @@ function MessagePane({ message, onShowErrors }: { readonly message?: DisplayMess
   const [copied, setCopied] = useState(false)
   useEffect(() => setCopied(false), [message])
   if (!message) return <section className="ssis-message-pane" aria-label="Message">
-    <p className="ssis-message-empty" role="status">Select a message to read it whole.</p>
+    <EmptyState icon="output" title="No message selected" detail="Select a message to read it whole." />
   </section>
   const icon = eventIcon(message.type)
   const sourceType = message.sourceTypeText ?? sourceTypeLabel(message.sourceType)

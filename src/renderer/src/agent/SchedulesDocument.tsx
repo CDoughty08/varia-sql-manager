@@ -238,7 +238,10 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
         <div className="agent-schedules-grid-wrap">
           <ScheduleGrid documentId={documentId} rows={rows} {...state.selected ? { selected: state.selected } : {}} edited={Object.keys(state.drafts).sort().join(',')} busy={busy}
             service={service} model={model} operatorRole={!!state.operatorRole} jobNames={jobNames} />
-          {!rows.length && <p className="field-note agent-schedules-empty">{model.schedules.length ? 'No schedule matches.' : 'This server has no schedule yet.'}</p>}
+          {!rows.length && (model.schedules.length
+            ? <EmptyState icon="agent-schedule" title="No schedules match the filters" detail="Clear the filter box and choose All to see every schedule."
+              actions={[{ label: 'Clear filters', run: () => { service.setFilter(documentId, ''); service.setView(documentId, 'all') }, primary: true }]} />
+            : <EmptyState icon="agent-schedule" title="No schedules yet" detail="This server has no shared schedule. Make one with New schedule." />)}
         </div>
       </ResizableSplit>}
   </div>

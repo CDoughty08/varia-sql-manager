@@ -18,6 +18,7 @@ import {
 import type { IconId } from '../../../shared/icons'
 import { windowOf } from '../core/windows'
 import ResizableDock from '../kit/ResizableDock'
+import TabLabel from '../kit/TabLabel'
 import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
 import ProblemsPanel from './ProblemsPanel'
@@ -801,7 +802,7 @@ export function ExecutionOutputDock({
           onClick={() => selectTab('output')}
         >
           <Icon name="output" />
-          <span>Build &amp; Execution Output</span>
+          <TabLabel text="Build & Execution Output" />
           {errorCount > 0 && <span className="ssis-sub-tab-count is-err">{errorCount}</span>}
           {warningCount > 0 && <span className="ssis-sub-tab-count is-warn">{warningCount}</span>}
         </button>
@@ -813,7 +814,7 @@ export function ExecutionOutputDock({
           onClick={() => selectTab('problems')}
         >
           <Icon name="warning" />
-          <span>Problems</span>
+          <TabLabel text="Problems" />
           {problemCounts.errors > 0 && <span className="ssis-sub-tab-count is-err">{problemCounts.errors}</span>}
           {problemCounts.warnings > 0 && <span className="ssis-sub-tab-count is-warn">{problemCounts.warnings}</span>}
           {problemCounts.errors === 0 && problemCounts.warnings === 0 && problemCounts.total > 0 && <span className="ssis-sub-tab-count">{problemCounts.total}</span>}
@@ -826,7 +827,7 @@ export function ExecutionOutputDock({
           onClick={() => selectTab('timeline')}
         >
           <Icon name="graph" />
-          <span>Timeline</span>
+          <TabLabel text="Timeline" />
           {perfSnapshot?.isLive && <span className="ssis-sub-tab-count is-live">Live</span>}
           {perfSnapshot && perfSnapshot.spans.length > 0 && <span className="ssis-sub-tab-count">{perfSnapshot.spans.length}</span>}
         </button>

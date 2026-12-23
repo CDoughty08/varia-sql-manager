@@ -1230,7 +1230,7 @@ try {
   const searchResults = searchDock.getByRole('region', { name: 'Search results' })
   await expect(searchResults).toContainText('Prepare Staging', { timeout: 15_000 })
   expect(await searchResults.textContent()).not.toContain('SUPER_SECRET_NEVER_EXPOSE_98765')
-  await searchDock.getByRole('tab', { name: 'Find All References', exact: true }).click()
+  await searchDock.getByRole('radio', { name: 'Find All References', exact: true }).click()
   await searchDock.getByLabel('Symbol to find references for', { exact: true }).fill('WarehouseSql')
   await searchDock.getByRole('button', { name: 'Find Refs', exact: true }).click()
   await expect(searchResults).toContainText('WarehouseSql', { timeout: 15_000 })

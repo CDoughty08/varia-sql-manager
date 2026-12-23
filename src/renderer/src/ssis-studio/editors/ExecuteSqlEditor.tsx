@@ -21,6 +21,7 @@ import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
+import TabLabel from '../../kit/TabLabel'
 
 export interface ExecuteSqlEditorProps {
   readonly executable: SsisExecutableDto
@@ -215,7 +216,7 @@ export default function ExecuteSqlEditor({
         onClick={() => setTab('general')}
       >
         <Icon name="database" />
-        <span>General &amp; T-SQL</span>
+        <TabLabel text="General & T-SQL" />
       </button>
       <button
         type="button"
@@ -225,7 +226,7 @@ export default function ExecuteSqlEditor({
         onClick={() => setTab('parameters')}
       >
         <Icon name="symbol-parameter" />
-        <span>Parameter Mapping</span>
+        <TabLabel text="Parameter Mapping" />
         {config.parameterMappings.length > 0 && <span className="ssis-ed-badge">{config.parameterMappings.length}</span>}
       </button>
       <button
@@ -236,7 +237,7 @@ export default function ExecuteSqlEditor({
         onClick={() => setTab('resultSet')}
       >
         <Icon name="table" />
-        <span>Result Set</span>
+        <TabLabel text="Result Set" />
         {config.resultMappings.length > 0 && <span className="ssis-ed-badge">{config.resultMappings.length}</span>}
       </button>
       <button
@@ -247,7 +248,7 @@ export default function ExecuteSqlEditor({
         onClick={() => setTab('expressions')}
       >
         <Icon name="ssis-expression" />
-        <span>Expressions</span>
+        <TabLabel text="Expressions" />
         {propertyExpressions.length > 0 && <span className="ssis-ed-badge">{propertyExpressions.length}</span>}
       </button>
     </div>

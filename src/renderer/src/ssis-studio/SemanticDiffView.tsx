@@ -22,6 +22,7 @@ import type {
 import type { SsisExecutableDto, SsisExecutableKind, SsisPrecedenceConstraintDto, SsisConstraintEvalOp, SsisConstraintValue } from '../../../shared/ssis-studio/graph'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
 import { useOptionalWorkbench, useServiceSnapshot } from '../core/WorkbenchContext'
+import EmptyState from '../kit/EmptyState'
 import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
 import ResizableDock from '../kit/ResizableDock'
 import ResizableSplit from '../kit/ResizableSplit'
@@ -1703,7 +1704,7 @@ export default function SemanticDiffView({
                 </>}
               >
                 <div className="ssis-diff-detail-pane">
-                {!selectedItem ? <div className="ssis-diff-empty-list">Select a semantic change on the left to inspect properties.</div> : <>
+                {!selectedItem ? <EmptyState icon="git-compare" title="No change selected" detail="Select a semantic change on the left to see its properties." /> : <>
                   <div className="ssis-diff-detail-hdr">
                     <strong>{selectedItem.name}</strong>
                     <span className={`ssis-pill ${selectedItem.changeKind === 'added' ? 'ok' : selectedItem.changeKind === 'removed' ? 'error' : 'warn'}`}>

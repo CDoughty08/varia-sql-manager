@@ -143,7 +143,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ui-field:disabled, .ui-button:disabled { opacity: .5; cursor: default; }
 /* SearchField (kit/SearchField.tsx): the one search and filter box. The box draws the border and the focus ring, so the magnifier,
    the text, the clear button and a surface's options read as one field; a surface's own class sets only its place and width. */
-.search-field { display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-0) 0 var(--varia-space-2); background: var(--varia-input-background); color: var(--varia-descriptionForeground); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); cursor: text; }
+.search-field { display: flex; align-items: center; gap: var(--varia-space-1); min-width: 0; height: var(--varia-control); min-height: var(--varia-control); padding: 0 var(--varia-space-0) 0 var(--varia-space-2); background: var(--varia-input-background); color: var(--varia-descriptionForeground); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); cursor: text; }
 .search-field:hover:not(:focus-within, [data-disabled]) { border-color: var(--varia-descriptionForeground); }
 .search-field:has(input:focus-visible) { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
 .search-field[data-disabled] { opacity: .5; cursor: default; }
@@ -152,7 +152,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .search-field > input.ui-field:focus-visible { outline: none; }
 .search-field > input.ui-field:disabled { opacity: 1; }
 .search-field input::-webkit-search-cancel-button { display: none; }
-.search-field-clear { flex: none; width: 20px; height: 20px; padding: 0; color: var(--varia-icon-foreground); cursor: pointer; }
+/* Every button inside, the clear button or a surface's options, keeps clear of the box's border. */
+.search-field > .icon-button { flex: none; width: 20px; height: 20px; min-height: 0; padding: 0; }
+.search-field-clear { color: var(--varia-icon-foreground); cursor: pointer; }
 /* TimeField (kit/TimeField.tsx): parts that read as one field. The focused part is a selected cell, not a text caret; a part still
    taking digits is underlined. The picker is a popover of hour, minute, second and AM/PM columns. */
 .time-field { position: relative; display: inline-flex; flex: none; justify-self: start; width: max-content; align-items: center; height: var(--varia-control); padding-inline-start: var(--varia-space-1); background: var(--varia-input-background); color: var(--varia-input-foreground); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-variant-numeric: tabular-nums; }
@@ -4323,6 +4325,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .segmented-option { flex: 0 1 auto; min-width: 0; padding: 0 var(--varia-space-2); overflow: hidden; text-overflow: ellipsis; border-radius: var(--varia-radius-sm); }
 .segmented-option[aria-checked="true"], .segmented-option[aria-checked="true"]:hover:not(:disabled) { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); font-weight: 600; transition: none; }
 .segmented-option:focus-visible { outline-offset: 0; }
+/* In a narrow toolbar (Segmented scroll) the row gives way and scrolls; its focus ring stays inside, where it is not cut. */
+.segmented.scroll { min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.segmented.scroll > .segmented-option { flex: none; white-space: nowrap; }
+.segmented.scroll > .segmented-option:focus-visible { outline-offset: -2px; }
 .segmented[data-changed] { border-color: var(--varia-chip-activeBorder); }
 @media (forced-colors: active) {
   .segmented { border-color: ButtonText; }
@@ -5591,7 +5597,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .ssis-message-time { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .ssis-message-meta { flex: none; margin: 0; padding: var(--varia-space-1) var(--varia-space-2) 0; color: var(--varia-descriptionForeground); overflow-wrap: anywhere; user-select: text; }
 .ssis-message-text { flex: 1; min-height: 0; margin: 0; padding: var(--varia-space-2); overflow: auto; font-family: var(--varia-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.ssis-message-empty { margin: var(--varia-space-3); color: var(--varia-descriptionForeground); }
 .ssis-message-more { flex: none; align-self: flex-start; margin: 0 var(--varia-space-2) var(--varia-space-2); padding: 0; border: 0; background: none; color: var(--varia-list-highlightForeground); font: inherit; cursor: pointer; }
 .ssis-message-more:hover { text-decoration: underline; }
 /* Details: the run's facts beside the parameters it used, which fill the rest. */
@@ -6959,6 +6964,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-explorer-error { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-2) var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-statusPill-errorBackground, var(--varia-banner-warningBackground)); color: var(--varia-errorForeground); font-size: var(--varia-size-xs); }
 .ssis-explorer-error > span { flex: 1; min-width: 0; }
 
+.ssis-explorer-search { flex: 1; }
 .ssis-search-row { height: 36px; flex: none; padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-editorGroup-border); display: flex; align-items: center; gap: var(--varia-space-1); }
 
 /* 44px Solution Band matching Varia Calm Pro Server Header Band */
@@ -7635,7 +7641,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-cm-seg button:hover { color: var(--varia-foreground); }
 .ssis-cm-seg button.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; }
 .ssis-cm-kind-select { height: 26px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-input-border); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
-.ssis-cm-search { min-width: 190px; max-width: 260px; }
+.ssis-cm-search { flex: 1 1 190px; min-width: 190px; max-width: 260px; }
 .ssis-cm-trust-strip { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
 .ssis-cm-trust-strip > span { flex: 1; }
 
@@ -8466,6 +8472,9 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-search-toolbar {
   gap: var(--varia-space-2);
   flex-wrap: wrap;
+}
+.ssis-search-toolbar > .segmented {
+  flex: none;
 }
 .ssis-search-input {
   flex: 1 1 260px;
@@ -12648,7 +12657,7 @@ button.ssis-port-mig-file-tab.is-active:hover:not(:disabled) {
   color: var(--varia-descriptionForeground);
 }
 .ssis-ext-banner-search {
-  min-width: 210px;
+  width: 210px;
 }
 .ssis-ext-body {
   display: flex;
@@ -14768,7 +14777,6 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bq-plan-inspector-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: 8px 10px; border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); }
 .bq-plan-status-tag { padding: 1px 6px; border-radius: var(--varia-radius-pill); background: var(--varia-chip-background); color: var(--varia-chip-foreground); font-size: var(--varia-size-xs); }
 .bq-plan-inspector-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 12px; }
-.bq-plan-inspector-empty { padding: 16px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .bq-plan-badges { display: flex; flex-direction: column; gap: 6px; }
 .bq-plan-badge { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-xs); }
 .bq-plan-badge-skew { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }

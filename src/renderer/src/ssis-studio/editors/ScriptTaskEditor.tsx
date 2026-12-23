@@ -20,6 +20,7 @@ import {
 } from '../../../../shared/ssis-studio/scripts'
 import Icon from '../../Icon'
 import SearchField from '../../kit/SearchField'
+import TabLabel from '../../kit/TabLabel'
 import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
 
@@ -448,7 +449,7 @@ export default function ScriptTaskEditor({
         onClick={() => setTab('script')}
       >
         <Icon name="ssis-script" />
-        <span>Script &amp; Source</span>
+        <TabLabel text="Script & Source" />
       </button>
       <button
         type="button"
@@ -458,7 +459,7 @@ export default function ScriptTaskEditor({
         onClick={() => setTab('variables')}
       >
         <Icon name="symbol-variable" />
-        <span>Variables</span>
+        <TabLabel text="Variables" />
         {totalVarCount > 0 && <span className="ssis-ed-badge">{totalVarCount}</span>}
       </button>
       <button
@@ -469,7 +470,7 @@ export default function ScriptTaskEditor({
         onClick={() => setTab('references')}
       >
         <Icon name="package" />
-        <span>References</span>
+        <TabLabel text="References" />
         {totalRefCount > 0 && <span className="ssis-ed-badge">{totalRefCount}</span>}
       </button>
       <button
@@ -480,7 +481,7 @@ export default function ScriptTaskEditor({
         onClick={() => setTab('expressions')}
       >
         <Icon name="ssis-expression" />
-        <span>Expressions</span>
+        <TabLabel text="Expressions" />
         {propertyExpressions.length > 0 && <span className="ssis-ed-badge">{propertyExpressions.length}</span>}
       </button>
     </div>

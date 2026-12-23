@@ -62,7 +62,7 @@ them is shown: no SQL runs for a pane nobody can read.
 | Sessions | A live grid of sessions with view chips, Show chips, header funnels and a filter box (below). |
 | Blocking | A live grid of the blocking chains, lead blockers first (below). |
 | Resource Waits | A live grid of the wait categories, or, with **By type** chosen beside **By category**, of the wait types, the most wait time first, with Hide benign waits (below). |
-| Data File I/O | A live grid of the database files, the busiest first, toned by read and write latency, with view chips (below). |
+| Data File I/O | A live grid of the database files, the busiest first, toned by read and write latency, with a choice of view (below). |
 | Recent Expensive Queries | A live grid of the statements that ran since the previous sample, grouped by query hash, with rank chips (below). |
 | Active Expensive Queries | A live grid of the running requests, the most CPU first (below). |
 | TempDB & Memory | Live TempDB file space allocation, top TempDB sessions, top 30 memory clerks, and a manual one-shot buffer pool snapshot (below). |
@@ -536,7 +536,7 @@ Header funnels (or Alt+Down in a cell) list each value with its count, and (Blan
 Several values in one column match any of them; filters on several columns must all match.
 Resource Waits has Hide benign waits (on by default), which leaves out benign wait types and the Idle category.
 
-| Data File I/O chip | Id | Shows |
+| Data File I/O view | Id | Shows |
 | --- | --- | --- |
 | All | `all` | Every file. |
 | Rows | `rows` | Data files (Rows). Without VIEW ANY DEFINITION the server hides file types, so this shows none. |

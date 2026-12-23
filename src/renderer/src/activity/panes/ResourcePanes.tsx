@@ -7,7 +7,7 @@ import { fileViewNotes, fileViews, fileViewTitles, probeSpecs, tableSpecs, waitT
 import { liveProbes, type LiveTone } from '../../../../shared/live/catalog'
 import { useId, useState } from 'react'
 import { useWorkbench } from '../../core/WorkbenchContext'
-import { Chip, ChipGroup } from '../../kit/Chip'
+import { Chip } from '../../kit/Chip'
 import Segmented from '../../kit/Segmented'
 import { LiveGridPane } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
@@ -164,13 +164,12 @@ export function WaitsPane({ state, handle, snapshot }: { readonly state: Monitor
 export function FileIoPane({ state, handle, snapshot }: { readonly state: MonitorState; readonly handle: LiveHandle; readonly snapshot: LiveSnapshot }) {
   const { activity } = useWorkbench()
   const filter = state.files
+  const viewId = useId()
   const { facts, problem, hasRows } = useTable(handle, snapshot, 'files', `${filter.view}|${filter.warningMs}|${filter.errorMs}`)
   return <div className="activity-pane-content" data-activity-grid="fileIo">
     <div className="activity-pane-tools one-row" role="toolbar" aria-label="Data File I/O filters">
-      <ChipGroup label="View" dense scroll>
-        {fileViews.map(view => <Chip key={view} label={fileViewTitles[view]} title={fileViewNotes[view]} pressed={filter.view === view}
-          onToggle={() => activity.setFilesFilter(state.id, { view: filter.view === view ? 'all' : view })} />)}
-      </ChipGroup>
+      <Segmented id={viewId} label="View" scroll value={filter.view} onChange={view => activity.setFilesFilter(state.id, { view: view as FileView })}
+        segments={fileViews.map(view => ({ value: view, label: fileViewTitles[view], title: fileViewNotes[view] }))} />
     </div>
     <PaneState problem={problem} hasRows={hasRows} waiting={facts.waiting} empty={resourceEmptyNote('fileIo', facts, problem, filter.view)}>
       <LiveGridPane live={handle} probe={probe} table={resourceTableIndex('files')} label="Data File I/O" toneLabel={fileToneLabel} state={activity.gridState(state.id, 'fileIo')} />

@@ -152,7 +152,7 @@ function StageInspector({ stage, stageMap, onJumpStage }: {
 }) {
   if (!stage) {
     return <aside className="bq-plan-inspector" aria-label="Stage inspector">
-      <div className="bq-plan-inspector-empty">Select a stage on the canvas to inspect its timing, shuffle, and steps.</div>
+      <EmptyState icon="list-tree" title="No stage selected" detail="Select a stage on the canvas to see its timing, shuffle and steps." />
     </aside>
   }
 

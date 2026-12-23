@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   ssisSearchCategories,
   ssisSearchLimits,
@@ -14,6 +14,7 @@ import type { IconId } from '../../../shared/icons'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import SearchField from '../kit/SearchField'
+import Segmented from '../kit/Segmented'
 import PaneMenuButton from '../PaneMenuButton'
 import { solutionDisplayName } from './services/workspace-collection'
 
@@ -51,6 +52,8 @@ export interface SsisSearchDockProps {
   readonly onFindReferencesForSymbol: (symbolName: string, symbolKind?: SsisSymbolKind) => void
   readonly onClose?: () => void
 }
+
+const searchModes = [{ value: 'search', label: 'Find in Solution' }, { value: 'references', label: 'Find All References' }] as const
 
 interface CategoryPillDef {
   readonly id: SsisSearchCategory | 'all'
@@ -200,6 +203,7 @@ export default function SsisSearchDock({
   onClose
 }: SsisSearchDockProps) {
   const workbench = useOptionalWorkbench()
+  const modeId = useId()
   const inputRef = useRef<HTMLInputElement | null>(null)
   const resultsRef = useRef<HTMLDivElement | null>(null)
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set())
@@ -337,32 +341,10 @@ export default function SsisSearchDock({
         <span className="ssis-dock-title">{mode === 'references' ? 'Find All References' : 'Find in Solution'}</span>
       </div>
 
-      <div className="ssis-tier-switch" role="tablist" aria-label="Search mode">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'search'}
-          className={`ssis-tier-btn${mode === 'search' ? ' is-active' : ''}`}
-          onClick={() => {
-            onOptionsChange({ mode: 'search' })
-            if (query.trim()) onRunSearch()
-          }}
-        >
-          Find in Solution
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'references'}
-          className={`ssis-tier-btn${mode === 'references' ? ' is-active' : ''}`}
-          onClick={() => {
-            onOptionsChange({ mode: 'references' })
-            if (query.trim()) onRunSearch()
-          }}
-        >
-          Find All References
-        </button>
-      </div>
+      <Segmented id={modeId} label="Search mode" value={mode} segments={searchModes} onChange={next => {
+        onOptionsChange({ mode: next as SsisSearchDockProps['mode'] })
+        if (query.trim()) onRunSearch()
+      }} />
 
       <SearchField
         inputRef={inputRef}

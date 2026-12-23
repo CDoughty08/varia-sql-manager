@@ -1268,6 +1268,20 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     const tabB = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('PathB'))!
     act(() => { tabB.click() })
     expect(host.textContent).not.toContain('Sensitive Data Notice')
+
+    // Escape in the find box empties it first; only the next one closes the bar.
+    act(() => { host.querySelector<HTMLButtonElement>('button[aria-label="Find in Data Viewer"]')!.click() })
+    const box = () => host.querySelector<HTMLInputElement>('input[aria-label="Find in Data Viewer rows"]')
+    const escape = () => act(() => { box()!.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    act(() => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(box()!, 'x')
+      box()!.dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+    expect(box()!.value).toBe('x')
+    escape()
+    expect(box()!.value).toBe('')
+    escape()
+    expect(box()).toBeNull()
   })
 
   it('M-25, M-28, M-31: RemoteHostsModal & PluginManagerModal spin only active button, confirm Remove, mask URI, and validate integer ports', () => {

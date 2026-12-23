@@ -361,7 +361,8 @@ describe('PR 7C: SSIS Solution Search & Find All References', () => {
       onNavigate: () => {},
       onFindReferencesForSymbol: () => {}
     }))
-    expect(refsHtml).toContain('Find All References')
+    expect(refsHtml).toMatch(/role="radiogroup" aria-label="Search mode"/)
+    expect(refsHtml).toMatch(/data-value="references"[^>]* aria-checked="true"[^>]*>Find All References</)
     expect(refsHtml).toContain('User::BatchId')
     expect(refsHtml).toContain('Expression')
   })

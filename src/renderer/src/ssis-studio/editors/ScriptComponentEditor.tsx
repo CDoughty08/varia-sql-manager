@@ -36,6 +36,7 @@ import {
 import Icon from '../../Icon'
 import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
+import TabLabel from '../../kit/TabLabel'
 
 export interface ScriptComponentEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -569,7 +570,7 @@ export default function ScriptComponentEditor({
         onClick={() => setTab('script')}
       >
         <Icon name="ssis-script" />
-        <span>Script &amp; Role</span>
+        <TabLabel text="Script & Role" />
       </button>
       {config.role !== 'Source' && <button
         type="button"
@@ -579,7 +580,7 @@ export default function ScriptComponentEditor({
         onClick={() => setTab('inputColumns')}
       >
         <Icon name="list-flat" />
-        <span>Input Columns</span>
+        <TabLabel text="Input Columns" />
         <span className="ssis-ed-badge">{config.inputColumns.length} / {allUpstreamRows.length}</span>
       </button>}
       <button
@@ -590,7 +591,7 @@ export default function ScriptComponentEditor({
         onClick={() => setTab('io')}
       >
         <Icon name="ssis-dataflow" />
-        <span>Inputs &amp; Outputs</span>
+        <TabLabel text="Inputs & Outputs" />
         {totalOutColCount > 0 && <span className="ssis-ed-badge">{totalOutColCount}</span>}
       </button>
       <button
@@ -601,7 +602,7 @@ export default function ScriptComponentEditor({
         onClick={() => setTab('connections')}
       >
         <Icon name="database" />
-        <span>Connections</span>
+        <TabLabel text="Connections" />
         {config.connections.length > 0 && <span className="ssis-ed-badge">{config.connections.length}</span>}
       </button>
       <button
@@ -612,7 +613,7 @@ export default function ScriptComponentEditor({
         onClick={() => setTab('references')}
       >
         <Icon name="package" />
-        <span>References</span>
+        <TabLabel text="References" />
         {totalRefCount > 0 && <span className="ssis-ed-badge">{totalRefCount}</span>}
       </button>
     </div>

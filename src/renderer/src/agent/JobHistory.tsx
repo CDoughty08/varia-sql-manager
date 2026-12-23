@@ -25,6 +25,7 @@ import { ChartView, chartColor, type ChartBarsConfig, type ChartSeries } from '.
 import { formatClock } from '../live/chart-format'
 import type { LiveSnapshot } from '../live/LiveService'
 import { MetricRing, type RingReader } from '../live/ring'
+import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import ResizableSplit from '../kit/ResizableSplit'
 import Segmented from '../kit/Segmented'
@@ -748,7 +749,7 @@ export default function JobHistory({ state, model, service, onRowRender }: {
           )}
         </>}
       >
-        {selected ? <RunDetail state={state} model={model} run={selected} service={service} /> : <p className="field-note agent-job-history-empty">Choose a run to inspect its steps and message.</p>}
+        {selected ? <RunDetail state={state} model={model} run={selected} service={service} /> : <EmptyState icon="history" title="No run selected" detail="Choose a run to see its steps and message." />}
       </ResizableSplit>
     </>}
   </div>

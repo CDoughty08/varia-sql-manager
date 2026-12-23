@@ -18,7 +18,7 @@ const shownPaneNotes: { readonly [P in (typeof activityPanes)[number]]?: string 
   processes: 'A live grid of sessions with view chips, Show chips, header funnels and a filter box (below).',
   blocking: 'A live grid of the blocking chains, lead blockers first (below).',
   waits: 'A live grid of the wait categories, or, with **By type** chosen beside **By category**, of the wait types, the most wait time first, with Hide benign waits (below).',
-  fileIo: 'A live grid of the database files, the busiest first, toned by read and write latency, with view chips (below).',
+  fileIo: 'A live grid of the database files, the busiest first, toned by read and write latency, with a choice of view (below).',
   activeQueries: 'A live grid of the running requests, the most CPU first (below).',
   recentQueries: 'A live grid of the statements that ran since the previous sample, grouped by query hash, with rank chips (below).',
   tempdbMemory: 'Live TempDB file space allocation, top TempDB sessions, top 30 memory clerks, and a manual one-shot buffer pool snapshot (below).'
@@ -350,7 +350,7 @@ export function renderActivityMonitorDocs(): string {
     'Several values in one column match any of them; filters on several columns must all match.',
     `Resource Waits has ${waitToggles.hideBenign.title} (${waitToggles.hideBenign.default ? 'on' : 'off'} by default), which leaves out benign wait types and the ${benignLabels} category.`,
     '',
-    table(['Data File I/O chip', 'Id', 'Shows'], fileViews.map(view => [fileViewTitles[view], code(view), fileViewNotes[view]])),
+    table(['Data File I/O view', 'Id', 'Shows'], fileViews.map(view => [fileViewTitles[view], code(view), fileViewNotes[view]])),
     '',
     `Data File I/O tones a row warning when its read or write latency reaches ${fileLatencyDefaults.warning} ms and error from ${fileLatencyDefaults.error} ms; the files filter carries the`,
     `\`activityMonitor.fileLatency*\` settings in their place (1 to ${number(activityLimits.fileLatencyMs)} ms). An error threshold below the warning one acts as the warning one.`,

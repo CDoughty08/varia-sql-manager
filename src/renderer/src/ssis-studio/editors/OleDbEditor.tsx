@@ -21,6 +21,7 @@ import {
 } from '../../../../shared/ssis-studio/editor-codecs'
 import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
+import TabLabel from '../../kit/TabLabel'
 
 export interface OleDbEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -61,11 +62,11 @@ function OleDbSourceForm({ component, connections, onApply, onCancel, onDirtyCha
     <div className="ssis-ed-tabs" role="tablist" aria-label="OLE DB Source sections">
       <button type="button" role="tab" aria-selected={tab === 'connection'} className="page-tab" onClick={() => setTab('connection')}>
         <Icon name="database" />
-        <span>Connection &amp; Query</span>
+        <TabLabel text="Connection & Query" />
       </button>
       <button type="button" role="tab" aria-selected={tab === 'columns'} className="page-tab" onClick={() => setTab('columns')}>
         <Icon name="table" />
-        <span>Output Columns</span>
+        <TabLabel text="Output Columns" />
         <span className="ssis-ed-badge">{config.outputColumns.length}</span>
       </button>
     </div>
@@ -317,11 +318,11 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, onApply
     <div className="ssis-ed-tabs" role="tablist" aria-label="OLE DB Destination sections">
       <button type="button" role="tab" aria-selected={tab === 'connection'} className="page-tab" onClick={() => setTab('connection')}>
         <Icon name="database" />
-        <span>Connection &amp; Fast Load</span>
+        <TabLabel text="Connection & Fast Load" />
       </button>
       <button type="button" role="tab" aria-selected={tab === 'mappings'} className="page-tab" onClick={() => setTab('mappings')}>
         <Icon name="arrow-swap" />
-        <span>Column Mappings</span>
+        <TabLabel text="Column Mappings" />
         <span className="ssis-ed-badge">{config.mappings.length}</span>
       </button>
     </div>

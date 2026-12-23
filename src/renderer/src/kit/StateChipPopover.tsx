@@ -28,8 +28,7 @@ export interface StateChipPopoverProps {
   readonly dismissOnModal?: boolean
   /** Pass `null` to render inline (tests); omit to stay in the trigger’s modal or its document body. */
   readonly portalTarget?: HTMLElement | null
-  /** Toolbar actions use the same metrics as their neighbouring buttons, independent of chip typography. */
-  /** Draws the trigger as a button instead of a chip; 'verb' is a header's borderless one. */
+  /** Draws the trigger as a button instead of a chip, with its neighbouring buttons' metrics; 'verb' is a header's borderless one. */
   readonly triggerButton?: { readonly size?: 'dense'; readonly variant?: 'secondary' } | 'verb'
   readonly triggerClassName?: string
   readonly triggerTitle?: string

@@ -235,10 +235,13 @@ bidirectional-text characters are removed from names, and the window chrome only
   rows hovered, selected or active, every status bar state), so pill text uses the status surface texts
   (`errorSurfaceText`, `warningSurfaceText`, `successText`). `tests/states-kit.test.ts` checks the components' markup and words, and that a placeholder waits
   `--varia-motion-delay` (300 ms) before it appears.
-- Controls that repeat between pages come from the same kit: `SearchField` for every search and filter box (magnifier,
-  clear button, Escape clears before it closes anything), `Segmented` for a choice of one among two to four, the
-  `page-tab` class with `TabLabel` for a page's or dialog's tabs, `ZoomControls` for a graph's zoom, and `document-verb`
-  for the actions in a page's header. `tests/search-field.test.ts` and `tests/page-parts.test.ts` hold the pages to them.
+- Controls that repeat between pages come from the same kit: `SearchField` for a search or filter box (magnifier, clear
+  button, Escape clears before it closes anything; in a flex row its class says how it grows), `Segmented` for a choice of
+  one among two to four (`scroll` in a toolbar that can get narrow), the `page-tab` class with `TabLabel` for a page's or
+  dialog's tabs, `ZoomControls` for a graph's zoom, and `document-verb` for the actions in a page's header. Two kinds of box
+  are not search boxes: the typed line of a picker (the command palette, Go to Result), where Escape closes the picker, and
+  the labelled fields of a filter form (Folder or Project in Integration Services Operations), where Escape puts back what
+  applies. `tests/search-field.test.ts`, which lists both, and `tests/page-parts.test.ts` hold the pages to this.
 - A picker (`quickInput.show`) has a title row, its `title` or else its `ariaLabel`; only quick access goes without one. A question
   goes in the title, never the placeholder, which typing hides. Group labels are in sentence case and group several rows.
 - Sizes are not theme keys. The type scale (nothing under 11 px), spacing, radii, shadows, motion, icon sizes and bar
