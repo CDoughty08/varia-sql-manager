@@ -1,0 +1,224 @@
+// @vitest-environment happy-dom
+// The open Messages strip's divider: its bounds, its ARIA values, pointer and keyboard resizing, and the height it keeps per
+// query. Real layout is checked by results-smoke.mjs (Stacked) and grouped-results-smoke.mjs (Tabs, groups and a popout).
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { gridLimits as g } from '../src/renderer/src/grid/constants'
+import { scrollbarSize, stackNeed, stackRoom } from '../src/renderer/src/grid/ResultsStack'
+import { minGridHeight } from '../src/renderer/src/grid/stack'
+import OutputPane, { stripRoom } from '../src/renderer/src/results/OutputPane'
+import { descriptor, summaryOf } from './fixtures/results'
+import { workbenchFixture } from './fixtures/workbench'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const least = g.messagesStripOpen, notice = minGridHeight(scrollbarSize())
+const cleanups: (() => void)[] = []
+/** happy-dom has no layout: the output view's height, and what an automatic strip's messages make it. */
+let view = 0, automatic = 0
+const observers = new Set<() => void>()
+const relayout = () => act(() => { for (const notify of [...observers]) notify() })
+
+beforeEach(() => {
+  view = 600; automatic = 130
+  const restore = (['clientHeight', 'offsetHeight'] as const).map(name => {
+    const before = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)
+    Object.defineProperty(HTMLElement.prototype, name, { configurable: true, get(this: HTMLElement) {
+      if (name === 'clientHeight') return this.classList.contains('output-content') ? view : 0
+      if (!this.classList.contains('messages-strip')) return 0
+      return this.dataset.open === undefined ? g.messagesStripLine : Number.parseFloat(this.style.height) || automatic
+    } })
+    return () => { if (before) Object.defineProperty(HTMLElement.prototype, name, before); else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name] }
+  })
+  cleanups.push(...restore)
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private readonly notify: () => void) {}
+    observe() { observers.add(this.notify) }
+    unobserve() {}
+    disconnect() { observers.delete(this.notify) }
+  })
+})
+afterEach(() => {
+  while (cleanups.length) cleanups.pop()!()
+  observers.clear()
+  document.body.replaceChildren()
+  vi.unstubAllGlobals()
+})
+
+function fixture() {
+  const f = workbenchFixture()
+  cleanups.push(f.dispose)
+  const query = (name: string) => f.documents.create(name, 'SELECT 1', 'master').id
+  /** A run with an error and one set, closed since: the strip shows with no grid to draw. */
+  const run = (id: string, queryId: string) => act(() => {
+    f.results.begin(id, queryId)
+    f.results.finish(id, queryId, { summary: summaryOf([descriptor(1)], { status: 'completedWithErrors', messages: [{ text: 'Msg 1', kind: 'error' }] }) })
+    f.results.removeEntry(id, f.results.getSnapshot()[id].sets[0].key)
+  })
+  const mount = (id: string) => {
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    const unmount = f.output.mount(id, document)
+    act(() => f.output.show(id, 'results'))
+    act(() => root.render(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench,
+      children: createElement(OutputPane, { tabId: id, name: id, cross: false, axis: 'below', activate: vi.fn() }) })))
+    let closed = false
+    const close = () => { if (closed) return; closed = true; act(() => { root.unmount(); unmount() }); host.remove() }
+    cleanups.push(close)
+    const strip = () => host.querySelector<HTMLElement>('[data-messages-strip]')!
+    const sash = () => strip().querySelector<HTMLElement>('[role="separator"][aria-label="Resize messages"]')
+    const values = () => ['aria-valuemin', 'aria-valuenow', 'aria-valuemax'].map(name => Number(sash()!.getAttribute(name)))
+    const key = (name: string, shiftKey = false) => act(() => { sash()!.dispatchEvent(new KeyboardEvent('keydown', { key: name, shiftKey, bubbles: true, cancelable: true })) })
+    const pointer = (type: string, clientY: number) => act(() => { sash()!.dispatchEvent(new PointerEvent(type, { pointerId: 1, button: 0, isPrimary: true, clientY, bubbles: true })) })
+    const drag = (by: number, end = 'pointerup') => {
+      sash()!.setPointerCapture = () => {}
+      pointer('pointerdown', 500)
+      pointer('pointermove', 500 - by)
+      if (end) pointer(end, 500 - by)
+    }
+    return { strip, sash, values, key, drag, pointer, close, toggle: () => strip().querySelector<HTMLButtonElement>('.messages-strip-toggle')! }
+  }
+  return { ...f, query, run, mount }
+}
+
+describe('the room of an open Messages strip', () => {
+  it('caps its automatic height at 40 % and what every grid leaves, and a chosen one at what the least usable grid leaves', () => {
+    expect(stripRoom(600, 200, 200)).toEqual({ auto: 240, most: 400 })
+    expect(stripRoom(600, 450, 200)).toEqual({ auto: 150, most: 400 })
+    // Neither goes under a few lines, and a chosen height may always be what the strip takes by itself.
+    expect(stripRoom(150, 200, 200)).toEqual({ auto: least, most: least })
+    expect(stripRoom(600, 0, 500)).toEqual({ auto: 240, most: 240 })
+    expect(stripRoom(0, 200, 200)).toBeUndefined()
+  })
+  it('leaves a stack of several results its tallest set, not all of them', () => {
+    const floor = minGridHeight(scrollbarSize())
+    const tab = { sets: [], settled: new Map() }
+    const sets = [1, 2, 3].map(n => ({ key: 'k' + n, descriptor: descriptor(n) })) as unknown as Parameters<typeof stackRoom>[0]['sets']
+    expect(stackRoom({ ...tab, sets }, new Set())).toEqual({ need: 3 * floor + 2 * g.splitter, least: floor })
+    expect(stackNeed({ ...tab, sets }, new Set())).toBe(3 * floor + 2 * g.splitter)
+    expect(stackRoom({ ...tab, sets: sets.slice(0, 1) }, new Set())).toEqual({ need: floor, least: floor })
+    expect(stackRoom({ ...tab, sets }, new Set(sets.map(entry => entry.key))).least).toBe(g.captionHeight)
+    expect(stackRoom(tab, new Set())).toEqual({ need: 0, least: 0 })
+  })
+})
+
+describe('the Messages strip divider', () => {
+  it('shows only on an open strip, and leaves an automatic strip as it was', () => {
+    const { query, run, mount, output } = fixture(), id = query('a.sql')
+    run(id, 'first')
+    const pane = mount(id)
+    expect(pane.strip().style.height).toBe('')
+    expect([pane.strip().style.maxHeight, pane.strip().style.minHeight]).toEqual(['240px', least + 'px'])
+    // The values describe the height drawn, and follow it as messages arrive.
+    expect(pane.sash()).toMatchObject({ tabIndex: 0 })
+    expect(pane.sash()!.getAttribute('aria-orientation')).toBe('horizontal')
+    expect(pane.values()).toEqual([least, 130, 600 - notice])
+    automatic = 160
+    relayout()
+    expect(pane.values()[1]).toBe(160)
+    expect(output.get(id).stripHeight).toBeUndefined()
+    act(() => pane.toggle().click())
+    expect(pane.sash()).toBeNull()
+    expect(pane.strip().getAttribute('style')).toBeFalsy()
+  })
+
+  it('resizes by pointer past the automatic cap, within its bounds, and only when the drag ends well', () => {
+    const { query, run, mount, output } = fixture(), id = query('a.sql')
+    run(id, 'first')
+    const pane = mount(id)
+    pane.drag(170)
+    expect(pane.strip().style.height).toBe('300px')
+    expect(pane.strip().style.maxHeight).toBe('300px')
+    expect(pane.values()[1]).toBe(300)
+    expect(output.get(id).stripHeight).toBe(300)
+    pane.drag(5000)
+    expect(output.get(id).stripHeight).toBe(600 - notice)
+    pane.drag(-5000)
+    expect(output.get(id).stripHeight).toBe(least)
+    pane.drag(60, '')
+    expect(pane.strip().style.height).toBe(least + 60 + 'px')
+    pane.pointer('pointercancel', 440)
+    expect(pane.strip().style.height).toBe(least + 'px')
+    expect(output.get(id).stripHeight).toBe(least)
+    act(() => { pane.sash()!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    expect(output.get(id).stripHeight).toBeUndefined()
+    expect([pane.strip().style.height, pane.strip().style.maxHeight]).toEqual(['', '240px'])
+    expect(pane.values()[1]).toBe(130)
+  })
+
+  it('resizes from the keyboard', () => {
+    const { query, run, mount, output } = fixture(), id = query('a.sql')
+    run(id, 'first')
+    const pane = mount(id)
+    pane.key('ArrowUp')
+    expect(output.get(id).stripHeight).toBe(146)
+    pane.key('ArrowUp', true)
+    expect(output.get(id).stripHeight).toBe(194)
+    pane.key('ArrowDown')
+    expect(pane.values()[1]).toBe(178)
+    pane.key('End')
+    expect(output.get(id).stripHeight).toBe(600 - notice)
+    pane.key('Home')
+    expect(output.get(id).stripHeight).toBeUndefined()
+  })
+
+  it('stays in a pane that shrinks and takes its chosen height back when the pane grows', () => {
+    const { query, run, mount, output } = fixture(), id = query('a.sql')
+    run(id, 'first')
+    const pane = mount(id)
+    pane.drag(170)
+    view = notice + 150
+    relayout()
+    expect(pane.strip().style.height).toBe('150px')
+    expect(pane.values()).toEqual([least, 150, 150])
+    // Neither a click nor a key that cannot move it replaces the choice with what fits now.
+    pane.drag(0)
+    pane.key('End')
+    expect(output.get(id).stripHeight).toBe(300)
+    view = 60
+    relayout()
+    act(() => { if (!pane.sash()) pane.toggle().click() })
+    expect(pane.strip().style.height).toBe(least + 'px')
+    expect(pane.sash()!.getAttribute('aria-disabled')).toBe('true')
+    view = 600
+    relayout()
+    expect(pane.strip().style.height).toBe('300px')
+    expect(pane.sash()!.getAttribute('aria-disabled')).toBeNull()
+  })
+
+  it('keeps the height with its query through collapsing, other views, reruns and a new mount, and no longer than the query', async () => {
+    const { query, run, mount, output, documents } = fixture(), a = query('a.sql'), b = query('b.sql')
+    run(a, 'a1')
+    run(b, 'b1')
+    const first = mount(a), second = mount(b)
+    first.drag(170)
+    expect(second.strip().style.height).toBe('')
+    expect(output.get(b).stripHeight).toBeUndefined()
+    act(() => first.toggle().click())
+    act(() => first.toggle().click())
+    expect(first.strip().style.height).toBe('300px')
+    act(() => output.show(a, 'messages'))
+    act(() => output.show(a, 'results'))
+    expect(first.strip().style.height).toBe('300px')
+    run(a, 'a2')
+    expect(first.strip().style.height).toBe('300px')
+    first.close()
+    expect(mount(a).strip().style.height).toBe('300px')
+    await act(async () => { await documents.close(a) })
+    expect(output.get(a).stripHeight).toBeUndefined()
+  })
+
+  it('hands the focus to its line when a pane too short closes a strip that opened itself', () => {
+    const { query, run, mount } = fixture(), id = query('a.sql')
+    run(id, 'first')
+    const pane = mount(id)
+    pane.sash()!.focus()
+    expect(document.activeElement).toBe(pane.sash())
+    view = 60
+    relayout()
+    expect(pane.sash()).toBeNull()
+    expect(document.activeElement).toBe(pane.toggle())
+  })
+})

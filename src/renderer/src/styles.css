@@ -2412,9 +2412,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .message-entry > .msg { flex: 1 1 260px; min-width: 0; }
 .message-source-link { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; padding: 0 var(--varia-space-1); font-size: var(--varia-size-xs); line-height: var(--varia-line-md); color: var(--varia-resultsGrid-linkForeground); user-select: none; }
 /* The Messages strip under the results: one line (gridLimits.stripLine), opening to the messages. OutputPane caps it at what
-   the stack leaves (at most 40 % of the pane), and never below a few lines; then they scroll. */
-.messages-strip { display: flex; flex: 0 0 auto; flex-direction: column; min-height: 0; max-height: 40%; border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
+   the stack leaves (at most 40 % of the pane), or at the height the user gave it, and never below a few lines; then they scroll. */
+.messages-strip { position: relative; display: flex; flex: 0 0 auto; flex-direction: column; min-height: 0; max-height: 40%; border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
 .messages-strip-toggle { display: flex; flex-shrink: 0; align-items: center; gap: 2px; height: 26px; box-sizing: border-box; padding: 0 8px 0 2px; border-radius: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); text-align: left; white-space: nowrap; }
+/* Over the strip's top border, as a drawer's divider is over its side, so opening the strip moves nothing for it. */
+.messages-strip > .messages-strip-sash { position: absolute; top: -3px; left: 0; right: 0; margin: 0; }
 /* A closed strip shows the first error, so it can be read whatever the pane's height. */
 .messages-strip-error { flex: 1; min-width: 0; margin-left: 8px; overflow: hidden; text-overflow: ellipsis; color: var(--varia-errorForeground); }
 .messages-strip-name { color: var(--varia-foreground); font-size: var(--varia-size-sm); font-weight: 600; }

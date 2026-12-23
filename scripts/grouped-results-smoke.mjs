@@ -8,10 +8,10 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { enlargeOutput, sizeOutput } from './fixtures/results-pane.mjs'
+import { dragStrip, enlargeOutput, sizeOutput, stripSize, stripValues } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
-  anyResultGrid, backendReady, cellPreview, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, connectDialogWindow, searchPlaceholderFit, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesStrip, outputStatus, part, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
+  anyResultGrid, backendReady, cellPreview, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, connectDialogWindow, searchPlaceholderFit, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesSash, messagesStrip, outputStatus, part, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
   resultsPickerOption, resultsSearchCount, resultsToolbar, resultTab, resultTabPanel, resultTabs, submitConnect, tabClose, toolbarButton, viewTab, viewTabs, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -758,6 +758,42 @@ try {
   await expect(cellPreview(second)).toHaveCount(0)
   await loaded(first)
   console.log('Cell Preview protects the focused query, pauses its sibling, and loads that cell again on request.')
+
+  // 12. The Messages strip's height is its query's too: beside another query, in its own window and back in a group.
+  await cellPreview(first).getByRole('button', { name: 'Close Cell Preview', exact: true }).click()
+  for (const group of [second, first]) {
+    await editorTextbox(group).focus()
+    await page.keyboard.press('Control+A')
+    await page.keyboard.insertText('-- varia-fake: sets=N1*50 messages=40')
+    await page.keyboard.press('F5')
+    await expect(messagesStrip(group)).toHaveText('Messages · 40 · no errors')
+    if (await messagesStrip(group).getAttribute('aria-expanded') === 'false') await messagesStrip(group).click()
+    await stripValues(group)
+  }
+  const strip = async scope => (await stripSize(scope)).strip
+  const untouched = await strip(second)
+  await dragStrip(first, 60)
+  const chosen = (await stripValues(first)).now
+  expect(chosen).toBeGreaterThan(untouched)
+  expect(await strip(second)).toBe(untouched)
+  // The second is drawn as tabs: its grid keeps its rows of tabs, its header and four rows.
+  await dragStrip(second, 2000)
+  const tabbed = await stripValues(second)
+  expect(tabbed.now).toBe(tabbed.max)
+  await expect(resultTabs(second)).toBeVisible()
+  await expect(gridCell(resultGrid(second), 3, 0)).toBeInViewport({ ratio: 1 })
+  expect(await strip(first)).toBe(chosen)
+  await editorTextbox(first).focus()
+  const own = await moveQueryToWindow(application, activeDocument(page))
+  own.on('pageerror', error => failures.push(error.message))
+  await expect.poll(() => strip(own)).toBe(chosen)
+  await dragStrip(own, 30)
+  expect((await stripValues(own)).now).toBe(chosen + 30)
+  await messagesSash(own).press('ArrowDown')
+  await expect.poll(() => strip(own)).toBe(chosen + 14)
+  await dockQueryPopoutBack(own)
+  await expect.poll(() => strip(editorGroupForDocument(page, { id: firstId }))).toBe(chosen + 14)
+  console.log('Grouped results checks: each query keeps the height of its Messages strip beside another query, in its own window and back in a group.')
   expect(failures).toEqual([])
   console.log('Grouped results checks passed: tabs and view tabs with one grid, state kept across switches, Find Next across tabs, closing with focus, the Messages strip, a row too long to fit, switching from a grid with its focus kept and Stacked again.')
 } catch (error) {

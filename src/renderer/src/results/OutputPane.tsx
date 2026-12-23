@@ -12,13 +12,15 @@ import { waitingQueryOf } from '../core/focus'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { useGridSetting } from './useGridSetting'
 import { gridLimits as g } from '../grid/constants'
-import ResultsStack, { stackNeed } from '../grid/ResultsStack'
+import ResultsStack, { scrollbarSize, stackRoom } from '../grid/ResultsStack'
 import ResultsTabs, { selectedEntry, tabsNeed } from '../grid/ResultsTabs'
+import { minGridHeight } from '../grid/stack'
 import ResultPlans from '../plans/ResultPlans'
 import EstimatedPlans from '../plans/EstimatedPlans'
 import PlanHistoryButton from '../plans/PlanHistoryButton'
 import ClientStatisticsPane from '../statistics/ClientStatisticsPane'
 import EmptyState from '../kit/EmptyState'
+import { SplitSash } from '../kit/ResizableSplit'
 import CellPreviewPanel from './CellPreviewPanel'
 import ColumnProfilePanel, { profiledEntry, profileTarget, profileWidthBounds } from './ColumnProfilePanel'
 import { cellPreviewWidthBounds } from './cell-preview'
@@ -185,28 +187,70 @@ export function emptyResultsText(tab: Pick<TabResults, 'status' | 'emptied'>): s
     : tab.emptied ? 'Results were closed. Execute the query again to see them.'
     : tab.status === 'running' ? 'Result sets appear here as the query returns them.' : 'The query returned no result sets.'
 }
+/** The heights an open Messages strip may take in a view `view` px tall. `auto` is the most it takes by itself: what every grid
+ *  at its floor (`need`) leaves, and 40 % of the view. `most` is the most the user can give it: what the least usable grid
+ *  (`least`) leaves. Neither is under a few lines. Undefined until the view is measured. */
+export function stripRoom(view: number, need: number, least: number): { readonly auto: number; readonly most: number } | undefined {
+  if (view <= 0) return undefined
+  const auto = Math.max(g.messagesStripOpen, Math.min(Math.floor(view * 0.4), view - need))
+  return { auto, most: Math.max(auto, Math.floor(view - least)) }
+}
+
+// Dragging the divider redraws the strip each frame; its messages follow their host's size by themselves.
+const StripMessages = memo(MessagesView)
+
 /**
  * The Messages strip under the results: one line ("Messages · 2 · no errors", and the first error while it is closed) that
  * opens to the messages themselves, showing the first error. It opens itself when an error, PRINT or RAISERROR output
  * arrives, so results and messages show together, but only where the pane has room for the stack's sets at their floors and
- * a few lines of messages (`fits`); the user's open or close holds for the run. Open, it takes at most what the stack leaves
- * (and 40 % of the pane), never less than a few lines.
+ * a few lines of messages (`fits`); the user's open or close holds for the run. Open, it sizes itself within `room.auto`
+ * until the user drags its divider. That height stays with the query (`OutputSnapshot.stripHeight`), held to `room.most`.
  */
-function MessagesStrip({ tabId, tab, fits, maxHeight, visible, name }: { name: string; tabId: string; tab: TabResults; fits: boolean; maxHeight?: number; visible: boolean }) {
-  const { results } = useWorkbench()
+function MessagesStrip({ tabId, tab, fits, room, visible, name }: { name: string; tabId: string; tab: TabResults; fits: boolean; room?: ReturnType<typeof stripRoom>; visible: boolean }) {
+  const { results, output } = useWorkbench()
   const id = useId(), errorId = id + 'error'
   const summary = messagesSummary(tab.messages)
   const open = tab.strip && (tab.stripChosen || fits)
-  const style: CSSProperties | undefined = open && maxHeight !== undefined ? { maxHeight, minHeight: g.messagesStripOpen } : undefined
+  const chosen = useServiceSelector(output, () => output.get(tabId).stripHeight)
+  const [dragged, setDragged] = useState<number>()
+  const wanted = dragged ?? chosen
+  const height = wanted === undefined ? undefined : Math.max(g.messagesStripOpen, Math.min(wanted, room?.most ?? wanted))
+  const strip = useRef<HTMLDivElement>(null), toggle = useRef<HTMLButtonElement>(null)
+  // The divider starts from the height drawn, which an automatic strip takes from its messages.
+  const [drawn, setDrawn] = useState<number>(g.messagesStripOpen)
+  const automatic = open && height === undefined
+  useLayoutEffect(() => {
+    const element = strip.current
+    if (!automatic || !element) return
+    const measure = () => { if (element.offsetHeight > 0) setDrawn(element.offsetHeight) }
+    measure()
+    const watch = observeResize(element, measure)
+    return () => watch.dispose()
+  }, [automatic])
+  // A pane that gets too short closes a strip that opened itself. The focus on its divider moves to its line.
+  const refocus = useRef(false)
+  if (!open) {
+    const active = strip.current?.ownerDocument.activeElement
+    refocus.current = !!active && active.parentElement === strip.current && active.getAttribute('role') === 'separator'
+  }
+  useLayoutEffect(() => { if (!open && refocus.current) toggle.current?.focus({ preventScroll: true }) }, [open])
+  const style: CSSProperties | undefined = !open ? undefined
+    : height !== undefined ? { height, minHeight: g.messagesStripOpen, ...room ? { maxHeight: height } : {} }
+    : room ? { maxHeight: room.auto, minHeight: g.messagesStripOpen } : undefined
   // `data-messages-strip`: the focus here (its toggle too) takes the query keys, not the results' (`resultsFocus`).
-  return <div className="messages-strip" data-messages-strip="" data-open={open || undefined} style={style}>
-    <button type="button" className="messages-strip-toggle" aria-label={summary.label} aria-describedby={!open && summary.firstError ? errorId : undefined} aria-expanded={open} aria-controls={open ? id : undefined}
+  return <div ref={strip} className="messages-strip" data-messages-strip="" data-open={open || undefined} style={style}>
+    {open && <SplitSash className="messages-strip-sash" side="bottom" label="Resize messages" value={height ?? drawn}
+      bounds={{ defaultSize: g.messagesStripOpen, minSize: g.messagesStripOpen, maxSize: room?.most ?? height ?? drawn, minOtherSize: 0 }}
+      disabled={!room || room.most <= g.messagesStripOpen} step={16} shiftStep={48} endToMax revertOnCancel
+      title="Drag to resize · Double-click to size automatically"
+      onDragPreview={setDragged} onCommit={next => output.setStripHeight(tabId, next)} onReset={() => output.setStripHeight(tabId, undefined)} />}
+    <button ref={toggle} type="button" className="messages-strip-toggle" aria-label={summary.label} aria-describedby={!open && summary.firstError ? errorId : undefined} aria-expanded={open} aria-controls={open ? id : undefined}
       title={!open && summary.firstError ? summary.firstError : undefined} onClick={() => results.setStrip(tabId, !open)}>
       <Icon name={open ? 'chevron-down' : 'chevron-right'} /><span className="messages-strip-name">Messages</span>
       <span className="messages-strip-facts" data-errors={summary.errors > 0 || undefined}> · {summary.text}</span>
       {!open && summary.firstError && <span id={errorId} className="messages-strip-error">{summary.firstError}</span>}
     </button>
-    {open && <MessagesView id={id} tabId={tabId} tab={tab} firstError visible={visible} name={name} />}
+    {open && <StripMessages id={id} tabId={tabId} tab={tab} firstError visible={visible} name={name} />}
   </div>
 }
 
@@ -469,9 +513,15 @@ function OutputPane(props: Props) {
   // only when the stack keeps room for its sets at their floors.
   const stripSummary = tab ? messagesSummary(tab.messages) : undefined
   const showStrip = !!tab && hasSets && messages > 0 && (stripSummary!.readable || tab.strip)
-  const need = tab && showStrip && shown ? tabs ? tabsNeed(tab, results.viewState(tabId).grids) : stackNeed(tab, results.viewState(tabId).collapsed, results.viewState(tabId).grids) : 0
+  let need = 0, least = 0
+  if (tab && showStrip) {
+    const { grids, collapsed } = results.viewState(tabId)
+    // In place of closed results is a notice, which keeps the room of a grid.
+    if (!shown) least = minGridHeight(scrollbarSize())
+    else if (tabs) need = least = tabsNeed(tab, grids)
+    else ({ need, least } = stackRoom(tab, collapsed, grids))
+  }
   const stripFits = viewHeight > 0 && viewHeight >= need + g.messagesStripOpen
-  const stripMax = viewHeight > 0 ? Math.max(g.messagesStripOpen, Math.min(Math.floor(viewHeight * 0.4), viewHeight - need)) : undefined
   // The results tools share the views' row until the pane needs a second row to keep the controls available.
   const showTools = pane === 'results' && paneVisible && shown
   const select = (view: OutputViewName) => {
@@ -547,7 +597,7 @@ function OutputPane(props: Props) {
             {folded && resultsVisible && <FoldedPanels key={tab.queryId} tabId={tabId} request={request?.queryId === tab.queryId ? request : undefined} profile={profilePanel} preview={previewPanel} pivot={pivotPanel} />}
             {compareOpen && shown && tab.sets.length > 0 && resultsVisible && <ComparePopover key={'compare:' + tab.queryId} tabId={tabId} tab={tab} />}
           </div>
-          {showStrip && <MessagesStrip name={name} tabId={tabId} tab={tab} fits={stripFits} maxHeight={stripMax} visible={resultsVisible} />}
+          {showStrip && <MessagesStrip name={name} tabId={tabId} tab={tab} fits={stripFits} room={stripRoom(viewHeight, need, least)} visible={resultsVisible} />}
       </div>}
       {!views.length && <EmptyState className="output-empty" icon="table" title="Query results" detail={hint} />}
       {pane === 'plan' && paneVisible && (estimated

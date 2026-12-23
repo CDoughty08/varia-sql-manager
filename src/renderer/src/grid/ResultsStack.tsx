@@ -211,17 +211,26 @@ export function weightsOf(sets: readonly ResultSetEntry[], weights: ReadonlyMap<
   const mean = sum / known
   return sets.map(entry => weights.get(entry.key) ?? mean)
 }
-/** The room a run's stack needs before it scrolls: every set at its floor (including multi-server summary/statement/notice
- *  strips, so short panes never starve grids). */
-export function stackNeed(tab: Pick<TabResults, 'sets' | 'settled'> & Partial<Pick<TabResults, 'sorts' | 'multi' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>>, collapsed: ReadonlySet<EntryKey>, grids?: ReadonlyMap<EntryKey, GridViewState>): number {
+/** The room a run's stack needs before it scrolls (`need`): every set at its floor (including multi-server summary/statement/notice
+ *  strips, so short panes never starve grids). And the least it stays usable in (`least`): its tallest set at its floor, scrolling
+ *  to the others. */
+export function stackRoom(tab: Pick<TabResults, 'sets' | 'settled'> & Partial<Pick<TabResults, 'sorts' | 'multi' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>>, collapsed: ReadonlySet<EntryKey>, grids?: ReadonlyMap<EntryKey, GridViewState>): { readonly need: number; readonly least: number } {
   const multi = hasMultiSummary(tab)
   const count = tab.sets.length
-  if (count === 0) return multi ? multiSummaryMinHeight : 0
+  if (count === 0) {
+    const summary = multi ? multiSummaryMinHeight : 0
+    return { need: summary, least: summary }
+  }
   const minHeight = minGridHeight(scrollbarSize()), content = settledContent(tab, undefined, grids && turnedEntries(tab.sets, grids)), places = collapsedPlaces(tab.sets, collapsed)
   const extraMin = multi ? tab.sets.map(entry => entryNoticesHeight(tab, entry)) : undefined
   const multiChrome = multi ? multiStackHeaderHeight + (distinctStatementSlots(tab.sets).length > 1 ? multiStmtBarHeight : 0) : 0
-  return multiChrome + stackMinimum(count, minHeight, { content, collapsed: places, ...extraMin ? { extraMin } : {} })
+  const sizing = { content, collapsed: places, ...extraMin ? { extraMin } : {} }
+  return {
+    need: multiChrome + stackMinimum(count, minHeight, sizing),
+    least: multiChrome + setFloors(count, minHeight, sizing).reduce((most, floor) => Math.max(most, floor), 0)
+  }
 }
+export const stackNeed = (...args: Parameters<typeof stackRoom>): number => stackRoom(...args).need
 
 /** "Batch 2 of 3", with the repetition of a batch run with GO n; '' for a script of one batch run once. */
 export function batchText(batchNumber: number, iteration: number, totalBatches: number): string {

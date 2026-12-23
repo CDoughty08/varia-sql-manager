@@ -1,6 +1,6 @@
 // Shared by the results smoke suites and grid-bench.mjs.
 import { expect } from './smoke.mjs'
-import { activeDocument, documentTabId, dockQueryPopoutBack, editorGroups, editorTextbox, focusQueryWindow, gridCell, messages, messagesStrip, moveQueryToWindow, outputPane, outputSash, part, resultGrid } from './ui.mjs'
+import { activeDocument, documentTabId, dockQueryPopoutBack, editorGroups, editorTextbox, focusQueryWindow, gridCell, messages, messagesSash, messagesStrip, moveQueryToWindow, outputPane, outputSash, part, resultGrid } from './ui.mjs'
 
 /** Run in one of two editor groups, move that query to its own window, and dock it with Messages still open. */
 export async function checkResultsPopout(application, page, failures, checkContexts) {
@@ -51,6 +51,27 @@ export async function resizeOutputBy(scope, pixels) {
   try {
     await page.mouse.move(vertical ? x - pixels : x, vertical ? y : y - pixels, { steps: 5 })
   } finally { await page.mouse.up() }
+}
+
+/** The Messages strip's height and the height of the output view that holds it. */
+export const stripSize = scope => messagesStrip(scope).evaluate(line => ({ strip: line.parentElement.offsetHeight, view: line.closest('[role="tabpanel"]').clientHeight }))
+
+/** Drag the divider over an open Messages strip up by `pixels` (down when negative). */
+export async function dragStrip(scope, pixels) {
+  const sash = messagesSash(scope), page = sash.page(), box = await sash.boundingBox()
+  const x = box.x + box.width / 2, y = Math.round(box.y + box.height / 2)
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  try { await page.mouse.move(x, y - pixels, { steps: 5 }) } finally { await page.mouse.up() }
+}
+
+/** The strip's divider says the height drawn, within its range. Returns them. */
+export async function stripValues(scope) {
+  await expect.poll(async () => Number(await messagesSash(scope).getAttribute('aria-valuenow')) - (await stripSize(scope)).strip).toBe(0)
+  const [now, min, max] = await messagesSash(scope).evaluate(sash => ['aria-valuenow', 'aria-valuemin', 'aria-valuemax'].map(name => Number(sash.getAttribute(name))))
+  expect(now).toBeGreaterThanOrEqual(min)
+  expect(now).toBeLessThanOrEqual(max)
+  return { now, min, max }
 }
 
 /** Give output most of the available space once a run has opened it. */
