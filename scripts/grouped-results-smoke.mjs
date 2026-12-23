@@ -479,12 +479,13 @@ try {
   await expect(poppedTab).toHaveAttribute('title', `${name128} · Result 1`)
   await expect(resultTab(popout, 'Result 2')).toBeVisible()
   // An OS query window has a minimum width. Use the Right split to test narrower toolbars.
-  const popoutWidth = async width => {
-    await application.evaluate(({ BrowserWindow }, width) => {
-      BrowserWindow.getAllWindows().find(win => win.webContents.getURL() === 'about:blank').setContentSize(width, 600)
-    }, width)
-    await expect.poll(() => popout.evaluate(() => innerWidth)).toBe(width)
+  const popoutSize = async (popout, width, height) => {
+    await application.evaluate(({ BrowserWindow }, size) => {
+      BrowserWindow.getAllWindows().find(win => win.webContents.getURL() === 'about:blank').setContentSize(...size)
+    }, [width, height])
+    await expect.poll(() => popout.evaluate(() => [innerWidth, innerHeight])).toEqual([width, height])
   }
+  const popoutWidth = width => popoutSize(popout, width, 600)
   const measuredWidth = async () => (await outputPane(popout).boundingBox()).width
   const checkWidth = async width => {
     await sizeOutput(popout, width)
@@ -795,6 +796,8 @@ try {
   await editorTextbox(first).focus()
   const own = await moveQueryToWindow(application, activeDocument(page))
   own.on('pageerror', error => failures.push(error.message))
+  // A new query window is only as tall as the screen allows, which can be too short for the chosen height.
+  await popoutSize(own, 1000, 880)
   await expect.poll(() => strip(own)).toBe(chosen)
   await dragStrip(own, 30)
   expect((await stripValues(own)).now).toBe(chosen + 30)

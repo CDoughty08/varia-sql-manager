@@ -870,7 +870,7 @@ try {
     console.log('Results checks: the divider over the Messages strip resizes it by pointer and keyboard, keeps the grid usable, and its height stays with the query.')
   }
 
-  // 4d. Discard results after execution: while it is on the status bar says so, and its item opens Options on the setting.
+  // 4e. Discard results after execution: while it is on the status bar says so, and its item opens Options on the setting.
   // A run keeps no set, and the Results view says why, with the one step that turns it off; the next run keeps its rows.
   const discardItem = () => statusBar(page).getByRole('button', { name: 'Results discarded', exact: true })
   await expect(discardItem()).toHaveCount(0)

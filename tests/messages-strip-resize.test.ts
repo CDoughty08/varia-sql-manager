@@ -4,11 +4,13 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { MessageEntry } from '../src/shared/contracts'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { gridLimits as g } from '../src/renderer/src/grid/constants'
 import { multiStackHeaderHeight, multiSummaryBand, scrollbarSize, stackNeed, stackRoom } from '../src/renderer/src/grid/ResultsStack'
 import { minGridHeight } from '../src/renderer/src/grid/stack'
+import { tabsLeast } from '../src/renderer/src/grid/ResultsTabs'
 import OutputPane, { stripRoom } from '../src/renderer/src/results/OutputPane'
 import { setKey } from '../src/renderer/src/results/ResultsService'
 import { descriptor, summaryOf } from './fixtures/results'
@@ -19,7 +21,8 @@ import { stylesheetRules } from './fixtures/css-rules'
 
 const least = g.messagesStripOpen, notice = minGridHeight(scrollbarSize())
 const cleanups: (() => void)[] = []
-/** happy-dom has no layout: the output view's height, and what an automatic strip's messages make it. */
+vi.mock('../src/renderer/src/grid/ResultGrid', () => ({ default: () => null }))
+/** happy-dom has no layout: the output view's height, and an automatic strip's. */
 let view = 0, automatic = 0
 const observers = new Set<() => void>()
 const relayout = () => act(() => { for (const notify of [...observers]) notify() })
@@ -121,6 +124,52 @@ describe('the room of an open Messages strip', () => {
   })
 })
 
+describe('the Messages strip', () => {
+  const live = (f: ReturnType<typeof fixture>, id: string, queryId: string, kind: MessageEntry['kind'], sets = 1) => act(() => {
+    f.results.begin(id, queryId)
+    f.results.finish(id, queryId, { summary: summaryOf(Array.from({ length: sets }, (_, n) => descriptor(n + 1, { rowsRead: 0, rowsStored: 0, rowsAvailable: 0 })), { messages: [{ text: 'A message', kind }] }) })
+  })
+  it('shows only with something to read beyond row counts, or when opened in an earlier run', () => {
+    const f = fixture(), id = f.query('a.sql')
+    live(f, id, 'counts', 'info')
+    const pane = f.mount(id)
+    expect(pane.strip()).toBeNull()
+    live(f, id, 'warning', 'server')
+    expect(pane.toggle().getAttribute('aria-expanded')).toBe('false')
+    act(() => pane.toggle().click())
+    for (const next of ['counts 2', 'counts 3']) {
+      live(f, id, next, 'info')
+      expect(pane.toggle().getAttribute('aria-expanded')).toBe('true')
+    }
+    // Closing is for one run: with nothing more to read its line goes too, and the next error opens it again.
+    act(() => pane.toggle().click())
+    expect(pane.strip()).toBeNull()
+    live(f, id, 'counts 4', 'info')
+    expect(pane.strip()).toBeNull()
+    live(f, id, 'error', 'error')
+    expect(pane.toggle().getAttribute('aria-expanded')).toBe('true')
+    // An opened strip that carries over still yields to the grids in a short pane.
+    act(() => pane.toggle().click())
+    act(() => pane.toggle().click())
+    view = 150
+    relayout()
+    expect(pane.toggle().getAttribute('aria-expanded')).toBe('true')
+    live(f, id, 'warning 2', 'server')
+    expect(pane.toggle().getAttribute('aria-expanded')).toBe('false')
+  })
+  it('leaves room for one whole grid in either layout, even over empty results', () => {
+    for (const layout of ['stacked', 'tabs'] as const) {
+      const f = fixture(), id = f.query('a.sql')
+      f.output.setGridSetting(id, 'layout', layout)
+      live(f, id, 'empty', 'error', 2)
+      const tab = f.results.getSnapshot()[id]
+      const pane = f.mount(id)
+      expect(pane.values()[2], layout).toBe(600 - (layout === 'tabs' ? tabsLeast(tab) : stackRoom(tab, new Set()).least))
+      pane.close()
+    }
+  })
+})
+
 describe('the Messages strip divider', () => {
   it('shows only on an open strip, and leaves an automatic strip as it was', () => {
     const { query, run, mount, output } = fixture(), id = query('a.sql')
@@ -128,7 +177,7 @@ describe('the Messages strip divider', () => {
     const pane = mount(id)
     expect(pane.strip().style.height).toBe('')
     expect([pane.strip().style.maxHeight, pane.strip().style.minHeight]).toEqual(['240px', least + 'px'])
-    // The values describe the height drawn, and follow it as messages arrive.
+    // The values describe the height drawn, and follow it when a server filter or a job makes it taller.
     expect(pane.sash()).toMatchObject({ tabIndex: 0 })
     expect(pane.sash()!.getAttribute('aria-orientation')).toBe('horizontal')
     expect(pane.values()).toEqual([least, 130, 600 - notice])

@@ -216,7 +216,7 @@ function MessagesStrip({ tabId, tab, fits, room, visible, name }: { name: string
   const wanted = dragged ?? chosen
   const height = wanted === undefined ? undefined : Math.max(g.messagesStripOpen, Math.min(wanted, room?.most ?? wanted))
   const strip = useRef<HTMLDivElement>(null), toggle = useRef<HTMLButtonElement>(null)
-  // The divider starts from the height drawn, which an automatic strip takes from its messages.
+  // The divider starts from the height drawn: an automatic strip is taller with a server filter or a BigQuery job in it.
   const [drawn, setDrawn] = useState<number>(g.messagesStripOpen)
   const automatic = open && height === undefined
   useLayoutEffect(() => {
