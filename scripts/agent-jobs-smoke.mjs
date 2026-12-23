@@ -12,7 +12,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { chooseJamMoreAction, chooseRecycle, closeDocumentButton, documentHeader, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, placesDuring, statusBar, statusChips, submitConnect, toolbarButton, waitingChips, documentTitle, seeToast, toolbarEndFits } from './fixtures/ui.mjs'
+import { chooseJamMoreAction, chooseRecycle, closeDocumentButton, documentHeader, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, placesDuring, statusBar, statusChips, submitConnect, toolbarButton, waitingChips, documentTitle, seeToast, toolbarOverlaps } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 
@@ -674,7 +674,7 @@ try {
   const fleetSize = await page.evaluate(() => [innerWidth, innerHeight])
   for (const width of [1240, 1024, 860]) {
     await resizeContent(app, page, width, 800)
-    await expect.poll(() => toolbarEndFits(fleetToolbar(fleetFrame)), { message: `the Fleet toolbar's end fits at ${width} px` }).toBe(true)
+    await expect.poll(() => toolbarOverlaps(fleetToolbar(fleetFrame)), { message: `the Fleet toolbar's parts fit at ${width} px` }).toEqual([])
   }
   await resizeContent(app, page, ...fleetSize)
   await fleetServerChips(fleetFrame).getByRole('button', { name: /server-b/ }).click()

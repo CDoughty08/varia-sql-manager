@@ -1562,12 +1562,20 @@ export const jamSuspendChip = (frame, count) => jamToolbar(frame).getByRole('but
 export const jamSuspendDialog = page => page.getByRole('dialog', { name: 'Suspend Jobs for Maintenance', exact: true })
 export const jamSuspendPopover = page => page.getByRole('dialog', { name: 'Maintenance suspend snapshot', exact: true })
 export const fleetToolbar = frame => frame.getByRole('toolbar', { name: 'Fleet job actions', exact: true })
-/** Whether the end of a job toolbar (selection count and chips) lies inside the toolbar, with nothing in it over another part or over the commands. */
-export const toolbarEndFits = toolbar => toolbar.evaluate(element => {
-  const end = element.lastElementChild, box = item => item.getBoundingClientRect()
-  const apart = (a, b) => a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5
-  const parts = [...[...element.children].filter(item => item !== end), ...end.children].map(box).filter(item => item.width > 1) // not the hidden text for screen readers
-  return element.scrollWidth <= element.clientWidth && parts.every(item => item.left >= box(element).left && item.right <= box(element).right + 0.5) && parts.every((a, i) => parts.slice(i + 1).every(b => apart(a, b)))
+/** What is wrong with where a job toolbar's parts are: one cut off by the toolbar's edge, or two drawn over each other. Empty when all fit. */
+export const toolbarOverlaps = toolbar => toolbar.evaluate(element => {
+  const end = element.lastElementChild, bar = element.getBoundingClientRect(), problems = []
+  const parts = [...[...element.children].filter(item => item !== end), ...end.children]
+    .map(item => ({ name: item.getAttribute('aria-label') ?? (item.textContent || item.className), box: item.getBoundingClientRect() }))
+    .filter(({ box }) => box.width > 1) // not the hidden text for screen readers
+  const edges = box => `${Math.round(box.left)}-${Math.round(box.right)}`
+  for (const [index, { name, box }] of parts.entries()) {
+    if (box.left < bar.left - 0.5 || box.right > bar.right + 0.5) problems.push(`${name} (${edges(box)}) leaves the toolbar (${edges(bar)})`)
+    for (const other of parts.slice(index + 1)) {
+      if (Math.min(box.right, other.box.right) - Math.max(box.left, other.box.left) > 0.5 && Math.min(box.bottom, other.box.bottom) - Math.max(box.top, other.box.top) > 0.5) problems.push(`${name} (${edges(box)}) is over ${other.name} (${edges(other.box)})`)
+    }
+  }
+  return problems
 })
 export const fleetServerChips = frame => frame.getByRole('group', { name: 'Filter by server', exact: true })
 
