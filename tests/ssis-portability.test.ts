@@ -923,6 +923,8 @@ describe('Portability UI helpers & SsisStudioService stale-result guard', () => 
     })
     const modal = document.querySelector<HTMLElement>('[data-testid="ssis-tierb-migration-modal"]')!
     expect(modal).toBeTruthy()
+    // Over the whole window, not inside the dock pane.
+    expect(modal.closest('.modal-portal')?.parentElement).toBe(document.body)
     const buttons = [...modal.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
     expect(buttons.length).toBeGreaterThanOrEqual(2)
     const lastBtn = buttons[buttons.length - 1]!

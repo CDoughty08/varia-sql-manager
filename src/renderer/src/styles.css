@@ -7039,7 +7039,9 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 /* Lies over the end of the name, beside the badges: no width at rest, and no badge moves when it appears. Inset by the row's outline, which it would cover. */
 .ssis-tree-acts { position: absolute; top: 1px; bottom: 1px; right: 100%; display: inline-flex; align-items: center; gap: 2px; padding: 0 3px 0 4px; visibility: hidden; background: linear-gradient(var(--ssis-row-background, transparent), var(--ssis-row-background, transparent)), var(--varia-sideBar-background); }
 .ssis-tree-acts > .icon-button { width: 20px; height: 20px; padding: 0; flex: none; }
-.ssis-tree-row:hover .ssis-tree-acts, .ssis-tree-row:focus-within .ssis-tree-acts, .ssis-tree-row.is-selected .ssis-tree-acts { visibility: visible; }
+/* The one action that is also a badge keeps its width while hidden, so turning it on or off moves nothing in the row. */
+.ssis-sol-favorite:not(.is-starred) { visibility: hidden; }
+.ssis-tree-row:is(:hover, :focus-within, .is-selected) :is(.ssis-tree-acts, .ssis-sol-favorite) { visibility: visible; }
 .ssis-tree-pill { display: inline-flex; align-items: center; gap: 3px; height: 16px; padding: 0 5px; border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); line-height: 16px; font-weight: 600; flex: none; }
 .ssis-tree-pill.is-startup { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); }
 .ssis-tree-pill.is-vault { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
@@ -7523,19 +7525,27 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-dock-bar { min-height: 32px; padding: 3px var(--varia-space-3); }
 .ssis-dock-title-group { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-settings-headerForeground); font-size: var(--varia-size-sm); flex: none; }
 .ssis-dock-title { font-weight: 600; white-space: nowrap; }
-/* Closing and moving the pane stay in view, at the same place, when the bar has to scroll; the shadow covers the bar's end padding. */
-.ssis-dock-window-buttons { position: sticky; right: var(--varia-space-3); z-index: 1; flex: none; align-self: stretch; display: flex; align-items: center; gap: var(--varia-space-2); background: var(--varia-sideBar-background); box-shadow: var(--varia-space-3) 0 var(--varia-sideBar-background); }
+/* More actions, closing and moving the pane stay in view, at the same place, when the bar has to scroll; the shadow covers the bar's end padding. */
+.ssis-dock-window-buttons { position: sticky; right: 0; z-index: 1; flex: none; align-self: stretch; display: flex; align-items: center; gap: var(--varia-space-2); background: var(--varia-sideBar-background); box-shadow: var(--varia-space-3) 0 var(--varia-sideBar-background); }
 /* Always a pill, plain while it names the open package, so standing out moves nothing beside it. */
 .ssis-dock-title-group > .ssis-dock-pkg-name { display: block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; font-family: var(--varia-font-mono); }
+/* The name is cut only when every action that can has moved to More actions, and before the bar has to scroll. */
+.ssis-variables-dock .ssis-dock-title-group { display: contents; }
+.ssis-variables-dock .ssis-dock-title-group > * { flex: none; }
+.ssis-variables-dock .ssis-dock-title-group > * + * { margin-left: calc(var(--varia-space-1) - var(--varia-space-2)); }
+.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name { min-width: 48px; }
+.ssis-dock-bar:not(:has([data-overflow-item]:not([data-overflowed]))) .ssis-dock-title-group > .ssis-dock-pkg-name { flex-shrink: 1; }
 .ssis-toolbar-sep { width: 1px; height: 18px; background: var(--varia-toolbar-separatorBackground); flex: none; }
 .ssis-toolbar-grow { flex: 1; min-width: 6px; }
 .ssis-toolbar-field { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; flex: none; }
 .ssis-compact-select { height: 24px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); max-width: 175px; }
-/* The scope list says what it is for by its choices, so its label gives way before Save has to scroll out of view. */
-@container ssis-variables (width < 800px) {
+/* The scope list says what it is for by its choices, so its label gives way before the package name is cut or Save has to scroll out of view. */
+@container ssis-variables (width < 860px) {
   .ssis-dock-bar > .ssis-toolbar-field > span { display: none; }
   .ssis-dock-bar .ssis-compact-select { max-width: 120px; }
 }
+/* The pane's tab says Variables too. */
+@container ssis-variables (width < 680px) { .ssis-dock-title-group > .ssis-dock-title { display: none; } }
 .ssis-toolbar-search { flex: 0 1 170px; min-width: 120px; max-width: 190px; }
 .ssis-dock-search { flex: 0 1 150px; min-width: 110px; max-width: 165px; }
 .ssis-sys-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); cursor: pointer; white-space: nowrap; }
@@ -13676,7 +13686,7 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .ssis-sol-untrusted-act {
   color: var(--varia-warningForeground);
 }
-.ssis-sol-root-act {
+.ssis-sol-root-badges > .ssis-sol-root-act {
   width: 20px;
   height: 20px;
   padding: 0;

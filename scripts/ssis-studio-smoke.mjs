@@ -32,6 +32,7 @@ import {
   ssisPaneMenuButton,
   ssisPaneTab,
   ssisTreeFit,
+  toolbarReach,
   toolbarAction
 } from './fixtures/ui.mjs'
 
@@ -857,6 +858,16 @@ try {
   await expect(varsGrid).toBeVisible()
   await expect(varsGrid.getByLabel('Variable name BatchDate')).toHaveValue('BatchDate')
   await expect(varsGrid.getByLabel('Variable name RowThreshold')).toHaveValue('RowThreshold')
+  // Add Variable and Reload are only in More actions at the default window size: nothing may cover it, there or narrower.
+  const varsBar = page.getByRole('toolbar', { name: 'Package Variables toolbar' })
+  for (const width of [1440, 1200]) {
+    await resizeContent(application, page, width, 900)
+    await expect.poll(() => toolbarReach(varsBar), { timeout: 15_000 }).toEqual({ overflow: 0, covered: [] })
+    await varsBar.getByRole('button', { name: 'More actions', exact: true }).click()
+    await expect(page.getByRole('menu', { name: 'More actions', exact: true }).getByRole('menuitem', { name: /^Add Variable/ })).toBeVisible()
+    await page.keyboard.press('Escape')
+  }
+  await resizeContent(application, page, 1600, 1000)
 
   // Open Expression Editor OS DialogWindow and verify live SSIS expression evaluation.
   await varsGrid.getByRole('button', { name: 'Edit expression for User::BatchDate' }).click()
@@ -1096,6 +1107,19 @@ try {
   await page.keyboard.press('ControlOrMeta+s')
   await expect(cfToolbar.getByText('.dtsx Clean', { exact: true })).toBeVisible({ timeout: 15_000 })
   expect(await readFile(fixture.dtsxPath, 'utf8')).toContain('DTS:MaxErrorCount="8"')
+  // The overwritten version put back is a new outside change: the earlier answer does not cover it.
+  await questionsAsked()
+  await writeFile(fixture.dtsxPath, outsideChange)
+  await maxErrInput.fill('9')
+  await maxErrInput.press('Enter')
+  await cfCanvasHost.focus()
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect.poll(async () => (await questionsAsked()).join()).toMatch(/LoadSales\.dtsx was changed outside/)
+  expect(await readFile(fixture.dtsxPath, 'utf8')).toBe(outsideChange)
+  await answerNext('Overwrite')
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect(cfToolbar.getByText('.dtsx Clean', { exact: true })).toBeVisible({ timeout: 15_000 })
+  expect(await readFile(fixture.dtsxPath, 'utf8')).toContain('DTS:MaxErrorCount="9"')
   // Saving gave the entry package its second tag, and the unlocked startup project has two badges; the tree still fits the pane at its narrowest.
   await expect(explorerTree.getByRole('treeitem', { name: /LoadSales\.dtsx/ }).first()).toContainText('.varia')
   const narrowTree = await ssisTreeFit(explorerTree, 200)

@@ -144,7 +144,7 @@ export default function ConnectionManagersTab({
         className="ui-button"
         data-control-variant="secondary"
         disabled={!trusted || filtered.length === 0 || testingIds.size > 0}
-        title={trusted ? 'Test all visible connection managers' : 'Trust workspace folder to test connections'}
+        title={trusted ? 'Test all visible connection managers' : 'Trust the folder to test connections'}
         onClick={() => onTestAll(filtered)}
       >
         <Icon name={testingIds.size > 0 ? 'loading' : trusted ? 'check' : 'lock'} spin={testingIds.size > 0} />
@@ -316,7 +316,7 @@ export default function ConnectionManagersTab({
                 className="ui-button ssis-cm-action-btn"
                 data-control-variant="secondary"
                 disabled={!trusted || testing}
-                title={trusted ? 'Test connection' : 'Trust workspace to test connection'}
+                title={trusted ? 'Test connection' : 'Trust the folder to test this connection'}
                 onClick={() => onTestConnection(conn)}
               >
                 <Icon name={testing ? 'loading' : trusted ? 'beaker' : 'lock'} spin={testing} />

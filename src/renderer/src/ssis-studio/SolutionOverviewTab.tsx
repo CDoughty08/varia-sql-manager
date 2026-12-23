@@ -37,7 +37,7 @@ function formatTargetVersion(version: string): string {
 
 /**
  * One project of the solution. Every state draws the same buttons, disabled with the reason where they do not apply, so
- * loading or unloading a project moves nothing. The first button is one element in all states: focus stays on it.
+ * loading, unlocking or unloading a project neither adds nor removes one.
  */
 function ProjectCard({
   project,
@@ -63,6 +63,7 @@ function ProjectCard({
   | 'onOpenProjectParams' | 'onOpenEnvMatrix' | 'onOpenConnections' | 'onOpenPackageVariables' | 'onOpenPackage' | 'onOpenDeployModal'>) {
   const loaded = project.state === 'loaded'
   const locked = project.state === 'locked'
+  const failed = project.state === 'error'
   const unavailable = loaded ? undefined
     : locked ? 'Unlock this project first.'
       : project.state === 'unloaded' ? 'Load this project first.' : 'This project could not be loaded.'
@@ -100,35 +101,36 @@ function ProjectCard({
     <p className="ssis-project-card-meta" title={meta}>{meta}</p>
     {project.error && <p className="ssis-project-card-error">{project.error}</p>}
     <div className="ssis-project-card-actions">
-      {project.state !== 'error' && <button
+      <button
         type="button"
         className="ui-button"
         data-control-variant="secondary"
-        disabled={busy}
+        disabled={busy || loaded || failed}
+        title={loaded ? 'This project is loaded.' : failed ? unavailable : undefined}
         onClick={event => {
           onFocusLost(event.currentTarget)
           if (locked) onOpenUnlockModal(project.id)
-          else if (loaded) onUnloadProject(project.id)
           else onLoadProject(project.id)
         }}
       >
-        <Icon name={locked ? 'unlock' : loaded ? 'circle-slash' : 'refresh'} />
-        <span>{locked ? 'Unlock Project…' : loaded ? 'Unload' : 'Load Project'}</span>
-      </button>}
-      {locked && <button
+        <Icon name={locked ? 'unlock' : 'refresh'} />
+        <span>{locked ? 'Unlock Project…' : 'Load Project'}</span>
+      </button>
+      <button
         type="button"
         className="ui-button"
         data-control-variant="secondary"
-        disabled={busy}
+        disabled={busy || !(loaded || locked)}
+        title={loaded || locked ? undefined : failed ? unavailable : 'This project is not loaded.'}
         onClick={event => { onFocusLost(event.currentTarget); onUnloadProject(project.id) }}
       >
         <Icon name="circle-slash" />
         <span>Unload</span>
-      </button>}
+      </button>
       {action('ssis-controlflow', loaded && entry ? `Open ${entry.name}` : 'Open Package', entryUnavailable, () => {
         if (entry) onOpenPackage({ id: entry.id, name: entry.name, projectId: project.id })
       })}
-      {(!loaded || project.hasProjectParams) && action('ssis-parameters', 'Project.params', unavailable, () => onOpenProjectParams(project.id))}
+      {action('ssis-parameters', 'Project.params', unavailable ?? (project.hasProjectParams ? undefined : 'This project has no Project.params file.'), () => onOpenProjectParams(project.id))}
       {action('ssis-environment', 'Env Matrix', unavailable, () => onOpenEnvMatrix(project.id))}
       {action('plug', 'Connections', unavailable, () => onOpenConnections(project.id))}
       {action('ssis-expression', 'Variables', entryUnavailable, () => {
@@ -206,7 +208,7 @@ export default function SolutionOverviewTab({
     ?? workspace.projects[0]
   useEffect(() => { shownProjectId.current = activeProject?.id })
 
-  // A pressed button is disabled while its action runs, and may be gone after it: focus then returns to it, else to its card.
+  // A pressed button is disabled while its action runs, and may stay so after it: focus then returns to it, else to its card.
   const pressedRef = useRef<{ readonly button: HTMLElement; readonly card: Element | null } | null>(null)
   const rememberPressed = useCallback((button: HTMLElement) => { pressedRef.current = { button, card: button.closest('.ssis-project-card') } }, [])
   useEffect(() => {
@@ -219,7 +221,7 @@ export default function SolutionOverviewTab({
       ? pressed.button
       : pressed.card?.querySelector<HTMLElement>('button:not(:disabled)')
     target?.focus()
-  }, [busy])
+  }, [busy, workspace.projects])
   const isStandalone = workspace.kind === 'standalone'
   const showActiveProjectLabel = !isStandalone && workspace.projects.length > 1 ? activeProject?.name : undefined
   const connectionProjectId = isStandalone

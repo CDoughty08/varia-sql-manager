@@ -18,6 +18,8 @@ import { ColumnLineageStore } from '../src/renderer/src/ssis-studio/properties/c
 import { SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
 import PackageDesignerTab from '../src/renderer/src/ssis-studio/canvas/PackageDesignerTab'
 import DataFlowView from '../src/renderer/src/ssis-studio/canvas/DataFlowView'
+import { getSsisCanvasController } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
+import { PackageDesignerSessionStore } from '../src/renderer/src/ssis-studio/canvas/PackageDesignerSessionStore'
 import type { SsisDataFlowGraphDto } from '../src/shared/ssis-studio/dataflow'
 
 vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => {
@@ -331,7 +333,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
     await act(async () => { root.unmount() })
   })
 
-  it('shows Retry and Copy Diagnostics actions on DataFlowView load failure and recovers on Retry', async () => {
+  it.each([false, true])('shows Retry and Copy Diagnostics actions on DataFlowView load failure, recovers on Retry and saves against the version it loaded (session store: %s)', async keptInStore => {
     const pkgId = '33333333-3333-4333-8333-333333333333'
     const taskId = '{44444444-4444-4444-8444-444444444444}'
     const dfExec: SsisExecutableDto = {
@@ -392,13 +394,15 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
       hasCycles: false,
       cycleComponentIds: [],
       layout: pkgGraph.layout,
-      taskLayout: { nodes: {}, annotations: [] }
+      taskLayout: { nodes: {}, annotations: [] },
+      fileSha256: 'a'.repeat(64)
     }
 
     const loadDfError = Object.assign(new Error('The SSIS Studio backend operation failed.'), { code: 'BACKEND_ERROR' })
     const loadDataFlow = vi.fn<() => Promise<SsisDataFlowGraphDto>>()
       .mockRejectedValueOnce(loadDfError)
       .mockResolvedValueOnce(okDf)
+    const saveDataFlow = vi.fn(async () => ({ saved: true, layoutSaved: true, componentCount: 0, dataFlow: { ...okDf, fileSha256: 'b'.repeat(64) } }))
     const executeCommand = vi.fn().mockResolvedValue(true)
 
     const ssisSnapshot = {
@@ -435,6 +439,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
       getSnapshot: () => ssisSnapshot,
       subscribe: () => () => {},
       loadDataFlow,
+      saveDataFlow,
       markDocumentClean: vi.fn(),
       markDocumentDirty: vi.fn(),
       registerActiveDocumentSaveHandler: vi.fn(() => () => {})
@@ -444,6 +449,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
         return vi.fn().mockResolvedValue(undefined)
       }
     })
+    const packages = keptInStore ? new PackageDesignerSessionStore(ssisProxy as never) : undefined
     const workbench = {
       platform: 'win32',
       commands: { execute: executeCommand },
@@ -458,7 +464,8 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
       },
       ssisDocuments: {
         properties: new SsisPropertiesStore(),
-        columnLineage: new ColumnLineageStore()
+        columnLineage: new ColumnLineageStore(),
+        packages
       },
       ssisStudio: ssisProxy
     } as unknown as Workbench
@@ -475,6 +482,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
           dataFlowTasks: [dfExec],
           activeTaskId: taskId,
           onSelectTask: vi.fn(),
+          getAuthoritativeSidecar: () => pkgGraph.layout,
           onSidecarLayoutUpdated: vi.fn()
         })
       }))
@@ -507,6 +515,10 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
     })
     expect(loadDataFlow).toHaveBeenCalledTimes(2)
     expect(container.querySelector('.ssis-canvas-fallback.is-error')).toBeNull()
+
+    // A save with nothing to compare would replace another program's changes unasked.
+    await act(async () => { getSsisCanvasController()!.save!(); await vi.waitFor(() => expect(saveDataFlow).toHaveBeenCalled()) })
+    expect(saveDataFlow).toHaveBeenCalledWith(expect.objectContaining({ taskId, baseSha256: 'a'.repeat(64) }))
 
     await act(async () => { root.unmount() })
   })

@@ -188,6 +188,11 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     const rootButtons = () => [...host.querySelectorAll('[data-ssis-node-kind="solution"] button')].map(b => b.getAttribute('aria-label') ?? b.getAttribute('title')).filter(label => /^Trust|locked/.test(label ?? ''))
 
     render([first])
+    // Nothing is loaded: Build & Deploy keeps its place and says why it is off.
+    const deploy = host.querySelector<HTMLButtonElement>('button[aria-label="Build and Deploy to SSISDB"]')
+    expect([deploy?.disabled, deploy?.title]).toEqual([true, 'Load a project first.'])
+    const pill = host.querySelector('button[aria-label^="Unlock RetailSecure"]')!
+    expect([pill.classList.contains('ssis-inline-pill'), pill.classList.contains('is-accent')]).toEqual([true, false])
     expect(count('Restricted Mode')).toBe(1)
     expect([...host.querySelectorAll('button')].filter(b => /trust/i.test(b.textContent + (b.getAttribute('aria-label') ?? '')))).toHaveLength(1)
     expect(rootButtons()).toEqual([])
@@ -206,7 +211,7 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
   it('calls the trust action Trust Folder on every SSIS surface', () => {
     const files = readdirSync('src/renderer/src/ssis-studio', { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.tsx'))
     expect(files.length).toBeGreaterThan(50)
-    expect(files.filter(file => /Trust Workspace\b/.test(readFileSync(`src/renderer/src/ssis-studio/${file}`, 'utf8')))).toEqual([])
+    expect(files.filter(file => /\btrust (?:the |this )?workspace\b(?! folder)/i.test(readFileSync(`src/renderer/src/ssis-studio/${file}`, 'utf8')))).toEqual([])
   })
 
   it('holds the rows of a solution whose shared scripts and blueprints are still loading, so they appear in place at once', () => {
@@ -419,13 +424,17 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
 
   it('opens a node\'s document only when the node is opened, and shows a selected one in Properties', () => {
     const studio = new SsisStudioService({ platform: 'win32' } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
-    ;(studio as unknown as { publish(next: unknown): void }).publish({ ...studio.getSnapshot(), workspace: sampleWorkspace, workspaces: [sampleWorkspace] })
+    const standalone: SsisWorkspaceSnapshot = {
+      ...sampleWorkspace, kind: 'standalone', solutionId: 'file-1', name: 'Loose.dtsx', projects: [], standalonePackage: { ...sampleWorkspace.projects[0]!.packages[0]!, id: 'loose', name: 'Loose.dtsx' }
+    }
+    ;(studio as unknown as { publish(next: unknown): void }).publish({ ...studio.getSnapshot(), workspace: libraryWorkspace, workspaces: [libraryWorkspace, standalone] })
     const docs = new SsisDocumentService({ monaco: {} as never, ssisStudio: studio })
     cleanups.push(() => { docs.dispose(); studio.dispose() })
     const openConnections = vi.fn()
     const openProjectParams = vi.fn()
+    const openScriptTab = vi.fn()
     const Sync = () => {
-      useSsisDocumentSync({ outerShellRef: useRef(null), openConnections, openProjectParams, openScriptTab: vi.fn(), openPackageVariables: vi.fn() })
+      useSsisDocumentSync({ outerShellRef: useRef(null), openConnections, openProjectParams, openScriptTab, openPackageVariables: vi.fn() })
       return null
     }
     const host = document.createElement('div')
@@ -434,7 +443,9 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     act(() => { root.render(createElement(WorkbenchProvider, { workbench: { ssisStudio: studio, ssisDocuments: docs } as unknown as Workbench, children: createElement(Sync) })) })
     const before = docs.getSnapshot().documents.map(doc => doc.id)
 
-    for (const key of ['params:proj-1', 'folder:proj-1:connections', 'conn:proj-1:conn-1', 'pkg:proj-1:pkg-1']) act(() => { studio.selectNode(key) })
+    const selectable = ['params:proj-1', 'folder:proj-1:connections', 'conn:proj-1:conn-1', 'script:proj-1:scr-1', 'pkg:loose', 'pkg:proj-1:pkg-1']
+    for (const key of selectable) act(() => { studio.selectNode(key) })
+    expect(openScriptTab).not.toHaveBeenCalled()
     expect(openConnections).not.toHaveBeenCalled()
     expect(openProjectParams).not.toHaveBeenCalled()
     expect(docs.getSnapshot().documents.map(doc => doc.id)).toEqual(before)
@@ -444,8 +455,65 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     expect(openProjectParams).toHaveBeenCalledWith('proj-1')
     act(() => { studio.openNode('conn:proj-1:conn-1') })
     expect(openConnections).toHaveBeenCalledWith('proj-1')
+    act(() => { studio.openNode('script:proj-1:scr-1') })
+    expect(openScriptTab).toHaveBeenCalledWith('proj-1', { sourcePath: 'scripts/CustomerLoad/Parse', scriptName: 'Parse Rows', packageName: 'CustomerLoad' })
+    act(() => { studio.openNode('pkg:loose') })
     act(() => { studio.openNode('pkg:proj-1:pkg-1') })
-    expect(docs.getSnapshot().documents.map(doc => doc.packageId)).toContain('pkg-1')
+    expect(docs.getSnapshot().documents.flatMap(doc => doc.packageId ?? [])).toEqual(['loose', 'pkg-1'])
+  })
+
+  it('asks before the Delete button on a blueprint row deletes one', async () => {
+    const deleteBlueprint = vi.fn(async () => ({ ok: true, value: undefined }))
+    const studio = new SsisStudioService({ platform: 'win32', ssisStudio: { deleteBlueprint, onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {} } } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); studio.dispose() })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: { ...makeMockWorkbench(), ssisStudio: studio } as unknown as Workbench,
+        children: createElement(SolutionExplorerPane, makeProps({ blueprintsBySolution: { 'sln-1': [blueprint] } }))
+      }))
+    })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Delete blueprint AuditStage"]')!.click() })
+    expect(studio.getSnapshot().deleteConfirmModal).toMatchObject({ kind: 'blueprint', name: 'AuditStage' })
+    expect(deleteBlueprint).not.toHaveBeenCalled()
+  })
+
+  it('keeps the favorites star in one place, and drops a second click that lands on something else', () => {
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toContain('.ssis-sol-favorite:not(.is-starred) { visibility: hidden; }')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => act(() => { root.unmount() }))
+    const onToggleFavorite = vi.fn(), onCloseSolution = vi.fn(), onSelectNode = vi.fn(), onOpenPackage = vi.fn()
+    const render = (favorite: boolean) => act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: makeMockWorkbench(),
+        children: createElement(SolutionExplorerPane, makeProps({ workspace: { ...sampleWorkspace, favorite }, onToggleFavorite, onCloseSolution, onSelectNode, onOpenPackage, onEditAppearance: vi.fn() }))
+      }))
+    })
+    const star = () => host.querySelector<HTMLElement>('.ssis-sol-root-row button[aria-label$="Favorites"]')!
+    render(false)
+    const off = star()
+    const place = () => [star().parentElement, [...star().parentElement!.children].indexOf(star()), star().parentElement!.children.length]
+    const before = place()
+    render(true)
+    expect(star()).toBe(off)
+    expect(place()).toEqual(before)
+    expect(star().classList.contains('is-starred')).toBe(true)
+
+    const click = (element: Element, detail: number, type = 'click') => act(() => { element.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail })) })
+    const close = host.querySelector('.ssis-sol-root-row button[aria-label^="Close"]')!, row = host.querySelector('[data-ssis-package-id="pkg-1"]')!
+    click(star(), 1)
+    onSelectNode.mockClear()
+    for (const element of [close, row]) { click(element, 2); click(element, 2, 'dblclick') }
+    expect([onToggleFavorite, onCloseSolution, onSelectNode, onOpenPackage].map(call => call.mock.calls.length)).toEqual([1, 0, 0, 0])
+    click(row, 1); click(row, 2); click(row, 2, 'dblclick')
+    expect(onOpenPackage).toHaveBeenCalledOnce()
+    click(close, 1)
+    expect(onCloseSolution).toHaveBeenCalledOnce()
   })
 
   it('keeps row buttons out of the badge row, so a name gets the width they do not use', () => {

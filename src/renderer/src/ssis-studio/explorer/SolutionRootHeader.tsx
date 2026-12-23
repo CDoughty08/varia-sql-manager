@@ -58,9 +58,10 @@ export default function SolutionRootHeader({
   const iconName = workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-package' : 'ssis-solution'
   const solId = workspace.solutionId
 
+  // One place in the row, on or off: a second click must not land on what moved under the pointer.
   const favoriteButton = solId && onToggleFavorite ? <button
     type="button"
-    className={`ui-button icon-button ssis-sol-root-act${workspace.favorite ? ' is-starred' : ''}`}
+    className={`ui-button icon-button ssis-sol-root-act ssis-sol-favorite${workspace.favorite ? ' is-starred' : ''}`}
     title={workspace.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
     aria-label={workspace.favorite ? `Remove ${displayName} from Favorites` : `Add ${displayName} to Favorites`}
     disabled={busy}
@@ -99,9 +100,8 @@ export default function SolutionRootHeader({
     <span className="ssis-sol-icon" aria-hidden="true"><Icon name={iconName} /></span>
     <span className="ssis-tree-lbl ssis-sol-name">{displayName}</span>
 
-    <span className="ssis-tree-badges ssis-sol-root-badges">
+    <span className="ssis-tree-badges ssis-sol-root-badges" onDoubleClick={event => { event.stopPropagation() }}>
       <span className="ssis-tree-acts">
-        {!workspace.favorite && favoriteButton}
         {solId && onEditAppearance && <button
           type="button"
           className="ui-button icon-button"
@@ -160,7 +160,7 @@ export default function SolutionRootHeader({
         <Icon name="lock" />
         <span>{lockedProjects.length}</span>
       </button>}
-      {workspace.favorite && favoriteButton}
+      {favoriteButton}
     </span>
   </div>
 }

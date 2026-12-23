@@ -845,6 +845,14 @@ export const ssisTreeFit = (tree, width) => tree.evaluate((el, limit) => {
   if (limit) for (const property of ['flex', 'height', 'width']) pane.style.removeProperty(property)
   return fit
 }, width)
+/** What keeps a toolbar's visible buttons from being clicked at their centre, by name, and the pixels it scrolls sideways. */
+export const toolbarReach = toolbar => toolbar.evaluate(bar => ({
+  overflow: bar.scrollWidth - bar.clientWidth,
+  covered: [...bar.querySelectorAll('button')].filter(button => button.checkVisibility()).filter(button => {
+    const box = button.getBoundingClientRect()
+    return !button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
+  }).map(button => button.getAttribute('aria-label') ?? button.textContent)
+}))
 export const ssisPaneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="ssis"]`)
 export const ssisClosePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="ssis"]').getByRole('button', { name: 'Close ' + ssisPaneTitles[id], exact: true })
 export const ssisPaneMenuButton = (page, id) => page.getByRole('button', { name: ssisPaneTitles[id] + ' panel menu', exact: true }).and(page.locator('[data-pane-workspace="ssis"]'))

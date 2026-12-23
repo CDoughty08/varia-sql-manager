@@ -1087,6 +1087,13 @@ describe('window focus checks', () => {
     const workbench = readFileSync('src/renderer/src/core/workbench.ts', 'utf8')
     expect(workbench).toMatch(/attachWindow: \(?target[^)]*\)? => \{\s+const attached = \[[^\]]*registerMonacoWindow\(target\)[^\]]*watchExternalChanges\(target, files, \(\) => settings\.get\('environment\.documents\.detectExternalChanges'\)\)[^\]]*reducedMotion\.watch\(target\)\]/)
   })
+
+  it('checks SSIS packages in the main window and in popouts too, and hands them the Detect option for their saves', () => {
+    const workbench = readFileSync('src/renderer/src/core/workbench.ts', 'utf8')
+    expect(workbench).toMatch(/const attached = \[[^\]]*watchExternalChanges\(target, ssisDocuments, \(\) => settings\.get\('environment\.documents\.detectExternalChanges'\)\)[^\]]*\]/)
+    for (const service of ['files', 'ssisDocuments']) expect(workbench).toContain(`watchExternalChanges(window, ${service}, () => settings.getSnapshot().values['environment.documents.detectExternalChanges'])`)
+    expect(workbench).toContain("new SsisStudioService(api, workspace, events, { detectExternalChanges: () => settings.get('environment.documents.detectExternalChanges') })")
+  })
 })
 
 describe('custom documents (the table designer\'s tab)', () => {

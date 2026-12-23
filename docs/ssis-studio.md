@@ -145,7 +145,7 @@ The docked **Properties** pane inspects and edits properties across projects, pa
 
 Every editor of a package (designer, Data Flow, Variables, Properties and connection managers) remembers the version of the file it was read from, so a save never silently replaces what a Git pull, a text editor or Visual Studio wrote meanwhile:
 
-- **On save:** Varia asks whether to **Overwrite** the outside change, **Reload** the file and lose your unsaved edits to it, or **Cancel**. An answer covers the version it was asked about; a further change asks again. Varia's own saves from another pane never ask. Connection manager (`.conmgr`) files are guarded the same way, and so is applying changes from a native Windows editor, where **Reload** and **Cancel** both drop that editor's changes.
+- **On save:** Varia asks whether to **Overwrite** the outside change, **Reload** the file and lose your unsaved edits to it, or **Cancel**. An answer covers the version it was asked about; a further change asks again, even one that puts the overwritten version back. Varia's own saves from another pane never ask. Connection manager (`.conmgr`) files are guarded the same way, and so is applying changes from a native Windows editor, where **Reload** and **Cancel** both drop that editor's changes.
 - **When the window gets focus:** changed open packages ask whether to reload, with **Yes to All** and **No to All** when there are several. A deleted package keeps its tab and shows a notice.
 - **Options:** both follow **Tools › Options › Environment › Documents**: **Detect when file is changed outside the environment**, and **Reload modified files unless there are unsaved changes** to reload clean packages without asking.
 

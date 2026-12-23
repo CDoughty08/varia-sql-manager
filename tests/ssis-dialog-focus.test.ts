@@ -152,11 +152,29 @@ describe('SSIS dialogs after a failed submit', () => {
     const input = document.querySelector<HTMLInputElement>('[aria-label="Shared Script Name"]')!
     await submit()
     expect(input.disabled).toBe(false)
+    input.setSelectionRange(1, 1)
     document.querySelector<HTMLButtonElement>('button[type="submit"]')!.focus()
     await act(async () => { resolve({ ok: false, error: 'already exists' }) })
     expect(document.activeElement).toBe(input)
     expect([input.selectionStart, input.selectionEnd]).toEqual([0, 'Hash'.length])
     await unmount()
+  })
+
+  it('clears the failure of a package name as soon as the name is typed over', async () => {
+    const [{ default: SsisStudioModals }, { SsisStudioService }, { WorkbenchProvider }] = await Promise.all([
+      import('../src/renderer/src/ssis-studio/SsisStudioModals'), import('../src/renderer/src/ssis-studio/SsisStudioService'), import('../src/renderer/src/core/WorkbenchContext')
+    ])
+    const studio = new SsisStudioService({ platform: 'win32' } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    const publish = (next: object) => (studio as unknown as { publish(next: unknown): void }).publish({ ...studio.getSnapshot(), ...next })
+    publish({ packageNameModal: { mode: 'create', projectId: 'p1', initialName: '' } })
+    const { act, type, unmount } = await mount(({ createElement }) => createElement(WorkbenchProvider, { workbench: { ssisStudio: studio } as never, children: createElement(SsisStudioModals) }))
+    await act(async () => { publish({ error: 'A package with that name exists.' }) })
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('A package with that name exists.')
+    await type(document.querySelector('input')!, 'Load')
+    expect(studio.getSnapshot().error).toBe('')
+    expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain('A package with that name exists.')
+    await unmount()
+    studio.dispose()
   })
 
   it('New SSIS Package shows a failure in the line that names the file, and lets it go when the name changes', async () => {

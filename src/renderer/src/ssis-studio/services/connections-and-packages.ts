@@ -259,7 +259,9 @@ export class SsisConnectionsAndPackagesController {
       if (this.host.isDisposed()) return
       const fetched: Record<string, readonly SsisConnectionManagerView[]> = {}
       for (const { id, res } of results) {
-        if (res.ok && this.newestConnectionsLoad.get(id) === seq && stillOpen(id)) fetched[id] = res.value
+        if (!res.ok || this.newestConnectionsLoad.get(id) !== seq || !stillOpen(id)) continue
+        fetched[id] = res.value
+        for (const connection of res.value) this.changes.give(connection.packageId, connection.fileSha256)
       }
       this.host.patch({ connectionsByProject: { ...this.host.getSnapshot().connectionsByProject, ...fetched } })
     } finally {
@@ -427,7 +429,7 @@ export class SsisConnectionsAndPackagesController {
     const ssis = this.host.api.ssisStudio
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
     const loaded = unwrap(await ssis.loadPackageGraph(packageId))
-    this.changes.adopted(packageId)
+    this.changes.give(packageId, loaded.fileSha256)
     if (!this.host.isDisposed()) {
       this.host.indexPackageExecutablesMeta(packageId, loaded)
     }
@@ -454,7 +456,9 @@ export class SsisConnectionsAndPackagesController {
   async loadDataFlow(input: SsisLoadDataFlowInput): Promise<SsisDataFlowGraphDto> {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.loadDataFlow) throw new Error('SSIS Studio Data Flow IPC is unavailable.')
-    return unwrap(await ssis.loadDataFlow(input))
+    const loaded = unwrap(await ssis.loadDataFlow(input))
+    this.changes.give(input.packageId, loaded.fileSha256)
+    return loaded
   }
 
   async saveDataFlow(input: SsisSaveDataFlowInput): Promise<SsisSaveDataFlowResult> {
@@ -504,7 +508,9 @@ export class SsisConnectionsAndPackagesController {
   async getPackageVariables(projectId: string | undefined, packageId: string): Promise<SsisPackageVariablesSnapshot> {
     const ssis = this.host.api.ssisStudio
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
-    return unwrap(await ssis.getPackageVariables({ ...(projectId ? { projectId } : {}), packageId }))
+    const loaded = unwrap(await ssis.getPackageVariables({ ...(projectId ? { projectId } : {}), packageId }))
+    this.changes.give(packageId, loaded.fileSha256)
+    return loaded
   }
 
   async savePackageVariables(input: SsisSavePackageVariablesInput): Promise<SsisPackageVariablesSnapshot> {
@@ -552,7 +558,9 @@ export class SsisConnectionsAndPackagesController {
   async getPackageProperties(packageId: string): Promise<SsisPackagePropertiesSnapshot> {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.getPackageProperties) throw new Error('SSIS Studio IPC is unavailable.')
-    return unwrap(await ssis.getPackageProperties(packageId))
+    const loaded = unwrap(await ssis.getPackageProperties(packageId))
+    this.changes.give(packageId, loaded.fileSha256)
+    return loaded
   }
 
   /**

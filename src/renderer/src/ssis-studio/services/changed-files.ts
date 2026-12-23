@@ -22,14 +22,22 @@ export function isPackageDirtyDoc({ id: docId, connection }: SsisDirtyDocument, 
 
 export interface SaveChangeActions {
   readonly reload: () => void
-  readonly accepted?: () => string | undefined
-  readonly overwritten?: (sha256: string) => void
+  /** Varia's own version to save on top of, when an earlier Overwrite covers an editor that holds `base`. */
+  readonly accepted?: (base: string | undefined) => string | undefined
+  /** The file now holds `written`; `overwrote` when the user let this save replace another program's version. */
+  readonly saved?: (written: string | undefined, overwrote: boolean) => void
+}
+
+/** The version a save wrote, which every kind of save returns: a data flow's within the data flow it read back. */
+function writtenVersion(value: unknown): string | undefined {
+  const saved = value as { readonly fileSha256?: string; readonly dataFlow?: { readonly fileSha256?: string } } | undefined
+  return saved?.fileSha256 ?? saved?.dataFlow?.fileSha256
 }
 
 /**
  * Runs a save based on the file version `baseSha256`. When another program has changed the file since, the user picks
- * Overwrite, Reload or Cancel. Overwrite covers the package's other editors too, but only the version asked about: a
- * further change asks again.
+ * Overwrite, Reload or Cancel. Overwrite covers the package's other editors too, but it is used up once the version asked
+ * about has been replaced: that version put back on disk asks again, as any further change does.
  */
 export async function saveUnlessChanged<T>(
   host: SsisServiceHost,
@@ -39,36 +47,61 @@ export async function saveUnlessChanged<T>(
   actions: SaveChangeActions
 ): Promise<T> {
   let base = host.detectExternalChanges() ? baseSha256 : undefined
+  let overwrote = false
   for (;;) {
     const result = await save(base ? { baseSha256: base } : {})
+    if (result.ok) {
+      actions.saved?.(writtenVersion(result.value), overwrote)
+      return result.value
+    }
     const confirm = host.api.ssisStudio?.confirmFileOverwrite
-    if (result.ok || result.code !== ssisFileChangedCode || !confirm) return unwrap(result)
-    const accepted = actions.accepted?.()
+    if (result.code !== ssisFileChangedCode || !confirm) return unwrap(result)
+    const accepted = actions.accepted?.(baseSha256)
     if (accepted && accepted !== base) { base = accepted; continue }
     const { answer, fileSha256 } = unwrap(await confirm(file))
     if (host.isDisposed()) throw new SsisSaveDeclinedError()
     if (answer === 'reload') actions.reload()
     if (answer !== 'overwrite') throw new SsisSaveDeclinedError()
     base = fileSha256
-    if (fileSha256) actions.overwritten?.(fileSha256)
+    overwrote = true
   }
 }
 
-/** Which outside versions of open packages the user has answered about, for their saves and for the check on focus. */
+/** The user's last answer about an outside version of a package. */
+interface OutsideChangeAnswer {
+  /** The versions its editors held then. One of them on disk again, or a version read later, is not part of the answer. */
+  readonly covers: Set<string>
+  /** What those editors count as based on since: the version Varia wrote over the outside one, or the one left in place. */
+  readonly sha256: string
+  readonly overwrite: boolean
+}
+
+/** What the user has answered about outside changes to open packages, for their saves and for the check on focus. */
 export class PackageChangeGuard {
-  /** The outside version of a package the user last answered about, and whether a save may replace it. */
-  private readonly answeredVersions = new Map<string, { readonly sha256: string; readonly overwrite: boolean }>()
+  private readonly answers = new Map<string, OutsideChangeAnswer>()
+  /** The versions of each package its editors were given, by a load or by their own save. */
+  private readonly given = new Map<string, Set<string>>()
   /** Packages already reported as deleted, so each focus does not repeat the notice. */
   private readonly missingPackages = new Set<string>()
 
   constructor(private readonly host: SsisServiceHost, private readonly refreshConnections: (projectId: string) => void) {}
 
-  /** A designer has read the package again, so earlier answers no longer apply. */
-  adopted(packageId: string): void { this.answeredVersions.delete(packageId) }
+  /** An editor now holds this version of the package, read or written after any earlier answer. */
+  give(packageId: string | undefined, sha256: string | undefined): void {
+    if (!packageId || !sha256) return
+    const given = this.given.get(packageId)
+    if (given) given.add(sha256)
+    else this.given.set(packageId, new Set([sha256]))
+    this.answers.get(packageId)?.covers.delete(sha256)
+  }
+
+  private answer(packageId: string, held: readonly string[], sha256: string, overwrite: boolean): void {
+    this.answers.set(packageId, { covers: new Set([...this.given.get(packageId) ?? [], ...held]), sha256, overwrite })
+  }
 
   save<I extends { readonly packageId: string; readonly baseSha256?: string }, T>(input: I, write: (input: I) => Promise<ApiResult<T>>): Promise<T> {
     const { baseSha256, ...edit } = input
-    return saveUnlessChanged(this.host, { packageId: input.packageId }, baseSha256, base => write({ ...edit, ...base } as I), this.actions(input.packageId))
+    return saveUnlessChanged(this.host, { packageId: input.packageId }, baseSha256, base => write({ ...edit, ...base } as I), this.actions(input.packageId, baseSha256))
   }
 
   /** A project's connection manager is its own `.conmgr` file; a package's is part of the package. */
@@ -78,28 +111,33 @@ export class PackageChangeGuard {
     closeEditor: () => void
   ): Promise<SsisConnectionManagerView> {
     const { baseSha256, ...edit } = input
-    const file = edit.scope === 'package' && edit.packageId
-      ? { packageId: edit.packageId }
+    const packageId = edit.scope === 'package' ? edit.packageId : undefined
+    const file = packageId
+      ? { packageId }
       : { projectId: edit.projectId, connectionManagerId: edit.originalId ?? '' }
     return saveUnlessChanged(this.host, file, baseSha256, base => write({ ...edit, ...base }), {
-      ...this.actions(edit.packageId),
+      ...this.actions(packageId, baseSha256),
       reload: () => {
         closeEditor()
-        if (edit.packageId) return this.reload(edit.packageId)
+        if (packageId) return this.reload(packageId)
         this.discard(doc => doc.projectId === edit.projectId && doc.connection?.id === edit.originalId)
         this.refreshConnections(edit.projectId)
       }
     })
   }
 
-  private actions(packageId: string | undefined): SaveChangeActions {
+  private actions(packageId: string | undefined, held: string | undefined): SaveChangeActions {
+    if (!packageId) return { reload: () => {} }
     return {
-      reload: () => { if (packageId) this.reload(packageId) },
-      accepted: () => {
-        const answered = packageId ? this.answeredVersions.get(packageId) : undefined
-        return answered?.overwrite ? answered.sha256 : undefined
+      reload: () => this.reload(packageId),
+      accepted: base => {
+        const answer = this.answers.get(packageId)
+        return answer?.overwrite && base && answer.covers.has(base) ? answer.sha256 : undefined
       },
-      overwritten: sha256 => { if (packageId) this.answeredVersions.set(packageId, { sha256, overwrite: true }) }
+      saved: (written, overwrote) => {
+        if (overwrote && written) this.answer(packageId, held ? [held] : [], written, true)
+        this.give(packageId, written)
+      }
     }
   }
 
@@ -109,7 +147,8 @@ export class PackageChangeGuard {
 
   /** Reads a package again in every open editor, losing their unsaved edits to it. */
   reload(packageId: string): void {
-    this.answeredVersions.delete(packageId)
+    this.answers.delete(packageId)
+    this.given.delete(packageId)
     this.discard(doc => isPackageDirtyDoc(doc, packageId))
     this.host.emitPackageReload(packageId)
     const seqs = this.host.getSnapshot().packageReloadSeqByPackage
@@ -129,9 +168,10 @@ export class PackageChangeGuard {
   ): Promise<void> {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.checkPackageFiles || !ssis.confirmPackageReload || open.length === 0) return
+    const held = new Map(open.map(({ packageId, known }) => [packageId, known]))
     const packages = open.map(({ packageId, known }) => {
-      const answered = this.answeredVersions.get(packageId)
-      return { packageId, known: answered ? [answered.sha256] : known }
+      const answer = this.answers.get(packageId)
+      return { packageId, known: answer ? [...new Set(known.map(version => answer.covers.has(version) ? answer.sha256 : version))] : known }
     })
     const checks: SsisPackageFileCheck[] = []
     for (let start = 0; start < packages.length; start += ssisPackageFileLimits.maxFiles) {
@@ -147,7 +187,8 @@ export class PackageChangeGuard {
     }
     const isDirty = (packageId: string) => [...this.host.dirtyMap.values()].some(({ doc }) => isPackageDirtyDoc(doc, packageId))
     const silent = (packageId: string) => options.autoReload && !isDirty(packageId)
-    const changed = checks.filter(check => check.state === 'changed')
+    // The outside change may be gone again, leaving the very version the editors hold.
+    const changed = checks.filter(check => check.state === 'changed' && !held.get(check.packageId)?.every(version => version === check.fileSha256))
     let all: 'yes' | 'no' | undefined
     for (const [index, { packageId, fileSha256 }] of changed.entries()) {
       if (this.host.isDisposed()) return
@@ -166,7 +207,7 @@ export class PackageChangeGuard {
         if (reload && !dirty && isDirty(packageId)) reload = await ask(true)
       }
       if (reload) this.reload(packageId)
-      else if (fileSha256) this.answeredVersions.set(packageId, { sha256: fileSha256, overwrite: false })
+      else if (fileSha256) this.answer(packageId, held.get(packageId) ?? [], fileSha256, false)
     }
   }
 }

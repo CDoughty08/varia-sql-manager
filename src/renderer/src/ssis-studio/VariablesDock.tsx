@@ -406,8 +406,8 @@ export default function VariablesDock({
       <button type="button" {...overflowItem} className="ui-button icon-button" title="Reload variables" aria-label="Reload package variables" disabled={loading || saving} onClick={() => { void handleReloadClick() }}>
         <Icon name="refresh" />
       </button>
-      <ToolbarOverflow />
       <div className="ssis-dock-window-buttons">
+        <ToolbarOverflow />
         {onClose && <button type="button" className="ui-button icon-button" title="Close Variables dock" aria-label="Close Variables" disabled={saving} onClick={onClose}>
           <Icon name="close" />
         </button>}

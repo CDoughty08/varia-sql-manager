@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState, type MouseEvent } from 'react'
 import type {
   SsisProjectSummary,
   SsisRecentView,
@@ -157,7 +157,16 @@ export default function SolutionExplorerPane({
     </button>
   </div>
 
-  return <aside className="ssis-explorer" aria-label="Solution Explorer" data-ssis-solution-explorer="">
+  // The first click of a double-click can move the pane's contents, as the Favorites band does when it appears. The
+  // second then lands on another button or row, which nobody meant to press.
+  const pressed = useRef<Element | null>(null)
+  const ignoreStrayClick = (event: MouseEvent) => {
+    const hit = (event.target as Element).closest('button, [role="treeitem"]')
+    if (event.detail <= 1) pressed.current = hit
+    else if (hit !== pressed.current) event.stopPropagation()
+  }
+
+  return <aside className="ssis-explorer" aria-label="Solution Explorer" data-ssis-solution-explorer="" onClickCapture={ignoreStrayClick} onDoubleClickCapture={ignoreStrayClick}>
     <div className="explorer-header pane-header">
       <span className="pane-title">Solution Explorer</span>
       <div className="explorer-toolbar ssis-pane-actions" role="toolbar" aria-label="Solution Explorer toolbar">

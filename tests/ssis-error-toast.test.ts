@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it } from 'vitest'
@@ -30,4 +31,8 @@ it('shows an SSIS failure once: in the dialog that caused it, or else as a toast
   expect(shown()).toEqual([])
   await act(async () => { root.unmount() })
   notifications.dispose()
+})
+
+it('is mounted by the SSIS Studio shell, for the service and the notifications of its workbench', () => {
+  expect(readFileSync('src/renderer/src/ssis-studio/Shell.tsx', 'utf8')).toMatch(/^  useSsisErrorToast\(ssisStudio, notifications\)$/m)
 })

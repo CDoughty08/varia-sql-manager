@@ -145,7 +145,7 @@ export default function ConnectionManagersTray({
           className="ui-button ssis-tray-btn"
           data-control-variant="secondary"
           disabled={!trusted || connections.length === 0 || testingIds.size > 0}
-          title={trusted ? 'Test all active connection managers' : 'Trust workspace folder to test connections'}
+          title={trusted ? 'Test all active connection managers' : 'Trust the folder to test connections'}
           onClick={onTestAll}
         >
           <Icon name={testingIds.size > 0 ? 'loading' : trusted ? 'check' : 'lock'} spin={testingIds.size > 0} />
@@ -251,7 +251,7 @@ export default function ConnectionManagersTray({
                 className="ui-button ssis-tray-mini-btn"
                 data-control-variant="secondary"
                 disabled={!trusted || testing}
-                title={trusted ? `Test ${conn.name}` : 'Trust workspace to test connection'}
+                title={trusted ? `Test ${conn.name}` : 'Trust the folder to test this connection'}
                 onClick={event => {
                   event.stopPropagation()
                   onTestConnection(conn)

@@ -558,6 +558,14 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     await act(async () => { fxChip.click() })
     expect(host.textContent).toContain('@[$Project::ConnectionStringOverride]')
 
+    // Closing with changes asks in the footer; Keep Editing goes back to them.
+    const named = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === label)
+    await act(async () => { named('Cancel')!.click() })
+    expect(host.textContent).toContain('Closing discards your unsaved changes.')
+    await act(async () => { named('Keep Editing')!.click() })
+    expect(host.textContent).not.toContain('Closing discards your unsaved changes.')
+    expect(named('Cancel')).toBeDefined()
+
     // Click Test Connection inside modal -> surfaces feedback.
     const testBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Test Connection'))!
     await act(async () => { testBtn.click() })

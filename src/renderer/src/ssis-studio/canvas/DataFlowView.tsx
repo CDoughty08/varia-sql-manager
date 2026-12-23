@@ -3164,7 +3164,7 @@ export default function DataFlowView({
       {!workspaceTrusted && <div className="ssis-cm-trust-note" role="alert">
         <Icon name="lock" />
         <span>
-          Metadata Refresh never auto-runs and is blocked in Restricted Mode. Trust this workspace to run live SQL Server (<code>sp_describe_first_result_set</code>), Flat File inference, or Windows SSIS Host metadata inspection.
+          Metadata Refresh never auto-runs and is blocked in Restricted Mode. Trust the folder to run live SQL Server (<code>sp_describe_first_result_set</code>), Flat File inference, or Windows SSIS Host metadata inspection.
         </span>
         <button
           type="button"

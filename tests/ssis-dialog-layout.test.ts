@@ -173,6 +173,9 @@ describe('PR 3C-4 SSIS Studio dialog alignment, baseline & layout invariants', (
       return found
     }
 
+    // The discard question of an SSIS editor takes the place of the footer the editor drew itself.
+    expect(declMap('.ssis-editor-modal:has(> .ssis-ed-confirm) .ssis-ed-footer').get('display')).toBe('none')
+
     // Uniform 22px label baselines across editors and modals (excluding .ssis-checkbox-row labels inside .ssis-form-field)
     for (const sel of ['.ssis-ed-label', '.ssis-ed-label-row', '.ssis-form-field > label:not(.ssis-checkbox-row)']) {
       const decls = declMap(sel)

@@ -75,12 +75,29 @@ describe('SSIS solution overview', () => {
     }
     const after = [...ui.card('Sales').querySelectorAll('button')]
     expect(after).toHaveLength(inCard.length)
-    expect(labels(after).slice(2)).toEqual(inCard.slice(2))
-    expect(after.slice(1).every(item => item.disabled && item.title === 'Load this project first.')).toBe(true)
+    expect(labels(after).filter((label, index) => label !== inCard[index])).toEqual(['Open Package'])
+    expect(after.filter(item => !item.disabled).map(item => item.textContent)).toEqual(['Load Project'])
+    expect(after.slice(2).every(item => item.title === 'Load this project first.')).toBe(true)
     expect(ui.host.querySelector('[aria-label="Solution summary"]')?.textContent).toContain('0 of 2 loaded · 1 locked')
     // The tray stays on the project it showed, and says why it is empty.
     expect(ui.host.querySelector('.ssis-conn-tray-title')?.textContent).toContain('Sales')
     expect(ui.host.querySelector('.ssis-conn-tray-body')?.textContent).toBe('Load Sales to see its connection managers.')
+  })
+
+  it('draws the same buttons in a card whatever state its project is in, with or without a Project.params', () => {
+    const ui = setup(solution([project('b', 'Secure', 'locked')]))
+    const shown = () => [...ui.card('Secure').querySelectorAll<HTMLButtonElement>('button')]
+    const names = () => labels(shown()).map(label => label!.replace(/^(Unlock Project…|Load Project)$/, 'Unlock or load').replace(/^Open .*/, 'Open'))
+    const locked = names()
+    expect(locked.slice(0, 4)).toEqual(['Unlock or load', 'Unload', 'Open', 'Project.params'])
+    for (const [state, enabled] of [['loaded', 'Unload'], ['unloaded', 'Load Project'], ['error', undefined]] as const) {
+      ui.publish(solution([project('b', 'Secure', state, { hasProjectParams: false })]))
+      expect(names(), state).toEqual(locked)
+      expect(shown().find(item => !item.disabled)?.textContent, state).toBe(enabled)
+      expect(shown().filter(item => item.disabled && !item.title).map(item => item.textContent), state).toEqual([])
+    }
+    ui.publish(solution([project('b', 'Secure', 'loaded', { hasProjectParams: false })]))
+    expect(ui.cardButton('Secure', 'Project.params').title).toBe('This project has no Project.params file.')
   })
 
   it('keeps focus on the card whose button was pressed', () => {
@@ -107,6 +124,22 @@ describe('SSIS solution overview', () => {
     expect(document.activeElement).toBe(ui.cardButton('Sales', 'Unload'))
     press('Secure', 'Unload', solution([loadedSales, project('b', 'Secure', 'unloaded')]), solution([loadedSales, secure]))
     expect(document.activeElement).toBe(ui.cardButton('Secure', 'Load Project'))
+    ui.publish(solution([loadedSales, secure]))
+    // Unlocking runs in its dialog, which never makes the page busy.
+    const unlock = ui.cardButton('Secure', 'Unlock Project…')
+    unlock.focus()
+    act(() => { unlock.click() })
+    ui.publish(solution([loadedSales, project('b', 'Secure', 'loaded')]))
+    expect(ui.calls.unlock).toHaveBeenCalledWith('b')
+    expect(document.activeElement).toBe(ui.cardButton('Secure', 'Unload'))
+  })
+
+  it('keeps the tray on the project it showed when the last one is unloaded, even one that is not first', () => {
+    const ui = setup(solution([project('a', 'Sales', 'unloaded'), project('b', 'Finance', 'loaded')]))
+    const title = () => ui.host.querySelector('.ssis-conn-tray-title')?.textContent
+    expect(title()).toContain('Finance')
+    ui.publish(solution([project('a', 'Sales', 'unloaded'), project('b', 'Finance', 'unloaded')]))
+    expect(title()).toContain('Finance')
   })
 
   it('tells the folder\'s trust in its tile alone, so trusting it moves nothing on the page', () => {
