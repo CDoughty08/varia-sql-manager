@@ -230,8 +230,8 @@ in CLAUDE.md, which the owner decides.
    copies failed on these, so until they are fixed a stress run counts only failures outside them. TsqlFormatter:
    R2-SF7, R2-SF10a, R2-SF10b, R3-SF5a, R3-SF5b, R3-Adv8, R3-MF6 and "PR1001 Perf3". TsqlCompletion: "20 ScriptDom +
    IndexLookup completions" and "200 repeated SELECT INTO #r statements stay bounded". StatementScope: "perf bq".
-   IndexEditorLookup: T-3c. GoogleSqlParser: reading `.Span` on an 8k-term chain. IndexDb: "an idle TRUNCATE a reader
-   blocks backs off" and a 20 s wait in `Replacing`. BigQueryJobHistory: its three listing-resumes-from-its-page checks
+   IndexEditorLookup: T-3c. GoogleSqlParser: reading `.Span` on an 8k-term chain. IndexDb: a 20 s
+   wait in `Replacing`. BigQueryJobHistory: its three listing-resumes-from-its-page checks
    and a "Sequence contains no elements" crash in `Status`. BigQuerySession: "a plain close while the tab's job runs
    leaves the job and its session". ActivityAction: "Too many live views". Earlier runs also failed BigQueryIndex's
    "Wave 2 indexes ready starred project before slow sibling finishes listing".
