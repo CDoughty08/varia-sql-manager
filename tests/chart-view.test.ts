@@ -835,6 +835,8 @@ describe('ChartView', () => {
     // Status red for failed bar + blue for succeeded bars both came strictly from theme colors
     expect(canvas.context.styles).toContain(dark['charts.red'])
     expect(canvas.context.styles).toContain(dark['charts.blue'])
+    // The usual range is a tint of the succeeded color, whatever the bars' own.
+    expect(canvas.context.fills.filter(fill => fill.alpha === 0.16).map(fill => fill.style)).toEqual([dark['charts.succeeded']])
     // Identical revision/selection/active skips redraws
     view.setBars({ ...barsConfig })
     env.flush()

@@ -3364,6 +3364,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .securables-tabs { border: 1px solid var(--varia-panel-border); border-bottom: 0; }
 .securables-panel { display: flex; flex-direction: column; gap: 6px; min-height: 120px; }
 .securables-effective { margin: 0; padding: 6px 10px; max-height: 200px; overflow: auto; list-style: none; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); }
+.securables-types > legend { margin-bottom: var(--varia-space-1); padding: 0; }
 .securables-choices, .securables-types { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; border: 0; min-width: 0; }
 .object-dialog-blocked { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
 /* Attach Databases: two grids with editable cells; a row is selected when anything in it has focus. */
@@ -5095,9 +5096,9 @@ textarea.property-input { height: auto; padding-block: var(--varia-space-1); res
 .agent-purge-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .agent-purge-count { width: 64px; height: 28px; }
 .agent-purge-row select { height: 28px; }
-.agent-purge-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; padding: 8px 10px; border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
-.agent-purge-actions { display: flex; gap: 8px; margin-left: auto; }
-.agent-purge-question { flex: 1 1 320px; min-width: 0; }
+.agent-purge-confirm, .qh-options-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; padding: 8px 10px; border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
+.agent-purge-actions, .qh-options-confirm-actions { display: flex; gap: 8px; margin-left: auto; }
+.agent-purge-question, .qh-options-question { flex: 1 1 320px; min-width: 0; }
 .lfv { display: flex; flex-direction: column; gap: var(--varia-space-2); box-sizing: border-box; height: 100%; min-height: 360px; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-4); }
 .lfv-body { display: flex; flex: 1; gap: var(--varia-space-3); min-height: 0; }
 .lfv-sources { display: flex; flex-direction: column; flex: 0 0 220px; min-height: 0; overflow: auto; border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); }
@@ -14309,7 +14310,11 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .qh-diff-pane-title { padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }
 .qh-options-storage { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .qh-options-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
+.qh-options-storage > .qh-options-confirm { margin-top: 0; }
+.qh-options-storage > .options-note { margin: 0; }
+.qh-options-actions > .ui-button[aria-disabled="true"], .qh-options-actions > .ui-button[aria-disabled="true"]:hover { opacity: .5; cursor: default; background: transparent; border-color: var(--varia-button-border); }
 @media (forced-colors: active) {
+  .qh-options-actions > .ui-button[aria-disabled="true"] { color: GrayText; opacity: 1; }
   .qh-item.is-selected { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
 }
 /* Query Store Dashboard (QOL-18) — Calm Pro zero-shift layout */

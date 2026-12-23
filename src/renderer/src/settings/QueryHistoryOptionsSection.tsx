@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { QueryHistoryStatusInfo } from '../../../shared/query-history'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
+import Icon from '../Icon'
 
 function formatPayload(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -20,6 +21,9 @@ export function QueryHistoryOptionsSection() {
   const [confirming, setConfirming] = useState(false)
   const [message, setMessage] = useState('')
   const liveRef = useRef(true)
+  const ask = useRef<HTMLButtonElement>(null)
+  const unavailable = busy || confirming || !status || status.entryCount === 0
+  const dismiss = () => { setConfirming(false); ask.current?.focus() }
 
   const load = useCallback(async () => {
     try {
@@ -36,7 +40,7 @@ export function QueryHistoryOptionsSection() {
 
   const clear = async (keepPinned: boolean) => {
     setBusy(true)
-    setConfirming(false)
+    dismiss()
     try {
       if (workbench?.queryHistory) {
         const result = await workbench.queryHistory.clearHistory(keepPinned)
@@ -78,26 +82,31 @@ export function QueryHistoryOptionsSection() {
     <div className="qh-options-storage">
       <p className="options-note">{modeSummary}</p>
       <div className="qh-options-actions">
-        {!confirming ? (
-          <button
-            type="button"
-            className="ui-button"
-            data-control-variant="secondary"
-            disabled={busy || !status || status.entryCount === 0}
-            onClick={() => { setMessage(''); setConfirming(true) }}
-          >
-            Clear History…
-          </button>
-        ) : (
-          <>
-            {(status?.pinnedCount ?? 0) > 0 && (
-              <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => void clear(true)}>Clear Unpinned Only</button>
-            )}
-            <button type="button" className="ui-button danger" disabled={busy} onClick={() => void clear(false)}>Confirm Clear All</button>
-            <button type="button" className="ui-button" data-control-variant="secondary" autoFocus disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
-          </>
-        )}
+        {/* Stays in place, and focusable, while its question is open: a second click must not reach a button that deletes, and focus has a place to return to. */}
+        <button
+          ref={ask}
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          aria-disabled={unavailable || undefined}
+          onMouseDown={event => { if (confirming) event.preventDefault() }}
+          onClick={() => { if (!unavailable) { setMessage(''); setConfirming(true) } }}
+        >
+          Clear History…
+        </button>
       </div>
+      {confirming && <div className="qh-options-confirm" role="group" aria-label="Confirm Clear History"
+        // Escape answers the question (no), as Cancel does, instead of closing the dialog and its unsaved changes.
+        onKeyDown={event => { if (event.key !== 'Escape') return; event.preventDefault(); event.stopPropagation(); dismiss() }}>
+        <Icon name="warning" /><span className="qh-options-question">Remove recorded queries from local history? This cannot be undone.</span>
+        <span className="qh-options-confirm-actions">
+          {(status?.pinnedCount ?? 0) > 0 && (
+            <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => void clear(true)}>Clear Unpinned Only</button>
+          )}
+          <button type="button" className="ui-button danger" onClick={() => void clear(false)}>Confirm Clear All</button>
+          <button type="button" className="ui-button" data-control-variant="secondary" autoFocus onClick={dismiss}>Cancel</button>
+        </span>
+      </div>}
       {message && <p className="options-note">{message}</p>}
     </div>
   </section>

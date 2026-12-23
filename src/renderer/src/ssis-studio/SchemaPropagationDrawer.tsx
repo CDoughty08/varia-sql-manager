@@ -1,6 +1,6 @@
 // One-Click Downstream Schema Propagation review drawer for SSIS Studio Data Flow (PR 7A).
 // Zero inline <svg>, zero Unicode arrows/symbols (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
   SsisSchemaPropagationChangeDto,
   SsisSchemaPropagationChangeKind,
@@ -107,6 +107,13 @@ export default function SchemaPropagationDrawer({
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => buildDefaultSelectedChangeIds(plan))
   const [severityFilter, setSeverityFilter] = useState<'all' | SsisSchemaPropagationSeverity>('all')
   const [confirmHiddenApply, setConfirmHiddenApply] = useState(false)
+  const applyRef = useRef<HTMLButtonElement>(null), backRef = useRef<HTMLButtonElement>(null), wentBack = useRef(false)
+  // Asking and going back each remove the focused button. A check box that closes the question keeps its focus.
+  useLayoutEffect(() => {
+    if (confirmHiddenApply) backRef.current?.focus()
+    else if (wentBack.current) applyRef.current?.focus()
+    wentBack.current = false
+  }, [confirmHiddenApply])
 
   // Reset default selection whenever the plan identity/change set updates
   const planSignature = useMemo(
@@ -444,13 +451,14 @@ export default function SchemaPropagationDrawer({
         </span>
       </div>
       <div className="ssis-prop-footer-actions">
+        {/* These open under the pointer: the second click of a double-click on Apply Selected must not answer the question. */}
         {confirmHiddenApply ? <>
           {visibleSelectedCount > 0 && <button
             type="button"
             className="ui-button"
             data-control-variant="secondary"
             disabled={applying}
-            onClick={handleApplyVisibleOnly}
+            onClick={event => { if (event.detail < 2) handleApplyVisibleOnly() }}
           >
             <span>Apply Visible Only ({visibleSelectedCount})</span>
           </button>}
@@ -458,22 +466,24 @@ export default function SchemaPropagationDrawer({
             type="button"
             className="ui-button primary"
             disabled={applying}
-            onClick={handleApplyClick}
+            onClick={event => { if (event.detail < 2) handleApplyClick() }}
           >
             <Icon name={applying ? 'loading' : 'check'} spin={applying} />
             <span>{applying ? 'Applying…' : `Confirm Apply All (${selectedCount})`}</span>
           </button>
           <button
+            ref={backRef}
             type="button"
             className="ui-button"
             data-control-variant="secondary"
             disabled={applying}
-            onClick={() => setConfirmHiddenApply(false)}
+            onClick={() => { wentBack.current = true; setConfirmHiddenApply(false) }}
           >
             Back
           </button>
         </> : <>
           <button
+            ref={applyRef}
             type="button"
             className="ui-button primary"
             disabled={applying || selectedCount === 0}

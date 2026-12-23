@@ -54,6 +54,15 @@ describe('shared control styles', () => {
     expect([...filled, ...text].filter(part => !placed(part))).toEqual([])
   })
 
+  it('keeps the prompt of a list of check boxes on their left edge', () => {
+    expect([value('.securables-types > legend', 'padding'), value('.securables-types > legend', 'margin-bottom')]).toEqual(['0', 'var(--varia-space-1)'])
+  })
+
+  it('puts the buttons that clear history at the end of their row, away from the one that asks at its start', () => {
+    expect(value('.agent-purge-actions, .qh-options-confirm-actions', 'margin-left')).toBe('auto')
+    expect(value('.qh-options-storage > .options-note', 'margin')).toBe('0')
+  })
+
   it('keeps Compare in place while Close beside it turns into Cancel', () => {
     expect(value('.compare-foot > button:last-child', 'min-inline-size')).toBe('64px')
   })
