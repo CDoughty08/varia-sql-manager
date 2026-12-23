@@ -107,6 +107,7 @@ describe('a grid whose rows are what commands act on', () => {
     expect(wide[0]).toBeGreaterThan(narrow[0]!)
     expect(wide[1]).toBe(narrow[1])
     expect(await show(3, 6)).toEqual(wide)
+    expect(grid.root.hasAttribute('data-grow-columns')).toBe(true)
     grid.view.dispose()
   })
 })

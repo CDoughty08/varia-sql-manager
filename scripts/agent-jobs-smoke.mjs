@@ -73,6 +73,7 @@ try {
   await expect(tile('Last run failed')).toHaveAttribute('aria-label', /^Last run failed: 1/)
   await expect(tile('Disabled')).toHaveAttribute('aria-label', /^Disabled: 1/)
   await page.screenshot({ path: 'artifacts/agent-jobs-dark.png' })
+  expect(await jobCell('Nightly').evaluate(cell => getComputedStyle(cell).textOverflow), 'a value cut by its column ends with an ellipsis').toBe('ellipsis')
   console.log('Open passed: the Agent node\'s menu opens Job Activity Monitor with the jobs, their tones and the counts.')
 
   step = 'overview'

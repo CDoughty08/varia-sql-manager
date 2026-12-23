@@ -2180,6 +2180,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .rg-rn.cur { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 .rg-c { position: absolute; top: 0; height: 20px; box-sizing: border-box; padding: 0 6px; white-space: pre; overflow: hidden; text-overflow: clip; unicode-bidi: isolate; contain: strict; border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
+/* A live value outgrows its column between one look and the next, so a cut one says so. */
+.rg[data-grow-columns] .rg-c { text-overflow: ellipsis; }
 .rg-c.is-num { text-align: right; font-variant-numeric: tabular-nums; }
 .rg-c.is-null { color: var(--varia-resultsGrid-nullForeground); background-color: var(--varia-resultsGrid-nullBackground); font-style: italic; }
 /* The ellipsis hides the text under it, so it is opaque: the grid's colour under the cell's own layers. */

@@ -50,7 +50,7 @@
 
 - **Commands reach only the jobs you picked:** the job monitors select nothing on their own, and a job hidden by a filter or removed from the server leaves the selection instead of passing it to another job.
 - **Job counts and commands agree:** the number of selected jobs no longer reads as none for a moment after a click or a refresh.
-- **Columns fit what arrives later:** columns in the live monitors widen when longer values come in, and keep any width you set.
+- **Columns fit what arrives later:** columns in the live monitors widen when longer values come in and keep any width you set, and a value that is still cut ends with an ellipsis.
 - **Steady job toolbars:** buttons and the job list stay in place as you select jobs or suspend them. In narrower windows, commands move into **More actions** instead of wrapping to a second line.
 - **Bulk changes keep the list in view:** Change owner, Attach schedule and Change category now open under the job list, so the jobs you are changing no longer slide down.
 - **Agent messages no longer push the page:** saving or switching jobs, schedules, alerts, operators, proxies and credentials reports its result in a notification, and progress shows in the header.

@@ -223,7 +223,8 @@ export interface GridViewOptions {
    */
   readonly pickedRows?: boolean
   /** The rows change while the grid is open (a live table): a column the user has not sized grows when rows come with wider
-   *  values, up to the width a first measure gives. It never shrinks, so samples do not make columns jump. */
+   *  values, up to the width a first measure gives. It never shrinks, so samples do not make columns jump. A value still cut
+   *  ends with an ellipsis. */
   readonly growColumns?: boolean
   /** A live table's log (LiveGrid): when the view is at the last row as rows arrive, it stays at the last row. */
   readonly followTail?: boolean
@@ -467,6 +468,7 @@ export class GridView {
     // The gutter's look (styles.css): a comparison's row headers draw its kind bar and mark.
     if (this.diff) o.root.dataset.gutter = 'diff'
     else delete o.root.dataset.gutter
+    o.root.toggleAttribute('data-grow-columns', o.growColumns === true)
     this.resultCount = o.resultCount
     // A follow-tail grid built over a kept state that had left the tail opens where it was, not at the newest rows.
     this.atEnd = o.state.following ?? true
