@@ -10737,6 +10737,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   flex-direction: column;
 }
 .ssis-diff-monaco {
+  container: ssis-code-diff / inline-size;
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -10789,6 +10790,12 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+/* Beside the title and the controls the two names would be cut to a few letters, so they get a line of their own. */
+@container ssis-code-diff (width < 800px) {
+  .ssis-diff-monaco-meta { display: contents; }
+  .ssis-diff-monaco-title { flex: 1 1 0; max-width: none; }
+  .ssis-diff-monaco-sides { order: 1; flex: 1 0 100%; }
 }
 .ssis-diff-monaco-controls {
   display: inline-flex;

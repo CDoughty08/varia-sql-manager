@@ -784,6 +784,8 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     const css = readFileSync('src/renderer/src/styles.css', 'utf8')
     expect(/\.ssis-diff-lang-select \{([^}]*)\}/.exec(css)?.[1]).toContain('field-sizing: content')
     expect(/\.ssis-diff-tree-hdr \{([^}]*)\}/.exec(css)?.[1]).toContain('white-space: nowrap')
+    // The two compared names have a line of their own in a narrow header.
+    expect(css).toMatch(/@container ssis-code-diff \(width < 800px\) \{[^@]*\.ssis-diff-monaco-sides \{ order: 1; flex: 1 0 100%; \}/)
   })
 
   it('shows inline Unlock to Diff prompt when ENCRYPTED_PACKAGE_LOCKED is returned', () => {
