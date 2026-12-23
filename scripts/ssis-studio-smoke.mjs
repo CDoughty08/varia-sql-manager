@@ -31,6 +31,7 @@ import {
   ssisPane,
   ssisPaneMenuButton,
   ssisPaneTab,
+  ssisTreeFit,
   toolbarAction
 } from './fixtures/ui.mjs'
 
@@ -723,10 +724,7 @@ try {
   }).toEqual(['CrossPlatformDemo.dtsx', 'LoadSales.dtsx'])
 
   // Row buttons take no width at rest: names use the whole row, and the tree never scrolls sideways.
-  const treeRows = await explorerTree.evaluate(el => ({
-    overflow: el.scrollWidth - el.clientWidth,
-    cut: [...el.querySelectorAll('[role="treeitem"]')].map(row => row.querySelector('.ssis-tree-lbl')).filter(label => label && label.scrollWidth > label.clientWidth).map(label => label.textContent)
-  }))
+  const treeRows = await ssisTreeFit(explorerTree)
   expect(treeRows.overflow).toBe(0)
   expect(treeRows.cut.filter(name => name !== 'project-sensitive-aes256')).toEqual([])
 

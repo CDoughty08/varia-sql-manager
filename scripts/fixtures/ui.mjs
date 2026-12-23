@@ -833,6 +833,11 @@ export async function clickToolbarAction(toolbar, name) {
   await toolbar.page().getByRole('menu', { name: 'More actions', exact: true }).locator('[role="menuitem"], [role="menuitemcheckbox"]').filter({ hasText: label }).first().click()
 }
 export const ssisPane = (page, id) => page.locator(`[data-pane="${id}"][data-pane-workspace="ssis"]`)
+/** How a Solution Explorer tree fits its pane: the pixels it scrolls sideways, and the row names cut short. */
+export const ssisTreeFit = tree => tree.evaluate(el => ({
+  overflow: el.scrollWidth - el.clientWidth,
+  cut: [...el.querySelectorAll('.ssis-tree-lbl')].filter(label => label.scrollWidth > label.clientWidth).map(label => label.textContent)
+}))
 export const ssisPaneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="ssis"]`)
 export const ssisClosePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="ssis"]').getByRole('button', { name: 'Close ' + ssisPaneTitles[id], exact: true })
 export const ssisPaneMenuButton = (page, id) => page.getByRole('button', { name: ssisPaneTitles[id] + ' panel menu', exact: true }).and(page.locator('[data-pane-workspace="ssis"]'))
